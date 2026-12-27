@@ -1237,7 +1237,7 @@ impl<'a> QueryOptionsOf<'a> {
                     payload.as_deref().unwrap_or(&[]),
                 )),
             },
-            source_info: self.source_info.as_ref().map(SourceInfo::view),
+            source_info: self.source_info.as_ref(),
             attachment: self.attachment.as_deref().unwrap_or(&[]),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: self.wire_ts_stack.as_ref().or(self.ts_stack.as_ref()),
@@ -1279,7 +1279,7 @@ impl<'a> QueryOptionsOf<'a> {
     /// dispatch beside it (`QueryEnvelope`), the consolidation is applied at the requester's sink
     /// on both origins, and the timeout arms the pending entry's deadline.
     ///
-    /// Only the body is built ([`crate::request_build::QueryBuilder`]): the loopback's request id
+    /// Only the body is built ([`crate::request_build::build_query`]): the loopback's request id
     /// and key ride the dispatch's arguments. Its caller-error asserts are the wire's too, so a
     /// selector longer than the wire's bound panics here as it would on the link: a selector that
     /// no wire queryable could receive is not one a local queryable should. A part the codec
@@ -1296,15 +1296,11 @@ impl<'a> QueryOptionsOf<'a> {
     pub fn loopback_query(
         &self,
     ) -> Result<crate::wire::parts::QueryOwned, sce_forge_runtime::codec::CodecError> {
-        let full = self.query_metadata();
-        let meta = QueryMetadata {
-            parameters: full.parameters,
-            source_info: full.source_info,
-            attachment: full.attachment,
-            value: full.value,
-            ..Default::default()
+        let parts = crate::query_parts::QueryParts {
+            consolidation: None,
+            ..self.query_parts()
         };
-        crate::request_build::QueryBuilder::from_meta(&meta).build()
+        crate::request_build::build_query(&parts)
     }
 }
 
@@ -1339,7 +1335,7 @@ impl QueryAsk<'_> {
             attachment: (!parts.attachment.is_empty())
                 .then(|| Cow::Owned(parts.attachment.to_vec())),
             parameters: (!parameters.is_empty()).then_some(Cow::Owned(parameters)),
-            source_info: parts.source_info.map(crate::sample::SourceRef::to_info),
+            source_info: parts.source_info.cloned(),
             timeout_ms: parts.timeout_ms,
             // Left unset only where it is the default the options read for none, so a query
             // that states `Drop` keeps it.
@@ -1467,19 +1463,23 @@ mod tests {
         }
     }
 
-    /// The loopback body answers a part the codec refuses as a value: a source info that names no
-    /// zid is refused with the codec's length error, one that names a zid is carried in the body's
-    /// extension chain, and options that set nothing make the bare header. Turned red by a body
-    /// that panics on the refused part or carries it.
+    /// The loopback body answers a part the codec refuses as a value: an encoding whose schema is
+    /// past the codec's 255 bytes is refused with the codec's length error, a source info is
+    /// carried in the body's extension chain, and options that set nothing make the bare header.
+    /// Turned red by a body that panics on the refused part or carries it.
     #[cfg(all(
         feature = "query-queryable",
         feature = "codec-request",
-        feature = "query-source-info"
+        feature = "query-source-info",
+        feature = "query-value"
     ))]
     #[test]
     fn a_loopback_body_the_codec_refuses_is_answered_as_a_value() {
         let refused = QueryOptions::get()
-            .with_source_info(SourceInfo::default())
+            .with_encoding(EncodingHint {
+                packed_id: 1,
+                schema: Some(alloc::vec![b's'; 256]),
+            })
             .loopback_query();
         assert!(matches!(
             refused,
@@ -1488,7 +1488,7 @@ mod tests {
         let carried = QueryOptions::get()
             .with_source_info(SourceInfo::new(&[0x5a], 1, 2))
             .loopback_query()
-            .expect("a source info that names a zid is carried");
+            .expect("a source info is carried");
         assert_ne!(carried.header & 0x80, 0, "the body has its extension chain");
         let plain = QueryOptions::get()
             .loopback_query()

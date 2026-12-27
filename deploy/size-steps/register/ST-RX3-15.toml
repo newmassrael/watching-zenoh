@@ -1,0 +1,23 @@
+title = "a link knows a Push by the bytes of one it kept, whatever key it is on"
+design = "docs/size/steps/turn-work.md"
+section = "9.7"
+status = "branch"
+branch = "st-rx3-15-1225"
+change = "Ibe739da754023d8a8db4cba8a74ac0101fa0e243"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "st-rx"
+# Judged on the instructions of a message on another key than the last, read at the step's tip: 4,656 in one thread and 5,600
+# with threads before it. None of the three images names push-runs. nostd's 32 are owed when the replacement is finished:
+# hand_lent_push_held is 339 instructions before and 333 after, 34 B longer by the registers it is given.
+# Read at 2ba03481d6c over main 26a1334d816, RAM 0. Product lines -318.
+measured = ["nostd=+32", "pdef=-128", "api=-96"]
+estimate = [-200, 100]
+deletes = [
+    "the four Pushes a link's read kept, their search and the place each was kept in (KEPT, KEPT_A_FRAME, Kept, next, found, find, found_beside, known_by): 46 lines",
+    "the noting of a Push by its hand and the keeping of it once its end was told (PushRepeats::note and keep, note_repeat, RepeatedPush::note and keep, says_no_more, KeyEnd): 175 lines",
+    "the naming a read team kept beside it (KeptNaming, NotKept, lend_in_place_kept): 120 lines",
+    "that team's own hand of a Push with nothing of the session held (PushApart, FaceKept, reads_apart, hand_push_apart): 129 lines",
+    "pin_and_hand, the second door of pin_and_call: 14 lines",
+]
+after = ["ST-RX3-14"]

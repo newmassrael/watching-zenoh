@@ -1,8 +1,16 @@
-// SCE-MAP: transport_close:23 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 4362a6825294359d3685f2dcdeddd491b913ef89d939cf379730923ccccb282a
+// source: transport_close.scxml
+// SCE-MAP: transport_close.scxml:23 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x4362a6825294359d;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -175,7 +183,7 @@ unsafe impl<S: TransportCloseStated> ::sce_forge_runtime::table::TableType for T
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x4362a6825294359d,
                 codec: "transport_close",
                 form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
             },
@@ -665,7 +673,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for TransportCloseParts<'a
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x4362a6825294359d,
                 codec: "transport_close",
                 form: ::sce_forge_runtime::table::TableForm::Parts,
             },
@@ -801,8 +809,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for TransportCloseWalk {
 
 impl<'f, H: TransportCloseHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for TransportCloseWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        TransportCloseView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        TransportCloseView::read_into_with(_r, _out, _h);
     }
 }
 
@@ -951,9 +959,9 @@ impl<'a> TransportCloseView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _> = ::sce_forge_runtime::codec::Kept::new([]);
+            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _, _> = ::sce_forge_runtime::codec::Kept::new([]);
             let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryWalk, _, 0>(_hook, cursor, TRANSPORT_CLOSE_EXTENSIONS_SITE_RULE, &mut _keep);
-            extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
+            extensions = cursor.require(Bounded::new(ListView::new(_rest, _count, [])), CodecError::TooManyElements);
         } else {
             extensions = None;
         }
@@ -1061,7 +1069,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for TransportCloseView<'a>
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x4362a6825294359d,
                 codec: "transport_close",
                 form: ::sce_forge_runtime::table::TableForm::View,
             },

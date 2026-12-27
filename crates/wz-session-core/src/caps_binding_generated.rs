@@ -195,8 +195,8 @@ pub const MAX_PENDING_QUERIES: LimitBinding = LimitBinding {
 pub const LINK_NOTED_REQUESTS: LimitBinding = LimitBinding {
     kind: LimitKind::Parameter,
     driven: None,
-    range: Some((1, 4294967295)),
-    storage: Storage::Quota,
+    range: Some((1, 1024)),
+    storage: Storage::Both,
     scope: &[Scope::Link],
     binding_heap: Some(Binding::Open),
     binding_fixed: Some(Binding::Open),
@@ -548,18 +548,6 @@ pub const CONFIG_TEXT_BYTES: LimitBinding = LimitBinding {
     scope: &[Scope::Runtime],
     binding_heap: Some(Binding::Build),
     binding_fixed: Some(Binding::Build),
-    wire: Wire::None,
-};
-
-/// Where [`super::MAX_PENDING_LIVELINESS_GETS`] is bound.
-pub const MAX_PENDING_LIVELINESS_GETS: LimitBinding = LimitBinding {
-    kind: LimitKind::Bound,
-    driven: Some(Driven::Local),
-    range: None,
-    storage: Storage::Both,
-    scope: &[Scope::Session],
-    binding_heap: Some(Binding::Open),
-    binding_fixed: Some(Binding::Open),
     wire: Wire::None,
 };
 

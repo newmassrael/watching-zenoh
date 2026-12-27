@@ -5,6 +5,9 @@
 //! `z_get_liveliness` with. The declaration stands before the first message of the peer is read, so
 //! a peer that asks once is answered with it.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::io;
 use std::process::ExitCode;
 

@@ -495,6 +495,35 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         );
     }
 
+    /// Keep, of a face held under `origin` from now on, that it was told `reply_ke` with `value`
+    /// under `id` by another than this store: it is not told it again and is withdrawn it by that
+    /// id, and no id given it from here on is `id`. With no `reply_ke` the id alone is kept from
+    /// being given.
+    #[cfg(feature = "router")]
+    pub(crate) fn told_before(
+        &mut self,
+        keys: &mut KeyTree,
+        face: FaceId,
+        origin: InterestOrigin,
+        id: u64,
+        reply_ke: Option<(&str, V)>,
+    ) {
+        let entry = self.face_entry(face);
+        entry.origin = origin;
+        entry.next_id = entry.next_id.max(id);
+        if let Some((reply_ke, value)) = reply_ke {
+            // Whether it stands for all its key meets is said by the interest it answers, as the
+            // face's own is asked (`intern`, `told_about`).
+            let aggregate = false;
+            let told = Told {
+                id,
+                value,
+                aggregate,
+            };
+            self.told.set_only(keys, face, reply_ke, told);
+        }
+    }
+
     /// Get-or-allocate the decl id the CURRENT-dump reply of a FUTURE interest
     /// carries for `reply_ke` (with the folded `value`), seeding `told` so a later
     /// FUTURE push of the same ke dedups (subs) or re-pushes on a value change
@@ -628,12 +657,13 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     /// [`re_pushes_for_withdrawn`](Self::re_pushes_for_withdrawn), R311y153 — NOT
     /// touched here, since this method is value-agnostic).
     ///
-    /// `still_backed(reply_ke, aggregate)` is told whether the reply ke was declared for, or
+    /// `still_backed(reply_ke, face, aggregate)` is told the face, since what a face declares
+    /// itself backs nothing it was told, and whether the reply ke was declared for, or
     /// is now the target of, an aggregate interest of the face: only such a reply stands for
     /// everything its target meets, so it alone stays backed by a declaration that merely
     /// intersects it. A reply for a resource is backed while something is declared on that
     /// very key.
-    pub fn forgets_for_withdrawn<B: Fn(&KeyTree, &str, bool) -> bool>(
+    pub fn forgets_for_withdrawn<B: Fn(&KeyTree, &str, FaceId, bool) -> bool>(
         &mut self,
         keys: &mut KeyTree,
         withdrawn_ke: &str,
@@ -646,7 +676,10 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     /// the retraction of what self advertised into one region, which the faces of that region
     /// alone were told, and which is backed by what the OTHER regions hold, so the caller's
     /// `still_backed` is that region's.
-    pub fn forgets_for_withdrawn_in<R: Fn(FaceId) -> bool, B: Fn(&KeyTree, &str, bool) -> bool>(
+    pub fn forgets_for_withdrawn_in<
+        R: Fn(FaceId) -> bool,
+        B: Fn(&KeyTree, &str, FaceId, bool) -> bool,
+    >(
         &mut self,
         keys: &mut KeyTree,
         withdrawn_ke: &str,
@@ -657,7 +690,7 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         // intersects the reply ke) that are now unbacked, by face.
         let mut to_forget: Vec<(FaceId, String)> = Vec::new();
         for (face, reply_ke, _, aggregate) in self.told_about(keys, withdrawn_ke) {
-            if reaches(face) && !still_backed(keys, reply_ke, aggregate) {
+            if reaches(face) && !still_backed(keys, reply_ke, face, aggregate) {
                 to_forget.push((face, reply_ke.to_owned()));
             }
         }
@@ -955,7 +988,7 @@ mod tests {
             .pushes_for_new(&mut keys, "demo/a", None, info)
             .is_empty());
         assert!(store
-            .forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _| false)
+            .forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _, _| false)
             .is_empty());
         store.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), false);
         let pushed = store.pushes_for_new(&mut keys, "demo/a", None, info);
@@ -964,14 +997,14 @@ mod tests {
         assert!(store
             .pushes_for_new(&mut keys, "demo/b", None, info)
             .is_empty());
-        let forgets = store.forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _| false);
+        let forgets = store.forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _, _| false);
         assert_eq!(
             forgets,
             [(face(1), "demo/a".to_owned(), pushed[0].2)],
             "what was declared is retracted after the interest ended"
         );
         assert!(store
-            .forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _| false)
+            .forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _, _| false)
             .is_empty());
         assert_eq!(store.face_count(), 0, "a face holding nothing is gone");
         store.assert_faces();
@@ -1228,7 +1261,7 @@ mod tests {
         assert_eq!(pushed, [(face(1), "demo/key".to_owned(), 1_u64, ())]);
         assert!(s.remove_interest(&mut keys, face(1), 7));
         assert_eq!(s.interest_count(&keys, face(1)), 0);
-        let forgets = s.forgets_for_withdrawn(&mut keys, "demo/key", |_, _, _| false);
+        let forgets = s.forgets_for_withdrawn(&mut keys, "demo/key", |_, _, _, _| false);
         assert_eq!(
             forgets,
             [(face(1), "demo/key".to_owned(), 1_u64)],
@@ -1253,7 +1286,7 @@ mod tests {
         assert_eq!(second.len(), 1);
         assert_eq!(second[0].2, 2, "id 1 is still the face's row for demo/a");
         assert_eq!(
-            s.forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _| false),
+            s.forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _, _| false),
             [(face(1), "demo/a".to_owned(), 1_u64)],
             "the earlier row keeps its own id"
         );
@@ -1278,7 +1311,7 @@ mod tests {
         assert!(s.remove_interest(&mut keys, face(1), 7));
         assert_eq!(s.face_count(), 1, "a face holding a row is kept");
         assert_eq!(
-            s.forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _| false)
+            s.forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _, _| false)
                 .len(),
             1
         );
@@ -1297,7 +1330,7 @@ mod tests {
         assert!(s.purge_face(&mut keys, face(1)));
         assert_eq!(s.face_count(), 0);
         assert!(
-            s.forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _| false)
+            s.forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _, _| false)
                 .is_empty(),
             "a purged face is told nothing"
         );
@@ -1313,8 +1346,9 @@ mod tests {
     fn a_reply_declared_for_an_aggregate_interest_stays_one_after_the_interest_ends() {
         // The forwarder's backing rule, with `demo/b` still declared: an aggregate reply is
         // backed by anything under it, a reply for a resource only by its own key.
-        let backed =
-            |_: &KeyTree, reply_ke: &str, aggregate: bool| aggregate || reply_ke == "demo/b";
+        let backed = |_: &KeyTree, reply_ke: &str, _: FaceId, aggregate: bool| {
+            aggregate || reply_ke == "demo/b"
+        };
         let mut keys = KeyTree::new(keys());
         let mut s = FutureSubStore::new(&mut keys);
         s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
@@ -1326,7 +1360,7 @@ mod tests {
             "the aggregate is still backed by demo/b"
         );
         assert_eq!(
-            s.forgets_for_withdrawn(&mut keys, "demo/b", |_, _, _| false),
+            s.forgets_for_withdrawn(&mut keys, "demo/b", |_, _, _, _| false),
             [(face(1), "demo/**".to_owned(), 1_u64)],
             "and is retracted with its last backer"
         );
@@ -1343,7 +1377,7 @@ mod tests {
         assert!(s.remove_interest(&mut keys, face(1), 7));
         assert!(s.remove_interest(&mut keys, face(1), 8));
         assert!(
-            s.forgets_for_withdrawn(&mut keys, "demo/x", |_, _, aggregate| aggregate)
+            s.forgets_for_withdrawn(&mut keys, "demo/x", |_, _, _, aggregate| aggregate)
                 .is_empty(),
             "the reply was recorded as an aggregate when the aggregate interest was answered"
         );
@@ -1481,7 +1515,7 @@ mod tests {
         let pushed = s.pushes_for_new(&mut keys, "demo/data", Some(face(9)), |_, _, _, _| ());
         assert_eq!(pushed.len(), 1);
         let pushed_id = pushed[0].2;
-        let forgets = s.forgets_for_withdrawn(&mut keys, "demo/data", |_, _, _| false);
+        let forgets = s.forgets_for_withdrawn(&mut keys, "demo/data", |_, _, _, _| false);
         assert_eq!(forgets.len(), 1, "the unbacked reply ke is undeclared");
         assert_eq!(forgets[0].0, face(1));
         assert_eq!(
@@ -1508,7 +1542,7 @@ mod tests {
         s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
         let _ = s.pushes_for_new(&mut keys, "demo/a", Some(face(9)), |_, _, _, _| ());
         assert!(
-            s.forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _| true)
+            s.forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _, _| true)
                 .is_empty(),
             "a reply ke still backed by another sub is not undeclared",
         );
@@ -1529,7 +1563,7 @@ mod tests {
         s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
         let _ = s.pushes_for_new(&mut keys, "demo/data", Some(face(9)), |_, _, _, _| ());
         assert_eq!(
-            s.forgets_for_withdrawn(&mut keys, "demo/data", |_, _, _| false)
+            s.forgets_for_withdrawn(&mut keys, "demo/data", |_, _, _, _| false)
                 .len(),
             1
         );
@@ -1549,7 +1583,7 @@ mod tests {
         s.store_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
         let _ = s.pushes_for_new(&mut keys, "demo/data", Some(face(9)), |_, _, _, _| ());
         assert!(
-            s.forgets_for_withdrawn(&mut keys, "other/key", |_, _, _| false)
+            s.forgets_for_withdrawn(&mut keys, "other/key", |_, _, _, _| false)
                 .is_empty(),
             "a withdrawal outside the pushed reply ke does not undeclare",
         );
@@ -1567,7 +1601,7 @@ mod tests {
             info(true)
         });
         assert_eq!(pushed.len(), 1);
-        let forgets = s.forgets_for_withdrawn(&mut keys, "demo/svc", |_, _, _| false);
+        let forgets = s.forgets_for_withdrawn(&mut keys, "demo/svc", |_, _, _, _| false);
         assert_eq!(forgets.len(), 1);
         assert_eq!(
             forgets[0].2, pushed[0].2,
@@ -1801,7 +1835,7 @@ mod tests {
                         let withdrawn = draw.keyexpr();
                         let want = forgets_by_scan(&s, &keys, &withdrawn);
                         let got: Vec<(FaceId, String)> = s
-                            .forgets_for_withdrawn(&mut keys, &withdrawn, |_, reply_ke, _| {
+                            .forgets_for_withdrawn(&mut keys, &withdrawn, |_, reply_ke, _, _| {
                                 backed(reply_ke)
                             })
                             .into_iter()

@@ -27,7 +27,6 @@
 //! Wiring `AuthDispatch` into the live Init/Open exchange + a wz<->zenohd
 //! interop e2e are follow-on atoms.
 
-use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use hmac::{Hmac, Mac};
@@ -86,61 +85,6 @@ fn decode_open_syn(bytes: &[u8]) -> Result<(Vec<u8>, Vec<u8>), AuthError> {
     Ok((user, hmac))
 }
 
-/// Where a responder's `(user, password)` table LIVES — the seam that lets the
-/// table be SHARED and MUTATED while this `no_std` core stays ignorant of locks.
-///
-/// R2567. wz previously had no such seam: `UsrPwdMethod` OWNED its table by
-/// value, so every session got a private copy and runtime mutation was not
-/// expressible at all. zenoh's per-handshake FSM instead holds a REFERENCE to a
-/// shared store (`io/zenoh-transport/src/unicast/establishment/ext/auth/usrpwd.rs`
-///  @ `inner: &'a RwLock<AuthUsrPwd>`), which is precisely why its `add_user` /
-/// `del_user` take effect. Both of this atom's remaining residuals -- the config
-/// dictionary and runtime user mutation -- were consequences of that absence.
-///
-/// ⚠ THE ACCESSOR IS A CALLBACK, NOT A GETTER, AND THAT IS A SECURITY CHOICE.
-/// A `-> Option<Vec<u8>>` would copy a password into a fresh, un-zeroized heap
-/// buffer on every handshake -- strictly worse exposure than the borrow it
-/// replaces. Upstream does not do that either: it takes its read lock and passes
-/// the BORROWED password straight to `hmac::sign`, owning only the username,
-/// which is public. Lending under the lock is the shape that matches.
-///
-/// ⚠⚠ AND IT IS SYNCHRONOUS ON PURPOSE. Upstream's `recv_open_syn` is `async`
-/// and takes an async lock, but [`AuthMethod::accept_recv_open_syn`] is a sync
-/// trait method; following upstream here would force the whole auth plane async
-/// for one lookup. The runtime abstraction already offers exactly this shape --
-/// `wz_runtime_core`'s `with_mutex_mut` is a synchronous scoped callback -- so a
-/// runtime store implements this trait by lending through it.
-pub trait CredentialSource: Send {
-    /// Lend the password registered for `user`, if any, to `f`.
-    ///
-    /// Returns `f`'s value, or `None` when the user is unknown. The password
-    /// must not escape `f`: implementations may be holding a lock for exactly
-    /// as long as this call.
-    fn with_password_for(&self, user: &[u8], f: &mut dyn FnMut(&[u8]) -> bool) -> Option<bool>;
-}
-
-/// An in-memory `(user, password)` table — the source a caller-supplied `Vec`
-/// becomes, and the only one this `no_std` core provides.
-///
-/// A linear scan: auth dictionaries are small and this keeps the core free of
-/// hashing, exactly as the owned table it replaces did.
-pub struct InMemoryCredentials(CredentialTable);
-
-impl InMemoryCredentials {
-    pub fn new(table: CredentialTable) -> Self {
-        Self(table)
-    }
-}
-
-impl CredentialSource for InMemoryCredentials {
-    fn with_password_for(&self, user: &[u8], f: &mut dyn FnMut(&[u8]) -> bool) -> Option<bool> {
-        self.0
-            .iter()
-            .find(|(u, _)| u.as_slice() == user)
-            .map(|(_, p)| f(p.as_slice()))
-    }
-}
-
 pub use wz_session_core::usrpwd_dictionary::{parse_dictionary, CredentialTable, DictionaryError};
 
 /// The bytes of the OpenSyn's HMAC-SHA3-256, the digest's length.
@@ -160,23 +104,18 @@ pub const fn handshake_chains(user: usize) -> AuthChains {
 }
 
 /// The usrpwd auth method — the wz mirror of zenoh `AuthUsrPwd`. A node holds
-/// `credentials` to authenticate AS an initiator, and/or a credential SOURCE to
-/// authenticate peers AS a responder (a node may be both, like zenoh's
+/// `credentials` to authenticate AS an initiator, and/or a table to authenticate
+/// peers AS a responder (a node may be both, like zenoh's
 /// `AuthUsrPwd { credentials, lookup }`).
 pub struct UsrPwdMethod {
     /// Initiator side: this peer's `(user, password)`; `None` = does not
     /// initiate usrpwd.
     credentials: Option<(Vec<u8>, Vec<u8>)>,
-    /// Responder side: where the `(user, password)` table lives; `None` = does
-    /// not respond to usrpwd.
+    /// Responder side: the users it admits; `None` = does not respond to usrpwd.
     ///
-    /// R2567 — this was `Vec<(Vec<u8>, Vec<u8>)>` and its EMPTINESS was the
-    /// sentinel for "not a responder", read at four sites. `Option` makes that
-    /// a type instead of a length, and lets the table be shared rather than
-    /// copied per session. ⚠ An EMPTY table must still fold to `None`, or an
-    /// unconfigured responder silently inverts into one that rejects everybody;
-    /// upstream agrees, its `from_config` returns `None` in exactly that case.
-    source: Option<Box<dyn CredentialSource>>,
+    /// An EMPTY table folds to `None` ([`Self::responder`]), or an unconfigured responder would
+    /// be one that rejects everybody; upstream's `from_config` returns `None` in that case too.
+    table: Option<CredentialTable>,
     /// Responder side: the challenge nonce sent on InitAck, INJECTED (no RNG
     /// in the no_std core) — at construction, and then per handshake by the
     /// dispatch's draw.
@@ -196,7 +135,7 @@ impl UsrPwdMethod {
     pub fn initiator(user: Vec<u8>, password: Vec<u8>) -> Self {
         Self {
             credentials: Some((user, password)),
-            source: None,
+            table: None,
             nonce: None,
             recv_nonce: None,
         }
@@ -215,43 +154,15 @@ impl UsrPwdMethod {
     /// assumes the transport beneath is already encrypted (TLS / QUIC), as zenoh
     /// does — it is not confidential on its own.
     ///
-    /// ⚠ R2567 — an EMPTY `lookup` folds to NO SOURCE, preserving the exact
-    /// meaning the empty-vec sentinel carried before. Wrapping it in a source
-    /// instead would turn "not configured as a responder" into "a responder
-    /// with zero users", i.e. one that rejects every peer — a silent inversion
-    /// of an authentication default that compiles and type-checks. Upstream
-    /// folds the same way: `from_config` yields `None`, not an empty table.
+    /// An EMPTY `lookup` is a method that does not respond to usrpwd, not one that admits
+    /// nobody, as upstream's `from_config` yields `None` and not an empty table.
     pub fn responder(lookup: CredentialTable, nonce: u64) -> Self {
-        match lookup.is_empty() {
-            true => Self {
-                credentials: None,
-                source: None,
-                nonce: Some(nonce),
-                recv_nonce: None,
-            },
-            false => Self::responder_with_source(Box::new(InMemoryCredentials::new(lookup)), nonce),
-        }
-    }
-
-    /// A RESPONDER-side method reading a SHARED credential source.
-    ///
-    /// R2567 — the constructor residuals 2 and 3 need: the store outlives this
-    /// method and can be mutated (`add_user` / `del_user`) or loaded from a
-    /// dictionary file by the runtime, while each session's method merely
-    /// BORROWS through it. That is zenoh's arrangement, where the FSM holds
-    /// `&RwLock<AuthUsrPwd>` rather than a copy.
-    pub fn responder_with_source(source: Box<dyn CredentialSource>, nonce: u64) -> Self {
         Self {
             credentials: None,
-            source: Some(source),
+            table: Some(lookup).filter(|users| !users.is_empty()),
             nonce: Some(nonce),
             recv_nonce: None,
         }
-    }
-
-    /// Lend the password for `user` to `f`, or `None` when unknown / no source.
-    fn with_password_for(&self, user: &[u8], f: &mut dyn FnMut(&[u8]) -> bool) -> Option<bool> {
-        self.source.as_ref()?.with_password_for(user, f)
     }
 }
 
@@ -301,14 +212,14 @@ impl AuthMethod for UsrPwdMethod {
         // usrpwd.rs:372 bails "Expected extension" when configured and the offer
         // is absent. Without this, a peer presenting no usrpwd ext would silently
         // bypass usrpwd auth. The challenge itself is issued on InitAck.
-        if self.source.is_some() && sub.is_none() {
+        if self.table.is_some() && sub.is_none() {
             return Err(AuthError::Rejected("usrpwd: missing InitSyn offer"));
         }
         Ok(())
     }
 
     fn accept_init_ack(&mut self) -> Result<Option<AuthSubExt>, AuthError> {
-        if self.source.is_none() {
+        if self.table.is_none() {
             return Ok(None);
         }
         // R2779 — a responder with no challenge issues none. That is the arm
@@ -324,10 +235,10 @@ impl AuthMethod for UsrPwdMethod {
         &mut self,
         sub: Option<AuthSubExt<&[u8]>>,
     ) -> Result<Option<AuthIdentity>, AuthError> {
-        if self.source.is_none() {
+        let Some(table) = &self.table else {
             // An initiator-role method authenticates nobody on this side.
             return Ok(None);
-        }
+        };
         // R2779 — the challenge this OpenSyn answers is the one the cookie
         // brought back. With none outstanding there is nothing to verify
         // against, and that refuses rather than verifying against a stale one.
@@ -348,20 +259,12 @@ impl AuthMethod for UsrPwdMethod {
         // handshake — the difference is only timing, observable solely over a
         // real network, which usrpwd already assumes is TLS/QUIC-encrypted).
         //
-        // R2567 — the password is BORROWED for the length of the verify and
-        // never copied out. `with_password_for` lends it under whatever lock the
-        // source holds, so a shared runtime store can back this without the
-        // secret ever landing in a fresh, un-zeroized buffer. zenoh does the
-        // same: it takes its read lock and hands the borrowed password straight
-        // to `hmac::sign`, owning only the username.
-        let mut verified = false;
-        let found = self.with_password_for(&user, &mut |password| {
-            verified = hmac_sha3_256_verify(&key, password, &hmac);
-            verified
-        });
-        match found {
-            Some(_) => {
-                if !verified {
+        // The password is BORROWED for the length of the verify and never copied out into a
+        // fresh, un-zeroized buffer. zenoh does the same: it takes its read lock and hands the
+        // borrowed password straight to `hmac::sign`, owning only the username.
+        match table.iter().find(|(name, _)| *name == user) {
+            Some((_, password)) => {
+                if !hmac_sha3_256_verify(&key, password, &hmac) {
                     return Err(AuthError::Rejected("usrpwd: bad password"));
                 }
                 // R2566 — the username is RETURNED, not dropped. It is
@@ -383,7 +286,7 @@ impl AuthMethod for UsrPwdMethod {
     }
 
     fn accept_open_ack(&mut self) -> Result<Option<AuthSubExt>, AuthError> {
-        if self.source.is_none() {
+        if self.table.is_none() {
             return Ok(None);
         }
         Ok(Some(AuthSubExt::Unit))
@@ -403,7 +306,7 @@ impl AuthMethod for UsrPwdMethod {
     /// and it exists only for a method configured as a responder, which is
     /// why an initiator-only method carries nothing.
     fn accept_challenge(&self) -> Option<u64> {
-        self.source.as_ref().and(self.nonce)
+        self.table.as_ref().and(self.nonce)
     }
 
     fn restore_accept_challenge(&mut self, challenge: Option<u64>) {
@@ -563,16 +466,12 @@ mod tests {
         assert_eq!(m.accept_recv_open_syn(None), Ok(None));
     }
 
-    /// R2567 — an EMPTY responder table means NOT CONFIGURED, not "configured
-    /// with nobody".
+    /// An EMPTY responder table means NOT CONFIGURED, not "configured with nobody".
     ///
-    /// This is the arm that guards the conversion from the old empty-vec
-    /// sentinel to `Option<Box<dyn CredentialSource>>`. Wrapping an empty table
-    /// in a source would compile, type-check and pass every other test here,
-    /// while inverting an authentication default: a node that does not respond
-    /// to usrpwd would become one that rejects every peer. The previous shape
-    /// could not express the bug; the new one can, so it is pinned. Upstream
-    /// folds identically -- `from_config` returns `None`, never an empty table.
+    /// Keeping an empty table would compile, type-check and pass every other test here, while
+    /// inverting an authentication default: a node that does not respond to usrpwd would become
+    /// one that rejects every peer. Upstream folds identically -- `from_config` returns `None`,
+    /// never an empty table.
     #[test]
     fn an_empty_responder_table_is_not_a_responder() {
         let mut empty = UsrPwdMethod::responder(alloc::vec![], 0x1234_5678);
@@ -597,42 +496,6 @@ mod tests {
             matches!(configured.accept_init_ack(), Ok(Some(_))),
             "a configured responder must issue its challenge"
         );
-    }
-
-    /// A table of one user, there only while the program says so.
-    struct WhileAdmitted(alloc::sync::Arc<core::sync::atomic::AtomicBool>);
-
-    impl CredentialSource for WhileAdmitted {
-        fn with_password_for(&self, user: &[u8], f: &mut dyn FnMut(&[u8]) -> bool) -> Option<bool> {
-            let admitted = self.0.load(core::sync::atomic::Ordering::Relaxed);
-            (admitted && user == b"alice").then(|| f(b"s3cret"))
-        }
-    }
-
-    /// A method reads its table at the OpenSyn it judges and not when it was made: a user added
-    /// after that authenticates, and one removed after it is unknown. Turned red by a method that
-    /// takes a copy of its source.
-    #[test]
-    fn a_table_changed_after_the_method_was_made_is_the_one_read() {
-        for admitted_at_first in [false, true] {
-            let admitted =
-                alloc::sync::Arc::new(core::sync::atomic::AtomicBool::new(admitted_at_first));
-            let responder = UsrPwdMethod::responder_with_source(
-                Box::new(WhileAdmitted(admitted.clone())),
-                0x1234_5678,
-            );
-            admitted.store(!admitted_at_first, core::sync::atomic::Ordering::Relaxed);
-            let who = run_handshake(
-                UsrPwdMethod::initiator(b"alice".to_vec(), b"s3cret".to_vec()),
-                responder,
-            );
-            let expected = if admitted_at_first {
-                Err(AuthError::Rejected("usrpwd: unknown user"))
-            } else {
-                Ok(Some(AuthIdentity(b"alice".to_vec())))
-            };
-            assert_eq!(who, expected, "admitted at first: {admitted_at_first}");
-        }
     }
 
     #[test]

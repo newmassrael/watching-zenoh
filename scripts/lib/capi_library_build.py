@@ -7,8 +7,11 @@ repository that pins wz makes over `wz-capi-pico` under its own name, resolved f
 definitions (docs/design/capi-library-build.md section 5).
 
     capi_library_build.py --print --manifest-path CARGO_TOML --crate PACKAGE --target TRIPLE
-                          [--release-form [--without NAME]... [--run-text LIST]] [--with-config NAME]...
+                          [--release-form [--without NAME]... [--run-text LIST] [--profile-record RECORD]]
+                          [--with-config NAME]...
                           PRESET...
+    capi_library_build.py --record-profile RECORD --manifest-path CARGO_TOML --crate PACKAGE --target TRIPLE
+                          [--release-form [--without NAME]...] [--with-config NAME]... PRESET...
     capi_library_build.py --form-of LIBRARY [--without NAME]...
     capi_library_build.py --check [:|REV:]
     capi_library_build.py --selftest
@@ -53,6 +56,15 @@ whose cdylib is the library, `PRESET` a preset file by its path: a profile of wz
   (`own_plan`, `scripts/pico-compare.sh package-plan`) is the plan, kept in the target directory's
   `wz-capi-build/plan/`; the command printed links that compilation again by it, and the plan's path
   is the last line of stderr. A package with no layout is asked for by `--without capi-run-text`;
+* `--profile-record` has the library compiled by a record of its runs (`library_profile.py`): the
+  record's key is held to the library this build is of before anything is compiled, and one that is
+  of another is refused by what moved. The first link a plan is traced on is compiled by it too,
+  where that link is the target's own;
+* `--record-profile` makes such a record: it BUILDS the library `--print` would, instrumented and laid
+  out by no plan, runs the scenes of the list beside RECORD against it on this host
+  (`profile_scenes.py`), and writes the merged counts to RECORD, a `.profdata`, and the key of the
+  library to the `.json` beside it. The instrumented library is kept under the target directory's
+  `wz-capi-build/record/` and is never packaged;
 * the features are spelled through the crate's own dependency key on `wz-capi-pico`, read from
   `cargo metadata`;
 * the build script and the library root are the crate's own, one call and three items
@@ -95,15 +107,21 @@ import sys
 import tempfile
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from typing import NamedTuple
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import build_normalization  # noqa: E402  (the packaging rule and the library's graph)
 import elf_facts  # noqa: E402  (what a linked library holds)
+import library_profile  # noqa: E402  (the record a release is compiled by)
+import profile_scenes  # noqa: E402  (the scenes a record is made from)
 import run_text  # noqa: E402  (the list a library's code is laid out by)
 import nondefault_feature_legs_gate  # noqa: E402  (a manifest's [features] table, read from its text)
 import wz_config  # noqa: E402  (the presets' features, limits and policies)
 from artifact_root import ENV as ARTIFACT_ROOT_ENV  # noqa: E402  (the one rule of where products are)
 from artifact_root import artifact_dir  # noqa: E402
+# lane-digest: builds in . examples/pinned-library -- a C library is of crates/, or of a pinning repository over them
+# lane-digest: builds in crates/wz-msvc-asan-probe -- pico_upstream_programs builds its probe as the library is
+# lane-digest: names deploy -- --check reads the manifest of each image there
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"
@@ -704,22 +722,30 @@ def first_link_args(link_map: pathlib.Path) -> tuple[str, ...]:
     return ("-C", f"link-arg=/lldmap:{link_map}", "-C", "link-arg=/demangle:no")
 
 
-def ordered_link_args(target: str, run_text_list: pathlib.Path, link_map: pathlib.Path,
-                      out_dir: pathlib.Path) -> tuple[str, ...]:
-    """What the second link of a Windows library is given to lay out together the functions
-    `run_text_list` lists: lld-link's order file, its names those the map of the first link
-    (`first_link_args`) holds. A map that holds none of them is refused: the list is another
-    library's, or the map's form is not the one read here."""
-    _, lines = run_text_lines(run_text_list)
+def ordered_link_args(target: str, listed: pathlib.Path, lines: Iterable[str], link_map: pathlib.Path,
+                      out_dir: pathlib.Path,
+                      functions: Iterable[str] | None = None) -> tuple[tuple[str, str], run_text.Placing]:
+    """What the second link of a Windows library is given to lay out together the functions the
+    `lines` of `listed` name: lld-link's order file, its names those the map of the first link
+    (`first_link_args`) holds, and what the list places there (`run_text.placing`, `functions` the
+    patterns of the link it was traced on where they are known). Refused, and nothing linked, where
+    the list is not of this library's build: a map that holds none of its functions, or fewer than
+    `run_text.DLL_HELD_SHARE` of them, whose link would lie as the linker orders it in all but name."""
+    lines = list(lines)
     try:
         listing = link_map.read_text(encoding="utf-8", errors="replace")
     except OSError as err:
         raise Refusal(f"the first link wrote no map at {link_map}: {err.strerror}") from err
-    names = run_text.order_names(lines, run_text.link_sections(listing, underscored=target.startswith("i686-")))
-    if not names:
-        raise Refusal(f"{link_map} names no function {run_text_list} lists")
-    order = kept_by_content("".join(f"{name}\n" for name in names), out_dir, ".order")
-    return "-C", f"link-arg=/ORDER:@{order}"
+    placed = run_text.placing(lines, listing, target.startswith("i686-"),
+                              None if functions is None else list(functions))
+    if not placed.names:
+        raise Refusal(f"{link_map} names no function {listed} lists")
+    if not placed.lays_out():
+        raise Refusal(f"{listed} is of another build: {placed.held} of its {placed.lines} line(s) name a function of "
+                      f"the library {link_map} maps, under the {run_text.DLL_HELD_SHARE:.0%} a list lays out from; "
+                      f"first absent: {'; '.join(placed.absent[:3])}")
+    order = kept_by_content("".join(f"{name}\n" for name in placed.names), out_dir, ".order")
+    return ("-C", f"link-arg=/ORDER:@{order}"), placed
 
 
 def laid_out_args(run_text_list: pathlib.Path, out_dir: pathlib.Path) -> tuple[str, str]:
@@ -798,14 +824,15 @@ def own_plan(first: pathlib.Path, include: pathlib.Path, out: pathlib.Path, stor
 
 def stage_headers(include: pathlib.Path, config_h: str) -> None:
     """The headers a program compiles against a pico library, written under `include`: zenoh-pico's API as its
-    install lays it out (`pico_windows_package.stage_pico_headers`), wz's own as every package holds them
-    (`capi_headers.stage`), and `config_h`, the config.h of the library's build."""
+    install lays it out (`pico_windows_package.stage_pico_headers`), wz's own as every package of the
+    library's threading arm holds them (`capi_headers.stage`), and `config_h`, the config.h of the
+    library's build, which states that arm (`capi_headers.arm_of`)."""
     import capi_headers
     import pico_windows_package
 
     try:
         pico_windows_package.stage_pico_headers(pico_windows_package.PICO_TREE, include)
-        capi_headers.stage(include)
+        capi_headers.stage(include, capi_headers.arm_of(config_h))
     except (pico_windows_package.Refusal, capi_headers.Unshippable) as err:
         raise Refusal(f"the headers of the pico library were not staged: {err}") from None
     (include / "zenoh-pico" / "config.h").write_text(config_h, encoding="utf-8", newline="\n")
@@ -973,8 +1000,8 @@ def placed_target_dir(metadata: Mapping, env: Mapping[str, str],
     return placed, None if placed == artifact_dir(own, {}, checkout) else placed
 
 
-def graph_refusal(lib: LibraryCrate, target: str, feature_args: list[str]) -> None:
-    """Refuse the build of `lib` with `feature_args` when its graph, as that build asks it, is not
+def graph_refusal(lib: LibraryCrate, target: str, feature_args: list[str]) -> list[tuple[str, str, bool]]:
+    """The graph of the build of `lib` with `feature_args` (`tree_packages`), refused when it is not
     wz's: a registry package at a version wz's lock does not hold, or a package wz patches."""
     graph = tree_packages(run(tree_command(lib.manifest, lib.crate, target, feature_args), lib.manifest.parent))
     findings = lock_findings(graph, lock_packages((ROOT / "Cargo.lock").read_text("utf-8")))
@@ -983,6 +1010,126 @@ def graph_refusal(lib: LibraryCrate, target: str, feature_args: list[str]) -> No
                  for name, _, _ in graph if name in patched]
     if findings:
         raise Refusal("; ".join(findings))
+    return graph
+
+
+def library_key(lib: LibraryCrate, target: str, graph: list[tuple[str, str, bool]], args: list[str],
+                env_lines: Iterable[str], named: Iterable[str], rustc: str, scenes: bytes, profdata: bytes) -> dict:
+    """The key of the library (`library_profile.key_of`) as the record `profdata` of the list `scenes`
+    states it: its graph `graph`, its features and limits (`args`, `env_lines` of
+    `wz_config.build_of`), the configurations `named` beside the profile's, and the compiler `rustc`
+    (`rustc -vV`)."""
+    import pico_windows_package
+
+    build = {"features": [feature.split("/", 1)[-1] for feature in named_features(args)],
+             "env": dict(line.partition("=")[::2] for line in env_lines)}
+    texts = {name: (CRATES / ".cargo" / f"{name}.toml").read_text("utf-8")
+             for name in dict.fromkeys([NOSTD_CONFIG.stem, *named])}
+    texts["the workspace's profiles"] = library_profile.profile_tables(lib.manifest.read_text("utf-8"))
+    return library_profile.key_of(
+        metadata=lib.metadata, graph=graph, lock=(lib.manifest.parent / "Cargo.lock").read_text("utf-8"),
+        rustc=rustc, target=target, build=pico_windows_package.build_digest(build), configs=texts,
+        scenes=scenes, profdata=profdata)
+
+
+def record_config(lib: LibraryCrate, target: str, graph: list[tuple[str, str, bool]], args: list[str],
+                  env_lines: Iterable[str], named: Iterable[str], record: pathlib.Path, out_dir: pathlib.Path,
+                  rustc: str) -> pathlib.Path:
+    """The configuration that has the library compiled by `record` (`library_profile`), once the record's
+    key is this build's (`library_key`). A record of another library is refused by what moved."""
+    try:
+        why = library_profile.target_refusal(target)
+        if why:
+            raise Refusal(why)
+        held = library_profile.Record(record)
+        library_profile.hold(record, held.stated, library_key(lib, target, graph, args, env_lines, named, rustc,
+                                                              held.scenes, held.profdata))
+        return held.config(out_dir, target)
+    except library_profile.Refusal as err:
+        raise Refusal(str(err)) from None
+
+
+#: The configuration of a library whose runs are counted. The table is the target's own, as the one that
+#: compiles by a record is, so the build scripts are no part of either.
+COUNTED = "[target.{target}]\nrustflags = ['-C', 'profile-generate']\n"
+
+
+def profdata_tool(cwd: pathlib.Path) -> pathlib.Path:
+    """The toolchain's own `llvm-profdata` (its `llvm-tools` component), whose form its compiler reads."""
+    host = next((line.split(": ", 1)[1] for line in run(["rustc", "-vV"], cwd).splitlines()
+                 if line.startswith("host: ")), "")
+    tool = pathlib.Path(run(["rustc", "--print", "sysroot"], cwd).strip()) / "lib/rustlib" / host / "bin/llvm-profdata"
+    if not tool.is_file():
+        raise Refusal(f"the toolchain has no llvm-profdata ({tool}): install its llvm-tools component, which "
+                      "rust-toolchain.toml lists")
+    return tool
+
+
+def make_record(built: Resolution, target: str, record: pathlib.Path, extra: list[str], *, release_form: bool = False,
+                without: Iterable[str] = (), host: str | None = None, profdata: pathlib.Path | None = None,
+                rustc: str | None = None, recorder: Callable[..., bytes] = profile_scenes.record,
+                headers: Callable[[pathlib.Path], None] | None = None,
+                runner: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> None:
+    """Write the record of the library `built` to `record` and its key beside it (module doc): the library
+    compiled as its release is with its runs counted, and every scene of the list beside `record` run
+    against it on this host (`host`, this one's when not given), whose own library it must be, with the
+    headers of its arm (`headers`, which stages them) before the program."""
+    import pico_windows_package
+
+    lib, out_dir = built.lib, built.out_dir
+    why = library_profile.target_refusal(target)
+    if why:
+        raise Refusal(why)
+    if record.suffix != ".profdata":
+        raise Refusal(f"{record.name} is no record: a record is a .profdata with its key beside it")
+    runs_on = host or host_target()
+    if target != runs_on:
+        raise Refusal(f"the scenes of a {target} library run on a {target} host, and this one is {runs_on}")
+    form = form_items(target, without) if release_form else ()
+    scenes_file = record.parent / library_profile.SCENES
+    try:
+        listed = scenes_file.read_bytes()
+        scenes = profile_scenes.read_scenes(listed.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, profile_scenes.Refusal) as err:
+        raise Refusal(f"no list of scenes beside {record.name}: {err}") from err
+    where = out_dir / "record"
+    shutil.rmtree(where, ignore_errors=True)
+    where.mkdir(parents=True)
+    counted = where / "counted.toml"
+    counted.write_text(COUNTED.format(target=target), encoding="utf-8", newline="\n")
+    env = {**os.environ, **dict(line.partition("=")[::2] for line in built.env_lines)}
+    beside = [*extra_configs([name for name in extra if name not in form], out_dir), built.ship_config, counted]
+    options: dict = {} if built.named is None else {"target_dir": built.named}
+    options["message_format"] = "json-render-diagnostics"
+    if release_form:
+        cmd = release_command(lib.manifest, lib.crate, target, built.feature_args, out_dir,
+                              without={*without, RUN_TEXT} & set(RELEASE_FORM), configs=beside, **options)
+    else:
+        cmd = cargo_command(lib.manifest, lib.crate, target, [NOSTD_CONFIG, *beside], built.feature_args, **options)
+    done = runner(cmd, cwd=lib.manifest.parent, env=env, stdout=subprocess.PIPE, text=True)
+    if done.returncode != 0:
+        raise Refusal(f"the instrumented {lib.library} did not build ({done.returncode})")
+    # Kept apart from cargo's own product, which the next build of the profile writes over.
+    library = where / built_library(done.stdout, lib.library).name
+    shutil.copy2(built_library(done.stdout, lib.library), library)
+    include = where / "include"
+    try:
+        if headers is None:
+            stage_headers(include, pico_windows_package.arm_header(
+                built.decl, named_features(built.args), env, wz_config.platform_of_triple(built.decl, target)))
+        else:
+            headers(include)
+        counts = recorder(library, include, scenes, where, profdata or profdata_tool(lib.manifest.parent))
+    except (pico_windows_package.Refusal, profile_scenes.Refusal, ValueError) as err:
+        raise Refusal(str(err)) from None
+    named = [*(name for name in form if name in EXTRA_CONFIGS), *extra]
+    try:
+        key = library_key(lib, target, built.graph, built.args, built.env_lines, named,
+                          rustc or run(["rustc", "-vV"], lib.manifest.parent), listed, counts)
+    except library_profile.Refusal as err:
+        raise Refusal(str(err)) from None
+    record.write_bytes(counts)
+    record.with_suffix(".json").write_text(library_profile.key_text(key), encoding="utf-8", newline="\n")
 
 
 def extra_configs(extra: list[str], out_dir: pathlib.Path) -> list[pathlib.Path]:
@@ -1016,15 +1163,23 @@ def named_features(args: list[str]) -> list[str]:
     return [] if "--features" not in args else [f for f in args[args.index("--features") + 1].split(",") if f]
 
 
+class OwnPlan(NamedTuple):
+    """The plan of a library's own build: the first link that was traced, and the list made of its trace."""
+    first: pathlib.Path
+    listed: pathlib.Path
+
+
 def plan_of_build(lib: LibraryCrate, target: str, args: list[str], feature_args: list[str], build_env: Mapping[str, str],
                   decl: dict, out_dir: pathlib.Path, without: Iterable[str], options: Mapping[str, object], *,
-                  host: str | None = None, runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
-                  which: Callable[[str], str | None] = shutil.which) -> pathlib.Path:
+                  record: pathlib.Path | None = None, host: str | None = None, runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+                  which: Callable[[str], str | None] = shutil.which) -> OwnPlan:
     """The plan the build of `lib` for `target` is laid out by: its first link, built here, run against wz's cells
     under the tracer (`own_plan`), the probe compiled against that build's own headers. The trace runs on this host,
     so for another target the first link traced is the same build's for the host (`host`, this one's when not given),
     and the target's link is held to the plan when it is linked by it; the plan places functions by their names, so
     it lays out a target's code where the host's functions are the target's, as the list committed before it did.
+    The first link is compiled by the configuration `record` (`record_config`) where it is the target's own: a
+    record is of one target, and the plan is of the functions that record compiles.
     Kept, with the headers and the store of plans, under `out_dir`'s `plan/`; its path is the last line of stderr."""
     why = tracer_refusal(which)
     if why:
@@ -1033,8 +1188,8 @@ def plan_of_build(lib: LibraryCrate, target: str, args: list[str], feature_args:
     if traced != target and RUN_TEXT not in form_items(traced):
         raise Refusal(f"the plan of a {target} library is traced on this host, {traced}, whose form lays no code out")
     where = out_dir / "plan"
-    configs = [] if traced == target else [build_normalization.ship_remap(lib.manifest, lib.crate, traced, out_dir,
-                                                                          dict(build_env))[0]]
+    configs = [build_normalization.ship_remap(lib.manifest, lib.crate, traced, out_dir, dict(build_env))[0]
+               ] if traced != target else [] if record is None else [record]
     first_cmd = release_command(lib.manifest, lib.crate, traced, feature_args, out_dir,
                                 without={*without, RUN_TEXT} & set(RELEASE_FORM), configs=configs,
                                 message_format="json-render-diagnostics", **options)
@@ -1056,18 +1211,26 @@ def plan_of_build(lib: LibraryCrate, target: str, args: list[str], feature_args:
         raise Refusal(str(err)) from None
     plan = own_plan(first, include, where / f"{lib.library}.ld", where / "store", runner, which)
     print(f"capi-library-build: the plan: {plan}", file=sys.stderr)
-    return plan
+    return OwnPlan(first, plan)
 
 
-def resolve(manifest: pathlib.Path, crate: str, target: str, presets: list[pathlib.Path],
-            extra: list[str], env: Mapping[str, str] | None = None, *, release_form: bool = False,
-            without: Iterable[str] = (), run_text_list: pathlib.Path | None = None) -> tuple[list[str], list[str]]:
-    """The cargo command and the `NAME=value` environment lines of the library `crate` of the
-    workspace of `manifest` built for `target` from `presets` (module doc): in the package form less
-    `without`, its code laid out by `run_text_list` when one is given, else, where the form lays code
-    out, by the plan of its own build, which this builds (`plan_of_build`); or with the profile's
-    configuration alone; `extra`'s configurations beside."""
-    env = os.environ if env is None else env
+class Resolution(NamedTuple):
+    """The library a build is of, before its form: what `resolve` prints and `make_record` counts."""
+    lib: LibraryCrate
+    decl: dict
+    args: list[str]
+    env_lines: list[str]
+    feature_args: list[str]
+    graph: list[tuple[str, str, bool]]
+    out_dir: pathlib.Path
+    named: pathlib.Path | None
+    ship_config: pathlib.Path
+
+
+def resolution(manifest: pathlib.Path, crate: str, target: str, presets: list[pathlib.Path],
+               env: Mapping[str, str]) -> Resolution:
+    """The library `crate` of the workspace of `manifest` for `target` from `presets`, held to what a build
+    of it takes (module doc), with the packaging rule written where its products go."""
     lib = library_crate(manifest, crate, target)
     decl = wz_config.load_decl()
     try:
@@ -1075,19 +1238,41 @@ def resolve(manifest: pathlib.Path, crate: str, target: str, presets: list[pathl
     except wz_config.PresetError as err:
         raise Refusal(f"the presets do not resolve: {err}") from err
     feature_args = respelled(args, lib.key)
-    graph_refusal(lib, target, feature_args)
+    graph = graph_refusal(lib, target, feature_args)
     target_dir, named = placed_target_dir(lib.metadata, env)
     out_dir = target_dir / RENDERED_DIR
     out_dir.mkdir(parents=True, exist_ok=True)
     ship_config, _, _ = build_normalization.ship_remap(manifest, crate, target, out_dir, env)
+    return Resolution(lib, decl, args, env_lines, feature_args, graph, out_dir, named, ship_config)
+
+
+def resolve(manifest: pathlib.Path, crate: str, target: str, presets: list[pathlib.Path],
+            extra: list[str], env: Mapping[str, str] | None = None, *, release_form: bool = False,
+            without: Iterable[str] = (), run_text_list: pathlib.Path | None = None,
+            profile_record: pathlib.Path | None = None) -> tuple[list[str], list[str]]:
+    """The cargo command and the `NAME=value` environment lines of the library `crate` of the
+    workspace of `manifest` built for `target` from `presets` (module doc): in the package form less
+    `without`, its code laid out by `run_text_list` when one is given, else, where the form lays code
+    out, by the plan of its own build, which this builds (`plan_of_build`), and compiled by the record
+    `profile_record` when one is given (`record_config`); or with the profile's configuration alone;
+    `extra`'s configurations beside."""
+    env = os.environ if env is None else env
+    lib, decl, args, env_lines, feature_args, graph, out_dir, named, ship_config = resolution(
+        manifest, crate, target, presets, env)
     form = form_items(target, without) if release_form else ()
     beside = [*extra_configs([name for name in extra if name not in form], out_dir), ship_config]
+    record = None
+    if profile_record is not None:
+        named_configs = [*(name for name in form if name in EXTRA_CONFIGS), *extra]
+        record = record_config(lib, target, graph, args, env_lines, named_configs, profile_record, out_dir,
+                               run(["rustc", "-vV"], manifest.parent))
+        beside.append(record)
     options = {} if named is None else {"target_dir": named}
     if release_form:
         if run_text_list is None and RUN_TEXT in form:
             run_text_list = plan_of_build(lib, target, args, feature_args,
                                           {**env, **dict(line.partition("=")[::2] for line in env_lines)}, decl,
-                                          out_dir, without, options)
+                                          out_dir, without, options, record=record).listed
         return release_command(manifest, crate, target, feature_args, out_dir, without=without,
                                run_text_list=run_text_list, configs=beside, **options), env_lines
     return cargo_command(manifest, crate, target, [NOSTD_CONFIG, *beside], feature_args, **options), env_lines
@@ -1259,18 +1444,29 @@ def selftest() -> int:
         link_map = where / "first.map"
         link_map.write_text(" Address Size Align Out In Symbol\n 00001000 00000010 16 _RNvCs9z_3foo3bar\n"
                             " 00001010 00000010 16 z_other\n 00001020 00000010 16 _z_put\n", encoding="utf-8")
-        ordered = {t: ordered_link_args(t, own_list, link_map, where / "form")
-                   for t in (windows, "i686-pc-windows-msvc")}
-        names = {t: pathlib.Path(args[1].split("@", 1)[1]).read_text("utf-8") for t, args in ordered.items()}
+        own_lines = run_text_lines(own_list)[1]
+        i686 = "i686-pc-windows-msvc"
+        # Each width's list is the one of its own map's functions: a 32-bit link writes a C name behind an
+        # underscore and the map here writes a v0 name bare, so it names one of the two.
+        of_width = {windows: [line for line in own_lines if "z_put" not in line],
+                    i686: [line for line in own_lines if "z_put" in line]}
+        ordered = {t: ordered_link_args(t, own_list, of_width[t], link_map, where / "form", own_lines)
+                   for t in (windows, i686)}
+        names = {t: pathlib.Path(args[1].split("@", 1)[1]).read_text("utf-8") for t, (args, _) in ordered.items()}
         expect("a Windows library's second link is ordered by the first's own names, a 32-bit one's without the "
                "underscore its link writes",
                first_link_args(link_map) == ("-C", f"link-arg=/lldmap:{link_map}", "-C", "link-arg=/demangle:no")
-               and all(args[0] == "-C" and args[1].startswith("link-arg=/ORDER:@") for args in ordered.values())
-               and names == {windows: "_RNvCs9z_3foo3bar\n", "i686-pc-windows-msvc": "z_put\n"})
+               and all(args[0] == "-C" and args[1].startswith("link-arg=/ORDER:@") for args, _ in ordered.values())
+               and all((placed.held, placed.lines) == (1, 1) for _, placed in ordered.values())
+               and names == {windows: "_RNvCs9z_3foo3bar\n", i686: "z_put\n"})
+        expect("a list of another build orders nothing: half of its functions in the map are too few",
+               refused(lambda: ordered_link_args(windows, own_list, own_lines, link_map, where / "form"),
+                       "1 of its 2 line(s)"))
         link_map.write_text("z_other\n", encoding="utf-8")
         expect("a map that names no function of the list, and no map, are refused",
-               refused(lambda: ordered_link_args(windows, own_list, link_map, where), "names no function")
-               and refused(lambda: ordered_link_args(windows, own_list, where / "no.map", where), "wrote no map"))
+               refused(lambda: ordered_link_args(windows, own_list, own_lines, link_map, where), "names no function")
+               and refused(lambda: ordered_link_args(windows, own_list, own_lines, where / "no.map", where),
+                           "wrote no map"))
         asked_plan: list[tuple[list[str], dict]] = []
 
         def planner(rc: int, writes: str | None):
@@ -1315,7 +1511,88 @@ def selftest() -> int:
                built_library("\n".join(["noise", json.dumps(other), json.dumps(artifact)]), "pinned")
                == pathlib.Path("/t/libpinned.so")
                and refused(lambda: built_library(json.dumps(other), "pinned"), "0 shared libraries"))
-        pinned = LibraryCrate(where / "Cargo.toml", "pinned-lib", "pinned", "abi", {})
+        pinned = LibraryCrate(where / "Cargo.toml", "pinned-lib", "pinned", "abi", {"packages": []})
+        (where / "Cargo.toml").write_text("[profile.release]\nlto = \"fat\"\n", encoding="utf-8")
+        (where / "Cargo.lock").write_text("", encoding="utf-8")
+        rustc = "release: 1.97.0\ncommit-hash: abc\nLLVM version: 21\n"
+        features, limits, named = ["--features", "abi/peer"], ["WZ_LIMIT_A=1"], list(EXTRA_CONFIGS)
+        profdata = where / "record" / "lib.profdata"
+        profdata.parent.mkdir()
+        profdata.write_bytes(b"counts")
+        (profdata.parent / library_profile.SCENES).write_text("scenes", encoding="utf-8")
+        import pico_windows_package
+
+        of_build = library_profile.key_of(
+            metadata={}, graph=[], lock="", rustc=rustc, target=linux,
+            build=pico_windows_package.build_digest({"features": ["peer"], "env": {"WZ_LIMIT_A": "1"}}),
+            configs={**{name: (CRATES / ".cargo" / f"{name}.toml").read_text("utf-8")
+                        for name in (NOSTD_CONFIG.stem, *EXTRA_CONFIGS)},
+                     "the workspace's profiles": '[profile.release]\nlto = "fat"'},
+            scenes=b"scenes", profdata=b"counts")
+        profdata.with_suffix(".json").write_text(library_profile.key_text(of_build), encoding="utf-8")
+
+        def recorded(*, target: str = linux, args: list[str] = features, env: list[str] = limits,
+                     configs: list[str] = named, compiler: str = rustc) -> pathlib.Path:
+            return record_config(pinned, target, [], args, env, configs, profdata, where / "form", compiler)
+
+        by_record = recorded()
+        expect("a record of the build is named to it by a configuration of the target's flags",
+               "profile-use=" in by_record.read_text("utf-8") and by_record.parent == where / "form")
+        expect("a record of other features, limits, configurations or another compiler is refused by what moved",
+               refused(lambda: recorded(args=["--features", "abi/peer,abi/scout"]), "build: ")
+               and refused(lambda: recorded(env=["WZ_LIMIT_A=2"]), "build: ")
+               and refused(lambda: recorded(configs=named[1:]), f"configs: went: {named[0]}")
+               and refused(lambda: recorded(compiler=rustc.replace("abc", "abd")), "toolchain: "))
+        expect("a record is refused to a Windows library, and one that is not there to any",
+               refused(lambda: recorded(target=windows), "reading on Windows")
+               and refused(lambda: record_config(pinned, linux, [], features, limits, named, where / "no.profdata",
+                                                 where / "form", rustc), "is not whole"))
+        built = Resolution(pinned, {}, features, limits, ["--features", "pinned-dep/peer"], [], where / "made", None,
+                           where / "ship.toml")
+        made = where / "records" / "x.profdata"
+        made.parent.mkdir()
+        asked: list[list[str]] = []
+        given: list[tuple] = []
+
+        def counting(cmd, **_kw):
+            asked.append(cmd)
+            product = where / "libpinned.so"
+            product.write_bytes(b"instrumented")
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({**artifact, "filenames": [str(product)]}))
+
+        def counts_of(library, include, scenes, work, profdata) -> bytes:
+            given.append((library.read_bytes(), library.parent == work, include.parent == work,
+                          [scene.name for scene in scenes], profdata))
+            return b"merged"
+
+        def making(record: pathlib.Path = made, *, target: str = linux, host: str = linux, runner=counting) -> bool:
+            make_record(built, target, record, [], release_form=True, host=host, profdata=where / "llvm-profdata",
+                        rustc=rustc, recorder=counts_of, headers=lambda include: include.mkdir(), runner=runner)
+            return True
+
+        expect("a record is refused to a Windows library, to another host's, by a name that is none and without a "
+               "list of scenes beside it, and nothing is built",
+               refused(lambda: making(target=windows, host=windows), "reading on Windows")
+               and refused(lambda: making(host="aarch64-unknown-linux-gnu"), "and this one is aarch64")
+               and refused(lambda: making(made.with_suffix(".bin")), "is no record")
+               and refused(making, "no list of scenes") and asked == [])
+        (made.parent / library_profile.SCENES).write_text(
+            '[[scene]]\nname = "a"\noperation = "put"\ntransport = "tcp"\nsize = 24\npeers = 2\ncount = 1\n',
+            encoding="utf-8")
+        expect("an instrumented library that does not build leaves no record",
+               refused(lambda: making(runner=lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 101, "")),
+                       "did not build (101)") and not made.exists())
+        expect("a record is made of the library as its release is compiled, laid out by no plan and with its runs "
+               "counted, by the scenes beside it",
+               making() and len(asked) == 1 and str(where / "made" / "record" / "counted.toml") in asked[0]
+               and "profile-generate" in (where / "made" / "record" / "counted.toml").read_text("utf-8")
+               and str(where / "ship.toml") in asked[0] and not any(RUN_TEXT in word for word in asked[0])
+               and given == [(b"instrumented", True, True, ["a"], where / "llvm-profdata")]
+               and made.read_bytes() == b"merged")
+        expect("the record made is held by the release it is of, and refused by another",
+               record_config(pinned, linux, [], features, limits, named, made, where / "form", rustc).is_file()
+               and refused(lambda: record_config(pinned, linux, [], features, ["WZ_LIMIT_A=2"], named, made,
+                                                 where / "form", rustc), "build: "))
         failed: list[list[str]] = []
 
         def failing(cmd, **_kw):
@@ -1337,6 +1614,13 @@ def selftest() -> int:
                and failed == [release_command(where / "Cargo.toml", "pinned-lib", linux, ["--features", "abi/peer"],
                                               where / "form", without=[PACKED_RELOCS, RUN_TEXT],
                                               target_dir=where / "t", message_format="json-render-diagnostics")])
+
+        failed.clear()
+        expect("the first link a plan is traced on is compiled by the build's record, and by none where it is "
+               "another target's",
+               refused(lambda: plan_of_build(pinned, linux, [], [], {}, {}, where / "form", (), {}, host=linux,
+                                             record=by_record, runner=failing, which=has), "did not build")
+               and str(by_record) in failed[0])
 
     def linked(*sections: str, tags: tuple[str, ...] = ("GLIBC_2.17",)) -> bytes:
         names = b"\0libc.so.6\0"
@@ -1536,6 +1820,8 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description="The build of a pinning repository's pico C library (module doc).")
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--print", action="store_true")
+    mode.add_argument("--record-profile", type=pathlib.Path, metavar="RECORD",
+                      help="BUILD the library with its runs counted, run the scenes against it and write its record")
     mode.add_argument("--check", nargs="?", const="", metavar=":|REV:")
     mode.add_argument("--form-of", type=pathlib.Path, metavar="LIBRARY")
     mode.add_argument("--selftest", action="store_true")
@@ -1550,6 +1836,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--without", action="append", default=[], metavar="NAME")
     ap.add_argument("--run-text", type=pathlib.Path, metavar="LIST",
                     help="the repository's own list the package is laid out by; nothing is built")
+    ap.add_argument("--profile-record", type=pathlib.Path, metavar="RECORD",
+                    help="the .profdata the library is compiled by, its key beside it (library_profile.py)")
     ap.add_argument("presets", nargs="*", type=pathlib.Path)
     args = ap.parse_args(argv)
     if args.selftest:
@@ -1567,9 +1855,22 @@ def main(argv: list[str]) -> int:
             print(f"  capi-library-build REFUSED: {err}", file=sys.stderr)
             return 2
     if not (args.manifest_path and args.crate and args.target and args.presets):
-        ap.error("--print takes --manifest-path, --crate, --target and one preset or more")
-    if (args.without or args.run_text) and not args.release_form:
-        ap.error("--without and --run-text change --release-form, which is not given")
+        ap.error("--print and --record-profile take --manifest-path, --crate, --target and one preset or more")
+    if args.record_profile is not None and (args.run_text or args.profile_record):
+        ap.error("--record-profile builds a library laid out by no plan and compiled by no record")
+    if (args.without or args.run_text or args.profile_record) and not args.release_form:
+        ap.error("--without, --run-text and --profile-record change --release-form, which is not given")
+    if args.record_profile is not None:
+        try:
+            built = resolution(args.manifest_path.resolve(), args.crate, args.target,
+                               [p.resolve() for p in args.presets], os.environ)
+            make_record(built, args.target, args.record_profile.resolve(), args.with_config,
+                        release_form=args.release_form, without=args.without)
+        except (Refusal, build_normalization.NormalizationError, OSError) as err:
+            print(f"  capi-library-build REFUSED: {err}", file=sys.stderr)
+            return 2
+        print(f"  capi-library-build OK: {args.record_profile} is the record of {args.crate} for {args.target}")
+        return 0
     with contextlib.suppress(Refusal):
         if args.release_form and args.run_text is None and RUN_TEXT in form_items(args.target, args.without):
             print(f"capi-library-build: --release-form with no --run-text BUILDS: the library's first link, traced "
@@ -1579,7 +1880,8 @@ def main(argv: list[str]) -> int:
         cmd, env_lines = resolve(args.manifest_path.resolve(), args.crate, args.target,
                                  [p.resolve() for p in args.presets], args.with_config,
                                  release_form=args.release_form, without=args.without,
-                                 run_text_list=args.run_text.resolve() if args.run_text else None)
+                                 run_text_list=args.run_text.resolve() if args.run_text else None,
+                                 profile_record=args.profile_record.resolve() if args.profile_record else None)
     except (Refusal, build_normalization.NormalizationError, OSError) as err:
         print(f"  capi-library-build REFUSED: {err}", file=sys.stderr)
         return 2

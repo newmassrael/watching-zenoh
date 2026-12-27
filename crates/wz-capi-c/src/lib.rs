@@ -56,6 +56,9 @@
 // being enforced.
 #![allow(non_camel_case_types)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // The pico ABI's files this library compiles for its doors name `alloc`, as a library without
 // `std` does.
 #[cfg(feature = "transfer-endpoint")]
@@ -119,6 +122,9 @@ pub mod abi;
 // The gravestone test's registry of every owned type and of its null and drop doors.
 #[cfg(test)]
 mod owned_rows;
+// The values a refused call takes, by the doors that refuse.
+#[cfg(test)]
+mod refused_moves;
 // WHERE each footprint in `abi` comes from, as data rather than as a comment.
 // Separate module because the two answer different questions and rot at
 // different rates: `abi` is the layout, this is its provenance, and only the

@@ -459,10 +459,11 @@ fn looks(engine: &IpEngine) -> usize {
 
 /// A filter's answer read off what its peers declared is kept for the puts after it until a face's
 /// tables are written: a stream of puts searches the declarations no more, as zenoh-pico's filter
-/// keeps its state between the declarations that move it. A declaration that arrives writes the
-/// faces' tables, and the hold that wrote them reads the filters' answers again as it lets the
-/// session go, where a put that finds the session held reads them too (the CONTROL that the count
-/// sees a search); the puts after it keep that answer and search nothing.
+/// keeps its state between the declarations that move it. A declaration that arrives opens each
+/// filter its key meets, and none reads the declarations for it, but in a build that may route. The retraction of one that met
+/// several filters says of none of them whether another declaration holds it open, so the hold that
+/// wrote it reads their answers again as it lets the session go (the CONTROL that the count sees a
+/// search); the puts after it keep that answer and search nothing.
 #[test]
 fn a_write_filters_answer_is_kept_until_a_face_is_written() {
     each_seed(|seed| {
@@ -492,14 +493,25 @@ fn a_write_filters_answer_is_kept_until_a_face_is_written() {
         assert_eq!(looks(&engine), before, "no search while no face is written");
 
         let before = looks(&engine);
-        router.send(Command::DeclareSubscriber(2, "other/**"));
+        router.send(Command::DeclareSubscriber(2, "**"));
         sim.reads_until(&engine, "the other filter to open", || {
             !engine.write_filter_active(other)
+        });
+        // A build that may route reads the router's tables for both filters at each declaration.
+        let searched = if cfg!(feature = "router") { 2 } else { 0 };
+        assert_eq!(
+            looks(&engine) - before,
+            searched,
+            "a declaration opens what it meets with no search"
+        );
+        router.send(Command::PushThenUndeclareSubscriber(2, "demo/none", b"v"));
+        sim.reads_until(&engine, "the other filter to shut", || {
+            engine.write_filter_active(other)
         });
         let read_again = looks(&engine);
         assert!(
             read_again > before,
-            "CONTROL: a face was written since the answer was read, so it is read again"
+            "CONTROL: a declaration two filters met went, so they are read again"
         );
         for _ in 0..10 {
             assert_eq!(
@@ -761,7 +773,7 @@ fn a_way_withdrawn_is_stated_again_and_planned_by_the_next_bare_put() {
         assert_eq!(put(), FilteredPut::Sent(Ok(0)), "stated again");
         assert_eq!(
             engine.plan_state(filter),
-            (true, true, Some(true)),
+            (true, true),
             "and planned by the put"
         );
         #[cfg(wz_prepared_puts)]
@@ -1003,8 +1015,8 @@ fn a_bare_put_moves_nothing_its_plan_stands_on() {
         assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         assert_eq!(
             engine.plan_state(filter),
-            (true, true, Some(true)),
-            "(the way keeps a head, the first put planned it, the head names the key)"
+            (true, true),
+            "(the way is kept, the first put planned it)"
         );
         let before = engine.epoch_parts();
         for _ in 0..3 {
@@ -1017,7 +1029,7 @@ fn a_bare_put_moves_nothing_its_plan_stands_on() {
         );
         assert_eq!(
             engine.plan_state(filter),
-            (true, true, Some(true)),
+            (true, true),
             "the plan stands after the puts"
         );
     });
@@ -1086,7 +1098,7 @@ fn the_sessions_own_token_judges_no_write_again_and_keeps_the_put() {
 /// names its key once and is kept again. CONTROL: a
 /// peer's declaration, which a plan stands on (`PlanInputs`), forgets it, and the put after it
 /// names its key and plans again. Turned red by a walk of the words that forgets the plans when
-/// any of its inputs moved (`Declarations::publish_verdicts_at`), not only those a plan stands on.
+/// any of its inputs moved (`Declarations::write_verdicts_at`), not only those a plan stands on.
 #[test]
 fn a_hold_that_moves_nothing_a_plan_stands_on_keeps_the_plan() {
     each_seed(|seed| {
@@ -1097,7 +1109,7 @@ fn a_hold_that_moves_nothing_a_plan_stands_on_keeps_the_plan() {
         assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
         assert_eq!(
             engine.plan_state(filter),
-            (true, true, Some(true)),
+            (true, true),
             "CONTROL: the first put planned its way"
         );
         let before = engine.epoch_parts();
@@ -1120,7 +1132,7 @@ fn a_hold_that_moves_nothing_a_plan_stands_on_keeps_the_plan() {
         );
         assert_eq!(
             engine.plan_state(filter),
-            (true, !cfg!(wz_prepared_puts), Some(true)),
+            (true, !cfg!(wz_prepared_puts)),
             "a plan stands past another filter's declaration and undeclaration, a put kept does not"
         );
         let named = namings(&engine);
@@ -1130,7 +1142,7 @@ fn a_hold_that_moves_nothing_a_plan_stands_on_keeps_the_plan() {
             usize::from(cfg!(wz_prepared_puts)),
             "written from the plan, its key named no more, or named once to be kept again"
         );
-        assert_eq!(engine.plan_state(filter), (true, true, Some(true)));
+        assert_eq!(engine.plan_state(filter), (true, true));
 
         let written = before.1;
         router.send(Command::DeclareSubscriber(2, "demo/x"));
@@ -1148,7 +1160,7 @@ fn a_hold_that_moves_nothing_a_plan_stands_on_keeps_the_plan() {
             1,
             "CONTROL: the put after it names its key, and plans again"
         );
-        assert_eq!(engine.plan_state(filter), (true, true, Some(true)));
+        assert_eq!(engine.plan_state(filter), (true, true));
         sim.reads_until(&engine, "the router to receive every put", || {
             router.seen(|s| s.pushes) == 3
         });
@@ -1541,7 +1553,7 @@ fn a_namespaced_sessions_bare_puts_are_never_sent_as_prepared() {
 /// session. One row a kind of write, each made through the engine as a program makes it. Turned
 /// red by a kind whose write moves none of the counts a plan stands on (`PlanInputs`: the faces'
 /// links, their peers' declarations, the session's own subscribers), or by a let-go of such a hold
-/// that leaves the prepared puts kept (`Declarations::publish_verdicts_at`).
+/// that leaves the prepared puts kept (`Declarations::write_verdicts_at`).
 #[cfg(wz_prepared_puts)]
 #[test]
 fn every_write_of_a_table_a_prepared_put_reads_makes_it_stale() {
@@ -1639,7 +1651,7 @@ fn every_write_of_a_table_a_prepared_put_reads_makes_it_stale() {
 /// forgotten with the put prepared from it as that hold lets go, so the next bare put is neither
 /// sent as prepared nor from the plan. A put decided under the same hold after the write does not
 /// compile: a decision reads only a take that has read and written nothing (`Fresh`). Turned red
-/// by a let-go of a hold that wrote that leaves the plan (`Declarations::publish_verdicts_at`'s
+/// by a let-go of a hold that wrote that leaves the plan (`Declarations::write_verdicts_at`'s
 /// `forget`) or the prepared put (`HeldPuts::forget_all`).
 #[cfg(wz_prepared_puts)]
 #[test]
@@ -2706,6 +2718,7 @@ fn filter_asking(engine: &IpEngine, key: &'static str, aggregate: Option<bool>) 
 /// reads every filter by intersection (`Peers::declares_asked`), a session whose filters do not
 /// read its policy (`Declarations::peers`), or a peer's tables that do not take a stamped answer for
 /// one (`RemoteDeclPeer::interest_named`).
+#[cfg(feature = "declare")]
 #[test]
 fn an_aggregated_filter_is_opened_by_a_declaration_on_its_own_key_alone_under_equals() {
     each_seed(|seed| {
@@ -2794,6 +2807,49 @@ fn a_peer_that_answers_no_interest_opens_an_aggregated_filter_by_a_wider_key_und
         sim.reads_until(&engine, "the router to receive the put", || {
             router.seen(|s| s.pushes) == 1
         });
+    });
+}
+
+/// The first declaration by which a peer answers an Interest has every filter read again, whatever key
+/// it names: one that asked for an aggregated answer, which the peer's wider key opened as a pushed
+/// one, is shut under `equals`. The CONTROL is that filter open before it, and the filter beside it
+/// on the wider key, which stays open. Compiled as the test above is, so the stand-in answered none
+/// before. Turned red by a peer learnt to answer Interests that leaves the filters the key does not
+/// meet their answers (`Watches::unread` where `RemoteDeclPeer::interest_named`).
+#[cfg(all(feature = "declare", not(wz_interest_answer)))]
+#[test]
+fn a_peers_first_answer_has_an_aggregated_filter_read_again() {
+    each_seed(|seed| {
+        use wz_session_core::policy::AggregateFilterMatch;
+
+        let sim = Sim::new(seed);
+        let (router, engine) = open_matching_aggregates_by(&sim, AggregateFilterMatch::Equals);
+        let aggregated = filter_asking(&engine, "demo/agg/a", Some(true));
+        let beside = filter_asking(&engine, "demo/agg/b", None);
+        let answered = filter_asking(&engine, "demo/answered", None);
+        let asked = || {
+            router.seen(|s| {
+                s.interest_ids
+                    .iter()
+                    .copied()
+                    .find(|&id| id != wz_session_core::extbound::INITIAL_INTEREST_ID)
+            })
+        };
+        sim.reads_until(&engine, "the router to see the filter's Interest", || {
+            asked().is_some()
+        });
+        router.send(Command::DeclareSubscriber(7, "demo/agg/**"));
+        sim.reads_until(&engine, "the pushed subscriber to open both", || {
+            !engine.write_filter_active(beside)
+        });
+        assert!(!engine.write_filter_active(aggregated), "CONTROL");
+        let interest = asked().expect("the filter's Interest arrived");
+        router.send(Command::AnswerSubscriber(interest, 8, "demo/answered"));
+        sim.reads_until(&engine, "the answer to open its own filter", || {
+            !engine.write_filter_active(answered)
+        });
+        assert!(engine.write_filter_active(aggregated));
+        assert!(!engine.write_filter_active(beside), "CONTROL");
     });
 }
 
@@ -3079,7 +3135,7 @@ mod searches {
     /// go, before it let the lock go, so the put, which reads the slot after, finds none and takes
     /// the session rather than send what was prepared before the write. Turned red by a prepared
     /// put forgotten after the lock is let go of, or not at all, by a hold of another thread
-    /// (`Declarations::publish_verdicts_at`).
+    /// (`Declarations::write_verdicts_at`).
     #[test]
     fn a_put_after_another_threads_hold_that_wrote_takes_the_session() {
         every_schedule(|sim| {

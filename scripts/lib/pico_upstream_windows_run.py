@@ -107,7 +107,10 @@ a DLL's global held, and the fuzzer ran with no finding.
 `--run-perf` is the pico ABI performance matrix of the width `--width` names (docs/pico-perf-matrix.md
 section 6) as a measured lane, on a measurement machine alone (`only_on = ["measure"]`): the package of
 zenoh-pico's preset and the same build with `udp-listen` (`pico_windows_package.py --build OUT --preset
-zenoh-pico [--with udp-listen]`), the plan of the run made from the two where they were built (`perf_matrix.py
+zenoh-pico [--with udp-listen]`), each DLL laid out by the plan of its build that `bx --command
+pico-windows-plans` made on a Linux machine and bx sends as the declared input `windows-plans` (every other
+package made here keeps its first link's order, `--first-link`: it is tested or its sizes read, and nothing
+ships it), the plan of the run made from the two where they were built (`perf_matrix.py
 windows-plan`), the pinning of the two sides the runner reads off the idle cores (`perf_matrix.ps1 -Mode
 idle-cpus`), the runner's build and run of the matrix (`-Mode all -Sequential`, arm P zenoh-pico from an archive
 of the pinned tree, so the checkout is not written), and the gate over its result (`perf_matrix.py --gate
@@ -179,6 +182,9 @@ PROFILE_FILE = "WZ_PICO_PROFILE_FILE"
 #: build with the udp/ listener its udp cells run on, which the preset has not (docs/pico-perf-matrix.md section 1).
 PERF_PRESET = ("--preset", "zenoh-pico")
 PERF_UDP = (*PERF_PRESET, "--with", "udp-listen")
+#: What makes the plans of those two builds, a command of bx.toml, and where it leaves them in the tree.
+PERF_PLANS_COMMAND = "pico-windows-plans"
+PERF_PLANS = ROOT / "build" / PERF_PLANS_COMMAND
 PERF_MATRIX = ROOT / "scripts" / "host-bench" / "perf_matrix.py"
 PERF_RUNNER = ROOT / "scripts" / "host-bench" / "windows" / "perf_matrix.ps1"
 PERF_PROBE = ROOT / "scripts" / "host-bench" / "perf_probe.c"
@@ -375,12 +381,20 @@ def no_profile_file(env: dict, mode: str) -> None:
                       "the profile is the one --profile, WZ_FUZZ_PROFILE or the run that built the programs named")
 
 
-def built_package(python: pathlib.Path, env: dict, directory: pathlib.Path, profile: tuple[str, str], arch: str,
-                  form: str = "single") -> pathlib.Path:
+def layout_words(form: str, plan: pathlib.Path | None) -> list:
+    """How the DLL of a package of `form` is laid out, as `--build` is told: by `plan`, or, for a package this run
+    makes and nothing ships, in its first link's order. The split form is told nothing."""
+    if form != "single":
+        return []
+    return ["--first-link"] if plan is None else ["--plan", plan]
+
+
+def built_package(python: pathlib.Path, env: dict, directory: pathlib.Path, profile: tuple[str, ...], arch: str,
+                  form: str = "single", plan: pathlib.Path | None = None) -> pathlib.Path:
     """The package of `profile` (`package_profile`'s option and value) for `arch` in `form`, built in
-    `directory`, which then holds nothing else."""
+    `directory`, which then holds nothing else, its DLL laid out by `plan` (`layout_words`)."""
     if call([python, LIB / "pico_windows_package.py", "--build", emptied(directory), *profile, "--arch", arch,
-             "--form", form, *LICENSING], env) != 0:
+             "--form", form, *layout_words(form, plan), *LICENSING], env) != 0:
         raise Refusal(f"the package of {profile[1]} did not build")
     said = subprocess.run([str(a) for a in source_command(False)], cwd=ROOT, env=env, stdout=subprocess.PIPE,
                           text=True, encoding="utf-8").stdout
@@ -658,6 +672,18 @@ def gate_command(python: pathlib.Path, result: pathlib.Path) -> list:
     return [python, PERF_MATRIX, "--gate", result, "--measured-lane", "--without-external"]
 
 
+def perf_plans(directory: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
+    """The plans in `directory` the DLLs of the two packages of a run of the matrix are laid out by: the preset's,
+    and its udp build's. A figure of a DLL in its linker's order is none of the package's, so a run without them
+    is refused."""
+    plans = directory / "zenoh-pico.json", directory / "zenoh-pico-udp-listen.json"
+    lacking = [str(plan) for plan in plans if not plan.is_file()]
+    if lacking:
+        raise Refusal(f"no {' and no '.join(lacking)}: `bx --command {PERF_PLANS_COMMAND}` makes the plans the packages' "
+                      "DLLs are laid out by, of this tree, on a Linux machine")
+    return plans
+
+
 def run_perf(out: pathlib.Path, width: str) -> int:
     """`--run-perf`: the gate's status over the run of the matrix, or a refusal before it."""
     arch = perf_width(os.environ, width)
@@ -666,11 +692,12 @@ def run_perf(out: pathlib.Path, width: str) -> int:
         raise Refusal("WZ_PICO_PROGRAMS names programs, and a run of the matrix runs its own probe")
     if sys.platform != "win32":
         raise Refusal("the run builds Windows packages and measures their DLLs: a Windows host makes it")
+    plan, udp_plan = perf_plans(PERF_PLANS)
     report, work = emptied(out / "report"), emptied(out / "work")
     python, env = build_environment(out, sizes=True)
     report_into(report, env)
-    package = built_package(python, env, out / "package", PERF_PRESET, arch)
-    udp = built_package(python, env, out / "package-udp", PERF_UDP, arch)
+    package = built_package(python, env, out / "package", PERF_PRESET, arch, plan=plan)
+    udp = built_package(python, env, out / "package-udp", PERF_UDP, arch, plan=udp_plan)
     pico = pico_archive(out)
     asked = powershell(PERF_RUNNER, "-Mode", "idle-cpus")
     print(f"  pico-upstream-windows: {shlex.join(map(str, asked))}", flush=True)
@@ -1120,6 +1147,36 @@ def selftest() -> int:
     expect("the run is judged as a measured lane's, without arm X, which the runner does not run",
            gate_command(py, pathlib.Path("r.json"))[1:]
            == [PERF_MATRIX, "--gate", pathlib.Path("r.json"), "--measured-lane", "--without-external"])
+    expect("a package laid out by a plan is told it, one of no plan keeps its first link's order, and the split form "
+           "is told nothing",
+           layout_words("single", pathlib.Path("p.json")) == ["--plan", pathlib.Path("p.json")]
+           and layout_words("single", None) == ["--first-link"] and layout_words("split", None) == [])
+    with tempfile.TemporaryDirectory() as tmp:
+        plans = pathlib.Path(tmp)
+        (plans / "zenoh-pico.json").write_text("{}", encoding="utf-8")
+        try:
+            perf_plans(plans)
+            expect("a run of the matrix with one of its two plans is refused", False)
+        except Refusal as err:
+            expect("a run of the matrix with one of its two plans is refused, naming the other and what makes them",
+                   "zenoh-pico-udp-listen.json" in str(err) and PERF_PLANS_COMMAND in str(err)
+                   and "zenoh-pico.json" not in str(err), err)
+        (plans / "zenoh-pico-udp-listen.json").write_text("{}", encoding="utf-8")
+        expect("a run of the matrix takes the preset's plan and its udp build's",
+               [plan.name for plan in perf_plans(plans)] == ["zenoh-pico.json", "zenoh-pico-udp-listen.json"])
+        made_by = declared.get(PERF_PLANS_COMMAND, {})
+        packager = "python3 scripts/lib/pico_windows_package.py --plan"
+        place = PERF_PLANS.relative_to(ROOT).as_posix()
+        carried = re.search(r'^name = "windows-plans"\npaths = \["([^"]*)"\]$', (ROOT / "bx.toml").read_text(encoding="utf-8"),
+                            re.MULTILINE)
+        expect("bx.toml makes the two plans on Linux with the tracer, brings them back, and sends them to both widths' "
+               "runs",
+               made_by.get("run") == " && ".join(f"{packager} {place}/{name} {shlex.join(build)}" for name, build in
+                                                 (("zenoh-pico.json", PERF_PRESET), ("zenoh-pico-udp-listen.json", PERF_UDP)))
+               and '"callgrind_annotate"' in made_by.get("needs", "") and made_by.get("artifacts") == f'["{place}/*.json"]'
+               and "platform" not in made_by and carried is not None and carried[1] == f"{place}/*.json"
+               and all(declared.get(f"pico-perf-windows-{arch}", {}).get("untracked_inputs") == '["windows-plans"]'
+                       for arch in ARCHES), (made_by, carried and carried[1]))
     expect("arm W is zenoh-pico's preset, and its udp cells the same build with the udp/ listener alone",
            PERF_PRESET == ("--preset", "zenoh-pico") and PERF_UDP == (*PERF_PRESET, "--with", "udp-listen"))
     with tempfile.TemporaryDirectory() as tmp:

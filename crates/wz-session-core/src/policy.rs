@@ -40,8 +40,6 @@
 //! `scripts/lib/wz_config.py --check` fails when a crate reads a `WZ_POLICY_*` itself, so the
 //! value a policy has is decided in one place.
 
-use core::num::NonZeroU64;
-
 use crate::policy_binding::in_build;
 
 #[path = "policy_generated.rs"]
@@ -113,29 +111,24 @@ impl InterestForm {
 }
 
 /// How a session writes the Request of a query it asks, read off its policy where the Request is
-/// written: whether the Request carries the target its asker states (`request-target`) and how
-/// it numbers the consolidation mode (`consolidation-numbering`). The form is the writing
-/// session's, not the query's: every query a session asks goes in one form.
+/// written: whether the Request carries the target its asker states (`request-target`). The form is
+/// the writing session's, not the query's: every query a session asks goes in one form.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct QueryForm {
     /// Whether a Request carries its asker's target.
     pub target: RequestTarget,
-    /// How a Request numbers its consolidation mode.
-    pub numbering: ConsolidationNumbering,
 }
 
 impl QueryForm {
     /// The form of a session at the build's defaults, zenoh-pico's.
     pub const DEFAULT: Self = Self {
         target: <RequestTarget as crate::policy_binding::PolicyValue>::DEFAULT,
-        numbering: <ConsolidationNumbering as crate::policy_binding::PolicyValue>::DEFAULT,
     };
 
     /// The form `policy` states.
     pub const fn of(policy: &SessionPolicy) -> Self {
         Self {
             target: policy.request_target(),
-            numbering: policy.consolidation_numbering(),
         }
     }
 
@@ -175,6 +168,11 @@ impl SendWithoutLink {
     /// ([`Self::refuses_unlinked`]): the build's domain holds `refuse`.
     pub const MAY_REFUSE_UNLINKED: bool =
         <Self as crate::policy_binding::PolicyValue>::DOMAIN.contains_index(Self::Refuse as usize);
+
+    /// Whether a session of this build may answer a write no link took as sent: the build's domain
+    /// holds `accept`.
+    pub const MAY_ACCEPT_UNLINKED: bool =
+        <Self as crate::policy_binding::PolicyValue>::DOMAIN.contains_index(Self::Accept as usize);
 }
 
 impl SnResolution {
@@ -222,73 +220,6 @@ impl SnResolution {
         Self::WIDTHS
             .into_iter()
             .find(|width| width.zenoh_name() == text)
-    }
-}
-
-impl LeaseExpiry {
-    /// The millisecond at which the lease of a peer loses it under this rule, when nothing more is
-    /// heard from it: it was last heard in the millisecond `heard_ms`, at or after the open at
-    /// `open_ms` (`u64::MAX` for the instant before the clock's first), and it is held to
-    /// `lease_ms`. A receipt since only moves it later, so a host
-    /// holds it as the lease's due and reads it anew when that due comes; a receipt stamps its
-    /// time under either rule, so the receive path reads none.
-    ///
-    /// Under `after-last-receipt` a whole lease after the end of the millisecond it was heard in,
-    /// as zenoh's tracker expires a link it has read nothing on for the lease.
-    ///
-    /// Under `once-a-lease` the judgments fall a lease apart from the open, as zenoh-pico's lease
-    /// task wakes a lease after each of its turns
-    /// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
-    /// `_z_fut_fn_result_t _zp_unicast_lease_task_fn(void *ztu_arg, _z_executor_t *executor) {`):
-    /// a judgment keeps a peer heard after the one before it, as that task keeps one whose receive
-    /// marked it since its last turn (`if (curr_peer->common._received) {`), and the next loses
-    /// it. So the peer is lost a lease after the first judgment at or after its last receipt, and
-    /// the judgments that keep it need no turn of their own. A receipt in the judgment's own
-    /// millisecond counts for that judgment and not the next, as one the task's turn found marked:
-    /// whether it came before or after the turn within that millisecond is the race zenoh-pico's
-    /// own mark and turn run. The open stands for the judgment before the first, so a peer heard
-    /// only there is lost at the first, as zenoh-pico's first turn right after the open clears the
-    /// mark its handshake left. A lease of zero, which the wire carries, is judged each millisecond.
-    pub fn lost_at(self, open_ms: u64, heard_ms: u64, lease_ms: u64) -> u64 {
-        match in_build(self) {
-            Self::AfterLastReceipt => crate::dues::deadline_after(heard_ms, lease_ms),
-            Self::OnceALease => {
-                let lease = NonZeroU64::new(lease_ms).unwrap_or(NonZeroU64::MIN);
-                // How far into its lease the last receipt came, counted from the millisecond after
-                // a judgment, so that one at a judgment is the last of the lease it ends.
-                let last = lease.get().wrapping_sub(1);
-                let into = heard_ms.wrapping_sub(open_ms).wrapping_add(last) % lease;
-                // The judgment that keeps it, then the one that loses it. The first passes the
-                // clock's last count only under a lease near that count, and the sum is then still
-                // past every reading.
-                heard_ms
-                    .wrapping_add(last.wrapping_sub(into))
-                    .saturating_add(lease.get())
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-impl LeaseExpiry {
-    /// What a test of a machine built under the build's default rule expects of it: the one the
-    /// default names. A build that serves zenoh-pico alone holds `once-a-lease` alone.
-    pub(crate) fn of_the_build<T>(after_last_receipt: T, once_a_lease: T) -> T {
-        match <Self as crate::policy_binding::PolicyValue>::DEFAULT {
-            Self::AfterLastReceipt => after_last_receipt,
-            Self::OnceALease => once_a_lease,
-        }
-    }
-
-    /// When a peer last heard at `heard_ms` is lost under the build's default rule, its
-    /// transport open at `open_ms` and its lease `lease_ms`: apart from the rule's own
-    /// arithmetic, walking from judgment to judgment.
-    pub(crate) fn lapse_ms(open_ms: u64, heard_ms: u64, lease_ms: u64) -> u64 {
-        let mut judged_ms = open_ms;
-        while judged_ms < heard_ms {
-            judged_ms += lease_ms;
-        }
-        Self::of_the_build(heard_ms + 1 + lease_ms, judged_ms + lease_ms)
     }
 }
 
@@ -879,7 +810,6 @@ mod tests {
         carried!(ExtBodyRules, "carries-ext-body-rules");
         carried!(TlsMaterialAtLink, "carries-tls-material-at-link");
         carried!(TlsEmptyRootsRefused, "carries-tls-empty-roots-refused");
-        carried!(CloseTellsPeers, "carries-close-tells-peers");
         carried!(
             InitialFinalEveryPeerLink,
             "carries-initial-final-every-peer-link"
@@ -934,59 +864,32 @@ mod tests {
         }
         zenoh_rule!(JoinSnResolution, Own, Default);
         zenoh_rule!(OpenInitialSn, Zero, ZidHash);
-        zenoh_rule!(LinkLease, DiallerAdopts, Peers);
         zenoh_rule!(Droppable, CongestionControl, BestEffortOrDrop);
-        zenoh_rule!(FragmentFirstAfterGap, Drop, Restart);
-        zenoh_rule!(StaleSnChain, End, Keep);
-        zenoh_rule!(ReplyExtChain, Refuse, ReadPast);
+        zenoh_rule!(FragmentFirstAfterGap, Restart, Drop);
         zenoh_rule!(ReplyErrQos, DataBlock, Query);
         zenoh_rule!(UnwritableReply, Refuse, AnswerErr);
         zenoh_rule!(RequestTarget, Carry, Omit);
-        zenoh_rule!(ConsolidationNumbering, NoneAtZero, AutoAtZero);
         zenoh_rule!(LivelinessInterestQos, Omit, Carry);
         zenoh_rule!(InitialPushRemote, AnyRole, NorthBoundPeer);
     }
 
-    /// A session's query form is its `request-target` and its `consolidation-numbering`: the
-    /// default carries the asker's target as its policy's default says, and numbers `none` 0;
-    /// zenoh's numbers the default 0 where the build carries the capability. Turned red by a form
-    /// that reads another policy, or a default that numbers as zenoh.
+    /// A session's query form is its `request-target`: the default carries the asker's target as
+    /// its policy's default says. Turned red by a form that reads another policy.
     #[test]
-    fn a_query_form_is_the_target_and_numbering_its_policy_states() {
+    fn a_query_form_is_the_target_its_policy_states() {
         let defaults = SessionPolicy::defaults();
         assert_eq!(QueryForm::of(&defaults).target, defaults.request_target());
-        assert_eq!(
-            QueryForm::of(&defaults).numbering,
-            defaults.consolidation_numbering()
-        );
         assert_eq!(QueryForm::of(&defaults), QueryForm::DEFAULT);
         assert_eq!(
             QueryForm::DEFAULT.carries_target(),
             RequestTarget::DEFAULT == RequestTarget::Carry
         );
-        if !ConsolidationNumbering::STATED {
-            assert_eq!(
-                QueryForm::DEFAULT.numbering,
-                ConsolidationNumbering::NoneAtZero,
-                "zenoh-pico's numbers none 0"
-            );
-        }
         if RequestTarget::DOMAIN.contains(RequestTarget::Omit) {
             let mut policy = SessionPolicy::defaults();
             policy
                 .select_request_target(RequestTarget::Omit)
                 .expect("inside the domain");
             assert!(!QueryForm::of(&policy).carries_target());
-        }
-        if ConsolidationNumbering::DOMAIN.contains(ConsolidationNumbering::AutoAtZero) {
-            let mut policy = SessionPolicy::defaults();
-            policy
-                .select_consolidation_numbering(ConsolidationNumbering::AutoAtZero)
-                .expect("inside the domain");
-            assert_eq!(
-                QueryForm::of(&policy).numbering,
-                ConsolidationNumbering::AutoAtZero
-            );
         }
     }
 
@@ -1083,11 +986,11 @@ mod tests {
     /// An ABI that stands in for an original opens its sessions at that original's own value of a
     /// policy (its `original_default` in deploy/wz-config.toml) where the build's environment states
     /// none and the build's domain holds it, and at the build default otherwise; every other policy
-    /// is the build's. zenoh-pico's acceptor keeps what it negotiated (`fixed`, the default),
-    /// zenoh's and zenoh-c's seal it into the cookie (`stateless`). The leg with
+    /// is the build's. zenoh-pico's own value of the cookie is a defect (cell
+    /// `z_open 0 scene-foreign-cookie`), so its sessions open at the default (`drawn`); zenoh's and
+    /// zenoh-c's acceptors seal what they negotiated into the cookie (`stateless`). The leg with
     /// `policy-selection` holds both values, so zenoh's value is read there; the default build
-    /// keeps the default alone. Turned
-    /// red by an `of_original` that ignores its original, or opens at a value outside the domain.
+    /// keeps the default alone. Turned red by an `of_original` that ignores its original, or opens at a value outside the domain.
     #[test]
     fn a_session_of_an_original_opens_at_that_originals_own_values() {
         assert_eq!(
@@ -1165,20 +1068,6 @@ mod tests {
             original_default("lookup-after-loss", Original::ZenohC),
             Some("off")
         );
-        // zenoh-pico lets a get's held replies go unread when its deadline passes; zenoh hands
-        // them before the timeout, and zenoh-c's get is zenoh's.
-        assert_eq!(
-            original_default("held-replies-at-deadline", Original::ZenohPico),
-            None
-        );
-        assert_eq!(
-            original_default("held-replies-at-deadline", Original::Zenoh),
-            Some("deliver")
-        );
-        assert_eq!(
-            original_default("held-replies-at-deadline", Original::ZenohC),
-            Some("deliver")
-        );
         // zenoh-pico sends a key's declaration whenever its program declares the key; zenoh counts
         // one more holder and sends nothing, and zenoh-c's declaration is zenoh's.
         assert_eq!(
@@ -1231,17 +1120,6 @@ mod tests {
             original_default("join-sn-resolution", Original::ZenohC),
             Some("default")
         );
-        // zenoh-pico's dialler adopts the smaller lease and its acceptor keeps its own; zenoh holds
-        // each peer for the lease it advertised, and zenoh-c's links are zenoh's.
-        assert_eq!(original_default("link-lease", Original::ZenohPico), None);
-        assert_eq!(
-            original_default("link-lease", Original::Zenoh),
-            Some("peers")
-        );
-        assert_eq!(
-            original_default("link-lease", Original::ZenohC),
-            Some("peers")
-        );
         // zenoh-pico drops by the congestion control alone; zenoh a best-effort message too, and
         // zenoh-c sends through zenoh's queue.
         assert_eq!(original_default("droppable", Original::ZenohPico), None);
@@ -1267,48 +1145,17 @@ mod tests {
             original_default("initial-push-remote", Original::ZenohC),
             Some("north-bound-peer")
         );
-        // zenoh-pico drops a First after a gap with the open message; zenoh restarts on it, and
-        // zenoh-c opens zenoh's.
-        assert_eq!(
-            original_default("fragment-first-after-gap", Original::ZenohPico),
-            None
-        );
-        assert_eq!(
-            original_default("fragment-first-after-gap", Original::Zenoh),
-            Some("restart")
-        );
-        assert_eq!(
-            original_default("fragment-first-after-gap", Original::ZenohC),
-            Some("restart")
-        );
-        // zenoh-pico ends the message being rejoined on a stale Frame or Fragment; zenoh keeps it,
-        // and zenoh-c opens zenoh's.
-        assert_eq!(
-            original_default("stale-sn-chain", Original::ZenohPico),
-            None
-        );
-        assert_eq!(
-            original_default("stale-sn-chain", Original::Zenoh),
-            Some("keep")
-        );
-        assert_eq!(
-            original_default("stale-sn-chain", Original::ZenohC),
-            Some("keep")
-        );
-        // zenoh-pico refuses a Reply for any extension it carries; zenoh only for a mandatory one,
-        // and zenoh-c opens zenoh's.
-        assert_eq!(
-            original_default("reply-ext-chain", Original::ZenohPico),
-            None
-        );
-        assert_eq!(
-            original_default("reply-ext-chain", Original::Zenoh),
-            Some("read-past")
-        );
-        assert_eq!(
-            original_default("reply-ext-chain", Original::ZenohC),
-            Some("read-past")
-        );
+        // A First after a gap restarts, zenoh's rule, in every original's sessions: what zenoh-pico
+        // does is judged by the cell `z_declare_subscriber 0 scene-first-fragment-after-a-gap`.
+        for original in [Original::ZenohPico, Original::Zenoh, Original::ZenohC] {
+            assert_eq!(original_default("fragment-first-after-gap", original), None);
+            assert_eq!(
+                SessionPolicy::of_original(original).fragment_first_after_gap(),
+                FragmentFirstAfterGap::DEFAULT,
+                "{}",
+                original.id()
+            );
+        }
         // zenoh-pico sets SO_KEEPALIVE on its TCP sockets; zenoh leaves the system's setting, and
         // zenoh-c opens zenoh's links.
         assert_eq!(original_default("tcp-keepalive", Original::ZenohPico), None);
@@ -1452,7 +1299,7 @@ mod tests {
         for (original, own) in [
             (Original::Zenoh, HandshakeCookie::Stateless),
             (Original::ZenohC, HandshakeCookie::Stateless),
-            (Original::ZenohPico, HandshakeCookie::Unchecked),
+            (Original::ZenohPico, HandshakeCookie::Drawn),
         ] {
             let opened = SessionPolicy::of_original(original);
             let value = if unstated && HandshakeCookie::DOMAIN.contains(own) {
@@ -1550,10 +1397,10 @@ mod tests {
                 assert!(SessionPolicy::of_original(pico).tx_expiry_keeps_session());
             }
             if !HandshakeCookie::STATED && !HandshakeCookie::own_allowance_stated(pico) {
-                assert!(HandshakeCookie::DOMAIN.contains(HandshakeCookie::Unchecked));
+                assert!(HandshakeCookie::DOMAIN.contains(HandshakeCookie::Drawn));
                 assert_eq!(
                     SessionPolicy::of_original(pico).handshake_cookie(),
-                    HandshakeCookie::Unchecked
+                    HandshakeCookie::Drawn
                 );
             }
             if !AggregateFilterMatch::STATED && !AggregateFilterMatch::own_allowance_stated(pico) {
@@ -1598,15 +1445,6 @@ mod tests {
                 SessionPolicy::of_original(pico).request_target(),
                 RequestTarget::DEFAULT
             );
-            if !ConsolidationNumbering::STATED
-                && !ConsolidationNumbering::own_allowance_stated(pico)
-            {
-                assert!(ConsolidationNumbering::DOMAIN.contains(ConsolidationNumbering::NoneAtZero));
-                assert_eq!(
-                    SessionPolicy::of_original(pico).consolidation_numbering(),
-                    ConsolidationNumbering::NoneAtZero
-                );
-            }
             if !LivelinessInterestQos::STATED && !LivelinessInterestQos::own_allowance_stated(pico)
             {
                 assert!(LivelinessInterestQos::DOMAIN.contains(LivelinessInterestQos::Omit));
@@ -1636,14 +1474,6 @@ mod tests {
                     LinkRefusal::Fin
                 );
             }
-            if !FragmentFirstAfterGap::STATED && !FragmentFirstAfterGap::own_allowance_stated(pico)
-            {
-                assert!(FragmentFirstAfterGap::DOMAIN.contains(FragmentFirstAfterGap::Drop));
-                assert_eq!(
-                    SessionPolicy::of_original(pico).fragment_first_after_gap(),
-                    FragmentFirstAfterGap::Drop
-                );
-            }
             if !TcpKeepalive::STATED && !TcpKeepalive::own_allowance_stated(pico) {
                 assert!(TcpKeepalive::DOMAIN.contains(TcpKeepalive::On));
                 assert_eq!(
@@ -1656,20 +1486,6 @@ mod tests {
                 assert_eq!(
                     SessionPolicy::of_original(pico).loss_close(),
                     LossClose::ClientSessions
-                );
-            }
-            if !ReplyExtChain::STATED && !ReplyExtChain::own_allowance_stated(pico) {
-                assert!(ReplyExtChain::DOMAIN.contains(ReplyExtChain::Refuse));
-                assert_eq!(
-                    SessionPolicy::of_original(pico).reply_ext_chain(),
-                    ReplyExtChain::Refuse
-                );
-            }
-            if !StaleSnChain::STATED && !StaleSnChain::own_allowance_stated(pico) {
-                assert!(StaleSnChain::DOMAIN.contains(StaleSnChain::End));
-                assert_eq!(
-                    SessionPolicy::of_original(pico).stale_sn_chain(),
-                    StaleSnChain::End
                 );
             }
             if !InitialPushRemote::STATED && !InitialPushRemote::own_allowance_stated(pico) {
@@ -1686,13 +1502,6 @@ mod tests {
                     Droppable::CongestionControl
                 );
             }
-            if !LinkLease::STATED && !LinkLease::own_allowance_stated(pico) {
-                assert!(LinkLease::DOMAIN.contains(LinkLease::DiallerAdopts));
-                assert_eq!(
-                    SessionPolicy::of_original(pico).link_lease(),
-                    LinkLease::DiallerAdopts
-                );
-            }
             if !OpenInitialSn::STATED && !OpenInitialSn::own_allowance_stated(pico) {
                 assert!(OpenInitialSn::DOMAIN.contains(OpenInitialSn::Zero));
                 assert_eq!(
@@ -1705,13 +1514,6 @@ mod tests {
                 assert_eq!(
                     SessionPolicy::of_original(pico).join_sn_resolution(),
                     JoinSnResolution::Own
-                );
-            }
-            if !LeaseExpiry::STATED && !LeaseExpiry::own_allowance_stated(pico) {
-                assert!(LeaseExpiry::DOMAIN.contains(LeaseExpiry::OnceALease));
-                assert_eq!(
-                    SessionPolicy::of_original(pico).lease_expiry(),
-                    LeaseExpiry::OnceALease
                 );
             }
             // No original states a value of its own (`establishment-failure` of
@@ -1787,30 +1589,6 @@ mod tests {
         let unstated = |stated: bool, allowance: fn(Original) -> bool| {
             !stated && served.is_none_or(|original| !allowance(original))
         };
-        if unstated(LeaseExpiry::STATED, LeaseExpiry::own_allowance_stated) {
-            let opens = if served.is_some() {
-                LeaseExpiry::AfterLastReceipt
-            } else {
-                LeaseExpiry::OnceALease
-            };
-            assert_eq!(
-                <LeaseExpiry as PolicyValue>::DEFAULT,
-                opens,
-                "the build default, served alone: {served:?}"
-            );
-            assert_eq!(defaults.lease_expiry(), opens);
-        }
-        if unstated(
-            HeldRepliesAtDeadline::STATED,
-            HeldRepliesAtDeadline::own_allowance_stated,
-        ) {
-            let opens = if served.is_some() {
-                HeldRepliesAtDeadline::Deliver
-            } else {
-                HeldRepliesAtDeadline::Discard
-            };
-            assert_eq!(defaults.held_replies_at_deadline(), opens);
-        }
         if unstated(
             ConsolidationTie::STATED,
             ConsolidationTie::own_allowance_stated,
@@ -1821,101 +1599,6 @@ mod tests {
                 ConsolidationTie::First
             };
             assert_eq!(defaults.consolidation_tie(), opens);
-        }
-    }
-
-    /// Under `once-a-lease` the lease is judged a lease apart from the open, and a peer is lost at
-    /// the judgment after the first at or after its last receipt: a receipt in the same lease moves
-    /// nothing, one in a judgment's own millisecond counts for that judgment, and a peer that never
-    /// spoke after the open is lost a lease after it. The peer is lost at least a lease and less
-    /// than two after it was heard. A lease of zero is judged each millisecond, and one past the
-    /// clock loses no peer and overflows nothing. The CONTROL is zenoh's rule over the same
-    /// receipts, lost a lease after each. A rule the build's domain leaves out is read as the
-    /// build's. Turned red by judgments off a lease apart or not counted
-    /// from the open, by one that keeps a peer heard at or before the last, or by a sum that wraps.
-    #[test]
-    fn once_a_lease_loses_a_peer_at_the_second_judgment_after_it_was_heard() {
-        use crate::policy_binding::PolicyValue;
-        const PICO: LeaseExpiry = LeaseExpiry::OnceALease;
-        const ZENOH: LeaseExpiry = LeaseExpiry::AfterLastReceipt;
-        for rule in [PICO, ZENOH] {
-            if !LeaseExpiry::DOMAIN.contains(rule) {
-                assert_eq!(
-                    rule.lost_at(1_000, 1_041, 40),
-                    LeaseExpiry::DEFAULT.lost_at(1_000, 1_041, 40),
-                    "{rule:?}: read as the build's"
-                );
-            }
-        }
-        if LeaseExpiry::DOMAIN.contains(ZENOH) {
-            assert_eq!(ZENOH.lost_at(0, 10, 100), 111, "CONTROL");
-            assert_eq!(ZENOH.lost_at(1_000, 1_000, 10_000), 11_001, "CONTROL");
-            assert_eq!(ZENOH.lost_at(7, 7, 0), 8, "CONTROL");
-        }
-        if LeaseExpiry::DOMAIN.contains(PICO) {
-            assert_eq!(PICO.lost_at(0, 10, 100), 200);
-            assert_eq!(
-                PICO.lost_at(0, 99, 100),
-                200,
-                "the same lease moves nothing"
-            );
-            assert_eq!(
-                PICO.lost_at(0, 100, 100),
-                200,
-                "one at the judgment counts for that judgment"
-            );
-            assert_eq!(PICO.lost_at(0, 101, 100), 300, "and one after it does not");
-            assert_eq!(PICO.lost_at(0, 100, 40), 160, "the lease judged by");
-            assert_eq!(
-                PICO.lost_at(1_000, 9_000, 10_000),
-                21_000,
-                "the judgments count from the open"
-            );
-            assert_eq!(
-                PICO.lost_at(1_000, 1_000, 10_000),
-                11_000,
-                "a peer that never spoke after the open is lost a lease after it"
-            );
-            for heard_ms in [1_000, 1_001, 1_039, 1_040, 1_041, 1_099, 5_000] {
-                let lost = PICO.lost_at(1_000, heard_ms, 40);
-                assert_eq!((lost - 1_000) % 40, 0, "{lost}: a judgment");
-                assert!(
-                    lost >= heard_ms + 40 && lost < heard_ms + 2 * 40,
-                    "{lost}: at least a lease and less than two after {heard_ms}"
-                );
-            }
-            assert_eq!(
-                PICO.lost_at(u64::MAX, 250, 100),
-                399,
-                "judged at 99, 199, 299 and 399 from the instant before the clock's first"
-            );
-            assert_eq!(
-                PICO.lost_at(7, 7, 0),
-                8,
-                "no lease is judged each millisecond"
-            );
-        }
-        for rule in [PICO, ZENOH] {
-            assert_eq!(rule.lost_at(7, 9, u64::MAX), u64::MAX, "{rule:?}");
-        }
-    }
-
-    /// The rule the build opens with loses a peer when the tests of the machines that read it say it
-    /// does ([`LeaseExpiry::lapse_ms`]), which counts the judgments one by one. Turned red by a
-    /// rule whose arithmetic leaves them.
-    #[test]
-    fn the_builds_rule_loses_a_peer_at_the_judgment_the_tests_count_to() {
-        let rule = <LeaseExpiry as PolicyValue>::DEFAULT;
-        assert_eq!(
-            rule,
-            LeaseExpiry::of_the_build(LeaseExpiry::AfterLastReceipt, LeaseExpiry::OnceALease)
-        );
-        for heard_ms in 100..450 {
-            assert_eq!(
-                rule.lost_at(100, heard_ms, 100),
-                LeaseExpiry::lapse_ms(100, heard_ms, 100),
-                "heard at {heard_ms}"
-            );
         }
     }
 
@@ -1951,7 +1634,7 @@ mod tests {
         pico!(TxExpiryKeepsSession, TxExpiryKeepsSession::On);
         pico!(MulticastLinkRequiresIface, MulticastLinkRequiresIface::On);
         pico!(CrossingLinks, CrossingLinks::KeepEach);
-        pico!(HandshakeCookie, HandshakeCookie::Unchecked);
+        pico!(HandshakeCookie, HandshakeCookie::Drawn);
         pico!(HeldPublishDrop, HeldPublishDrop::EveryFace);
         pico!(AggregateFilterMatch, AggregateFilterMatch::Equals);
         pico!(LookupAfterLoss, LookupAfterLoss::On);
@@ -1963,16 +1646,11 @@ mod tests {
         pico!(ReplyErrKey, ReplyErrKey::Empty);
         pico!(ReplyErrQos, ReplyErrQos::DataBlock);
         pico!(UnwritableReply, UnwritableReply::Refuse);
-        pico!(ConsolidationNumbering, ConsolidationNumbering::NoneAtZero);
         pico!(LivelinessInterestQos, LivelinessInterestQos::Omit);
         pico!(JoinSnResolution, JoinSnResolution::Own);
         pico!(OpenInitialSn, OpenInitialSn::Zero);
-        pico!(LinkLease, LinkLease::DiallerAdopts);
         pico!(Droppable, Droppable::CongestionControl);
         pico!(InitialPushRemote, InitialPushRemote::AnyRole);
-        pico!(FragmentFirstAfterGap, FragmentFirstAfterGap::Drop);
-        pico!(StaleSnChain, StaleSnChain::End);
-        pico!(ReplyExtChain, ReplyExtChain::Refuse);
         pico!(TcpKeepalive, TcpKeepalive::On);
         pico!(LossClose, LossClose::ClientSessions);
         pico!(Reconnect, Reconnect::AsMode);
@@ -1990,11 +1668,9 @@ mod tests {
         if cfg!(feature = "original-zenoh") || cfg!(feature = "original-zenoh-c") {
             return;
         }
-        pico!(HeldRepliesAtDeadline, HeldRepliesAtDeadline::Discard);
         pico!(ConsolidationTie, ConsolidationTie::First);
         pico!(RetractionNaming, RetractionNaming::Declared);
         pico!(EntityKeyDeclaration, EntityKeyDeclaration::ZenohPico);
-        pico!(LeaseExpiry, LeaseExpiry::OnceALease);
         pico!(EndpointPairRule, EndpointPairRule::Pico);
     }
 }

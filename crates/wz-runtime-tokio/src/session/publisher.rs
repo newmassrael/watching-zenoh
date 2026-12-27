@@ -18,43 +18,6 @@
 
 use super::*;
 
-/// Why a stamped put or delete ([`Publisher::put_at`], [`Publisher::delete_at`]) was not sent.
-///
-/// `#[non_exhaustive]` so a later reason is a new variant and not a break.
-#[cfg(feature = "pubsub-timestamp")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum StampedPutError {
-    /// The publisher was declared not to stamp
-    /// ([`PublishOptions::with_stamp_timestamp`]). Nothing was sent.
-    NotStamping,
-    /// The publish itself failed, for the reason a plain put fails for.
-    Publish(PublishError),
-}
-
-#[cfg(feature = "pubsub-timestamp")]
-impl From<PublishError> for StampedPutError {
-    fn from(error: PublishError) -> Self {
-        Self::Publish(error)
-    }
-}
-
-#[cfg(feature = "pubsub-timestamp")]
-impl std::fmt::Display for StampedPutError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NotStamping => write!(
-                f,
-                "StampedPutError: the publisher was declared not to stamp; nothing was sent"
-            ),
-            Self::Publish(error) => write!(f, "StampedPutError: {error}"),
-        }
-    }
-}
-
-#[cfg(feature = "pubsub-timestamp")]
-impl std::error::Error for StampedPutError {}
-
 /// R244 — reusable publish target with pre-set keyexpr + options.
 /// Pub-side mirror of [`Querier`]. A caller declares the publisher
 /// once ([`Session::declare_publisher`]) and emits repeated
@@ -79,11 +42,6 @@ pub struct Publisher<R: SessionRuntime = TokioRuntime, T: TimeSource = TokioTime
     pub(super) session: Session<R, T, Unicast>,
     pub(super) keyexpr: String,
     pub(super) options: PublishOptions<'static>,
-    /// Whether this publisher stamps the messages it is given a time for: the declaration's
-    /// choice, or the session's `entity-timestamp-opt-in` when it states none, resolved by the
-    /// session at declare ([`PublishOptions::stamp_timestamp_by`]).
-    #[cfg(feature = "pubsub-timestamp")]
-    pub(super) stamps: bool,
     /// The key this publisher's subscribers interest stands on: [`Self::keyexpr`], or the
     /// `aggregation/publishers` aggregate that includes it, as the session decided at declare.
     /// Kept so the clone and the drop take and release the reference the declare took, whatever
@@ -110,8 +68,6 @@ impl<R: SessionRuntime, T: TimeSource> Clone for Publisher<R, T> {
             session: self.session.clone(),
             keyexpr: self.keyexpr.clone(),
             options: self.options.clone(),
-            #[cfg(feature = "pubsub-timestamp")]
-            stamps: self.stamps,
             #[cfg(all(feature = "session-matching", feature = "declare-interest"))]
             interest_key: self.interest_key.clone(),
         }
@@ -170,41 +126,6 @@ impl<R: SessionRuntime, T: TimeSource> Publisher<R, T> {
         let mut opts = self.options.clone();
         opts.kind = SampleKind::Del;
         self.session.publish(&self.keyexpr, &[], opts)
-    }
-
-    /// [`Self::put`] stamped with `time`, an NTP64 word (see
-    /// [`wz_session_core::timestamp_visibility::ntp64_from_unix_ms`] for a caller whose clock counts
-    /// milliseconds). The caller gives one time value and the publisher supplies the rest of the
-    /// stamp, the identity of THIS session's node, so a caller cannot sign a message as another
-    /// node. A publisher declared not to stamp
-    /// ([`PublishOptions::with_stamp_timestamp`]) refuses, and sends nothing: a time that was
-    /// given and silently left off would read as a message nobody stamped.
-    #[cfg(feature = "pubsub-timestamp")]
-    pub fn put_at(&self, time: u64, payload: &[u8]) -> Result<usize, StampedPutError> {
-        let mut opts = self.stamped_options(time)?;
-        opts.kind = SampleKind::Put;
-        Ok(self.session.publish(&self.keyexpr, payload, opts)?)
-    }
-
-    /// [`Self::delete`] stamped with `time`, as [`Self::put_at`] stamps a put.
-    #[cfg(feature = "pubsub-timestamp")]
-    pub fn delete_at(&self, time: u64) -> Result<usize, StampedPutError> {
-        let mut opts = self.stamped_options(time)?;
-        opts.kind = SampleKind::Del;
-        Ok(self.session.publish(&self.keyexpr, &[], opts)?)
-    }
-
-    /// The declared options with the stamp of `time` and this node set, or the refusal of a
-    /// publisher that does not stamp.
-    #[cfg(feature = "pubsub-timestamp")]
-    fn stamped_options(&self, time: u64) -> Result<PublishOptions<'static>, StampedPutError> {
-        if !self.stamps {
-            return Err(StampedPutError::NotStamping);
-        }
-        Ok(self.options.clone().with_timestamp(
-            wz_session_core::sample::TimestampHint::new(time, &self.session.zid())
-                .expect("a session's zid is at most sixteen bytes"),
-        ))
     }
 
     /// R290 — pub-side mirror of [`Querier::get_matching_status`].
@@ -332,8 +253,7 @@ impl<R: SessionRuntime, T: TimeSource> Publisher<R, T> {
     ) -> Result<MatchingListener<R, T>, MatchingListenerError> {
         #[cfg(all(feature = "session-matching", feature = "declare-subscriber"))]
         {
-            let staging = self.session.registration_staging();
-            let (id, cell) = self.register_matching_watch(callback, false)?;
+            let (id, cell) = self.register_matching_watch(callback)?;
             // R311y771 — ASK THE PEER FOR THE DECLARATIONS THIS WATCH IS FED
             // BY. Without it the watch is registered against a registry the
             // neighbour will never fill: propagation to a face is gated on
@@ -449,10 +369,9 @@ impl<R: SessionRuntime, T: TimeSource> Publisher<R, T> {
             //
             // Unconditional rather than gated on the initial verdict, which
             // keeps the call from re-deriving a verdict the registry already
-            // consumed. Over a shared half it runs only what this registration
-            // staged; on a session alone it may also run fires the drive loop
-            // staged, which is that loop's own contract.
-            self.session.drain_registration_fires(staging);
+            // consumed. It may also run fires the drive loop staged, which is that
+            // loop's own contract.
+            self.session.drain_registration_fires();
             Ok(listener)
         }
         #[cfg(not(all(feature = "session-matching", feature = "declare-subscriber")))]
@@ -470,7 +389,6 @@ impl<R: SessionRuntime, T: TimeSource> Publisher<R, T> {
     fn register_matching_watch(
         &self,
         callback: impl FnMut(MatchingStatus) + Send + 'static,
-        local_any_origin: bool,
     ) -> Result<(u64, super::matching_listener::MatchingListenerCell<R>), MatchingListenerError>
     {
         use super::matching_listener::{BoxedMatchingCallback, MatchingListenerCell};
@@ -481,7 +399,6 @@ impl<R: SessionRuntime, T: TimeSource> Publisher<R, T> {
             self.options.allowed_destination,
         )
         .map_err(|_| MatchingListenerError::KeyexprTooLong)?
-        .with_local_any_origin(local_any_origin)
         .counting_own(self.session.policy().local_subscriber());
         let erased: BoxedMatchingCallback = Box::new(callback);
         let cell: MatchingListenerCell<R> =
@@ -518,51 +435,6 @@ impl<R: SessionRuntime, T: TimeSource> Publisher<R, T> {
         })
         .ok_or(MatchingListenerError::TableFull)?;
         Ok((id, cell))
-    }
-
-    /// The row of a matching listener of this publisher, registered in the application half its
-    /// session reaches and asked of no link: [`Session::announce_matching_row`] asks a link for
-    /// the declarations it counts, on this session or on any other over the same half. A
-    /// registration that already matches delivers its `true` before this returns, as
-    /// [`Self::declare_matching_listener`] does. The row is refused as that declaration is refused
-    /// before it asks the link; a build without `session-matching` or `declare-subscriber` refuses with
-    /// [`MatchingListenerError::FeatureDisabled`].
-    pub fn register_matching_row(
-        &self,
-        callback: impl FnMut(MatchingStatus) + Send + 'static,
-    ) -> Result<MatchingListenerRow<R>, MatchingListenerError> {
-        self.register_matching_row_counting(false, callback)
-    }
-
-    /// [`Self::register_matching_row`], the session's own subscribers counted whatever origin
-    /// each accepts when `local_any_origin` is set, as zenoh's session counts them, and not only
-    /// those that hear the session itself (the pico rule, and the default).
-    pub fn register_matching_row_counting(
-        &self,
-        local_any_origin: bool,
-        callback: impl FnMut(MatchingStatus) + Send + 'static,
-    ) -> Result<MatchingListenerRow<R>, MatchingListenerError> {
-        #[cfg(all(feature = "session-matching", feature = "declare-subscriber"))]
-        {
-            let (callback, let_go) = super::matching_listener::latched(callback);
-            let staging = self.session.registration_staging();
-            let (watch, cell) = self.register_matching_watch(callback, local_any_origin)?;
-            let row = MatchingListenerRow::new(
-                self.session.observer.clone(),
-                watch,
-                MatchingScope::RemoteSubscribers,
-                self.keyexpr.clone(),
-                cell,
-                let_go,
-            );
-            self.session.drain_registration_fires(staging);
-            Ok(row)
-        }
-        #[cfg(not(all(feature = "session-matching", feature = "declare-subscriber")))]
-        {
-            let _ = (local_any_origin, callback);
-            Err(MatchingListenerError::FeatureDisabled)
-        }
     }
 }
 

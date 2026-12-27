@@ -54,8 +54,8 @@
 "forms wz-domain-bundles domain-time" = "domain-time"
 "forms wz-domain-bundles domain-transport" = "domain-transport"
 
-# The family's zenoh (crates/wz-zenoh/Cargo.toml) as the cooperative arm of the Rust examples
-# builds it (`z8_upstream_suite.examples_zenoh_features`), compiled under the environment
+# The family's zenoh (crates/wz-zenoh/Cargo.toml) as the Rust examples build it over the family
+# (`z8_upstream_suite.examples_zenoh_features`), compiled under the environment
 # `--resolve-stand-in-env` gives that build (C1cn).
-"forms zenoh-examples" = "the family's zenoh as the Rust examples build it on an engine its default does not name"
-"forms zenoh-examples coop" = "engine-coop,transport_tcp,transport_udp"
+"forms zenoh-examples" = "the family's zenoh as the Rust examples build it"
+"forms zenoh-examples wz" = "engine-coop,transport_tcp,transport_udp"

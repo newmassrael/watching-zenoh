@@ -862,7 +862,8 @@ impl LinkSettings {
     }
 
     /// How long, in microseconds, a message that may not be dropped waits for room on a link that
-    /// advertises the lease `lease_ms`, where the statement states a wait of the link's own: never
+    /// advertises the lease `lease_ms`, and one that may be dropped at most, where the statement
+    /// states a wait of the link's own: never
     /// past that lease, by the end of which a link whose peer reads nothing is ended anyway.
     #[cfg(feature = "link-times")]
     pub fn send_wait_us(&self, lease_ms: u64) -> Option<u64> {
@@ -1261,8 +1262,10 @@ impl LinkStatements {
         copy.links
             .try_reserve_exact(self.links.len())
             .map_err(|_| LinkSettingsRefused::NoRoom)?;
+        // Each was judged and named once when it was stated, so it is copied as it stands.
         for (locator, settings) in self.iter() {
-            copy.state(locator, *settings)?;
+            let named = owned(locator).ok_or(LinkSettingsRefused::NoRoom)?;
+            copy.links.push((named, *settings));
         }
         copy.nodes
             .try_reserve_exact(self.nodes.len())
@@ -1282,6 +1285,41 @@ impl LinkStatements {
     /// bundles the endpoint, and one that states nothing where neither does.
     pub fn of(&self, locator: Option<&str>) -> LinkSettings {
         self.of_node(locator, &[])
+    }
+
+    /// The stack the link to `locator` rides, as [`Self::of`] says it: its endpoint's, or the path's
+    /// where the endpoint leaves it to the path. Read alone, as an open asks it of every link before
+    /// it reads anything else a statement holds.
+    #[inline(always)]
+    pub fn carrier_of(&self, locator: &str) -> LinkCarrier {
+        if self.is_empty() {
+            return LinkCarrier::Config;
+        }
+        self.carrier_among(locator)
+    }
+
+    /// Whether an endpoint's statement or a path's puts its links on `carrier`.
+    pub fn states_carrier(&self, carrier: LinkCarrier) -> bool {
+        self.links
+            .iter()
+            .any(|(_, settings)| settings.carrier() == carrier)
+            || self
+                .paths
+                .iter()
+                .any(|path| path.settings.carrier() == carrier)
+    }
+
+    /// [`Self::carrier_of`] of a session that makes a statement.
+    // Out of line: a session that makes none, which most are, runs none of the search.
+    #[inline(never)]
+    fn carrier_among(&self, locator: &str) -> LinkCarrier {
+        let endpoint = self.links.iter().find(|(stated, _)| stated == locator);
+        match endpoint.map(|(_, settings)| settings.carrier()) {
+            None | Some(LinkCarrier::Config) => self
+                .path_of(locator)
+                .map_or(LinkCarrier::Config, |path| path.settings.carrier()),
+            Some(own) => own,
+        }
     }
 
     /// The statement a link to `locator` reads once it names its node `node` (its zid on the
@@ -2244,6 +2282,75 @@ mod tests {
 
     fn lease_of(ms: u64) -> LinkSettings {
         LinkSettings::default().with_lease_ms(Some(ms))
+    }
+
+    /// The carrier read alone is the carrier of the whole statement: an endpoint's own, the path's
+    /// where the endpoint states none or states other members alone, and the config's where neither
+    /// layer states one. Turned red by a reading of either layer alone.
+    #[test]
+    fn a_carrier_read_alone_is_the_whole_statements() {
+        let mut statements = LinkStatements::new();
+        assert_eq!(statements.carrier_of(DIAL), LinkCarrier::Config);
+        let rides = |carrier| LinkSettings::default().with_carrier(carrier);
+        assert_eq!(
+            statements.state_path(
+                PATH,
+                &[DIAL, LISTEN],
+                rides(LinkCarrier::System),
+                PathTasks::default()
+            ),
+            Ok(())
+        );
+        assert_eq!(statements.state(DIAL, lease_of(900)), Ok(()));
+        assert_eq!(
+            statements.state(LISTEN, rides(LinkCarrier::Program)),
+            Ok(())
+        );
+        assert_eq!(
+            statements.carrier_of(DIAL),
+            LinkCarrier::System,
+            "the path's"
+        );
+        assert_eq!(
+            statements.carrier_of(LISTEN),
+            LinkCarrier::Program,
+            "its own"
+        );
+        assert_eq!(statements.carrier_of(OTHER), LinkCarrier::Config);
+        for locator in [DIAL, LISTEN, OTHER] {
+            assert_eq!(
+                statements.carrier_of(locator),
+                statements.of(Some(locator)).carrier(),
+                "{locator}"
+            );
+        }
+    }
+
+    /// A carrier is stated where an endpoint states it or a path does, a statement with none puts no
+    /// link on one, and a copy states what it was copied from. Turned red by a reading that leaves
+    /// out the paths or the endpoints, or by a copy that drops a statement.
+    #[test]
+    fn a_carrier_is_stated_by_an_endpoint_or_a_path_and_a_copy_states_the_same() {
+        let rides = |carrier| LinkSettings::default().with_carrier(carrier);
+        let mut statements = LinkStatements::new();
+        assert!(!statements.states_carrier(LinkCarrier::Program));
+        assert_eq!(statements.state(DIAL, lease_of(900)), Ok(()));
+        assert!(!statements.states_carrier(LinkCarrier::Program));
+        let mut by_path = statements.clone();
+        assert_eq!(
+            statements.state(LISTEN, rides(LinkCarrier::Program)),
+            Ok(())
+        );
+        let program = rides(LinkCarrier::Program);
+        assert_eq!(
+            by_path.state_path(PATH, &[DIAL, LISTEN], program, PathTasks::default()),
+            Ok(())
+        );
+        for stated in [statements, by_path] {
+            assert!(stated.states_carrier(LinkCarrier::Program));
+            assert!(!stated.states_carrier(LinkCarrier::System));
+            assert_eq!(stated.try_clone().as_ref(), Ok(&stated));
+        }
     }
 
     /// A path is the layer between the session's and its endpoints': a member with no statement of

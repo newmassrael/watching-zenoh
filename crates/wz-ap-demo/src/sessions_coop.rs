@@ -6,16 +6,17 @@
 //! (`crate::sessions_run`) in a build with `engine-coop`.
 //!
 //! Each session is one zenoh session opened from a configuration made of its entry: a client or
-//! a peer that dials its endpoints once, or a peer that listens and holds as many sessions as its
-//! entry admits. It prints the lines the tokio run prints (`crate::sessions_run`, "What a
-//! session prints"), and its driver plays the roles the two engines share
-//! (`crate::sessions_driver::port`).
+//! a peer that dials its endpoints once, a peer that listens and holds as many sessions as its
+//! entry admits, or a peer that joins a multicast group. It prints the lines the tokio run prints
+//! (`crate::sessions_run`, "What a session prints"), and its driver plays the roles the two engines
+//! share (`crate::sessions_driver::port`). A group whose link is lost is joined again by the engine,
+//! which tells the program nothing of it but its members leaving and arriving: the tokio run's
+//! lines of a lost link and its joins again have no line here.
 //!
 //! A listening session is one session with a face for each node that dialled it, as upstream's
 //! is, and plays its driver once on that session; the tokio run plays it once on each link it
-//! accepted. What a document asks that this run does not carry is refused by key path before
-//! anything opens (`crate::sessions::BuildCapabilities`); each refusal is a row of the
-//! sessions table of docs/design/tokio-engine-exit.md, T9.
+//! accepted. What a document asks that the zenoh crate of this build has no link for is refused by
+//! key path before anything opens (`crate::sessions::BuildCapabilities`).
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -30,6 +31,7 @@ use zenoh::{Config, Session, Wait};
 use crate::args::ScoutSocketArgs;
 use crate::coop_demo::{json_list, json_text};
 use crate::sessions::{Mode, SessionLink, SessionSpec};
+use crate::sessions_access::{access_line, AccessSpec};
 use crate::sessions_driver::DriverEntry;
 use crate::sessions_run::{stopped, SessionEnd, SessionLines};
 
@@ -46,25 +48,98 @@ pub(crate) enum Link<'a> {
         endpoint: &'a str,
         max_sessions: usize,
     },
+    /// Join this group, telling it the session's Join at this interval, a member silent for the
+    /// lease being gone, held to the policy the document states for it.
+    Joins {
+        endpoint: &'a str,
+        join_interval_ms: u64,
+        lease_ms: u64,
+        access: Option<&'a AccessSpec>,
+    },
 }
 
 impl<'a> Link<'a> {
-    /// The link of `link`, or why this run does not carry it.
-    fn of(link: &'a SessionLink) -> Result<Self, &'static str> {
-        match link {
-            SessionLink::Connect { endpoints } => Ok(Link::Dials(endpoints)),
+    /// The link `spec` asks for.
+    fn of(spec: &'a SessionSpec) -> Self {
+        match &spec.link {
+            SessionLink::Connect { endpoints } => Link::Dials(endpoints),
             SessionLink::Listen {
                 endpoint,
                 max_sessions,
-            } => Ok(Link::Listens {
+            } => Link::Listens {
                 endpoint,
                 max_sessions: *max_sessions,
-            }),
-            SessionLink::Group { .. } => {
-                Err("a multicast session is not carried on the cooperative engine")
-            }
+            },
+            SessionLink::Group {
+                endpoint,
+                join_interval_ms,
+                lease_ms,
+            } => Link::Joins {
+                endpoint,
+                join_interval_ms: *join_interval_ms,
+                lease_ms: *lease_ms,
+                access: spec.access.as_ref(),
+            },
         }
     }
+
+    /// How the session comes to the nodes it reaches.
+    fn reach(self) -> Reach {
+        match self {
+            Link::Dials(_) => Reach::Dials,
+            Link::Listens { .. } => Reach::Accepts,
+            Link::Joins { .. } => Reach::Joins,
+        }
+    }
+}
+
+/// How a session comes to the nodes it reaches, which decides what it says of one that arrives or
+/// leaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reach {
+    Dials,
+    Accepts,
+    Joins,
+}
+
+impl Reach {
+    /// What a session that reached `known` and now reaches `now` says of it, those that arrived
+    /// first. One that dialled says nothing: its READY line named the node, and its end says it is
+    /// gone.
+    fn change_lines(self, known: &BTreeSet<String>, now: &BTreeSet<String>) -> Vec<String> {
+        let (arrived, left) = (now.difference(known), known.difference(now));
+        match self {
+            Reach::Dials => Vec::new(),
+            Reach::Accepts => arrived
+                .map(|zid| format!("accepted {zid}"))
+                .chain(left.map(|zid| format!("accepted {zid} ended (it is gone)")))
+                .collect(),
+            Reach::Joins => arrived
+                .map(|zid| format!("peer arrived {zid}"))
+                .chain(left.map(|zid| format!("peer lost {zid} (it is gone)")))
+                .collect(),
+        }
+    }
+}
+
+/// The batch a group is told, zenoh-pico's, as the tokio run's group is (`sessions_run`'s
+/// `group_params`): a member of zenoh-pico's own batch and this one admit each other.
+const GROUP_BATCH: &str = "2048";
+
+/// The access rules that deny `acl_deny` on every message plane, in both flows, for every subject,
+/// as `--acl-deny` does (`crate::sessions_access::deny_policy`).
+pub(crate) fn denying(acl_deny: &str) -> String {
+    format!(
+        r#"{{ enabled: true, default_permission: "allow",
+              rules: [{{ id: "denied", permission: "deny", flows: ["ingress", "egress"],
+                         messages: ["put", "delete", "declare_subscriber", "query",
+                                    "declare_queryable", "reply", "liveliness_token",
+                                    "declare_liveliness_subscriber", "liveliness_query"],
+                         key_exprs: [{}] }}],
+              subjects: [{{ id: "anyone" }}],
+              policies: [{{ rules: ["denied"], subjects: ["anyone"] }}] }}"#,
+        json_text(acl_deny)
+    )
 }
 
 /// The configuration a session opens with: named `zid`, in its mode, on its link, scouting for
@@ -94,6 +169,29 @@ pub(crate) fn config_of(
             members.push(("listen/endpoints", json_list(&[endpoint])));
             members.push(("connect/endpoints", json_list(&[])));
             members.push(("transport/unicast/max_sessions", max_sessions.to_string()));
+        }
+        Link::Joins {
+            endpoint,
+            join_interval_ms,
+            lease_ms,
+            access,
+        } => {
+            members.push(("listen/endpoints", json_list(&[endpoint])));
+            members.push(("connect/endpoints", json_list(&[])));
+            members.push((
+                "transport/multicast/join_interval",
+                join_interval_ms.to_string(),
+            ));
+            members.push(("transport/link/tx/lease", lease_ms.to_string()));
+            members.push(("transport/link/tx/batch_size", GROUP_BATCH.to_owned()));
+            if let Some(access) = access {
+                members.push(("access_control", denying(&access.acl_deny)));
+                // Off is the policy's value in every build; only a build that can hold a group to
+                // its rules reads it on, and one that cannot refused the block.
+                if access.govern_multicast {
+                    members.push(("zext/policies/govern-multicast", json_text("on")));
+                }
+            }
         }
     }
     match scouting {
@@ -174,10 +272,7 @@ async fn serve_session(
         lines.say(&format!("failed: {why}"));
         SessionEnd::Failed
     };
-    let link = match Link::of(&spec.link) {
-        Ok(link) => link,
-        Err(why) => return failed(why),
-    };
+    let link = Link::of(spec);
     let config = match config_of(
         link,
         spec.mode,
@@ -225,6 +320,15 @@ async fn serve_session(
             ));
             locators
         }
+        Link::Joins {
+            endpoint, access, ..
+        } => {
+            if let Some(access) = access {
+                lines.say(&access_line(&access.acl_deny, access.govern_multicast));
+            }
+            lines.say(&format!("READY {mode} multicast joined {endpoint}"));
+            Vec::new()
+        }
     };
     // The open bound and joined the group, and fails when the host refuses its socket, so a Scout
     // sent from here on is answered.
@@ -233,17 +337,11 @@ async fn serve_session(
             "SCOUT RESPONDER answering as {mode} advertising {advertised:?}"
         ));
     }
-    let end = watch_nodes(
-        lines,
-        &session,
-        &spec.driver,
-        matches!(link, Link::Dials(_)),
-        stop,
-    )
-    .await;
-    let closing = session.clone();
+    let end = watch_nodes(lines, &session, &spec.driver, link.reach(), stop).await;
+    // The last handle goes with the close: a session let go of closes itself, which blocks, and
+    // the sessions share one thread that may not.
     match ZRuntime::Application
-        .spawn_blocking(move || closing.close().wait())
+        .spawn_blocking(move || session.close().wait())
         .await
     {
         Ok(Ok(())) => {}
@@ -254,13 +352,13 @@ async fn serve_session(
 }
 
 /// Play the driver on `session` and follow the nodes it reaches: a dialling session ends once
-/// the node it reached is gone, a listening one says each node that arrives and leaves, until
-/// the process is told to stop.
+/// the node it reached is gone, a listening one and a group's say each node that arrives and
+/// leaves, until the process is told to stop.
 pub(crate) async fn watch_nodes(
     lines: &SessionLines,
     session: &Session,
     driver: &[DriverEntry],
-    dials: bool,
+    reach: Reach,
     mut stop: watch::Receiver<bool>,
 ) -> SessionEnd {
     let roles = crate::sessions_driver::start(lines, session, driver);
@@ -271,24 +369,18 @@ pub(crate) async fn watch_nodes(
             () = stopped(&mut stop) => break SessionEnd::Closed,
             _ = watch.tick() => {
                 let now = nodes(session);
-                if dials {
-                    if now.is_empty() && !known.is_empty() {
-                        lines.say("ended (the node it reached is gone)");
-                        break SessionEnd::Ended;
-                    }
-                } else {
-                    for zid in now.difference(&known) {
-                        lines.say(&format!("accepted {zid}"));
-                    }
-                    for zid in known.difference(&now) {
-                        lines.say(&format!("accepted {zid} ended (it is gone)"));
-                    }
+                for line in reach.change_lines(&known, &now) {
+                    lines.say(&line);
+                }
+                if reach == Reach::Dials && now.is_empty() && !known.is_empty() {
+                    lines.say("ended (the node it reached is gone)");
+                    break SessionEnd::Ended;
                 }
                 known = now;
             }
         }
     };
-    if !dials && end == SessionEnd::Closed {
+    if reach == Reach::Accepts && end == SessionEnd::Closed {
         for zid in &known {
             lines.say(&format!("accepted {zid} closed"));
         }
@@ -431,7 +523,6 @@ mod tests {
     /// done whatever the node; a session alone is neither, and one whose client closed is not
     /// Established again. Turned red by either read off the routers and the peers alone, which
     /// leave a client out.
-    #[cfg(coop_sessions)]
     #[test]
     fn a_listening_peer_reached_by_a_client_alone_is_established() {
         use crate::sessions_driver::port::DriverSession;
@@ -466,25 +557,129 @@ mod tests {
         });
     }
 
-    /// A group is no link this run holds. Turned red by a group session reaching the open.
+    /// The link of a session of the document `entry`.
+    fn spec_of(entry: &str) -> SessionSpec {
+        let document = format!("{{ sessions: [ {entry} ] }}");
+        let mut plan = crate::sessions::read_sessions_document(&document).expect("reads");
+        plan.sessions.remove(0)
+    }
+
+    /// A group is listened on at the interval and the lease the document states, under the batch
+    /// the tokio run's group has, and dials nobody; its policy denies the key on every plane both
+    /// ways, and governs the group where the document says so alone. Turned red by a key of the
+    /// group left to its default, a rule that leaves a plane or a flow out, or the group governed
+    /// by a document that does not ask it.
     #[test]
-    fn a_group_is_not_a_link_of_this_run() {
-        let group = SessionLink::Group {
-            endpoint: "udp/224.0.0.224:7446".to_owned(),
-            join_interval_ms: 1_000,
-            lease_ms: 10_000,
+    fn a_group_is_joined_as_its_entry_states() {
+        let joined = |access: &str| {
+            let spec = spec_of(&format!(
+                r#"{{ name: "g", mode: "peer", transport: "multicast",
+                     group: {{ endpoint: "udp/224.0.0.224:7446", join_interval_ms: 100,
+                               lease_ms: 2000 }}{access} }}"#
+            ));
+            config_of(Link::of(&spec), spec.mode, "b2", None).expect("configures")
         };
-        assert!(Link::of(&group).is_err());
-        let listen = SessionLink::Listen {
-            endpoint: "tcp/127.0.0.1:7447".to_owned(),
-            max_sessions: 2,
-        };
+        let plain = joined("");
+        for (key, value) in [
+            ("mode", r#""peer""#),
+            ("listen/endpoints", r#"["udp/224.0.0.224:7446"]"#),
+            ("connect/endpoints", "[]"),
+            ("transport/multicast/join_interval", "100"),
+            ("transport/link/tx/lease", "2000"),
+            ("transport/link/tx/batch_size", "2048"),
+            ("access_control/enabled", "false"),
+        ] {
+            assert_eq!(read(&plain, key), value, "{key}");
+        }
+        let governs = |config: &Config| config.get_json("zext/policies/govern-multicast").ok();
+        for (access, governed) in [
+            (r#", access: { acl_deny: "admin/**" }"#, None),
+            (
+                r#", access: { acl_deny: "admin/**", govern_multicast: true }"#,
+                Some(r#""on""#.to_owned()),
+            ),
+        ] {
+            let held = joined(access);
+            assert_eq!(read(&held, "access_control/enabled"), "true");
+            assert_eq!(
+                read(&held, "access_control/default_permission"),
+                r#""allow""#
+            );
+            let rules = read(&held, "access_control/rules");
+            for word in [
+                r#""admin/**""#,
+                r#""deny""#,
+                r#""ingress""#,
+                r#""egress""#,
+                r#""put""#,
+                r#""delete""#,
+                r#""declare_subscriber""#,
+                r#""query""#,
+                r#""declare_queryable""#,
+                r#""reply""#,
+                r#""liveliness_token""#,
+                r#""declare_liveliness_subscriber""#,
+                r#""liveliness_query""#,
+            ] {
+                assert!(rules.contains(word), "{word} of {rules}");
+            }
+            assert_eq!(governs(&held), governed, "{access}");
+        }
+    }
+
+    /// A session says of the nodes it reaches what the tokio run says: a group's members arrive and
+    /// are lost, a listener's sessions are accepted and end, and a session that dialled says
+    /// nothing until its end. Turned red by one kind's words said for another, a node that stayed
+    /// said again, or one that left passed over.
+    #[test]
+    fn a_node_that_arrives_and_one_that_leaves_are_said_in_the_links_words() {
+        let set = |zids: &[&str]| zids.iter().map(|zid| (*zid).to_owned()).collect();
+        let (known, now): (BTreeSet<String>, BTreeSet<String>) =
+            (set(&["a1", "b2"]), set(&["b2", "c3"]));
+        assert_eq!(
+            Reach::Joins.change_lines(&known, &now),
+            ["peer arrived c3", "peer lost a1 (it is gone)"]
+        );
+        assert_eq!(
+            Reach::Accepts.change_lines(&known, &now),
+            ["accepted c3", "accepted a1 ended (it is gone)"]
+        );
+        assert!(Reach::Dials.change_lines(&known, &now).is_empty());
+        assert!(Reach::Joins.change_lines(&now, &now).is_empty());
+    }
+
+    /// Each kind of entry is the link of its kind, with what the entry states of it. Turned red by
+    /// an entry read into another's link, or its limit or its policy left out.
+    #[test]
+    fn an_entry_reads_into_the_link_of_its_kind() {
+        let listen = spec_of(
+            r#"{ name: "l", mode: "peer", transport: "unicast",
+                 listen: { endpoints: ["tcp/127.0.0.1:7447"] }, accept: { max_sessions: 2 } }"#,
+        );
         assert!(matches!(
             Link::of(&listen),
-            Ok(Link::Listens {
+            Link::Listens {
                 endpoint: "tcp/127.0.0.1:7447",
                 max_sessions: 2
-            })
+            }
+        ));
+        assert_eq!(Link::of(&listen).reach(), Reach::Accepts);
+        let dial = spec_of(
+            r#"{ name: "d", mode: "client", transport: "unicast",
+                 connect: { endpoints: ["tcp/127.0.0.1:7447"] } }"#,
+        );
+        assert_eq!(Link::of(&dial).reach(), Reach::Dials);
+        let group = spec_of(
+            r#"{ name: "g", mode: "peer", transport: "multicast",
+                 group: { endpoint: "udp/224.0.0.224:7446" }, access: { acl_deny: "a/**" } }"#,
+        );
+        assert_eq!(Link::of(&group).reach(), Reach::Joins);
+        assert!(matches!(
+            Link::of(&group),
+            Link::Joins {
+                access: Some(AccessSpec { acl_deny, .. }),
+                ..
+            } if acl_deny == "a/**"
         ));
     }
 }

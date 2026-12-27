@@ -16,6 +16,7 @@
 //! [`NamedKey::under`]: crate::named_key::NamedKey::under
 //! [`Prefix`]: crate::named_key::Prefix
 
+use crate::wire_id::ExprId;
 use crate::wire_key::{KeyText, MappedId, WireKey};
 
 /// A declaration of the session's that a key may be named by: its id and the literal it names,
@@ -94,14 +95,14 @@ impl<'a> NamedKey<'a> {
         Self::under(text, Prefix::of(id, text))
     }
 
-    /// `text` named by the declaration `head` writes its Put for, with nothing after it: for a
-    /// write filter's row that found the session names its key so
-    /// ([`crate::session_tables::WriteFilterRow::keep_plan`]). `None` for an empty text.
+    /// `text` named by `id` with nothing after it: for a holder that found every link names the
+    /// text so (`crate::session_tables::WriteFilterRow::keep_plan`, a put a take kept).
+    /// `None` for an empty text.
     #[cfg(all(feature = "alloc", feature = "codec-push"))]
-    pub(crate) fn by_head(text: &'a str, head: &crate::lent_push::PutHead) -> Option<Self> {
+    pub(crate) fn by_id(text: &'a str, id: MappedId) -> Option<Self> {
         Some(Self {
             text: KeyText::new(text)?,
-            wire: WireKey::Id(MappedId::new(head.id())?),
+            wire: WireKey::Id(id),
         })
     }
 
@@ -138,6 +139,18 @@ pub struct KeyShape {
 }
 
 impl KeyShape {
+    /// The shape of a key that goes whole.
+    pub const WHOLE: Self = Self { by: None, rest: 0 };
+
+    /// The shape of a key whose declaration `id`, told to the peers, begins it and leaves `rest`
+    /// bytes at its end; [`Self::WHOLE`] for the id `0`, which names no declaration.
+    pub(crate) fn under(id: ExprId, rest: usize) -> Self {
+        match MappedId::new(id) {
+            Some(id) => Self { by: Some(id), rest },
+            None => Self::WHOLE,
+        }
+    }
+
     /// `text` named as the key this shape was read off was: `None` for an empty text, or one
     /// shorter than the rest the shape names after its declaration.
     pub fn name(self, text: &str) -> Option<NamedKey<'_>> {
@@ -176,6 +189,10 @@ mod tests {
             let copy = std::string::String::from(key.text());
             assert_eq!(key.shape().name(&copy), Some(key), "{key:?}");
         }
+        assert_eq!(KeyShape::under(7, 4), keys[1].shape());
+        assert_eq!(KeyShape::under(7, 0), keys[2].shape());
+        assert_eq!(KeyShape::under(0, 4), KeyShape::WHOLE, "no declaration");
+        assert_eq!(KeyShape::WHOLE, keys[0].shape());
         assert_eq!(keys[1].shape().name("tem"), None, "shorter than its rest");
         assert_eq!(keys[0].shape().name(""), None);
     }

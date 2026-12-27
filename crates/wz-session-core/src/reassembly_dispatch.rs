@@ -572,6 +572,16 @@ pub enum FirstAfterGap {
 }
 
 impl FirstAfterGap {
+    /// Whether a First past a gap starts its message, decided when the build is compiled where its
+    /// `fragment-first-after-gap` admits no `drop`, so that value's code is not linked there.
+    pub(crate) fn restarts(self) -> bool {
+        use crate::policy::FragmentFirstAfterGap;
+        use crate::policy_binding::PolicyValue;
+        const DROPS: bool =
+            FragmentFirstAfterGap::DOMAIN.contains_index(FragmentFirstAfterGap::Drop as usize);
+        !DROPS || self == Self::Restart
+    }
+
     /// The value a session's `fragment-first-after-gap` policy
     /// ([`crate::policy::SessionPolicy::fragment_first_after_gap`]) names.
     pub const fn of_policy(policy: crate::policy::FragmentFirstAfterGap) -> Self {
@@ -1365,6 +1375,15 @@ where
         self.start_finds_no_room(frag, plan.census)
     }
 
+    /// The bytes staged of the message the fragment `plan` was read for goes on with, none where it
+    /// begins one. Gated as its reader, the unicast receive (`drive`), is.
+    #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
+    pub(crate) fn staged(&self, plan: &IngestPlan) -> &[u8] {
+        let slot = plan.census.active().and_then(|idx| self.slots.get(idx));
+        slot.and_then(|slot| slot.open.as_ref())
+            .map_or(&[], |open| self.staging.bytes(&open.chain))
+    }
+
     /// Whether `frag`, of the slots `census` read, would open a chain now that finds no room: no
     /// chain of its channel is open, it begins one (where the session uses fragment markers, it
     /// carries the start marker), the peer is under its quota, and either the staging has no
@@ -1696,8 +1715,7 @@ where
             // Under `FirstAfterGap::Drop` the SN is judged before the marker, so a First that
             // does not follow the chain's last is left to the judge of a continuation, which ends
             // the chain for the gap and the fragment with it.
-            if self.config.first_after_gap == FirstAfterGap::Drop && !self.follows(idx, frag, ring)
-            {
+            if !self.config.first_after_gap.restarts() && !self.follows(idx, frag, ring) {
                 return Ok(census);
             }
             self.evict_duplicate_first(idx);
@@ -2114,9 +2132,8 @@ where
         // `Receiving --fragment.more/last--> { Receiving | Complete }` for a continuation, the
         // wire `more` bit naming the event. A well-formed chain's first fragment has M=1 (a
         // single-fragment message rides T_MID_FRAME, not T_MID_FRAGMENT) and lands in
-        // Receiving -> Begun. A lone M=0 first fragment — stranded when a duplicate mid-chain
-        // fragment trips the channel SN gate ([`Self::abort_channel`] clears the chain) and the
-        // trailing final fragment then arrives as a fresh start — completes in ONE step: deliver
+        // Receiving -> Begun. A lone M=0 first fragment — stranded when a gap ends its message's
+        // chain and the final fragment then arrives as a fresh start — completes in ONE step: deliver
         // it immediately and reclaim the slot (zenoh-pico rx.c `if (!more) decode` parity).
         // Completing it rather than parking a stuck Receiving orphan is what stops the next
         // in-order message from being appended onto the orphan's tail and delivered as one
@@ -2198,15 +2215,8 @@ where
         }
     }
 
-    /// R311ke — abort the in-progress chain on (`peer_key`, `priority`,
-    /// `reliable`) — R311y215 keys per priority conduit (SN-safety F4) so a
-    /// rejection on one priority does not clear a sibling priority's chain —
-    /// the zenoh-pico dbuf-clear a channel-level SN-gate rejection triggers
-    /// (unicast/rx.c:112-113: an out-of-order FRAME on a channel clears
-    /// that channel's defragmentation buffer — the dropped frame may have
-    /// superseded the chain's continuation, so completing it would mix
-    /// generations). Drives the slot FSM through its `fragment.ooo`
-    /// abort arm before release, exactly as an in-chain abort does.
+    /// End the chain in progress on (`peer_key`, `priority`, `reliable`), its slot's machine driven
+    /// through the `fragment.ooo` abort arm before release, as an in-chain abort drives it.
     /// Returns whether a chain was cleared (`false` = nothing in
     /// progress on that channel — the common case).
     pub fn abort_channel(&mut self, peer_key: &[u8], priority: Priority, reliable: bool) -> bool {
@@ -3691,10 +3701,8 @@ mod tests {
     /// R311oo regression — a stranded lone M=0 fragment does NOT merge into
     /// the next in-order message.
     ///
-    /// The dup-fragment bug: a duplicate mid-chain fragment trips the channel
-    /// SN gate; the drive layer clears the in-progress chain via
-    /// [`ReassemblyDispatcher::abort_channel`], leaving the chain's trailing
-    /// final (M=0) fragment to arrive as a fresh chain start. Before the fix
+    /// A chain that ends before its last fragment ([`ReassemblyDispatcher::abort_channel`] here)
+    /// leaves the trailing final (M=0) fragment to arrive as a fresh chain start. Before the fix
     /// that M=0 fragment parked a stuck Receiving orphan whose `last_sn` was
     /// ring-consecutive to the NEXT message's first fragment (SNs run
     /// sequentially across messages on a channel), so the next message was
@@ -3713,16 +3721,13 @@ mod tests {
             )),
             IngestOutcome::Begun
         );
-        // A duplicate mid-chain fragment trips the channel SN gate; the drive
-        // layer clears the chain (drive.rs `abort_channel` on RxSnRejected).
         assert!(
             d.abort_channel(PEER_A, Priority::DEFAULT, true),
-            "the in-progress P1 chain was cleared by the SN-gate rejection"
+            "the in-progress P1 chain ended"
         );
         assert_eq!(d.active_chains(), 0);
 
-        // P1's trailing FINAL fragment (sn=3 — the duplicated/aborted fragment
-        // held sn=2) now arrives as a fresh chain start. It completes
+        // P1's trailing FINAL fragment (sn=3) now arrives as a fresh chain start. It completes
         // immediately and is delivered ALONE; it does NOT park an orphan.
         assert_eq!(
             d.ingest(frag(PEER_A, true, 3, 0, b"P1TAIL"), MASK, 0, |m| delivered
@@ -4914,6 +4919,10 @@ mod chain_boundary_marker_tests {
     fn a_first_after_a_gap_is_dropped_or_restarts_as_the_policy_says() {
         use crate::reassembly_dispatch::FirstAfterGap;
         for policy in [FirstAfterGap::Drop, FirstAfterGap::Restart] {
+            // A build whose policy admits no `drop` has none of its code.
+            if policy == FirstAfterGap::Drop && policy.restarts() {
+                continue;
+            }
             let mut d: ReassemblyDispatcher<4, 256> = ReassemblyDispatcher::new(
                 ReassemblyConfig::new(2, 5_000)
                     .with_fragmentation_markers(true)

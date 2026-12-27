@@ -37,9 +37,12 @@ declares the scenario and its verdict:
 
     name <TAB> roles <TAB> observe <TAB> status <TAB> lane <TAB> reason
 
-`roles` are started in order, separated by ` ; `: `NAME:stand=PROGRAM ARGS` starts a program that
-stays up until the scenario ends (it is given a moment to come up before the next one starts), and
-`NAME:run:SECONDS=PROGRAM ARGS` starts one and waits for it to end, stopping it after SECONDS.
+`roles` are steps taken in order, separated by ` ; `: `NAME:stand=PROGRAM ARGS` starts a program that
+stays up until the scenario ends or its `NAME:stop`, `NAME:run=PROGRAM ARGS` starts one and waits for
+it to end by itself, `NAME:says=TEXT` waits until a line of the role's output contains TEXT, and
+`NAME:stop` interrupts a standing role and waits for its end. No step waits for a time: a program that
+listens says it stands before a `run` may dial it, so a row that starts a `run` with no `says` since
+its last listener started is refused. The scenario ends once `observe` is shown.
 `observe` is what the scenario must show, separated by ` ; `: `ROLE =N TEXT` (exactly N lines of
 the role's output contain TEXT), `ROLE >=N TEXT` (at least N do) and `ROLE exit N` (the role ended
 by itself with status N). `{ep}` in an argument or a text is the scenario's endpoint
@@ -57,17 +60,13 @@ the host it ran on, is wrong, and it judges nothing until it is mended. A file o
 does better than its row is not a failure and is reported as a line to raise: the row is raised in
 the commit that made it better, so that the next regression is seen.
 
-THE ENGINES. The test bridge measures the family on either of its engines, and each has a table of
-its own: `docs/z8-expected.tsv` for the tokio engine, `docs/z8-expected-coop.tsv` for the cooperative
-one (`--engine coop`), which holds the same files in the same lane. A report names the engine it
-measured in its first line (`# engine: coop`), and it is graded only against that engine's table: a
-report of the other engine, of upstream's own crates, or of no engine it says, is refused whole.
+WHAT WAS MEASURED. The control runs the same files against upstream's own crates and writes the same
+rows, so a report says whose crates it measured in its first line (`# measured: family`). The table is
+the family's: a report of upstream's crates, or one that does not say, is refused whole.
 
-    z8_expectation_gate.py --names [--engine coop] [--all]
-                                                          the rows the hosted lane runs (or all)
+    z8_expectation_gate.py --names [--all]                the rows the hosted lane runs (or all)
     z8_expectation_gate.py --names --examples [--all]     the scenarios it runs (or all)
-    z8_expectation_gate.py [--engine coop] --check REPORT.tsv
-                                                          grade the report of the test bridge
+    z8_expectation_gate.py --check REPORT.tsv             grade the report of the test bridge
     z8_expectation_gate.py --check-examples REPORT.tsv    grade the report of the examples bridge
     z8_expectation_gate.py --selftest                     the parsers and the verdicts, on text
 """
@@ -84,12 +83,10 @@ from typing import NamedTuple
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 EXPECTED = ROOT / "docs" / "z8-expected.tsv"
-COOP_EXPECTED = ROOT / "docs" / "z8-expected-coop.tsv"
 EXAMPLES_EXPECTED = ROOT / "docs" / "z8-examples-expected.tsv"
-#: The table of each engine the test bridge measures the family on.
-TABLES = {"tokio": EXPECTED, "coop": COOP_EXPECTED}
-#: What the line of a report that names its engine begins with; `z8_upstream_suite.py` writes it.
-ENGINE_LINE = "# engine: "
+#: What the line of a report that says whose crates it measured begins with, and what it says of the
+#: family's; `z8_upstream_suite.py` writes both.
+SUBJECT_LINE, SUBJECT = "# measured: ", "family"
 
 STATUSES = ("pass", "fail", "empty", "no-compile", "unmeasured")
 EXAMPLE_STATUSES = ("same", "differs", "no-compile", "unmeasured")
@@ -150,32 +147,29 @@ def parse_report(text: str) -> dict[str, tuple[str, int]]:
     return rows
 
 
-def report_engines(text: str) -> list[str]:
-    """The engines a report says it measured: one, in a report a measurement wrote whole."""
-    return [line[len(ENGINE_LINE):].strip() for line in text.splitlines() if line.startswith(ENGINE_LINE)]
+def report_subjects(text: str) -> list[str]:
+    """Whose crates the report says it measured, one per line that says so."""
+    return [line.removeprefix(SUBJECT_LINE).strip() for line in text.splitlines() if line.startswith(SUBJECT_LINE)]
 
 
-def engine_findings(text: str, engine: str) -> list[str]:
-    """Why a report is not graded against the table of `engine`: it measured another, or it does not
-    say which, and a reading of one engine says nothing of the other's rows."""
-    named = report_engines(text)
-    if named == [engine]:
-        return []
-    said = f"the report measured the engine {' and '.join(named)}" if named else "the report names no engine"
-    return [f"{said}, and this is the table of the engine {engine}: nothing of it is graded"]
+def failed_tests(text: str) -> dict[str, str]:
+    """`name -> the tests a report says failed` of each row that names them (`[a, b]` after its counts),
+    and what they said as they failed where the row says it, after the names."""
+    rows = (line.split("\t") for line in text.splitlines() if not line.startswith("#"))
+    said = ((cells[0], re.search(r"\bignored=\d+ \[([^\]]+)\]\s*(.*)", cells[2])) for cells in rows if len(cells) > 2)
+    return {name: "; said: ".join(filter(None, found.groups())) for name, found in said if found}
 
 
-def pair_findings(tokio: str, coop: str) -> list[str]:
-    """Where the two engines' tables name other files or put them in another lane: both arms measure
-    the same suite, so a file one table lacks would be measured on that engine and graded by nothing."""
-    lanes = {engine: {name: lane for name, (_status, _minimum, lane, _reason) in parse_table(text).items()}
-             for engine, text in (("tokio", tokio), ("coop", coop))}
-    found = [f"{name}: in the table of the engine {engine} alone"
-             for engine, other in (("tokio", "coop"), ("coop", "tokio"))
-             for name in lanes[engine] if name not in lanes[other]]
-    found += [f"{name}: the two engines' tables give it another lane"
-              for name, lane in lanes["tokio"].items() if lanes["coop"].get(name, lane) != lane]
-    return sorted(found)
+def subject_findings(text: str) -> list[str]:
+    """Why the report is no measurement of the family; empty when it says, once, that it is one."""
+    named = report_subjects(text)
+    if not named:
+        return [f"the report does not say what it measured, and this is the table of the {SUBJECT}: "
+                "nothing of it is graded"]
+    if named != [SUBJECT]:
+        return [f"the report measured {' and '.join(named)}, and this is the table of the {SUBJECT}: "
+                "nothing of it is graded"]
+    return []
 
 
 def grade(
@@ -216,13 +210,20 @@ def grade(
 
 
 class Role(NamedTuple):
-    """One program of a scenario: `stand` stays up to the end, `run` is waited for `seconds`."""
+    """One program of a scenario: `stand` stays up to the end or its stop, `run` is waited for."""
 
     name: str
     mode: str
-    seconds: float
     program: str
     args: tuple[str, ...]
+
+
+class Step(NamedTuple):
+    """One step of a scenario: the `start` of a role, the wait until it `says` `text`, or its `stop`."""
+
+    role: str
+    act: str
+    text: str = ""
 
 
 class Observation(NamedTuple):
@@ -236,13 +237,17 @@ class Observation(NamedTuple):
 
 class Scenario(NamedTuple):
     roles: tuple[Role, ...]
+    steps: tuple[Step, ...]
     observations: tuple[Observation, ...]
     status: str
     lane: bool
     reason: str
 
 
-ROLE = re.compile(r"^([a-z][a-z0-9_]*):(stand|run)(?::(\d+(?:\.\d+)?))?=(z_[a-z0-9_]+)(?:\s+(.*))?$")
+ROLE = re.compile(r"^([a-z][a-z0-9_]*):(stand|run)=(z_[a-z0-9_]+)(?:\s+(.*))?$")
+WAIT = re.compile(r"^([a-z][a-z0-9_]*):(?:says=(\S.*)|stop)$")
+#: The argument by which an example listens at an endpoint.
+LISTENS = "-l"
 OBSERVATION = re.compile(r"^([a-z][a-z0-9_]*)\s+(?:(>=|=)(\d+)\s+(\S.*)|exit\s+(-?\d+))$")
 
 
@@ -254,25 +259,47 @@ def check_placeholders(text: str, number: int) -> None:
             raise ValueError(f"line {number}: {word} is not one of the placeholders {PLACEHOLDERS}")
 
 
-def parse_roles(cell: str, number: int) -> tuple[Role, ...]:
+def parse_roles(cell: str, number: int) -> tuple[tuple[Role, ...], tuple[Step, ...]]:
+    """The roles of a row and the steps it takes with them, in order."""
     roles: list[Role] = []
+    steps: list[Step] = []
+    # The roles that stand, and the listener no line of any role was waited for since it started.
+    standing: set[str] = set()
+    unheard = ""
     for part in (p.strip() for p in cell.split(SEPARATOR)):
+        waited = WAIT.match(part)
+        if waited:
+            name, text = waited.groups()
+            if name not in standing:
+                raise ValueError(f"line {number}: the step {part!r} names a role that does not stand there")
+            if text is None:
+                standing.discard(name)
+                steps.append(Step(name, "stop"))
+                continue
+            check_placeholders(text, number)
+            steps.append(Step(name, "says", text))
+            unheard = ""
+            continue
         m = ROLE.match(part)
         if not m:
             raise ValueError(
-                f"line {number}: role {part!r} is neither `NAME:stand=PROGRAM ARGS` nor `NAME:run:SECONDS=PROGRAM ARGS`"
+                f"line {number}: step {part!r} is none of `NAME:stand=PROGRAM ARGS`, `NAME:run=PROGRAM ARGS`, "
+                "`NAME:says=TEXT`, `NAME:stop`"
             )
-        name, mode, seconds, program, rest = m.groups()
-        if mode == "run" and seconds is None:
-            raise ValueError(f"line {number}: the run role {name} does not say how many seconds it may run")
-        if mode == "stand" and seconds is not None:
-            raise ValueError(f"line {number}: the stand role {name} runs to the end of the scenario and takes no seconds")
+        name, mode, program, rest = m.groups()
         if any(role.name == name for role in roles):
             raise ValueError(f"line {number}: the role {name} is declared twice")
         args = tuple(shlex.split(rest or ""))
         check_placeholders(" ".join(args), number)
-        roles.append(Role(name, mode, float(seconds) if seconds else 0.0, program, args))
-    return tuple(roles)
+        if mode == "run" and unheard:
+            raise ValueError(f"line {number}: the run role {name} starts before a `says` step tells that {unheard} listens")
+        if mode == "stand":
+            standing.add(name)
+            if LISTENS in args:
+                unheard = name
+        roles.append(Role(name, mode, program, args))
+        steps.append(Step(name, "start"))
+    return tuple(roles), tuple(steps)
 
 
 def parse_observations(cell: str, roles: tuple[Role, ...], number: int) -> tuple[Observation, ...]:
@@ -315,8 +342,9 @@ def parse_examples_table(text: str) -> dict[str, Scenario]:
             raise ValueError(f"line {number}: lane {lane!r} is not yes or no")
         if name in rows:
             raise ValueError(f"line {number}: {name} is declared twice")
-        roles = parse_roles(roles_cell, number)
-        rows[name] = Scenario(roles, parse_observations(observe_cell, roles, number), status, lane == "yes", reason)
+        roles, steps = parse_roles(roles_cell, number)
+        observations = parse_observations(observe_cell, roles, number)
+        rows[name] = Scenario(roles, steps, observations, status, lane == "yes", reason)
     return rows
 
 
@@ -378,10 +406,10 @@ def verdict(prefix: str, failures: list[str], notes: list[str], scope: int, tota
     return 1 if failures else 0
 
 
-def judge(text: str, engine: str, expected: dict[str, tuple[str, int, str]]) -> tuple[list[str], list[str], int]:
-    """`(failures, notes, files graded)` of a report of the test bridge against the table of `engine`:
-    a report of another engine fails whole, and none of its rows is read."""
-    refused = engine_findings(text, engine)
+def judge(text: str, expected: dict[str, tuple[str, int, str]]) -> tuple[list[str], list[str], int]:
+    """`(failures, notes, files graded)` of a report of the test bridge against the table: a report of
+    other crates than the family's fails whole, and none of its rows is read."""
+    refused = subject_findings(text)
     if refused:
         return refused, [], 0
     measured = parse_report(text)
@@ -391,20 +419,24 @@ def judge(text: str, engine: str, expected: dict[str, tuple[str, int, str]]) -> 
     # grades that part, and a file it does not run is neither passed nor failed.
     scope = {name: row for name, row in expected.items() if name in measured}
     failures, notes = grade(scope, measured)
+    # A count below its row does not say which test went, nor at which line, and the run's log stays on
+    # its machine.
+    failed = failed_tests(text)
+    names = [failure.split(":")[0] for failure in failures]
+    failures = [f"{failure}; failed: {failed[name]}" if name in failed else failure for name, failure in zip(names, failures)]
     return failures, notes, len(scope)
 
 
-def check(report: pathlib.Path, engine: str) -> int:
-    table = TABLES[engine]
+def check(report: pathlib.Path) -> int:
     try:
-        expected = parse_expected(table.read_text(encoding="utf-8"))
+        expected = parse_expected(EXPECTED.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
-        print(f"z8-expectation: {table}: {error}")
+        print(f"z8-expectation: {EXPECTED}: {error}")
         return 1
     if not report.is_file():
         print(f"z8-expectation: no report at {report}: the measurement did not write one")
         return 1
-    failures, notes, scope = judge(report.read_text(encoding="utf-8"), engine, expected)
+    failures, notes, scope = judge(report.read_text(encoding="utf-8"), expected)
     return verdict("z8-expectation", failures, notes, scope, len(expected), "file(s)")
 
 
@@ -494,55 +526,60 @@ def selftest_tests() -> None:
     assert failures and "not measured" in failures[0], failures
 
 
-def selftest_engines() -> None:
-    """Turned red by a report graded against the table of an engine it did not measure, and by two
-    tables that do not hold the same files."""
+def selftest_subject() -> None:
+    """Turned red by a report graded that is not, whole, a measurement of the family."""
     row = "acl\tpass\tran=10 passed=10 ignored=0\n"
-    for engine, other in (("tokio", "coop"), ("coop", "tokio")):
-        assert engine_findings(f"# engine: {engine}\n# features: x\n{row}", engine) == []
-        assert engine_findings(f"# engine: {other}\n{row}", engine) == [
-            f"the report measured the engine {other}, and this is the table of the engine {engine}: "
-            "nothing of it is graded"]
-        # Two reports joined, the control's report, and a report that does not say.
-        for text in (f"# engine: {engine}\n{row}# engine: {other}\n{row}", f"# engine: upstream\n{row}", row):
-            assert len(engine_findings(text, engine)) == 1, (engine, text)
-    # A whole judgment: the rows of the other engine's report neither pass nor note what to set.
+    assert subject_findings(f"# measured: family\n# features: x\n{row}") == []
+    assert subject_findings(f"# measured: upstream\n{row}") == [
+        "the report measured upstream, and this is the table of the family: nothing of it is graded"]
+    # Two reports joined, whichever their crates.
+    assert subject_findings(f"# measured: family\n{row}# measured: upstream\n{row}") == [
+        "the report measured family and upstream, and this is the table of the family: nothing of it is graded"]
+    assert len(subject_findings(f"# measured: family\n{row}# measured: family\n{row}")) == 1
+    assert subject_findings(row) == [
+        "the report does not say what it measured, and this is the table of the family: nothing of it is graded"]
+    # A whole judgment: the rows of a refused report neither pass nor note what to set.
     expected = parse_expected("acl\tunmeasured\t0\tyes\tx\nqos\tpass\t2\tyes\tx\n")
-    failures, notes, scope = judge(f"# engine: coop\n{row}", "coop", expected)
+    failures, notes, scope = judge(f"# measured: family\n{row}", expected)
     assert (failures, notes, scope) == ([], ["acl: measured pass (10 tests pass); set its row to `pass 10`"], 1), (
         failures, notes, scope)
-    failures, notes, scope = judge(f"# engine: tokio\n{row}", "coop", expected)
-    assert len(failures) == 1 and "measured the engine tokio" in failures[0] and (notes, scope) == ([], 0), (
+    failures, notes, scope = judge(f"# measured: upstream\n{row}", expected)
+    assert len(failures) == 1 and "measured upstream" in failures[0] and (notes, scope) == ([], 0), (
         failures, notes, scope)
-    assert judge("# engine: coop\n", "coop", expected) == (["the report grades no file"], [], 0)
-    both = "acl\tpass\t10\tyes\tx\nqos\tpass\t2\tyes\tx\n"
-    assert pair_findings(both, "qos\tunmeasured\t0\tyes\ty\nacl\tfail\t0\tyes\ty\n") == []
-    assert pair_findings(both, "acl\tpass\t10\tno\tx\nshm\tpass\t1\tyes\tx\n") == [
-        "acl: the two engines' tables give it another lane",
-        "qos: in the table of the engine tokio alone",
-        "shm: in the table of the engine coop alone",
-    ], pair_findings(both, "acl\tpass\t10\tno\tx\nshm\tpass\t1\tyes\tx\n")
+    assert judge("# measured: family\n", expected) == (["the report grades no file"], [], 0)
+    # Red if a file below its row does not say which of its tests failed and at which line, or one
+    # within it is told of.
+    failures, _, _ = judge("# measured: family\nacl\tfail\tran=3 passed=2 ignored=0 [m::c] 1x boom\n"
+                           "qos\tfail\tran=2 passed=0 ignored=0 [m::a, m::b] 2x tests/q.rs:5:9 [x] boom\n", expected)
+    assert failures == ["qos: expected pass, measured fail (0 passed); failed: m::a, m::b; "
+                        "said: 2x tests/q.rs:5:9 [x] boom"], failures
+    failures, _, _ = judge("# measured: family\nqos\tfail\tran=2 passed=1 ignored=0 [m::a] \n", expected)
+    assert failures == ["qos: expected pass, measured fail (1 passed); failed: m::a"], failures
 
 
 def selftest_examples() -> None:
     text = (
         "# scenarios\n"
-        "put_sub\tsub:stand=z_sub -l {ep} --no-multicast-scouting ; put:run:10=z_put -e {ep}\t"
+        "put_sub\tsub:stand=z_sub -l {ep} --no-multicast-scouting ; sub:says=Press ; put:run=z_put -e {ep}\t"
         "sub =1 >> [Subscriber] Received PUT ('demo/example/zenoh-rs-put': 'Put from Rust!') ; put exit 0\t"
         "same\tyes\tmeasured\n"
-        "pub_sub\tsub:stand=z_sub -l {ep} ; pub:run:6=z_pub -e {ep} -p 'a b;c'\t"
+        "pub_sub\tsub:stand=z_sub -l {ep} ; pub:stand=z_pub -e {ep} -p 'a b;c' ; pub:says=at {port} ; pub:stop\t"
         "sub >=3 Received PUT ('demo/example/zenoh-rs-pub': '[\tdiffers\tno\tthe count\n"
-        "scout\tsub:stand=z_sub -l {ep} ; scout:run:5=z_scout\tscout >=1 locators: [tcp/127.0.0.1:{port}]\t"
+        "scout\tsub:stand=z_sub -l {ep} ; sub:says=Press ; scout:run=z_scout\tscout >=1 locators: [tcp/127.0.0.1:{port}]\t"
         "unmeasured\tno\tnot measured\n"
-        "forward\tf:stand=z_forward -l {ep} ; put:run:10=z_put -e {ep}\tf exit 0\tno-compile\tyes\tthe task crate\n"
+        "forward\tf:stand=z_forward -l {ep} ; f:says=Forwarding ; put:run=z_put -e {ep}\tf exit 0\tno-compile\tyes\tthe task crate\n"
     )
     rows = parse_examples_table(text)
     assert list(rows) == ["put_sub", "pub_sub", "scout", "forward"], rows
     put_sub = rows["put_sub"]
     assert put_sub.roles == (
-        Role("sub", "stand", 0.0, "z_sub", ("-l", "{ep}", "--no-multicast-scouting")),
-        Role("put", "run", 10.0, "z_put", ("-e", "{ep}")),
+        Role("sub", "stand", "z_sub", ("-l", "{ep}", "--no-multicast-scouting")),
+        Role("put", "run", "z_put", ("-e", "{ep}")),
     ), put_sub.roles
+    assert put_sub.steps == (Step("sub", "start"), Step("sub", "says", "Press"), Step("put", "start")), put_sub.steps
+    assert rows["pub_sub"].steps == (
+        Step("sub", "start"), Step("pub", "start"), Step("pub", "says", "at {port}"), Step("pub", "stop"),
+    ), rows["pub_sub"].steps
     assert put_sub.observations == (
         Observation("sub", "=", 1, ">> [Subscriber] Received PUT ('demo/example/zenoh-rs-put': 'Put from Rust!')"),
         Observation("put", "exit", 0, ""),
@@ -557,10 +594,17 @@ def selftest_examples() -> None:
         "A\tsub:stand=z_sub\tsub exit 0\tsame\tyes\tx\n",
         "a\tsub:stand=z_sub\tsub exit 0\tmaybe\tyes\tx\n",
         "a\tsub:stand=z_sub\tsub exit 0\tsame\tsometimes\tx\n",
-        "a\tsub:run=z_sub\tsub exit 0\tsame\tyes\tx\n",
-        "a\tsub:stand:3=z_sub\tsub exit 0\tsame\tyes\tx\n",
+        "a\tsub:run:3=z_sub\tsub exit 0\tsame\tyes\tx\n",
+        # A program dialled before the one that listens has said it does.
+        "a\tsub:stand=z_sub -l {ep} ; put:run=z_put -e {ep}\tsub exit 0\tsame\tyes\tx\n",
+        # A step of a role that does not stand: not started, waited for already, and stopped already.
+        "a\tsub:says=Press ; sub:stand=z_sub\tsub exit 0\tsame\tyes\tx\n",
+        "a\tput:run=z_put ; put:stop\tput exit 0\tsame\tyes\tx\n",
+        "a\tsub:stand=z_sub ; sub:stop ; sub:says=Press\tsub exit 0\tsame\tyes\tx\n",
+        "a\tsub:stand=z_sub ; sub:says=\tsub exit 0\tsame\tyes\tx\n",
+        "a\tsub:stand=z_sub ; sub:says=at {where}\tsub exit 0\tsame\tyes\tx\n",
         "a\tsub:stand=sub\tsub exit 0\tsame\tyes\tx\n",
-        "a\tsub:stand=z_sub ; sub:run:1=z_put\tsub exit 0\tsame\tyes\tx\n",
+        "a\tsub:stand=z_sub ; sub:run=z_put\tsub exit 0\tsame\tyes\tx\n",
         "a\tsub:stand=z_sub -l {prot}\tsub exit 0\tsame\tyes\tx\n",
         "a\tsub:stand=z_sub\tpub exit 0\tsame\tyes\tx\n",
         "a\tsub:stand=z_sub\tsub ~1 text\tsame\tyes\tx\n",
@@ -574,7 +618,7 @@ def selftest_examples() -> None:
             continue
         raise AssertionError(f"accepted {bad!r}")
     # A brace that holds no single word is text a program prints, not a placeholder.
-    parse_examples_table("a\ts:run:5=z_scout\ts >=1 Hello { zid: x }\tunmeasured\tno\tx\n")
+    parse_examples_table("a\ts:run=z_scout\ts >=1 Hello { zid: x }\tunmeasured\tno\tx\n")
     expected = {name: row.status for name, row in rows.items()}
     report = parse_examples_report(
         "# arms: stock wz\nput_sub\tsame\tsub =1: stock 1, wz 1\npub_sub\tdiffers\tsub >=3: stock 5, wz 0\n"
@@ -607,11 +651,10 @@ def selftest_examples() -> None:
 
 def selftest() -> int:
     selftest_tests()
-    selftest_engines()
+    selftest_subject()
     selftest_examples()
     # The committed tables parse: a row this gate refuses would fail the lane only once it ran.
-    unpaired = pair_findings(*(TABLES[engine].read_text(encoding="utf-8") for engine in ("tokio", "coop")))
-    assert unpaired == [], unpaired
+    parse_expected(EXPECTED.read_text(encoding="utf-8"))
     parse_examples_table(EXAMPLES_EXPECTED.read_text(encoding="utf-8"))
     print("z8-expectation selftest: OK")
     return 0
@@ -624,16 +667,12 @@ def main() -> int:
     ap.add_argument("--names", action="store_true")
     ap.add_argument("--examples", action="store_true", help="--names: the scenarios of the examples table")
     ap.add_argument("--all", action="store_true", help="--names: every row, the lane's and the others")
-    ap.add_argument("--engine", choices=tuple(TABLES), default="tokio",
-                    help="--names, --check: the table of the family on this engine")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args()
     if args.selftest:
         return selftest()
-    if args.engine != "tokio" and (args.examples or args.check_examples):
-        ap.error("the examples bridge has one table, of the family on its default engine")
     if args.names:
-        table = EXAMPLES_EXPECTED if args.examples else TABLES[args.engine]
+        table = EXAMPLES_EXPECTED if args.examples else EXPECTED
         try:
             text = table.read_text(encoding="utf-8")
             names = example_lane_names(text, args.all) if args.examples else lane_names(text, args.all)
@@ -643,7 +682,7 @@ def main() -> int:
         print("\n".join(names))
         return 0
     if args.check:
-        return check(args.check, args.engine)
+        return check(args.check)
     if args.check_examples:
         return check_examples(args.check_examples)
     ap.print_help()

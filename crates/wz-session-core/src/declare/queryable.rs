@@ -109,12 +109,6 @@ pub struct QuerierCriterion {
     /// ordinary target; pico's rule is intersection for both. A consumer that answers to
     /// zenoh's rule sets it; the default is the pico rule.
     pub remote_includes: bool,
-    /// Whether the session's own queryables count whatever origin each accepts, as zenoh's
-    /// session counts them (`zenoh/src/api/session.rs` @ `fn matching_status_local`), and
-    /// not only those that answer the session itself, as zenoh-pico does. Kept only where a
-    /// half is shared, as the publisher's criterion keeps it.
-    #[cfg(feature = "shared-application-half")]
-    pub local_any_origin: bool,
     /// Whether the session's own queryables count at all: the session's `local-queryable`
     /// policy, under which its own get reaches them. Off, as in zenoh-pico's default build, the
     /// verdict is its peers' alone, whatever the querier's destination admits.
@@ -140,8 +134,6 @@ impl QuerierCriterion {
             locality,
             complete_required,
             remote_includes: false,
-            #[cfg(feature = "shared-application-half")]
-            local_any_origin: false,
             counts_own: true,
         })
     }
@@ -152,13 +144,6 @@ impl QuerierCriterion {
         self
     }
 
-    /// This criterion with [`Self::local_any_origin`] set as `any_origin` says.
-    #[cfg(feature = "shared-application-half")]
-    pub fn with_local_any_origin(mut self, any_origin: bool) -> Self {
-        self.local_any_origin = any_origin;
-        self
-    }
-
     /// The local half of the verdict: whether the session counts its own queryables, the querier
     /// admits a local destination and one of the session's own queryables in `tables` answers it
     /// under its target, counted by the rule the criterion names.
@@ -166,11 +151,6 @@ impl QuerierCriterion {
     pub fn matches_local<T: crate::query::LocalQueryables>(&self, tables: &T) -> bool {
         if !self.counts_own || !self.locality.allows_local() {
             return false;
-        }
-        #[cfg(feature = "shared-application-half")]
-        if self.local_any_origin {
-            return tables
-                .has_local_queryable_any_origin(self.keyexpr.as_str(), self.complete_required);
         }
         tables.has_local_queryable(self.keyexpr.as_str(), self.complete_required)
     }
@@ -282,16 +262,6 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteQueryables<P>> {
     pub fn iter_declared(self) -> impl Iterator<Item = (u64, &'v str)> + 'v {
         let (table, keys) = self.parts();
         table.iter_declared(keys)
-    }
-
-    /// [`Self::iter_declared`] with the key of the session's key arena each key is the whole text
-    /// of, when its row keeps it there ([`crate::bounded::KeyBacking::held`]).
-    #[cfg(feature = "storage-profile")]
-    pub fn iter_declared_held(
-        self,
-    ) -> impl Iterator<Item = (u64, &'v str, Option<&'v crate::key_arena::KeyRef>)> + 'v {
-        let (table, keys) = self.parts();
-        table.iter_declared_held(keys)
     }
 
     /// [`Self::iter_declared`] carrying the peer's advertised `QueryableInfo::complete`.
@@ -427,16 +397,6 @@ impl<P: Storage> RemoteQueryables<P> {
         keys: &'a P::Keys,
     ) -> impl Iterator<Item = (u64, &'a str)> + 'a {
         self.0.iter_declared(keys, KIND)
-    }
-
-    /// [`Self::iter_declared`] with the key of the session's key arena each key is the whole text
-    /// of, when its row keeps it there ([`crate::bounded::KeyBacking::held`]).
-    #[cfg(feature = "storage-profile")]
-    pub(crate) fn iter_declared_held<'a>(
-        &'a self,
-        keys: &'a P::Keys,
-    ) -> impl Iterator<Item = (u64, &'a str, Option<&'a crate::key_arena::KeyRef>)> + 'a {
-        self.0.iter_declared_held(keys, KIND)
     }
 
     /// [`Self::iter_declared`] carrying the peer's advertised `QueryableInfo::complete`.
@@ -671,34 +631,6 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
     /// counters by name.
     pub fn peer(&self) -> crate::table_view::TableView<'_, RemoteQueryables<P>> {
         crate::table_view::TableView::new(self.peer.kind(), &self.keys)
-    }
-
-    /// The two halves apart: the application's `RemoteQueryableTable<D, U, P>` and the peer's `RemoteQueryables<P>`, for a caller
-    /// that hands the second to a method of the first, as a session whose application half is
-    /// shared with other faces must.
-    pub fn split_mut(
-        &mut self,
-    ) -> (
-        &mut RemoteQueryableTable<D, U, P>,
-        crate::table_view::TableViewMut<'_, RemoteQueryables<P>>,
-    ) {
-        (
-            &mut self.table,
-            crate::table_view::TableViewMut::new(self.peer.kind_mut(), &self.keys),
-        )
-    }
-
-    /// The two halves apart, to read ([`Self::split_mut`]).
-    pub fn split(
-        &self,
-    ) -> (
-        &RemoteQueryableTable<D, U, P>,
-        crate::table_view::TableView<'_, RemoteQueryables<P>>,
-    ) {
-        (
-            &self.table,
-            crate::table_view::TableView::new(self.peer.kind(), &self.keys),
-        )
     }
 
     /// [`RemoteQueryables::limit_to`] for this registry's peer.
@@ -1201,7 +1133,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     /// One Declare lent where its frame lies, through this kind's table with the session's own half
     /// of every kind's verdict: what a dispatch that tells the record's kind hands a Declare to.
     /// Whether it moved what the session reads the peer's declarations for, its rows read against
-    /// `watches`.
+    /// `watches`, and whether they refused it.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_record_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
@@ -1210,7 +1142,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local: super::remote::LocalMatch<'_>,
         watches: crate::declare::remote::Watches<'_>,
-    ) -> bool {
+    ) -> super::remote::DeclareCame {
         let (peer, lent) = peer.into_lent();
         let keys = lent.keys();
         self.0.dispatch_record_of_kind(

@@ -144,6 +144,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+# lane-digest: builds in deploy/host-slot-node deploy/mcu-admin-node deploy/mcu-freertos-demo deploy/mcu-link-noalloc-probe deploy/mcu-multicast-e2e -- an image is the package of its own workspace
+# lane-digest: builds in deploy/mcu-noheap-probe deploy/mcu-qemu-demo deploy/mcu-session-acceptor deploy/zephyr-admin-loopback/rust deploy/zephyr-admin-node/rust -- and these
+# lane-digest: builds in deploy/zephyr-app/rust deploy/zephyr-capi-pico/rust deploy/zephyr-pico-compare/rust deploy/zephyr-tls-loopback/rust -- and these
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # ---------------------------------------------------------------------------
@@ -223,7 +226,6 @@ FIXED_CLIENT_LIMITS: tuple[tuple[str, str], ...] = (
     ("WZ_LIMIT_MAX_LOCATOR_LEN", "32"),
     ("WZ_LIMIT_MAX_STATIC_CONNECT", "1"),
     ("WZ_LIMIT_MAX_QUERYABLES", "2"),
-    ("WZ_LIMIT_MAX_PENDING_LIVELINESS_GETS", "0"),
     ("WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS", "0"),
     ("WZ_LIMIT_MAX_REMOTE_DECLS", "0"),
     ("WZ_LIMIT_MAX_PEER_KEYEXPR_ALIASES", "4"),

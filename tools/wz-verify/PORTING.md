@@ -123,7 +123,7 @@ port's commit against the whole script. It follows five rules, in this order.
    need keeps its minimal closure, named in that header. A script nothing imports is deleted. A
    gate whose script borrows the wired gate's machinery is ported first, onto the port's `pub`
    functions, so no reader of the retired machinery is left in Python. A script that stays is a
-   row of `tools/wz-verify/retired-scripts.tsv`, held by the port `retired_script_gate`: a table
+   row of `scripts/lib/retired-scripts.tsv`, held by the port `retired_script_gate`: a table
    lanes add rows to stays in one place, either the port or a module-level assignment of the
    script that the port reads from the script's syntax and the row names as data, and any other
    edit of the script outside its `__main__` block moves the row's digest and is refused, by the
@@ -140,14 +140,18 @@ port's commit against the whole script. It follows five rules, in this order.
    `docs/deterministic-tests/python-system-layer.tsv`. The lane digest reaches the wz-verify
    sources through the cargo call of `scripts/wz-verify.sh`, which is written on one line so its
    reader sees the manifest and the package. The work list below marks the gate `wired`.
+   A gate that reads each file by itself keeps what a file gave it (`Context::of_files`,
+   `Parts::of_asked`), by the file and by the gate's sources, so a landing reads the files it moved.
+   What the reading takes beside the file is the question it is asked with and part of that name;
+   the reading is handed nothing else, and a test holds one told again equal to a fresh one.
 5. A gate whose output a lane captures (`x="$(bash scripts/wz-verify.sh <module>)"`) declares what
    a run of it reads beside the binary's sources: `pub const READS: Reads` in its port, returned by
    `Gate::reads`, in four fields written in this order: `graph` (whether it asks cargo about the
    graph), `paths` (the paths of the tree it reads, a directory covering what is under it and `""`
    the whole tree), `env` (the variables of the environment it reads) and `outside` (what it reads
    beyond the tree, by the name its reader gives: `wz_corpus::trace::LOCATION`, `CLOCK`, a pinned
-   checkout). The plan reads that declaration from the port's file (`lane_digest.gate_reads` and
-   `wz-plan`'s `gate_reads`) to key the run, and keeps what it printed while nothing it reads moves;
+   checkout). The plan reads that declaration from the port's file (`lane_digest.gate_reads`)
+   to key the run, and keeps what it printed while nothing it reads moves;
    a lane that runs the gate reads the same paths. A variable outside `WZ_*`, `CARGO*` and
    `RUST*`, which the plan does not key, makes the run unkeyed, and the plan says so for that
    gate; what lies outside the tree is named, not keyed. It is the one list of them: no reader keeps
@@ -283,7 +287,6 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `capi_unknown_value_policy` |  |  |  |  |  |  | not |
 | `capture_anonymise` |  |  |  | JSON |  |  | not |
 | `cdylib_soname_gate` |  |  | yes | JSON |  | cargo, ELF tools | not |
-| `census_arm_gate_lint` |  |  |  |  |  | .rs text | wired |
 | `census_shard_plan` |  |  |  |  |  |  | wired |
 | `changed_crate_packages` |  | yes |  |  | yes | .rs text, git | not |
 | `changed_gate_selftests` |  |  |  |  |  | .rs text, git | not |

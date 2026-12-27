@@ -67,7 +67,7 @@ consequences:
 | `zenoh-pico` | fixture store | `build-zenoh-pico-cli.sh`, `install-mbedtls.sh`, `vendored-oracle.sh`, `artifact-root.sh`; `vendor/zenoh-pico` state; cc, cmake, tar; CC, CFLAGS, LDFLAGS | `target/zenoh-pico-cli{,-mcdecl,-reth,-nofrag}`, `target/zenoh-pico-build{,-st,-default,-local,-mcdecl,-reth,-nofrag,-integration}`, `target/mbedtls` | the pico resolvers of wz-integration-tests, `zenoh_pico_build_root` and `mbedtls_prefix` (wz-codegen-build); lanes C1bp, C1cc, C1cd, C1co, Epico, Ewire, Ero, E, E2, E5, E6*, E7*, E8*, E9 to E15, M, Z, the link-QoS lane |
 | `zenohd` | oracle store | `build-zenohd.sh` with `oracle_store.py`, `zenohd_recipe.json`, `zenohd_recipe.py`, `oracle_pin_gate.py`, `ensure_zenohd_at_pin.py`, `upstream_release_distance.py`, `upstream_releases.json` | `target/zenohd/zenohd`, plus the plugins and examples a source build installs beside it | `zenohd_binary`, the example and plugin resolvers, the capi-c example resolvers; lanes Ewirez, M, Z, E5z, C1cd, Qa, Qza, Qzp; `mcu-speed.sh` |
 | `zenohd-unixpipe`, `-vsock`, `-shm`, `-stats` | oracle store | the same, with `ZENOHD_<VARIANT>=1` | `target/zenohd-<variant>/zenohd` | their resolvers; Layer Z legs. vsock declines only on a host without `vsock_loopback` |
-| `sce-codegen` | oracle store (`sce_codegen_store_entry`) | `build-sce.sh`, `sce-codegen-oracle.sh`, `artifact-root.sh` | located by `sce_codegen_binary` (the store entry, else the checkout's build) | `link_emitter_b6.rs`; codegen build scripts (`sce_codegen_ensure`) |
+| `sce-codegen` | oracle store (`sce_codegen_store_entry`) | `build-sce.sh`, `sce-codegen-oracle.sh`, `sce-codegen-store.sh`, `artifact-root.sh` | located by `sce_codegen_binary` (the store entry, else the checkout's build) | `link_emitter_b6.rs`; codegen build scripts (`sce_codegen_ensure`) |
 | RocksDB engine | `rocksdb_engine.py` store | `build-rocksdb-engine.sh` | the store entry | the non-default test legs; already per machine |
 | `zenoh-c` | fixture store | `install-zenoh-c.sh` (the published archive, arm `unstable-shm`, and the tag's source, each held to the pin's SHA-256), `zenoh-c-oracle.pin`, `artifact-root.sh`; the version and checksum overrides keyed, a handed-in archive or source and the proxies passed unkeyed (`passes`) | `target/zenoh-c` (headers, `libzenohc.so`), `target/zenoh-c-ref` (the source tree and examples) | `zenoh_c_oracle`, `zenoh_c_prefix` and `zenoh_c_shared_library` (a named `WZ_ZENOH_C_PREFIX` with `WZ_ZENOH_C_EXAMPLES` or `WZ_ZENOH_C_REF` first); `zenoh-c-fixture.sh` for lanes M, C1cc, C1cd, C1ce, `install-zenoh-c-arm.sh`, `check-capi-c-opaque-arms.sh`, `pico-compare.sh`; the Python readers through `zenoh_c_archive_arm.oracle_prefix`/`oracle_source` |
 | `zenoh-c-unstable` | fixture store, requires `zenoh-c` | `install-zenoh-c-arm.sh unstable` (built from the `zenoh-c` fixture's source, staged in the entry), `zenoh-c-oracle-arm.sh`, `artifact-root.sh`, `upstream_release_distance.py`, `upstream_releases.json`; the `zenoh-c` key; cc, cmake, rustup; CC, CFLAGS, LDFLAGS | `target/zenoh-c-unstable` | lane C1ce (a named `WZ_ZENOH_C_UNSTABLE_PREFIX` first); a direct `install-zenoh-c-arm.sh unstable` asks the store |
@@ -187,7 +187,8 @@ tests).
   network the lane's `_runci_fixture` leg. A recipe that builds from the tree and its submodules
   (the SCE) runs inside a network as anywhere, and a fixture cargo builds from this
   tree (store `cargo`) builds offline (`CARGO_NET_OFFLINE`), from the tree and the local
-  registry; neither is listed.
+  registry; neither is listed. A test that lists `wz-test-clock` runs on a clock of its own
+  there, lists every fixture it reads, and builds none inside.
 - **The stack has its own `/sys`.** The sandbox mounts a sysfs of its network namespace, so a
   test that lists the host's devices (`/sys/class/net`) sees the stack's (`wzhost0`), not the
   machine's. A `--net` fixture whose mount fails exits 4; a plain sandbox only warns.
@@ -203,6 +204,7 @@ tests).
 | `isolated` (the base) | `netns_net_isolated` | `lo` alone, up, no multicast flag and no route off it. Every test a guarded leg runs through cargo runs here (`_runci_isolated_runner` of `scripts/lib/guarded-test.sh` gives cargo the runner), and a door asked for from it is a fresh stack of its own network | NET_ADMIN |
 | `multicast-loopback` | `netns_net_multicast_loopback` | the default-route device `wzhost0` (a dummy, multicast on) carries `224.0.0.0/4` and `ff00::/8`, so every group is on one device, the one an unpinned sender and an unpinned or listed join both use; `lo` multicast on for a program pinned to it | NET_ADMIN |
 | `device-beside-loopback` | `netns_net_device_beside_loopback` | `lo` up and `wzdev0` (a dummy, up, with no address and no route): a device a socket can be bound to (`SO_BINDTODEVICE`) that the loopback's traffic never reaches | NET_ADMIN |
+| `scouting-interfaces` | `netns_net_scouting_interfaces` | the stack of `multicast-loopback`, `wzhost0` holding `fd00:250:255::1` as well, and `wzbare0` (a dummy, up, multicast on, no IPv4 address): the devices a node is told to scout by, by name or by address | NET_ADMIN |
 | `multicast-loopback`, with the test's own pairs | the same, then the test's own `NetnsPair` | the above, plus the namespaces and veth pairs the test builds inside it, with the stack's privilege: the sandbox's capabilities (`WZ_NETNS_SANDBOX=1`), or `sudo -n` where the stack is a named namespace. Not a network of its own: what it adds is built by the test, so no second declaration names it | NET_ADMIN, SYS_ADMIN |
 | `multicast-loopback`, with raw sockets | the same | the above, the stack's own `lo` carrying the raw frames; a raw socket is allowed by the stack's privilege, as the pairs are: `CAP_NET_RAW` in the sandbox, `sudo -n` per program where the stack is a named namespace. Not a network of its own, for the same reason | NET_ADMIN, NET_RAW |
 
@@ -242,6 +244,8 @@ scouting socket to the wildcard, or leaving the option on, turns its arm red.
 | Layer Z: pico-zscout-source-on-wz-capi-matches-the-real-pico-against-a-zenohd, pico-zscout-source-on-wz-capi-reports-every-zenohd-on-the-group | the two zscout legs of pico_c_examples_on_wz_capi_dropin; the no-default-route witness re-runs them in its own stack of the same network | multicast-loopback |
 | Layer Z: pico-upstream-api-tests-on-wz, pico-local-delivery-upstream-tests-on-wz | the routed upstream pico programs, which open a default-config client that scouts (all but connectivity, which dials the locator it is handed), and the source-info and admin-space programs under the control (`WZ_PICO_API_ORACLE`) | multicast-loopback |
 | Layer Z: wz-gossip-autoconnect-zenohd-interop | the six legs with a third-party zenohd peer, whose flooded locators are its non-loopback ones | multicast-loopback |
+| Layer C1cc: the legs of zenoh_c_scouting_twice_and_diff | every test of the file: a node that scouts, one that is found, and one a gossiped listener introduces, whose locators are the stack's non-loopback ones | multicast-loopback |
+| Layer C1cc: a-node-scouting-by-an-interface-list-or-name, -on-an-ipv6-group-by-an-ipv6-interface | the two tests of that file that name the interface | scouting-interfaces |
 | Layer Z: quic-acceptor-iface | wz_quic_acceptor_honours_listen_iface_against_zenohd | device-beside-loopback |
 | clippy.*, demo.*, group-package(.dir), pico.coop-reference, admin-probe.* | builds and checks | none |
 
@@ -304,7 +308,7 @@ not kept by hand.
 - its environment;
 - every input the dispatch analysis attributes to the lane.
 
-`wz-plan` is the Rust port of that planner, and `wz-plan parity` holds the two equal. The smallest
+The smallest
 thing judged is a lane, so a change that one test reads runs every test of its lane.
 
 ### The finer unit
@@ -380,7 +384,7 @@ Built so far:
   and a `data` call whose argument is not one literal naming a file (a directory for `data_dir`)
   of the tree; a path inside a submodule is held by its gitlink. At its commit it found 31 sites;
   the commits after it move each to a declaration.
-- **The reader.** `lane_graph.py` and `wz-plan`'s `rust_items` list the literal of each
+- **The reader.** `lane_graph.py` lists the literal of each
   `data("..")` and `data_dir("..")` call (not a method of the same name), and `named_reach`
   follows it from the tree's root, so a lane's key holds the file a declaration names; a
   dependency's test-only declaration counts only where its tests are built.
@@ -471,8 +475,7 @@ prefix also covers F's descendants, which may name F's private items through `su
 run-time read declared with `data("..")` in F, and a fixture asked for in F (K above), belong to
 F's tests when no other file of the closure names them, and to the whole target when another
 file does. A file that is not private, or a change of anything else the leg reads, falls back
-to the whole leg. The scanner is `lane_graph.rust_scan`; it gains the `pub`-form and macro reads,
-and its Rust port in `wz-plan` gains them too.
+to the whole leg. The scanner is `lane_graph.rust_scan`; it gains the `pub`-form and macro reads.
 
 **What a plan returns.** The selection is unchanged: `select` and `plan_for_diff` return the
 moved units as today, keyed by the same digests, so every reader of today's units keeps working
@@ -512,7 +515,7 @@ listed has a test-case pass at its own key. The second form is what lets a narro
 for the part. A test the listing gains since that run has no receipt, so the part runs whole.
 
 **Order of work.**
-1. Privacy reading in `rust_scan` and `wz-plan`, red first on each rule.
+1. Privacy reading in `rust_scan`, red first on each rule.
 2. The filters (`narrow`, `--tests`), with the existing part digest unchanged.
 3. The filters in the unit's argv and `WZ_<LANE>_PART_TESTS` in `_runci_guarded_test` and
    `test_legs`. `verify-once.sh --plan` shows them. A leg that already passes libtest a filter
@@ -543,7 +546,7 @@ wherever a receipt is read (`receipts`, `line_verdict`); with no pass there it r
 unmeasured, with why, and a chain that returns to a digest it left stands on nothing. A narrowed
 failure is a failure. `verify-once.sh --narrow` records the receipts with `record --narrow-base`
 and pends no test record, since a narrowed leg prints no names for its layer's.
-Steps 1 and 2 touch `lane_graph`, `lane_digest` and `wz-plan`. Steps 3 and 5 touch
+Steps 1 and 2 touch `lane_graph` and `lane_digest`. Steps 3 and 5 touch
 `runci_plan`, `test_legs`, `guarded-test.sh`, `verify-once.sh` and `gate_ledger`.
 
 **A form leg is a unit.** A leg of the non-default table (`scripts/lib/nondefault_test_legs.toml`,
@@ -565,10 +568,12 @@ test of this step is a change that moves the input of one form only (a source un
 feature, or its row) and selects that leg, and no other leg of the lane, in the change tier.
 
 As built (step 4). `runci_plan.LEG_TABLE_PARTED` names C1bnl, a lane of `INPUT_PARTED` whose part
-is one leg: `row_table.leg_part`, the package and twelve hex digits of the SHA-256 of the leg's
+is the legs of one build, those of one package and one set of tokens (`row_table.legs_by_part`), which
+so compile once: 1,225 legs were 990 builds on 2026-12-27. It is named by the first of them
+(`row_table.leg_part`): the package and twelve hex digits of the SHA-256 of the leg's
 name, which stays when the leg's rows change. `nondefault_legs.py parts` lists them and
-`--only-part` plans that one leg; run-ci.sh hands the part key to the gate as `WZ_LEGS_PART`,
-which refuses it with shards. `lane_digest._leg_narrow` (and `Digester::leg_narrow` in wz-plan)
+`--only-part` plans the legs of one; run-ci.sh hands the part key to the gate as `WZ_LEGS_PART`,
+which refuses it with shards. `lane_digest._leg_narrow`
 keys a part by the leg's name and row in place of the table's blob (`LEG_ROWS`), so a row of one
 leg moves that leg alone, and by what the leg's build reads (`_leg_reach`): the packages its
 form compiles (`feature_closure`, which drops the optional dependencies the form does not turn
@@ -597,7 +602,6 @@ selection the night sweep holds, as the C1bzr part's is.
   <name> --exact`, one call per target, all moved names together, inside the lane's form. A
   lane's setup (its fixtures, its demo builds) runs once for its moved units. `--only-red` becomes
   "the units whose latest verdict at their digest is a failure".
-- **wz-plan.** It ports the same split, and parity covers the unit list and T(u, t).
 
 The dep-info closure is an over-approximation of what a test reads, which is safe: it can run a
 test that did not need to run, never skip one that did. The one under-approximation is the

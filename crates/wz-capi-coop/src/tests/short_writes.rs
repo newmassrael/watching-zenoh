@@ -47,7 +47,6 @@ use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::tx_deadline::PushDeadline;
 use wz_session_core::tx_ring::RING_RECORDS;
-use wz_session_core::wire_dialect::WireDialect;
 use wz_session_core::WhatAmI;
 
 #[cfg(all(feature = "listen", feature = "connectivity"))]
@@ -122,9 +121,9 @@ fn publisher(sim: &Sim) -> EngineHold<IpEngine> {
     sim.open_ip(publisher_config(sim))
 }
 
-/// [`publisher`] whose session speaks `dialect`.
-fn publisher_in(sim: &Sim, dialect: WireDialect) -> EngineHold<IpEngine> {
-    sim.open_ip(publisher_config(sim).spoken_in(dialect))
+/// [`publisher`] whose session's close is told where `tells`.
+fn publisher_telling(sim: &Sim, tells: bool) -> EngineHold<IpEngine> {
+    sim.open_ip(publisher_config(sim).telling(tells))
 }
 
 /// What [`publisher`] opens with.
@@ -271,12 +270,14 @@ impl Cut {
 /// blocking put the cut write takes part of, droppable puts until one finds no room (at most
 /// [`FILL_AT_MOST`]), and a blocking put inside whose wait the room to `at` is given back. The
 /// session is rested after. Where the link keeps no rest the first put's own wait is given the room
-/// for it, and the stream takes nothing again from there.
+/// for it, and the stream takes nothing again from there. `at` is the publisher's one link where
+/// `alone`; another takes every put, which answers each as sent (`SendWait::answer`).
 fn put_through_a_cut(
     sim: &Sim,
     publisher: &EngineHold<IpEngine>,
     at: SocketAddr,
     cut: usize,
+    alone: bool,
 ) -> Cut {
     let clock = sim.clock();
     sim.cut_the_next_write(at, cut);
@@ -305,15 +306,19 @@ fn put_through_a_cut(
     for n in 0..FILL_AT_MOST {
         let payload = payload(2, n, PAYLOAD);
         let started = clock.now_us();
-        publisher
-            .publish_on_wire_all(
-                KEY,
-                &WireKey::literal(),
-                &payload,
-                &put(CongestionControl::Drop),
-            )
-            .expect("a droppable put succeeds whether it is written or dropped");
+        let answer = publisher.publish_on_wire_all(
+            KEY,
+            &WireKey::literal(),
+            &payload,
+            &put(CongestionControl::Drop),
+        );
         let took_us = clock.now_us() - started;
+        assert_eq!(
+            answer.is_ok(),
+            took_us == 0 || !alone,
+            "a droppable put is answered as sent where a link took it, and told its drop once its \
+             wait is spent where none did: {answer:?} after {took_us} us"
+        );
         droppable.push((payload, took_us));
         if took_us > 0 {
             break;
@@ -582,7 +587,7 @@ fn a_frame_the_stream_takes_in_part_is_finished_before_the_next_and_heard_whole(
                 std::slice::from_ref(&warm),
                 &format!("CONTROL (cut {cut}): a peer's put on a link with room reaches the peer"),
             );
-            let puts = put_through_a_cut(&sim, &publisher, STAND_IN_AT, cut);
+            let puts = put_through_a_cut(&sim, &publisher, STAND_IN_AT, cut, true);
             assert_the_waits(&sim, &puts, cut);
             let mut expected = vec![warm];
             expected.extend(puts.heard_through_the_cut());
@@ -1279,8 +1284,8 @@ fn a_keep_alive_the_stream_takes_in_part_is_finished_before_the_put_behind_it() 
 }
 
 /// A session that closes while the stream holds part of a put's frame writes the rest of it, then,
-/// in zenoh's dialect, its Close, once the peer reads again within the close's window: the peer
-/// hears the put whole and is told the Close, and in zenoh-pico's dialect, whose close writes none,
+/// where its queue tells its end, its Close, once the peer reads again within the close's window:
+/// the peer hears the put whole and is told the Close, and where the close writes none
 /// hears the put whole and reads the stream's end. A link whose ring holds one record
 /// (`RING_RECORDS`), the rest of the put's frame, writes its Close behind it in a build whose
 /// sessions tell their end (`close-tells-peers`), and without the feature has no place for it. A
@@ -1291,8 +1296,7 @@ fn a_keep_alive_the_stream_takes_in_part_is_finished_before_the_put_behind_it() 
 #[test]
 fn a_close_finishes_the_frame_the_stream_took_in_part() {
     each_seed(|seed| {
-        for dialect in [WireDialect::Zenoh, WireDialect::Pico] {
-            let tells = dialect.tells_peers_of_a_close();
+        for tells in [true, false] {
             // Where the put's frame is cut, then where the Close's is: inside its length, right
             // behind it, and inside the message.
             let of_the_put = CUTS.map(|cut| (true, cut));
@@ -1303,7 +1307,7 @@ fn a_close_finishes_the_frame_the_stream_took_in_part() {
                 }
                 let sim = Sim::new(seed);
                 let peer = stand_in(&sim, STAND_IN_AT, ROUTER_ZID);
-                let publisher = publisher_in(&sim, dialect);
+                let publisher = publisher_telling(&sim, tells);
                 sim.rest(&publisher);
                 if cuts_put {
                     sim.cut_the_next_write(STAND_IN_AT, cut);
@@ -1332,19 +1336,19 @@ fn a_close_finishes_the_frame_the_stream_took_in_part() {
                     &heard(&peer),
                     &[last],
                     &format!(
-                        "({dialect:?}, put {cuts_put}, cut {cut}) the peer hears the put whole"
+                        "(told {tells}, put {cuts_put}, cut {cut}) the peer hears the put whole"
                     ),
                 );
                 assert!(
                     peer.ended(),
-                    "({dialect:?}, cut {cut}) the peer's session goes on"
+                    "(told {tells}, cut {cut}) the peer's session goes on"
                 );
                 let has_place =
                     !KEEPS_REST || RING_RECORDS > 1 || cfg!(feature = "close-tells-peers");
                 assert_eq!(
                     peer.read_a_close(),
                     tells && (has_place || !cuts_put),
-                    "({dialect:?}, put {cuts_put}, cut {cut}) whether the peer read a Close"
+                    "(told {tells}, put {cuts_put}, cut {cut}) whether the peer read a Close"
                 );
             }
         }
@@ -1389,7 +1393,7 @@ fn a_cut_stream_to_one_peer_tears_no_frame_on_it_and_holds_no_put_from_the_other
             );
         }
         let cut = 194;
-        let puts = put_through_a_cut(&sim, &publisher, STAND_IN_AT, cut);
+        let puts = put_through_a_cut(&sim, &publisher, STAND_IN_AT, cut, false);
         assert_the_waits(&sim, &puts, cut);
         let mut through_the_cut = vec![warm.clone()];
         through_the_cut.extend(puts.heard_through_the_cut());
@@ -1429,7 +1433,7 @@ fn a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame() {
             let sim = Sim::new(seed);
             let cut_peer = stand_in(&sim, STAND_IN_AT, ROUTER_ZID);
             let free_peer = stand_in(&sim, SECOND_AT, 0xc8);
-            let publisher = publisher_in(&sim, WireDialect::Zenoh);
+            let publisher = publisher_telling(&sim, true);
             publisher
                 .attach_face(&format!("tcp/{SECOND_AT}"))
                 .expect("the second peer is dialled");

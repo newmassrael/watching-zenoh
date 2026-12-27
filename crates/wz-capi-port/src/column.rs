@@ -46,6 +46,10 @@ pub enum Entry<'a> {
     /// A liveliness token of the publishers it detects, told as it comes or goes.
     #[cfg(feature = "liveliness")]
     Token(&'a LivelinessSample<'a>),
+    /// A token of a publisher it detects that the engine has no row for: it is told of here alone,
+    /// and never told gone.
+    #[cfg(feature = "liveliness")]
+    TokenMissed(&'a LivelinessSample<'a>),
     /// A reply of one of its gets, the get named by the tag it was asked with.
     Reply {
         /// The get's tag ([`Ask::tag`]).
@@ -57,6 +61,15 @@ pub enum Entry<'a> {
     GetEnd {
         /// The get's tag ([`Ask::tag`]).
         tag: u64,
+    },
+    /// Word of a row for a get, after the engine refused the machine one for want of it
+    /// ([`crate::Refusal::TableFull`]), from an engine that tells of it
+    /// ([`crate::SessionApi::tells_get_room`]). Every machine of the engine is told, whichever was
+    /// refused.
+    GetRoom {
+        /// No get left the table by the deadline the refused get would have had: the machine waits
+        /// for a row no longer.
+        last: bool,
     },
     /// A run of one of its jobs.
     Tick(Job),
@@ -248,23 +261,6 @@ impl ColumnHold {
     /// The place's life this holds.
     pub fn life(&self) -> NonNull<ColumnLife> {
         self.0
-    }
-
-    /// Take the first hold back as though it were never taken: an attachment refused after the
-    /// hold was made, which made no reach of the place, leaves the place its maker's.
-    ///
-    /// # Safety
-    /// This is the place's one hold, taken by [`ColumnLife::first_hold`], and no other was made from
-    /// it.
-    pub unsafe fn take_back_first(self) {
-        // SAFETY: the caller's: nothing else reaches the count or the finisher.
-        unsafe {
-            (*self.0.as_ptr())
-                .holds
-                .store(0, core::sync::atomic::Ordering::Relaxed);
-            *(*self.0.as_ptr()).finisher.get() = None;
-        }
-        core::mem::forget(self);
     }
 }
 

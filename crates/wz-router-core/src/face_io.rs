@@ -16,7 +16,6 @@
 
 use alloc::string::String;
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 use core::time::Duration;
 
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
@@ -29,12 +28,13 @@ use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::qos::Priority;
 use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_actions::{Unsent, UnsentShared};
+use wz_session_core::session_zid::SessionZid;
 use wz_session_core::tx_deadline::TxExpiry;
 
 /// The session at the other end of a router face, as the router reads and writes it.
 pub trait FaceIo: Clone + Send + Sync + 'static {
     /// The peer's zid as its INIT carried it, `None` before the INIT exchange named it.
-    fn peer_zid(&self) -> Option<Vec<u8>>;
+    fn peer_zid(&self) -> Option<SessionZid>;
 
     /// The peer's role in its 2-bit INIT wire form, `None` before the INIT exchange named it.
     fn peer_whatami_wire(&self) -> Option<u8>;

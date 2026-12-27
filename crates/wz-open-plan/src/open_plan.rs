@@ -2278,7 +2278,7 @@ impl OpenPlan {
             .map_or(DEFAULT_BATCH_SIZE, |node| node.batch_size);
         let lease_ms = node.as_ref().map_or(DEFAULT_LEASE_MS, |node| node.lease_ms);
         let keep_alive = node.as_ref().map_or(KeepAliveConf::ZENOH, |node| {
-            KeepAliveConf::zenoh(node.keep_alive)
+            KeepAliveConf::new(node.keep_alive)
         });
         let link_rx = node
             .as_ref()
@@ -2702,8 +2702,8 @@ impl OpenPlan {
         line(format!("batch_size: {}", self.batch_size));
         line(format!("lease_ms: {}", self.lease_ms));
         line(format!(
-            "keep_alive: {} per lease, of the {:?} lease",
-            self.keep_alive.per_lease, self.keep_alive.basis
+            "keep_alive: {} per lease",
+            self.keep_alive.per_lease
         ));
         line(format!(
             "accept: {}ms, {} pending",
@@ -2764,11 +2764,14 @@ fn states_gossip(node: &ZenohNodeConfig) -> bool {
 }
 
 #[cfg(test)]
+mod document_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     /// An engine that carries everything.
-    enum Everything {}
+    pub(super) enum Everything {}
 
     impl EngineBuild for Everything {
         const CARRIES: EngineCarries = EngineCarries::EVERYTHING;
@@ -2875,7 +2878,7 @@ mod tests {
     const GROUP: &str = "udp/224.0.0.224:7446#iface=lo";
 
     /// The node a config document reads as, through the one reader an open uses.
-    fn node_of(document: &str) -> ZenohNodeConfig {
+    pub(super) fn node_of(document: &str) -> ZenohNodeConfig {
         ZenohNodeConfig::from_json5(document)
             .expect("the document is one the reader accepts")
             .config
@@ -2883,7 +2886,7 @@ mod tests {
 
     /// The plan the engine `E` reads `document` into as `role`, with `connect` and `listen`
     /// stated by the caller.
-    fn plan_of<E: EngineBuild>(
+    pub(super) fn plan_of<E: EngineBuild>(
         role: WhatAmI,
         connect: &[&str],
         listen: &[&str],
@@ -2902,7 +2905,7 @@ mod tests {
     }
 
     /// The refusal a document meets on the engine `E`, for a document that must be refused.
-    fn refusal_of<E: EngineBuild>(
+    pub(super) fn refusal_of<E: EngineBuild>(
         role: WhatAmI,
         connect: &[&str],
         listen: &[&str],

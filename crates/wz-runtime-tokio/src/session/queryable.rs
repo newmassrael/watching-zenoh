@@ -9,107 +9,6 @@
 
 use super::*;
 
-/// Why a stamped reply ([`NodeStamp::reply_at`]) was not staged.
-///
-/// `#[non_exhaustive]` so a later reason is a new variant and not a break.
-#[cfg(feature = "pubsub-timestamp")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum StampedReplyError {
-    /// The queryable was declared not to stamp
-    /// ([`QueryableOptions::with_stamp_timestamp`]). Nothing was staged.
-    NotStamping,
-    /// The reply itself was refused, for the reason a plain reply is.
-    Reply(wz_session_core::query_sink::ReplyError),
-}
-
-#[cfg(feature = "pubsub-timestamp")]
-impl From<wz_session_core::query_sink::ReplyError> for StampedReplyError {
-    fn from(error: wz_session_core::query_sink::ReplyError) -> Self {
-        Self::Reply(error)
-    }
-}
-
-#[cfg(feature = "pubsub-timestamp")]
-impl std::fmt::Display for StampedReplyError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NotStamping => write!(
-                f,
-                "StampedReplyError: the queryable was declared not to stamp; nothing was staged"
-            ),
-            Self::Reply(error) => write!(f, "StampedReplyError: {error}"),
-        }
-    }
-}
-
-#[cfg(feature = "pubsub-timestamp")]
-impl std::error::Error for StampedReplyError {}
-
-/// What a queryable's callback stamps a reply with: THIS session's node identity and the
-/// declaration's choice about stamping, made by [`Session::queryable_stamp`] and by nothing else,
-/// so a callback cannot name an identity of its own. The callback gives one time value
-/// ([`Self::reply_at`]) and the node supplies the rest of the stamp.
-///
-/// Cheap to clone, and made before the callback, which moves it in:
-///
-/// ```ignore
-/// let options = QueryableOptions::new().with_stamp_timestamp(true);
-/// let stamp = session.queryable_stamp(&options);
-/// session.declare_queryable("home/temp", options, move |query, out| {
-///     let _ = stamp.reply_at(query, out, now_ntp64(), b"22.5");
-/// });
-/// ```
-#[cfg(feature = "pubsub-timestamp")]
-#[derive(Debug, Clone)]
-pub struct NodeStamp {
-    zid: Vec<u8>,
-    stamps: bool,
-}
-
-#[cfg(feature = "pubsub-timestamp")]
-impl NodeStamp {
-    /// Only the session makes one: see [`Session::queryable_stamp`].
-    pub(crate) fn new(zid: &[u8], stamps: bool) -> Self {
-        Self {
-            zid: zid.to_vec(),
-            stamps,
-        }
-    }
-
-    /// Whether the queryable this was made for stamps.
-    pub fn stamps(&self) -> bool {
-        self.stamps
-    }
-
-    /// Reply to `query` with `payload` under the query's own key, as a plain `reply` does, stamped
-    /// with `time` (an NTP64 word; see
-    /// [`wz_session_core::timestamp_visibility::ntp64_from_unix_ms`]) and this node's identity. A
-    /// queryable declared not to stamp refuses and stages nothing: a time that was given and
-    /// silently left off would read as a reply nobody stamped.
-    pub fn reply_at(
-        &self,
-        query: &QueryRef<'_>,
-        out: &mut dyn ReplyOut,
-        time: u64,
-        payload: &[u8],
-    ) -> Result<(), StampedReplyError> {
-        if !self.stamps {
-            return Err(StampedReplyError::NotStamping);
-        }
-        let stamp = wz_session_core::sample::TimestampHint::new(time, &self.zid)
-            .expect("a session's zid is at most sixteen bytes");
-        Ok(
-            out.send(wz_session_core::query_sink::AnswerParts::keyed_stamped(
-                query.keyexpr,
-                payload,
-                None,
-                (&stamp).into(),
-            ))?,
-        )
-    }
-}
-
 /// R246 — options bundle for [`Session::declare_queryable`].
 /// Mirrors zenoh-pico's `z_queryable_options_t` — R311up wired the
 /// `complete` flag (the BestMatching producer signal). `#[non_exhaustive]`.
@@ -151,35 +50,17 @@ pub struct QueryableOptions {
     /// The key the retraction names, when it names one — see
     /// [`Self::with_retraction_naming`].
     retraction_key: Option<RetractionName>,
-    /// Whether this queryable stamps the replies it is given a time for: see
+    /// Whether the node stamps the replies this queryable leaves bare: see
     /// [`Self::with_stamp_timestamp`].
     stamp_timestamp: wz_session_core::timestamp_visibility::StampTimestamp,
-    /// The links the entity is limited to: see [`Self::with_links`].
-    links: wz_session_core::link_restriction::RowLinks,
 }
 
 impl QueryableOptions {
-    /// Limit the queryable to the links `links` admits: a session that several faces open over one
-    /// shared half lets it reach, and be told to, a peer only through a face whose link it names
-    /// ([`crate::session::Session::set_face_link`]). Every link by default.
-    pub fn with_links(mut self, links: wz_session_core::link_restriction::RowLinks) -> Self {
-        self.links = links;
-        self
-    }
-
-    /// The links the queryable is limited to ([`Self::with_links`]).
-    pub fn links(&self) -> wz_session_core::link_restriction::RowLinks {
-        self.links
-    }
-
-    /// Whether a queryable declared with these options takes a time per reply and stamps it, through
-    /// the [`NodeStamp`] that [`Session::queryable_stamp`] makes of them. The stamp supplies this
-    /// session's node identity beside the caller's time, so a caller cannot sign a reply as another
-    /// node. When it does not stamp, the stamped reply is refused rather than sent without the stamp.
+    /// Whether the node stamps a reply that a queryable declared with these options sends with no
+    /// time, on a session whose `reply-auto-timestamp` policy is on.
     ///
     /// What a declaration that does not say gets is the `entity-timestamp-opt-in` policy of the
-    /// session it is declared on ([`Self::stamp_timestamp_by`]): it stamps when the policy is off,
-    /// which is upstream's behaviour of attaching what it is given.
+    /// session it is declared on ([`Self::stamp_timestamp_by`]): it stamps when the policy is off.
     pub fn with_stamp_timestamp(mut self, stamp: bool) -> Self {
         self.stamp_timestamp = wz_session_core::timestamp_visibility::StampTimestamp::Chosen(stamp);
         self
@@ -481,21 +362,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             let owned = OwnedQueryEvent::of(view);
             let cell = cell_for_sink.clone();
             let observer = observer.clone();
-            // A query a face of a node whose faces share the half offers is answered on that face's
-            // link, whichever session registered the row (`arrival`), and its handler is run
-            // with that face as the one the query arrived on, so an escape holds it there.
-            // The session's own query is answered into its own pending GET, wherever it is asked.
-            let arrival = if owned.is_local {
-                None
-            } else {
-                super::arrival::arrival(|face: &Self| {
-                    (Tp::reply_route(&face.transport), face.downgrade())
-                })
-            };
-            let (route, arrived) = match arrival {
-                Some((route, face)) => (route, Some(face)),
-                None => (route.clone(), None),
-            };
+            let route = route.clone();
             let reply_clock = reply_clock.clone();
             // A local GET's Final must follow this job's replies whichever
             // thread runs the job: taken here, inside the query's own loopback
@@ -559,12 +426,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                     if let Some(clock) = &reply_clock {
                         responder.with_reply_clock(clock);
                     }
-                    match arrived.as_ref().and_then(|face| face.upgrade()) {
-                        Some(face) => {
-                            super::arrival::arriving(&face, || handler(&view, &mut responder));
-                        }
-                        None => super::arrival::apart(|| handler(&view, &mut responder)),
-                    }
+                    handler(&view, &mut responder);
                 }
                 // The Final this job owes is staged behind those replies, and taken by the
                 // loop that runs the job once the job has returned: a drain made here would
@@ -588,43 +450,6 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
 /// Type-erased so the [`Queryable`] handle stays free of the wire-codec types
 /// the captured `SessionLinkActions<R, T>` would otherwise name.
 pub(super) type QueryableRetraction = Box<dyn FnMut() + Send + 'static>;
-
-/// A session a query can be held on, whichever transport it came over: what a C ABI's
-/// queryable is handed for each session it is declared on, and keeps for a handler that may
-/// let its query escape (zenoh-pico's `z_query_take_from_loaned`, zenoh-c's `z_query_clone`).
-/// The escape then holds the query on the session it arrived on, a link's or a group's
-/// (open-debt item 913: the shims kept a unicast session, so a group query could not escape).
-#[derive(Clone)]
-#[non_exhaustive]
-pub enum TokioQueryHolder {
-    /// A unicast session: a face, or the local plane.
-    Unicast(super::TokioSession),
-    /// A multicast session: a group.
-    #[cfg(feature = "transport-multicast")]
-    Group(super::TokioMulticastSession),
-}
-
-impl TokioQueryHolder {
-    /// The face the query whose handler runs on this thread arrived on, when the queryable is a
-    /// row of an application half the faces of one node share: the session an escape holds the
-    /// query on, in place of the one the row was registered through. `None` for a query of a
-    /// session alone, and for the session's own.
-    #[cfg(feature = "query-queryable")]
-    pub fn arrived() -> Option<Self> {
-        super::arrival::arrival(|face: &super::TokioSession| Self::Unicast(face.clone()))
-    }
-
-    /// Keep the query `view` describes past its handler, on this session; see
-    /// [`Session::hold_query`].
-    #[cfg(feature = "query-queryable")]
-    pub fn hold_query(&self, view: &QueryRef<'_>) -> TokioHeldQuery {
-        match self {
-            Self::Unicast(session) => TokioHeldQuery::Unicast(session.hold_query(view)),
-            #[cfg(feature = "transport-multicast")]
-            Self::Group(session) => TokioHeldQuery::Group(session.hold_query(view)),
-        }
-    }
-}
 
 #[non_exhaustive]
 pub struct Queryable<R: SessionRuntime = TokioRuntime, T: TimeSource = TokioTime> {
@@ -790,94 +615,6 @@ pub(super) fn retire_queryable<R: SessionRuntime>(
         }
         removed
     })
-}
-
-/// A queryable's row in the application half its session reaches, apart from what any link was
-/// told of it ([`QueryableAnnouncement`]), as [`SubscriberRow`] is a subscriber's. Made by
-/// [`Session::register_queryable_row`]; a build without `query-queryable` makes none.
-///
-/// Dropping the row stops its handler (a query staged and not run is not handed to it) and takes
-/// the queryable out of the table, re-judging the matching listeners its going changes; it sends
-/// nothing. A holder drops the row before the announcements made of it.
-#[non_exhaustive]
-pub struct QueryableRow<R: SessionRuntime = TokioRuntime> {
-    #[cfg(feature = "query-queryable")]
-    observer: Arc<<R as Runtime>::Mutex<ApplicationLayerObserver>>,
-    #[cfg(feature = "query-queryable")]
-    cell: QueryHandlerCell<R>,
-    id: QueryableId,
-    keyexpr: String,
-    options: QueryableOptions,
-    _marker: core::marker::PhantomData<R>,
-}
-
-impl<R: SessionRuntime> QueryableRow<R> {
-    #[cfg(all(feature = "transport-unicast", feature = "query-queryable"))]
-    pub(super) fn new(
-        observer: Arc<<R as Runtime>::Mutex<ApplicationLayerObserver>>,
-        cell: QueryHandlerCell<R>,
-        id: QueryableId,
-        keyexpr: String,
-        options: QueryableOptions,
-    ) -> Self {
-        Self {
-            observer,
-            cell,
-            id,
-            keyexpr,
-            options,
-            _marker: core::marker::PhantomData,
-        }
-    }
-
-    /// The id the table gave the row, which every link is told the queryable under.
-    pub fn id(&self) -> QueryableId {
-        self.id
-    }
-
-    /// The literal key the row answers.
-    pub fn keyexpr(&self) -> &str {
-        &self.keyexpr
-    }
-
-    /// The options the row was registered with.
-    pub fn options(&self) -> &QueryableOptions {
-        &self.options
-    }
-}
-
-impl<R: SessionRuntime> Drop for QueryableRow<R> {
-    fn drop(&mut self) {
-        #[cfg(feature = "query-queryable")]
-        {
-            self.cell.kill();
-            let _ = retire_queryable::<R>(&self.observer, self.id);
-        }
-    }
-}
-
-/// What one link was told of a [`QueryableRow`]: dropping it sends the link the retraction and
-/// leaves the row registered. A queryable the link was not told of (one local to the session, or
-/// a build without the declaration codec) holds no retraction and sends nothing. Made by
-/// [`Session::announce_queryable_row`].
-#[non_exhaustive]
-pub struct QueryableAnnouncement {
-    retraction: Option<QueryableRetraction>,
-}
-
-impl QueryableAnnouncement {
-    #[cfg(all(feature = "transport-unicast", feature = "query-queryable"))]
-    pub(super) fn new(retraction: Option<QueryableRetraction>) -> Self {
-        Self { retraction }
-    }
-}
-
-impl Drop for QueryableAnnouncement {
-    fn drop(&mut self) {
-        if let Some(mut retract) = self.retraction.take() {
-            retract();
-        }
-    }
 }
 
 /// R246 / R311ow — typed error returned by

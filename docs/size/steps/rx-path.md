@@ -320,7 +320,7 @@ Windows is this structure already (`WindowsWaits::wait_ready`, a dequeue of the 
 
 **Allocation and RAM.** The set is made at the open (`epoll_create1` and the wake's
 `epoll_ctl`) and allocates nothing after it. The seat holds it by value, the host's type as
-`LinkWaits::Wake` is (an associated type), not the owners' `Box<dyn ReadySet>` under `alloc`,
+`LinkWaits::Wake` is (an associated type), not the owners' `AnySet` under `alloc`,
 so a form with no allocator has it. RAM: the set's descriptor in the session (4 B, in the wake's
 row where it fits), against the wait rows the open reserves a face (`WaitRows::reserved`, one
 `LinkWait` a face), which a host with a set reserves for its non-socket entries alone. The stack

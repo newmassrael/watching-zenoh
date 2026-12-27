@@ -41,7 +41,8 @@
 //!
 //! The form of the open is the build's: the same features measured at two commits compare the two
 //! forms. The test is `#[ignore]`d, a MEASUREMENT: it asserts only that each step answers `Z_OK`
-//! and that the peer admits a face. Linux only: the pages are read from `/proc`.
+//! and that the peer admits a face. What it measures is held by one that is judged, over a transport
+//! in memory: `two_sessions_hold_no_more_pages_than_counted`. Linux only: the pages are read from `/proc`.
 
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 use std::ffi::CString;
@@ -301,6 +302,25 @@ fn written_runs(written: &[(usize, usize)]) -> (usize, String) {
     (sum, each.join(","))
 }
 
+/// The held pages of `present` past the session's body, which lies first in its block: the body is
+/// the held pages from the first on, to the last before two in a row that are not. A single page not
+/// held inside it is a field as long as a page that nothing wrote.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    not(feature = "gossip")
+))]
+fn pages_apart(present: &[bool]) -> usize {
+    let end = present
+        .windows(2)
+        .position(|pair| pair == [false, false])
+        .unwrap_or(present.len());
+    present[end..].iter().filter(|held| **held).count()
+}
+
 /// The runs of held pages of `present`, each `first-last` by page index (`first` alone for a
 /// run of one), in page order: where in a reservation its resident pages lie.
 fn held_runs(present: &[bool]) -> String {
@@ -429,7 +449,7 @@ fn at_rest() {
     });
 }
 
-/// The nodes `session` holds links to (`z_info_peers_zid`).
+/// The peers `session` holds links to (`z_info_peers_zid`), every dialler here being one.
 ///
 /// # Safety
 /// `session` is open.
@@ -765,12 +785,13 @@ unsafe fn read_task(session: &mut z_owned_session_t) {
     );
 }
 
-/// The client's part, in a process of its own: open a client session of `endpoint` and hold it until
+/// The client's part, in a process of its own: open a session that dials `endpoint`, in the peer
+/// mode so the listening session lists it ([`faces`]), and hold it until
 /// the peer's process closes this one's input.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 fn be_a_client(endpoint: &str) {
     // SAFETY: the handles are this process's, made and used on this thread.
-    let opened = unsafe { open_measured(|| config(c"client", Z_CONFIG_CONNECT_KEY, endpoint)) };
+    let opened = unsafe { open_measured(|| config(c"peer", Z_CONFIG_CONNECT_KEY, endpoint)) };
     report("open", 1, opened.reservation, opened.written_before);
     let mut rest = Vec::new();
     let _ = std::io::stdin().read_to_end(&mut rest);
@@ -856,7 +877,7 @@ fn a_listening_sessions_resident_pages_measured() {
     report("open", 0, reservation, written_before);
     // A second session of the same process, dialling the first: what one more session takes of
     // the pools both lie beside and of its own reservation.
-    let second = unsafe { open_measured(|| config(c"client", Z_CONFIG_CONNECT_KEY, endpoint)) };
+    let second = unsafe { open_measured(|| config(c"peer", Z_CONFIG_CONNECT_KEY, endpoint)) };
     unsafe { holds(&peer, 1) };
     report(
         "second-session",
@@ -1083,7 +1104,7 @@ fn the_pages_an_open_and_each_entity_write_measured() {
     let listener = unsafe { open_measured(|| config(c"peer", Z_CONFIG_LISTEN_KEY, endpoint)) };
     let before = listener.written_before;
     report("listener-open", 0, listener.reservation, before);
-    let dialler = unsafe { open_measured(|| config(c"client", Z_CONFIG_CONNECT_KEY, endpoint)) };
+    let dialler = unsafe { open_measured(|| config(c"peer", Z_CONFIG_CONNECT_KEY, endpoint)) };
     let both = |point: &str| {
         unsafe { holds(&listener.session, 1) };
         report(
@@ -1122,33 +1143,246 @@ fn the_pages_an_open_and_each_entity_write_measured() {
 #[ignore = "a measurement of the pages of a program's links; run with --ignored --nocapture"]
 fn the_pages_of_two_sessions_over_a_programs_transport_measured() {
     let _program = crate::programs::admit();
-    use pipe_pair::{config_over, drop_transport, make_transport, Pipe, Side};
     let _alone = alone();
-    let (pipe, teller) = Pipe::start();
-    let transports = [Side::Listening, Side::Dialling].map(|side| make_transport(&pipe, side));
-    // SAFETY (every unsafe call below): the handles are this test's, made and used on this thread,
-    // and the transports outlive the sessions over them.
-    let listener = unsafe { open_measured(|| config_over(Z_CONFIG_LISTEN_KEY, transports[0])) };
-    let alone = mappings();
-    let dialler = unsafe { open_measured(|| config_over(Z_CONFIG_CONNECT_KEY, transports[1])) };
-    unsafe { holds(&listener.session, 1) };
-    let before = listener.written_before;
-    report("program-listener-joined", 1, listener.reservation, before);
-    report("program-dialler-joined", 1, dialler.reservation, before);
-    for (start, end) in added(&ranges(&alone), &ranges(&mappings())) {
+    let joined = Joined::open();
+    joined.report("joined");
+    for (start, end) in added(&ranges(&joined.before_the_dialler), &ranges(&mappings())) {
         println!(
             "region-pages: program-joined beside start={start:#x} bytes={} resident={}",
             end - start,
             resident_pages(start, end) * PAGE,
         );
     }
-    unsafe {
-        close(dialler.session);
-        close(listener.session);
+    joined.close();
+}
+
+/// Two sessions a face joins over an in-memory pipe, whose links keep their rows and queues with
+/// their session, and what the process mapped for them.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable"
+))]
+struct Joined {
+    pipe: std::sync::Arc<pipe_pair::Pipe>,
+    teller: std::thread::JoinHandle<()>,
+    listener: Opened,
+    dialler: Opened,
+    /// The mappings once the listener was open and before the dialler was.
+    before_the_dialler: String,
+}
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable"
+))]
+impl Joined {
+    /// The two sessions, both open, each holding the other's face and at rest.
+    fn open() -> Self {
+        use pipe_pair::{config_over, make_transport, Pipe, Side};
+        let (pipe, teller) = Pipe::start();
+        let transports = [Side::Listening, Side::Dialling].map(|side| make_transport(&pipe, side));
+        // SAFETY (every unsafe call of these methods): the handles are this value's, made and used on
+        // one thread, and the transports outlive the sessions over them.
+        let listener = unsafe { open_measured(|| config_over(Z_CONFIG_LISTEN_KEY, transports[0])) };
+        let before_the_dialler = mappings();
+        let dialler = unsafe {
+            open_measured(|| {
+                let mut cfg = config_over(Z_CONFIG_CONNECT_KEY, transports[1]);
+                assert_eq!(
+                    zp_config_insert(
+                        z_config_loan_mut(&mut cfg),
+                        Z_CONFIG_MODE_KEY,
+                        c"peer".as_ptr()
+                    ),
+                    Z_OK
+                );
+                cfg
+            })
+        };
+        unsafe { holds(&listener.session, 1) };
+        Self {
+            pipe,
+            teller,
+            listener,
+            dialler,
+            before_the_dialler,
+        }
     }
-    pipe.stop(teller);
-    drop_transport(&pipe, Side::Dialling);
-    drop_transport(&pipe, Side::Listening);
+
+    /// Print what each holds at `point`.
+    fn report(&self, point: &str) {
+        let before = self.listener.written_before;
+        for (which, opened) in [("listener", &self.listener), ("dialler", &self.dialler)] {
+            report(
+                &format!("program-{which}-{point}"),
+                1,
+                opened.reservation,
+                before,
+            );
+            if point == "joined" {
+                print_rows(&opened.session);
+            }
+        }
+    }
+
+    /// The pages the process holds of the listener's block and of the dialler's apart from the
+    /// session's body.
+    #[cfg(not(feature = "gossip"))]
+    fn held(&self) -> [usize; 2] {
+        [
+            self.listener.reservation.expect("the listener's block"),
+            self.dialler.reservation.expect("the dialler's block"),
+        ]
+        .map(|(start, end)| pages_apart(&present_pages(start, end)))
+    }
+
+    /// End both sessions and what they were opened over.
+    fn close(self) {
+        use pipe_pair::{drop_transport, Side};
+        unsafe {
+            close(self.dialler.session);
+            close(self.listener.session);
+        }
+        self.pipe.stop(self.teller);
+        drop_transport(&self.pipe, Side::Dialling);
+        drop_transport(&self.pipe, Side::Listening);
+    }
+}
+
+/// The most pages the blocks of two joined sessions hold apart from the session's own body
+/// ([`pages_apart`]), `[listener, dialler]`: once the two are
+/// open and at rest, and once each has done the first of what it does while it runs. A page is held
+/// whole for one byte written, so a row an open or a first call writes apart from the others is one
+/// more here. A step that brings two of them onto one page lowers its number. The body's pages are
+/// not judged: their number is the size the build's features give it. The process's pools
+/// are not counted: this harness states their share by the host's threads. Not judged in a build with
+/// gossip, whose tables of nodes and faces an open writes whole.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    not(feature = "gossip")
+))]
+const MOST_PAGES_APART: [(&str, [usize; 2]); 2] = [("joined", [3, 1]), ("running", [5, 4])];
+
+/// Two joined sessions hold no more pages than counted ([`MOST_PAGES_APART`]), once open and once
+/// the listener was told of a subscriber and a queryable of the dialler's, declared a publisher,
+/// put twice (the second as the first prepared it) and asked once: what was written is read off
+/// the process's page map, so neither the time a step took nor where a block lies is judged.
+/// Turned red by a table whose first row an open or a first call writes on a page of its own.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    not(feature = "gossip")
+))]
+#[test]
+fn two_sessions_hold_no_more_pages_than_counted() {
+    use pipe_pair::{
+        declare_queryable, declare_subscriber, get, payload, query_closure, reply_closure,
+        sample_closure, Counts, ANSWERED_GET_TIMEOUT_MS, ASK_KEY, DATA_KEY,
+    };
+    use std::sync::atomic::Ordering;
+    let _program = crate::programs::admit();
+    // A process of the test's own: what another test maps is not read as a session's block.
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(two_sessions_hold_no_more_pages_than_counted),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let _alone = alone();
+    let joined = Joined::open();
+    joined.report("joined");
+    let mut held = vec![joined.held()];
+    let counts = std::sync::Arc::new(Counts::default());
+    // SAFETY (every unsafe call below): the handles are this test's, made and used on this thread;
+    // the entities are left to their sessions, which end them.
+    unsafe {
+        let mut closure = sample_closure(&counts);
+        let mut subscriber = std::mem::zeroed();
+        assert_eq!(
+            declare_subscriber(
+                &joined.dialler.session,
+                DATA_KEY,
+                &mut closure,
+                &mut subscriber
+            ),
+            Z_OK
+        );
+        let mut closure = query_closure(&counts);
+        let mut queryable = std::mem::zeroed();
+        assert_eq!(
+            declare_queryable(
+                &joined.dialler.session,
+                ASK_KEY,
+                &mut closure,
+                &mut queryable
+            ),
+            Z_OK
+        );
+        at_rest();
+        let key = view(DATA_KEY);
+        let mut publisher = std::mem::zeroed();
+        assert_eq!(
+            wz_capi_pico::z_declare_publisher(
+                wz_capi_pico::z_session_loan(&joined.listener.session),
+                &mut publisher,
+                wz_capi_pico::z_view_keyexpr_loan(&key),
+                std::ptr::null(),
+            ),
+            Z_OK
+        );
+        for put in 1..=2 {
+            let mut bytes = payload();
+            assert_eq!(
+                wz_capi_pico::z_publisher_put(
+                    wz_capi_pico::z_publisher_loan(&publisher),
+                    wz_capi_pico::z_bytes_move(&mut bytes),
+                    std::ptr::null(),
+                ),
+                Z_OK
+            );
+            until(format_args!("put {put} to be heard"), || {
+                counts.heard.load(Ordering::SeqCst) == put
+            });
+        }
+        let mut closure = reply_closure(&counts);
+        assert_eq!(
+            get(
+                &joined.listener.session,
+                &mut closure,
+                ANSWERED_GET_TIMEOUT_MS
+            ),
+            Z_OK
+        );
+        until("the get to end", || {
+            counts.gets_over.load(Ordering::SeqCst) == 1
+        });
+        assert_eq!(counts.replies.load(Ordering::SeqCst), 1, "it is answered");
+    }
+    at_rest();
+    joined.report("running");
+    held.push(joined.held());
+    joined.close();
+    for ((point, most), held) in MOST_PAGES_APART.iter().zip(&held) {
+        assert!(
+            held.iter().zip(most).all(|(held, most)| held <= most),
+            "{point}: [listener, dialler] hold {held:?} pages apart from the body, at most {most:?}"
+        );
+    }
 }
 
 /// The parts `zext_session_get_memory_row` states that lie outside the block of a session whose
@@ -1277,6 +1511,38 @@ fn held_pages_are_read_as_runs() {
         "0-1,3,6-8"
     );
     assert_eq!(held_runs(&[false, false]), "");
+}
+
+/// The held pages past the first run are counted, and a single page left unwritten inside that run
+/// does not end it. Turned red by a count that takes the run's own pages, that ends it at the first
+/// page not held, or that carries it over two.
+#[cfg(all(
+    target_os = "linux",
+    feature = "link-tcp",
+    feature = "app-transport",
+    feature = "query",
+    feature = "queryable",
+    not(feature = "gossip")
+))]
+#[test]
+fn the_pages_held_apart_from_the_first_run_are_counted() {
+    let _program = crate::programs::admit();
+    let held = |pages: &[usize]| {
+        let mut present = [false; 16];
+        for &page in pages {
+            present[page] = true;
+        }
+        pages_apart(&present)
+    };
+    assert_eq!(held(&[]), 0);
+    assert_eq!(held(&[0, 1, 2]), 0);
+    assert_eq!(
+        held(&[0, 1, 3, 4]),
+        0,
+        "one page inside the body is not held"
+    );
+    assert_eq!(held(&[0, 1, 4]), 1, "two are its end");
+    assert_eq!(held(&[0, 1, 4, 5, 9]), 3, "each page past it is one");
 }
 
 /// A range behind a mapping that grants no access is a stack, and one behind any other mapping or

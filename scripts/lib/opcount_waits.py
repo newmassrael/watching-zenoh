@@ -4,7 +4,8 @@
 """R<landing> (no register item) -- what an operation of the pico C library costs with its waits taken out, and what one
 wait costs.
 
-    opcount_waits.py --lo FILE --hi FILE --ops N --op OP --arm ARM --role ROLE [--tsv FILE]
+    opcount_waits.py --lo FILE --hi FILE --ops N --op OP --arm ARM --role ROLE [--tsv FILE] [--functions FILE]
+    opcount_waits.py --lo FILE --hi FILE --ops N --op OP --arm ARM --parts FILE
     opcount_waits.py --selftest
 
 FILE is what callgrind counted of the two runs of a cell (scripts/pico-compare.sh opcount), the smaller and the larger,
@@ -25,15 +26,25 @@ library does around it, and the instructions of the wait it calls in turn, count
 after a wait that found nothing is not in it, because callgrind counts that turn in the same function as the turns that
 found a message: pico-compare.sh paces the runs so that a get's two counts have as many of them.
 
-With --tsv the line `OP ARM ROLE held waits each` is appended to FILE, tab-separated (opcount_agree.py read_waits).
+With --tsv the line `OP ARM ROLE held waits each` is appended to FILE, tab-separated (opcount_agree.py read_waits); with
+--functions a line `OP ARM ROLE ir FUNCTION` for each function with a share of `held`, by its own instructions, which add
+up to it.
 
-Exit status: 0; 2 a file that does not read, or a run that entered no wait, whose library names it otherwise.
+THE PARTS. With --parts the line of an operation that has some (PARTS: an open, its call and its close) is cut in them,
+of any arm, waits and all: a part is what the program's thread executed inside the one function of op_probe.c that does
+it, and `beside` is the rest of the line, the read task's thread and the loop. So a change of the close moves no figure
+of the call, and what the two threads do beside each other is told apart from both. A line `OP ARM PART ir` each is
+appended to FILE, and they add up to the operation's line in per-op.tsv.
+
+Exit status: 0; 2 a file that does not read, a run that entered no wait, whose library names it otherwise, or a part
+that was not entered once an operation.
 """
 
 from __future__ import annotations
 
 import argparse
 import fnmatch
+import re
 import sys
 from pathlib import Path
 from typing import NamedTuple
@@ -46,6 +57,16 @@ from op_stages import Profile, Refused, parse_callgrind, profile_of  # noqa: E40
 #: The functions the cooperative engine waits for its links in, as shell patterns over callgrind's names: the read
 #: task's wait, the platform's under it, which a handshake enters on its own, and the sleep where there is no link.
 WAITS = ("*::IdleWait>::wait*", "*::wait_ready", "wz_runtime_posix::net::poll_on", "*::engine::sleep_idle")
+
+#: The parts of an operation: the function of op_probe.c each is, as a shell pattern, since the compiler may end its name
+#: with a mark of its own.
+PARTS = {"open": (("call", "opens_session*"), ("close", "closes_session*"))}
+BESIDE = "beside"
+
+#: What the compiler ends a function's name with, which another build of the same source ends otherwise.
+_BUILD_HASH = re.compile(r"::h[0-9a-f]{16}(?=$|')")
+#: The least a function is written for, in instructions an operation.
+LEAST_OWN = 0.05
 
 
 class Waited(NamedTuple):
@@ -62,8 +83,12 @@ class Cell(NamedTuple):
     each: float
 
 
+def waits_in(prof: Profile) -> set[str]:
+    return {name for name in prof.calls if any(fnmatch.fnmatchcase(name, pattern) for pattern in WAITS)}
+
+
 def waited(prof: Profile, where: str) -> Waited:
-    waits = {name for name in prof.calls if any(fnmatch.fnmatchcase(name, pattern) for pattern in WAITS)}
+    waits = waits_in(prof)
     entered = [(caller, callee) for caller, callees in prof.arcs.items() if caller not in waits
                for callee in callees if callee in waits]
     count = sum(prof.arc_calls[caller][callee] for caller, callee in entered)
@@ -71,6 +96,46 @@ def waited(prof: Profile, where: str) -> Waited:
         raise Refused(f"{where}: it entered none of {', '.join(WAITS)}")
     ir = sum(prof.arcs[caller][callee] for caller, callee in entered)
     return Waited(prof.total - ir, count, ir)
+
+
+def own_of(prof: Profile) -> dict[str, int]:
+    """The instructions of each function's own outside the waits: what a wait calls is taken from what it calls."""
+    waits = waits_in(prof)
+    out: dict[str, int] = {}
+    for name, ir in [*prof.exclusive.items(), *((callee, -ir) for wait in waits for callee, ir in prof.arcs.get(wait, {}).items())]:
+        if name not in waits:
+            name = _BUILD_HASH.sub("", name)
+            out[name] = out.get(name, 0) + ir
+    return out
+
+
+def functions_of(lo: Profile, hi: Profile, ops: int) -> dict[str, float]:
+    """The instructions of an operation outside its waits by function, the most first."""
+    less, more = own_of(lo), own_of(hi)
+    each = {name: (more.get(name, 0) - less.get(name, 0)) / ops for name in {*less, *more}}
+    return dict(sorted(((n, ir) for n, ir in each.items() if abs(ir) >= LEAST_OWN), key=lambda of: (-of[1], of[0])))
+
+
+def parts_of(lo: Profile, hi: Profile, op: str, ops: int) -> dict[str, float]:
+    """The instructions of an operation by part, in the order of PARTS, the rest of its line last."""
+    if op not in PARTS:
+        raise Refused(f"{op} has no parts")
+    if ops <= 0:
+        raise Refused(f"{ops} operations past the smaller run")
+    out: dict[str, float] = {}
+    for part, pattern in PARTS[op]:
+        entered, cost = [0, 0], [0, 0]
+        for at, prof in enumerate((lo, hi)):
+            for caller, callees in prof.arcs.items():
+                for callee, ir in callees.items():
+                    if fnmatch.fnmatchcase(callee, pattern):
+                        entered[at] += prof.arc_calls[caller][callee]
+                        cost[at] += ir
+        if entered[1] - entered[0] != ops:
+            raise Refused(f"{pattern} was entered {entered[0]} and {entered[1]} times, not once in each of {ops} operations")
+        out[part] = (cost[1] - cost[0]) / ops
+    out[BESIDE] = (hi.total - lo.total) / ops - sum(out.values())
+    return out
 
 
 def cell_of(lo: Waited, hi: Waited, ops: int) -> Cell:
@@ -135,6 +200,34 @@ def selftest() -> int:
     expect("work past the wait is the operation's", cell_of(quiet, read(15580, 1270), 1000).held, 10.58)
     expect("a wait under a name not here is entered at the platform's", read(1000, 10, 0, "<wz::Reader>::rest"),
            Waited(1000 + 27 * 10, 10, 2610))
+    runs = parse_callgrind(text(15000, 1270, 2), "a run"), parse_callgrind(text(35000, 1300, 4), "a run")
+    # Red when a wait's own instructions, or those of the poll it calls, are a function's of the operation.
+    expect("the functions' own add up to the operation's, and a wait is in none of them",
+           (functions_of(*runs, 1000), cell_of(*(waited(run, "a run") for run in runs), 1000).held), ({"pump": 20.0}, 20.0))
+    hashed = [parse_callgrind(f"events: Ir\nfn=(1) a::b::h{end * 16}\n0 {ir}\nfn=(2) c\n0 {ir + 7}\n", "a run")
+              for end, ir in (("0", 100), ("f", 300))]
+    expect("one function of two builds is one name, the most first", list(functions_of(*hashed, 100).items()), [("a::b", 2.0), ("c", 2.0)])
+    def opens(count: int, call: int, close: int, task: int, mark: str = "") -> Profile:
+        """A run of `count` opens: what one executes in its call, its close and the read task, and 7 of the loop's own."""
+        return parse_callgrind(
+            f"events: Ir\nsummary: {(call + close + task + 7) * count}\nfn=(1) op_open\n0 {7 * count}\n"
+            f"cfn=(2) opens_session{mark}\ncalls={count} 0\n0 {call * count}\n"
+            f"cfn=(3) closes_session\ncalls={count} 0\n0 {close * count}\n"
+            f"fn=(2)\n0 0\ncfn=(5) z_open\ncalls={count} 0\n0 {call * count}\nfn=(5)\n0 {call * count}\n"
+            f"fn=(3)\n0 {close * count}\nfn=(4) read_task\n0 {task * count}\n", "a run")
+
+    few = opens(20, 900, 300, 50)
+    # Red when what a part calls is left out of it, or what is in no part is lost.
+    expect("an open's parts add up to its line", parts_of(few, opens(120, 900, 300, 50), "open", 100),
+           {"call": 900.0, "close": 300.0, BESIDE: 57.0})
+    dear = parse_callgrind(
+        "events: Ir\nsummary: 151700\nfn=(1) op_open\n0 840\ncfn=(2) opens_session.isra.0\ncalls=120 0\n0 108000\n"
+        "cfn=(3) closes_session\ncalls=120 0\n0 37000\nfn=(2)\n0 108000\nfn=(3)\n0 37000\nfn=(4) read_task\n0 5860\n", "a run")
+    expect("a close that costs more moves its own part alone",
+           (parts_of(few, dear, "open", 100)["call"], parts_of(few, dear, "open", 100)["close"]), (900.0, 310.0))
+    refused("a part not entered once an operation", lambda: parts_of(few, opens(119, 900, 300, 50), "open", 100), "20 and 119 times")
+    refused("the parts of an operation that has none", lambda: parts_of(few, few, "put", 100), "put has no parts")
+    refused("the parts of no operation", lambda: parts_of(few, few, "open", 0), "0 operations")
     refused("a run with no wait", lambda: read(1000, 0), "entered none")
     refused("a cell of no operation", lambda: cell_of(quiet, much, 0), "0 operations")
     print(f"opcount-waits selftest: {ok} passed, {bad} failed")
@@ -150,13 +243,22 @@ def main(argv: list[str]) -> int:
     for name in ("--op", "--arm", "--role"):
         parser.add_argument(name)
     parser.add_argument("--tsv", type=Path)
+    parser.add_argument("--functions", type=Path)
+    parser.add_argument("--parts", type=Path)
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
-    if None in (args.lo, args.hi, args.ops, args.op, args.arm, args.role):
-        parser.error("a cell is --lo, --hi, --ops, --op, --arm and --role")
+    if None in (args.lo, args.hi, args.ops, args.op, args.arm) or (args.role is None) == (args.parts is None):
+        parser.error("a cell is --lo, --hi, --ops, --op, --arm and one of --role and --parts")
     try:
-        lo, hi = (waited(profile_of(path), str(path)) for path in (args.lo, args.hi))
+        runs = [profile_of(path) for path in (args.lo, args.hi)]
+        if args.parts is not None:
+            parts = parts_of(*runs, args.op, args.ops)
+            print(f"  op={args.op} arm={args.arm} role=op by part: " + ", ".join(f"{part} {ir:.1f}" for part, ir in parts.items()))
+            with args.parts.open("a", encoding="utf-8") as into:
+                into.writelines(f"{args.op}\t{args.arm}\t{part}\t{ir:.1f}\n" for part, ir in parts.items())
+            return 0
+        lo, hi = (waited(run, str(path)) for run, path in zip(runs, (args.lo, args.hi)))
         cell = cell_of(lo, hi, args.ops)
     except (Refused, OSError, ValueError) as why:
         print(f"opcount-waits: refused: {why}", file=sys.stderr)
@@ -166,6 +268,9 @@ def main(argv: list[str]) -> int:
     if args.tsv is not None:
         with args.tsv.open("a", encoding="utf-8") as into:
             into.write(f"{args.op}\t{args.arm}\t{args.role}\t{cell.held:.1f}\t{cell.waits:.3f}\t{cell.each:.2f}\n")
+    if args.functions is not None:
+        with args.functions.open("a", encoding="utf-8") as into:
+            into.writelines(f"{args.op}\t{args.arm}\t{args.role}\t{ir:.3f}\t{name}\n" for name, ir in functions_of(*runs, args.ops).items())
     return 0
 
 

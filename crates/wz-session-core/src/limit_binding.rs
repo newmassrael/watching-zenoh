@@ -49,7 +49,6 @@ use core::marker::PhantomData;
 use core::ptr;
 
 use crate::bounded::Storage;
-use crate::id_order::{halve, order_of};
 use crate::policy_binding::{Driven, LimitKind};
 
 /// The quota of a bound: the most the running code admits, or no bound at all.
@@ -133,6 +132,15 @@ impl Quota {
         match capacity {
             Some(capacity) => Self(capacity),
             None => uncapped,
+        }
+    }
+
+    /// The quota a session opens at of a count its open reserves `capacity` for at most: `opening`,
+    /// or the capacity where that is less, and no bound where nothing is sized.
+    pub const fn opened(capacity: Option<usize>, opening: usize) -> Self {
+        match capacity {
+            Some(capacity) => Self(opening_value(opening, capacity)),
+            None => Self::UNBOUNDED,
         }
     }
 
@@ -365,6 +373,12 @@ impl LimitDomain {
         Self::bound_within(capacity, most)
             .up_to(value.as_value())
             .keeping(value.as_value(), unselected)
+    }
+
+    /// [`Self::of_count`] of a bound a session opens at `value` of, under what the build sizes for:
+    /// a statement raises it up to `capacity` as well as lowers it.
+    pub const fn of_opened_count(capacity: Option<usize>, value: Quota, unselected: bool) -> Self {
+        Self::bound(capacity).keeping(value.as_value(), unselected)
     }
 
     /// `self` with nothing past `value`, the build's own: `self` itself where `value` is
@@ -1185,46 +1199,6 @@ impl<S: LimitIds> LimitEntry<S> {
         }
     }
 
-    /// The places of `table`'s rows in the order of their ids ([`order_of`]).
-    pub(crate) const fn order_by_id<const N: usize>(table: &[Self; N]) -> [u8; N] {
-        let mut ids: [&[u8]; N] = [&[]; N];
-        let mut room: &mut [&[u8]] = &mut ids;
-        let mut rest: &[Self] = table;
-        while let ([slot, after @ ..], [entry, tail @ ..]) = (room, rest) {
-            *slot = entry.id_bytes();
-            room = after;
-            rest = tail;
-        }
-        order_of(&ids)
-    }
-
-    /// The place in `table` of the limit whose id is `id`, found by the `order`
-    /// [`Self::order_by_id`] made of it: an id's bytes are read only where the length its row holds
-    /// is the one asked for.
-    // One body for every reader, rather than the walk copied into each.
-    #[inline(never)]
-    pub(crate) fn place_by(order: &[u8], table: &[Self], id: &str) -> Option<usize> {
-        halve(order, |place| {
-            let entry = table.get(place)?;
-            Some(
-                usize::from(entry.row.id_len)
-                    .cmp(&id.len())
-                    .then_with(|| entry.id_bytes().cmp(id.as_bytes())),
-            )
-        })
-    }
-
-    /// The place in `table` of the limit whose id is `id`, for a table of few rows, which no order
-    /// is kept of. An id of another length is passed over by the byte of its row that holds it.
-    // One body for every reader of a snapshot's table, rather than the walk copied into each.
-    #[inline(never)]
-    pub fn place_in(table: &[Self], id: &str) -> Option<usize> {
-        let len = u8::try_from(id.len()).ok()?;
-        table
-            .iter()
-            .position(|entry| entry.row.id_len == len && entry.is_named(id))
-    }
-
     /// Whether a stage after the build may select `value`, in a constant too: `Ok` where
     /// [`Self::select`] would take it, else why it would not. A limit no machine reads from the
     /// snapshot is not asked here; [`Self::read_from_snapshot`] answers for it.
@@ -1270,6 +1244,23 @@ impl<S: LimitIds> LimitEntry<S> {
             self.row
                 .select_at(ptr::from_mut(snapshot).cast::<usize>(), value)
         })
+    }
+
+    /// `value`, which the limit admits ([`Self::admits`]) and a reader of the snapshot reads
+    /// ([`Self::read_from_snapshot`]), in `snapshot`: judged by whoever holds it, so not again.
+    pub(crate) fn write_admitted(&self, snapshot: &mut S, value: LimitValue) {
+        debug_assert!(self.read_from_snapshot() && self.admits(value).is_ok());
+        if self.row.domain().is_singleton() {
+            return;
+        }
+        // SAFETY: as in `Self::select_placed`, for the word of a limit whose domain is wider than
+        // one value.
+        unsafe {
+            ptr::from_mut(snapshot)
+                .cast::<usize>()
+                .add(self.row.word())
+                .write(Quota::of_value(value).0);
+        }
     }
 
     /// The value `snapshot` holds.
@@ -2031,6 +2022,28 @@ mod tests {
         ));
         assert_eq!(widest_plus(&[], 2), 2);
         assert_eq!(widest_plus(&[usize::MAX], 2), usize::MAX);
+    }
+
+    /// A count a session opens at under what the build sizes for is stated up to that size, and in a
+    /// build no session of which is told a count it is kept to what a session opens at. Turned red by
+    /// a domain that ends at the opening.
+    #[test]
+    fn an_opened_counts_domain_is_every_count_up_to_the_capacity() {
+        let opened = Quota::opened(Some(1024), 16);
+        assert_eq!(opened, Quota::at_most(16));
+        assert_eq!(Quota::opened(Some(8), 16), Quota::at_most(8));
+        assert_eq!(Quota::opened(None, 16), Quota::UNBOUNDED);
+        let count = LimitDomain::of_opened_count(Some(1024), opened, false);
+        for value in [0, 16, 17, 1024] {
+            assert_eq!(count.check(LimitValue::Integer(value)), Ok(()));
+        }
+        assert_eq!(
+            count.check(LimitValue::Integer(1025)),
+            Err(Outside::OverCapacity { capacity: 1024 })
+        );
+        let kept = LimitDomain::of_opened_count(Some(1024), opened, true);
+        assert!(kept.is_singleton());
+        assert_eq!(kept.check(LimitValue::Integer(16)), Ok(()));
     }
 
     /// A parameter with an opening opens at it under a larger build value, which is its capacity:

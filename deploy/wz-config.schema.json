@@ -321,18 +321,6 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
-            "link-lease": {
-              "description": "The lease a quiet peer is let go for.",
-              "enum": [
-                "dialler-adopts",
-                "peers"
-              ],
-              "default": "dialler-adopts",
-              "x-zext-scope": "session",
-              "x-zext-binding": "open",
-              "x-zext-mutability": "fixed",
-              "x-zext-wire": "visible"
-            },
             "droppable": {
               "description": "Which messages a session may drop when the link they would be sent on has no room within their wait.",
               "enum": [
@@ -470,22 +458,10 @@
             "fragment-first-after-gap": {
               "description": "What a node does with a fragment that carries the First marker when a message is still open on the fragment's channel and the fragment's sequence number does not follow the last fragment of that message: the message after a lost final fragment, say.",
               "enum": [
-                "drop",
-                "restart"
+                "restart",
+                "drop"
               ],
-              "default": "drop",
-              "x-zext-scope": "session",
-              "x-zext-binding": "open",
-              "x-zext-mutability": "fixed",
-              "x-zext-wire": "none"
-            },
-            "stale-sn-chain": {
-              "description": "What a node does with the message it is rejoining from fragments on a channel when a Frame or a Fragment arrives on that channel whose sequence number does not follow the channel's last: a duplicate, or one older than the last.",
-              "enum": [
-                "end",
-                "keep"
-              ],
-              "default": "end",
+              "default": "restart",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -557,9 +533,10 @@
               "enum": [
                 "stateless",
                 "fixed",
-                "unchecked"
+                "unchecked",
+                "drawn"
               ],
-              "default": "unchecked",
+              "default": "drawn",
               "x-zext-scope": "link",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -1090,18 +1067,6 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
-            "reply-ext-chain": {
-              "description": "What a node does with a Reply whose own extension chain carries an extension.",
-              "enum": [
-                "refuse",
-                "read-past"
-              ],
-              "default": "refuse",
-              "x-zext-scope": "session",
-              "x-zext-binding": "open",
-              "x-zext-mutability": "fixed",
-              "x-zext-wire": "none"
-            },
             "tls-material-at-link": {
               "description": "When the certificate files of the tls/ and quic/ links are read.",
               "enum": [
@@ -1210,18 +1175,6 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
-            "consolidation-numbering": {
-              "description": "How the Request of a get numbers the consolidation mode its asker states.",
-              "enum": [
-                "none-at-zero",
-                "auto-at-zero"
-              ],
-              "default": "none-at-zero",
-              "x-zext-scope": "session",
-              "x-zext-binding": "open",
-              "x-zext-mutability": "fixed",
-              "x-zext-wire": "visible"
-            },
             "liveliness-interest-qos": {
               "description": "Whether the Interest of a liveliness subscriber carries the QoS extension.",
               "enum": [
@@ -1262,7 +1215,8 @@
               "description": "When a key the program declares goes on the wire.",
               "enum": [
                 "at-declare",
-                "at-first-entity"
+                "at-first-entity",
+                "at-first-match"
               ],
               "default": "at-declare",
               "x-zext-scope": "session",
@@ -1313,7 +1267,7 @@
                 "off",
                 "on"
               ],
-              "default": "off",
+              "default": "on",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
@@ -1380,7 +1334,7 @@
               "x-zext-wire": "visible"
             },
             "link-activation": {
-              "description": "When a session whose read task does not start with its open opens its links: its listeners, its groups and its dials.",
+              "description": "When a session opens its links: its listeners, its groups and its dials.",
               "enum": [
                 "at-open",
                 "at-first-run"
@@ -1469,7 +1423,7 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 4294967291,
-              "default": 11984,
+              "default": 4194304,
               "x-zext-kind": "parameter",
               "x-zext-storage": "both",
               "x-zext-scope": "session",
@@ -1618,7 +1572,7 @@
               "x-zext-wire": "none"
             },
             "MAX_PENDING_QUERIES": {
-              "description": "The queries (gets) a session has waiting for their replies at once.",
+              "description": "The gets a session has waiting for their answers at once, queries and liveliness gets (snapshots of the tokens alive) alike.",
               "oneOf": [
                 {
                   "type": "integer",
@@ -1640,10 +1594,10 @@
               "description": "How many queries a peer sent over one link the node remembers the key form of at once, so that its replies name the key as the query did, when the link names keys by the shared key ids.",
               "type": "integer",
               "minimum": 1,
-              "maximum": 4294967295,
+              "maximum": 1024,
               "default": 16,
               "x-zext-kind": "parameter",
-              "x-zext-storage": "quota",
+              "x-zext-storage": "both",
               "x-zext-scope": "link",
               "x-zext-binding-heap": "open",
               "x-zext-binding-fixed": "open",
@@ -1841,25 +1795,6 @@
             },
             "MAX_DECLARED_KEYEXPRS": {
               "description": "The key expressions a session declares to its peers at once, each held by the entities that name it and by the program's declarations.",
-              "oneOf": [
-                {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                {
-                  "const": "unbounded"
-                }
-              ],
-              "x-zext-kind": "bound",
-              "x-zext-driven": "local",
-              "x-zext-storage": "both",
-              "x-zext-scope": "session",
-              "x-zext-binding-heap": "open",
-              "x-zext-binding-fixed": "open",
-              "x-zext-wire": "none"
-            },
-            "MAX_PENDING_LIVELINESS_GETS": {
-              "description": "The liveliness gets (snapshots of the tokens alive) a session has waiting for their answer at once.",
               "oneOf": [
                 {
                   "type": "integer",

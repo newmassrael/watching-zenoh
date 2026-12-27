@@ -96,10 +96,9 @@ impl MissDetectionConfig {
 /// for a host whose contract keeps it, the timestamp. zenoh's publisher stamps the put's builder
 /// and lets the caller's own timestamp replace that stamp (`zenoh-ext/src/advanced_publisher.rs`
 /// @ `builder = builder.timestamp(hlc.new_timestamp());`, then the builder's
-/// `fn timestamp<TS: Into<Option<uhlc::Timestamp>>>(self, timestamp: TS) -> Self {`), so its host
-/// hands the caller's timestamp here. `ze_advanced_publisher_put` overwrites
-/// `put_options.timestamp` and `put_options.source_info` with the publisher's own values
-/// (`vendor/zenoh-pico/src/api/advanced_publisher.c:396-407`), so a zenoh-pico host hands none.
+/// `fn timestamp<TS: Into<Option<uhlc::Timestamp>>>(self, timestamp: TS) -> Self {`), so a host
+/// hands the caller's timestamp here, a zenoh-pico program's too, whose own library writes its
+/// stamp over it (the cell `ze_advanced_publisher_put 0 scene-timestamp`).
 /// The source info is the publisher's on every contract.
 ///
 /// `#[non_exhaustive]`, matching [`AdvancedPublisherOptions`]: the QoS trio
@@ -125,12 +124,17 @@ pub struct AdvancedPutOptions<'a> {
 
 impl<'a> AdvancedPutOptions<'a> {
     /// The options of a put whose caller keeps its encoding and its attachment, where it has them,
-    /// for as long as the put runs, the sample taking the publisher's stamp.
-    pub fn lent(encoding: Option<EncodingRef<'a>>, attachment: Option<&'a [u8]>) -> Self {
+    /// for as long as the put runs, and states `timestamp`, the publisher's stamp where it is
+    /// `None`.
+    pub fn lent(
+        encoding: Option<EncodingRef<'a>>,
+        attachment: Option<&'a [u8]>,
+        timestamp: Option<TimestampHint>,
+    ) -> Self {
         Self {
             encoding: encoding.map(CarriedEncoding::Lent),
             attachment: attachment.map(Cow::Borrowed),
-            timestamp: None,
+            timestamp,
         }
     }
 
@@ -806,9 +810,8 @@ impl SampleKeep for CacheIn {
 /// `res = _ze_advanced_cache_add(cache, &sample);`) and zenoh before it publishes it
 /// (`zenoh-ext/src/advanced_publisher.rs` @
 /// `cache.cache_sample(zenoh::sample::Sample::from(&self.builder));`). Options left
-/// with no time are not kept, as every kept sample is stamped. The timestamp and the source info
-/// are the publisher's and no caller's, as `ze_advanced_publisher_put` overwrites them
-/// (`vendor/zenoh-pico/src/api/advanced_publisher.c:402-407`).
+/// with no time are not kept, as every kept sample is stamped. The source info is the publisher's
+/// and no caller's, and so is the timestamp where the put's options state none.
 pub fn publish_sample<'a, K: SampleKeep + ?Sized>(
     put: &'a OnePut<'a>,
     stamps: SampleStamps<'_>,
@@ -940,9 +943,8 @@ impl PublisherBlock {
     /// Stamp and keep one put of `payload`, carrying the encoding and the attachment `options`
     /// lend, and hand it to `send` with the options it goes out with: what `send` answers is
     /// what the put answers. A sample refused (no room in its cache, no time) is not sent and takes
-    /// no sequence number. The timestamp and the source info are the publisher's and no caller's,
-    /// as `ze_advanced_publisher_put` overwrites them
-    /// (`vendor/zenoh-pico/src/api/advanced_publisher.c:402-407`).
+    /// no sequence number. The source info is the publisher's and no caller's, and so is the
+    /// timestamp where `options` state none.
     pub fn put_with(
         &self,
         hlc: impl ProposesStamp,

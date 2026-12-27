@@ -530,8 +530,7 @@ impl World {
     /// Every tracked `.py` file under scripts/.
     fn tracked(corpus: &Corpus) -> World {
         let files: Vec<&SourceFile> = corpus
-            .files()
-            .iter()
+            .files_in(&[format!("{SCOPE}/**/*.py")])
             .filter(|f| is_script(f.path()))
             .collect();
         let scripts = corpus.par_map(&files, |f| Some(Script::new(f.path(), f.text().ok()?)));
@@ -1910,6 +1909,7 @@ impl Gate for PythonSelftestLayerGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::change;
 
     #[test]
     fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
@@ -1981,6 +1981,78 @@ mod tests {
         assert_eq!(
             report.stderr,
             "python-selftest-layer: FAIL -- docs/deterministic-tests/python-system-layer.tsv is missing\n"
+        );
+    }
+
+    #[test]
+    fn change_refuses_a_selftest_that_reaches_the_host_and_has_no_row() {
+        let (fx, first) = change::repository();
+        let second = fx.commit(&[("scripts/lib/new.py", Some(change::HOST))], &[]);
+        let report = change::judged(GATE, &fx, &second, &[&first]);
+        assert_eq!(report.code, 1, "{}{}", report.stdout, report.stderr);
+        let said = change::untimed(&report.stderr);
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert_eq!(
+            said[0],
+            "change: python_selftest_layer_gate: FAIL -- 1 finding(s) no parent of this change has"
+        );
+        assert!(
+            said[1].starts_with("  - `scripts/lib/new.py` reaches process and has no row:"),
+            "{said:?}"
+        );
+        // Red when the row given in the same change does not answer it.
+        let rows = format!(
+            "{}scripts/lib/new.py\tsystem\tprocess\tthe host too\n",
+            change::ROWS
+        );
+        let third = fx.commit(&[(change::TABLE, Some(&rows))], &[]);
+        let report = change::judged(GATE, &fx, &third, &[&first]);
+        assert_eq!(report.code, 0, "{}", report.stderr);
+        assert_eq!(
+            change::untimed(&report.stdout),
+            ["change: python_selftest_layer_gate: OK"]
+        );
+    }
+
+    #[test]
+    fn change_follows_a_moved_module_to_the_selftests_that_use_it() {
+        let (fx, _) = change::repository();
+        let before = fx.commit(
+            &[
+                ("scripts/lib/helper.py", Some("def ask():\n    return 1\n")),
+                (
+                    "scripts/lib/user.py",
+                    Some("import helper\n\n\ndef selftest():\n    return helper.ask()\n"),
+                ),
+            ],
+            &[],
+        );
+        let after = fx.commit(
+            &[(
+                "scripts/lib/helper.py",
+                Some("import subprocess\n\n\ndef ask():\n    return subprocess.run([])\n"),
+            )],
+            &[],
+        );
+        // Red when only the moved file is asked: its selftest is none, the caller's is.
+        let report = change::judged(GATE, &fx, &after, &[&before]);
+        assert_eq!(report.code, 1);
+        assert!(
+            report
+                .stderr
+                .contains("`scripts/lib/user.py` reaches process"),
+            "{}",
+            report.stderr
+        );
+        // Red when a module taken away is followed to nothing.
+        let gone = fx.commit(&[("scripts/lib/old.py", None)], &[]);
+        let report = change::judged(GATE, &fx, &gone, &[&after]);
+        assert!(
+            report
+                .stderr
+                .contains("`scripts/lib/old.py` has a row but is not a tracked script"),
+            "{}",
+            report.stderr
         );
     }
 }

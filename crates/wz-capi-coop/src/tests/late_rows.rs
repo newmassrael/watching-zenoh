@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use wz_capi_port::Refusal;
-use wz_heap::late_commit::CommitDoor;
+use wz_heap::late_commit::{CommitDoor, PAGE};
 use wz_session_core::caps;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::limits::SessionLimits;
@@ -22,7 +22,7 @@ use wz_session_core::session_memory::MemoryTotal;
 use super::entity_tables::{declare_subscriber, lowered};
 use super::sim::{opened_on, IpEngine, Sim, SESSION_HOST};
 use super::CatchAll;
-use crate::arena::{ArenaMemory, ArenaRefused, HeldPlaces, OpenStorage, PlanFrom};
+use crate::arena::{AnyMemory, ArenaMemory, ArenaRefused, HeldPlaces, OpenStorage, PlanFrom};
 use crate::{EngineHold, OpenError};
 
 /// What the memory of this test's thread was asked, and the commit it refuses.
@@ -145,7 +145,7 @@ fn open(sim: &Sim, limits: SessionLimits) -> Result<EngineHold<IpEngine>, OpenEr
         wz_session_core::policy::SessionPolicy::defaults(),
         crate::OpenKeyIds::none(),
         OpenStorage {
-            memory: &GUARDED,
+            memory: AnyMemory::of(&GUARDED),
             plan: PlanFrom::Regions {
                 regions: Box::leak(Box::new(regions)),
                 at: 0,
@@ -178,13 +178,33 @@ fn reserved(engine: &IpEngine) -> usize {
     total.bytes.expect("the session's rows are bounded")
 }
 
-/// The build guarantees every row, so its open asks its memory for one block whole and for no
-/// commit, and reports nothing waiting. Turned red by an open that asks a door under that default.
+/// The build guarantees every row, so its open leaves nothing waiting but the keys past those an
+/// arena walks, and one whose keys are no more than those asks its memory for one block whole and
+/// for no commit. Turned red by rows left waiting under that default, by an open that commits the
+/// keys' addresses, or by one that asks a door with nothing to leave.
 #[test]
-fn the_builds_default_takes_the_block_whole() {
+fn the_builds_default_leaves_no_row_waiting() {
+    use wz_session_core::key_arena::KeySpace;
     let sim = Sim::new(0x5eed_c0e1);
     let _router = sim.stand_in(CatchAll::None);
+    let keys = SessionLimits::defaults().key_arena_bytes();
+    let near = KeySpace::near_bytes(keys);
     let engine = open(&sim, SessionLimits::defaults()).expect("the session opens");
+    // The pages the far keys share with what lies beside them are committed.
+    let waiting = engine.waiting_bytes();
+    let far = keys - near;
+    assert!(
+        waiting <= far && waiting + 2 * PAGE > far,
+        "{waiting} waiting of {far}"
+    );
+    ASKED.with_borrow(|asked| assert_eq!((asked.whole, asked.late), (0, 1)));
+    drop(engine);
+
+    ASKED.set(Asked::default());
+    let sim = Sim::new(0x5eed_c0e5);
+    let _router = sim.stand_in(CatchAll::None);
+    let limits = lowered(|l| l.select_key_arena_bytes(near));
+    let engine = open(&sim, limits).expect("the session opens");
     assert_eq!(engine.waiting_bytes(), 0);
     ASKED.with_borrow(|asked| {
         assert_eq!((asked.whole, asked.late, asked.commits.len()), (1, 0, 0));
@@ -238,7 +258,11 @@ fn the_rows_past_the_guarantee_are_committed_as_a_table_first_reaches_them() {
     sim.rest(&engine);
     declare_subscriber(&engine, "demo/l/again", &dropped).expect("the row given back");
     sim.rest(&engine);
-    assert_eq!(committed(), [], "a row made once is committed once");
+    assert_eq!(
+        committed(),
+        [] as [usize; 0],
+        "a row made once is committed once"
+    );
     drop(engine);
     ASKED.with_borrow(|asked| assert_eq!((asked.late, asked.released), (1, 1)));
 }
@@ -269,7 +293,7 @@ fn a_declaration_whose_page_is_refused_fails_alone() {
     assert_eq!(refused, Refusal::TableFull);
     assert_eq!(dropped.load(Ordering::SeqCst), 1, "its callback alone");
     assert_eq!(engine.waiting_bytes(), waiting);
-    assert_eq!(committed(), []);
+    assert_eq!(committed(), [] as [usize; 0]);
     sim.rest(&engine);
 
     answer(None);

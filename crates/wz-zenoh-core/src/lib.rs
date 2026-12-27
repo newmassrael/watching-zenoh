@@ -23,6 +23,9 @@
 //! synchronous context; [`Resolvable`], [`Wait`] and [`Resolve`] are the traits that say so, and the
 //! crates that implement them for their own builders (`zenoh`, `zenoh-ext`) meet this one.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 pub use lazy_static::lazy_static;
 pub mod macros;
 

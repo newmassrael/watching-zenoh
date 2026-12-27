@@ -28,7 +28,7 @@ use wz_runtime_coop::kept::{Kept, KeptHold, SharedClaim, SharedPlace};
 use wz_session_core::bounded::Arena;
 use wz_session_core::bounded::{ZeroEmpty, ARENA_ALIGN};
 
-use crate::arena::{ArenaMemory, ArenaRefused};
+use crate::arena::{AnyMemory, ArenaRefused};
 use crate::open_ahead::AheadRef;
 
 /// The count an image is kept by and what its last holder gives back: the block's first bytes, the
@@ -37,7 +37,7 @@ use crate::open_ahead::AheadRef;
 struct ImageKept {
     kept: Kept,
     layout: Layout,
-    memory: &'static dyn ArenaMemory,
+    memory: AnyMemory,
     /// The account of the block's pages where its memory commits them in parts; none for a block
     /// committed whole.
     #[cfg(wz_rows_late)]
@@ -104,7 +104,7 @@ impl BlockAsk {
 
 /// The block `ask` asks of `memory`, reserved: its head zero, but for the count of one holder written
 /// at its start, which is the caller's to hand on. A memory that gives its blocks zero
-/// ([`ArenaMemory::reserves_zeroed`]) has nothing but the count written, so its pages are written
+/// ([`ArenaMemory::reserves_zeroed`](crate::arena::ArenaMemory::reserves_zeroed)) has nothing but the count written, so its pages are written
 /// only by what the session uses. Refused, having taken nothing, when the memory has none to give,
 /// naming the bytes it was asked for. Out of line and generic over nothing: every image is reserved
 /// by this one body.
@@ -116,19 +116,33 @@ impl BlockAsk {
 fn reserve_block(
     ask: &BlockAsk,
     #[cfg(wz_rows_late)] rows_late: Option<usize>,
-    memory: &'static dyn ArenaMemory,
+    memory: AnyMemory,
 ) -> Result<NonNull<ImageKept>, ArenaRefused> {
     let refused = ArenaRefused::NoMemory { bytes: ask.bytes };
     // The head holds the count, so the layout is never of no bytes, which the memory's contract
     // asks.
+    let reserve = || {
+        #[cfg(not(wz_rows_late))]
+        {
+            memory.reserve(ask.layout)
+        }
+        #[cfg(wz_rows_late)]
+        match rows_late {
+            Some(_) => memory.reserve_late(ask.layout),
+            None => memory.reserve(ask.layout).map(|base| (base, None)),
+        }
+    };
+    let reserved = reserve();
+    // The sessions whose links are still read to their peers' ends hold theirs until then.
+    #[cfg(wz_reads_out_beside)]
+    let reserved = match reserved {
+        None if wz_runtime_coop::reading_out::wait_for_all() => reserve(),
+        reserved => reserved,
+    };
     #[cfg(not(wz_rows_late))]
-    let base = memory.reserve(ask.layout).ok_or(refused)?;
+    let base = reserved.ok_or(refused)?;
     #[cfg(wz_rows_late)]
-    let (base, door) = match rows_late {
-        Some(_) => memory.reserve_late(ask.layout),
-        None => memory.reserve(ask.layout).map(|base| (base, None)),
-    }
-    .ok_or(refused)?;
+    let (base, door) = reserved.ok_or(refused)?;
     #[cfg(wz_rows_late)]
     if let (Some(door), Some(rows_at)) = (door, rows_late) {
         debug_assert!(
@@ -179,12 +193,12 @@ pub(crate) struct AheadBlock {
 #[cfg(wz_open_ahead)]
 impl AheadBlock {
     /// The block [`take_with_arena`] would take of `memory` by the same arguments; `None` where the
-    /// memory takes none ahead ([`ArenaMemory::takes_ahead`]) or has none to give.
+    /// memory takes none ahead ([`ArenaMemory::takes_ahead`](crate::arena::ArenaMemory::takes_ahead)) or has none to give.
     pub(crate) fn take<S: ZeroEmpty, E: RetiresFirst>(
         rows: usize,
         bytes: usize,
         #[cfg(wz_rows_late)] late: bool,
-        memory: &'static dyn ArenaMemory,
+        memory: AnyMemory,
     ) -> Option<Self> {
         if !memory.takes_ahead() {
             return None;
@@ -269,7 +283,7 @@ fn take_block(
     tail: Option<usize>,
     #[cfg(wz_rows_late)] rows_late: Option<usize>,
     ahead: Option<AheadRef<'_>>,
-    memory: &'static dyn ArenaMemory,
+    memory: AnyMemory,
 ) -> Result<(NonNull<u8>, usize), ArenaRefused> {
     let ask = BlockAsk::of(head, tail)?;
     #[cfg(not(wz_open_ahead))]
@@ -311,7 +325,7 @@ type TakenWithArena<S, E> = (Taken<S, E>, NonNull<u8>, ImageTail);
 /// for it.
 #[cfg(test)]
 pub(crate) fn take<S: ZeroEmpty, E: RetiresFirst>(
-    memory: &'static dyn ArenaMemory,
+    memory: AnyMemory,
 ) -> Result<Taken<S, E>, ArenaRefused> {
     let (base, _) = take_block(
         Layout::new::<ImageHead<S, E>>(),
@@ -334,7 +348,7 @@ pub(crate) fn take<S: ZeroEmpty, E: RetiresFirst>(
 #[cfg(all(test, feature = "std"))]
 pub(crate) fn parts_of<S: ZeroEmpty, E: RetiresFirst>() -> (usize, usize, usize) {
     let Taken { state, engine } =
-        take::<S, E>(&crate::arena::AllocatorMemory).expect("the allocator answers");
+        take::<S, E>(AnyMemory::of(&crate::arena::AllocatorMemory)).expect("the allocator answers");
     let block = state.as_ptr().as_ptr() as usize - core::mem::offset_of!(ImageHead<S, E>, state);
     (
         state.as_ptr().as_ptr() as usize - block,
@@ -360,7 +374,7 @@ pub(crate) fn take_with_arena<S: ZeroEmpty, E: RetiresFirst>(
     bytes: usize,
     #[cfg(wz_rows_late)] late: bool,
     ahead: Option<AheadRef<'_>>,
-    memory: &'static dyn ArenaMemory,
+    memory: AnyMemory,
 ) -> Result<TakenWithArena<S, E>, ArenaRefused> {
     debug_assert!(
         rows == 0 || bytes.is_multiple_of(ARENA_ALIGN),
@@ -433,7 +447,7 @@ fn take_tail(
     rows: usize,
     #[cfg(wz_rows_late)] rows_late: Option<usize>,
     ahead: Option<AheadRef<'_>>,
-    memory: &'static dyn ArenaMemory,
+    memory: AnyMemory,
 ) -> Result<(NonNull<u8>, ImageTail), ArenaRefused> {
     let (base, at) = take_block(
         head,
@@ -514,6 +528,26 @@ impl<S: ZeroEmpty> ImageState<S> {
                 .layout
                 .size()
         }
+    }
+
+    /// Whether the memory the block came from gives each link over a program's transport past the
+    /// first its queue apart from it ([`ArenaMemory::link_queues`](crate::arena::ArenaMemory::link_queues)).
+    #[cfg(all(feature = "memory-rows", wz_queues_parted))]
+    pub(crate) fn queues_apart(&self) -> bool {
+        // SAFETY: as `Self::block_bytes`'s: the hold's count is the first field of the block's head,
+        // which names its memory for as long as the block is held.
+        let memory = unsafe { (*self._hold.kept().cast::<ImageKept>().as_ptr()).memory };
+        memory.link_queues().is_some()
+    }
+
+    /// Whether the program uses the block again as its last holder lets go
+    /// ([`ArenaMemory::goes_back_at_the_drop`](crate::arena::ArenaMemory::goes_back_at_the_drop)).
+    #[cfg(wz_reads_out_beside)]
+    pub(crate) fn goes_back_at_the_drop(&self) -> bool {
+        // SAFETY: as `Self::block_bytes`'s: the hold's count is the first field of the block's head,
+        // which names its memory for as long as the block is held.
+        let memory = unsafe { (*self._hold.kept().cast::<ImageKept>().as_ptr()).memory };
+        memory.goes_back_at_the_drop()
     }
 
     /// The first byte of the block and the account of its pages, for an owner that asked to commit
@@ -609,13 +643,13 @@ mod tests {
     use core::sync::atomic::{AtomicUsize, Ordering};
     use wz_session_core::bounded::Arena;
 
-    use crate::arena::AllocatorMemory;
+    use crate::arena::{AllocatorMemory, ArenaMemory};
 
     /// The image and the arena of [`take_with_arena`], every page the memory's to commit.
     fn rowed<S: ZeroEmpty, E: RetiresFirst>(
         rows: usize,
         bytes: usize,
-        memory: &'static dyn ArenaMemory,
+        memory: AnyMemory,
     ) -> Result<TakenWithArena<S, E>, ArenaRefused> {
         take_with_arena(
             rows,
@@ -728,7 +762,7 @@ mod tests {
         bytes: usize,
         #[cfg(wz_rows_late)] late: bool,
         ahead: &AheadBlock,
-        memory: &'static dyn ArenaMemory,
+        memory: AnyMemory,
     ) -> Result<TakenWithArena<State, Engine>, ArenaRefused> {
         take_with_arena(
             64,
@@ -742,7 +776,7 @@ mod tests {
 
     /// The block [`over_ahead`] of the same arguments takes, taken ahead.
     #[cfg(wz_open_ahead)]
-    fn ahead_of(bytes: usize, memory: &'static dyn ArenaMemory) -> Option<AheadBlock> {
+    fn ahead_of(bytes: usize, memory: AnyMemory) -> Option<AheadBlock> {
         AheadBlock::take::<State, Engine>(
             64,
             bytes,
@@ -761,7 +795,7 @@ mod tests {
     #[test]
     fn an_image_lies_in_the_block_taken_ahead_of_its_size() {
         static PAGES: Marking = Marking::new(true);
-        let ahead = ahead_of(256, &PAGES).expect("a memory of pages gives one");
+        let ahead = ahead_of(256, AnyMemory::of(&PAGES)).expect("a memory of pages gives one");
         assert_eq!(PAGES.counts(), (1, 0));
         let engine_at = ahead.engine_at::<State, Engine>();
         // SAFETY: the engine's place lies in the block, aligned for it, this test's alone.
@@ -775,7 +809,7 @@ mod tests {
             #[cfg(wz_rows_late)]
             false,
             &ahead,
-            &PAGES,
+            AnyMemory::of(&PAGES),
         )
         .expect("the block taken ahead is its own");
         assert_eq!(PAGES.counts(), (1, 0), "no other block was asked for");
@@ -796,13 +830,13 @@ mod tests {
     #[test]
     fn an_image_keeps_the_block_its_open_took_ahead() {
         static PAGES: Marking = Marking::new(true);
-        let ahead = ahead_of(256, &PAGES).expect("a memory of pages gives one");
+        let ahead = ahead_of(256, AnyMemory::of(&PAGES)).expect("a memory of pages gives one");
         let image = over_ahead(
             256,
             #[cfg(wz_rows_late)]
             false,
             &ahead,
-            &PAGES,
+            AnyMemory::of(&PAGES),
         )
         .expect("the block taken ahead is its own");
         drop(ahead);
@@ -821,14 +855,14 @@ mod tests {
         static PAGES: Marking = Marking::new(true);
         let refused = |bytes, #[cfg(wz_rows_late)] late| {
             let before = PAGES.counts();
-            let ahead = ahead_of(256, &PAGES).expect("a memory of pages gives one");
+            let ahead = ahead_of(256, AnyMemory::of(&PAGES)).expect("a memory of pages gives one");
             assert!(!ahead.asked_another(), "CONTROL: nothing asked yet");
             let image = over_ahead(
                 bytes,
                 #[cfg(wz_rows_late)]
                 late,
                 &ahead,
-                &PAGES,
+                AnyMemory::of(&PAGES),
             );
             assert!(matches!(image, Err(ArenaRefused::NoMemory { .. })));
             assert!(ahead.asked_another());
@@ -851,9 +885,9 @@ mod tests {
     #[test]
     fn a_memory_asked_once_is_asked_for_nothing_ahead() {
         static PLAIN: Marking = Marking::new(false);
-        assert!(ahead_of(256, &PLAIN).is_none());
+        assert!(ahead_of(256, AnyMemory::of(&PLAIN)).is_none());
         assert_eq!(PLAIN.counts(), (0, 0));
-        assert!(ahead_of(256, &NoMemory).is_none());
+        assert!(ahead_of(256, AnyMemory::of(&NoMemory)).is_none());
     }
 
     /// An image is one block of its memory, its state zero where the memory gives blocks that are
@@ -864,7 +898,8 @@ mod tests {
     #[test]
     fn an_image_is_one_block_its_state_zero_given_back_after_its_last_holder() {
         static PLAIN: Marking = Marking::new(false);
-        let Taken { state, engine } = take::<State, Engine>(&PLAIN).expect("the memory answers");
+        let Taken { state, engine } =
+            take::<State, Engine>(AnyMemory::of(&PLAIN)).expect("the memory answers");
         assert_eq!(PLAIN.counts(), (1, 0), "one block");
         assert_eq!(state_bytes(&state), [0; 41], "the state is zero");
         drop(state);
@@ -885,13 +920,14 @@ mod tests {
     fn an_image_of_zeroed_memory_leaves_its_state_as_the_memory_gave_it() {
         static SAID_ZERO: Marking = Marking::new(true);
         static PLAIN: Marking = Marking::new(false);
-        let said_zero = take::<State, Engine>(&SAID_ZERO).expect("the memory answers");
+        let said_zero =
+            take::<State, Engine>(AnyMemory::of(&SAID_ZERO)).expect("the memory answers");
         assert_eq!(
             state_bytes(&said_zero.state),
             [MARK; 41],
             "the take wrote the state"
         );
-        let plain = take::<State, Engine>(&PLAIN).expect("the memory answers");
+        let plain = take::<State, Engine>(AnyMemory::of(&PLAIN)).expect("the memory answers");
         assert_eq!(state_bytes(&plain.state), [0; 41], "CONTROL: written zero");
         drop((said_zero, plain));
         assert_eq!(SAID_ZERO.counts(), (1, 1));
@@ -904,7 +940,8 @@ mod tests {
     #[test]
     fn an_images_engine_value_is_zero_where_its_claim_lies() {
         static PLAIN: Marking = Marking::new(false);
-        let Taken { state, engine } = take::<State, Engine>(&PLAIN).expect("the memory answers");
+        let Taken { state, engine } =
+            take::<State, Engine>(AnyMemory::of(&PLAIN)).expect("the memory answers");
         // SAFETY: the engine's place is a `Word`, any bytes of which are one, inside the block the
         // claim holds.
         let value = unsafe { engine.value().as_ptr().read() }.0;
@@ -943,7 +980,8 @@ mod tests {
     #[test]
     fn an_engine_written_in_its_image_keeps_the_block_until_its_last_holder() {
         static PLAIN: Marking = Marking::new(false);
-        let Taken { state, engine } = take::<State, Noted>(&PLAIN).expect("the memory answers");
+        let Taken { state, engine } =
+            take::<State, Noted>(AnyMemory::of(&PLAIN)).expect("the memory answers");
         let start = state.as_ptr().as_ptr() as usize;
         let at = engine.value().as_ptr() as usize;
         let size = PLAIN.last.load(Ordering::SeqCst);
@@ -983,26 +1021,26 @@ mod tests {
     fn an_image_the_memory_refuses_names_the_whole_blocks_bytes() {
         let head = core::mem::size_of::<ImageHead<State, Engine>>();
         assert_eq!(
-            take::<State, Engine>(&NoMemory).err(),
+            take::<State, Engine>(AnyMemory::of(&NoMemory)).err(),
             Some(ArenaRefused::NoMemory { bytes: head })
         );
         let span = Arena::span(head).expect("a head within the address space");
         assert_eq!(
-            rowed::<State, Engine>(0, 100, &NoMemory).err(),
+            rowed::<State, Engine>(0, 100, AnyMemory::of(&NoMemory)).err(),
             Some(ArenaRefused::NoMemory { bytes: span + 100 })
         );
         assert_eq!(
-            rowed::<State, Engine>(40, 96, &NoMemory).err(),
+            rowed::<State, Engine>(40, 96, AnyMemory::of(&NoMemory)).err(),
             Some(ArenaRefused::NoMemory {
                 bytes: span + 96 + 40
             })
         );
         assert_eq!(
-            rowed::<State, Engine>(0, usize::MAX, &NoMemory).err(),
+            rowed::<State, Engine>(0, usize::MAX, AnyMemory::of(&NoMemory)).err(),
             Some(ArenaRefused::TooLarge)
         );
         assert_eq!(
-            rowed::<State, Engine>(usize::MAX, 96, &NoMemory).err(),
+            rowed::<State, Engine>(usize::MAX, 96, AnyMemory::of(&NoMemory)).err(),
             Some(ArenaRefused::TooLarge)
         );
     }
@@ -1024,7 +1062,7 @@ mod tests {
     fn an_arena_follows_its_image_in_one_block_and_keeps_it() {
         static PLAIN: Marking = Marking::new(false);
         let (Taken { state, engine }, rows, tail) =
-            rowed::<State, Engine>(40, 256, &PLAIN).expect("the memory answers");
+            rowed::<State, Engine>(40, 256, AnyMemory::of(&PLAIN)).expect("the memory answers");
         assert_eq!(PLAIN.counts(), (1, 0), "one block");
         let head = core::mem::size_of::<ImageHead<State, Engine>>();
         let span = Arena::span(head).expect("a head within the address space");
@@ -1073,7 +1111,8 @@ mod tests {
     fn the_block_a_build_sizes_for_an_image_is_the_block_its_take_asks() {
         static PLAIN: Marking = Marking::new(false);
         for (rows, bytes) in [(0, 0), (0, 1), (40, 256), (3, 4096), (48, 32)] {
-            let taken = rowed::<State, Engine>(rows, bytes, &PLAIN).expect("the memory answers");
+            let taken = rowed::<State, Engine>(rows, bytes, AnyMemory::of(&PLAIN))
+                .expect("the memory answers");
             let asked = PLAIN.last.load(Ordering::SeqCst);
             drop(taken);
             assert_eq!(
@@ -1092,8 +1131,8 @@ mod tests {
     #[test]
     fn an_arena_of_zeroed_memory_is_written_by_none_of_its_take_or_its_lend() {
         static SAID_ZERO: Marking = Marking::new(true);
-        let (taken, rows, tail) =
-            rowed::<State, Engine>(40, 4096, &SAID_ZERO).expect("the memory answers");
+        let (taken, rows, tail) = rowed::<State, Engine>(40, 4096, AnyMemory::of(&SAID_ZERO))
+            .expect("the memory answers");
         assert_eq!(
             state_bytes(&taken.state),
             [MARK; 41],
@@ -1129,7 +1168,7 @@ mod tests {
     fn an_arena_of_memory_not_said_zero_is_zeroed_whole_as_it_is_taken() {
         static NOT_ZERO: Marking = Marking::new(false);
         let (taken, _rows, tail) =
-            rowed::<State, Engine>(40, 4096, &NOT_ZERO).expect("the memory answers");
+            rowed::<State, Engine>(40, 4096, AnyMemory::of(&NOT_ZERO)).expect("the memory answers");
         let at = tail.at();
         assert!(
             tail_bytes(at, 4096).iter().all(|byte| *byte == MARK),

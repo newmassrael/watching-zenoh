@@ -57,6 +57,9 @@
 //! - `scouting-static` and `switchboard`: the session core's static scouting and switchboard
 //!   ingress, re-exported so an image reaches them through its runtime crate.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // Fixed-memory step S9c -- under `session-slot` the crate does not link `alloc` at
 // all, so a use that creeps back into the slot profile is a compile error and not a
 // silent allocation (the rule `wz-link-lwip` keeps under `static-link-storage`). The
@@ -110,6 +113,13 @@ pub mod join_handle;
 mod const_layout;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub mod kept;
+// The closed sessions of a program of one thread, read out by its other sessions.
+#[cfg(all(
+    feature = "alloc",
+    feature = "session-unicast",
+    not(feature = "session-slot")
+))]
+pub mod reading_out;
 // The `!Send` view of the task pool: the same table, through a set that is itself `!Send` —
 // see the module doc.
 #[cfg(feature = "runtime")]

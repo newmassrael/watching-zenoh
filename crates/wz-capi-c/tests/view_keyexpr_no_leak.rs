@@ -13,6 +13,8 @@
 //! count not to move. The counter is per thread, so the test harness's own allocations on other
 //! threads cannot disturb it.
 
+use wz_test_panics as _;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 

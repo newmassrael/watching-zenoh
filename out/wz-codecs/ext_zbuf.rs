@@ -1,8 +1,16 @@
-// SCE-MAP: ext_zbuf:29 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: 2057c78a66a7a98a11e4bab70fb033c412904a58baef4a18a0274f99735b6c40
+// source: ext_zbuf.scxml
+// SCE-MAP: ext_zbuf.scxml:29 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x2057c78a66a7a98a;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -164,7 +172,7 @@ unsafe impl<S: ExtZbufStated> ::sce_forge_runtime::table::TableType for ExtZbufI
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x2057c78a66a7a98a,
                 codec: "ext_zbuf",
                 form: ::sce_forge_runtime::table::TableForm::Owned { profile: <S as ::sce_forge_runtime::table::StatedProfile>::NAME },
             },
@@ -557,7 +565,7 @@ unsafe impl<'a> ::sce_forge_runtime::table::TableType for ExtZbufParts<'a> {
         };
         &::sce_forge_runtime::table::CodecTable::new(
             ::sce_forge_runtime::table::TableKey {
-                document: 0,
+                document: 0x2057c78a66a7a98a,
                 codec: "ext_zbuf",
                 form: ::sce_forge_runtime::table::TableForm::Parts,
             },
@@ -658,14 +666,15 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for ExtZbufWalk {
 
 impl<'f, H: ExtZbufHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for ExtZbufWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        ExtZbufView::read_with(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        ExtZbufView::read_into_with(_r, _out, _h);
     }
 }
 
-/// How the scan of a chain of `ExtZbuf` in a body on the build's hot path reads
-/// its entries: each by its form held in place, where the walk of its lists reads each
-/// by its entry point (docs/adr/0140). No list names it as its type.
+/// How a chain of `ExtZbuf` whose loop a body on the build's hot path holds in
+/// place reads its entries (docs/adr/0140; docs/adr/0225, D7): each by its form held
+/// in place, where the walk of its lists, which every other scan reads by, reads each
+/// by its entry point. No list names it as its type.
 #[allow(dead_code)]
 pub(super) struct ExtZbufHeldWalk;
 
@@ -685,8 +694,8 @@ impl ::sce_forge_runtime::codec::ListWalk<0> for ExtZbufHeldWalk {
 
 impl<'f, H: ExtZbufHook<'f>> ::sce_forge_runtime::codec::ListWalkWith<'f, H, 0> for ExtZbufHeldWalk {
     #[inline(always)]
-    fn read_with(_r: &mut SceReader<'f>, _a: &[u8; 0], _h: &mut H) -> Self::Entry<'f> {
-        ExtZbufView::read_with_inline(_r, _h)
+    fn read_into_with(_r: &mut SceReader<'f>, _out: &mut Self::Entry<'f>, _a: &[u8; 0], _h: &mut H) {
+        *_out = ExtZbufView::read_with_inline(_r, _h);
     }
 }
 

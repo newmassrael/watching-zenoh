@@ -9,7 +9,6 @@
     queue_forms.py --watch <item>    wait here until the item is red and nobody was told: say it, exit 5
     queue_forms.py --watch           the same of every item, one that landed among them, and of main: for who hands a
                                      red on to whose it is
-    queue_forms.py --show            what is known of the items, red ones whole
     queue_forms.py --selftest
 
 ## Why
@@ -40,9 +39,13 @@ out/** reads, a form may fail for the generated code it lacks, so a red there is
 ## What it does with a red
 
 It says so, and nothing else: the item stays in the queue, and its owner decides. The verdicts are one
-file of the clone, <common git directory>/wz-queue-forms/verdicts.json, which --watch and --show
-read: scripts/land.sh --wait watches it beside the item's end, and scripts/land.sh --status shows it. A
+file of the clone, <common git directory>/wz-queue-forms/verdicts.json, which --watch and
+`postsubmit_forms.py --show` read: scripts/land.sh --wait watches it beside the item's end, and scripts/land.sh --status
+shows what it says of main and of the open items. A
 red is told once: who waits again after it waits for the item's end.
+
+A form that fails is said the moment it ends (`judge`, 'early'), with the items new at the tip: the others of a run may
+take an hour more, and whose it is is asked after them. Who waits for any item is told then, and again once that is known.
 
 A wait for an item ends when it lands, and most land before their verdict: of 431 landings in the two days to
 2026-12-25, 277, and none of the 8 reds main took in was told to anyone, while four lanes looked for the cause of one of
@@ -51,6 +54,10 @@ It is said by `--watch` with no item, to whoever hands reds on, and at the end o
 to a lane that meets it: neither refuses anything. Each judging ends by compiling main's red forms at main again
 (`asked_again`), and one that compiles there is main's red no more.
 
+A red is of the files its compile read. It is kept with them and the commit it was seen at (`noted`), and once a landing moves
+one of them it says nothing of main: whoever reads it is told so, it counts as no red, and the next judging asks it before the
+queue's items. One whose files did not move is not asked again, since its answer is the one that is known.
+
 No verdict of the queue waits for this one. scripts/land.sh starts it once an item is submitted and ends.
 One runs at a time in a clone, and one more waits for it, which reads the queue when its turn comes, so
 an item is never missed and a third call has nothing to add. The units ask for the lowest band of the
@@ -58,7 +65,7 @@ fleet (BX_PRIORITY), below the integrator's judgment.
 
 The judging is main's own code. A submission's worktree moves to another commit as soon as the next item is made in
 it, and a judgment may wait an hour for its turn. So what is started there says when it is loaded (`started`),
-reads nothing of that tree after it, and hands the judging to a worktree of its own, moved to main (`own_copy`, locked so
+reads nothing of that tree after it, and hands the judging to a worktree of its own, moved to main (`preflight.own_copy`, locked so
 that no sweep takes it). Main is read again once the queue is: an item that landed in between is in neither, and
 the judging then ends 7 and is asked again at the main that holds it.
 
@@ -78,18 +85,18 @@ import io
 import itertools
 import json
 import os
-import select
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Callable, Iterator, NamedTuple
+from typing import Callable, Container, Iterator, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import land_preflight as preflight  # noqa: E402
+from apart import loaded, started  # noqa: E402
 import lane_graph  # noqa: E402
 import leg_forms  # noqa: E402
 import preflight_shapes  # noqa: E402, F401 -- leg_forms reads it later, when the checkout may have moved
@@ -107,11 +114,8 @@ EXIT_OK, EXIT_USAGE, EXIT_RED, EXIT_MOVED = 0, 2, 5, 7
 #: The directory of the verdicts in the clone's common git directory, and its files.
 HOME = preflight.MAIN_RED[0]
 VERDICTS, LOG, RUNNING, WAITING, TOLD = "verdicts.json", "log", "running.lock", "waiting.lock", "told"
-#: Where the worktrees the judges run in are, below the clone's main checkout, and this one's name there. scripts/land.sh
-#: asks its `--show`.
-COPIES, COPY = (".claude", "worktrees"), "queue-forms"
-#: The descriptor a judgment started apart says it is loaded on, and how long who started it waits for the word.
-LOADED_ENV, LOADED_SECS = "WZ_FORMS_LOADED_FD", 20.0
+#: The name of the worktree the judge runs in (`preflight.own_copy`). scripts/land.sh asks its `--watch`.
+COPY = "queue-forms"
 #: How often a judgment is asked again for a main that moved under it.
 TRIES = 5
 #: Where the clone keeps main as this reads it, and the tip it compiled last.
@@ -172,8 +176,52 @@ def keep(at: Path, doc: dict) -> None:
     made = at / f"{VERDICTS}.{os.getpid()}.tmp"
     made.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(made, at / VERDICTS)
-    made.write_text("".join(f"{line}\n" for line in main_lines(doc)), encoding="utf-8")
+    made.write_text(json.dumps([red._asdict() for red in known_reds(doc)], indent=1) + "\n", encoding="utf-8")
     os.replace(made, at / preflight.MAIN_RED[1])
+    # Written before the reds had a commit, and read by a worktree that has not merged main since: they were said as today's there.
+    (at / "main-red").unlink(missing_ok=True)
+
+
+def known_reds(doc: dict) -> list[preflight.KnownRed]:
+    """Main's red forms as who reads them is told of them."""
+    return [preflight.KnownRed(name, main_lines({"main": {name: told}}), told.get("seen", ""), told.get("reads"))
+            for name, told in sorted(doc.get("main", {}).items(), key=lambda t: (t[1]["since"], t[0]))]
+
+
+def stale_reds(root: Path, doc: dict, main: str) -> dict[str, str]:
+    """Those of main's red forms that say nothing of `main`, each with the line that says so."""
+    return {red.unit: preflight.moved_line(red) for red in known_reds(doc) if preflight.reads_moved(root, red, main)}
+
+
+def reads_of(root: Path, form: leg_forms.Form, commit: str) -> list[str] | None:
+    """What the form's compile reads at `commit`, as patterns; every file where that cannot be said, None where the form or the
+    commit is not there."""
+    try:
+        tree = GitTree(root, commit)
+        there = at_tree(form, tree)
+        if there is None:
+            return None
+        read = leg_forms.reads(there, tree)
+        return leg_forms.patterns(tree.entries, read.files, read.links, set())
+    except leg_forms.Unread:
+        return ["**"]
+    except GitError:
+        return None
+
+
+def form_of(told: dict) -> leg_forms.Form:
+    return leg_forms.Form(**{k: tuple(v) if isinstance(v, list) else v for k, v in told["form"].items()})
+
+
+def noted(root: Path, doc: dict) -> dict:
+    """The verdicts 'doc' with what each of main's red forms reads where it was last seen red."""
+    out = {}
+    for name, told in doc.get("main", {}).items():
+        seen = told["red_at"] or told.get("tip", "")
+        if seen and told.get("seen") != seen:
+            told = {**told, "seen": seen, "reads": reads_of(root, form_of(told), seen)}
+        out[name] = told
+    return {**doc, "main": out}
 
 
 # -- the tip ----------------------------------------------------------------------------------------
@@ -189,9 +237,10 @@ def stack(root: Path, base: str, queue: list[Queued], known: dict[str, dict], cl
     with scratch_objects(root):
         merge = preflight.merging(root, base, preflight.checkout_land_merges(root), clock() + MERGE_SECS, clock, rows)
         tip = base
+        here = preflight._commits_here(root, (i.commit for i in queue))
         for new, items in ((False, judged), (True, [i for i in queue if i not in judged and i not in red])):
             for item in items:
-                if not preflight._has_commit(root, item.commit):
+                if item.commit not in here:
                     got.out[item.id] = f"its commit {item.commit[:12]} is not in this clone"
                     continue
                 if preflight._is_ancestor(root, item.commit, tip):
@@ -241,6 +290,8 @@ def at_tree(form: leg_forms.Form, tree: GitTree) -> leg_forms.Form | None:
             has = set(model.features) | {d.name for d in model.deps if d.optional}
             if any("/" not in f and f not in has for f in form.features):
                 return None
+        if form.run and form.run not in {f.run for f in leg_forms.shipped_forms(tree, form.root, space)}:
+            return None
         return dataclasses.replace(form, key=key)
     return None
 
@@ -290,9 +341,10 @@ def starts_failing(root: Path, tips: list[str], red: list[leg_forms.Form], run) 
 
 
 def judge(root: Path, base: str, queue: list[Queued], doc: dict, now: float, clock: Callable[[], float],
-          run=leg_forms.bx_run) -> dict:
+          run=leg_forms.bx_run, early: Callable[[dict], None] = lambda _doc: None) -> dict:
     """The verdicts 'doc' with those of the open items it does not hold yet: 'now' is when, 'clock' times the
-    merges."""
+    merges. 'early' is given what is known each time a form fails, before the others ended and before whose it is is
+    known (`failing`)."""
     items = {i: row for i, row in doc["items"].items()
              if any(q.id == i and q.commit == row.get("commit") for q in queue) or now - row.get("at", 0) < KEEP_SECS}
     # One judged before the queue numbered it is called by its number and its branch from here.
@@ -314,7 +366,14 @@ def judge(root: Path, base: str, queue: list[Queued], doc: dict, now: float, clo
         return out
     name_tip(root, stacked)
     print(f"queue-forms: {len(stacked.new)} item(s) at the tip {stacked.tip[:12]}, from {stacked.start[:12]}")
-    got = leg_forms.judged_span(root, f"{stacked.start}..{stacked.tip}", leg_forms.LAND_FIRST, run)
+    failing: dict[str, dict] = {}
+
+    def fails(form: leg_forms.Form, error: str) -> None:
+        failing[form.unit_id()] = {"unit": form.unit_id(), "command": form.command(), "error": error, "tip": stacked.tip,
+                                   "new": [[s.item.id, s.item.branch] for s in stacked.new]}
+        early({**out, "failing": failing})
+
+    got = leg_forms.judged_span(root, f"{stacked.start}..{stacked.tip}", leg_forms.LAND_FIRST, run, fails)
     out["before"] = []
     if got.status == 2:
         for step in stacked.new:
@@ -324,10 +383,10 @@ def judge(root: Path, base: str, queue: list[Queued], doc: dict, now: float, clo
         for step in stacked.new:
             say(step.item, PASSED, f"{len(got.chosen)} form(s)")
         return out
-    # Asked of the preflight without a program to ask further: what it cannot say is that out/** is not whole.
+    # What the landing generates of the change is not in this tree.
     with scratch_objects(root):
         changed = sorted(preflight._touched(root, base, stacked.tip, {}))
-    stale = bool(preflight.ungenerated(root, changed, stacked.tip, None, None)[1])
+    stale = bool(preflight.to_generate(root, changed, stacked.tip))
     tips = [stacked.start, *(s.commit for s in stacked.new)]
     where = starts_failing(root, tips, [f for _, f, _ in got.broke], run)
     blamed: dict[int, list[dict]] = {}
@@ -359,25 +418,28 @@ def main_reds(root: Path, doc: dict, main: str) -> dict:
     """The verdicts 'doc' with the red forms of each item 'main' holds kept as main's, once."""
     held = dict(doc.get("main", {}))
     items = dict(doc["items"])
-    for i, row in items.items():
-        if row["state"] != RED or row.get("landed") or not preflight._has_commit(root, row["commit"]) \
-                or not preflight._is_ancestor(root, row["commit"], main):
+    asked = {i: row for i, row in items.items() if row["state"] == RED and not row.get("landed")}
+    here = preflight._commits_here(root, (row["commit"] for row in asked.values()))
+    for i, row in asked.items():
+        if row["commit"] not in here or not preflight._is_ancestor(root, row["commit"], main):
             continue
         items[i] = {**row, "landed": True}
         for told in row["forms"]:
             # A row of before the form was kept cannot be asked again, and would be red for good.
             if "form" in told:
                 held.setdefault(told["unit"], {**told, "item": i, "branch": row.get("branch", ""), "since": row["at"],
-                                               "red_at": ""})
+                                               "red_at": "", "tip": row["tip"]})
     return {**doc, "items": items, "main": held}
 
 
 def asked_again(root: Path, doc: dict, main: str, run=leg_forms.bx_run) -> dict:
     """The verdicts 'doc' with main's red forms compiled at 'main': one that compiles there, or whose package or
-    features are gone, is red no more; one that was not measured stays."""
+    features are gone, is red no more; one that was not measured stays. One seen red on main itself is asked only where what it
+    reads moved since."""
     held = doc.get("main", {})
-    asked = {name: leg_forms.Form(**{k: tuple(v) if isinstance(v, list) else v for k, v in told["form"].items()})
-             for name, told in held.items() if told["red_at"] != main}
+    changed = stale_reds(root, doc, main)
+    asked = {name: form_of(told) for name, told in held.items()
+             if told["red_at"] != main and (name in changed or not told["red_at"] or told.get("reads") is None)}
     if not asked:
         return doc
     got = compiled(root, main, list(asked.values()), run)
@@ -401,6 +463,13 @@ def main_lines(doc: dict) -> list[str]:
     return out
 
 
+def failing_lines(told: dict) -> list[str]:
+    """What is said of a form that failed at the queue's tip before whose it is is known."""
+    new = ", ".join(f"{branch or 'an item'} ({i})" for i, branch in told["new"])
+    return [f"the queue's tip {told['tip'][:12]} does not compile in {told['unit']}; new in it: {new}", *form_lines(told),
+            "  which of them it starts failing at, or that it is main's, is said once the other forms ended"]
+
+
 def red_lines(item: str, row: dict) -> list[str]:
     """What an item's owner is told of its red."""
     lines = [f"{row.get('branch') or 'an item'} ({item}) does not compile at the queue's tip {row['tip'][:12]}: {row['why']}"]
@@ -411,19 +480,6 @@ def red_lines(item: str, row: dict) -> list[str]:
     return lines + ["  the item is still in the queue and lands when its turn comes, and main is then red with it: take it "
                     "back (bx --land-cancel) and submit it with the fix, or submit the fix behind it",
                     "  to see it: git show refs/wz/queue-forms/tip, or merge main and the items ahead into the branch"]
-
-
-def show(doc: dict) -> list[str]:
-    out = main_lines(doc)
-    for item, row in sorted(doc["items"].items(), key=lambda t: (t[1]["at"], t[0])):
-        if row["state"] == RED:
-            out += red_lines(item, row)
-        else:
-            out.append(f"{row['name']}: {row['state']} at {row['tip'][:12]}, {row['why']}")
-    for form in doc["before"]:
-        out += [f"red at {form['at'][:12]} without the items judged last, so main's or an earlier item's: {form['unit']}",
-                *form_lines(form)]
-    return out
 
 
 # -- one at a time ----------------------------------------------------------------------------------
@@ -445,37 +501,6 @@ def turn(at: Path) -> Iterator[bool]:
         yield True
 
 
-def submodules_of(copy: Path) -> None:
-    """The submodules of the worktree `copy` at the commits its checkout records, as bx lays a commit out from it."""
-    program = preflight.find_bx("bx-wt")
-    if program is None:
-        raise GitError("no bx-wt on PATH or in ~/.local/bin: it moves the submodules with the commit")
-    done = subprocess.run([program, "submodules", "--owned", str(copy)], stdin=subprocess.DEVNULL, capture_output=True,
-                          text=True, check=False)
-    if done.returncode != 0:
-        raise GitError(f"bx-wt submodules --owned {copy} ended {done.returncode}: {(done.stderr or done.stdout).strip()[-300:]}")
-
-
-def own_copy(root: Path, name: str, tip: str, submodules: Callable[[Path], None] = submodules_of) -> Path:
-    """The worktree `name` of the clone at `tip`: made the first time, moved after that, and made again where git cannot
-    move it (a move that was ended leaves its lock). Who holds the `turn` it is the copy of alone moves it."""
-    common = Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip())
-    copy = common.parent.joinpath(*COPIES, name)
-    unhooked = ("-c", "core.hooksPath=/dev/null")
-    try:
-        if not (copy / ".git").is_file():
-            raise GitError("no worktree is there")
-        git(copy, *unhooked, "checkout", "-q", "--detach", "--force", tip)
-    except GitError:
-        shutil.rmtree(copy, ignore_errors=True)
-        copy.parent.mkdir(parents=True, exist_ok=True)
-        # Twice: over the entry of a worktree that is gone, and over that entry's lock.
-        git(root, *unhooked, "worktree", "add", "-q", "--force", "--force", "--detach", "--lock", "--reason",
-            f"the copy the {name} judge runs in (scripts/lib/queue_forms.py, own_copy)", str(copy), tip)
-    submodules(copy)
-    return copy
-
-
 def fetched_main(root: Path, ref: str) -> str:
     """Main as its remote holds it now, kept under `ref`."""
     git(root, "fetch", "-q", "--refmap=", "--no-tags", "--no-write-fetch-head", preflight.REMOTE,
@@ -483,7 +508,7 @@ def fetched_main(root: Path, ref: str) -> str:
     return git(root, "rev-parse", ref).decode().strip()
 
 
-def ask(root: Path, submodules: Callable[[Path], None] = submodules_of) -> int:
+def ask(root: Path, submodules: Callable[[Path], None] = preflight.submodules_of) -> int:
     """Wait for the turn, and have the queue judged by main's own copy of this file."""
     at = home(root)
     at.mkdir(exist_ok=True)
@@ -495,7 +520,7 @@ def ask(root: Path, submodules: Callable[[Path], None] = submodules_of) -> int:
         for _ in range(TRIES):
             try:
                 base = fetched_main(root, MAIN_REF)
-                copy = own_copy(root, COPY, base, submodules)
+                copy = preflight.own_copy(root, COPY, base, submodules)
             except (GitError, OSError) as err:
                 print(f"queue-forms: the queue's tip was not judged: {err}", file=sys.stderr)
                 return EXIT_USAGE
@@ -519,48 +544,27 @@ def judge_queue(root: Path, base: str) -> int:
         if fetched_main(root, MAIN_REF) != base:
             return EXIT_MOVED
         preflight.fetch_items(root, queue)
-        doc = judge(root, base, queue, read(at), time.time(), time.monotonic)
+        # First, those main's landings moved: what is known of them is of no use to anyone until they are asked.
+        doc = noted(root, read(at))
+        keep(at, doc)
+        if stale_reds(root, doc, base):
+            doc = noted(root, asked_again(root, doc, base))
+            keep(at, doc)
+        doc = judge(root, base, queue, doc, time.time(), time.monotonic, early=lambda known: keep(at, known))
         try:
             # An item may have landed while its forms compiled.
             main = fetched_main(root, MAIN_REF)
         except GitError:
             keep(at, doc)
             raise
-        doc = main_reds(root, doc, main)
+        doc = noted(root, main_reds(root, doc, main))
         keep(at, doc)
         # Last, so that no new item's verdict waits for it.
-        keep(at, asked_again(root, doc, main))
+        keep(at, noted(root, asked_again(root, doc, main)))
     except (GitError, preflight.TookTooLong, subprocess.CalledProcessError) as err:
         print(f"queue-forms: the queue's tip was not judged: {err}", file=sys.stderr)
         return EXIT_USAGE
     return EXIT_OK
-
-
-def started(argv: list[str], root: Path, log: Path, secs: float = LOADED_SECS) -> str:
-    """Start a python program apart from the caller, its words in `log`, and wait until it is `loaded`: the tree it was
-    started from may be moved then. "" when it is, else what came of it; one that only waits for memory runs on."""
-    told, tells = os.pipe()
-    with open(log, "a", encoding="utf-8") as said:
-        child = subprocess.Popen([sys.executable, "-I", "-B", *argv], cwd=root, stdin=subprocess.DEVNULL, stdout=said,
-                                 stderr=said, start_new_session=True, pass_fds=(tells,), env={**os.environ, LOADED_ENV: str(tells)})
-    os.close(tells)
-    try:
-        if not select.select([told], [], [], secs)[0]:
-            return f"it is not loaded after {secs:.0f} s"
-        if os.read(told, 1):
-            return ""
-    finally:
-        os.close(told)
-    return f"it ended {child.wait()} before it was loaded"
-
-
-def loaded() -> None:
-    """Tell who started this program that it reads nothing more of the tree it was started from."""
-    said = os.environ.pop(LOADED_ENV, "")
-    if said.isdigit():
-        with contextlib.suppress(OSError):
-            os.write(int(said), b".")
-            os.close(int(said))
 
 
 def start(root: Path) -> int:
@@ -579,9 +583,10 @@ def row_of(doc: dict, item: str) -> tuple[str, dict] | None:
     return next(((i, row) for i, row in doc["items"].items() if item in (i, str(row["seq"]))), None)
 
 
-def news(doc: dict, item: str) -> dict[str, list[str]]:
+def news(doc: dict, item: str, old: Container[str] = ()) -> dict[str, list[str]]:
     """What a wait for `item`, or for any where it is "", has to say, each by the name it is told once under. Who waits
-    for any is another than who waits for one, so neither is told in the other's place."""
+    for any is another than who waits for one, so neither is told in the other's place. `old` are main's forms whose red says
+    nothing of main as it is (`stale_reds`)."""
     if item:
         found = row_of(doc, item)
         rows = [found] if found is not None else []
@@ -589,8 +594,10 @@ def news(doc: dict, item: str) -> dict[str, list[str]]:
     # A row of before the form was kept was red when nobody waited so, and is old.
     out = {f"any-{i}-{row['commit'][:12]}": red_lines(i, row) for i, row in doc["items"].items()
            if row["state"] == RED and any("form" in told for told in row["forms"])}
+    for name, told in doc.get("failing", {}).items():
+        out[f"any-{name.replace(':', '_')}-{told['tip'][:12]}"] = failing_lines(told)
     for name, told in doc.get("main", {}).items():
-        if not told["item"]:
+        if not told["item"] and name not in old:
             out[f"any-{name.replace(':', '_')}-{told['since']}"] = main_lines({"main": {name: told}})
     return out
 
@@ -598,7 +605,9 @@ def news(doc: dict, item: str) -> dict[str, list[str]]:
 def watch(root: Path, item: str, pause: Callable[[float], None] = time.sleep) -> int:
     at = home(root)
     while True:
-        new = {name: lines for name, lines in news(read(at), item).items() if not (at / TOLD / name).exists()}
+        doc = read(at)
+        old = {} if item or not doc.get("main") else stale_reds(root, doc, MAIN_REF)
+        new = {name: lines for name, lines in news(doc, item, old).items() if not (at / TOLD / name).exists()}
         if new:
             for line in itertools.chain(*new.values()):
                 print(f"queue-forms: {line}", file=sys.stderr)
@@ -652,7 +661,7 @@ def selftest() -> int:
     asked: list[tuple[str, list[str]]] = []
     unstarted: set[str] = set()
 
-    def fleet(root: Path, commit: str, units: list[dict]) -> leg_forms.Ran:
+    def fleet(root: Path, commit: str, units: list[dict], heard=lambda _row: None) -> leg_forms.Ran:
         """Compiles nothing: says of each unit what _broken does of its package at the commit."""
         tree = GitTree(root, commit)
         names = {u["name"]: u["argv"][u["argv"].index("-p") + 1] for u in units}
@@ -660,6 +669,8 @@ def selftest() -> int:
         said = {n: _broken(tree, p) for n, p in names.items()}
         rows = {n: {"name": n, "exit": None if commit in unstarted else 1 if why else 0} for n, why in said.items()}
         status = 2 if commit in unstarted else 1 if any(said.values()) else 0
+        for row in rows.values():
+            heard(row)
         return leg_forms.Ran(status, rows, {f"host-{n.replace(':', '_')}.log": f"FAIL\n{w}\n" for n, w in said.items() if w})
 
     def queued(n: int, commit: str) -> Queued:
@@ -674,11 +685,15 @@ def selftest() -> int:
             git(root, "checkout", "-q", "--detach", base)
             return fx.commit(files)
 
+        known: list[dict] = []
+
         def judged(queue: list[Queued], doc: dict | None = None, base: str = "") -> dict:
             asked.clear()
+            known.clear()
             with open(Path(scratch) / "said", "a", encoding="utf-8") as said, contextlib.redirect_stdout(said), \
                     contextlib.redirect_stderr(said):
-                return judge(root, base or main, queue, doc or {"items": {}}, 1000.0, lambda: 0.0, fleet)
+                return judge(root, base or main, queue, doc or {"items": {}}, 1000.0, lambda: 0.0, fleet,
+                             lambda doc: known.append(json.loads(json.dumps(doc))))
 
         def states(doc: dict) -> dict[str, str]:
             return {i: row["state"] for i, row in doc["items"].items()}
@@ -697,6 +712,12 @@ def selftest() -> int:
         # Red if the tip is not what is compiled, or the red is charged to the item it is not of.
         expect("a call of a method an item ahead takes away is red, and charged to the item that adds the call",
                states(both) == {"id1": PASSED, "id2": RED, "id3": PASSED}, both)
+        # Red if a form that failed waits for the others to be said, or is charged before it is known whose it is.
+        (unit, told), = known[0]["failing"].items()
+        expect("a form that failed is said as it ends, with the items new at the tip and as no one's yet",
+               len(known) == 1 and told["new"] == [["id1", "b1"], ["id2", "b2"], ["id3", "b3"]] and "id2" not in known[0]["items"]
+               and list(news(known[0], "")) == [f"any-{unit.replace(':', '_')}-{told['tip'][:12]}"]
+               and "b2 (id2)" in news(known[0], "").popitem()[1][0] and "failing" not in both, known)
         said = red_lines("id2", both["items"]["id2"])
         expect("its owner is told the form's command and the compiler's first error",
                any("command: bx -- cargo clippy" in ln and "-p app" in ln for ln in said)
@@ -721,7 +742,7 @@ def selftest() -> int:
         numbered = judged([gone, calls, beside], unnumbered)
         expect("a verdict made before the queue gave the item its number is that item's after, and is not asked again",
                states(unnumbered) == states(numbered) == {"id1": PASSED, "id2": RED, "id3": PASSED} and asked == []
-               and "item id3 (received" in "\n".join(show(unnumbered))
+               and unnumbered["items"]["id3"]["name"].startswith("item id3 (received")
                and row_of(unnumbered, "2") is None and (row_of(numbered, "2") or ("",))[0] == "id2"
                and [numbered["items"]["id2"][k] for k in ("name", "branch")] == [calls.name(), "b2"], (unnumbered, numbered))
         # Red if a new commit under an item's id keeps the old one's verdict.
@@ -754,8 +775,7 @@ def selftest() -> int:
         edits = queued(9, on(broken, {"w/app/src/lib.rs": "// top\n" + app + "\npub fn first() {\n    engine::Engine.table();\n}\n"}))
         already = judged([edits], base=broken)
         expect("a form red without the new items is charged to none of them, and said",
-               states(already) == {"id9": PASSED} and [f["at"] for f in already["before"]] == [broken]
-               and any("main's or an earlier item's" in ln for ln in show(already)), already)
+               states(already) == {"id9": PASSED} and [f["at"] for f in already["before"]] == [broken], already)
         name = already["before"][0]["unit"]
         expect("and is kept as main's, of no item", already["main"].keys() == {name} and not already["main"][name]["item"]
                and "by no item known" in main_lines(already)[0], already["main"])
@@ -777,7 +797,9 @@ def selftest() -> int:
             with open(os.devnull, "w", encoding="utf-8") as none, contextlib.redirect_stdout(none):
                 return asked_again(root, json.loads(json.dumps(doc)), commit, fleet)
 
-        red_still = on(gone.commit, {"w/app/src/lib.rs": app + "\npub fn first() {\n    engine::Engine.table();\n}\n"})
+        # With what a form's reads are read by (`reads_of`).
+        red_still = on(gone.commit, {"w/app/src/lib.rs": app + "\npub fn first() {\n    engine::Engine.table();\n}\n", "scripts/run-ci.sh": "",
+                                     ".github/workflows/ci.yml": "jobs: {}\n", "scripts/lib/shape_runner.py": "", "rust-toolchain.toml": ""})
         still = again_at(red_still, taken)
         expect("a form main still does not compile in stays main's", still["main"].keys() == {unit}
                and asked == [(red_still, [unit])] and still["main"][unit]["red_at"] == red_still, (still, asked))
@@ -788,6 +810,23 @@ def selftest() -> int:
         mended = again_at(gone.commit, still)
         expect("one that compiles again is main's no more, and does not come back by the item it came in by",
                mended["main"] == {} and main_reds(root, mended, with_it)["main"] == {}, mended)
+        # A red is of the files its form read. Red if one is asked again where none of them moved, or stands where one did.
+        seen = noted(root, still)
+        expect("a red of main is kept with the commit it was seen at and what its form reads there",
+               seen["main"][unit]["seen"] == red_still and "w/app/**" in seen["main"][unit]["reads"]
+               and "**" not in seen["main"][unit]["reads"]
+               and noted(root, seen) == seen, seen["main"][unit])
+        beside_it = on(red_still, {"docs/note.md": "x\n"})
+        expect("it stands where no file it reads moved, and is not asked again", stale_reds(root, seen, beside_it) == {}
+               and again_at(beside_it, seen)["main"] == seen["main"] and asked == [], asked)
+        mending = on(red_still, {"w/app/src/lib.rs": app})
+        expect("where one moved it says nothing of main, and is asked again", stale_reds(root, seen, mending).keys() == {unit}
+               and red_still[:12] in stale_reds(root, seen, mending)[unit] and again_at(mending, seen)["main"] == {}
+               and asked == [(mending, [unit])], (stale_reds(root, seen, mending), asked))
+        expect("and nobody is told of it as main's", "any-u-1" in news({"items": {}, "main": {"u": {**seen["main"][unit], "item": "", "since": 1}}}, "")
+               and news({"items": {}, "main": {"u": {**seen["main"][unit], "item": "", "since": 1}}}, "", {"u"}) == {})
+        landed_red = noted(root, taken)["main"][unit]
+        expect("one that came with an item is of the tip it was judged at", landed_red["seen"] == taken["items"]["id2"]["tip"], landed_red)
         # Red if a run that measured nothing is a pass, or a red.
         asked.clear()
         stacked_tip = stack(root, main, [gone, calls], {}, lambda: 0.0).tip
@@ -802,6 +841,10 @@ def selftest() -> int:
         expect("a form whose feature is not there yet has nothing to fail, and is not compiled",
                compiled(root, main, [form], fleet) == {form.unit_id(): True} and asked == []
                and compiled(root, fresh, [form], fleet) == {form.unit_id(): True} and len(asked) == 1, asked)
+        # Red if a commit whose program cannot check the shipped library is charged with it.
+        ships = leg_forms.Form("w", "", "engine", (), run=("python3", leg_forms.SHIPPED_PROGRAM, "--type-check-shipped", "p"))
+        expect("so has a build of the shipped library at a commit whose program does not make it",
+               compiled(root, fresh, [ships], fleet) == {ships.unit_id(): True} and len(asked) == 1, asked)
 
         # The clone's file, who is told of it, and whose turn it is.
         at = home(root)
@@ -829,7 +872,7 @@ def selftest() -> int:
         keep(at, {**taken, "items": {**taken["items"], "old": {**old["items"]["id2"], "at": 1}},
                   "main": {**taken["main"], name: already["main"][name]}})
         expect("what is known of main's red is left where the preflight reads it",
-               preflight.main_red(root) == main_lines(read(at)) != [])
+               preflight.main_red(root, main) == (main_lines(read(at)), []) != ([], []))
         with io.StringIO() as heard, contextlib.redirect_stderr(heard):
             any_red = watch(root, "", give_up)
             words = heard.getvalue()
@@ -868,7 +911,7 @@ def selftest() -> int:
         tip, code, words = asked_at("0")
         # Red if the tree of a submission, which moves on, judges the queue.
         expect("the queue is judged by main's program, in the judge's own copy of it",
-               (code, words) == (EXIT_OK, [f"--judge {tip} True"]) and laid == [root.joinpath(*COPIES, COPY)]
+               (code, words) == (EXIT_OK, [f"--judge {tip} True"]) and laid == [root.joinpath(*preflight.COPIES, COPY)]
                and git(root, "rev-parse", "HEAD").decode().strip() == main, (code, words, laid))
         tip, code, words = asked_at(f"{EXIT_MOVED} if said.read_text().count('judge') < 3 else 0")
         expect("a main that moved under a judging is asked again", (code, words) == (EXIT_OK, [f"--judge {tip} True"] * 3), (code, words))
@@ -876,7 +919,7 @@ def selftest() -> int:
         expect("and not without end", (code, len(words)) == (EXIT_USAGE, TRIES), (code, words))
         expect("how a judging ended is said", asked_at(str(EXIT_USAGE))[1] == EXIT_USAGE)
         # Red if a copy left with a file changed, or by a move that was ended, is judged by or ends every judging after it.
-        copy = root.joinpath(*COPIES, COPY)
+        copy = root.joinpath(*preflight.COPIES, COPY)
         (copy / "scripts/lib/queue_forms.py").write_text("raise SystemExit(9)\n", encoding="utf-8")
         tip, code, words = asked_at("0")
         expect("a copy moves to main whatever it was left with", (code, words) == (EXIT_OK, [f"--judge {tip} True"]), (code, words))
@@ -890,14 +933,17 @@ def selftest() -> int:
 
         # Who starts a judgment hears that it is loaded, or that it ended before it was.
         slow = Path(scratch) / "slow.py"
-        slow.write_text(f"import sys\nsys.path.insert(0, {str(Path(__file__).resolve().parent)!r})\nimport queue_forms\n"
-                        "if 'broken' in sys.argv:\n    sys.exit(3)\nif 'deaf' not in sys.argv:\n    queue_forms.loaded()\n"
+        slow.write_text(f"import sys\nsys.path.insert(0, {str(Path(__file__).resolve().parent)!r})\nimport apart\n"
+                        "if 'broken' in sys.argv:\n    sys.exit(3)\n"
+                        "if 'killed' in sys.argv:\n    import os\n    os.kill(os.getpid(), 9)\nif 'deaf' not in sys.argv:\n    apart.loaded()\n"
                         "sys.stdin.read()\n", encoding="utf-8")
         log = Path(scratch) / "log"
         # Red if the caller goes on, and moves its tree, before the program has read what it runs.
         expect("a program that loaded is said so", started([str(slow)], root, log) == "")
         expect("one that ended before it is said with its status", "ended 3" in started([str(slow), "broken"], root, log))
         expect("and so is one that never says it", "ended 0" in started([str(slow), "deaf"], root, log))
+        # Red if a program killed as it loads leaves its caller waiting for its word.
+        expect("one that was killed before it is said with the signal", "ended -9" in started([str(slow), "killed"], root, log))
     print(f"queue_forms selftest: {cases} cases pass")
     return 0
 
@@ -905,7 +951,7 @@ def selftest() -> int:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     what = parser.add_mutually_exclusive_group(required=True)
-    for flag in ("--start", "--ask", "--show", "--selftest"):
+    for flag in ("--start", "--ask", "--selftest"):
         what.add_argument(flag, action="store_true")
     what.add_argument("--watch", metavar="ITEM", nargs="?", const="")
     what.add_argument("--judge", metavar="COMMIT")
@@ -918,10 +964,7 @@ def main(argv: list[str]) -> int:
         return ask(ROOT)
     if args.judge:
         return judge_queue(ROOT, args.judge)
-    if args.watch is not None:
-        return watch(ROOT, args.watch)
-    print("\n".join(show(read(home(ROOT)))) or "queue-forms: no item was judged in this clone")
-    return EXIT_OK
+    return watch(ROOT, args.watch)
 
 
 if __name__ == "__main__":

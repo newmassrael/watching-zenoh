@@ -59,7 +59,7 @@ transport_ws, transport_unixsock-stream, transport_multilink, auth_pubkey, trans
 auth_usrpwd, interceptors. zenoh-c's default build has each (`upstream_on` names `zenoh-c`), and
 each acts through the zenoh configuration key upstream reads with upstream's default (for example
 `timestamping/enabled`, `transport/unicast/compression/enabled`, `scouting/gossip/enabled`,
-`crates/wz-capi-core/src/open_plan.rs` 436 to 438). Nothing to do for this ruling.
+`crates/wz-open-plan/src/open_plan.rs`). Nothing to do for this ruling.
 
 ### 2.3 Input-gated (3)
 
@@ -87,8 +87,8 @@ same rule.
 ## 3. The behaviour capabilities
 
 Every one below is wz-own or a zenoh-pico switch that defaults off, carried by the pico ABI and
-the core (`abis = ["core", "pico"]`), so upstream for each is zenoh-pico. The tokio engine reads
-the policies 4.8 names, runs the five 4.7 names one way, and keeps its own behaviour for the rest.
+the core (`abis = ["core", "pico"]`), so upstream for each is zenoh-pico. The tokio engine
+keeps its own behaviour for each.
 
 "Policy" names what exists today. "Switchable" says whether the code can decide it per session
 (`scope`, `binding`) and what a peer sees of it (`wire`).
@@ -205,13 +205,11 @@ value (for example `choices = ["on", "off"]`, `default = "on"`); rule 3 then rea
 ### 4.3 Where the zenoh and zenoh-pico originals differ
 
 A policy has one `default`. Every new policy here is read only by the cooperative engine of the
-pico ABI, so its default is zenoh-pico's. handshake-cookie is the exception: the session core reads
-it for both ABIs, its default `stateless` is zenoh's, and zenoh-pico's acceptor is `fixed` with an
-empty cookie. It states `pico_default = "fixed"` (Q1): `configs/zenoh-pico_defconfig` chooses
-it, so every preset over zenoh-pico, `host-peer-ext-admin` among them, accepts as zenoh-pico does,
-and zenoh-pico's own statement names `fixed` as its upstream. A cargo-only build of the pico ABI
-still defaults to `stateless`, and the `standard` profile states `stateless`: a document that
-names `standard` on a pico build moves the acceptor to zenoh's.
+pico ABI, so its default is zenoh-pico's, but where a cell judges that value a defect
+(`docs/capi-pico-differential.md`, 4.5). handshake-cookie is such a policy: zenoh-pico's acceptor is
+`unchecked`, and its default `drawn` holds each accept as zenoh-pico does and admits the OpenSyn
+that echoes the bytes drawn for the link alone. zenoh's and zenoh-c's own value, `stateless`, is
+stated beside it, and their sessions open at it.
 
 ### 4.4 The full-capability profile
 
@@ -219,7 +217,7 @@ The profile `host-peer-ext-admin` (`configs/profiles/host-peer-ext-admin.conf` a
 single-threaded arm `host-peer-ext-admin-st.conf`) carries every behaviour capability whose policy
 chooses it at the open (the owner's ruling of section 1); it states no behaviour policy, so each stays at its default, the
 behaviour of zenoh-pico's session, and a session opens as zenoh-pico's. `accept-cookie` is carried
-under `handshake-cookie = fixed`, zenoh-pico's acceptor, and `concurrent-reads` in the
+under `handshake-cookie = drawn`, which holds each accept, and `concurrent-reads` in the
 multi-threaded arm alone, which it implies. Because the profile has `config-policy` and
 `config-document`, rule 3 does not turn them on. It leaves out `face-send-places`, a choice of the
 build; and `local-subscriber`, `local-queryable` and `multicast-declarations`, which
@@ -260,20 +258,6 @@ left the pico ABI with T2e of `docs/design/tokio-engine-exit.md`, and with it th
 `[policy.engine_fixed]` tables and the session core's `fixed-by-engine-tokio`: every pico build
 runs on the cooperative engine, which follows each policy. The zenoh-c ABI carries none of these
 capabilities, and its sessions read none of these policies.
-
-### 4.8 What the tokio engine reads by policy
-
-The tokio engine's scouting window (`crates/wz-capi-core/src/scouting.rs`) takes the ask both C
-ABIs make with `ScoutAsk::under` (`crates/wz-capi-port/src/scout_ask.rs`), the same value the
-cooperative engine's window takes. Off is zenoh-pico's window. The zenoh-c ABI carries none of
-these capabilities, so its scout holds each off.
-
-- scout-group-socket: the window joins the group beside its ask sockets only when on.
-- scout-rx-verdicts: the window classifies a datagram it does not take only when on.
-- scouting-ext-read-past: the window takes a Hello past an unknown mandatory extension only when
-  on. The engine's responder reads by the session core's defaults.
-- ext-body-rules: the window judges a Hello's chain by C33's rules only when on, as the engine's
-  sessions judge their transport chains.
 
 ## 6. Questions for the coordinator
 

@@ -56,7 +56,7 @@
 use std::ffi::c_void;
 
 use crate::abi::{z_closure_drop_callback_t, z_loaned_session_t, z_owned_string_t};
-use crate::ffi::{guard_val, guarded};
+use crate::ffi::{guard_val, guarded, CClosure};
 use crate::result::{ZResult, Z_ENULL, Z_OK};
 use crate::session::session_handle;
 use crate::string::owned_string_from;
@@ -133,7 +133,7 @@ pub struct z_moved_closure_zid_t {
     pub(crate) _this: z_owned_closure_zid_t,
 }
 
-crate::abi::owned_type!(closure z_owned_closure_zid_t, z_moved_closure_zid_t);
+crate::abi::owned_type!(closure z_owned_closure_zid_t, z_moved_closure_zid_t, z_closure_zid_callback_t);
 
 impl z_owned_closure_zid_t {
     /// The gravestone: no context, no callbacks.
@@ -374,10 +374,7 @@ pub unsafe extern "C" fn z_session_id(
 
 /// The 2-bit INIT `whatami` wire encoding: 0 Router, 1 Peer, 2 Client.
 const WHATAMI_WIRE_ROUTER: u8 = 0;
-/// Select routers only — `z_info_routers_zid`.
-const WHATAMI_ROUTER_ONLY: bool = true;
-/// Select everything that is not a router — `z_info_peers_zid`.
-const WHATAMI_NON_ROUTER: bool = false;
+const WHATAMI_WIRE_PEER: u8 = 1;
 
 /// Invoke `callback` once per connected ROUTER (zenoh-c `z_info_routers_zid`).
 ///
@@ -390,11 +387,12 @@ pub unsafe extern "C" fn z_info_routers_zid(
     callback: *mut z_moved_closure_zid_t,
 ) -> ZResult {
     // SAFETY: the caller's contract, delegated.
-    unsafe { enumerate_peers(session, callback, WHATAMI_ROUTER_ONLY) }
+    unsafe { enumerate_peers(session, callback, WHATAMI_WIRE_ROUTER) }
 }
 
-/// Invoke `callback` once per connected PEER or CLIENT (zenoh-c
-/// `z_info_peers_zid`).
+/// Invoke `callback` once per connected PEER (zenoh-c `z_info_peers_zid`). A client that dialled
+/// the session is in neither list, as zenoh's lists name none
+/// (`zenoh/src/api/builders/info.rs` @ `self.runtime.get_zids(WhatAmI::Peer)`).
 ///
 /// # Safety
 /// `session` must be null or a valid loaned session; `callback` must be null or a
@@ -405,7 +403,7 @@ pub unsafe extern "C" fn z_info_peers_zid(
     callback: *mut z_moved_closure_zid_t,
 ) -> ZResult {
     // SAFETY: the caller's contract, delegated.
-    unsafe { enumerate_peers(session, callback, WHATAMI_NON_ROUTER) }
+    unsafe { enumerate_peers(session, callback, WHATAMI_WIRE_PEER) }
 }
 
 /// The shared body of the two enumerations, so the closure-consumption contract
@@ -422,43 +420,36 @@ pub unsafe extern "C" fn z_info_peers_zid(
 unsafe fn enumerate_peers(
     session: *const z_loaned_session_t,
     callback: *mut z_moved_closure_zid_t,
-    routers: bool,
+    listed: u8,
 ) -> ZResult {
     guarded(|| {
-        if callback.is_null() {
-            return Z_ENULL;
-        }
+        // Dropped with the frame, whichever way it returns.
         // SAFETY: the caller's contract.
-        let owned = unsafe { &mut (*callback)._this };
-        let taken = std::mem::replace(owned, z_owned_closure_zid_t::null_value());
-        // From here every return path must release `taken`, so the body runs in a
-        // closure and the release below is unconditional.
-        let rc = (|| {
-            // SAFETY: the caller's contract.
-            let Some(handle) = (unsafe { session_handle(session) }) else {
-                return Z_ENULL;
-            };
-            let Some(call) = taken.call else {
-                // A closure with no callback is not an error; there is simply
-                // nothing to invoke.
-                return Z_OK;
-            };
-            for (zid, whatami) in handle.peer_identities() {
-                if (whatami == WHATAMI_WIRE_ROUTER) != routers {
-                    continue;
-                }
-                let id = z_id_t::from_wire(&zid);
-                let ctx = taken.context;
-                // SAFETY: an unwind out of the C callback across `extern "C"` is
-                // UB, so it is caught; the id outlives the call.
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-                    call(&id, ctx);
-                }));
+        let Some(closure) = (unsafe { CClosure::take(callback) }) else {
+            return Z_ENULL;
+        };
+        // SAFETY: the caller's contract.
+        let Some(handle) = (unsafe { session_handle(session) }) else {
+            return Z_ENULL;
+        };
+        let Some(call) = closure.callback() else {
+            // A closure with no callback is not an error; there is simply
+            // nothing to invoke.
+            return Z_OK;
+        };
+        for (zid, whatami) in handle.peer_identities() {
+            if whatami != listed {
+                continue;
             }
-            Z_OK
-        })();
-        crate::abi::release_closure(taken.context, taken.drop);
-        rc
+            let id = z_id_t::from_wire(&zid);
+            let ctx = closure.context();
+            // SAFETY: an unwind out of the C callback across `extern "C"` is
+            // UB, so it is caught; the id outlives the call.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                call(&id, ctx);
+            }));
+        }
+        Z_OK
     })
 }
 

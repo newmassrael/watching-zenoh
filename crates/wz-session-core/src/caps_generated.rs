@@ -45,6 +45,20 @@ const fn zenoh_or(zenoh: usize, own: usize) -> usize {
     }
 }
 
+/// The most a session may state of a limit a zenoh preset raises: `zenoh` in a session core
+/// built with `limits-zenoh`, but where its tables lie by value in the session
+/// (`bounded-heapless`), which would hold that many rows whatever it states; else `own`.
+const fn zenoh_most_or(zenoh: usize, own: usize) -> usize {
+    if cfg!(all(
+        feature = "limits-zenoh",
+        not(feature = "bounded-heapless")
+    )) {
+        zenoh
+    } else {
+        own
+    }
+}
+
 /// The default of a limit zenoh-pico bounds itself (`pico_preset`): that bound in a session core
 /// that serves the pico ABI alone, as its Kconfig defaults to it, else the declared `own`.
 const fn pico_or(pico: usize, own: usize) -> usize {
@@ -56,9 +70,11 @@ const fn pico_or(pico: usize, own: usize) -> usize {
 }
 
 /// The default of a limit in a build for a target with no operating system (`no_os`): `no_os`
-/// on such a target, a microcontroller's image however it is built, else the declared `own`.
+/// on such a target, a microcontroller's image however it is built, and in a build that takes
+/// such an image's fixed tables (`bounded-heapless`), whose rows lie by value in the session;
+/// else the declared `own`.
 const fn no_os_or(no_os: usize, own: usize) -> usize {
-    if cfg!(target_os = "none") {
+    if cfg!(any(target_os = "none", feature = "bounded-heapless")) {
         no_os
     } else {
         own
@@ -77,7 +93,10 @@ const fn raised(value: usize, of: usize, each: usize, plus: usize) -> usize {
 }
 
 pub(super) const MAX_KEYEXPR_BYTES: usize = limit(option_env!("WZ_LIMIT_MAX_KEYEXPR_BYTES"), 256);
-pub(super) const KEY_ARENA_BYTES: usize = limit(option_env!("WZ_LIMIT_KEY_ARENA_BYTES"), 11984);
+pub(super) const KEY_ARENA_BYTES: usize = limit(
+    option_env!("WZ_LIMIT_KEY_ARENA_BYTES"),
+    no_os_or(11984, 4194304),
+);
 #[cfg(feature = "commit-rows")]
 pub(super) const OPEN_COMMITTED_ROWS: usize =
     limit(option_env!("WZ_LIMIT_OPEN_COMMITTED_ROWS"), 4294967295);
@@ -104,8 +123,16 @@ pub(super) const LINK_TX_BATCHES: usize = limit(option_env!("WZ_LIMIT_LINK_TX_BA
 pub(super) const LINK_RX_BATCHES: usize = limit(option_env!("WZ_LIMIT_LINK_RX_BATCHES"), 1);
 pub(super) const MAX_HISTORY_QUERYABLES: usize =
     limit(option_env!("WZ_LIMIT_MAX_HISTORY_QUERYABLES"), 0);
-pub(super) const MAX_PENDING_QUERIES: usize =
-    limit(option_env!("WZ_LIMIT_MAX_PENDING_QUERIES"), 16);
+// A zenoh preset's build (`limits-zenoh`, the zenoh-c ABI's `os-host`) takes its
+// `zenoh_preset` value: upstream has no such bound.
+pub(super) const MAX_PENDING_QUERIES: usize = limit(
+    option_env!("WZ_LIMIT_MAX_PENDING_QUERIES"),
+    zenoh_most_or(1024, 24),
+);
+// The value a session opens at: `MAX_PENDING_QUERIES` with no zenoh preset, which raises the most
+// a session may state.
+pub(super) const MAX_PENDING_QUERIES_UNRAISED: usize =
+    limit(option_env!("WZ_LIMIT_MAX_PENDING_QUERIES"), 24);
 pub(super) const LINK_NOTED_REQUESTS: usize =
     limit(option_env!("WZ_LIMIT_LINK_NOTED_REQUESTS"), 16);
 pub(super) const MAX_DECL_OBSERVERS: usize = limit(option_env!("WZ_LIMIT_MAX_DECL_OBSERVERS"), 8);
@@ -150,8 +177,6 @@ pub(super) const SCOUT_RECORD_BYTES: usize = limit(
 pub(super) const CONFIG_DOCUMENT_DEPTH: usize =
     limit(option_env!("WZ_LIMIT_CONFIG_DOCUMENT_DEPTH"), 16);
 pub(super) const CONFIG_TEXT_BYTES: usize = limit(option_env!("WZ_LIMIT_CONFIG_TEXT_BYTES"), 16384);
-pub(super) const MAX_PENDING_LIVELINESS_GETS: usize =
-    limit(option_env!("WZ_LIMIT_MAX_PENDING_LIVELINESS_GETS"), 8);
 pub(super) const MAX_INBOUND_SUB_INTERESTS: usize =
     limit(option_env!("WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS"), 16);
 #[cfg(feature = "keyexpr-declare-on-interest")]
@@ -167,7 +192,8 @@ pub(super) const MAX_PEER_KEYEXPR_ALIASES: usize =
     limit(option_env!("WZ_LIMIT_MAX_PEER_KEYEXPR_ALIASES"), 16);
 pub(super) const MAX_SHARED_KEY_IDS: usize = limit(option_env!("WZ_LIMIT_MAX_SHARED_KEY_IDS"), 256);
 pub(super) const STATS_KEY_SERIES: usize = limit(option_env!("WZ_LIMIT_STATS_KEY_SERIES"), 8);
-pub(super) const MAX_REMOTE_DECLS: usize = limit(option_env!("WZ_LIMIT_MAX_REMOTE_DECLS"), 16);
+pub(super) const MAX_REMOTE_DECLS: usize =
+    limit(option_env!("WZ_LIMIT_MAX_REMOTE_DECLS"), no_os_or(16, 256));
 pub(super) const MAX_PENDING_REPLIES: usize = limit(option_env!("WZ_LIMIT_MAX_PENDING_REPLIES"), 8);
 pub(super) const MAX_PENDING_FINALS: usize = limit(option_env!("WZ_LIMIT_MAX_PENDING_FINALS"), 8);
 pub(super) const MAX_REPLY_PAYLOAD_BYTES: usize =
@@ -245,7 +271,7 @@ pub(super) const SESSION_MAX_PEER_KEYEXPR_ALIASES: usize = limit(
     16016,
 );
 pub(super) const SESSION_MAX_REMOTE_DECLS: usize =
-    limit(option_env!("WZ_LIMIT_SESSION_MAX_REMOTE_DECLS"), 16016);
+    limit(option_env!("WZ_LIMIT_SESSION_MAX_REMOTE_DECLS"), 17040);
 pub(super) const SESSION_MAX_INBOUND_SUB_INTERESTS: usize = limit(
     option_env!("WZ_LIMIT_SESSION_MAX_INBOUND_SUB_INTERESTS"),
     16016,

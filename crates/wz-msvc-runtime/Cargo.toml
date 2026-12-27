@@ -25,5 +25,8 @@ name = "wz_msvc_runtime"
 path = "src/lib.rs"
 doctest = false
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

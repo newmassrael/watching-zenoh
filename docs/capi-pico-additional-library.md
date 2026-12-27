@@ -205,7 +205,7 @@ directly.
 
 The one library's exports, C ABI and behaviour are those of the same code compiled from this
 crate; the records that name the code's Rust path name `wz_cdylib_runtime::...`
-(`crates/wz-capi-pico/link/run-text.ld`, `deploy/inline_copies.json`, `deploy/size_ledger.json`,
+(`deploy/inline_copies.json`, `deploy/size_ledger.json`,
 the Platform workflow's heap step, the leg of the formatted report's tests in
 `scripts/lib/nondefault_test_legs.toml`, the logic census).
 
@@ -243,10 +243,9 @@ The hourglass is unchanged; what each side of it holds is stated without `std`.
   ends the process with the same fast-fail the core ends it with. The latch that keeps one report
   whole is each library's own, so two libraries that panic at once may each write a line before the
   first abort ends the process.
-- **POSIX names.** Each shared object defines `rust_eh_personality`, which a `cdylib` exports as
-  any `#[no_mangle]` item (`capability_cost_gate.py` allows it in the core), and a local
-  `_Unwind_Resume`. Whichever definition the loader binds, it aborts, and nothing unwinds to
-  reach it.
+- **POSIX names.** Each shared object defines `rust_eh_personality` and `_Unwind_Resume` for itself
+  and on Linux exports neither, so each library's tables and cleanup paths name its own, which
+  abort, and nothing unwinds to reach them.
 - **MSVC names.** Each DLL carries its own copy of `wz-msvc-runtime`: its own entry, its own
   security cookie. None is an export, so neither library sees the other's.
 

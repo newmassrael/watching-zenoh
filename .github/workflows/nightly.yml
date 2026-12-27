@@ -52,8 +52,7 @@
 #          memory or thread error only a sanitizer sees, and the coverage figure, wait
 #          for the night.
 #   Z8     the e2e lanes against a real zenohd (interop); upstream's own test suite over
-#          the patched graph waits for the night, and so does that suite on the cooperative
-#          engine (Z8c).
+#          the patched graph waits for the night.
 #   C1pl   the pico C library builds on each engine (C1pc, feature-gates); its build by
 #          reference from a pinning repository waits for the night.
 #   C1bn   the analyzer crates' lanes (analyzer-crates); the passive-dissection feature
@@ -159,11 +158,12 @@ jobs:
     env:
       WZ_JUDGED_SHA: ${{ inputs.sha || github.sha }}
     outputs:
-      # A plan step that wrote no outputs (a planner that did not plan) runs every job and every
-      # row of each matrix; a plan job that did not pass runs every job by each job's guard.
-      jobs: ${{ steps.plan.outputs.jobs || '["capi-c-arms","dissect","e2e-demo","e2e-demo-pico","e2e-router-scale","each-feature","formal-models","gate-tests","lane-digests","measurements","model-checks","nondefault","nondefault-builds","nondefault-census-join","nondefault-legs","offline-build","pico-opcount","pico-upstream-linux","pico-windows-release","pinned-library","portability","preflight-lints","python-determinism","reduced-docs","reduced-docs-settle","verdict-legs","verify-asan","verify-coverage","verify-miri","verify-tsan","world-seeds","z8-examples","z8-upstream","z8c-upstream"]' }}
+      # Where the plan step wrote no outputs (a planner that did not plan) or the plan job did not
+      # pass, each job's guard runs it: no list of the jobs is kept here. A matrix has every row.
+      jobs: ${{ steps.plan.outputs.jobs }}
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
       matrices: ${{ steps.plan.outputs.matrices || '{}' }}
+      traced: ${{ steps.plan.outputs.traced || '{}' }}
       # The census's shards, read from the commit this run judges by a step of its own before the
       # planner, so a planner that did not plan leaves them (lane_verdicts.py --check holds that).
       census_shards: ${{ steps.census.outputs.shards }}
@@ -200,8 +200,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           WZ_RUN_INPUTS: ${{ toJSON(inputs) }}
         # Its exit is read, not raised: a planner that did not plan (an argument, an import, its
-        # syntax) has the outputs it may have written emptied, so the outputs above fall back to
-        # every job and every row, and keeps a plan saying so for the record of the run's unjudged
+        # syntax) has the outputs it may have written emptied, so every job runs by its guard
+        # and each matrix has every row, and keeps a plan saying so for the record of the run's unjudged
         # jobs (lane_verdicts.py --unjudged). lane_verdicts.py --check holds the call to the
         # parser and this fallback.
         run: |
@@ -213,7 +213,7 @@ jobs:
           if [ "$rc" != 0 ]; then
             echo "::error title=lane reuse plan::the planner exited $rc before it planned: every job runs"
             echo "lane-verdicts: the planner exited $rc before it planned: every job runs" >> "$GITHUB_STEP_SUMMARY"
-            printf 'jobs=\nreuse=\nmatrices=\n' >> "$GITHUB_OUTPUT"
+            printf 'jobs=\nreuse=\nmatrices=\ntraced=\n' >> "$GITHUB_OUTPUT"
             mkdir -p lane-verdicts-plan
             jq -n --arg workflow nightly.yml --arg run "$GITHUB_RUN_ID" --arg commit "$WZ_JUDGED_SHA" \
               --arg event "$GITHUB_EVENT_NAME" --argjson inputs "${WZ_RUN_INPUTS:-null}" \
@@ -317,7 +317,7 @@ jobs:
   verdict-legs:
     name: verdict-leg mutation gate (Layer C0mut, shard ${{ matrix.shard }}/4)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'verdict-legs')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'verdict-legs')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     strategy:
@@ -325,6 +325,8 @@ jobs:
       matrix:
         shard: [0, 1, 2, 3]
     env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
+      WZ_TRACED_ROW: ${{ matrix.shard }}
       WZ_MUTANTS_SHARDS: "4"
       WZ_MUTANTS_SHARD: ${{ matrix.shard }}
     steps:
@@ -467,7 +469,7 @@ jobs:
   # C1cn is the largest single entry and by a factor of two. It is also the
   # NEWEST: R2135 added it to this workflow (it had been in `run-ci.sh` and in
   # no job, so hosted had never run it), and R2156 then put a second half on it
-  # — `nondefault-tests-census.sh --census`, which builds every crate twice to
+  # — the census, `nondefault-tests-census.sh`, which builds every crate twice to
   # list its tests. So the lane roughly doubled in the two rounds before the
   # ceiling was hit, which is the shape the y865 note predicts: cost grows
   # monotonically in atom count, and the growth lands on whichever job holds the
@@ -495,15 +497,13 @@ jobs:
   # shard; the builds are the `nondefault-builds` job's.
   #
   # DEALT BY COST, IN UNITS. `census_shard_plan --units` deals the census's
-  # units by measured cost (each key's time in deploy/test-sets/times/C1cn.txt,
+  # units, a member's population each, by measured cost (each key's time in
+  # deploy/test-sets/times/C1cn.txt,
   # which the verification run files, over `c1cn_census_weights.tsv`'s crate
   # rows; the job reads the record in a step of its own and names the file to
-  # the lane, so the lane's digest does not move with each filing): a member's
-  # population,
-  # and each set of its legs that name one feature set (one build). It used to
-  # deal whole members, and run 47633449680 read two of them past what a job
-  # holds alone: wz-capi-coop and wz-capi-pico, each the only member of its
-  # shard, were cancelled at the timeout after 1,625 s and 1,584 s of census.
+  # the lane, so the lane's digest does not move with each filing). A leg is no
+  # unit: the job `nondefault-legs` builds each one, and hands the join the names
+  # it listed.
   # THE COUNT IS DERIVED, not chosen: deploy/test-sets/shards/C1cn.txt holds
   # it, and the landing queue's test-sets action writes it again with every
   # filing of the time record (`test_sets.py`, "The census's jobs"). It is the
@@ -520,7 +520,7 @@ jobs:
   # two such changes still merge. `test_sets.py --check` holds this form and
   # the timeout; `lane_verdicts.py --check` holds the plan job's step, and puts
   # the count in each shard's key. A shard LISTS its
-  # units and judges nothing, since a member's units may lie in two shards; the
+  # units and judges nothing, since which leg runs a test is in no shard of it; the
   # verdict is `nondefault-census-join`'s, below.
   #
   # DROP-PROOF INVARIANT (the footprint job's, co-located on purpose): `shard`
@@ -536,7 +536,7 @@ jobs:
   nondefault:
     name: non-default feature census (Layer C1cn, shard ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'nondefault')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'nondefault')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     strategy:
@@ -544,6 +544,8 @@ jobs:
       matrix:
         shard: ${{ fromJSON(needs.plan.outputs.census_shards) }}
     env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
+      WZ_TRACED_ROW: ${{ matrix.shard }}
       WZ_CENSUS_SHARDS: ${{ strategy.job-total }}
       WZ_CENSUS_SHARD: ${{ matrix.shard }}
       # Where this shard writes the units it lists, handed to the join below.
@@ -654,7 +656,7 @@ jobs:
           echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
           exit 1
 
-      - name: Layer C1cn — every crate compiles its non-default code
+      - name: Layer C1cn — the tests each crate holds (this shard)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), format('nondefault/C1cn/{0}', matrix.shard)) }}
         # R2133 — C1cf's mirror. That lane asks whether a crate survives its
         # defaults being OFF; nothing asked whether the code behind a feature
@@ -664,7 +666,7 @@ jobs:
         # Measured cost: 19 of 20 crates with a non-default feature, ~126s;
         # `wz` is tier 3 because a vendored dep refuses an all-features build.
         #
-        # R2156 added its second half — `nondefault-tests-census.sh --census`,
+        # R2156 added its second half, the census (`nondefault-tests-census.sh`),
         # which asks whether anything RUNS the code the half above compiles.
         env:
           WZ_CENSUS_TIMES: ${{ runner.temp }}/c1cn-times
@@ -697,24 +699,27 @@ jobs:
           name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
 
   # ─────────────────────────────────────────────────────────────────
-  # The VERDICT of the census, joined from its shards. A shard lists units (a
-  # member's population, a set of its legs) and judges nothing, because one
-  # member's units may lie in two shards; this job gathers every shard's units
-  # and judges each member whole (`nondefault-tests-census.sh --census-join`).
+  # The VERDICT of the census. A shard of `nondefault` lists members' populations
+  # and a shard of `nondefault-legs` runs legs and lists what each holds; this job
+  # gathers both and judges each member whole (`nondefault-tests-census.sh
+  # --census-join`), so no leg is built once to run and once more to be listed.
   # `always()`: a shard that failed or was cancelled still hands on what it
-  # finished, and the join names every unit that did not arrive and fails, so
-  # a unit nobody listed is never read as a pass. It reads files and builds
+  # finished, and the join says of every population and every leg's names that
+  # did not arrive that they are not known, and fails where a member's tests hang
+  # on them, so what nobody listed is never read as a pass, nor as a test that no
+  # leg runs. It reads files and builds
   # nothing: no toolchain, no cache, no submodules. What it adds to the run is
   # its own start after the last shard ends (a runner, the checkout and the
-  # artifact download), expected under a minute and not yet measured.
-  # the `c1cn_part_binding` gate holds it to the shards.
+  # artifact downloads), expected under a minute and not yet measured.
+  # The `c1cn_part_binding` gate holds it to the shards of both jobs.
   nondefault-census-join:
     name: census verdict (Layer C1cn, the join of the census shards)
-    needs: [plan, nondefault]
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'nondefault-census-join')) && always() }}
+    needs: [plan, nondefault, nondefault-legs]
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'nondefault-census-join')) && always() }}
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
       WZ_C1CN_PART: join
       WZ_CENSUS_JOIN_DIR: census-units
     steps:
@@ -739,6 +744,14 @@ jobs:
         with:
           pattern: c1cn-census-units-*
           path: census-units
+          merge-multiple: true
+
+      - name: Gather the names every leg listed
+        # The step above, of the shards of `nondefault-legs`: a leg whose names are in no file is not heard.
+        uses: actions/download-artifact@v4
+        with:
+          pattern: c1cn-leg-names-*
+          path: census-units/legs
           merge-multiple: true
 
       - name: Prerequisites ready
@@ -777,26 +790,32 @@ jobs:
           name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
 
   # ─────────────────────────────────────────────────────────────────
-  # The BUILDS of Layer C1cn, peeled off its last census shard. On run 40429162789
-  # that shard read `elapsed 1689s of 1800s budget (93%)` against 880s for the
-  # first, which held wz-runtime-tokio's census; the compile gate, the domain
-  # bundles and the lifecycle guard are the larger part of it (about 1400s of
-  # the 1689s by the arithmetic of the two shards), so no choice of census
-  # positions balances the pair, and the 90% alarm was the thing that said so.
-  # Last green run (40057753860): 685s and 1061s.
+  # The BUILDS of Layer C1cn, peeled off its last census shard: the facade's domain
+  # bundles, the builds the lifecycle guard refuses and the stand-in build. On run
+  # 40429162789 that shard read `elapsed 1689s of 1800s budget (93%)` against 880s for
+  # the first, so no choice of census positions balanced the pair.
+  #
+  # NO CLIPPY OF THE MEMBERS here. This job clippied each member at its largest feature
+  # sets too, each command one of Layer C1bf's (`allfeat-clippy`), and was at 99% of 1800 s
+  # by that on run 52006432981: 1434 s of the lane's 1625 s.
+  #
+  # THE BUDGET. That run's other legs took 191 s after 157 s of the job's own steps, their
+  # dependencies partly built by the clippy that ran first; the floor (a fifth of 1200 s) is
+  # under their sum, and the alarm (nine tenths) leaves three times it for building them cold.
   #
   # WHAT STAYS TRUE, and the `c1cn_part_binding` gate holds it: the census
   # shards run `WZ_C1CN_PART=census`, this job runs `WZ_C1CN_PART=builds`, and
   # the builds run in exactly one job. A layer whose builds move out of the shard
-  # that ran them and into nothing is a set of crates no longer compiled with
-  # their features while everything stays green.
+  # that ran them and into nothing is a set of builds nobody makes while everything
+  # stays green.
   nondefault-builds:
-    name: non-default feature builds (Layer C1cn, the compile gate and the bundles)
+    name: non-default feature builds (Layer C1cn, the bundles and the refused builds)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'nondefault-builds')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'nondefault-builds')) }}
     runs-on: ubuntu-22.04
-    timeout-minutes: 30
+    timeout-minutes: 20
     env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
       WZ_C1CN_PART: builds
     steps:
       - name: Give the tools' pools the runner's CPUs
@@ -876,16 +895,16 @@ jobs:
           echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
           exit 1
 
-      - name: Layer C1cn — every crate compiles its non-default code
+      - name: Layer C1cn — the builds no clippy of a member makes
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'nondefault-builds/C1cn') }}
         run: bash scripts/run-ci.sh --layer C1cn
 
       - name: Budget margin — this job's own clock
-        # 1800 is `timeout-minutes: 30` in seconds, held by
+        # 1200 is `timeout-minutes: 20` in seconds, held by
         # `scripts/lib/job_budget_binding.py`; 90 / 20 are the alarm and floor
         # the census shards use, for the same reason.
         if: always()
-        run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1800 90 20 '${{ job.status }}'
+        run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1200 90 20 '${{ job.status }}'
 
       - name: Keep the run-ci logs of a failed lane
         if: failure()
@@ -914,9 +933,11 @@ jobs:
   pinned-library:
     name: a pinning repository's C library, built by reference (Layer C1pl)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pinned-library')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'pinned-library')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 150
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -980,9 +1001,11 @@ jobs:
   pico-opcount:
     name: the instructions an operation of the pico library costs (Layers Irg, Irs and Ird)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-opcount')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-opcount')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -1091,9 +1114,11 @@ jobs:
   pico-upstream-linux:
     name: zenoh-pico's programs on the host profile's Linux library (Layer Zpu)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-upstream-linux')) && !inputs.change }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-upstream-linux')) && !inputs.change }}
     runs-on: ubuntu-22.04
     timeout-minutes: 150
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -1197,9 +1222,11 @@ jobs:
   pico-windows-release:
     name: the host profiles' library for Windows, compiled and linked on Linux (Layers C1pw, C1pd)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-windows-release')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'pico-windows-release')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 120
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -1282,7 +1309,7 @@ jobs:
   z8-upstream:
     name: upstream's tests against the patched graph (Layer Z8, shard ${{ matrix.shard }})
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'z8-upstream')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'z8-upstream')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 40
     strategy:
@@ -1290,6 +1317,8 @@ jobs:
       matrix:
         shard: [0, 1, 2, 3, 4, 5]
     env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
+      WZ_TRACED_ROW: ${{ matrix.shard }}
       WZ_Z8_SHARDS: "6"
       WZ_Z8_SHARD: ${{ matrix.shard }}
       WZ_Z8_SHARDS_LEAVE: examples
@@ -1385,93 +1414,6 @@ jobs:
         with:
           name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
 
-  # Layer Z8c, in a job of its own: the rows of Layer Z8's tests with the family on the cooperative
-  # engine, held to a table of their own (`docs/z8-expected-coop.tsv`). The rows, the shards and the
-  # clone are Layer Z8's, so are its cache and its limits, and it runs no scenario of the examples
-  # bridge, so its shards leave no part. A row whose graph is not the cooperative engine's alone
-  # fails the shard before anything is compiled.
-  #
-  # PREDICTION, for the first run to judge: Layer Z8's shards, 15 to 25 of the 40 minutes, since the
-  # engine is the one difference; the margin step prints each.
-  #
-  # DROP-PROOF INVARIANT: `shard` MUST list exactly [0 .. WZ_Z8C_SHARDS-1] (`shard_matrix_binding`).
-  z8c-upstream:
-    name: upstream's tests on the cooperative engine (Layer Z8c, shard ${{ matrix.shard }})
-    needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'z8c-upstream')) }}
-    runs-on: ubuntu-22.04
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3, 4, 5]
-    env:
-      WZ_Z8C_SHARDS: "6"
-      WZ_Z8C_SHARD: ${{ matrix.shard }}
-    steps:
-      - name: Give the tools' pools the runner's CPUs
-        shell: bash
-        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
-      - name: Budget stamp — start this job's own clock
-        run: date +%s > "$RUNNER_TEMP/wz_job_start"
-
-      - name: Checkout (with submodules)
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.sha }}
-          submodules: recursive
-
-      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
-        run: bash scripts/lib/rust-toolchain-pinned.sh
-
-      - name: Cache Cargo registry + build artifacts
-        # A READER of the `ci` job's entry (class `rust-ci`); see there.
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ci
-          add-job-id-key: "false"
-          save-if: "false"
-          workspaces: |
-            . -> target
-            vendor/sce -> target
-
-      - name: Prerequisites ready
-        id: ready
-        run: echo "every prerequisite of this job's lanes passed"
-
-      - name: No verdict, a prerequisite failed
-        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
-        run: |
-          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
-          exit 1
-
-      # The limit is raised for the `shm` file, as Layer Z8's job does and says why.
-      - name: Layer Z8c — upstream's own tests on the cooperative engine
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), format('z8c-upstream/Z8c/{0}', matrix.shard)) }}
-        run: |
-          sudo prlimit --pid $$ --memlock=unlimited:unlimited
-          ulimit -l
-          bash scripts/run-ci.sh --layer Z8c
-
-      - name: Keep the per-file logs of the suite
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: z8c-suite-report-${{ matrix.shard }}
-          path: target/z8-suite-coop/report
-          retention-days: 7
-          if-no-files-found: ignore
-
-      - name: Budget margin — this job's own clock
-        if: always()
-        run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 2400 90 20 '${{ job.status }}'
-
-      - name: Keep the run-ci logs of a failed lane
-        if: failure()
-        uses: ./.github/actions/keep-run-ci-logs
-        with:
-          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
-
   # The examples bridge of Layer Z8: upstream's example programs of the pinned tag, built over the
   # patched family and run as the scenarios of `docs/z8-examples-expected.tsv` say (the part
   # `examples` of `z8_upstream_suite.py parts`). It is the matrix's other half: the shards run the
@@ -1482,10 +1424,11 @@ jobs:
   z8-examples:
     name: upstream's examples against the patched graph (Layer Z8, examples)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'z8-examples')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'z8-examples')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 40
     env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
       WZ_Z8_PART: examples
     steps:
       - name: Give the tools' pools the runner's CPUs
@@ -1589,9 +1532,11 @@ jobs:
   dissect:
     name: passive-dissection feature set (Layer C1bn)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'dissect')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'dissect')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -1729,8 +1674,8 @@ jobs:
   # the C library and the MCU kit images build them in (scripts/lib/verify_plan.py). A job each
   # because each builds every crate again under its own flags, on the nightly crates/wz-fuzz pins:
   # nothing another job compiles is reusable here, and one red does not hide another. No cargo
-  # cache, for the reason ci.yml's fuzz-regress job gives; scripts/verify.sh installs the nightly and the
-  # components it needs. The workspace's own toolchain resolves the feature sets (`cargo tree`).
+  # cache, for the reason ci.yml's fuzz-regress job gives; a step of each installs that nightly with the
+  # components its lane reads. The workspace's own toolchain resolves the feature sets (`cargo tree`).
   #
   # NO BUDGET GATE YET, on the precedent of `pico-client-only`: a margin gate's floor and alarm are
   # derived from measured runs and these jobs have none. The first hosted run is the measurement;
@@ -1738,9 +1683,11 @@ jobs:
   verify-coverage:
     name: line and branch coverage (Layer Vcov)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'verify-coverage')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'verify-coverage')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 90
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -1772,6 +1719,13 @@ jobs:
             target/zenohd
             target/zenohd-build/zenoh-src
           key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/lib/zenohd_recipe.json') }}
+
+      - name: Install the nightly the lane builds with, and the components it reads
+        # A lane installs none of them: it names what the machine lacks (scripts/lib/verify-units.sh).
+        run: |
+          set -euo pipefail
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' crates/wz-fuzz/rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal --component llvm-tools --no-self-update
 
       - name: Prerequisites ready
         id: ready
@@ -1809,12 +1763,14 @@ jobs:
   verify-tsan:
     name: ThreadSanitizer over the tests and the C programs (Layer Vtsan)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'verify-tsan')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'verify-tsan')) }}
     runs-on: ubuntu-22.04
     # zenoh-pico's tests against the package's library under the sanitizer build the router at its
     # pin, zenoh-pico and Mbed TLS besides the units and the C programs; not yet timed on a hosted
     # runner, so the first runs are the reading to take.
     timeout-minutes: 180
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -1882,6 +1838,13 @@ jobs:
       - name: Address space randomisation the race detector's layout fits
         run: sudo sysctl -w vm.mmap_rnd_bits=28
 
+      - name: Install the nightly the lane builds with, and the components it reads
+        # A lane installs none of them: it names what the machine lacks (scripts/lib/verify-units.sh).
+        run: |
+          set -euo pipefail
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' crates/wz-fuzz/rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal --component rust-src --no-self-update
+
       - name: Prerequisites ready
         id: ready
         run: echo "every prerequisite of this job's lanes passed"
@@ -1910,10 +1873,12 @@ jobs:
   verify-asan:
     name: AddressSanitizer over the tests and the C programs (Layer Vasan)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'verify-asan')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'verify-asan')) }}
     runs-on: ubuntu-22.04
     # As verify-tsan's: zenoh-pico's tests and what they build over; not yet timed hosted.
     timeout-minutes: 180
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -1975,6 +1940,13 @@ jobs:
             target/zenohd-build/zenoh-src
           key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/lib/zenohd_recipe.json') }}
 
+      - name: Install the nightly the lane builds with, and the components it reads
+        # A lane installs none of them: it names what the machine lacks (scripts/lib/verify-units.sh).
+        run: |
+          set -euo pipefail
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' crates/wz-fuzz/rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal --component rust-src --no-self-update
+
       - name: Prerequisites ready
         id: ready
         run: echo "every prerequisite of this job's lanes passed"
@@ -2003,7 +1975,7 @@ jobs:
   verify-miri:
     name: the modules of unsafe code under Miri (Layer Vmiri, shard ${{ matrix.shard }}/2)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'verify-miri')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'verify-miri')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     strategy:
@@ -2011,6 +1983,8 @@ jobs:
       matrix:
         shard: [0, 1]
     env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
+      WZ_TRACED_ROW: ${{ matrix.shard }}
       WZ_VMIRI_SHARDS: "2"
       WZ_VMIRI_SHARD: ${{ matrix.shard }}
     steps:
@@ -2025,6 +1999,13 @@ jobs:
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Install the nightly the lane builds with, and the components it reads
+        # A lane installs none of them: it names what the machine lacks (scripts/lib/verify-units.sh).
+        run: |
+          set -euo pipefail
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' crates/wz-fuzz/rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal --component miri --component rust-src --no-self-update
 
       - name: Prerequisites ready
         id: ready
@@ -2059,9 +2040,11 @@ jobs:
   model-checks:
     name: the pico C ABI's sessions under the model checker (Layer C1mc)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'model-checks')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'model-checks')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 150
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -2104,9 +2087,11 @@ jobs:
   world-seeds:
     name: the simulated world under its seeds, twice, and under more (Layer C1det)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'world-seeds')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'world-seeds')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 45
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -2147,9 +2132,11 @@ jobs:
   measurements:
     name: the measurements, each run by itself (Layer Msr)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'measurements')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'measurements')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -2193,9 +2180,11 @@ jobs:
   offline-build:
     name: consumer bundles built offline (Layer C1ob)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'offline-build')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'offline-build')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 45
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -2329,7 +2318,7 @@ jobs:
   # its legs 1,647 s against 869, 810 and 995 for the other three: it held the 543 s
   # `wz-capture` leg and the 227 s `wz-runtime-tokio` one. The legs are now dealt by measured
   # cost, heaviest first to the least loaded shard (`census_shard_plan.py` over
-  # `c1bnl_leg_weights.tsv`, keyed by each leg's package, filter and feature CRC), which puts
+  # the measured seconds of each leg, keyed by its package, filter and feature CRC), which puts
   # about 1,110 s of that run's legs in each shard. PREDICTION, for the next run to judge: each
   # shard near 1,260 s with its own setup, 70 percent of the budget. The weights decide the
   # balance only; a leg added later is planned at the median and named in the log.
@@ -2351,24 +2340,36 @@ jobs:
   # in all, the setup 273 to 704 s a shard. Sixty minutes, the most a change run's job may take,
   # and twelve shards: 1,600 s of legs each, 2,800 s with the slowest setup on a runner a third
   # slower, 78 percent. PREDICTION, for the next run to judge.
+  # MEASURED, and the table outgrew twelve: run 51663364264 had six shards cancelled at 60 minutes and
+  # the others at 38 to 58, so what the table costs was not measured either. Sixteen, until the times
+  # each shard says have weighed it.
+  #
+  # The seconds are the layer's record of times (deploy/test-sets/times), which every shard's log
+  # feeds whatever its verdict (`test_sets.py`, "Timings"); a leg none has timed is planned at the
+  # median of its package's.
+  #
+  # Each shard hands on the names its legs listed, which the census reads in place of building the
+  # legs again (`nondefault-census-join`), whatever the shard's verdict.
   #
   # DROP-PROOF INVARIANT (the census's, co-located on purpose): `shard` MUST list exactly
   # [0 .. WZ_LEGS_SHARDS-1]. A missing shard is legs no job runs while everything stays green;
   # `scripts/lib/shard_matrix_binding.py` holds the list to the count.
   nondefault-legs:
-    name: non-default test legs (Layer C1bnl, shard ${{ matrix.shard }}/12)
+    name: non-default test legs (Layer C1bnl, shard ${{ matrix.shard }}/16)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'nondefault-legs')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'nondefault-legs')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     env:
-      WZ_LEGS_SHARDS: "12"
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
+      WZ_TRACED_ROW: ${{ matrix.shard }}
+      WZ_LEGS_SHARDS: "16"
       WZ_LEGS_SHARD: ${{ matrix.shard }}
-      WZ_LEGS_TIMES_DIR: target/c1bnl-times
+      WZ_LEGS_NAMES_DIR: target/c1cn-leg-names
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -2466,6 +2467,10 @@ jobs:
       - name: Reuse the RocksDB native engine across feature sets
         uses: ./.github/actions/rocksdb-engine
 
+      - name: Weigh the legs' builds by the layer's time record
+        # By the tier a hosted runner's times are named by, as the census's units are weighed.
+        run: python3 -I scripts/lib/test_sets.py --timed C1bnl --tier "hosted-$ImageOS" > "$RUNNER_TEMP/c1bnl-times"
+
       - name: Prerequisites ready
         id: ready
         run: echo "every prerequisite of this job's lanes passed"
@@ -2483,20 +2488,22 @@ jobs:
       # job raises it, for the same reason.
       - name: Layer C1bnl — every leg of the non-default test table
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), format('nondefault-legs/C1bnl/{0}', matrix.shard)) }}
+        env:
+          WZ_LEGS_SECONDS: ${{ runner.temp }}/c1bnl-times
         run: |
           sudo prlimit --pid $$ --memlock=unlimited:unlimited
           ulimit -l
           bash scripts/run-ci.sh --layer C1bnl
 
-      # The time lines of every build and passed leg of the shard, kept whatever its verdict, so
-      # that `nondefault_legs.py weights-from-log` refreshes the weight tables from every run.
-      - name: Keep the times the shard measured
+      - name: Hand the names each leg listed to the census's join
+        # `always()`: a leg that failed says what it holds, and a shard that was cancelled says it of the
+        # legs it ran. A block cut midway has no last line, and its leg counts as not heard.
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: c1bnl-times-${{ strategy.job-index }}
-          path: target/c1bnl-times
-          retention-days: 14
+          name: c1cn-leg-names-${{ strategy.job-index }}
+          path: target/c1cn-leg-names
+          retention-days: 1
           if-no-files-found: ignore
 
       - name: Budget margin — this job's own clock
@@ -2531,7 +2538,7 @@ jobs:
   each-feature:
     name: each feature alone (Layer C1ef, shard ${{ matrix.shard }}/16)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'each-feature')) && !inputs.change }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'each-feature')) && !inputs.change }}
     runs-on: ubuntu-22.04
     timeout-minutes: 360
     strategy:
@@ -2539,6 +2546,8 @@ jobs:
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
+      WZ_TRACED_ROW: ${{ matrix.shard }}
       WZ_C1EF_SHARDS: "16"
       WZ_C1EF_SHARD: ${{ matrix.shard }}
     steps:
@@ -2707,7 +2716,7 @@ jobs:
   reduced-docs:
     name: reduced-configuration docs (Layer C1bzr, shard ${{ matrix.shard }}/18)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'reduced-docs')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'reduced-docs')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     strategy:
@@ -2715,6 +2724,8 @@ jobs:
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
     env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
+      WZ_TRACED_ROW: ${{ matrix.shard }}
       WZ_DOCS_SHARDS: "18"
       WZ_DOCS_SHARD: ${{ matrix.shard }}
     steps:
@@ -2853,7 +2864,7 @@ jobs:
     needs: [plan, reduced-docs]
     # `always()`: a shard that went red above the ledger still wrote its file, and a
     # shard that wrote none must fail HERE, by name, rather than skip this job.
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'reduced-docs-settle')) && always() }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'reduced-docs-settle')) && always() }}
     runs-on: ubuntu-22.04
     # The gate is read by its binary, which this job builds cold before it settles.
     timeout-minutes: 30
@@ -2887,9 +2898,11 @@ jobs:
   preflight-lints:
     name: preflight lints (Layer 0)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'preflight-lints')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'preflight-lints')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 20
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -2906,6 +2919,9 @@ jobs:
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Read the linters' pins (scripts/lint-binaries.pins)
+        run: grep -E '^(ACTIONLINT|SHELLCHECK)_' scripts/lint-binaries.pins >> "$GITHUB_ENV"
 
       - name: Install shellcheck (pinned + checksum-verified)
         # Same contract as the actionlint step below, and for the same reason:
@@ -2928,9 +2944,6 @@ jobs:
         # findings. Bumping this pin is a deliberate commit — expect new
         # findings, and expect them in BOTH the Layer 0.2 script lane and
         # actionlint's SC* integration, which shares this binary.
-        env:
-          SHELLCHECK_VERSION: "0.11.0"
-          SHELLCHECK_SHA256: "b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6"
         run: |
           set -euo pipefail
           tgz="shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.gz"
@@ -2959,9 +2972,6 @@ jobs:
         # MNEMOSYNE_REV already make in this repo. The sha256 is the one
         # published in the release's own checksums.txt.
         # Bumping the pin is a deliberate commit — expect new findings.
-        env:
-          ACTIONLINT_VERSION: "1.7.12"
-          ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
         run: |
           set -euo pipefail
           tgz="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
@@ -3052,9 +3062,11 @@ jobs:
   python-determinism:
     name: Python selftests run twice (Layer C0det)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'python-determinism')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'python-determinism')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -3079,7 +3091,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.local/tlc
-          key: formal-tlc-${{ hashFiles('vendor/sce/sce-build/src/formal/toolchain.json', 'vendor/sce/sce-build/src/formal/install_tool.sh') }}
+          key: formal-tlc-${{ hashFiles('vendor/sce/tools/formal/toolchain.json', 'vendor/sce/tools/formal/install_tool.sh', 'vendor/sce/tools/formal/install/tlc.sh', 'vendor/sce/tools/formal/install/source_of_commit.sh') }}
 
       - name: Give the trace checker TLC
         # scripts/lib/api_trace_check.py's selftest judges the recorded traces of docs/formal/api-trace
@@ -3095,7 +3107,7 @@ jobs:
           if [[ -e "$place" ]]; then
             "$place/bin/tla2tools" --version
           else
-            bash vendor/sce/sce-build/src/formal/install_tool.sh tlc "$place"
+            bash vendor/sce/tools/formal/install_tool.sh tlc "$place"
           fi
 
       - name: Save the trace checker's TLC (cache miss only)
@@ -3142,9 +3154,11 @@ jobs:
   lane-digests:
     name: every declared lane's digest (Layer C0ld)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'lane-digests')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'lane-digests')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -3205,9 +3219,11 @@ jobs:
   gate-tests:
     name: the gates' tests, and each gate held to its reads (Layer C0wv)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'gate-tests')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'gate-tests')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -3254,7 +3270,7 @@ jobs:
   # job builds that sce-codegen from vendor/sce, or takes the build a run of main saved at the same
   # source state (.github/actions/sce-codegen, class sce-codegen), and the lane has the judge
   # install TLC and Apalache, each with the Java it runs on, admitted by the digests of
-  # vendor/sce/sce-build/src/formal/toolchain.json. WZ_SCE_ORACLE_REQUIRE=1: a
+  # vendor/sce/tools/formal/toolchain.json. WZ_SCE_ORACLE_REQUIRE=1: a
   # binary or a tool that cannot be had is a FAIL, never a SKIP.
   #
   # THREE SHARDS. Measured 2026-12-08 on a 32-core workstation: the runs TLC judges take about
@@ -3270,7 +3286,7 @@ jobs:
   formal-models:
     name: formal models, judged by SCE's judge (Layer FM, shard ${{ matrix.shard }})
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'formal-models')) && !inputs.change }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'formal-models')) && !inputs.change }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     strategy:
@@ -3278,6 +3294,8 @@ jobs:
       matrix:
         shard: [0, 1, 2]
     env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
+      WZ_TRACED_ROW: ${{ matrix.shard }}
       WZ_FM_SHARDS: "3"
       WZ_FM_SHARD: ${{ matrix.shard }}
     steps:
@@ -3344,8 +3362,10 @@ jobs:
   capi-c-arms:
     name: §5.27 api-compat-c — the ABI arms and the second oracle (C1ce + arms gate)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'capi-c-arms')) && !inputs.change }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'capi-c-arms')) && !inputs.change }}
     runs-on: ubuntu-22.04
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -3581,6 +3601,18 @@ jobs:
           path: target/zenohd-shm
           key: ${{ steps.zenohd-shm-cache.outputs.cache-primary-key }}
 
+      - name: Restore the zenohd the interop job built
+        # A READER of the entry `interop` of ci.yml saves: its paths and its key, whole, since a cache
+        # is found by both. One leg of Layer C1cc dials this router; where none is kept the lane
+        # builds it as that job does, and it is saved after the lane.
+        id: zenohd-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            target/zenohd
+            target/zenohd-build/zenoh-src
+          key: zenohd-1.10.2-src-ubuntu-22.04-${{ hashFiles('scripts/lib/zenohd_recipe.json') }}
+
       - name: Cache the opaque-type size tables
         # The `zenoh-c-opaque-tables` test fixture's store entry: the four
         # generator stderr files alone, a few tens of kilobytes against the
@@ -3711,7 +3743,18 @@ jobs:
         # drive, the `zenohd-shm` fixture, so its absence fails them.
         env:
           WZ_C1CC_REQUIRE: "1"
+        id: c1cc
         run: bash scripts/run-ci.sh --layer C1cc
+
+      - name: Save the zenohd the lane built (cache miss only)
+        # Gated on the lane, one leg of which dialled the router: only then does the binary answer.
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && steps.zenohd-cache.outputs.cache-hit != 'true' && steps.c1cc.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            target/zenohd
+            target/zenohd-build/zenoh-src
+          key: ${{ steps.zenohd-cache.outputs.cache-primary-key }}
 
       - name: Layer C1ce — api-compat-c against the UNSTABLE oracle
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'capi-c-arms/C1ce') }}
@@ -3889,9 +3932,11 @@ jobs:
   e2e-demo:
     name: demo-spawning router e2e lanes (Layers E3..E6u)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'e2e-demo')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'e2e-demo')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 15
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -4108,9 +4153,11 @@ jobs:
   e2e-demo-pico:
     name: demo-spawning pico e2e lane (Layer E)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'e2e-demo-pico')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'e2e-demo-pico')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 18
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -4206,6 +4253,84 @@ jobs:
         with:
           name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
 
+  # Layer C1ut, in a job of its own: it needs the real zenoh-c, which its lane fetches as a test
+  # fixture, and neither the source builds `capi-c-arms` provisions nor a place in the measured
+  # budget of `e2e-demo-pico`. No budget gate yet, for the reason `e2e-router-scale` gives.
+  upper-testers:
+    name: the conformance suite's upper testers (Layer C1ut)
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'upper-testers')) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
+    steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          submodules: recursive
+
+      - name: Restore apt archives (R311y882 — keep the mirror off the path)
+        # See the `e2e-demo` copy for why this cache exists and why its RESTORE
+        # and SAVE are split. Keyed per JOB, so this job's first run is cold.
+        id: apt-archives
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/wz-apt
+          key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}
+          restore-keys: |
+            apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}-
+
+      - name: Install system dependencies
+        # The package list `e2e-demo-pico` carries, for its reasons: the integration tests link the
+        # RocksDB engine and build `zenoh-pico-sys`, and the upper testers above zenoh-pico are
+        # linked to its CMake build.
+        run: |
+          bash scripts/lib/apt-install.sh --list ".github/apt-packages/nightly/${GITHUB_JOB}.list"
+
+      - name: Save apt archives
+        # See the `feature-gates` copy for why `always()` and why the dirty gate.
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/wz-apt
+          key: ${{ steps.apt-archives.outputs.cache-primary-key }}-${{ github.run_id }}
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Reuse the RocksDB native engine across feature sets
+        uses: ./.github/actions/rocksdb-engine
+
+      # The build options of zenoh-pico's arms are the build configuration reader's
+      # (`wz_config.py --pico-arm-options`), which needs the pinned Kconfig interpreter.
+      - name: The pinned Kconfig interpreter
+        uses: ./.github/actions/kconfig-interpreter
+
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
+      - name: Layer C1ut — the conformance suite's upper testers, zenoh-c's among them
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'upper-testers/C1ut') }}
+        run: bash scripts/run-ci.sh --layer C1ut
+
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
+
   # Layer E7s, in a job of its own. It builds the demo in the RELEASE profile (a
   # measurement of a debug build is a number about something else) and runs about
   # three minutes of loopback load, so folding it into `e2e-demo`, whose budget was
@@ -4226,9 +4351,11 @@ jobs:
   e2e-router-scale:
     name: router-hat data-plane scaling and the wz mesh client (Layers E7s, E7m)
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'e2e-router-scale')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'e2e-router-scale')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      WZ_TRACED_UNITS: ${{ needs.plan.outputs.traced }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -4307,7 +4434,7 @@ jobs:
   portability:
     name: portability (${{ matrix.os }})
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'portability')) }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'portability')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -4381,8 +4508,8 @@ jobs:
       # forge runtime's build script. `cargo tree --workspace --all-features
       # --target all -e normal,build,dev -i libxml` over `crates/` now finds no
       # such package, so nothing this job builds links libxml2 on any target. It
-      # survives only in `xtask` (its own workspace), which this job does not
-      # build. The step is removed, not skipped. This leg is where a wrong
+      # survives only in SCE's generator (its own workspace), which this job does
+      # not build. The step is removed, not skipped. This leg is where a wrong
       # derivation would show first: a red here that names libxml2 means the
       # derivation missed a consumer, and the step comes back WITH that
       # consumer named, not as a precaution.

@@ -80,7 +80,7 @@ Production paths only; tests are left out. Line numbers are left out because the
 | 1. lowlatency network messages | yes, the conduit's place, as a batch of their own | `TxRoute::write`, `SendPlace::push_lean` |
 | 2. handshake: InitSyn, InitAck, OpenSyn, OpenAck | no | `send_init_syn`, `send_init_ack_with_cookie`, `send_open_syn`, `send_open_ack`; lend-only `send_init_lent`, `send_open_lent` |
 | 3. replay of a held establishment answer | no | `resend_held_answer` |
-| 4. Close | no, the link's last write | `write_close_on_this_link`, `send_link_close`, `close_and_take_down` |
+| 4. Close | no, the link's last write | `close_here`, `send_link_close` |
 | 5. KeepAlive | no | `send_keep_alive_apart` |
 | 6. tokio group JOIN and Close | no | `multicast_pipeline::Link::enqueue_control` |
 

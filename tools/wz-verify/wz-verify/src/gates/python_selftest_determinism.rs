@@ -53,13 +53,9 @@
 //!    path order either way, once every member has run; each member's verdict and seconds also
 //!    go to stderr the moment it ends, and the report names the slowest members.
 //! 7. The script ran every member each time, and so does `--check`, the form the hosted night
-//!    runs. `--member <path>` runs one member against its row, the form a check unit of the fleet
-//!    runs (bx RFC 0020): the fleet keeps a unit's pass under what the member's selftest reads and
-//!    the interpreter the unit names (`--python`), and answers an unchanged member from it on any
-//!    machine, so no verdict is kept here. `--table` judges the table against the population and
-//!    runs nothing. `--units` prints the units of both, each member's kept under the paths the
-//!    planner reads its selftest reading in the work tree (`Digester::program_inputs`) and the
-//!    table; no commit is read.
+//!    runs. `--member <path>` runs one member against its row, and `--table` judges the table against
+//!    the population and runs nothing: the two forms the hold of what the gate reads runs, where
+//!    the whole check would run every member.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
@@ -77,10 +73,6 @@ use wz_corpus::own_time::{pace, OwnTime};
 use wz_corpus::trace::{Outside, CLOCK};
 use wz_corpus::Corpus;
 use wz_corpus::{py, pyparse};
-
-use serde_json::{json, Value};
-use wz_plan::digest::Digester;
-use wz_plan::runci_plan::Env;
 
 #[cfg(test)]
 use crate::gate::LaneRun;
@@ -536,7 +528,7 @@ fn population(corpus: &Corpus) -> Result<Population, String> {
 fn tracked_sources(corpus: &Corpus) -> Result<Vec<(String, String)>, String> {
     let prefix = format!("{SCOPE}/");
     let mut out = Vec::new();
-    for file in corpus.files() {
+    for file in corpus.files_in(&[format!("{prefix}**/*.py")]) {
         let path = file.path();
         if !path.starts_with(&prefix) || !path.ends_with(".py") {
             continue;
@@ -755,7 +747,7 @@ const HEADER: [&str; 2] = ["path", "reason"];
 const RUNS: [(&str, &str); 2] = [("0", "a"), ("1", "b")];
 /// The stall guard of one run, in seconds of its own time. A guard only: no verdict is judged by it.
 const STALL_S: f64 = 300.0;
-/// The interpreter the members run under unless one is named (`--python`).
+/// The interpreter the members run under.
 const PYTHON: &str = "python3";
 const TMP_TOKEN: &str = "$TMPDIR";
 /// What the runs read beyond the tree: the interpreter, the selftests it runs, and the `kill`
@@ -865,7 +857,6 @@ fn host_run(
     runner: Outside<'_>,
     cwd: &Path,
     given: &[(String, String)],
-    python: &str,
     path: &str,
     env: &[(&str, String)],
     guard: f64,
@@ -873,7 +864,7 @@ fn host_run(
     let start = Instant::now();
     let guard = Duration::from_secs_f64(guard);
     let pace = pace(guard);
-    let mut command = runner.command(python);
+    let mut command = runner.command(PYTHON);
     command
         .env_clear()
         .envs(given.iter().map(|(name, value)| (name, value)));
@@ -890,7 +881,7 @@ fn host_run(
     }
     let mut child = command
         .spawn()
-        .map_err(|e| format!("{python} cannot be started: {e}"))?;
+        .map_err(|e| format!("{PYTHON} cannot be started: {e}"))?;
     let out = drain(child.stdout.take());
     let err = drain(child.stderr.take());
     let mut own = OwnTime::of(child.id(), Some(child.id()));
@@ -1306,58 +1297,13 @@ fn host_given(cx: &Context) -> Vec<(String, String)> {
     given(cx.tracer().outside(GIVEN_READ).vars_os())
 }
 
-/// The interpreter `python` names, a leading `~/` read as the home the run is given: a check unit's
-/// command line is no shell's, and names the place a tool of bx.toml is kept under the home.
-fn interpreter(given: &[(String, String)], python: &str) -> Result<String, String> {
-    let Some(rest) = python.strip_prefix("~/") else {
-        return Ok(python.to_string());
-    };
-    given
-        .iter()
-        .find(|(name, value)| name == "HOME" && value.starts_with('/'))
-        .map(|(_, home)| format!("{}/{rest}", home.trim_end_matches('/')))
-        .ok_or_else(|| format!("{python} names the home, and the run is given none"))
-}
-
-/// `given` with the directory of the interpreter `python` first on its `PATH` when `python` is a
-/// path: a member that starts `python3` itself starts the interpreter it is judged under.
-fn with_interpreter(mut given: Vec<(String, String)>, python: &str) -> Vec<(String, String)> {
-    let Some(dir) = Path::new(python)
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-    else {
-        return given;
-    };
-    let dir = dir.display().to_string();
-    match given.iter_mut().find(|(name, _)| name == "PATH") {
-        Some((_, path)) if !path.is_empty() => *path = format!("{dir}:{path}"),
-        Some((_, path)) => *path = dir,
-        None => {
-            given.push(("PATH".to_string(), dir));
-            given.sort();
-        }
-    }
-    given
-}
-
-/// The runner of the host: `python` in `cwd` and the environment `given`, read as [`RUNNER`].
+/// The runner of the host: [`PYTHON`] in `cwd` and the environment `given`, read as [`RUNNER`].
 fn host_runner<'a>(
     cx: &'a Context,
     cwd: &'a Path,
     given: &'a [(String, String)],
-    python: &'a str,
 ) -> impl Fn(&str, &[(&str, String)], f64) -> Result<Run, String> + Sync + 'a {
-    move |path, env, guard| {
-        host_run(
-            cx.tracer().outside(RUNNER),
-            cwd,
-            given,
-            python,
-            path,
-            env,
-            guard,
-        )
-    }
+    move |path, env, guard| host_run(cx.tracer().outside(RUNNER), cwd, given, path, env, guard)
 }
 
 /// `os.path.realpath` of a run's temporary directory, read as [`RUNNER`]; a path that cannot
@@ -1373,8 +1319,8 @@ fn host_resolve(cx: &Context) -> impl Fn(&Path) -> String + Sync + '_ {
     }
 }
 
-/// The exit of a run that gives no verdict on this machine, which another may give: what a check
-/// unit says by it (`unmeasured_status`, bx RFC 0004), never a pass or a finding.
+/// The exit of a run that gives no verdict on this machine, which another may give: never a pass or
+/// a finding.
 const UNMEASURED: u8 = 3;
 
 /// A member's line in the report: its verdict, with `(tabled)` when it has a row, and its seconds.
@@ -1410,8 +1356,8 @@ fn concluded(mut report: Report, found: &[String]) -> Report {
     report
 }
 
-/// Every member run twice against the table by `python`, under the stall guard `guard`.
-fn check(cx: &Context, guard: f64, python: &str) -> Report {
+/// Every member run twice against the table, under the stall guard `guard`.
+fn check(cx: &Context, guard: f64) -> Report {
     let fail = |e: &dyn std::fmt::Display| {
         Report::refused(format!("python-selftest-determinism: FAIL -- {e}"))
     };
@@ -1429,18 +1375,13 @@ fn check(cx: &Context, guard: f64, python: &str) -> Report {
         Err(e) => return fail(&e),
     };
     let given = host_given(cx);
-    let python = match interpreter(&given, python) {
-        Ok(python) => python,
-        Err(e) => return fail(&e),
-    };
-    let given = with_interpreter(given, &python);
     hold::note(&format!(
-        "python-selftest-determinism: {} member(s), each run twice by {python}",
+        "python-selftest-determinism: {} member(s), each run twice by {PYTHON}",
         paths.len()
     ));
     // The seconds each run took are printed.
     cx.tracer().outside(CLOCK).note();
-    let runner = host_runner(cx, cx.root(), &given, &python);
+    let runner = host_runner(cx, cx.root(), &given);
     let resolve = host_resolve(cx);
     let mut report = Report::default();
     let mut progress = |result: &Judged, tabled: bool| report.out(member_line(result, tabled));
@@ -1491,11 +1432,10 @@ fn check(cx: &Context, guard: f64, python: &str) -> Report {
     concluded(report, &found_all)
 }
 
-/// The member `member` run twice against its row by `python`, under the stall guard `guard`: the
-/// form a check unit runs. Of the tree it reads the table and the member, and its runs what the
+/// The member `member` run twice against its row, under the stall guard `guard`. Of the tree it reads the table and the member, and its runs what the
 /// member's selftest reads. Exit 0 a pass, 1 a finding, [`UNMEASURED`] when it gives no verdict
 /// on this machine.
-fn member_check(cx: &Context, member: &str, guard: f64, python: &str) -> Report {
+fn member_check(cx: &Context, member: &str, guard: f64) -> Report {
     let fail = |e: &dyn std::fmt::Display| {
         Report::refused(format!("python-selftest-determinism: FAIL -- {e}"))
     };
@@ -1525,23 +1465,10 @@ fn member_check(cx: &Context, member: &str, guard: f64, python: &str) -> Report 
         .iter()
         .any(|(path, _)| path == member);
     let given = host_given(cx);
-    let python = match interpreter(&given, python) {
-        Ok(python) => python,
-        Err(e) => return fail(&e),
-    };
     let mut report = Report::default();
-    if python.contains('/') && !cx.tracer().outside(RUNNER).is_file(&python) {
-        report.err(format!(
-            "python-selftest-determinism: NOT-MEASURED -- {python}, the interpreter the run names, \
-             is not on this machine"
-        ));
-        report.code = UNMEASURED;
-        return report;
-    }
-    let given = with_interpreter(given, &python);
     // The seconds the runs took are printed.
     cx.tracer().outside(CLOCK).note();
-    let runner = host_runner(cx, cx.root(), &given, &python);
+    let runner = host_runner(cx, cx.root(), &given);
     let resolve = host_resolve(cx);
     let scratch = match wz_corpus::scratch::TempDir::new("wz-selftest-twice-") {
         Ok(scratch) => scratch,
@@ -1569,8 +1496,8 @@ fn member_check(cx: &Context, member: &str, guard: f64, python: &str) -> Report 
 }
 
 /// The table against the population, running nothing: a row that does not hold, a member that
-/// is not read and a population of none are findings. What each member's runs say is its own
-/// unit's ([`member_check`]).
+/// is not read and a population of none are findings. What a member's runs say is [`check`]'s and
+/// [`member_check`]'s.
 fn table_check(cx: &Context) -> Report {
     let fail = |e: &dyn std::fmt::Display| {
         Report::refused(format!("python-selftest-determinism: FAIL -- {e}"))
@@ -1601,156 +1528,6 @@ fn table_check(cx: &Context) -> Report {
         tabled.len()
     ));
     concluded(report, &found)
-}
-
-/// The pin of the interpreter a check unit names (`scripts/lib/python_tool.py`), which
-/// `[tools.python3]` of bx.toml keeps under the home at `~/.local/python/<version>`.
-const PYTHON_PIN: &str = "scripts/python-tool.json";
-/// The product of bx.toml's `[actions.wz-verify]` a check unit runs this gate with, from the root.
-const PRODUCT: &str = "products/wz-verify";
-/// The product action a check unit uses, and the gate's name on the product's command line.
-const PRODUCT_ACTION: &str = "wz-verify";
-const GATE_NAME: &str = "python_selftest_determinism";
-/// The lane a check unit is a part of: its name is `C0det:<member below scripts/>`.
-const LANE: &str = "C0det";
-/// The longest name bx gives a check unit (bx RFC 0004).
-const UNIT_NAME_MAX: usize = 128;
-/// The variables of the caller a check unit is given, and its kept verdict keyed by (bx RFC 0020,
-/// 4.4): the words of the language and the zone, which a member's output may follow. The rest of
-/// [`GIVEN`] says where the account and the machine keep things (the home, the path, the tools),
-/// which the run's own account on the machine it lands on gives it and the caller's would mislead;
-/// a variable of the tree's own (`WZ_`) or of the machine's grant is left to the run, so a member's
-/// verdict follows no caller.
-const UNIT_ENV: &[&str] = &["LANG", "LANGUAGE", "TZ"];
-
-/// The interpreter of `pin_text`, the text of [`PYTHON_PIN`], at the place bx's store keeps it.
-fn unit_python(pin_text: &str) -> Result<String, String> {
-    let pins: Value =
-        serde_json::from_str(pin_text).map_err(|e| format!("{PYTHON_PIN} is no JSON: {e}"))?;
-    let version = pins
-        .pointer("/python/version")
-        .and_then(Value::as_str)
-        .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
-        .ok_or_else(|| format!("{PYTHON_PIN} pins no python version"))?;
-    Ok(format!("~/.local/python/{version}/bin/python3"))
-}
-
-/// The name of the check unit of `member`: its path below `scripts/`, each `/` a `:`, after the
-/// lane's. None for a path bx cannot name a unit by (a character outside `A-Z a-z 0-9 _ . -`, or a
-/// name past [`UNIT_NAME_MAX`]), which the `:` in place of `/` keeps apart from every other.
-fn unit_name(member: &str) -> Option<String> {
-    let rest = member.strip_prefix(&format!("{SCOPE}/"))?;
-    if !rest
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b"_.-/".contains(&b))
-    {
-        return None;
-    }
-    let name = format!("{LANE}:{}", rest.replace('/', ":"));
-    (name.len() <= UNIT_NAME_MAX).then_some(name)
-}
-
-/// The command line of a check unit: the product, run over the root, in the mode `mode`.
-fn unit_argv(mode: &[&str]) -> Vec<String> {
-    [PRODUCT, "--root", ".", GATE_NAME]
-        .iter()
-        .chain(mode)
-        .map(|w| w.to_string())
-        .collect()
-}
-
-/// The check units of the fleet (bx RFC 0020), one JSON object a line: one per member, which runs
-/// it twice by the pinned interpreter ([`member_check`]) and is kept under the table and what its
-/// selftest reads in the work tree as the disk holds it, and one that judges the table
-/// ([`table_check`]). No commit is read: a plan's key holds the files it reads and no commit, so
-/// units read at one would be kept for a tree they were not read from (bx RFC 0020, 3.1). A member
-/// whose reads the planner cannot list all of runs every time (`cache` false), as the finding on
-/// stderr says; a read the listing misses breaks the unit's verdict, which bx traces, instead of
-/// passing it (bx RFC 0020, 5.2).
-fn units_check(cx: &Context) -> Report {
-    let fail = |e: &dyn std::fmt::Display| {
-        Report::refused(format!("python-selftest-determinism: FAIL -- {e}"))
-    };
-    let corpus = match cx.corpus() {
-        Ok(corpus) => corpus,
-        Err(e) => return fail(&e),
-    };
-    let python = match corpus.text(PYTHON_PIN) {
-        Ok(Some(text)) => match unit_python(text) {
-            Ok(python) => python,
-            Err(e) => return fail(&e),
-        },
-        Ok(None) => return fail(&format!("{PYTHON_PIN} is missing")),
-        Err(e) => return fail(&e),
-    };
-    let paths = match population(corpus) {
-        Ok((paths, _)) => paths,
-        Err(e) => return fail(&e),
-    };
-    let given: Env = host_given(cx).into_iter().collect();
-    let mut digester = Digester::new(cx.root());
-    let tree = match digester.work_tree_context() {
-        Ok(tree) => tree,
-        Err(e) => return fail(&format!("the work tree cannot be read: {e}")),
-    };
-    let mut report = Report::default();
-    let mut units = vec![json!({
-        "name": format!("{LANE}:table"),
-        "argv": unit_argv(&["--table"]),
-        "cache": true,
-        "inputs": [TABLE, format!("{SCOPE}/**")],
-        "env": UNIT_ENV,
-        "uses": [PRODUCT_ACTION],
-    })];
-    let mut unnamed = Vec::new();
-    for path in &paths {
-        let Some(name) = unit_name(path) else {
-            unnamed.push(format!(
-                "`{path}` has no name a check unit can take: keep its path to A-Z a-z 0-9 _ . - / \
-                 and the name under {UNIT_NAME_MAX} characters"
-            ));
-            continue;
-        };
-        let argv: Vec<String> = vec!["python3".into(), path.clone(), SELFTEST.into()];
-        let read = digester.program_inputs(&tree, path, &argv, "", &given);
-        hold::got_further();
-        let mut unit = json!({
-            "name": name,
-            "argv": unit_argv(&["--member", path.as_str(), "--python", python.as_str()]),
-            "env": UNIT_ENV,
-            "uses": [PRODUCT_ACTION],
-            "tools": ["python3"],
-        });
-        match read {
-            Ok(Some(mut inputs)) => {
-                inputs.push(TABLE.to_string());
-                inputs.sort();
-                inputs.dedup();
-                unit["cache"] = json!(true);
-                unit["inputs"] = json!(inputs);
-            }
-            Ok(None) => {
-                let why = digester
-                    .unkeyed
-                    .get(&(path.clone(), argv, String::new()))
-                    .cloned()
-                    .unwrap_or_else(|| "the planner cannot say all it reads".into());
-                report.err(format!(
-                    "python-selftest-determinism: {path} runs every time: {why}"
-                ));
-                unit["cache"] = json!(false);
-            }
-            Err(e) => return fail(&format!("{path}: what it reads cannot be listed: {e}")),
-        }
-        units.push(unit);
-    }
-    if !unnamed.is_empty() {
-        return concluded(report, &unnamed);
-    }
-    for unit in &units {
-        report.out(unit.to_string());
-    }
-    report
 }
 
 /// How many of the slowest members the summary names.
@@ -1910,7 +1687,7 @@ fn selftest(cx: &Context) -> Report {
             paths.sort();
             judge(
                 &paths,
-                &host_runner(cx, &tmp.path, &given, PYTHON),
+                &host_runner(cx, &tmp.path, &given),
                 &table,
                 1.0,
                 Told {
@@ -2126,15 +1903,8 @@ const CLI: Cli = Cli::new(&[
     Arg::flag(&["--table"], "table")
         .help("judge the table against the population alone, running no member"),
     Arg::value(&["--member"], "member").help(
-        "run one member twice against its row, the form a check unit runs; exit 3 when it gives \
-         no verdict on this machine",
+        "run one member twice against its row; exit 3 when it gives no verdict on this machine",
     ),
-    Arg::flag(&["--units"], "units").help(
-        "print the check units of the fleet, one JSON object a line: one per member, one for the          table",
-    ),
-    Arg::value(&["--python"], "python")
-        .default("python3")
-        .help("the interpreter the members run under, first on their PATH (default python3)"),
     Arg::value(&["--stall"], "stall")
         .float()
         .default("300.0")
@@ -2144,9 +1914,15 @@ const CLI: Cli = Cli::new(&[
     "R4745 (no register item) -- a Python selftest ends the same and says the same when it is run",
 )
 .groups(&[Group {
-    dests: &["check", "selftest", "list", "table", "member", "units"],
+    dests: &["check", "selftest", "list", "table", "member"],
     required: true,
 }]);
+
+/// The gate's name on the command line, and the lane that runs its check.
+#[cfg(test)]
+const GATE_NAME: &str = "python_selftest_determinism";
+#[cfg(test)]
+const LANE: &str = "C0det";
 
 /// The member the hold runs: any will do whose selftest is quick and needs no tool.
 #[cfg(test)]
@@ -2197,7 +1973,7 @@ impl Gate for PythonSelftestDeterminism {
         &["--table"]
     }
 
-    /// One member, by the form a check unit runs, once this repository is seen to hold what lets
+    /// One member, once this repository is seen to hold what lets
     /// the hold leave the check to its lane: the lane runs it, over a population that has members.
     #[cfg(test)]
     fn lane_runs(&self, _scratch: &std::path::Path) -> Vec<LaneRun> {
@@ -2215,7 +1991,7 @@ impl Gate for PythonSelftestDeterminism {
     }
 
     fn check(&self, cx: &Context) -> Report {
-        check(cx, STALL_S, PYTHON)
+        check(cx, STALL_S)
     }
 
     fn selftest(&self, cx: &Context) -> Report {
@@ -2243,17 +2019,13 @@ impl Gate for PythonSelftestDeterminism {
         if args.flag("table") {
             return table_check(cx);
         }
-        if args.flag("units") {
-            return units_check(cx);
-        }
         let guard = args
             .value("stall")
             .and_then(|stall| stall.parse::<f64>().ok())
             .unwrap_or(STALL_S);
-        let python = args.value("python").unwrap_or(PYTHON);
         match args.value("member") {
-            Some(member) => member_check(cx, member, guard, python),
-            None => check(cx, guard, python),
+            Some(member) => member_check(cx, member, guard),
+            None => check(cx, guard),
         }
     }
 }
@@ -2477,7 +2249,7 @@ mod tests {
         let report = GATE.main(&cx, &[]);
         assert_eq!(report.code, 2);
         assert!(report.stderr.contains(
-            "one of the arguments --check --selftest --list --table --member --units is required"
+            "one of the arguments --check --selftest --list --table --member is required"
         ));
     }
 
@@ -2594,9 +2366,8 @@ mod tests {
         .unwrap();
         let mut given = host_given(&cx);
         given.push(("PSD".into(), "1".into()));
-        let run =
-            host_runner(&cx, &tmp.path, &given, PYTHON)("x.py", &[("TMPDIR", "/t".into())], 300.0)
-                .expect("a run");
+        let run = host_runner(&cx, &tmp.path, &given)("x.py", &[("TMPDIR", "/t".into())], 300.0)
+            .expect("a run");
         // Red when a member sees what cargo gave this test (CARGO_MANIFEST_DIR), or lacks what it is
         // given.
         assert_eq!(
@@ -2604,39 +2375,6 @@ mod tests {
             (Some(0), "['PSD', 'TMPDIR']\n"),
             "{}",
             run.stderr
-        );
-    }
-
-    #[test]
-    fn python_selftest_determinism_puts_the_interpreter_it_names_first_on_the_path() {
-        let vars = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
-            pairs
-                .iter()
-                .map(|(n, v)| (n.to_string(), v.to_string()))
-                .collect()
-        };
-        // Red when a unit's ~/ is not read as the home its run is given, or is read without one.
-        assert_eq!(
-            interpreter(&vars(&[("HOME", "/h/")]), "~/py/bin/python3"),
-            Ok("/h/py/bin/python3".to_string())
-        );
-        assert_eq!(
-            interpreter(&[], "/usr/bin/python3"),
-            Ok("/usr/bin/python3".to_string())
-        );
-        assert!(interpreter(&vars(&[("HOME", "")]), "~/py/bin/python3").is_err());
-        // Red when a member that starts python3 itself would find another interpreter first.
-        assert_eq!(
-            with_interpreter(vars(&[("HOME", "/h"), ("PATH", "/bin")]), "/py/bin/python3"),
-            vars(&[("HOME", "/h"), ("PATH", "/py/bin:/bin")])
-        );
-        assert_eq!(
-            with_interpreter(vars(&[("HOME", "/h")]), "/py/bin/python3"),
-            vars(&[("HOME", "/h"), ("PATH", "/py/bin")])
-        );
-        assert_eq!(
-            with_interpreter(vars(&[("PATH", "/bin")]), "python3"),
-            vars(&[("PATH", "/bin")])
         );
     }
 
@@ -2694,7 +2432,7 @@ mod tests {
     }
 
     #[test]
-    fn python_selftest_determinism_judges_one_member_as_a_unit_runs_it() {
+    fn python_selftest_determinism_judges_one_member() {
         let tree = member_tree(&[]);
         let report = run_member(&tree.path, &["--member", "scripts/steady.py"]);
         assert_eq!(report.code, 0, "{}{}", report.stdout, report.stderr);
@@ -2724,21 +2462,6 @@ mod tests {
         let report = run_member(&tree.path, &["--member", "scripts/plain.py"]);
         assert_eq!(report.code, 1);
         assert!(report.stderr.contains("is no member"), "{}", report.stderr);
-        // Red when an interpreter the machine lacks is a finding: another machine may have it.
-        let report = run_member(
-            &tree.path,
-            &[
-                "--member",
-                "scripts/steady.py",
-                "--python",
-                "/nonexistent/bin/python3",
-            ],
-        );
-        assert_eq!(
-            report.code, UNMEASURED,
-            "{}{}",
-            report.stdout, report.stderr
-        );
     }
 
     #[test]
@@ -2767,7 +2490,7 @@ mod tests {
             "python-selftest-determinism: 3 member(s), 1 with a row\n\
              python-selftest-determinism: ok\n"
         );
-        // Red when a row of no member passes the table's own unit.
+        // Red when a row of no member passes.
         let tree = member_tree(&["scripts/plain.py"]);
         let report = run_member(&tree.path, &["--table"]);
         assert_eq!(report.code, 1);
@@ -2777,149 +2500,6 @@ mod tests {
                 .contains("`scripts/plain.py` has a row but is not"),
             "{}",
             report.stderr
-        );
-    }
-    #[test]
-    fn python_selftest_determinism_names_a_unit_by_its_member() {
-        // Red when a member's unit name holds a `/`, or two members could share one.
-        assert_eq!(unit_name("scripts/a.py").as_deref(), Some("C0det:a.py"));
-        assert_eq!(
-            unit_name("scripts/lib/b-c_d.py").as_deref(),
-            Some("C0det:lib:b-c_d.py")
-        );
-        // Red when a name bx refuses is given: a character outside its set, a path with a `:`,
-        // a name past its length, a path outside the population.
-        assert_eq!(unit_name("scripts/a b.py"), None);
-        assert_eq!(unit_name("scripts/a:b.py"), None);
-        assert_eq!(unit_name(&format!("scripts/{}.py", "x".repeat(130))), None);
-        assert_eq!(unit_name("tools/a.py"), None);
-        // Red when the interpreter a unit names is not the pin's, at the place bx keeps it.
-        assert_eq!(
-            unit_python("{\"python\": {\"version\": \"3.99.1\", \"url\": \"u\"}}"),
-            Ok("~/.local/python/3.99.1/bin/python3".to_string())
-        );
-        assert!(unit_python("{\"python\": {\"version\": \"latest\"}}").is_err());
-        assert!(unit_python("{}").is_err());
-        assert!(unit_python("not json").is_err());
-    }
-
-    #[test]
-    fn python_selftest_determinism_gives_a_unit_to_each_member_and_the_table() {
-        let fx = wz_corpus::scratch::Fixture::new();
-        let selftest =
-            |body: &str| format!("import sys\n\nif \"--selftest\" in sys.argv:\n    {body}\n");
-        let reads = selftest("print(open(\"docs/notes.md\").read())");
-        let runs_a_lane = selftest("import subprocess; subprocess.run([\"bash\", \"scripts/run-ci.sh\", \"--layer\", \"A\"])");
-        let steady = selftest("print(\"one\")");
-        let table = format!("{}\n", HEADER.join("\t"));
-        fx.commit(
-            &[
-                ("scripts/run-ci.sh", Some("#!/usr/bin/env bash\n")),
-                (".github/workflows/ci.yml", Some("name: ci\n")),
-                (
-                    PYTHON_PIN,
-                    Some("{\"python\": {\"version\": \"3.99.1\"}}\n"),
-                ),
-                (TABLE, Some(table.as_str())),
-                ("docs/notes.md", Some("notes\n")),
-                ("docs/other.md", Some("other\n")),
-                ("scripts/a.py", Some(reads.as_str())),
-                ("scripts/lib/b.py", Some(steady.as_str())),
-                ("scripts/runs.py", Some(runs_a_lane.as_str())),
-            ],
-            &[],
-        );
-        let report = run_member(fx.root(), &["--units"]);
-        assert_eq!(report.code, 0, "{}{}", report.stdout, report.stderr);
-        let units: Vec<Value> = report
-            .stdout
-            .lines()
-            .map(|line| serde_json::from_str(line).expect("a unit"))
-            .collect();
-        let names: Vec<&str> = units.iter().map(|u| u["name"].as_str().unwrap()).collect();
-        // Red when a member has no unit, or the table's judgement is no unit of its own.
-        assert_eq!(
-            names,
-            [
-                "C0det:table",
-                "C0det:a.py",
-                "C0det:lib:b.py",
-                "C0det:runs.py"
-            ]
-        );
-        let words = |unit: &Value, key: &str| -> Vec<String> {
-            unit[key]
-                .as_array()
-                .unwrap_or(&Vec::new())
-                .iter()
-                .map(|w| w.as_str().unwrap().to_string())
-                .collect()
-        };
-        assert_eq!(
-            words(&units[0], "argv"),
-            [
-                "products/wz-verify",
-                "--root",
-                ".",
-                "python_selftest_determinism",
-                "--table"
-            ]
-        );
-        // Red when a unit does not run its member alone by the pinned interpreter through the
-        // product, or is not kept.
-        assert_eq!(
-            words(&units[1], "argv"),
-            [
-                "products/wz-verify",
-                "--root",
-                ".",
-                "python_selftest_determinism",
-                "--member",
-                "scripts/a.py",
-                "--python",
-                "~/.local/python/3.99.1/bin/python3"
-            ]
-        );
-        assert_eq!(units[1]["cache"], json!(true));
-        assert_eq!(words(&units[1], "uses"), ["wz-verify"]);
-        // Red when a unit is keyed by where the caller's account keeps things, or by a variable
-        // bx gives every run differently.
-        assert_eq!(words(&units[1], "env"), ["LANG", "LANGUAGE", "TZ"]);
-        assert_eq!(words(&units[0], "env"), ["LANG", "LANGUAGE", "TZ"]);
-        assert_eq!(words(&units[1], "tools"), ["python3"]);
-        // Red when what a member reads, its own text or the table is not an input, or what it
-        // does not read is one.
-        let inputs = words(&units[1], "inputs");
-        for read in ["scripts/a.py", "docs/notes.md", TABLE] {
-            assert!(inputs.iter().any(|p| p == read), "{read} not in {inputs:?}");
-        }
-        assert!(!inputs.iter().any(|p| p == "docs/other.md"), "{inputs:?}");
-        assert!(!words(&units[2], "inputs")
-            .iter()
-            .any(|p| p == "docs/notes.md"));
-        // Red when a member whose reads cannot be listed is kept, or is not named for it.
-        assert_eq!(units[3]["cache"], json!(false));
-        assert!(units[3].get("inputs").is_none());
-        assert!(
-            report.stderr.contains("scripts/runs.py runs every time: "),
-            "{}",
-            report.stderr
-        );
-        // Red when the units are read at the commit and not in the work tree: a read a change not
-        // committed adds is an input.
-        let reads_other = selftest("print(open(\"docs/other.md\").read())");
-        std::fs::write(fx.root().join("scripts/lib/b.py"), reads_other).expect("a change");
-        let report = run_member(fx.root(), &["--units"]);
-        assert_eq!(report.code, 0, "{}{}", report.stdout, report.stderr);
-        let b: Value = report
-            .stdout
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).expect("a unit"))
-            .find(|u| u["name"] == "C0det:lib:b.py")
-            .expect("the unit of b.py");
-        assert!(
-            words(&b, "inputs").iter().any(|p| p == "docs/other.md"),
-            "{b}"
         );
     }
 }

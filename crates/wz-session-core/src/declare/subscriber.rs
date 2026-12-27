@@ -76,12 +76,6 @@ pub struct PublisherCriterion {
     /// The publisher's `allowed_destination`: which halves of the verdict
     /// it admits at all.
     pub locality: crate::locality::Locality,
-    /// Whether the session's own subscribers count whatever origin each accepts, as zenoh's
-    /// session counts them (`zenoh/src/api/session.rs` @ `fn matching_status_local`), and
-    /// not only those that hear the session itself, as zenoh-pico does. Kept only where a half
-    /// is shared: the engine of the C sessions answers both ABIs over one half.
-    #[cfg(feature = "shared-application-half")]
-    pub local_any_origin: bool,
     /// Whether the session's own subscribers count at all: the session's `local-subscriber`
     /// policy, under which its own put reaches them. Off, as in zenoh-pico's default build, the
     /// verdict is its peers' alone, whatever the publisher's destination admits.
@@ -101,17 +95,8 @@ impl PublisherCriterion {
         Ok(Self {
             keyexpr: super::criterion_key(keyexpr)?,
             locality,
-            #[cfg(feature = "shared-application-half")]
-            local_any_origin: false,
             counts_own: true,
         })
-    }
-
-    /// This criterion with [`Self::local_any_origin`] set as `any_origin` says.
-    #[cfg(feature = "shared-application-half")]
-    pub fn with_local_any_origin(mut self, any_origin: bool) -> Self {
-        self.local_any_origin = any_origin;
-        self
     }
 
     /// This criterion with [`Self::counts_own`] set as `counts` says.
@@ -128,10 +113,6 @@ impl PublisherCriterion {
     pub fn matches_local<T: crate::pubsub::LocalSubscribers>(&self, tables: &T) -> bool {
         if !self.counts_own || !self.locality.allows_local() {
             return false;
-        }
-        #[cfg(feature = "shared-application-half")]
-        if self.local_any_origin {
-            return tables.has_local_matching_any_origin(self.keyexpr.as_str());
         }
         tables.has_local_matching(self.keyexpr.as_str())
     }
@@ -230,17 +211,6 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteSubscribers<P>> {
     pub fn iter_declared(self) -> impl Iterator<Item = (u64, &'v str)> + 'v {
         let (table, keys) = self.parts();
         table.iter_declared(keys)
-    }
-
-    /// [`Self::iter_declared`] with the key of the session's key arena each key is the whole text
-    /// of, when its row keeps it there ([`crate::bounded::KeyBacking::held`]): what a holder that
-    /// reads the key past the call holds a count of rather than copy it.
-    #[cfg(feature = "storage-profile")]
-    pub fn iter_declared_held(
-        self,
-    ) -> impl Iterator<Item = (u64, &'v str, Option<&'v crate::key_arena::KeyRef>)> + 'v {
-        let (table, keys) = self.parts();
-        table.iter_declared_held(keys)
     }
 
     /// How many `DeclSubscriber` this peer's table refused: for a NEW id because it was full
@@ -369,17 +339,6 @@ impl<P: Storage> RemoteSubscribers<P> {
         keys: &'a P::Keys,
     ) -> impl Iterator<Item = (u64, &'a str)> + 'a {
         self.0.iter_declared(keys, KIND)
-    }
-
-    /// [`Self::iter_declared`] with the key of the session's key arena each key is the whole text
-    /// of, when its row keeps it there ([`crate::bounded::KeyBacking::held`]): what a holder that
-    /// reads the key past the call holds a count of rather than copy it.
-    #[cfg(feature = "storage-profile")]
-    pub(crate) fn iter_declared_held<'a>(
-        &'a self,
-        keys: &'a P::Keys,
-    ) -> impl Iterator<Item = (u64, &'a str, Option<&'a crate::key_arena::KeyRef>)> + 'a {
-        self.0.iter_declared_held(keys, KIND)
     }
 
     /// Hold the peer's table to the `MAX_REMOTE_DECLS` the creator of the session's tables
@@ -597,34 +556,6 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteSubscriberRegistry<D, U, P> {
     /// counters by name.
     pub fn peer(&self) -> crate::table_view::TableView<'_, RemoteSubscribers<P>> {
         crate::table_view::TableView::new(self.peer.kind(), &self.keys)
-    }
-
-    /// The two halves apart: the application's `RemoteSubscriberTable<D, U, P>` and the peer's `RemoteSubscribers<P>`, for a caller
-    /// that hands the second to a method of the first, as a session whose application half is
-    /// shared with other faces must.
-    pub fn split_mut(
-        &mut self,
-    ) -> (
-        &mut RemoteSubscriberTable<D, U, P>,
-        crate::table_view::TableViewMut<'_, RemoteSubscribers<P>>,
-    ) {
-        (
-            &mut self.table,
-            crate::table_view::TableViewMut::new(self.peer.kind_mut(), &self.keys),
-        )
-    }
-
-    /// The two halves apart, to read ([`Self::split_mut`]).
-    pub fn split(
-        &self,
-    ) -> (
-        &RemoteSubscriberTable<D, U, P>,
-        crate::table_view::TableView<'_, RemoteSubscribers<P>>,
-    ) {
-        (
-            &self.table,
-            crate::table_view::TableView::new(self.peer.kind(), &self.keys),
-        )
     }
 
     /// [`RemoteSubscribers::limit_to`] for this registry's peer.
@@ -1124,7 +1055,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
     /// One Declare lent where its frame lies, through this kind's table with the session's own half
     /// of every kind's verdict: what a dispatch that tells the record's kind hands a Declare to.
     /// Whether it moved what the session reads the peer's declarations for, its rows read against
-    /// `watches`.
+    /// `watches`, and whether they refused it.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn dispatch_record_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
@@ -1133,7 +1064,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteSubscriber
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local: super::remote::LocalMatch<'_>,
         watches: crate::declare::remote::Watches<'_>,
-    ) -> bool {
+    ) -> super::remote::DeclareCame {
         let (peer, lent) = peer.into_lent();
         let keys = lent.keys();
         self.0.dispatch_record_of_kind(
@@ -1605,62 +1536,6 @@ mod tests {
         assert_eq!(table.matching_listener_len(), 1);
         assert!(table.undeclare_matching_listener(id));
         assert_eq!(table.matching_listener_len(), 0);
-    }
-
-    /// One table's watch over two peers matches while either declares a subscriber for it: the
-    /// first peer's withdrawal, while the second still declares one, tells the listener nothing,
-    /// and the second's tells it `false`. Red on a watch whose one verdict is re-judged against
-    /// whichever peer's declaration arrived last.
-    #[cfg(all(feature = "session-matching", feature = "shared-application-half"))]
-    #[test]
-    fn a_watch_over_two_peers_matches_while_either_declares() {
-        let keys = crate::bounded::InlineKeys;
-        let mut table: RemoteSubscriberTable<
-            crate::decl_sink::BoxedDeclSink,
-            crate::decl_sink::BoxedUndeclSink,
-        > = RemoteSubscriberTable::default();
-        let mut first: RemoteDeclPeer = RemoteDeclPeer::default();
-        let mut second: RemoteDeclPeer = RemoteDeclPeer::default();
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let log_cb = log.clone();
-        table
-            .declare_matching_listener(
-                crate::table_view::TableView::new(first.kind(), &keys),
-                "home/temp",
-                crate::declare::matching::BoxedMatchingSink::new(move |matching| {
-                    log_cb.lock().unwrap().push(matching);
-                }),
-            )
-            .expect("a short key");
-        let declare =
-            DeclareOwnedVariant::CodecZenohDeclSubscriber(decl_subscriber(1, 0, Some("home/temp")));
-        let undeclare = DeclareOwnedVariant::CodecZenohUndeclSubscriber(undecl_subscriber(1));
-        table.dispatch_declare(
-            crate::table_view::TableViewMut::new(first.kind_mut(), &keys),
-            &declare,
-            &HashMap::new(),
-        );
-        table.dispatch_declare(
-            crate::table_view::TableViewMut::new(second.kind_mut(), &keys),
-            &declare,
-            &HashMap::new(),
-        );
-        table.dispatch_declare(
-            crate::table_view::TableViewMut::new(first.kind_mut(), &keys),
-            &undeclare,
-            &HashMap::new(),
-        );
-        assert_eq!(
-            *log.lock().unwrap(),
-            vec![true],
-            "the second peer still declares one"
-        );
-        table.dispatch_declare(
-            crate::table_view::TableViewMut::new(second.kind_mut(), &keys),
-            &undeclare,
-            &HashMap::new(),
-        );
-        assert_eq!(*log.lock().unwrap(), vec![true, false]);
     }
 
     /// A criterion holds its keyexpr in place: a key of the bound is held, one byte more is

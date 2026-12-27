@@ -45,5 +45,8 @@ wz-cdylib-build = { path = "../wz-cdylib-build" }
 # The long version the plugin states, asked of git as upstream's plugins ask it.
 wz-codegen-build = { path = "../wz-codegen-build" }
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

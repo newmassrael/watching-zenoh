@@ -67,6 +67,8 @@ struct Told {
     unstreamed: AtomicUsize,
     /// Where the last link leads.
     dst: Mutex<Option<String>>,
+    /// How often the closure's `drop(context)` ran.
+    let_go: AtomicUsize,
 }
 
 /// A closure's context, which lives as long as the test's process.
@@ -175,7 +177,12 @@ fn listen_transports(
     // SAFETY: the closure and the listener are locals handed on; the context is 'static.
     unsafe {
         let mut closure: z_owned_closure_transport_event_t = std::mem::zeroed();
-        z_closure_transport_event(&mut closure, Some(on_transport_event), None, context(told));
+        z_closure_transport_event(
+            &mut closure,
+            Some(on_transport_event),
+            Some(on_let_go),
+            context(told),
+        );
         let mut listener: z_owned_transport_events_listener_t = std::mem::zeroed();
         assert_eq!(
             z_declare_transport_events_listener(
@@ -195,6 +202,14 @@ fn listen_transports(
     }
 }
 
+/// The `drop(context)` of a listener's closure.
+unsafe extern "C" fn on_let_go(context: *mut c_void) {
+    // SAFETY: the context is a `Told` of the test's, which is never freed.
+    unsafe { &*(context as *const Told) }
+        .let_go
+        .fetch_add(1, SeqCst);
+}
+
 /// A listener of `session`'s links, telling `told` none that stands already.
 fn listen_links(
     session: &z_owned_session_t,
@@ -203,7 +218,12 @@ fn listen_links(
     // SAFETY: as `listen_transports`; null options are the defaults.
     unsafe {
         let mut closure: z_owned_closure_link_event_t = std::mem::zeroed();
-        z_closure_link_event(&mut closure, Some(on_link_event), None, context(told));
+        z_closure_link_event(
+            &mut closure,
+            Some(on_link_event),
+            Some(on_let_go),
+            context(told),
+        );
         let mut listener: z_owned_link_events_listener_t = std::mem::zeroed();
         assert_eq!(
             z_declare_link_events_listener(
@@ -314,19 +334,23 @@ fn lists(session: &z_owned_session_t) -> Lists {
 
 /// A peer that dials the listener of `world`, up and at rest, and its id.
 fn dials(world: &Arc<World>) -> (Node, Zid) {
-    let peer = world.opened(
-        &[
-            ("mode", "\"peer\"".to_owned()),
-            ("listen/endpoints", format!("[\"{}\"]", World::locator(1))),
-            ("connect/endpoints", format!("[\"{}\"]", World::locator(0))),
-        ],
-        "the peer that dials opens",
-    );
+    let listen = ("listen/endpoints", format!("[\"{}\"]", World::locator(1)));
+    dials_as(world, "peer", Some(listen))
+}
+
+/// A session of `mode` that dials the listener of `world`, up and at rest, and its id.
+fn dials_as(world: &Arc<World>, mode: &str, listen: Option<(&'static str, String)>) -> (Node, Zid) {
+    let mut entries = vec![
+        ("mode", format!("\"{mode}\"")),
+        ("connect/endpoints", format!("[\"{}\"]", World::locator(0))),
+    ];
+    entries.extend(listen);
+    let dialler = world.opened(&entries, "the session that dials opens");
     world.turns_to_rest();
     // SAFETY: the session is a live one of the test's.
-    let zid = unsafe { z_info_zid(z_session_loan(&*peer)) }.id;
+    let zid = unsafe { z_info_zid(z_session_loan(&*dialler)) }.id;
     assert_ne!(zid, Zid::default(), "a session has an id");
-    (peer, zid)
+    (dialler, zid)
 }
 
 /// A peer that dials is told once to the listener's transport listener and once to its link
@@ -370,6 +394,27 @@ fn a_peer_that_comes_and_goes_is_told_once_each_way() {
         undeclare_links(of_links);
         world.end([listener, peer]);
     }
+}
+
+/// A listener's closure stands while the listener does and is let go of once, by the undeclaration,
+/// so a program that frees its context in the closure's `drop` is told when it may. Turned red by a
+/// listener that keeps its closure's three words and no owner of them, whose `drop` nothing runs.
+#[test]
+fn an_undeclared_listener_lets_its_closure_go_once() {
+    let world = World::new();
+    let session = listens(&world, None);
+    let (transports, links) = (told(), told());
+    let of_transports = listen_transports(&session, transports, false);
+    let of_links = listen_links(&session, links);
+    world.turns_to_rest();
+    let let_go = || (transports.let_go.load(SeqCst), links.let_go.load(SeqCst));
+    assert_eq!(let_go(), (0, 0), "both listeners stand");
+    undeclare_transports(of_transports);
+    assert_eq!(let_go(), (1, 0), "the transports' listener is gone");
+    undeclare_links(of_links);
+    assert_eq!(let_go(), (1, 1), "the links' listener is gone");
+    world.end([session]);
+    assert_eq!(let_go(), (1, 1), "let go of once");
 }
 
 /// A listener declared with its history is told the standing transport within the declaration, and
@@ -423,6 +468,23 @@ fn a_session_lists_the_peer_that_stands_and_nobody_else() {
         world.turns_to_rest();
         nobody("after the peer left");
         world.end([listener, peer]);
+    }
+}
+
+/// A client that dialled the listener is a transport of it and in neither its peers nor its
+/// routers. Turned red by a peers' list of every node that is no router.
+#[test]
+fn a_client_is_listed_as_a_transport_and_as_no_peer() {
+    for &(which, gateway) in LISTENERS {
+        let world = World::new();
+        let listener = listens(&world, gateway);
+        let (client, zid) = dials_as(&world, "client", None);
+        let listed = lists(&listener);
+        assert_eq!(listed.transports.came.read(), (1, Some(zid)), "{which}");
+        for told in [listed.peers, listed.routers] {
+            assert_eq!(told.came.read(), (0, None), "{which}");
+        }
+        world.end([listener, client]);
     }
 }
 

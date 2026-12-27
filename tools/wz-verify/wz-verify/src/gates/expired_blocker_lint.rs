@@ -40,11 +40,7 @@ pub const READS: Reads = Reads {
 };
 
 /// The crates whose comments this walks.
-const CRATES: [&str; 3] = [
-    "crates/wz-capi-c/src",
-    "crates/wz-capi-pico/src",
-    "crates/wz-capi-core/src",
-];
+const CRATES: [&str; 2] = ["crates/wz-capi-c/src", "crates/wz-capi-pico/src"];
 
 /// The identifier, in backticks, possibly with a trailing `*` wildcard.
 macro_rules! ident {
@@ -196,11 +192,7 @@ fn run(corpus: &Corpus) -> Report {
     let mut findings = Vec::new();
     let mut scanned = 0;
     for crate_dir in CRATES {
-        if !corpus
-            .files()
-            .iter()
-            .any(|f| f.path().starts_with(&format!("{crate_dir}/")))
-        {
+        if !corpus.holds_under(crate_dir) {
             return Report::refused(format!(
                 "expired-blocker: {crate_dir} is missing \u{2014} the lint cannot report green on a \
                  tree it did not read"
@@ -345,12 +337,11 @@ mod tests {
         let corpus = Corpus::in_memory([
             ("crates/wz-capi-c/src/lib.rs", "fn a() {}\n"),
             ("crates/wz-capi-pico/src/lib.rs", "fn a() {}\n"),
-            ("crates/wz-capi-core/src/lib.rs", "fn a() {}\n"),
-            ("crates/wz-capi-core/src/b.rs", "fn b() {}\n"),
+            ("crates/wz-capi-pico/src/b.rs", "fn b() {}\n"),
         ]);
         assert_eq!(
             run(&corpus).stdout,
-            "expired-blocker lint: 4 file(s), 0 expired blocker(s)\n"
+            "expired-blocker lint: 3 file(s), 0 expired blocker(s)\n"
         );
     }
 }

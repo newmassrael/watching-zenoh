@@ -79,6 +79,7 @@ zenoh = { path = "../wz-zenoh", default-features = false, features = [
     "unstable",
 ] }
 wz-host-test-support = { path = "../wz-host-test-support" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 # The tests whose subject is the host itself, a program run as a process of its own, as one
 # executable named after the crate: a run of several packages prints a test by its executable's name

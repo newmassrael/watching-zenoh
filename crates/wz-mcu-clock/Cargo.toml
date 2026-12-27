@@ -43,6 +43,7 @@ critical-section = { version = "1" }
 [dev-dependencies]
 # Host unit tests supply the same mutual exclusion through the std backend.
 critical-section = { version = "1", features = ["std"] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

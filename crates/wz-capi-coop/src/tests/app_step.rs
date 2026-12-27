@@ -39,6 +39,10 @@ use super::sim::{SeededEntropy, SetClock, Sim};
 use super::{app_links, client_config, config_zid, AppLinks};
 use crate::{CoopConfig, CoopLinks, EngineHold, Session};
 
+// What a session sends on a datagram link whose program's stack is full.
+#[cfg(feature = "udp-listen")]
+mod datagrams;
+
 /// The seed of the sessions' entropy, which no test here reads.
 const SEED: u64 = 0x5eed_57e9;
 
@@ -92,12 +96,13 @@ struct Net {
 impl Net {
     /// The far end of the dial `link` of `session`, accepted on the port of the session that
     /// listens: whether that session took it.
-    fn joins(&self, session: usize, link: LinkHandle) -> bool {
+    fn joins(&self, session: usize, link: LinkHandle, kind: AppLinkKind) -> bool {
         let port = self.port.lock().unwrap().expect("the session listens");
-        let Ok(accepted) = self
-            .transport(SUBJECT)
-            .accepted(port, "tcp/198.51.100.3:50000")
-        else {
+        let from = match kind {
+            AppLinkKind::Datagram => "udp/198.51.100.3:50000",
+            _ => "tcp/198.51.100.3:50000",
+        };
+        let Ok(accepted) = self.transport(SUBJECT).accepted(port, from) else {
             return false;
         };
         let mut far = self.far.lock().unwrap();
@@ -186,6 +191,7 @@ impl Net {
 
     /// Take `writes` more writes of `session`'s, and none past them, as a full socket takes none.
     #[cfg(any(
+        feature = "udp-listen",
         all(feature = "query", wz_owes_answers),
         all(feature = "reassembly-router", not(feature = "grow-with-peers"))
     ))]
@@ -195,6 +201,7 @@ impl Net {
 
     /// Take every write of `session`'s again, and say so of each of its links.
     #[cfg(any(
+        feature = "udp-listen",
         all(feature = "query", wz_owes_answers),
         all(feature = "reassembly-router", not(feature = "grow-with-peers"))
     ))]
@@ -232,17 +239,17 @@ impl AppPort for End {
     fn open(&self, link: LinkHandle, kind: AppLinkKind, _locator: &str) -> ProgramOpen {
         let Self(net, session) = self;
         match kind {
-            AppLinkKind::StreamListen => {
+            AppLinkKind::StreamListen | AppLinkKind::DatagramListen => {
                 *net.port.lock().unwrap() = Some(link);
                 ProgramOpen::Up
             }
-            AppLinkKind::StreamDial => {
+            AppLinkKind::StreamDial | AppLinkKind::Datagram => {
                 let mut late = net.late.lock().unwrap();
                 if late.0 {
                     late.1 = Some((*session, link));
                     return ProgramOpen::Pending;
                 }
-                if net.joins(*session, link) {
+                if net.joins(*session, link, kind) {
                     ProgramOpen::Up
                 } else {
                     ProgramOpen::Refused
@@ -325,7 +332,7 @@ impl Driven {
         use crate::open_source::OpenSource;
         let transport = net.joined_by();
         let storage = crate::arena::OpenStorage {
-            memory: &crate::arena::AllocatorMemory,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
             plan: crate::arena::PlanFrom::config(),
         };
         let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
@@ -415,6 +422,8 @@ impl Drop for Driven {
 /// The session a test reports on and the peers that dialled it, every link up and every session at
 /// rest.
 struct World {
+    /// Where the session reported on listens.
+    at: &'static str,
     net: Arc<Net>,
     subject: Driven,
     peers: Vec<Driven>,
@@ -463,11 +472,36 @@ impl World {
 
     /// As [`Self::with_room`], the reads of the session reported on bounded at `idle_wait_ms`.
     fn of(
-        [peers, room]: [usize; 2],
+        peers_and_room: [usize; 2],
         limits: SessionLimits,
         policy: SessionPolicy,
         owner_waits: bool,
         moves: impl Fn() -> Option<crate::ClockMovesWord>,
+        idle_wait_ms: u32,
+    ) -> Self {
+        let mut world = Self::listening(
+            AT,
+            peers_and_room[1],
+            limits,
+            policy,
+            owner_waits,
+            moves(),
+            idle_wait_ms,
+        );
+        for _ in 0..peers_and_room[0] {
+            world.joins(moves());
+        }
+        world
+    }
+
+    /// The session reported on alone, listening at `at` with room for `room` peers.
+    fn listening(
+        at: &'static str,
+        room: usize,
+        limits: SessionLimits,
+        policy: SessionPolicy,
+        owner_waits: bool,
+        clock_moves: Option<crate::ClockMovesWord>,
         idle_wait_ms: u32,
     ) -> Self {
         let sim = Sim::new(SEED);
@@ -480,26 +514,23 @@ impl World {
                     whatami: WhatAmI::Peer,
                     zid: config_zid(0xa0),
                     max_faces: room + 1,
-                    clock_moves: moves(),
+                    clock_moves,
                     idle_wait_ms,
                     ..config
                 })
                 .under(limits)
-                .listen([AT]),
+                .listen([at]),
             policy,
             owner_waits,
         );
-        let mut world = Self {
+        Self {
+            at,
             net,
             subject,
             peers: Vec::new(),
             clock: sim.clock(),
             sim,
-        };
-        for _ in 0..peers {
-            world.joins(moves());
         }
-        world
     }
 
     /// One more peer dials the session reported on, whose link comes up.
@@ -524,7 +555,7 @@ impl World {
                     clock_moves,
                     ..config
                 })
-                .dial([AT]),
+                .dial([self.at]),
             SessionPolicy::defaults(),
             true,
         ));
@@ -750,10 +781,10 @@ fn a_link_whose_read_stopped_is_not_due_at_once_for_what_its_queue_holds() {
 
 /// A query over a link that reads into a buffer of the pool the session's links share is one unit
 /// of the link's receive: the buffer it lies in stays the link's until the query is handed, and it
-/// is not lent again. The buffer then goes back: the other link of a pool of one reads its put. The
-/// CONTROL is that put, a unit of its own. Turned red by a link that does not leave a datagram read
-/// to its end (`StreamFlow::leave_lent`), which lends each query twice, and by a walk that does not
-/// let go of it (`FaceRx::let_go`), whose other link reads nothing again.
+/// is not read again. The buffer then goes back: the other link of a pool of one reads its put. The
+/// CONTROL is that put, a unit of its own. Turned red by a take that keeps a unit it read to its end
+/// (`InputTurn::ends_datagram`), which reads each query twice, and by a link that does not let go of
+/// the unit's buffer (`StreamFlow::unit_over`), whose other link reads nothing again.
 #[cfg(all(feature = "query", feature = "queryable"))]
 #[test]
 fn a_query_over_a_link_of_a_shared_pool_is_read_once() {
@@ -867,7 +898,7 @@ fn answers(
     engine.reply_query(
         row,
         KEY,
-        &AnswerParts::keyed(KEY, payload).into(),
+        &(&AnswerParts::keyed(KEY, payload)).into(),
         ReplyFrom::default(),
     )
 }
@@ -1328,9 +1359,9 @@ fn counted(session: &Driven, steps: usize) -> ([usize; 3], u32) {
 /// row, whether the session dialled or listens, and reports the due a report read off every row
 /// reports. The one that reads what was brought between two such steps gathers none either, and
 /// hands it out. The CONTROLs are the rows that step walks and a due that is neither now nor never.
-/// Turned red by a step that gathers its wait to find nothing (`Session::step_asks` left out, or
-/// answering `Asked::Untold`), by one that reads no mark of its links, whose sample never comes, and
-/// by one that leaves a due of the rows out of what it reports.
+/// Turned red by a step that gathers its wait to find nothing (`Session::look_stands` left out), by
+/// one that reads no mark of its links, whose sample never comes, and by one that leaves a due of
+/// the rows out of what it reports.
 #[test]
 fn a_step_with_nothing_to_do_gathers_no_wait_and_misses_nothing_brought_between_two() {
     const STEPS: usize = 50;
@@ -1526,7 +1557,7 @@ fn a_declaration_the_link_left_is_counted_and_one_it_took_is_not() {
 /// A step after one that found nothing ends with nothing asked of the rows or of the links' stack,
 /// whether the session dialled or listens, and the one after a put hands the sample out and leaves
 /// what the steps after it end by. The CONTROL is the sample. Turned red by a look kept nowhere, by a
-/// step that asks no mark of its links (`Session::stands_quiet`), whose sample never comes, and by a
+/// step that asks no mark of its links (`Session::door`), whose sample never comes, and by a
 /// turning step that leaves no look.
 #[test]
 fn a_short_step_finds_what_came_since_the_last() {
@@ -1545,9 +1576,12 @@ fn a_short_step_finds_what_came_since_the_last() {
             Some(&sample),
             "CONTROL: the step hands it out"
         );
+        // A link whose stack may keep a timer rests by no word of its row, so the step after its
+        // turn looks.
+        let looks = usize::from(cfg!(wz_runtime_link_steps));
         assert_eq!(
             short(&world.subject, STEPS),
-            [STEPS, 0],
+            [STEPS - looks, looks],
             "the steps after sample {sample}"
         );
     }
@@ -1579,7 +1613,7 @@ fn read_ends(session: &Driven, reads: usize) -> [usize; 3] {
 /// a sample did, which it hands out. The CONTROL is the sample. Turned red by a read that takes its
 /// bound from its caller alone (`Session::read_for_program`), which gathers a wait each time. A
 /// build whose stacks keep a timer of their own marks no link.
-#[cfg(not(feature = "quic"))]
+#[cfg(not(wz_runtime_link_steps))]
 #[test]
 fn a_read_of_a_session_that_waits_for_nothing_ends_as_a_step_does() {
     const READS: usize = 50;
@@ -1696,14 +1730,14 @@ fn a_step_inside_the_callback_of_the_sessions_own_put_reads_nothing() {
 
 /// The steps of `session` that turned the rows their door found marked, and those that asked its
 /// links' stack.
-#[cfg(not(feature = "quic"))]
+#[cfg(not(wz_runtime_link_steps))]
 fn turned_or_asked(session: &Driven) -> [usize; 2] {
     let takes = &session.engine.takes;
     [&takes.marked_turns, &takes.links_asked].map(|count| count.load(Ordering::SeqCst))
 }
 
 /// The steps of `session` that read a link's session for what its row tells of it.
-#[cfg(not(feature = "quic"))]
+#[cfg(not(wz_runtime_link_steps))]
 fn sessions_read(session: &Driven) -> usize {
     session.engine.takes.sessions_read.load(Ordering::SeqCst)
 }
@@ -1711,13 +1745,13 @@ fn sessions_read(session: &Driven) -> usize {
 /// Once a look asked each link, a step that hands a sample out turns its link's row with no look
 /// before or after, and with nothing read of its session, until a link comes: the next look names
 /// it too, and its samples are handed out the same. The CONTROLs are the samples, and the sessions
-/// the later link's handshake had read. Turned red by a step that looks again before its turn or
-/// after it (`Session::turn_marked`), by bits kept past a wait gathered anew
+/// the later link's handshake had read. Turned red by a step that looks again before its turn
+/// (`Session::rows_named`) or after it (`Session::leaves_look`), by bits kept past a wait gathered anew
 /// (`SessionWaits::MARKED` in `Session::seat_wait`), by a look that names no later link, and by a
 /// step that reads a session no mark says moved (`stands` in `DirectFace::tell_facts`). A build
 /// whose stacks keep a timer of their own asks each link at every look, as no row tells of one that
 /// moved.
-#[cfg(not(feature = "quic"))]
+#[cfg(not(wz_runtime_link_steps))]
 #[test]
 fn a_step_that_finds_a_link_marked_turns_its_row_with_no_look() {
     let mut world = World::with_room(
@@ -1742,11 +1776,15 @@ fn a_step_that_finds_a_link_marked_turns_its_row_with_no_look() {
         let after = turned_or_asked(&world.subject);
         let made: [usize; 2] = core::array::from_fn(|at| after[at] - before[at]);
         assert_eq!(made, [1, 0], "sample {sample}");
-        assert_eq!(
-            sessions_read(&world.subject),
-            sessions,
-            "sample {sample} reads no session"
-        );
+        // A build that ends a link by its peer's certificate asks the session for that date at each
+        // step of the row (`Session::walk`).
+        if !cfg!(feature = "link-expiry") {
+            assert_eq!(
+                sessions_read(&world.subject),
+                sessions,
+                "sample {sample} reads no session"
+            );
+        }
         assert_eq!(short(&world.subject, 5), [5, 0], "after sample {sample}");
     };
     let _ = short(&world.subject, 2);
@@ -1771,11 +1809,43 @@ fn a_step_that_finds_a_link_marked_turns_its_row_with_no_look() {
     }
 }
 
+/// A step whose own look finds a link holding input hands it out and leaves its look to the steps
+/// after it: one wait gathered in all, the steps after it end at their door, and the next sample is
+/// handed out by its link's mark, the other link's row not reached. The CONTROLs are the look and
+/// the samples. Turned red by a step that looks again once its rows were turned, by one that leaves
+/// nothing (`Session::leaves_look`), and by a turn by the marks that walks every row
+/// (`Session::pump`).
+#[cfg(all(feature = "push", not(wz_runtime_link_steps)))]
+#[test]
+fn a_step_that_looked_leaves_its_look_past_its_turn() {
+    let world = World::new(2, client_config().limits, SessionPolicy::defaults(), true);
+    let heard = world.subscribed();
+    let _ = short(&world.subject, 2);
+    world.subject.engine.tell_input_held(false);
+    let before = turned_or_asked(&world.subject);
+    world.peers[0].put(&[1]);
+    let (came, next_ms) = counted(&world.subject, 1);
+    assert_eq!(heard.lock().unwrap().last(), Some(&1), "CONTROL: the look");
+    assert_eq!(came[0], 1, "one wait gathered");
+    assert_ne!(next_ms, 0, "nothing is left due at once");
+    assert_eq!(
+        turned_or_asked(&world.subject),
+        [before[0], before[1] + 1],
+        "CONTROL: the step looked"
+    );
+    assert_eq!(short(&world.subject, 5), [5, 0], "after the look");
+    world.peers[1].put(&[2]);
+    let (came, _) = counted(&world.subject, 1);
+    assert_eq!(heard.lock().unwrap().last(), Some(&2), "CONTROL: the mark");
+    assert_eq!((came[0], came[2]), (0, 1), "no wait, and the one row");
+    assert_eq!(turned_or_asked(&world.subject)[0], before[0] + 1);
+}
+
 /// A step whose door found a link marked and a connection waiting on its port beside it looks for
 /// itself, hands the sample out, and the connection is taken after it. The CONTROL is the step
 /// with the link alone marked. Turned red by a read that turns the marked rows and leaves a port's
-/// mark to nobody (`ReaderOwn::others` in `Session::turn_marked`).
-#[cfg(not(feature = "quic"))]
+/// mark to nobody (`ReaderOwn::others` in `Session::rows_named`).
+#[cfg(not(wz_runtime_link_steps))]
 #[test]
 fn a_step_that_finds_a_port_marked_beside_a_link_looks() {
     let mut world = World::with_room(
@@ -1812,22 +1882,21 @@ fn a_step_that_finds_a_port_marked_beside_a_link_looks() {
 /// A step whose door found a link marked, and which sits only once another step read that link's
 /// end, looks for itself: no row is turned by the old marks, and the steps after it end at the door.
 /// The CONTROL is the same step with nothing between. Turned red by a read that turns rows by what
-/// its door read before another sat (`Session::turn_marked`).
+/// its door read before another sat (`Session::pump_wait`).
 #[cfg(all(
     feature = "query",
     feature = "queryable",
     feature = "threads",
-    not(feature = "quic")
+    not(wz_runtime_link_steps)
 ))]
 #[test]
 fn a_step_that_sits_after_another_read_turns_no_row_by_its_old_marks() {
     // A step bounded at nothing whose seat is taken only after `between` ran, its door having
     // looked before: what another thread's step does beside it.
     fn steps_after(engine: &Engine, between: impl FnOnce()) {
-        let mut at = Default::default();
-        let quiet = engine.stands_quiet(&mut at);
+        let mut at = engine.door();
         between();
-        if !quiet {
+        if !at.is_quiet() {
             let _ = engine.read_direct(0, &mut at);
         }
     }
@@ -1888,7 +1957,7 @@ fn a_short_step_takes_no_seat() {
 
 /// A due a send wrote anew on its link's row, with nothing of the session held, is read by the next
 /// step, which asks everything once, and the steps after it end by that look. Turned red by a step
-/// that reads no due of the rows (`Session::stands_quiet`).
+/// that reads no due of the rows (`Session::door`).
 #[cfg(all(
     feature = "query",
     feature = "queryable",
@@ -1910,7 +1979,7 @@ fn a_short_step_reads_a_due_a_send_brought_forward() {
 
 /// A row whose life is made due beside the seat, though it rested, is turned by the next step.
 /// Turned red by a writer of a row's due that leaves it unsaid (`Session::arm_life` without
-/// `Session::stirred`).
+/// `QuietKept::stir`).
 #[cfg(all(feature = "query", feature = "queryable", feature = "threads"))]
 #[test]
 fn a_short_step_ends_at_a_life_made_due_beside_the_seat() {
@@ -1923,10 +1992,95 @@ fn a_short_step_ends_at_a_life_made_due_beside_the_seat() {
     assert!(came[2] > 0, "the step walks the rows");
 }
 
+/// An end asked of a link with no read told, as a call that lets go of another face's link asks it,
+/// is carried out by the next step. Turned red by an end asked that leaves the row's due word
+/// standing (`DirectEnd::abort` without `due_word::rearm_lent`).
+#[test]
+fn a_short_step_ends_at_a_links_end_asked_with_no_read_told() {
+    let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
+    let dialled = &world.peers[0];
+    let _ = dialled.step();
+    assert_eq!(short(dialled, 2), [2, 0], "CONTROL: nothing moved");
+    dialled.engine.end_dial_unwoken();
+    let (came, _) = counted(dialled, 1);
+    assert!(came[2] > 0, "the step walks the rows");
+}
+
+/// A step after a read task began is refused for the task, and one after the session's close as
+/// closed, though the step before each found nothing to do. Turned red by a task begun
+/// (`Session::begin_run`) or a close that leaves the look of that step standing
+/// (`QuietKept::stir`).
+#[cfg(feature = "threads")]
+#[test]
+fn a_short_step_ends_at_a_read_task_begun_and_at_the_sessions_close() {
+    use wz_capi_port::{SessionDrive, StepRefused};
+    let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
+    let engine = &world.subject.engine;
+    let _ = world.subject.step();
+    assert_eq!(short(&world.subject, 2), [2, 0], "CONTROL: nothing moved");
+    engine.arm_program_reader().expect("the task is armed");
+    assert_eq!(
+        engine.step_reported(0).err(),
+        Some(StepRefused::ReadTaskRuns)
+    );
+    engine
+        .cancel_program_reader()
+        .expect("the task is withdrawn");
+    world
+        .subject
+        .steps_until_not_due("the look after the task's");
+    assert_eq!(short(&world.subject, 2), [2, 0], "CONTROL: nothing moved");
+    SessionDrive::close(&**engine);
+    assert_eq!(engine.step_reported(0).err(), Some(StepRefused::Closed));
+}
+
+/// In the one-lock form a put dropped on a face whose send holds the session is kept for the other
+/// face, and the next step sends it there, though the step before the put found nothing to do.
+/// Turned red by a put kept that leaves the look of that step standing (`Session::hand_off`
+/// without `QuietKept::stir`).
+#[cfg(all(
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    wz_one_lock
+))]
+#[test]
+fn a_short_step_ends_at_a_put_kept_for_another_face() {
+    use wz_session_core::policy::HeldPublishDrop;
+    let mut policy = SessionPolicy::defaults();
+    policy
+        .select_held_publish_drop(HeldPublishDrop::HeldFaces)
+        .expect("the build's domain holds the value");
+    let world = World::new(2, client_config().limits, policy, true);
+    let heard: Vec<_> = world.peers.iter().map(|peer| hears(&peer.engine)).collect();
+    world.settles("the declarations to cross", |_| true);
+    let session = &world.subject.engine;
+    // A put that may be dropped waits in a session its program drives, and is kept for no face.
+    session.driven_by_the_library();
+    assert_eq!(short(&world.subject, 2), [2, 0], "CONTROL: nothing moved");
+    let options = PublishOptions::put()
+        .with_locality(Locality::Remote)
+        .with_congestion_control(wz_session_core::qos::CongestionControl::Drop);
+    let mut put = None;
+    // The put only tries the session it finds held, so the holder's own thread makes it.
+    session.holding_as_a_send_on(0, || {
+        put = Some(session.publish_on_wire_all(KEY, &WireKey::literal(), &[7], &options));
+    });
+    assert_eq!(
+        (put, session.handed_owed()),
+        (Some(Ok(0)), true),
+        "CONTROL: the put is kept"
+    );
+    assert_eq!(short(&world.subject, 1)[0], 0, "the step sends it");
+    world.settles("the put to cross", |_| {
+        heard.iter().any(|each| !each.lock().unwrap().is_empty())
+    });
+}
+
 /// A due that came is served by the step that finds it come, and no step before it walks a row:
 /// steps made a millisecond short of the reported due do nothing, and the one past it turns the
 /// rows. The CONTROL is the due the next report gives, which is later again. Turned red by a step
-/// that asks its links' marks alone (`Session::step_asks` without the rows' dues).
+/// that is over by its links' marks alone (`Session::door` without the rows' dues).
 #[test]
 fn a_step_serves_a_due_once_it_came_and_walks_no_row_before() {
     let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
@@ -1951,8 +2105,9 @@ fn a_step_serves_a_due_once_it_came_and_walks_no_row_before() {
 /// While a dial the program has not answered is under way, a step gathers no wait and walks no row,
 /// and the one after the program answers takes the link. The CONTROLs are the dial asked and the
 /// link down until then. Turned red by a step that gathers its wait anew for the dial's entry
-/// (`SessionWaits::DIALS_NAMED`), and by one that passes the entry over, whose dial is asked only at
-/// its own time, on a clock that stands still here.
+/// (`SessionWaits::DIALS_NAMED`), by one that passes the entry over, whose dial is asked only at its
+/// own time, on a clock that stands still here, and by one that puts the entries anew once the dial is
+/// answered (`Session::rows_named`).
 #[test]
 fn a_step_beside_a_dial_not_answered_gathers_no_wait_and_takes_the_answer() {
     const STEPS: usize = 50;
@@ -1985,7 +2140,10 @@ fn a_step_beside_a_dial_not_answered_gathers_no_wait_and_takes_the_answer() {
     let (came, _) = counted(peer, STEPS);
     assert_eq!(came, [0; 3], "waits, holds and rows in {STEPS} steps");
     assert_eq!(peer.engine.faces_up(), 0, "CONTROL: the link is down");
-    assert!(world.net.joins(session, link), "the far end is taken");
+    assert!(
+        world.net.joins(session, link, AppLinkKind::StreamDial),
+        "the far end is taken"
+    );
     let _ = world
         .net
         .transport(PEER)
@@ -2024,7 +2182,7 @@ mod two_stacks {
     fn open(sim: &Sim, config: Stated, links: EitherLinks<Sockets, Program>) -> EngineHold<Engine> {
         use crate::open_source::OpenSource;
         let storage = crate::arena::OpenStorage {
-            memory: &crate::arena::AllocatorMemory,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
             plan: crate::arena::PlanFrom::config(),
         };
         config
@@ -2126,10 +2284,10 @@ mod two_stacks {
     /// A step with nothing to do of a session over sockets turns no row, reads no socket and does
     /// not ask again what the stack cannot tell, whether it dialled or listens, with one link and
     /// with several. The CONTROL is the put each peer sends after, which the listener's steps read
-    /// off its socket and hand out. Turned red by a stack that cannot tell read as one that holds
-    /// input (`LinkHolds::Untold` read as `LinkHolds::Something` in `Session::step_asks`), whose
-    /// every step reads every socket, by a session that asks at each step (`ReaderOwn::untold`),
-    /// and by a look that leaves the report to read the rows' dues again (`StepRead::left_us`).
+    /// off its socket and hand out. Turned red by a wait that finds what it cannot tell ready,
+    /// whose every step reads every socket, by a session that counts such an entry as asked
+    /// (`Session::entries_marked`), and by a look that leaves the report to read the rows' dues
+    /// again (`StepRead::left_us`).
     #[test]
     fn an_idle_step_over_sockets_turns_no_row_and_reads_no_socket() {
         for faces in [1_u8, 4] {
@@ -2206,7 +2364,7 @@ mod two_stacks {
     /// Every session that dials a listener at the same time becomes a face of it, up to as many as
     /// it holds, whether it takes one handshake at once, some or all of them, with the clock
     /// standing still and with time passing between the steps. Turned red by a step that answers
-    /// it has nothing to do while a connection waits on its port (`Session::step_asks`).
+    /// it has nothing to do while a connection waits on its port (`Session::look_stands`).
     #[test]
     fn as_many_as_a_listener_holds_attach_when_they_dial_at_once() {
         for faces in [2_u8, 9, 10] {
@@ -2328,5 +2486,102 @@ mod two_stacks {
         }
         drop(near);
         transport.release_drive(this_thread());
+    }
+}
+
+/// A read asked for one unit takes one batch of one link: a batch lying behind it in the link, and
+/// another link's, are left to the reads after it, each handed once, and a read of none left says
+/// so. CONTROL: a whole read takes every link's. Turned red by a link's row read after the read took
+/// its unit (`Took::full`), or by a look that stands past the input left (`Session::pump`).
+#[cfg(not(feature = "threads"))]
+#[test]
+fn a_read_of_one_unit_leaves_the_other_links_input_to_the_reads_after() {
+    use crate::ReadTook;
+    const PEERS: usize = 2;
+    const PUTS: usize = 2;
+    let world = World::new(
+        PEERS,
+        client_config().limits,
+        SessionPolicy::defaults(),
+        true,
+    );
+    let heard = world.subscribed();
+    let read = |single| world.subject.engine.read_took(single).expect("it reads");
+    for single in [true, false] {
+        heard.lock().unwrap().clear();
+        for put in 0..PUTS {
+            for (at, peer) in world.peers.iter().enumerate() {
+                peer.put(&[(PUTS * at + put) as u8]);
+            }
+        }
+        for at in 1..=PEERS * PUTS {
+            assert_eq!(read(single), ReadTook::Input, "single {single}: read {at}");
+            let handed = if single { at } else { PEERS * PUTS };
+            assert_eq!(heard.lock().unwrap().len(), handed, "single {single}");
+            if !single {
+                break;
+            }
+        }
+        assert_eq!(
+            read(single),
+            ReadTook::Nothing,
+            "single {single}: none left"
+        );
+        let mut samples = heard.lock().unwrap().clone();
+        samples.sort_unstable();
+        assert_eq!(samples, [0, 1, 2, 3], "single {single}: each sample once");
+    }
+}
+
+/// A read asked for one unit comes to each link in turn: a link whose peer sends on and on, a batch
+/// before each read, keeps none of the others' input from the reads for more than one read of each
+/// row. CONTROL: the loud link's batches are read meanwhile, one a read. Turned red by a read that
+/// begins its pass at the first row whatever row the reads before it began at (`Session::pass_past`).
+#[cfg(not(feature = "threads"))]
+#[test]
+fn reads_of_one_unit_come_to_every_link_beside_one_that_never_runs_dry() {
+    use crate::ReadTook;
+    const PEERS: usize = 3;
+    const QUIET: u8 = 100;
+    for loud in 0..PEERS {
+        let world = World::new(
+            PEERS,
+            client_config().limits,
+            SessionPolicy::defaults(),
+            true,
+        );
+        let heard = world.subscribed();
+        for (at, peer) in world.peers.iter().enumerate() {
+            if at != loud {
+                peer.put(&[QUIET + at as u8]);
+            }
+        }
+        // A pass begins at each row once in as many reads as the table has rows: the dial role's and
+        // one for each peer.
+        let most = PEERS + 1;
+        let quiet = |heard: &Mutex<Vec<u8>>| {
+            let heard = heard.lock().unwrap();
+            heard.iter().filter(|&&sample| sample >= QUIET).count()
+        };
+        // The loud link holds a batch past the one each read may take.
+        world.peers[loud].put(&[0]);
+        for read in 1..=2 * most {
+            world.peers[loud].put(&[read as u8]);
+            assert_eq!(
+                world.subject.engine.read_took(true).expect("it reads"),
+                ReadTook::Input,
+                "loud {loud}: read {read}"
+            );
+            assert_eq!(heard.lock().unwrap().len(), read, "loud {loud}: one a read");
+        }
+        assert_eq!(
+            quiet(&heard),
+            PEERS - 1,
+            "loud {loud}: the other links' input is read beside it"
+        );
+        assert!(
+            heard.lock().unwrap().len() > PEERS - 1,
+            "loud {loud}: CONTROL: the loud link is read too"
+        );
     }
 }

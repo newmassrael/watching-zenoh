@@ -169,11 +169,6 @@ NEGATION = re.compile(r"\b(?:not|never|cannot)\b", re.IGNORECASE)
 UNRESOLVED_DECLARED: dict[tuple[str, str, str], str] = {
     (
         "clause",
-        "crates/wz-capi-core/Cargo.toml",
-        "fresh_zid->wz",
-    ): "the subject is a cargo feature, not a package this graph carries",
-    (
-        "clause",
         "crates/wz-capture/src/lib.rs",
         "Direction->wz-session-core",
     ): "the subject is a Rust type, not a package this graph carries",
@@ -219,14 +214,6 @@ UNRESOLVED_DECLARED: dict[tuple[str, str, str], str] = {
     ): (
         "the same data-flow arrow, second entry point; the destination is the "
         "running router, not the facade crate"
-    ),
-    (
-        "clause",
-        "tools/wz-verify/wz-plan/README.md",
-        "os.path->digest",
-    ): (
-        "a row of the port table: `os.path` is a Python module whose semantics the port's "
-        "output keeps, and `digest` is read off the next row; no package claim"
     ),
 }
 

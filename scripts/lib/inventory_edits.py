@@ -52,7 +52,7 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import toml_lines  # noqa: E402
-from wz_config import read_decl_toml  # noqa: E402
+from decl_toml import read_decl_toml  # noqa: E402
 
 FOLDER = "docs/rounds/pending/"
 SUFFIX = ".inventory.toml"

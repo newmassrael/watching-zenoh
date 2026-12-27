@@ -181,20 +181,20 @@
     },
     {
       "id": "exec-walk-claim",
-      "where": {"file": "wz-runtime-coop/src/executor.rs", "anchor": "(self.walks.claim)(self, set, need, align)"},
-      "callees": "^<wz_runtime_coop::executor::ExecutorState>::claim_(among|one|none)$",
-      "why": "a spawn takes its cell through the walks the executor's table was made with (`ExecutorState::claim_bytes`, a `fn` of the `static` `Walks`): `MANY_CELLS`, `ONE_CELL` or `NO_CELLS`, the tables an image makes. Ahead of exec-drop, whose file this is and whose callees are a task's drops"
+      "where": {"file": "wz-runtime-coop/src/executor.rs", "anchor": "(walks.claim)(self, set, need, align)"},
+      "callees": "^<wz_runtime_coop::executor::ExecutorState>::claim_(among|one)$",
+      "why": "a spawn takes its cell through the walks the executor's table was made with (`ExecutorState::claim_bytes`, a `fn` of the `static` `Walks`): `MANY_CELLS` or `ONE_CELL`, the tables an image makes; a table of no cell has no walks and the call is not made. Ahead of exec-drop, whose file this is and whose callees are a task's drops"
     },
     {
       "id": "exec-walk-run",
-      "where": {"file": "wz-runtime-coop/src/executor.rs", "anchor": "(self.walks.run)(self)"},
-      "callees": "^<wz_runtime_coop::executor::ExecutorState>::run_(among|one|none)$",
+      "where": {"file": "wz-runtime-coop/src/executor.rs", "anchor": "(walks.run)(self)"},
+      "callees": "^<wz_runtime_coop::executor::ExecutorState>::run_(among|one)$",
       "why": "the executor's pass (`ExecutorState::run_until_idle`) through the same walks. The walk polls the woken tasks (exec-poll), so a task's poll runs on top of the walk's frame and of the loop that makes the pass (the node's `RunningNode::drive`, or the entry function, which the admin node's loop is inlined into: rule app-main). Ahead of exec-drop: under that rule the call would reach a task's drops and not the walk, and the tasks the pass polls would be counted under the entry function alone"
     },
     {
       "id": "exec-walk-drop",
-      "where": {"file": "wz-runtime-coop/src/executor.rs", "anchor": "(self.walks.drop_live)(self, set)"},
-      "callees": "^<wz_runtime_coop::executor::ExecutorState>::drop_(among|one|none)$",
+      "where": {"file": "wz-runtime-coop/src/executor.rs", "anchor": "(walks.drop_live)(self, set)"},
+      "callees": "^<wz_runtime_coop::executor::ExecutorState>::drop_(among|one)$",
       "why": "the drop of the tasks that have not ended (`ExecutorState::drop_live`) through the same walks, ahead of exec-drop for the reason exec-walk-run gives"
     },
     {
@@ -370,12 +370,6 @@
       "where": {"file": "slot_client.rs"},
       "callees": "ReplyOut>::reply_keyed_encoded_parts$|ReplyOut>::reply_keyed$|QueryView>::keyexpr$",
       "why": "the queryable's answer reads the query's key and replies with a document or the latest value. It is handed the query and the session's responder as their own types (`impl QuerySinkOf<V, O> for Answer`), so the six images make none of these calls through a register (pins 0); a call through a register that appears in this file is read against these callees"
-    },
-    {
-      "id": "link-unit-lent",
-      "where": {"file": "wz-runtime-coop/src/session_drive.rs", "anchor": "wz_session_core::thin_fn_mut! {"},
-      "callees": "^<wz_runtime_coop::session_drive::OnUnit>::new::call$",
-      "why": "a link hands each unit it read to the callback it was lent (`session_drive::OnUnit`, a closure's address and the one function that calls it). The type is declared by a macro of another crate, whose code the line table places on the line that names the macro, so every link's call through it is on that line (`StreamFlow::receive` in a slot build, a datagram socket's link's too). The function is the `call` that `OnUnit::new` made for the closure it was given, and it calls that closure directly: in a slot build the closure is the session's input turn (`LinkSession::take_input`)"
     },
     {
       "id": "fmt-arg",
@@ -939,14 +933,14 @@
     {
       "id": "tls-io-send-below",
       "where": {"function": "wz_tls_mbedtls::channel::send_on$"},
-      "callees": "tls_stream::Transport>::send$",
-      "why": "the stream below a channel call is handed (`&dyn Transport`): the `Below` a `TlsStream` makes over its socket for the call (tls_stream.rs), the one transport the images' sessions run over"
+      "callees": "wz_tls_mbedtls::channel::SendCall>::over::call$",
+      "why": "the stream below a channel call is lent (`Lent`, channel.rs): the `Below` a `TlsStream` makes over its socket for the call (tls_stream.rs), the one transport the images' sessions run over"
     },
     {
       "id": "tls-io-recv-below",
       "where": {"function": "wz_tls_mbedtls::channel::recv_on$"},
-      "callees": "tls_stream::Transport>::recv$",
-      "why": "the read of the stream below a channel call is handed, as tls-io-send-below"
+      "callees": "wz_tls_mbedtls::channel::RecvCall>::over::call$",
+      "why": "the read of the stream below a channel call is lent, as tls-io-send-below"
     },
     {
       "id": "entropy-source",

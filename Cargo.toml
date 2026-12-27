@@ -51,7 +51,10 @@ resolver = "2"
 # carried there is read only through the build's patch. `crates/wz-package-slot` is no member
 # either: cargo refuses to put a patch in the place of a member, so a build that links a package
 # could not replace it (docs/design/package-extension-points.md, section 2).
-exclude = ["vendor", "third-party", "profile-input", "crates/wz-package-slot"]
+#
+# `target` holds the sources of the pinned oracles, whose packages are of workspaces of their own:
+# cargo reads one there as a stray member of this workspace and refuses it.
+exclude = ["vendor", "third-party", "profile-input", "crates/wz-package-slot", "target"]
 members = [
     "crates/wz",
     # R311y657 (§1.2a) — the TLS 1.3 record layer, on the far side of the seam
@@ -88,15 +91,8 @@ members = [
     # cbindgen output, so it IS the ABI, and the claim under test is that a program
     # built against UPSTREAM's header links this cdylib.
     "crates/wz-capi-c",
-    # R311y498 (§5.27) — the ABI-NEUTRAL session model both C ABI crates sit on:
-    # the face registry, the declaration SSOT replayed per face, and the drive
-    # thread. Extracted from wz-capi-pico when the zenoh-c ABI arrived, because the
-    # alternative was duplicating the race-free close and the drop-outside-the-lock
-    # discipline — the two things a second copy would get wrong invisibly.
-    "crates/wz-capi-core",
     # The port between a C ABI and the engine that runs its sessions: the vocabulary both name,
-    # independent of any engine, so the pico C ABI over the cooperative engine names the same
-    # types the tokio engine (`wz-capi-core`) does (docs/capi-pico-on-coop-engine.md).
+    # independent of any engine (docs/capi-pico-on-coop-engine.md).
     "crates/wz-capi-port",
     # The cooperative engine behind the port: one session-core session the program steps, as
     # zenoh-pico's single-threaded arm does, with no runtime thread of its own.
@@ -332,6 +328,8 @@ members = [
     # Ends a test process when a thread that is no test's panics; it depends on nothing, so a test
     # binary of any crate links it.
     "crates/wz-test-panics",
+    # Runs a program on a clock that stands still while it works: a tool for tests, of any program.
+    "crates/wz-test-clock",
     "crates/wz-ap-demo",
     # The binary Layer F measures the codec catalog on (docs/design/footprint-probe.md).
     "crates/wz-footprint-probe",

@@ -211,13 +211,11 @@ fn walk(
                     .get(at..end)
                     .ok_or(PayloadFormatError::Truncated(base + at))?;
                 at = end;
-                format!(
-                    "0x{}",
-                    raw.iter()
-                        .rev()
-                        .map(|b| format!("{b:02x}"))
-                        .collect::<String>()
-                )
+                let mut number = String::from("0x");
+                for b in raw.iter().rev() {
+                    wz_session_core::doc_out::hex_onto(&[*b], &mut number);
+                }
+                number
             }
             _ => {
                 let len = varint(payload, &mut at).map_err(|e| rebase(e, base))? as usize;

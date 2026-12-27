@@ -57,6 +57,8 @@ use wz_capi_port::EngineCallbacks;
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::face_table::Strided;
 use wz_session_core::key_arena::KeySpace;
+#[cfg(feature = "liveliness")]
+use wz_session_core::keyexpr_match::AskedKey;
 use wz_session_core::limits::SessionLimits;
 #[cfg(wz_face_spans)]
 use wz_session_core::peer_row::PeerRow;
@@ -71,7 +73,7 @@ use wz_session_core::reply_stage::RequestFinals;
 use wz_session_core::response_sink::LivelinessGetPrune;
 #[cfg(feature = "interest-answer")]
 use wz_session_core::response_sink::{DeclareReplySink, ResponseSink};
-#[cfg(not(any(feature = "listen", feature = "group")))]
+#[cfg(not(wz_counts_others))]
 use wz_session_core::slot_observer::NoOtherPeers;
 #[cfg(not(feature = "liveliness-get"))]
 use wz_session_core::slot_observer::NoRequesters;
@@ -80,9 +82,11 @@ use wz_session_core::slot_observer::NoRequesters;
     feature = "declarations-synced-event"
 )))]
 use wz_session_core::slot_observer::NoSink;
-#[cfg(any(feature = "listen", feature = "group"))]
+#[cfg(wz_counts_others)]
 use wz_session_core::slot_observer::OtherPeers;
-use wz_session_core::slot_observer::{ObserverSinks, SlotObserverOf, TakenAhead};
+#[cfg(feature = "declare")]
+use wz_session_core::slot_observer::TakenAhead;
+use wz_session_core::slot_observer::{ObserverSinks, SlotObserverOf};
 
 #[cfg(feature = "query")]
 use super::GetCall;
@@ -91,8 +95,8 @@ use super::{DispatchDelivery, SubscriberRow};
 use crate::arena::FacePeers;
 use wz_session_core::session_state::{MatchingRead, SessionState};
 #[cfg(feature = "query")]
-use wz_session_core::session_tables::{Answering, PendingGetHandle};
-#[cfg(wz_group_senders)]
+use wz_session_core::session_tables::{GetKind, PendingGetHandle};
+#[cfg(any(wz_group_senders, all(feature = "group", feature = "liveliness-get")))]
 use wz_session_core::session_zid::SessionZid;
 
 use wz_session_core::declare::matching::MatchingSink;
@@ -111,8 +115,7 @@ use core::ptr::NonNull;
 /// A face of the session, named for as long as the session holds it.
 pub(super) type FaceId = u64;
 
-/// The dial role's face, as `wz-capi-core`'s registry names it: accepted faces take the ids
-/// beneath it.
+/// The dial role's face: accepted faces take the ids beneath it.
 pub(super) const DIAL_FACE: FaceId = 1 << 62;
 
 /// The places of the face table a get may hold a leg on at once: every place the face table has.
@@ -185,12 +188,6 @@ fn leg_place(faces: &impl FaceSets, face: HeldFace) -> Option<usize> {
     faces.set(face).map(|_| face.at())
 }
 
-/// The state's gets' part (`SessionParts::Gets`): how the replies of the session's own queryables
-/// are read, as a face reads its peer's (the key gate of the session's key-set policy). A get's
-/// legs are its row's column ([`GetColumn`]), so this is all the part holds.
-#[cfg(feature = "local-queryable")]
-pub(super) type OwnReplies = wz_session_core::reply::ReplyReceive;
-
 /// The get whose leg on the session's own queryables a reply or a Final of theirs carrying `rid`
 /// answers: the row the id names, while its column holds [`LOCAL_PLACE`]. `None` for an id that
 /// names no live get, or one the session's own queryables owe nothing.
@@ -217,17 +214,39 @@ fn routed_get_of<Abi: EngineCallbacks>(
     row.owed().owes(ROUTER_PLACE).then_some(get)
 }
 
+/// The Interest id of the session's own that `id`, which a declaration of `sender`
+/// (`LentDeclare::sender`) names, answers: as the session drew it on a link, and in the own names of
+/// the session of `zid` on a group (`RequestNames`), whose members hear the answers to each other's
+/// Interests too, so what one says to another's names no snapshot of this session's.
+#[cfg(feature = "liveliness-get")]
+#[inline(always)]
+fn own_interest(
+    sender: u64,
+    id: u64,
+    #[cfg(feature = "group")] zid: &SessionZid,
+) -> wz_session_core::wire_id::InterestId {
+    let id = wz_session_core::wire_id::interest_id_as_read(id);
+    #[cfg(feature = "group")]
+    if sender != 0 {
+        core::hint::cold_path();
+        return wz_session_core::wire_id::RequestNames::on_group(zid.as_slice()).turned(id);
+    }
+    #[cfg(not(feature = "group"))]
+    let _ = sender;
+    id
+}
+
 /// The pending snapshot the Interest id `interest_id` names, while the face at place `at` owes it
 /// a Final: what a token or a DeclFinal of that face answers. `None` for an id that names no
 /// pending snapshot, or one that face was not asked.
 #[cfg(feature = "liveliness-get")]
 fn snapshot_asked_of<Abi: EngineCallbacks>(
     tables: &super::CoopTables<Abi>,
-    interest_id: u64,
+    interest_id: wz_session_core::wire_id::InterestId,
     at: usize,
 ) -> Option<PendingGetHandle> {
     use wz_session_core::get_legs::LegColumn;
-    let get = tables.snapshot_get(wz_session_core::wire_id::interest_id_as_read(interest_id))?;
+    let get = tables.snapshot_get(interest_id)?;
     let row = tables.kept_pending_get(get)?;
     row.owed().owes(at).then_some(get)
 }
@@ -437,11 +456,11 @@ mod departed_tests {
 }
 
 /// Admit `reply`, come from the face at place `at` (and from `member` of the group there, where
-/// the engine names the member a group's reply came from), to the get `get` names under the key
-/// gate `answers` carries, its standing, that face's leg, its gate and its consolidation
-/// (`SessionTables::admit_reply`, the one admission): the call begun
-/// on its row for a reply let through, to make once the session is let go of; none for one held
-/// back or dropped.
+/// the engine names the member a group's reply came from), to the get `get` names, of the kind
+/// `answers`, under the tables' key gate where that is a query, the get's standing, that face's
+/// leg, its gate and its consolidation (`SessionTables::admit_reply`, the one admission): the call
+/// begun on its row for a reply let through, to make once the session is let go of; none for one
+/// held back or dropped.
 /// Out of line: a peer's Response, the session's own reply and a snapshot's token are admitted by
 /// this one body, the kind passed as data, not folded into a copy for each.
 #[cfg(feature = "query")]
@@ -449,7 +468,7 @@ mod departed_tests {
 fn admit_to<Abi: EngineCallbacks>(
     tables: &mut super::CoopTables<Abi>,
     get: PendingGetHandle,
-    answers: Answering<'_>,
+    answers: GetKind,
     at: usize,
     member: Option<&[u8]>,
     reply: &wz_session_core::reply_sink::ReplyRef<'_>,
@@ -484,9 +503,9 @@ fn arrived_stack_in<Abi: EngineCallbacks>(
 }
 
 /// The face a peer's Response came by, looked up once for the reply's whole hand
-/// (`Dispatch::reply_face`): its set, which the reply is read over and whose key gate admits it,
-/// and the session's tables, which hold the get's row it is admitted to. Every step of the hand
-/// reads the face through it, so none looks the face up again by its handle.
+/// (`Dispatch::reply_face`): its set, which the reply is read over, and the session's tables, whose
+/// key gate admits it and which hold the get's row it is admitted to. Every step of the hand reads
+/// the face through it, so none looks the face up again by its handle.
 #[cfg(feature = "query")]
 pub(super) struct ReplyFace<'d, Abi: EngineCallbacks> {
     at: usize,
@@ -505,9 +524,6 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
         record: &wz_session_core::driver_loop::InPlaceRecord<'a, 'f>,
         room: &'s mut wz_session_core::reply::ReplyRoom,
     ) -> wz_session_core::reply::LentResponse<'s> {
-        let Some(response) = record.response_read() else {
-            return Ok(None);
-        };
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&*self.tables);
         let spaces = self
             .set
@@ -515,7 +531,8 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
             .subscribers()
             .mapping_spaces_over(own)
             .from_sender(record.sender());
-        wz_session_core::reply::lend_response(response, spaces, room)
+        // A build that answers queries takes each reply as what it says (`DirectSink::takes_asks`).
+        wz_session_core::reply::lend_response(record, spaces, room, cfg!(feature = "queryable"))
     }
 
     /// The owned projection of the Response `record` lends, which the lent form does not
@@ -524,7 +541,6 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
         &mut self,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) -> Option<wz_session_core::reply::InboundReply> {
-        let response = record.response()?;
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&*self.tables);
         let spaces = self
             .set
@@ -532,7 +548,7 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
             .subscribers()
             .mapping_spaces_over(own)
             .from_sender(record.sender());
-        self.set.replies.project_response(response, spaces)
+        self.set.replies.project_record(record, spaces)
     }
 
     /// The stack `reply` is admitted to its get with (`Dispatch::arrived_stack`).
@@ -545,7 +561,7 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
     }
 
     /// Admit `reply`, lent (`Self::lend`) or projected (`Self::project`), to the get its id
-    /// names (the face's key gate, then the get's row the id carries, compared whole by the
+    /// names (the tables' key gate, then the get's row the id carries, compared whole by the
     /// admission), under the get's standing, the face's leg, its gate and its consolidation
     /// (`SessionTables::admit_reply`): the call begun on the get's row for a reply let through, to
     /// make once the session is let go of. A reply held back, dropped, or of a face the get's row
@@ -555,22 +571,15 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
         #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
     ) -> Option<GetCall<Abi>> {
-        // Every leg to a peer carries its get's one id: the handle is read off it, and the face's
-        // key gate, the row and the face's leg are read by the one admission.
+        // Every leg to a peer carries its get's one id: the handle is read off it, and the
+        // tables' key gate, the row and the face's leg are read by the one admission.
         let get = wz_session_core::session_tables::get_of_request(reply.rid)?;
         // A group's reply is admitted as from the member that sent it; a link's names none.
         #[cfg(wz_group_senders)]
         let member = sender.as_ref().map(SessionZid::as_slice);
         #[cfg(not(wz_group_senders))]
         let member = None;
-        admit_to(
-            self.tables,
-            get,
-            Answering::Reply(&mut self.set.replies),
-            self.at,
-            member,
-            reply,
-        )
+        admit_to(self.tables, get, GetKind::Query, self.at, member, reply)
     }
 }
 
@@ -625,7 +634,12 @@ pub(super) enum TokenLent {
     },
     /// A peer token bound or unbound in the face's peer table, what the liveliness subscribers
     /// are told of it written into the news the caller lent.
-    News,
+    News {
+        /// The face's rows refused the token, so the columns of the liveliness subscribers alone
+        /// are told of it.
+        #[cfg(feature = "advanced")]
+        missed: bool,
+    },
 }
 
 /// Where the Declare's own entry lends a peer's token (`ControlParts::dispatch_declare_record`),
@@ -649,8 +663,9 @@ impl Default for TokenRoom {
     }
 }
 
-/// How a face reads its peer's Responses, a column of its row: its key gate and shared memory where
-/// the session asks gets, nothing where it asks none.
+/// How a face reads its peer's Responses, a column of its row: the receive side of shared memory
+/// where the session asks gets, nothing where it asks none. Which keys a Response may be on is the
+/// tables' gate's, one for the session (`SessionTables::admit_reply`).
 #[cfg(feature = "query")]
 pub(super) type Replies = wz_session_core::reply::ReplyReceive;
 #[cfg(not(feature = "query"))]
@@ -662,10 +677,15 @@ pub(super) type Replies = ();
 /// its record holds it and never moved: a row can be many kilobytes.
 pub(super) type FaceRow = wz_session_core::face_row::FaceRow<crate::FacePolicy, Replies>;
 
+/// The means of acknowledging the slices of shared memory a link's peer sends, shared with the link
+/// that opened it (`SessionLinkActions::shm_rx_handoff`), `None` where it opened none.
+#[cfg(feature = "transport-shm")]
+pub(crate) type LinkHandoff = Option<alloc::sync::Arc<dyn wz_session_core::extshm::ShmHandoff>>;
+
 /// What a face's tables read of the shared memory its peer names, as its link's session holds it:
-/// whether the two negotiated it, and the change in the means of acknowledging the peer's slices
-/// since it was last read (`SessionLinkActions::shm_take_handoff_update`), `None` for none, `Some`
-/// of the handoff opened or of none for the one withdrawn. Read off the link's session after each
+/// whether the two negotiated it, and the means of acknowledging the peer's slices, which stays the
+/// link's too: a routing node's records are read by its router alone, which acknowledges through the
+/// link (`SessionLinkActions::acknowledge_shm_slice`). Read off the link's session after each
 /// message of its handshake and written into the face's tables before the next record, as the
 /// tokio engine restamps its registries before each dispatch: the capability only goes down when a
 /// link comes up again, so a stamp kept from an earlier link would read a peer's segment it no
@@ -676,7 +696,7 @@ pub(crate) struct ShmStamp {
     /// The protocols the peer's reader resolves, `None` while no list is known: what a put counts
     /// the faces it sends a descriptor to by (`Session::plan_shm_uses`).
     pub(crate) protocols: Option<alloc::sync::Arc<[u32]>>,
-    pub(crate) handoff: Option<Option<alloc::sync::Arc<dyn wz_session_core::extshm::ShmHandoff>>>,
+    pub(crate) handoff: LinkHandoff,
 }
 
 #[cfg(feature = "transport-shm")]
@@ -686,7 +706,7 @@ impl ShmStamp {
     pub(crate) const UNNEGOTIATED: Self = Self {
         negotiated: false,
         protocols: None,
-        handoff: Some(None),
+        handoff: None,
     };
 
     /// What a group's face reads where the group is one of shared memory: every descriptor a
@@ -695,7 +715,7 @@ impl ShmStamp {
     pub(crate) const UNHANDED: Self = Self {
         negotiated: true,
         protocols: None,
-        handoff: Some(None),
+        handoff: None,
     };
 
     /// Write it into each table of `set` that reads a payload: its subscribers', its peer's
@@ -711,15 +731,19 @@ impl ShmStamp {
         set.peer.queries.set_shm_negotiated(negotiated);
         #[cfg(feature = "query")]
         set.replies.set_shm_negotiated(negotiated);
-        if let Some(handoff) = handoff {
-            set.peer
-                .subscribers_mut()
-                .set_shm_handoff_shared(handoff.clone());
-            #[cfg(feature = "query")]
-            set.replies.set_shm_handoff_shared(handoff.clone());
-            set.peer.queries.set_shm_handoff_shared(handoff);
-        }
+        acknowledge_through(set, handoff);
     }
+}
+
+/// Have each table of `set` that reads a payload acknowledge the peer's slices through `handoff`.
+#[cfg(feature = "transport-shm")]
+fn acknowledge_through(set: &mut FaceRow, handoff: LinkHandoff) {
+    set.peer
+        .subscribers_mut()
+        .set_shm_handoff_shared(handoff.clone());
+    #[cfg(feature = "query")]
+    set.replies.set_shm_handoff_shared(handoff.clone());
+    set.peer.queries.set_shm_handoff_shared(handoff);
 }
 
 /// Have each table of `set` that reads a payload read the shared memory its peer names through
@@ -1140,22 +1164,25 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
         // Read where the table answered it: the places beside are no copy a record pays for.
         let mut split = self.split_mut(face.at());
         let Some((place, beside)) = &mut split else {
+            core::hint::cold_path();
             return false;
         };
         if !holds(place, face.id()) {
+            core::hint::cold_path();
             return false;
         }
-        // A build that adds no face holds none beside the dial role's, and its verdicts count none.
-        #[cfg(any(feature = "listen", feature = "group"))]
+        // A build that adds no face holds none beside the dial role's, and one without the Declare
+        // holds nothing of a peer's: their verdicts count none.
+        #[cfg(wz_counts_others)]
         let beside = |mut holds: HoldsFace<'_>| {
             beside
                 .clone()
                 .filter(|place| !place.told.departed())
                 .any(|place| holds.call(&place.row))
         };
-        #[cfg(any(feature = "listen", feature = "group"))]
+        #[cfg(wz_counts_others)]
         let others = Others(OtherSets::new(&beside));
-        #[cfg(not(any(feature = "listen", feature = "group")))]
+        #[cfg(not(wz_counts_others))]
         let others = {
             let _ = beside;
             NoOtherPeers
@@ -1291,13 +1318,13 @@ pub(super) trait FaceSets {
     fn each_retracting(&mut self, each: OnRetracting<'_>);
 }
 
-#[cfg(any(feature = "listen", feature = "group"))]
+#[cfg(wz_counts_others)]
 wz_session_core::thin_fn_mut! {
     /// What a verdict asks of each face beside the one a call acts on.
     pub(super) struct HoldsFace: FnMut(face: &FaceRow) -> bool;
 }
 
-#[cfg(any(feature = "listen", feature = "group"))]
+#[cfg(wz_counts_others)]
 wz_session_core::thin_fn! {
     /// The sets of the faces held beside the one a call acts on, which the matching verdicts of
     /// that call count, the face table's rows but the caller's: whether `holds` answers `true`
@@ -1307,10 +1334,10 @@ wz_session_core::thin_fn! {
 
 /// The faces other than the one a call acts on, as the session core's verdicts read them
 /// ([`OtherSets`]).
-#[cfg(any(feature = "listen", feature = "group"))]
+#[cfg(wz_counts_others)]
 pub(super) struct Others<'a>(OtherSets<'a>);
 
-#[cfg(any(feature = "listen", feature = "group"))]
+#[cfg(wz_counts_others)]
 impl OtherPeers for Others<'_> {
     fn subscribes(
         &self,
@@ -1332,12 +1359,12 @@ impl OtherPeers for Others<'_> {
 }
 
 /// The other faces of a call, as the verdicts of a build that adds faces count them.
-#[cfg(any(feature = "listen", feature = "group"))]
+#[cfg(wz_counts_others)]
 type OtherFaces<'a> = Others<'a>;
 
 /// See the form of a build that adds faces: a session of its dial role's face alone has no face
 /// beside the caller's, and its verdicts count none.
-#[cfg(not(any(feature = "listen", feature = "group")))]
+#[cfg(not(wz_counts_others))]
 type OtherFaces<'a> = NoOtherPeers;
 
 // What builds each face's set where its record lies, in each form of the session's tables.
@@ -1382,7 +1409,8 @@ impl HeldFace {
 }
 
 /// Where a walk of the tokens the session knows stands ([`next_known_token`]): the place of the face
-/// whose peer's tokens it reads now, and the last token read of them.
+/// whose peer's tokens it reads now, or the row of the session's own it reads on from
+/// ([`OWN_TOKENS`]), and the last token read there.
 #[cfg(feature = "liveliness")]
 #[derive(Clone, Copy)]
 #[cfg_attr(wz_own_snapshot, derive(PartialEq, Eq))]
@@ -1395,6 +1423,16 @@ pub(super) struct HistoryCursor {
 impl HistoryCursor {
     /// A walk before its first token.
     pub(super) const START: Self = Self {
+        #[cfg(feature = "liveliness-to-self")]
+        place: OWN_TOKENS,
+        #[cfg(not(feature = "liveliness-to-self"))]
+        place: 0,
+        after: None,
+    };
+
+    /// A walk past the session's own tokens, before the first of a face's.
+    #[cfg(wz_own_snapshot)]
+    pub(super) const PAST_OWN: Self = Self {
         place: 0,
         after: None,
     };
@@ -1421,14 +1459,19 @@ pub(super) struct KnownWalk {
 impl KnownWalk {
     /// The walk before its first token.
     pub(super) const fn new() -> Self {
+        Self::at_cursor(HistoryCursor::START)
+    }
+
+    /// The walk that reads on from `at`.
+    pub(super) const fn at_cursor(at: HistoryCursor) -> Self {
         Self {
-            at: HistoryCursor::START,
+            at,
             key: wz_session_core::bounded::PlacedText::new(),
         }
     }
 
-    /// Read the next token of `known` ([`next_known_token`]) into the walk, of the session's own
-    /// view each key once ([`first_on_its_key`]): whether there was one.
+    /// Read the next token of `known` ([`next_known_token`]) into the walk, each key once where
+    /// `known` says so ([`first_on_its_key`]): whether there was one.
     // Out of line: a history's pin and a snapshot's hand-out both step by it.
     #[inline(never)]
     pub(super) fn step<Abi: EngineCallbacks>(
@@ -1439,7 +1482,7 @@ impl KnownWalk {
     ) -> bool {
         while let Some(key) = next_known_token(app, faces, known, &mut self.at) {
             #[cfg(wz_own_snapshot)]
-            if known.own && !first_on_its_key(app, faces, known, self.at, key) {
+            if known.keys_once && !first_on_its_key(app, faces, known, self.at, key) {
                 continue;
             }
             // A token's key is held to the same bound as the buffer: one past it is no token.
@@ -1452,7 +1495,7 @@ impl KnownWalk {
 
     /// Take the token `token_id` on `key`, read of the keys a history was given as its subscriber
     /// was declared, as the one read last: whether its key was held.
-    #[cfg(feature = "liveliness-to-self")]
+    #[cfg(feature = "liveliness-by-key")]
     pub(super) fn take(&mut self, token_id: u64, key: &str) -> bool {
         self.at.after = Some(token_id);
         self.hold(key)
@@ -1474,13 +1517,13 @@ impl KnownWalk {
     }
 }
 
-/// The place a walk reads the session's own tokens at ([`next_known_token`]): past every place of
-/// the face table.
+/// The bit of a walk's place that says it reads the session's own tokens ([`next_known_token`]), the
+/// bits under it the row it reads on from: no place of the face table has it.
 #[cfg(feature = "liveliness-to-self")]
-const OWN_TOKENS: usize = usize::MAX;
+const OWN_TOKENS: usize = 1 << (usize::BITS - 1);
 
 /// The token a piece of news tells of, as `EngineState::key_holders` passes it over.
-#[cfg(feature = "liveliness-to-self")]
+#[cfg(feature = "liveliness-by-key")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum TokenAt {
     /// The one the peer of the face at this place holds under this id.
@@ -1559,8 +1602,8 @@ impl<Abi: EngineCallbacks> ObserverSinks for CoopSinks<Abi> {
 }
 
 /// The sink of the application layer's own matching watches, which this engine registers none
-/// in: its matching listeners are rows of the session's tables, read after the lock's turns
-/// (`SessionTables::next_matching_change`), so no value of it is ever made and its watch lists
+/// in: its matching listeners are rows of the session's tables, read as a hold judges their
+/// filters (`SessionTables::matching_moved`), so no value of it is ever made and its watch lists
 /// stay empty.
 pub(super) enum NoWatch {}
 
@@ -1725,66 +1768,91 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
         ))]
-        self.decl_watches.heard_all();
+        // SAFETY: the dispatch holds the session's state, which its lock guards.
+        unsafe {
+            self.decl_watches.heard_all();
+        }
         // Read only where the build has watches, and `face` only with the synced event.
         let _ = (self.decl_watches, face);
     }
 
-    /// A Declare of face `face` lent where its frame lies, which the one dispatch's Declare arm
-    /// hands here, under one lookup of the face: its peer token lent into `token` (`lend_token`),
-    /// the room a token's record alone is handed with, one a pending liveliness get claims going to
-    /// that get alone, then the declaration to the subscribers' aliases and the declaration planes
-    /// against that face's tables (`SlotObserverOf::dispatch_declare_record`), and to the face's
-    /// legs and the snapshots' rows. A face the face table no longer holds hears nothing and lends
-    /// no token.
+    /// A Declare of face `face` lent where its frame lies, of anything but a key
+    /// (`Self::dispatch_key_declare`), which the one dispatch's Declare arm hands here, under one
+    /// lookup of the face: its peer token lent into `token` (`lend_token`), the room a token's record
+    /// alone is handed with, one a pending liveliness get claims going to that get alone, then the
+    /// declaration to the declaration planes against that face's tables
+    /// (`SlotObserverOf::dispatch_declare_record`), and to the face's legs and the snapshots' rows.
+    /// A face the face table no longer holds hears nothing and lends no token. Whether the face's rows refused the declaration.
+    #[cfg(feature = "declare")]
     pub(super) fn dispatch_declare_record(
         &mut self,
         face: HeldFace,
         declare: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
         #[cfg(feature = "liveliness")] token: Option<&mut TokenRoom>,
-    ) {
+        #[cfg(all(feature = "group", feature = "liveliness-get"))] zid: &SessionZid,
+    ) -> bool {
+        use wz_session_core::declare::remote::DeclareCame;
         #[cfg(feature = "declarations-synced-event")]
         let was_final = declarations_final(&*self.faces, face);
         // The faces' tables are marked written only where the record moved what the write filters
         // read of them: a peer's declaration on a key no filter meets moves no verdict and no
         // listener, so the let-go after it publishes nothing again (`MatchingRead::written`).
-        let mut moves = false;
+        let mut came = DeclareCame::NOTHING;
+        let taken = TakenAhead {
+            // The one write counted below, where the record moved what the filters read. A router
+            // answers the filters in the faces' stead once it speaks for the session.
+            written: match () {
+                #[cfg(not(feature = "router"))]
+                () => core::num::NonZeroU64::new(self.matching.written().wrapping_add(1)),
+                #[cfg(feature = "router")]
+                () => None,
+            },
+            ..READ_TAKES
+        };
         self.with_face(face, false, |app, delivery, set, asks, others| {
             // The token is read under the lookup the planes are handed, so the Declare looks
             // its face up once.
             #[cfg(feature = "liveliness")]
             if let Some(token) = token {
-                token.lent = lend_token(
+                let refused = lend_token(
                     app,
                     set,
                     #[cfg(feature = "liveliness-get")]
                     (face.at(), &mut *asks),
                     declare,
                     token,
+                    #[cfg(all(feature = "group", feature = "liveliness-get"))]
+                    zid,
                 );
                 // A token a pending liveliness get claims is that get's alone: no plane reads it.
                 #[cfg(feature = "liveliness-get")]
                 if matches!(token.lent, TokenLent::Token { .. }) {
                     return;
                 }
+                came = app.dispatch_taken_token(&mut set.peer, asks, declare);
+                if refused {
+                    came = came | DeclareCame::REFUSED;
+                }
+                return;
             }
-            moves = app.dispatch_declare_record(
-                delivery,
-                &mut set.peer,
-                asks,
-                declare,
-                &others,
-                READ_TAKES,
-            );
+            came =
+                app.dispatch_declare_record(delivery, &mut set.peer, asks, declare, &others, taken);
         });
-        if moves {
+        if came.moved() {
             self.matching.wrote();
         }
-        // A declaration's Final ends a snapshot's leg, which every member of a group owes.
+        // A declaration's Final ends a snapshot's leg.
         #[cfg(feature = "liveliness-get")]
         if let Some(interest_id) =
             wz_session_core::declare::liveliness_get::snapshot_final_view(declare.view())
         {
+            core::hint::cold_path();
+            let interest_id = own_interest(
+                declare.sender(),
+                interest_id,
+                #[cfg(feature = "group")]
+                zid,
+            );
             self.end_snapshot_leg(face, interest_id);
         }
         self.tell_watches_after(
@@ -1792,6 +1860,30 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             #[cfg(feature = "declarations-synced-event")]
             was_final,
         );
+        came.refused()
+    }
+
+    /// A key's Declare of face `face` lent where its frame lies (`LentDeclare::of_key`), under one
+    /// lookup of the face: bound to or taken out of its peer's aliases
+    /// (`SlotObserverOf::dispatch_key_declare`). It is no token, ends no snapshot's leg and no
+    /// peer's initial declarations, and no watch is told of one, so nothing of those is read. A
+    /// face the face table no longer holds hears nothing.
+    pub(super) fn dispatch_key_declare(
+        &mut self,
+        face: HeldFace,
+        declare: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
+    ) {
+        #[cfg(all(test, feature = "std"))]
+        {
+            self.delivery.counts.face_lookups += 1;
+        }
+        let Some(set) = self.faces.set_mut(face) else {
+            core::hint::cold_path();
+            return;
+        };
+        if self.app.dispatch_key_declare(&mut set.peer, declare) {
+            self.matching.wrote();
+        }
     }
 
     /// What a face's legs and the gets' rows take of `record`, a reply lent where its frame lies: a
@@ -1802,6 +1894,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         &mut self,
         face: HeldFace,
         #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
+        #[cfg(feature = "group")] names: wz_session_core::wire_id::RequestNames,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) {
         if let Some(response_final) = record.response_final() {
@@ -1809,6 +1902,9 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
                 face,
                 #[cfg(wz_group_senders)]
                 sender,
+                #[cfg(feature = "group")]
+                names.turned(response_final.request_id),
+                #[cfg(not(feature = "group"))]
                 response_final.request_id,
             );
         }
@@ -1844,12 +1940,14 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
     /// as a query's leg ends at its Final ([`Self::end_get_leg`]). An id of the snapshots' range
     /// whose snapshot is no longer pending is a late answer: dropped.
     #[cfg(feature = "liveliness-get")]
-    fn end_snapshot_leg(&mut self, face: HeldFace, interest_id: u64) {
+    fn end_snapshot_leg(
+        &mut self,
+        face: HeldFace,
+        interest_id: wz_session_core::wire_id::InterestId,
+    ) {
         let tables = &mut self.app.tables;
         // An Interest of another kind (a subscriber's, a filter's) is no snapshot's.
-        if let Some(get) =
-            tables.snapshot_get(wz_session_core::wire_id::interest_id_as_read(interest_id))
-        {
+        if let Some(get) = tables.snapshot_get(interest_id) {
             // A Final of a face the snapshot was not asked of is stray: nothing to say.
             let _ = tables.answer_leg(get, face.at());
         }
@@ -1903,7 +2001,8 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
 /// moved. An alive token answering a pending liveliness get is that get's, its key written into the
 /// key of `room`'s news (`TokenLent::Token`), and any other token bound or unbound is news for the
 /// liveliness subscribers, written into `room`'s news (`TokenLent::News`). Nothing for a token
-/// whose interest a pending get names. Called with a token's record alone.
+/// whose interest a pending get names. What it read is written in `room`; whether the face's rows
+/// refused the token is its answer. Called with a token's record alone.
 // Out of line: written into the entry, its places would stand on the stack of every declaration.
 #[cfg(feature = "liveliness")]
 #[inline(never)]
@@ -1913,13 +2012,16 @@ fn lend_token<Abi: EngineCallbacks>(
     #[cfg(feature = "liveliness-get")] (at, asks): (usize, &mut SnapshotAsks),
     record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
     room: &mut TokenRoom,
-) -> TokenLent {
+    #[cfg(all(feature = "group", feature = "liveliness-get"))] zid: &SessionZid,
+) -> bool {
     use wz_session_core::wireexpr_resolve::ComposeRoom;
     let declare = record.view();
+    let named = declare.interest_id.as_option().copied();
     // A key the frame does not hold whole is composed in the session's room, no key of this chain.
     let mut frame = Default::default();
     let composed = app.room.buffer(&mut frame);
-    let own = wz_session_core::pubsub::LocalSubscribers::own_space(&app.tables);
+    #[cfg(feature = "advanced")]
+    let link = super::link_sets::face_link(set);
     // The aliases are read and the tokens written in one lend of the peer's tables.
     let wz_session_core::peer_tables::PeerTablesMut {
         subscribers,
@@ -1929,17 +2031,22 @@ fn lend_token<Abi: EngineCallbacks>(
     let mut tokens = remote.into_tokens();
     let spaces = subscribers
         .into_shared()
-        .mapping_spaces_over(own)
+        .mapping_spaces_of(record, &app.tables)
         .from_sender(record.sender());
     // An alive token answering a pending liveliness get is that get's alone; any other whose
     // interest a pending get names is left to the get's legs. The get is looked up once, a snapshot
     // being the face's while its column holds the face's place.
     #[cfg(feature = "liveliness-get")]
-    if let Some((interest_id, get)) = declare
-        .interest_id
-        .as_option()
-        .and_then(|&id| Some((id, snapshot_asked_of(&app.tables, id, at)?)))
-    {
+    if let Some((interest_id, get)) = named.and_then(|id| {
+        let own = own_interest(
+            record.sender(),
+            id,
+            #[cfg(feature = "group")]
+            zid,
+        );
+        Some((own, snapshot_asked_of(&app.tables, own, at)?))
+    }) {
+        core::hint::cold_path();
         // The engine reads no count of keys past the room; the claim needs one to write to.
         let mut oversize = 0;
         let claimed = wz_session_core::declare::liveliness_get::claim_answering_token_view(
@@ -1951,24 +2058,41 @@ fn lend_token<Abi: EngineCallbacks>(
             &mut oversize,
         );
         if claimed.is_some() {
-            return TokenLent::Token {
-                interest_id: wz_session_core::wire_id::interest_id_as_read(interest_id),
-                get,
-            };
+            room.lent = TokenLent::Token { interest_id, get };
+            return false;
         }
-        asks.claimed = Some(interest_id);
-        return TokenLent::Nothing;
+        asks.claimed = named;
+        return false;
     }
     // A peer's declarations of the initial interest are news to every row, as a live one is.
-    let historical = wz_session_core::extbound::answers_current_interest(
-        declare.interest_id.as_option().copied(),
+    let historical = wz_session_core::extbound::answers_current_interest(named);
+    #[cfg(feature = "advanced")]
+    let mut composed = composed;
+    let came = tokens.take_token_view(
+        &declare.body,
+        spaces,
+        historical,
+        #[cfg(feature = "advanced")]
+        composed.lent(),
+        #[cfg(not(feature = "advanced"))]
+        composed,
+        &mut room.news,
     );
-    let told = tokens.take_token_view(&declare.body, spaces, historical, composed, &mut room.news);
+    #[cfg(feature = "advanced")]
+    let missed = came.refused()
+        && room
+            .news
+            .hold_refused(&declare.body, spaces, historical, link, composed);
+    let told = came.moved();
+    #[cfg(feature = "advanced")]
+    let told = told || missed;
     if told {
-        TokenLent::News
-    } else {
-        TokenLent::Nothing
+        room.lent = TokenLent::News {
+            #[cfg(feature = "advanced")]
+            missed,
+        };
     }
+    came.refused()
 }
 
 /// The node each face's peer is, as the face's link said when it came up: what the faces of a
@@ -2146,15 +2270,17 @@ impl<F: FaceSets> PeerDeclarations for Peers<'_, F> {
 
     #[cfg(feature = "key-matching-listener")]
     fn matching_declares(&self, plane: Plane, key: &str) -> bool {
+        // The router's own tables answer once it speaks for the session, by the same policy.
+        #[cfg(feature = "router")]
+        if let Some(routed) = self.routed {
+            #[cfg(test)]
+            self.looks.set(self.looks.get() + 1);
+            return routed.matches(plane, key);
+        }
         // The subscribers are counted one way under either value.
         let (true, Plane::Queryables { complete_required }) = (self.includes, plane) else {
             return self.declares(plane, key);
         };
-        // The router's own tables answer by its rule once it speaks for the session.
-        #[cfg(feature = "router")]
-        if self.routed.is_some() {
-            return self.declares(plane, key);
-        }
         #[cfg(test)]
         self.looks.set(self.looks.get() + 1);
         let mut declared = false;
@@ -2191,9 +2317,17 @@ fn face_includes(face: &FaceRow, keyexpr: &str, complete_required: bool) -> bool
     }
 }
 
+#[cfg(all(test, feature = "std"))]
+std::thread_local! {
+    /// How many times this thread asked a face whether its peer declared a key ([`face_declares`]).
+    pub(crate) static FACES_ASKED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 /// Whether the peer of the face whose row is `face` declared what `plane` counts on `keyexpr`,
 /// its key read as `rule` says, as [`FaceSets::any_declares`] asks each face.
 fn face_declares(face: &FaceRow, plane: Plane, keyexpr: &str, rule: KeyRule) -> bool {
+    #[cfg(all(test, feature = "std"))]
+    FACES_ASKED.set(FACES_ASKED.get() + 1);
     match plane {
         Plane::Subscribers => face.peer.remote_subscribers().has_by(keyexpr, rule),
         #[cfg(any(feature = "query", feature = "queryable"))]
@@ -2208,6 +2342,19 @@ fn face_declares(face: &FaceRow, plane: Plane, keyexpr: &str, rule: KeyRule) -> 
     }
 }
 
+/// Whether the peer of the face whose row is `face` declared a subscriber or a queryable whose key
+/// meets `key` or one beneath it: what a key told for a peer's match is told the face for
+/// (`SessionTables::tells_by_match`).
+#[cfg(not(wz_told_at_once))]
+pub(super) fn face_reaches(face: &FaceRow, key: &str) -> bool {
+    let queryables = Plane::Queryables {
+        complete_required: false,
+    };
+    [Plane::Subscribers, queryables]
+        .into_iter()
+        .any(|plane| face_declares(face, plane, key, KeyRule::Beneath))
+}
+
 /// Whether `links` admits the face whose row is `face` and its peer holds a token, as
 /// [`FaceSets::any_tokens`] asks each face.
 #[cfg(feature = "liveliness")]
@@ -2220,10 +2367,12 @@ fn face_holds_tokens(face: &FaceRow, links: wz_session_core::link_restriction::R
 /// handed to the queryables by the read, and without them dropped unread, so no plane stages a
 /// reply or a Final the engine would have to drain; and, with liveliness, every peer token,
 /// handed to the liveliness subscribers by the read (`tokens`).
+#[cfg(feature = "declare")]
 const READ_TAKES: TakenAhead = TakenAhead {
     queries: true,
     tokens: cfg!(feature = "liveliness"),
     declares: false,
+    written: None,
 };
 
 /// What the tests count of the dispatches of the faces' records and of the searches of what the
@@ -2312,6 +2461,25 @@ impl DispatchCounts {
     }
 }
 
+/// What the read of a peer's Push finds for the walk of the subscribers after it: the delivery plan of
+/// its key where the Push names a key its peer declared by its id alone
+/// (`SessionTables::read_plan`), the class the face's peer is gated by and the link it is heard
+/// through.
+#[cfg(feature = "push")]
+pub(super) type PushCame = (
+    Option<wz_session_core::session_tables::Planned>,
+    Option<wz_session_core::key_gate::ClassId>,
+    wz_session_core::link_restriction::FaceLink,
+);
+
+/// What [`PushCame`] says before a Push is read.
+#[cfg(feature = "push")]
+pub(super) const NOTHING_CAME: PushCame = (
+    None,
+    None,
+    wz_session_core::link_restriction::FaceLink::UNNAMED,
+);
+
 /// The set of face `face` in `faces`, looked up to be handed out, which the tests count
 /// (`counts`). It marks no write of the face's peer tables (`MatchingRead::written`): a caller
 /// that moves what the write filters read of them marks it where it does (`ControlParts`).
@@ -2396,7 +2564,8 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         &self,
         peer: impl FnOnce() -> Option<wz_session_core::session_zid::SessionZid>,
     ) {
-        self.state.decl_watches.hear_link(peer);
+        // SAFETY: the dispatch holds the session's state, which its lock guards.
+        unsafe { self.state.decl_watches.hear_link(peer) };
     }
 
     /// Write `stamp` into the tables of face `face` (`ShmStamp::stamp`); a face the face table
@@ -2405,6 +2574,21 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     pub(super) fn stamp_shm(&mut self, face: HeldFace, stamp: ShmStamp) {
         if let Some(set) = self.state.faces.set_mut(face) {
             stamp.stamp(set);
+        }
+    }
+
+    /// Have the tables of face `face` acknowledge the slices of the next record through `handoff`,
+    /// that of the link the record came in on: the counters a slice is owed are the ones the peer
+    /// named on that link, whatever other links carry the face
+    /// (`io/zenoh-transport/src/common/shm/interop.rs` @ `pub struct LinkShmHandoffConfig {`). The
+    /// tables are written only where another link's record came before it; the queries' stands for
+    /// each, as they are written together (`acknowledge_through`).
+    #[cfg(all(feature = "transport-shm", wz_face_joins))]
+    pub(super) fn acknowledge_by(&mut self, face: HeldFace, handoff: LinkHandoff) {
+        if let Some(set) = self.state.faces.set_mut(face) {
+            if !set.peer.queries.acknowledges_shm_through(handoff.as_ref()) {
+                acknowledge_through(set, handoff);
+            }
         }
     }
 
@@ -2653,47 +2837,6 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         true
     }
 
-    /// A linked client's Interest of face `face`, lent where its frame lies, which the session
-    /// answers none of: its FUTURE half kept, as `Self::step_link_answer` keeps one, and
-    /// nothing answered, for the router the session may make to hold with the face
-    /// (`PeerTables::hand_over`); its end retires what the face keeps of it. A face the face
-    /// table no longer holds keeps nothing.
-    #[cfg(feature = "keeps-client-interests")]
-    pub(super) fn keep_client_interest(
-        &mut self,
-        face: HeldFace,
-        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
-    ) {
-        use wz_session_core::wireexpr_resolve::ComposeRoom;
-        let Some(interest) = record.interest() else {
-            return;
-        };
-        let SessionState {
-            faces,
-            app,
-            #[cfg(all(test, feature = "std"))]
-            delivery,
-            ..
-        } = &mut *self.state;
-        let app: &mut App<Abi> = app;
-        let Some(set) = face_set(
-            #[cfg(all(test, feature = "std"))]
-            &mut delivery.counts,
-            faces,
-            face,
-        ) else {
-            return;
-        };
-        set.peer.subscribers_mut().take_link_interest(
-            &mut app.tables,
-            interest,
-            record.sender(),
-            true,
-            wz_session_core::pubsub::OnLinkInterest::new(&mut |_, _| false),
-            app.room.buffer(&mut Default::default()),
-        );
-    }
-
     /// A peer's Interest of face `face`, lent where its frame lies, read for the key expressions
     /// its link is told (`key-declaration-demand`): one that asks for key expressions, later or
     /// now and later, handed to `note` with its key resolved through the peer's names and the
@@ -2776,17 +2919,20 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         &mut self,
         face: HeldFace,
         #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
+        #[cfg(feature = "group")] names: wz_session_core::wire_id::RequestNames,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) {
         self.control().take_lent_answer(
             face,
             #[cfg(wz_group_senders)]
             sender,
+            #[cfg(feature = "group")]
+            names,
             record,
         );
         // A Response is counted where its face is looked up (`Self::reply_face`).
         #[cfg(all(test, feature = "std"))]
-        if record.response().is_none() {
+        if record.response_id().is_none() {
             self.state.delivery.counts.replies_alone += 1;
         }
     }
@@ -2796,9 +2942,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     /// (`SubscriberPeer::lend_in_place_apart`), for a walk that hands it to one subscriber at a
     /// time with the session let go of (`pinned`): the sample borrows nothing of the face's peer,
     /// whose row another hold of the session writes meanwhile. A face the face
-    /// table no longer holds lends nothing. Where `kept` is named, what the lend read of the
-    /// peer's naming is kept there, for the Pushes of the face's link read after it with nothing of
-    /// the session held (`KeptNaming::lend`). `came` is written, for the walk of the subscribers
+    /// table no longer holds lends nothing. `came` is written, for the walk of the subscribers
     /// after it: what the delivery plan of the Push's key named, where the Push names a key its
     /// peer declared by its id alone (`SessionTables::read_plan`); the class the face's peer is
     /// gated by and the link it is heard through, read in the one lookup of the face the lend
@@ -2809,13 +2953,44 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         face: HeldFace,
         record: &wz_session_core::driver_loop::InPlaceRecord<'a, '_>,
         key: &'r mut wz_session_core::wireexpr_resolve::KeyexprRow,
-        came: &mut (
-            Option<wz_session_core::session_tables::Planned>,
-            Option<wz_session_core::key_gate::ClassId>,
-            wz_session_core::link_restriction::FaceLink,
-        ),
-        #[cfg(wz_pushes_apart)] kept: Option<&mut wz_session_core::pubsub::KeptNaming>,
+        came: &mut PushCame,
     ) -> LentPush<'r> {
+        let Some((set, tables)) = self.push_face(face, came) else {
+            return Ok(None);
+        };
+        set.peer
+            .subscribers_mut()
+            .lend_in_place_apart(tables, record, key, &mut came.0)
+    }
+
+    /// The key `parts` name on the link of face `face`, as [`Self::lend_push`] reads a Push's, told to
+    /// `told` where it lies, `came` written as there: for a Push known by its bytes but for its key
+    /// (`repeats`). What `told` answers; `None` where the read of the whole Push is to say what becomes
+    /// of it.
+    #[cfg(wz_push_runs)]
+    pub(super) fn push_key<R>(
+        &mut self,
+        face: HeldFace,
+        parts: &wz_session_core::wireexpr_resolve::ViewedParts<'_>,
+        came: &mut PushCame,
+        told: impl FnOnce(&str) -> R,
+    ) -> Option<R> {
+        let (set, tables) = self.push_face(face, came)?;
+        set.peer
+            .subscribers_mut()
+            .key_in_place(tables, parts, &mut came.0, told)
+    }
+
+    /// The face `face`, looked up once for a Push of it, and the tables its key is read against and
+    /// its subscribers stand in: `came` is written its class and its link. `None` for a face the face
+    /// table no longer holds.
+    #[cfg(feature = "push")]
+    #[inline(always)]
+    fn push_face(
+        &mut self,
+        face: HeldFace,
+        came: &mut PushCame,
+    ) -> Option<(&mut FaceRow, &super::CoopTables<Abi>)> {
         // Once in `u32::MAX` moves of the rows: every face's plans are forgotten as the tables'
         // count starts again, before any plan is read under it.
         if self.state.app.tables.plans_turn_due() {
@@ -2825,27 +3000,30 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                 .tables
                 .turn_plans(|| faces.each(OnFace::new(&mut |_, face| face.peer.forget_plans())));
         }
-        match face_set(
+        let set = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
             &mut self.state.faces,
             face,
-        ) {
-            Some(set) => {
-                (came.1, came.2) = (
-                    set.peer.subscribers().class(),
-                    super::link_sets::face_link(set),
-                );
-                let plan = &mut came.0;
-                let side = set.peer.subscribers_mut();
-                let tables = &self.state.app.tables;
-                #[cfg(wz_pushes_apart)]
-                if let Some(kept) = kept {
-                    return side.lend_in_place_kept(tables, record, key, plan, kept);
-                }
-                side.lend_in_place_apart(tables, record, key, plan)
-            }
-            None => Ok(None),
+        )?;
+        (came.1, came.2) = (
+            set.peer.subscribers().class(),
+            super::link_sets::face_link(set),
+        );
+        Some((set, &self.state.app.tables))
+    }
+
+    /// Have the next query of face `face` asked by `proven`, the zid the link it came in on proved
+    /// (`QueryPeer::set_requester`). Said ahead of each query, as a face several links carry has
+    /// one set of tables and each link proves its own peer or none.
+    #[cfg(feature = "session-close-ingress")]
+    pub(super) fn ask_as(
+        &mut self,
+        face: HeldFace,
+        proven: Option<[u8; wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES]>,
+    ) {
+        if let Some(set) = self.state.faces.set_mut(face) {
+            set.peer.queries.set_requester(proven);
         }
     }
 
@@ -2862,7 +3040,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         &'s mut self,
         face: HeldFace,
         record: &wz_session_core::driver_loop::InPlaceRecord<'r, 'f>,
-        room: &'s mut wz_session_core::wireexpr_resolve::KeyexprBuf,
+        room: Option<&'s mut wz_session_core::wireexpr_resolve::KeyexprBuf>,
         finals: &mut impl RequestFinals,
     ) -> Result<
         Option<wz_session_core::query::pinned::PinnedQuery<'s>>,
@@ -2968,25 +3146,10 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         &mut self,
         face: HeldFace,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
-        came: &mut (
-            Option<wz_session_core::session_tables::Planned>,
-            Option<wz_session_core::key_gate::ClassId>,
-            wz_session_core::link_restriction::FaceLink,
-        ),
+        came: &mut PushCame,
     ) -> Option<wz_session_core::sample::Sample> {
-        let set = face_set(
-            #[cfg(all(test, feature = "std"))]
-            &mut self.state.delivery.counts,
-            &mut self.state.faces,
-            face,
-        )?;
-        (came.1, came.2) = (
-            set.peer.subscribers().class(),
-            super::link_sets::face_link(set),
-        );
-        let peer = &mut set.peer;
-        peer.subscribers_mut()
-            .project_in_place(&self.state.app.tables, record)
+        let (set, tables) = self.push_face(face, came)?;
+        set.peer.subscribers_mut().project_in_place(tables, record)
     }
 
     /// The face `face`, looked up once for the whole hand of a Response of it
@@ -3042,7 +3205,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         admit_to(
             &mut self.state.app.tables,
             get,
-            Answering::Reply(&mut self.state.gets),
+            GetKind::Query,
             LOCAL_PLACE,
             None,
             reply,
@@ -3060,19 +3223,18 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         }
     }
 
-    /// Admit `reply`, which the router routed to the session's get its leg on the router names,
-    /// read through `receive`, as [`ReplyFace::admit`] admits a peer's.
+    /// Admit `reply`, which the router routed to the session's get its leg on the router names, as
+    /// [`ReplyFace::admit`] admits a peer's.
     #[cfg(all(feature = "query", feature = "router"))]
     pub(super) fn admit_routed_reply(
         &mut self,
-        receive: &mut wz_session_core::reply::ReplyReceive,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
     ) -> Option<GetCall<Abi>> {
         let get = wz_session_core::session_tables::get_of_request(reply.rid)?;
         admit_to(
             &mut self.state.app.tables,
             get,
-            Answering::Reply(receive),
+            GetKind::Query,
             ROUTER_PLACE,
             None,
             reply,
@@ -3213,7 +3375,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         admit_to(
             &mut self.state.app.tables,
             get,
-            Answering::Token,
+            GetKind::Snapshot,
             at,
             None,
             reply,
@@ -3232,12 +3394,11 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         at: HistoryCursor,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
     ) -> Option<GetCall<Abi>> {
-        let place = match at.place {
-            #[cfg(wz_own_snapshot)]
-            OWN_TOKENS => LOCAL_PLACE,
-            place => place,
-        };
-        self.admit_token(get, place, reply)
+        #[cfg(wz_own_snapshot)]
+        if at.place & OWN_TOKENS != 0 {
+            return self.admit_token(get, LOCAL_PLACE, reply);
+        }
+        self.admit_token(get, at.place, reply)
     }
 }
 
@@ -3246,27 +3407,32 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
 #[cfg(feature = "liveliness")]
 #[derive(Clone, Copy)]
 pub(super) struct KnownTokens<'a> {
-    /// The key a token read meets.
-    pub(super) pattern: &'a str,
+    /// The key a token read meets, with what its reader's row knows of it.
+    pub(super) pattern: AskedKey<'a>,
     /// The links whose faces' tokens are read.
     pub(super) links: wz_session_core::link_restriction::RowLinks,
-    /// The last entity id handed out before the reader's own: a peer's token bound after a later
-    /// one reaches the reader as news, so its walk reads none of them. `EntityId::MAX` for a
-    /// reader told no news.
+    /// The last entity id handed out before the reader's own: a token bound after a later one, a
+    /// peer's or the session's own, reaches the reader as news, so its walk reads none of them. The
+    /// Interest id of a snapshot the session's own tokens answer too, which is told no news, and
+    /// `EntityId::MAX` for every other reader.
     pub(super) given: wz_session_core::wire_id::EntityId,
     /// The places of the faces whose tokens alone are read; every face's for none.
     #[cfg(feature = "liveliness-get")]
     pub(super) places: Option<&'a LinkLegs>,
-    /// Whether the session's own tokens are read, after every face's.
+    /// Whether the session's own tokens are read, before every face's.
     #[cfg(feature = "liveliness-to-self")]
     pub(super) own: bool,
+    /// Whether the reader is handed each key once ([`first_on_its_key`]): a snapshot the session's
+    /// own tokens answer too.
+    #[cfg(wz_own_snapshot)]
+    pub(super) keys_once: bool,
 }
 
 #[cfg(feature = "liveliness")]
 impl<'a> KnownTokens<'a> {
     /// The tokens on `pattern` of every face `links` admits.
     pub(super) const fn of_faces(
-        pattern: &'a str,
+        pattern: AskedKey<'a>,
         links: wz_session_core::link_restriction::RowLinks,
     ) -> Self {
         Self {
@@ -3277,19 +3443,21 @@ impl<'a> KnownTokens<'a> {
             places: None,
             #[cfg(feature = "liveliness-to-self")]
             own: false,
+            #[cfg(wz_own_snapshot)]
+            keys_once: false,
         }
     }
 }
 
 /// The key of the token a walk of `known` reads next from where `cursor` stands, which is moved to
-/// it (`HistoryCursor::token_id`): the faces `faces` holds, in the order of their places, that
+/// it (`HistoryCursor::token_id`): the session's own of `app`'s tables, in the order of their rows,
+/// where `known` reads them, then the faces `faces` holds, in the order of their places, that
 /// `known` admits, and on each the token of the lowest id above the last one read that its peer
-/// holds on a key `known`'s pattern meets, then the session's own of `app`'s tables, read at
-/// [`OWN_TOKENS`] as no face's. `None` once every one is read, the cursor left at the last. Each
-/// place is passed once however many holds the walk is made in: the face read last is read on from
+/// holds on a key `known`'s pattern meets. `None` once every one is read, the cursor left at the
+/// last. Each place is passed once however many holds the walk is made in: the face read last is read on from
 /// its last token, and one that went down is passed over. A face that takes a place left since holds
-/// only tokens bound since, which `known` reads none of for a reader told news. The one read of the tokens the
-/// session knows, as zenoh hands a history and answers a snapshot from the tokens it holds
+/// only tokens bound since, which `known` reads none of for a reader told news. The one read of the
+/// tokens the session knows, as zenoh hands a history and answers a snapshot from the tokens it holds
 /// (`zenoh/src/api/session.rs` @ `.remote_tokens`, `zenoh/src/net/routing/dispatcher/interests.rs`
 /// @ `let other_token_matches = hats`).
 #[cfg(feature = "liveliness")]
@@ -3302,6 +3470,18 @@ pub(super) fn next_known_token<'a, Abi: EngineCallbacks>(
 ) -> Option<&'a str> {
     let last = *cursor;
     let mut from = last.place;
+    #[cfg(feature = "liveliness-to-self")]
+    if from & OWN_TOKENS != 0 {
+        let mut row = from & !OWN_TOKENS;
+        if known.own {
+            if let Some((token, key)) = next_own_token(app, &known.pattern, known.given, &mut row) {
+                cursor.place = OWN_TOKENS | row;
+                cursor.after = Some(token);
+                return Some(key);
+            }
+        }
+        from = 0;
+    }
     while let Some((place, set)) = faces.next_standing(from) {
         from = place.saturating_add(1);
         #[cfg(feature = "liveliness-get")]
@@ -3316,33 +3496,42 @@ pub(super) fn next_known_token<'a, Abi: EngineCallbacks>(
         }
         let after = last.after.filter(|_| place == last.place);
         let tokens = set.peer.tokens();
-        if let Some((token, key)) = tokens.next_known_token(known.pattern, known.given, after) {
+        if let Some((token, key)) = tokens.next_known_token(&known.pattern, known.given, after) {
             cursor.place = place;
             cursor.after = Some(token);
             return Some(key);
         }
     }
-    #[cfg(feature = "liveliness-to-self")]
-    if known.own {
-        let after = last.after.filter(|_| last.place == OWN_TOKENS);
-        let own = app
-            .tables
-            .tokens_for(known.pattern)
-            .map(|(_, row)| (u64::from(row.id()), row.key().as_str()))
-            .filter(|&(id, _)| after.is_none_or(|after| id > after))
-            .min_by_key(|&(id, _)| id);
-        return own.map(|(token, key)| {
-            cursor.place = OWN_TOKENS;
-            cursor.after = Some(token);
-            key
-        });
+    None
+}
+
+/// The id and the key of the next of the session's own tokens, from the row `row` of `app`'s tables
+/// on, that meets `pattern` and whose id is none past `given`, `row` moved past it. The ids are
+/// handed out in order, so a token declared since the reader took the id after `given` is not read,
+/// whichever row it took.
+// Out of line: the walk of a history and of a snapshot reads by it, and so does the look for a key
+// the session's own answered (`own_token_stood`).
+#[cfg(feature = "liveliness-to-self")]
+#[inline(never)]
+fn next_own_token<'a, Abi: EngineCallbacks>(
+    app: &'a App<Abi>,
+    pattern: &AskedKey<'_>,
+    given: wz_session_core::wire_id::EntityId,
+    row: &mut usize,
+) -> Option<(u64, &'a str)> {
+    while let Some(token) = app.tables.tokens().next_from(row) {
+        let key = token.key().as_str();
+        if token.id() <= given && pattern.meets(key) {
+            return Some((u64::from(token.id()), key));
+        }
     }
     None
 }
 
-/// Whether the token on `key` a walk of `known` read at `at` is the first of that walk on it: what
-/// a session told of keys (`CoopConfig::liveliness_to_self`) hands a snapshot, each key once, as
-/// zenoh's tables answer one from the set of the keys they hold
+/// Whether the token on `key` a walk of `known` read at `at` is the first on it of that walk from the
+/// session's own tokens on, whether this one began there or past them ([`HistoryCursor::PAST_OWN`]):
+/// what a session told its own tokens (`CoopConfig::liveliness_to_self`) hands a snapshot, each key
+/// once, as zenoh's tables answer one from the set of the keys they hold
 /// (`zenoh/src/net/routing/dispatcher/interests.rs` @ `.collect::<HashSet<_>>();`). Read again
 /// from the tables, so nothing is kept of what was handed.
 #[cfg(wz_own_snapshot)]
@@ -3354,7 +3543,8 @@ pub(super) fn first_on_its_key<Abi: EngineCallbacks>(
     key: &str,
 ) -> bool {
     let on_key = KnownTokens {
-        pattern: key,
+        pattern: AskedKey::new(key),
+        own: true,
         ..known
     };
     let mut cursor = HistoryCursor::START;
@@ -3364,6 +3554,23 @@ pub(super) fn first_on_its_key<Abi: EngineCallbacks>(
         }
     }
     true
+}
+
+/// Whether a token of the session's own declared before the entity `asked` was, by the ids handed
+/// out in order, stands on `key` in `app`'s tables.
+#[cfg(wz_own_snapshot)]
+pub(super) fn own_token_stood<Abi: EngineCallbacks>(
+    app: &App<Abi>,
+    asked: wz_session_core::wire_id::EntityId,
+    key: &str,
+) -> bool {
+    let mut row = 0;
+    while let Some((_, own)) = next_own_token(app, &AskedKey::new(key), asked, &mut row) {
+        if own == key {
+            return true;
+        }
+    }
+    false
 }
 
 /// Drop the application's tables: the one body every drop of their hold runs, whichever crate
@@ -3451,8 +3658,7 @@ pub(super) mod test_faces {
     }
 
     /// A session's state of `app`, what the faces' departures count `departed`, the table of its faces
-    /// `faces`, the key store `keys` and the legs of its gets `gets`, as the engine's
-    /// state is made: its queryables' plane and a delivery of it before it, the declaration watches of the build, and a plane of watchers of the faces with none, each
+    /// `faces`, and the key store `keys`, as the engine's state is made: its queryables' plane and a delivery of it before it, the declaration watches of the build, and a plane of watchers of the faces with none, each
     /// the state's own and placed in memory the test leaks. What a test hands a dispatch.
     #[cfg(any(
         wz_face_spans,
@@ -3463,7 +3669,6 @@ pub(super) mod test_faces {
         departed: Departed,
         faces: FaceTable<LinklessParts>,
         keys: super::super::KeyStore,
-        gets: super::super::GetsStore,
     ) -> super::super::SessionState<LinklessParts, wz_capi_port::PortCallbacks> {
         #[cfg(feature = "queryable")]
         let plane = {
@@ -3514,10 +3719,6 @@ pub(super) mod test_faces {
             delivery,
             entities: (),
             keys,
-            #[cfg(feature = "shared-key-ids")]
-            key_ids: None,
-            #[cfg(not(feature = "shared-key-ids"))]
-            key_ids: (),
             local_requests: (),
             matching: wz_session_core::session_state::MatchingRead::default(),
             replay_pacing: None,
@@ -3525,7 +3726,6 @@ pub(super) mod test_faces {
             plane,
             #[cfg(not(feature = "queryable"))]
             plane: (),
-            gets,
             holds: (),
         }
     }
@@ -3745,13 +3945,13 @@ pub(super) mod test_faces {
     }
 
     /// The sets of the places beside a split one.
-    #[cfg(any(feature = "listen", feature = "group"))]
+    #[cfg(wz_counts_others)]
     struct Beside<'a> {
         ids: [&'a [Option<FaceId>]; 2],
         sets: [&'a [MaybeUninit<RowHold>]; 2],
     }
 
-    #[cfg(any(feature = "listen", feature = "group"))]
+    #[cfg(wz_counts_others)]
     impl Beside<'_> {
         fn any(&self, mut holds: HoldsFace<'_>) -> bool {
             self.ids.iter().zip(self.sets.iter()).any(|(ids, sets)| {
@@ -3797,7 +3997,7 @@ pub(super) mod test_faces {
             if self.ids.get(face.at()) != Some(&Some(face.id())) {
                 return false;
             }
-            #[cfg(any(feature = "listen", feature = "group"))]
+            #[cfg(wz_counts_others)]
             let (set, beside) = {
                 let (before, rest) = self.sets.split_at_mut(face.at());
                 let Some((set, after)) = rest.split_first_mut() else {
@@ -3809,9 +4009,9 @@ pub(super) mod test_faces {
                 };
                 (set, move |holds: HoldsFace<'_>| beside.any(holds))
             };
-            #[cfg(any(feature = "listen", feature = "group"))]
+            #[cfg(wz_counts_others)]
             let others = Others(OtherSets::new(&beside));
-            #[cfg(not(any(feature = "listen", feature = "group")))]
+            #[cfg(not(wz_counts_others))]
             let (set, others) = match self.sets.get_mut(face.at()) {
                 Some(set) => (set, NoOtherPeers),
                 None => return false,
@@ -4023,7 +4223,7 @@ mod tests {
     use super::test_faces::{depart_in, let_go_if_spent_in};
     use super::test_faces::{put_in, TestFaces};
     use super::*;
-    use crate::arena::{AllocatorMemory, SessionArena};
+    use crate::arena::{AllocatorMemory, AnyMemory, SessionArena};
     use wz_session_core::peer_tables::{PeerPoolRows, PeerRows};
 
     /// Without the declaration watches the observers this engine may hold are none: the lists'
@@ -4105,6 +4305,7 @@ mod tests {
             PeerPoolRows {
                 aliases: 16,
                 remote_decls: 16,
+                shared_decls: 0,
                 interests: 16,
             },
         )
@@ -4127,8 +4328,9 @@ mod tests {
     ) -> Result<Held, LendRefused> {
         let limits = SessionLimits::defaults();
         let block = RegionMemory::zeroed();
-        let mut arena =
-            SessionArena::of_bytes(1 << 20, &AllocatorMemory).expect("the host has the memory");
+        let room = (1 << 20) + limits.key_arena_bytes();
+        let mut arena = SessionArena::of_bytes(room, AnyMemory::of(&AllocatorMemory))
+            .expect("the host has the memory");
         let peers = test_peers(faces, pools);
         // SAFETY: the block is a zeroed region this test alone reaches, which stands until after
         // the state, whose handles let go of what lies in it first (`Held`).
@@ -4155,13 +4357,7 @@ mod tests {
                 NonNull::from(&mut table).cast::<FaceTable<LinklessParts>>(),
                 places,
             );
-            super::test_faces::state_of(
-                app,
-                Departed::default(),
-                table.assume_init(),
-                keys,
-                Default::default(),
-            )
+            super::test_faces::state_of(app, Departed::default(), table.assume_init(), keys)
         };
         Ok(Held {
             state,
@@ -4227,6 +4423,7 @@ mod tests {
         let pools = PeerPoolRows {
             aliases: 16,
             remote_decls: 16,
+            shared_decls: 0,
             interests: 16,
         };
         let mut held = held_with(1, pools);
@@ -4246,6 +4443,7 @@ mod tests {
         let pools = PeerPoolRows {
             aliases: 16,
             remote_decls: 16,
+            shared_decls: 0,
             interests: 16,
         };
         let stride =
@@ -4309,6 +4507,7 @@ mod tests {
         let pools = PeerPoolRows {
             aliases: 16,
             remote_decls: 16,
+            shared_decls: 0,
             interests: 16,
         };
         let mut held = held_with(3, pools);
@@ -4384,7 +4583,7 @@ mod tests {
             made.source
                 .pool_counts()
                 .expect("shared pools")
-                .subscribers
+                .declarations
                 .used
         };
         assert_eq!(
@@ -4486,7 +4685,7 @@ mod tests {
                 let mut read = Vec::new();
                 let known = KnownTokens {
                     given: FOUND,
-                    ..KnownTokens::of_faces("demo/**", RowLinks::ANY)
+                    ..KnownTokens::of_faces(AskedKey::new("demo/**"), RowLinks::ANY)
                 };
                 while read.len() < told && walk.step(&held.state.app, &held.state.faces, known) {
                     read.push(walk.key().to_owned());
@@ -4583,8 +4782,13 @@ mod tests {
                 "face {id} holds its peer's tokens"
             );
         }
-        let tokens_used =
-            |made: &Sets| made.source.pool_counts().expect("shared pools").tokens.used;
+        let tokens_used = |made: &Sets| {
+            made.source
+                .pool_counts()
+                .expect("shared pools")
+                .declarations
+                .used
+        };
         let mut places = std::vec::Vec::new();
         for id in [5, 6] {
             held.state.departed.lose_tokens(&mut held.state.faces, id);

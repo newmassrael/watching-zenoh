@@ -181,8 +181,9 @@ default = [
 # (`wz-session-core/limits-zenoh`), so the default document's batch opens.
 os-host = [
     "dep:wz-capi-coop",
-    # zenoh-c's put, delete and publisher write the Push.
+    # zenoh-c's put, delete and publisher write the Push, and its entities are declared to the peers.
     "wz-capi-coop/push",
+    "wz-capi-coop/declare",
     "wz-capi-coop/open-plan",
     "wz-capi-coop/runtime-plan",
     # zenoh's keep-alives go from each link's transmit task, apart from the task that calls the
@@ -529,11 +530,12 @@ queryable = [
 ]
 # The liveliness token and subscriber, which the engine declares through the port. zenoh's
 # session tells its own subscribers its own tokens, which the engine carries as
-# `liveliness-to-self`.
+# `liveliness-to-self`, and tells a key once however many hold it (`liveliness-by-key`).
 liveliness = [
     "wz-capi-port/liveliness",
     "wz-capi-coop?/liveliness",
     "wz-capi-coop?/liveliness-to-self",
+    "wz-capi-coop?/liveliness-by-key",
 ]
 # The snapshot get of the liveliness plane; it is a query, which the engine asks through the
 # port. zenoh's session answers it with its own tokens too.
@@ -573,6 +575,9 @@ advanced = [
     # The order of a sample's number and its time this door's publisher hands, the time first.
     "wz-ext-pubsub/number-after-time",
     "wz-ext-pubsub/ext-pubsub-sample-miss-detection",
+    # The encoding and the attachment a put's options state, sent as well as kept.
+    "wz-ext-pubsub/pubsub-encoding",
+    "wz-ext-pubsub/pubsub-attachment",
     # A chunk of the shared-memory arm put through an advanced publisher (`ShmChunk`, which a
     # provider's buffer implements in `wz-shm-host`), on the arm alone.
     "wz-shm-host?/advanced-publisher",
@@ -1133,6 +1138,7 @@ tempfile = "3"
 # (`scripts/lib/artifact-root.sh`) puts it, through the rule's one Rust reading.
 # Dev-only, std-only, and already in `Cargo.lock`.
 wz-codegen-build = { path = "../wz-codegen-build" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 # `tests/system/files/groups.rs` reads the IP TTL of a Scout off a member of its group, which is
 # `IP_RECVTTL` and `recvmsg`: no std spelling, and the test is Linux only. The serial test

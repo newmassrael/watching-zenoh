@@ -161,7 +161,7 @@ impl Base {
 
     /// This base with only the rows `keep` says yes to, in blocks of exactly the
     /// size they hold; a block left with none is gone.
-    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+    #[cfg(feature = "network-codecs")]
     fn retained(&self, keep: &mut impl FnMut(&RowKey) -> bool) -> Self {
         let mut blocks = Vec::new();
         let mut rows = 0;
@@ -276,7 +276,7 @@ impl VerdictColumn {
     }
 
     /// How many rows the column holds.
-    #[cfg(any(test, feature = "dissect"))]
+    #[cfg(any(test, feature = "network-codecs"))]
     pub(crate) fn len(&self) -> usize {
         let fresh = self
             .delta
@@ -298,7 +298,7 @@ impl VerdictColumn {
     /// sorted rows are rebuilt, never written in place, so a copy that is alive
     /// still reads what it was given. The patterns stay: they are the few
     /// distinct answers, not the rows.
-    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+    #[cfg(feature = "network-codecs")]
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&RowKey) -> bool) {
         self.base = Arc::new(self.base.retained(&mut keep));
         self.delta.retain(|key, _| keep(key));

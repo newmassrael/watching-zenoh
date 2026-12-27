@@ -21,10 +21,16 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::sim::{
-    beside_the_next_withheld_room, each_seed, HandedSession, IpEngine, Sim, SESSION_HOST,
+    beside_the_next_withheld_room, each_seed, HandedSession, SetClock, Sim, SESSION_HOST,
 };
 use super::{client_config, config_zid, longer_than_a_ring, CatchAll, SHORT_BATCH};
-use crate::CoopConfig;
+use crate::{CoopConfig, CoopLinks, Session};
+
+#[cfg(all(
+    feature = "group",
+    any(feature = "multicast-beside-unicast", feature = "multicast-send-hold")
+))]
+mod on_a_group;
 
 /// The policies of a build's defaults, with `multi-route-atomic-tx` on.
 fn atomic_policy() -> wz_session_core::policy::SessionPolicy {
@@ -96,38 +102,46 @@ const WAIT_US: u64 = 200_000;
 /// one frame a put, and kept past a send that finds no room: handed to the world, with the
 /// address its port is bound to.
 fn writing_each_put(sim: &Sim) -> (HandedSession, SocketAddr) {
+    let (session, endpoints) = writing_each_put_on(sim, vec![format!("tcp/{SESSION_HOST}:0")]);
+    let at = endpoints[0]
+        .trim_start_matches("tcp/")
+        .parse()
+        .expect("a tcp endpoint names an address");
+    (session, at)
+}
+
+/// [`writing_each_put`] on `endpoints`, with the endpoints its ports are bound to.
+fn writing_each_put_on(sim: &Sim, endpoints: Vec<String>) -> (HandedSession, Vec<String>) {
+    writing_each_put_under(sim, endpoints, atomic_policy())
+}
+
+/// [`writing_each_put_on`] under `policy`.
+fn writing_each_put_under(
+    sim: &Sim,
+    endpoints: Vec<String>,
+    policy: wz_session_core::policy::SessionPolicy,
+) -> (HandedSession, Vec<String>) {
     let mut config = client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
             zid: config_zid(0xa1),
             ..config
         })
-        .listen(vec![format!("tcp/{SESSION_HOST}:0")]);
+        .listen(endpoints);
     config.batch_size = u16::try_from(SHORT_BATCH).expect("a batch a wire length holds");
     config.tx_queue.wait_before_close_us = WAIT_US;
     config.tx_queue.batching = false;
     config.tx_queue.no_progress_us = None;
     config.tx_queue.expiry_keeps_session = true;
     let engine = sim
-        .open_ip_keyed(
-            SESSION_HOST,
-            config,
-            atomic_policy(),
-            crate::OpenKeyIds::none(),
-        )
+        .open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
         .expect("the session opens");
-    let endpoint = crate::tests::listened(&engine)
-        .pop()
-        .expect("one port is bound");
-    let at = endpoint
-        .trim_start_matches("tcp/")
-        .parse()
-        .expect("a tcp endpoint names an address");
-    (sim.hand(engine), at)
+    let bound = crate::tests::listened(&engine);
+    (sim.hand(engine), bound)
 }
 
 /// A subscriber on `key` of `session`, and how many samples it has heard.
-fn counting(session: &IpEngine, key: &str) -> Arc<AtomicUsize> {
+fn counting<L: CoopLinks + 'static>(session: &Session<L, SetClock>, key: &str) -> Arc<AtomicUsize> {
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     session
@@ -147,7 +161,11 @@ fn counting(session: &IpEngine, key: &str) -> Arc<AtomicUsize> {
 }
 
 /// A subscriber on `key` of `session`, and how many samples of the bytes `payload` it has heard.
-fn hearing(session: &IpEngine, key: &str, payload: &[u8]) -> Arc<AtomicUsize> {
+fn hearing<L: CoopLinks + 'static>(
+    session: &Session<L, SetClock>,
+    key: &str,
+    payload: &[u8],
+) -> Arc<AtomicUsize> {
     let heard = Arc::new(AtomicUsize::new(0));
     let (count, payload) = (heard.clone(), payload.to_vec());
     session
@@ -168,26 +186,44 @@ fn hearing(session: &IpEngine, key: &str, payload: &[u8]) -> Arc<AtomicUsize> {
     heard
 }
 
+/// A client on the host `10.0.0.host` that dialled `endpoint` of `listener`'s, whose `faces`th
+/// face it is, up.
+fn client_on<L: CoopLinks + 'static>(
+    sim: &Sim,
+    listener: &Session<L, SetClock>,
+    endpoint: &str,
+    host: u8,
+    faces: usize,
+) -> HandedSession {
+    let client = sim.hand(
+        sim.open_ip_on(
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, host)),
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc0 + host),
+                    ..config
+                })
+                .dial(vec![endpoint.to_owned()]),
+        ),
+    );
+    sim.turns_until("the listener to hold the client's face", || {
+        listener.faces_up() == faces
+    });
+    client
+}
+
 /// The two clients that dialled `listener` at `at`, on the hosts `10.0.0.3` and `10.0.0.4`, its
 /// faces to them up.
 fn two_clients(sim: &Sim, listener: &HandedSession, at: SocketAddr) -> Vec<HandedSession> {
     (0..2u8)
         .map(|n| {
-            let client = sim.hand(
-                sim.open_ip_on(
-                    IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3 + n)),
-                    client_config()
-                        .with(|config| CoopConfig {
-                            zid: config_zid(0xc1 + n),
-                            ..config
-                        })
-                        .dial(vec![format!("tcp/{at}")]),
-                ),
-            );
-            sim.turns_until("the listener to hold the client's face", || {
-                listener.faces_up() == usize::from(n) + 1
-            });
-            client
+            client_on(
+                sim,
+                listener,
+                &format!("tcp/{at}"),
+                3 + n,
+                usize::from(n) + 1,
+            )
         })
         .collect()
 }
@@ -209,22 +245,22 @@ fn beside_a_wait_past(clock: impl ClockSource + 'static, at_us: u64, act: impl F
     });
 }
 
+/// The options of an all-or-none put, blocking where it is sent.
+fn all_or_none() -> PublishOptions<'static> {
+    PublishOptions::put()
+        .with_locality(Locality::Remote)
+        .with_congestion_control(CongestionControl::Block)
+        .with_atomic_tx()
+}
+
 /// An all-or-none put of `listener`'s of `payload` on `key`, blocking where it is sent, and its
 /// answer.
-fn put_all_or_none(
-    listener: &HandedSession,
+fn put_all_or_none<L: CoopLinks + 'static>(
+    listener: &Session<L, SetClock>,
     key: &str,
     payload: &[u8],
 ) -> Result<usize, FanoutError> {
-    listener.publish_on_wire_all(
-        key,
-        &WireKey::literal(),
-        payload,
-        &PublishOptions::put()
-            .with_locality(Locality::Remote)
-            .with_congestion_control(CongestionControl::Block)
-            .with_atomic_tx(),
-    )
+    listener.publish_on_wire_all(key, &WireKey::literal(), payload, &all_or_none())
 }
 
 /// An all-or-none put to two faces, one of whose links holds as many frames as its ring takes and
@@ -313,6 +349,239 @@ fn an_all_or_none_put_to_a_face_whose_link_is_full_reaches_no_face() {
     });
 }
 
+/// The key two peers of a session that tells its keys by link declare a subscriber around or on.
+#[cfg(not(wz_told_at_once))]
+const TOLD_KEY: &str = "lab/all/x";
+
+/// A session of `at-first-match` whose writes go to the links whose peer declared their key alone,
+/// with two peers, the ring of the second's link full: the session, the peers and where the second
+/// is bound, with what `before` made of the session while both links had room.
+#[cfg(not(wz_told_at_once))]
+fn with_a_full_second_link<T>(
+    sim: &Sim,
+    before: impl FnOnce(&HandedSession) -> T,
+) -> (HandedSession, [super::sim::StandIn; 2], SocketAddr, T) {
+    use wz_session_core::policy::{DeclaredKeyAnnounce, WriteFilterScope};
+    let mut policy = atomic_policy();
+    policy
+        .select_declared_key_announce(DeclaredKeyAnnounce::AtFirstMatch)
+        .expect("the test build's domain holds every value");
+    policy
+        .select_write_filter_scope(WriteFilterScope::Link)
+        .expect("the test build's domain holds every value");
+    let (listener, endpoints) =
+        writing_each_put_under(sim, vec![format!("tcp/{SESSION_HOST}:0")], policy);
+    let at: SocketAddr = endpoints[0]
+        .trim_start_matches("tcp/")
+        .parse()
+        .expect("a tcp endpoint names an address");
+    let host = |last| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+    let peers = [(3u8, 1usize), (4, 2)].map(|(last, faces)| {
+        let zid = 0xc0 | last;
+        let peer =
+            sim.tcp_stand_in_dialling_with(host(last), at, zid, WhatAmI::Peer, CatchAll::None);
+        sim.turns_until("the listener to hold the peer's face", || {
+            listener.faces_up() == faces
+        });
+        peer
+    });
+    let made = before(&listener);
+    sim.turns_to_rest();
+    let full = sim
+        .dialled_from(host(4), at)
+        .expect("the second peer dialled the listener");
+    sim.withhold_room(full);
+    let clock = sim.clock();
+    let waited = (0..FILLS).any(|n| {
+        let began_us = clock.now_us();
+        let _ = listener.publish_on_wire_all(
+            &format!("lab/fill/{n}"),
+            &WireKey::literal(),
+            b"fill",
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Block),
+        );
+        clock.now_us() - began_us >= WAIT_US
+    });
+    assert!(waited, "CONTROL: the second peer's ring is full");
+    (listener, peers, full, made)
+}
+
+/// The key expressions each of `peers` was told, by their ids.
+#[cfg(not(wz_told_at_once))]
+fn keys_told(peers: &[super::sim::StandIn; 2]) -> [Vec<u64>; 2] {
+    peers
+        .each_ref()
+        .map(|peer| peer.seen(|s| s.keyexprs.clone()))
+}
+
+/// Under `at-first-match` with each write sent to the links whose peer declared its key alone, an
+/// all-or-none put on a key that one of its two links could not be told yet, its ring full, reaches
+/// neither peer, though the other was told the key; once the link has room its peer is told the key
+/// and the next put reaches both, each naming it by its id. The key's declaration is no part of the
+/// put's promise, so it goes to the link with room alone. Turned red by a put that counts the link
+/// told the key as promised (`Session::leg_of` read before the promise), by one that names the key by
+/// its id to the link that was not told it (`Replays::names_to`), or by a full link whose telling is
+/// not owed it.
+#[cfg(not(wz_told_at_once))]
+#[test]
+fn an_all_or_none_put_on_a_key_a_full_link_was_not_told_reaches_no_face() {
+    use super::Command;
+    use wz_capi_port::SessionApi;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, peers, full, hold) = with_a_full_second_link(&sim, |listener| {
+            listener
+                .acquire_keyexpr(TOLD_KEY)
+                .expect("a session with ids left declares")
+        });
+        let id = crate::tests::held_mapping(&hold);
+        let wire = WireKey::aliased(id, None).at_row(hold.row());
+        let told = || keys_told(&peers);
+        // The puts on the key each peer was sent, by the id each named it by.
+        let put_on = || {
+            peers.each_ref().map(|peer| {
+                peer.seen(|s| {
+                    assert_eq!(s.undeclared_pushes, [], "a put the peer cannot resolve");
+                    let of_key = |(named, rest): &&(_, Option<String>)| {
+                        *named == id || rest.as_deref() == Some(TOLD_KEY)
+                    };
+                    let ids = s.push_keys.iter().filter(of_key).map(|(named, _)| *named);
+                    ids.collect::<Vec<_>>()
+                })
+            })
+        };
+        for peer in &peers {
+            peer.send(Command::DeclareSubscriber(1, "lab/all/**"));
+        }
+        let key = vec![u64::from(id)];
+        sim.turns_until("the first peer to be told the key", || told()[0] == key);
+        let put = || listener.publish_on_wire_all(TOLD_KEY, &wire, b"x", &all_or_none());
+        assert_eq!(put(), Ok(0), "answered as dropped");
+        for _ in 0..FILLS {
+            sim.turn();
+        }
+        assert_eq!(told(), [key.clone(), vec![]], "the full link holds no key");
+        assert_eq!(put_on(), [vec![], vec![]], "the put reached neither");
+        sim.give_room(full);
+        sim.turns_until("the second peer to be told the key", || told()[1] == key);
+        assert_eq!(put_on(), [vec![], vec![]], "nor later");
+        assert_eq!(put(), Ok(0));
+        sim.turns_until("both peers to be sent the put", || {
+            put_on() == [vec![id], vec![id]]
+        });
+        sim.turns_to_rest();
+        assert_eq!(told(), [key.clone(), key], "each told once");
+    });
+}
+
+/// A publisher's puts sent while one of the links they go to was not told its key yet, its ring
+/// full, name the key whole and are kept for no put after them; once that link was told, the puts
+/// after are kept and name the key by its id on both. Turned red by a key sent whole read as one the
+/// links name apart (`Session::keep_plan`), after which no put of the publisher is kept again.
+#[cfg(all(not(wz_told_at_once), wz_prepared_puts, feature = "std"))]
+#[test]
+fn a_publishers_puts_are_kept_once_the_full_link_was_told_its_key() {
+    use super::key_told_by_link::publishes;
+    use super::{Command, DoorPut};
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, peers, full, filter) =
+            with_a_full_second_link(&sim, |listener| publishes(listener, TOLD_KEY));
+        for peer in &peers {
+            peer.send(Command::DeclareSubscriber(1, TOLD_KEY));
+        }
+        sim.turns_until("the first peer to be told the key", || {
+            keys_told(&peers)[0].len() == 1
+        });
+        let first = |peer: &super::sim::StandIn| {
+            peer.seen(|s| {
+                s.push_keys
+                    .iter()
+                    .rfind(|(_, rest)| rest.is_some())
+                    .cloned()
+            })
+        };
+        let _ = listener.put_bare(filter, b"v");
+        sim.turns_until("the first peer to be sent the put whole", || {
+            first(&peers[0]).is_some_and(|(_, rest)| rest.as_deref() == Some(TOLD_KEY))
+        });
+        assert!(!listener.prepared_stands(filter), "a key sent whole");
+        assert_eq!(keys_told(&peers)[1], [], "CONTROL: the full link");
+        sim.give_room(full);
+        sim.turns_until("the second peer to be told the key", || {
+            keys_told(&peers)[1].len() == 1
+        });
+        for _ in 0..2 {
+            let _ = listener.put_bare(filter, b"v");
+        }
+        assert!(listener.prepared_stands(filter), "kept once each was told");
+        sim.turns_to_rest();
+        let id = keys_told(&peers)[0][0];
+        for peer in &peers {
+            let last = peer.seen(|s| s.push_keys.last().cloned());
+            assert!(
+                last.as_ref()
+                    .is_some_and(|(named, rest)| u64::from(*named) == id && rest.is_none()),
+                "{last:?}"
+            );
+        }
+    });
+}
+
+/// An all-or-none put to a face on `tcp/` and one on `udp/` whose socket is full is sent to
+/// neither, and answered as a put dropped: the promise of a datagram link, which keeps no frame, is
+/// the room its socket says it has. Once the socket has room the next one reaches both, in one
+/// frame and in a chain of several. Turned red by a datagram link that promises room it did not ask
+/// its socket for (`StreamFlow::try_reserve_rooms_for`), under which the face on `tcp/` alone hears
+/// the put.
+#[cfg(feature = "udp-listen")]
+#[test]
+fn an_all_or_none_put_to_a_face_whose_datagram_socket_is_full_reaches_no_face() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoints) = writing_each_put_on(
+            &sim,
+            vec![
+                format!("tcp/{SESSION_HOST}:0"),
+                format!("udp/{SESSION_HOST}:0"),
+            ],
+        );
+        assert!(endpoints[1].starts_with("udp/"), "CONTROL: {endpoints:?}");
+        let clients = [
+            client_on(&sim, &listener, &endpoints[0], 3, 1),
+            client_on(&sim, &listener, &endpoints[1], 4, 2),
+        ];
+        let long = [b'x'; SHORT_BATCH + SHORT_BATCH / 2];
+        let heard: Vec<_> = clients
+            .iter()
+            .map(|client| counting(client, "lab/all/x"))
+            .collect();
+        sim.turns_to_rest();
+        for payload in [&b"short"[..], &long] {
+            sim.fill_datagrams_of(SESSION_HOST);
+            let answer = put_all_or_none(&listener, "lab/all/x", payload);
+            sim.drain_datagrams_of(SESSION_HOST);
+            sim.turns_to_rest();
+            assert_eq!(
+                (answer, heard_by(&heard)),
+                (Ok(0), vec![0, 0]),
+                "{} bytes reached no face",
+                payload.len()
+            );
+        }
+        for payload in [&b"short"[..], &long] {
+            assert_eq!(put_all_or_none(&listener, "lab/all/x", payload), Ok(0));
+        }
+        sim.turns_until("both clients to hear both puts", || {
+            heard_by(&heard) == [2, 2]
+        });
+        sim.turns_to_rest();
+        assert_eq!(heard_by(&heard), [2, 2], "each client each put once");
+    });
+}
+
 /// An all-or-none put longer than any link's ring holds, which leaves in a chain no link can promise
 /// the whole of, reaches both faces whole: every link is asked for the room of the chain's first
 /// frame, and the put goes on to the end of both chains once each promised it. Turned red by a
@@ -343,7 +612,7 @@ fn an_all_or_none_put_longer_than_a_links_ring_reaches_every_face() {
 /// first write, until three of the put's waits are over, goes on to the end of the chain: it is
 /// answered as sent, both clients hear it whole, and a put after it reaches both. CONTROL: the
 /// second link's room came back only then. Turned red by a put whose deadline cuts a chain it
-/// began (`SendWait::to_the_end` waiting as `SendWait::of` does), which the client whose link
+/// began (`SendWait::go_to_the_end` waiting as `SendWait::of` does), which the client whose link
 /// stalled never hears.
 #[test]
 fn a_begun_all_or_none_put_outlasts_its_deadline() {

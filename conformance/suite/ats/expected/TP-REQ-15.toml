@@ -1,0 +1,38 @@
+format = "wz-conformance-expected"
+format_version = 1
+
+[libraries]
+zenoh-pico = "pass"
+wz-pico = "fail"
+zenoh = "pass"
+wz-zenoh = "fail"
+zenoh-c = "pass"
+wz-zenoh-c = "fail"
+
+[[why]]
+libraries = ["wz-pico", "wz-zenoh", "wz-zenoh-c"]
+text = '''
+wz's library lets a session owe the end of 8 queries at once (`MAX_PENDING_FINALS`): it ends the
+ninth Request with a ResponseFinal at once and tells its user nothing of it, and who asked reads
+that nothing answers. The base states no such limit, and zenoh and zenoh-pico allocate what they hold
+of each query.
+'''
+sources = [
+    '`zenoh/src/net/routing/dispatcher/face.rs` @ `pending_queries: HashMap<RequestId, (Arc<Query>, CancellationToken)>,`',
+    '`vendor/zenoh-pico/src/session/queryable.c` @ `_z_query_rc_t query = _z_query_rc_new_undefined();`',
+]
+
+[faults]
+NamesWhole = "pass"
+HoldsFewQueries = "fail"
+EndsFirst = "fail"
+EndsTwice = "fail"
+NeverEnds = "fail"
+SendsNothing = "fail"
+AnswersTwice = "fail"
+AnswersOtherId = "fail"
+GivesNothing = "fail"
+MakesNoEntity = "inconc"
+LosesObservations = "inconc"
+Silent = "inconc"
+NoUpperTester = "inconc"

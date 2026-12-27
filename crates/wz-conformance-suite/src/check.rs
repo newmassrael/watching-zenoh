@@ -81,7 +81,7 @@ fn anchored_path(source: &str) -> Option<&str> {
 
 /// Whether `cite` is an anchor the upstream citation gate resolves: to a Rust file of the
 /// pinned upstream, or to a source of the zenoh-pico submodule or of the pinned zenoh-c.
-fn resolvable_cite(cite: &str) -> bool {
+pub(crate) fn resolvable_cite(cite: &str) -> bool {
     anchor(cite).is_some_and(|(path, _)| {
         let of = |root: &str, kinds: &[&str]| {
             path.strip_prefix(root).is_some_and(|rest| {
@@ -511,6 +511,15 @@ fn check_pixit(suite: &Suite, out: &mut Vec<String>) {
             }
             _ => {}
         }
+        match (item.answer, item.max) {
+            (PixitKind::Integer, Some(0)) => {
+                out.push(format!("{at}: an integer item's max is above zero"));
+            }
+            (PixitKind::Text | PixitKind::Choice, Some(_)) => {
+                out.push(format!("{at}: only an integer item states a max"));
+            }
+            _ => {}
+        }
         if let Some(other) = &item.distinct_from {
             if *other == item.id {
                 out.push(format!("{at}: distinct_from names the item itself"));
@@ -652,11 +661,6 @@ pub fn check_answers(suite: &Suite, answers: &AnswerFile, catalogue: &Catalogue)
             }
         }
         if let Some(policy) = &row.policy {
-            if item.answer != AnswerKind::Value {
-                out.push(format!(
-                    "{at}: a policy answers with a value, and the item takes yes or no"
-                ));
-            }
             match catalogue.policies.get(policy) {
                 None => out.push(format!("{at}: {policy} is no policy of the declaration")),
                 Some(declared) => {
@@ -669,7 +673,7 @@ pub fn check_answers(suite: &Suite, answers: &AnswerFile, catalogue: &Catalogue)
                         ));
                     }
                     for (value, mapped) in &row.map {
-                        if !item.admits(mapped) {
+                        if !item.takes(mapped) {
                             out.push(format!(
                                 "{at}: maps {value} to {mapped:?}, which the item does not admit"
                             ));
@@ -1495,6 +1499,22 @@ why = "The fixture says so."
             &violations(&[REQUIREMENTS], PICS_FIXTURE, &pixit),
             "X-A: a text item states its max_bytes, above zero",
         );
+
+        let pixit = edit(PIXIT_FIXTURE, "max_bytes = 16", "max_bytes = 16\nmax = 9");
+        refused(
+            &violations(&[REQUIREMENTS], PICS_FIXTURE, &pixit),
+            "X-A: only an integer item states a max",
+        );
+        let integer = "answer = \"integer\"\nmax = 0";
+        let text = "answer = \"text\"\nmax_bytes = 16";
+        refused(
+            &violations(
+                &[REQUIREMENTS],
+                PICS_FIXTURE,
+                &edit(PIXIT_FIXTURE, text, integer),
+            ),
+            "X-A: an integer item's max is above zero",
+        );
     }
 
     fn answer_violations(answers: &str) -> Vec<String> {
@@ -1575,6 +1595,9 @@ why = "The fixture says so."
 
         let text = edit(wz, "\"bits-8\" = \"8\"", "\"bits-8\" = \"12\"");
         refused(&answer_violations(&text), "maps bits-8 to \"12\"");
+
+        let text = edit(wz, "\"on\" = \"yes\"", "\"on\" = \"1\"");
+        refused(&answer_violations(&text), "maps on to \"1\"");
     }
 
     #[test]

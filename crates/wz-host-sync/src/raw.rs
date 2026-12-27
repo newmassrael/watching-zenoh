@@ -88,10 +88,24 @@ pub unsafe trait NotedRawMutex: RawMutex {
     /// holder makes before it lets go; none for a take of a free lock.
     fn lock_noted(&self) -> u8;
 
+    /// [`RawMutex::try_lock_for`], answering the notes left to the hold this take was handed, as
+    /// [`Self::lock_noted`] does: `None` once the time ran out, each note left then the holder's
+    /// still.
+    fn try_lock_noted_for(&self, wait_ns: u64) -> Option<u8> {
+        let _ = wait_ns;
+        self.try_lock().then_some(0)
+    }
+
     /// Leave the note `notes` (its [`NOTE_BITS`]) to the lock's holder: false when one holds it,
     /// which is handed the note before it lets go; true when none did, and the lock was taken by
     /// this call instead, the note kept by nobody and the caller's to make.
     fn leave(&self, notes: u8) -> bool;
+
+    /// Leave the note `notes` as [`Self::leave`] does where a holder has the lock, which is handed
+    /// it before it lets go: whether one had it. A lock found free is not taken, not for an instant:
+    /// a try made beside this call finds it free, and what its last holder wrote is the caller's to
+    /// read.
+    fn leave_held(&self, notes: u8) -> bool;
 
     /// Let the lock go where no note was left to it: zero once it is let go, else the notes left,
     /// taken out of the word with the lock still held, for the holder to make before it lets go
@@ -236,6 +250,11 @@ unsafe impl NotedRawMutex for Flag {
     }
 
     #[inline]
+    fn leave_held(&self, notes: u8) -> bool {
+        self.word.load(Ordering::Relaxed) != 0 && !self.leave(notes)
+    }
+
+    #[inline]
     unsafe fn unlock_noted(&self) -> u8 {
         let word = self.word.load(Ordering::Relaxed);
         if word == FLAG_HELD {
@@ -308,16 +327,18 @@ mod tests {
     /// A note left to a held flag is kept in its byte and handed to the holder's let go, which then
     /// holds the flag still, and the next let go frees it; a take of the notes clears them under the
     /// hold; a note left to a clear flag takes it instead, and is kept by nobody. Turned red by a
-    /// leave that loses a note or notes a clear flag (`Flag::leave`), a let go that frees a flag with
+    /// leave that loses a note or notes a clear flag (`Flag::leave`), one to a holder alone that takes
+    /// a clear flag (`Flag::leave_held`), a let go that frees a flag with
     /// a note left (`Flag::unlock_noted`), or a take of the notes that leaves them.
     #[test]
     fn a_note_left_to_a_held_flag_is_handed_to_its_let_go() {
         let flag = Flag::new();
-        assert!(flag.leave(0b001), "a clear flag is taken by the leave");
+        assert!(!flag.leave_held(0b001), "a clear flag has no holder");
+        assert!(flag.leave(0b001), "and is taken by the leave, not by that");
         assert_eq!(flag.noted(), 0, "and keeps no note");
         assert!(!flag.leave(0b010), "a held one keeps the note");
         assert!(
-            !flag.leave(0b100 | 0b1000),
+            flag.leave_held(0b100 | 0b1000),
             "past the note's bits nothing is kept"
         );
         assert_eq!(flag.noted(), 0b110, "both notes kept");

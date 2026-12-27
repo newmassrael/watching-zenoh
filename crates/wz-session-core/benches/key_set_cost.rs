@@ -41,7 +41,7 @@ fn main() {
     println!(
         "key set cost: {} keys, {messages} messages a run, memo slots {}",
         CATALOGUE.key_count(),
-        wz_session_core::caps::MATCH_MEMO_SLOTS,
+        table(false, &Rc::new(Cell::new(0))).memo_slot_count(),
     );
     println!("  traffic   gate     ns/msg   allocs/msg   fired/run");
     for (name, order) in orders() {

@@ -352,6 +352,58 @@ pub enum InboundFrame {
     Unknown { mid: u8 },
 }
 
+/// Declares [`FrameKind`] and [`FrameKind::of_code`] from one list, so that every kind's
+/// number reads back as that kind.
+macro_rules! frame_kinds {
+    ($($(#[$doc:meta])* $kind:ident = $code:literal,)*) => {
+        /// The kinds of transport message, each the number a fixed-layout record carries for it
+        /// ([`InboundFrame::kind_code`]). Every build has them all, whatever messages it decodes,
+        /// so a reader that must say something of each (the census of discarded messages) matches
+        /// them with no `cfg` and no arm for the rest, and does not compile beside a new one.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[repr(u8)]
+        pub enum FrameKind {
+            $($(#[$doc])* $kind = $code,)*
+        }
+
+        impl FrameKind {
+            /// The kind numbered `code`; none for `0`, a message that did not decode, and for
+            /// a number no kind has.
+            pub const fn of_code(code: u8) -> Option<Self> {
+                match code {
+                    $($code => Some(Self::$kind),)*
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+// 10 and 11 are the scouting namespace's Scout and Hello (`ScoutingFrame::kind_code`): the two
+// share one published kind space, so the next kind here is 12.
+frame_kinds! {
+    /// `InboundFrame::Init`.
+    Init = 1,
+    /// `InboundFrame::Open`.
+    Open = 2,
+    /// `InboundFrame::Close`.
+    Close = 3,
+    /// `InboundFrame::KeepAlive`.
+    KeepAlive = 4,
+    /// `InboundFrame::Frame`.
+    Frame = 5,
+    /// `InboundFrame::Fragment`.
+    Fragment = 6,
+    /// `InboundFrame::Join`.
+    Join = 7,
+    /// `InboundFrame::Oam`.
+    Oam = 8,
+    /// `InboundFrame::Network`.
+    Network = 9,
+    /// A MID this build does not know, which is the absence of a kind and not the next one.
+    Unknown = 255,
+}
+
 impl InboundFrame {
     /// R311y630 (§14.1) — what a conforming PARTICIPANT must do with this
     /// frame's extension chain: `ExtAdmission::UnknownMandatory` means the
@@ -495,30 +547,6 @@ impl InboundFrame {
         }
     }
 
-    /// [`Self::kind_code`] of an `Init`.
-    pub const KIND_INIT: u8 = 1;
-
-    /// [`Self::kind_code`] of an `Open`.
-    pub const KIND_OPEN: u8 = 2;
-
-    /// [`Self::kind_code`] of a `Close`.
-    pub const KIND_CLOSE: u8 = 3;
-
-    /// [`Self::kind_code`] of a `KeepAlive`.
-    pub const KIND_KEEPALIVE: u8 = 4;
-
-    /// [`Self::kind_code`] of a `Frame`.
-    pub const KIND_FRAME: u8 = 5;
-
-    /// [`Self::kind_code`] of a `Fragment`.
-    pub const KIND_FRAGMENT: u8 = 6;
-
-    /// [`Self::kind_code`] of a `Join`.
-    pub const KIND_JOIN: u8 = 7;
-
-    /// [`Self::kind_code`] of a `Network`.
-    pub const KIND_NETWORK: u8 = 9;
-
     /// R2102 (open-debt item 524) — the SAME fact as [`Self::kind_name`], as a
     /// number a fixed-layout record can carry.
     ///
@@ -551,43 +579,41 @@ impl InboundFrame {
     /// and that a consumer has no case for is a kind this library gained, which
     /// is the only growth this scheme permits.
     pub fn kind_code(&self) -> u8 {
+        self.kind() as u8
+    }
+
+    /// What kind of message this is.
+    pub fn kind(&self) -> FrameKind {
         match self {
             #[cfg(feature = "codec-init-body")]
-            InboundFrame::Init { .. } => Self::KIND_INIT,
+            InboundFrame::Init { .. } => FrameKind::Init,
             #[cfg(feature = "codec-open-body")]
-            InboundFrame::Open { .. } => Self::KIND_OPEN,
+            InboundFrame::Open { .. } => FrameKind::Open,
             #[cfg(feature = "codec-close")]
-            InboundFrame::Close { .. } => Self::KIND_CLOSE,
+            InboundFrame::Close { .. } => FrameKind::Close,
             #[cfg(feature = "codec-keep-alive")]
-            InboundFrame::KeepAlive { .. } => Self::KIND_KEEPALIVE,
+            InboundFrame::KeepAlive { .. } => FrameKind::KeepAlive,
             #[cfg(all(feature = "alloc", feature = "codec-frame"))]
-            InboundFrame::Frame { .. } => Self::KIND_FRAME,
+            InboundFrame::Frame { .. } => FrameKind::Frame,
             #[cfg(all(feature = "alloc", feature = "reassembly"))]
-            InboundFrame::Fragment { .. } => Self::KIND_FRAGMENT,
+            InboundFrame::Fragment { .. } => FrameKind::Fragment,
             #[cfg(all(feature = "alloc", feature = "codec-join"))]
-            InboundFrame::Join { .. } => Self::KIND_JOIN,
+            InboundFrame::Join { .. } => FrameKind::Join,
             #[cfg(feature = "alloc")]
-            InboundFrame::Oam { .. } => 8,
-            // 255 and not 9, for the reason the doc above states: an unknown
-            // MID is not the ninth kind, it is the absence of a kind, and
-            // leaving the low numbers contiguous is what lets a tenth arm be
-            // added without a consumer's switch falling through to this one.
+            InboundFrame::Oam { .. } => FrameKind::Oam,
             #[cfg(all(feature = "alloc", feature = "codec-frame"))]
-            InboundFrame::Network { .. } => Self::KIND_NETWORK,
+            InboundFrame::Network { .. } => FrameKind::Network,
             // The kind of the message it is: a participant's read keeps less of it, and it is
             // the same JOIN or OAM.
             #[cfg(feature = "alloc")]
             InboundFrame::Refused { mid } => {
                 if *mid == wire_const::T_MID_JOIN {
-                    Self::KIND_JOIN
+                    FrameKind::Join
                 } else {
-                    8
+                    FrameKind::Oam
                 }
             }
-            // 10 and 11 are TAKEN, by the scouting namespace's
-            // Scout and Hello (`ScoutingFrame::kind_code`): the two share one
-            // published kind space, so the next transport arm here is 12.
-            InboundFrame::Unknown { .. } => 255,
+            InboundFrame::Unknown { .. } => FrameKind::Unknown,
         }
     }
 
@@ -1617,8 +1643,8 @@ pub(crate) fn frame_head_in_place(
     let mut cursor = SceCursor::new(unit);
     let mut view = TransportFrameHeaderView::default();
     let mut hook = crate::ext_admit::transport_read_hook(rules, wire_const::T_MID_FRAME);
-    let read = hook.judged(&mut cursor, |cursor, hook| {
-        TransportFrameHeaderView::decode_with(cursor, &mut view, hook)
+    let read = hook.read(&mut cursor, |reader, hook| {
+        TransportFrameHeaderView::read_into_with(reader, &mut view, hook)
     });
     hook.admitted(read)?;
     let head = FrameHead {
@@ -2521,8 +2547,8 @@ struct ControlVisit<'a, 'r> {
 }
 
 #[cfg(all(feature = "codec-frame", feature = "session-unicast"))]
-impl<'a>
-    wz_codecs::transport_message::TransportMessageVisitor<'a, crate::ext_admit::ChainAdmission<'a>>
+impl<'a, 'h>
+    wz_codecs::transport_message::TransportMessageVisitor<'a, crate::ext_admit::ReadHook<'h, 'a>>
     for ControlVisit<'a, '_>
 {
     type Out = Visited;
@@ -2532,7 +2558,7 @@ impl<'a>
     fn visit_codec_zenoh_transport_oam(
         &mut self,
         view: wz_codecs::transport_oam::TransportOamView<'a>,
-        _: &mut crate::ext_admit::ChainAdmission<'a>,
+        _: &mut crate::ext_admit::ReadHook<'h, 'a>,
     ) -> Visited {
         refuse_reserved_oam(&view)?;
         self.read.facts = ControlFacts::Unhandled;
@@ -2543,7 +2569,7 @@ impl<'a>
         fn visit_codec_zenoh_transport_init(
             &mut self,
             view: wz_codecs::transport_init::TransportInitView<'a>,
-            _: &mut crate::ext_admit::ChainAdmission<'a>,
+            _: &mut crate::ext_admit::ReadHook<'h, 'a>,
         ) -> Visited {
             #[cfg(feature = "codec-init-body")]
             {
@@ -2561,7 +2587,7 @@ impl<'a>
         fn visit_codec_zenoh_transport_open(
             &mut self,
             view: wz_codecs::transport_open::TransportOpenView<'a>,
-            _: &mut crate::ext_admit::ChainAdmission<'a>,
+            _: &mut crate::ext_admit::ReadHook<'h, 'a>,
         ) -> Visited {
             #[cfg(feature = "codec-open-body")]
             {
@@ -2580,7 +2606,7 @@ impl<'a>
         fn visit_codec_zenoh_transport_close(
             &mut self,
             view: wz_codecs::transport_close::TransportCloseView<'a>,
-            _: &mut crate::ext_admit::ChainAdmission<'a>,
+            _: &mut crate::ext_admit::ReadHook<'h, 'a>,
         ) -> Visited {
             #[cfg(feature = "codec-close")]
             {
@@ -2604,7 +2630,7 @@ impl<'a>
         fn visit_codec_zenoh_transport_keep_alive(
             &mut self,
             view: wz_codecs::transport_keep_alive::TransportKeepAliveView<'a>,
-            _: &mut crate::ext_admit::ChainAdmission<'a>,
+            _: &mut crate::ext_admit::ReadHook<'h, 'a>,
         ) -> Visited {
             let _ = view;
             #[cfg(feature = "codec-keep-alive")]
@@ -2623,7 +2649,7 @@ impl<'a>
     fn visit_codec_zenoh_transport_frame_header(
         &mut self,
         _: wz_codecs::transport_frame_header::TransportFrameHeaderView<'a>,
-        _: &mut crate::ext_admit::ChainAdmission<'a>,
+        _: &mut crate::ext_admit::ReadHook<'h, 'a>,
     ) -> Visited {
         Ok(())
     }
@@ -2632,7 +2658,7 @@ impl<'a>
         fn visit_codec_zenoh_transport_fragment_header(
             &mut self,
             _: wz_codecs::transport_fragment_header::TransportFragmentHeaderView<'a>,
-            _: &mut crate::ext_admit::ChainAdmission<'a>,
+            _: &mut crate::ext_admit::ReadHook<'h, 'a>,
         ) -> Visited {
             Ok(())
         }
@@ -2646,7 +2672,7 @@ impl<'a>
         fn visit_codec_zenoh_transport_join(
             &mut self,
             view: wz_codecs::transport_join::TransportJoinView<'a>,
-            _: &mut crate::ext_admit::ChainAdmission<'a>,
+            _: &mut crate::ext_admit::ReadHook<'h, 'a>,
         ) -> Visited {
             #[cfg(feature = "codec-join")]
             {
@@ -2667,7 +2693,7 @@ impl<'a>
         &mut self,
         _: wz_codecs::transport_message::TransportMessageUnknownTag,
         _: wz_codecs::transport_oam::TransportOamView<'a>,
-        _: &mut crate::ext_admit::ChainAdmission<'a>,
+        _: &mut crate::ext_admit::ReadHook<'h, 'a>,
     ) -> Visited {
         Ok(())
     }
@@ -3790,6 +3816,27 @@ mod kind_name_tests {
                 "wire {wire:02X?} decoded to `{name}`, whose pinned code is \
                  {want} -- a code that moves renames a message for every \
                  consumer already compiled against it"
+            );
+        }
+    }
+
+    /// Turned red by a kind whose number reads back as another, or as none.
+    #[test]
+    fn a_kind_s_number_reads_back_as_that_kind_and_no_other_number_does() {
+        let read: Vec<u8> = (0..=u8::MAX)
+            .filter(|code| FrameKind::of_code(*code).is_some_and(|kind| kind as u8 == *code))
+            .collect();
+        let named: Vec<u8> = (0..=u8::MAX)
+            .filter(|code| FrameKind::of_code(*code).is_some())
+            .collect();
+        assert_eq!(read, named);
+        assert_eq!(named, [1, 2, 3, 4, 5, 6, 7, 8, 9, 255]);
+        for (wire, name) in reachable() {
+            let frame = parse_inbound(&wire).expect("the fixture wire decodes");
+            assert_eq!(
+                FrameKind::of_code(frame.kind_code()),
+                Some(frame.kind()),
+                "{name}"
             );
         }
     }

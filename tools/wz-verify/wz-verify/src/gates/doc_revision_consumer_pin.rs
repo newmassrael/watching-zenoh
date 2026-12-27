@@ -42,7 +42,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Origin, Reads, Report};
+use crate::gate::{Context, Found, Gate, Moved, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
@@ -239,6 +239,21 @@ fn check(corpus: &Corpus, root: &Path) -> Report {
     )
 }
 
+/// What the pins of `corpus` disagree with it in, a finding a pin.
+fn changed(corpus: &Corpus) -> Result<Vec<Found>, String> {
+    let report = check(corpus, Path::new(""));
+    let found: Vec<Found> = report
+        .stderr
+        .lines()
+        .filter(|line| line.contains(" is pinned at revision "))
+        .map(|line| Found::at_line(line.to_string()))
+        .collect();
+    if report.code != 0 && found.is_empty() {
+        return Err(report.stderr.trim_end().to_string());
+    }
+    Ok(found)
+}
+
 // ── the selftest ────────────────────────────────────────────────────────────
 
 const FIXTURE_SSOT: &str = concat!(
@@ -378,6 +393,13 @@ impl Gate for DocRevisionConsumerPin {
         }
     }
 
+    fn change(&self, tree: &Corpus, moved: &Moved) -> Option<Result<Vec<Found>, String>> {
+        [SSOT, CONSUMER]
+            .iter()
+            .any(|path| moved.paths.contains(*path))
+            .then(|| changed(tree))
+    }
+
     fn selftest(&self, _cx: &Context) -> Report {
         selftest()
     }
@@ -410,6 +432,32 @@ mod tests {
     fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
         assert!(super::GATE.wired());
         assert_eq!(super::GATE.name(), "doc_revision_consumer_pin");
+    }
+
+    #[test]
+    fn doc_revision_answers_a_change_of_either_file() {
+        let tree = |consumer: &str| {
+            Corpus::in_memory([
+                (SSOT, FIXTURE_SSOT.to_string()),
+                (CONSUMER, consumer.to_string()),
+            ])
+        };
+        let stale = tree(&FIXTURE_CONSUMER.replace(".revision = 3", ".revision = 2"));
+        for path in [SSOT, CONSUMER] {
+            let found = GATE.change(&stale, &Moved::of(&[path])).unwrap().unwrap();
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0]
+                .text
+                .contains("`census` is pinned at revision 2 in"));
+            let agreed = GATE.change(&tree(FIXTURE_CONSUMER), &Moved::of(&[path]));
+            assert_eq!(agreed, Some(Ok(Vec::new())));
+        }
+        // Red if a tree the pins cannot be read from answers that they agree.
+        assert!(matches!(
+            GATE.change(&tree(""), &Moved::of(&[CONSUMER])),
+            Some(Err(_))
+        ));
+        assert_eq!(GATE.change(&stale, &Moved::of(&["docs/a.md"])), None);
     }
 
     fn holds(index: usize) -> Report {

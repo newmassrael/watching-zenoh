@@ -8,6 +8,8 @@
 //! `artifact_dir_in` takes the variable as an argument, so no test here
 //! touches the process environment other tests share.
 
+use wz_test_panics as _;
+
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 

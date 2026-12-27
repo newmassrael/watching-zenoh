@@ -21,7 +21,7 @@ use core::num::NonZeroUsize;
 use crate::driver_loop::{EventSink, IterationEvent};
 use crate::due_word::{DueLend, DueWord, DUE_READ_ANEW};
 use crate::dues::next_due;
-use crate::face_read::{FaceRead, FaceRx, ReadInput};
+use crate::face_read::{FaceRead, FaceRx, ReadInput, TakeEnd};
 use crate::group_hold::{Held, Hold};
 use crate::handshake_encode::encode_multicast_close_into_slice;
 use crate::link::LostCause;
@@ -306,7 +306,7 @@ where
     }
 }
 
-/// The members' fragments rejoined in each member's own buffers, one for each reliability, which
+/// The members' fragments rejoined in each member's own buffers, one for each channel, which
 /// lie in the member's row (`crate::face_rejoin::MemberRejoin`), as zenoh-pico's member entries hold
 /// theirs: a datagram the socket keeps is walked from where it stopped, and no chain has a
 /// deadline.
@@ -315,7 +315,7 @@ impl<const MAX_PEERS: usize, G, W, const SLOTS: usize, const CAP: usize, S>
     GroupChains<MAX_PEERS, G, W> for crate::face_rejoin::MemberRejoin<SLOTS, CAP, S>
 where
     G: TableGrowth,
-    W: MemberRow<Chains = crate::face_rejoin::RejoinPair<S::Chain>>,
+    W: MemberRow<Chains = crate::face_rejoin::PeerRejoin<S::Chain>>,
     S: crate::chain_staging::ReclaimsChains<SLOTS, CAP>,
 {
     type Resume = crate::multicast_rx::GroupResume;
@@ -400,7 +400,7 @@ impl<
     >
 where
     G: TableGrowth,
-    W: MemberRow<Chains = crate::face_rejoin::RejoinPair<O::Chain>>,
+    W: MemberRow<Chains = crate::face_rejoin::PeerRejoin<O::Chain>>,
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
     O: crate::chain_staging::ReclaimsChains<OWN_SLOTS, OWN_CAP>,
@@ -682,7 +682,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     }
 
     /// Whether the step's walk goes on past the datagram it read last ([`StepReads`]'s
-    /// `FaceRx::holds_input`): as [`Self::holds_input`] for reads of what the socket holds,
+    /// `FaceRx::take` and `FaceRx::over`): as [`Self::holds_input`] for reads of what the socket holds,
     /// and, for a run that waits, past the bound of the reads after a wait, to its next wait.
     pub fn holds_whole_unit(&self) -> bool {
         let walk = &self.walk;
@@ -766,7 +766,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             .get(held)
             .least_member_lease_ms()
             .map_or(own_ms, |member_ms| member_ms.min(own_ms));
-        let end_ms = next_due(self.alive_due_ms, now, conf.interval_ms(own_ms, least_ms));
+        let end_ms = next_due(self.alive_due_ms, now, conf.interval_ms(least_ms));
         if self.alive_due_ms == 0 {
             self.alive_due_ms = end_ms;
             return None;
@@ -843,6 +843,12 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         } else {
             StepRun::Held
         };
+    }
+
+    /// Have the step [`Self::reading`] began read none of the socket's datagrams, its reads ended on
+    /// their bound ([`Self::read_to_bound`]): the socket may hold more for the next step.
+    pub fn leaves_input(&mut self) {
+        self.walk.read = self.walk.most.get();
     }
 
     /// Begin the step [`Self::reading`] began, its time come, against `params`, over `parts`'
@@ -1250,11 +1256,11 @@ where
     G: TableGrowth,
     W2: MemberRow,
 {
-    /// Take the next datagram into `sink`: whether one was read.
+    /// Read the next datagram into `sink`: whether one was read.
     // Out of line: the walk's loop is unrolled around it, and each copy carried the socket's
     // receive.
     #[inline(never)]
-    fn take<F: EventSink>(&mut self, sink: &mut F) -> bool {
+    fn read<F: EventSink>(&mut self, sink: &mut F) -> bool {
         self.step
             .read_one(self.params, self.parts, sink, self.stats)
             != ReadOne::Empty
@@ -1266,7 +1272,7 @@ where
         loop {
             match self.step.walk.run {
                 StepRun::Held | StepRun::Reads => {
-                    if self.holds_input() && sink.takes_another() && self.take(sink) {
+                    if self.step.holds_whole_unit() && sink.takes_another() && self.read(sink) {
                         return true;
                     }
                     let walk = &mut self.step.walk;
@@ -1322,8 +1328,6 @@ where
     G: TableGrowth,
     W2: MemberRow,
 {
-    // A member's Query is handed by the walk of its datagram (`AskPlace::under_walk`).
-    const LEAVES_QUERIES: bool = false;
     // Bounded by the step's own reads (`input.most`), not by the walk's run.
     const RUN: usize = usize::MAX;
 
@@ -1341,9 +1345,13 @@ where
         }
     }
 
-    // A datagram a take, bounded by the step's own reads (`Self::holds_input`).
-    fn take_held<F: EventSink>(&mut self, _now_ms: u64, _most: usize, sink: &mut F) -> usize {
-        usize::from(self.take_run(sink))
+    // A datagram a take, bounded by the step's own reads.
+    fn take<F: EventSink>(&mut self, _now_ms: u64, on: bool, sink: &mut F) -> TakeEnd {
+        if (!on || sink.reads_on()) && self.take_run(sink) {
+            TakeEnd::Unit
+        } else {
+            TakeEnd::Nothing
+        }
     }
 
     // The members are judged once a step, where its time came, and nothing is served between two
@@ -1360,7 +1368,7 @@ where
         false
     }
 
-    fn holds_input(&self) -> bool {
+    fn over(&mut self) -> bool {
         self.step.holds_whole_unit()
     }
 
@@ -1933,6 +1941,44 @@ mod tests {
             "the step begins"
         );
         read.taken()
+    }
+
+    /// A step told to leave its input ([`GroupStep::leaves_input`]) makes its own sends and reads
+    /// nothing, and says the socket may hold more, which the next step reads. Turned red by a step
+    /// that reads all the same, or that answers as one that found the socket empty.
+    #[cfg(feature = "session-unicast")]
+    #[test]
+    fn a_step_that_leaves_its_input_sends_what_it_owes_and_reads_nothing() {
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let mut wire = Wire::default();
+        let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+            GroupStep::opened(&mut dispatcher, &mut wire, None);
+        let join = join_of([0x11, 0x22, 0x33, 0x44]);
+        wire.inbound = [(join, at(7447))].into_iter().collect();
+        let mine = params([0xAA, 0xBB, 0xCC, 0xDD]);
+        for leaves in [true, false] {
+            let mut table = TableRef::of(&mut dispatcher);
+            let mut parts = StepParts {
+                table: &mut table,
+                link: &mut wire,
+                host: &mut Beacon,
+                chains: &mut NoChains,
+            };
+            step.reading(0, NonZeroUsize::MIN, &*parts.link, false);
+            if leaves {
+                step.leaves_input();
+            }
+            let taken = {
+                let mut reads = step.reads(&mine, &mut parts, &(), None);
+                let mut read = FaceRead::over(&mut reads);
+                read.walk(ReadInput::Due, 0, &mut |_: IterationEvent<'_, '_>| {});
+                read.taken()
+            };
+            assert_eq!(taken, usize::from(!leaves), "leaves its input: {leaves}");
+            assert!(step.read_to_bound(), "the socket may hold more");
+            assert_eq!(wire.inbound.len(), usize::from(leaves));
+            assert_eq!(wire.sent.len(), 1, "one beacon, sent at the first step");
+        }
     }
 
     /// A step's reads go on past each wait in the socket's receive that kept a datagram, a bound of
@@ -2721,7 +2767,7 @@ mod tests {
             ..params([0xAA, 0xBB, 0xCC, 0xDD])
         };
         let conf = mine.keep_alive().expect("a pico group keeps alive");
-        let tick = conf.interval_ms(mine.lease_ms, mine.lease_ms);
+        let tick = conf.interval_ms(mine.lease_ms);
         assert!(
             tick < mine.join_interval_ms,
             "the ticks fall between two JOINs"
@@ -2830,8 +2876,8 @@ mod tests {
             &MulticastTxConduits::new(mask_from_res(member.seq_num_res)),
         );
         let conf = mine.keep_alive().expect("a pico group keeps alive");
-        let own_tick = conf.interval_ms(mine.lease_ms, mine.lease_ms);
-        let short_tick = conf.interval_ms(mine.lease_ms, member.lease_ms);
+        let own_tick = conf.interval_ms(mine.lease_ms);
+        let short_tick = conf.interval_ms(member.lease_ms);
         assert!(short_tick < own_tick);
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(10_000));
         let mut wire = Wire::default();
@@ -2875,7 +2921,7 @@ mod tests {
             ..params([0xAA, 0xBB, 0xCC, 0xDD])
         };
         let conf = pico.keep_alive().expect("a pico group keeps alive");
-        let tick = conf.interval_ms(pico.lease_ms, pico.lease_ms);
+        let tick = conf.interval_ms(pico.lease_ms);
         let mine = MulticastParams {
             join_interval_ms: 2 * tick,
             ..pico
@@ -2937,7 +2983,7 @@ mod tests {
             ..params([0xAA, 0xBB, 0xCC, 0xDD])
         };
         let conf = mine.keep_alive().expect("a pico group keeps alive");
-        let tick = conf.interval_ms(mine.lease_ms, mine.lease_ms);
+        let tick = conf.interval_ms(mine.lease_ms);
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         let mut wire = Wire::default();
         let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
@@ -2990,7 +3036,7 @@ mod tests {
             ..params([0xAA, 0xBB, 0xCC, 0xDD])
         };
         let conf = quiet.keep_alive().expect("a pico group keeps alive");
-        let tick = conf.interval_ms(quiet.lease_ms, quiet.lease_ms);
+        let tick = conf.interval_ms(quiet.lease_ms);
         for late in (0..tick).step_by(37).chain([tick - 1]) {
             let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
             let mut wire = Wire::default();

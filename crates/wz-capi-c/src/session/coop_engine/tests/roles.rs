@@ -191,8 +191,14 @@ fn a_client_that_scouts_keeps_no_south_of_its_own() {
 const NO_INTERFACE: &str = "\"no-such-interface\"";
 
 /// A router hands what one of its clients puts to the other, which no link of theirs would carry;
-/// so does a peer that keeps them in its south, and a plain peer does not, as zenoh's does not
-/// route between the faces it holds. Turned red by a router opened as a plain peer.
+/// so does a peer, whether it states its south or not, as zenoh's holds every client in a region of
+/// its south (`zenoh/src/net/runtime/region.rs` @ `fn compute_auto_region`) whose broker routes to
+/// each face of it (`zenoh/src/net/routing/hat/broker/pubsub.rs` @
+/// `for ctx in self.owned_face_contexts(&mres) {`). The CONTROL is a peer that answers no Interest,
+/// which the router would answer (`SessionPolicy::kept_from_node`): it hands on neither's. A build
+/// that leaves the answer out has no such policy to state, and its peer that states no south is the
+/// CONTROL. Turned red by a peer that becomes no node, or by one that becomes one under a policy its
+/// router does not do.
 #[cfg(feature = "router-node")]
 #[test]
 fn a_router_hands_what_one_client_puts_to_the_other() {
@@ -204,7 +210,20 @@ fn a_router_hands_what_one_client_puts_to_the_other() {
             vec![("gateway", south.to_owned())],
             1,
         ),
-        ("a plain peer", vec![], 0),
+        (
+            "a peer that states no south",
+            vec![],
+            usize::from(cfg!(feature = "interest-answer")),
+        ),
+        #[cfg(feature = "interest-answer")]
+        (
+            "a peer that answers no Interest",
+            vec![(
+                "zext",
+                r#"{ policies: { "interest-answer": "off" } }"#.to_owned(),
+            )],
+            0,
+        ),
     ] {
         let (world, node, [one, other]) = two_clients_of(&at_node);
         assert_eq!(crossing(&world, &one, &other), handed, "{which}");

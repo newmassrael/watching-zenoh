@@ -130,12 +130,15 @@ impl GroupDeclarations {
         !matches!(self, Self::Entities)
     }
 
-    /// Whether a liveliness subscriber asks the group for its members' tokens: with
-    /// [`Self::Entities`] and [`Self::Mapped`], the groups whose session is told its entities.
-    /// zenoh-pico sends the subscriber's `Interest` over whatever transport it holds, a group
+    /// Whether a liveliness subscriber and a liveliness get ask the group for its members' tokens:
+    /// with [`Self::Entities`] and [`Self::Mapped`], the groups whose session is told its entities.
+    /// zenoh-pico sends the `Interest` of either over whatever transport it holds, a group
     /// included (`vendor/zenoh-pico/src/net/liveliness.c` @
-    /// `z_result_t _z_declare_liveliness_subscriber(`, which sends through `_z_send_declare`).
-    /// Without it the subscriber still hears every token a member announces.
+    /// `z_result_t _z_declare_liveliness_subscriber(` and @ `z_result_t _z_liveliness_query(`,
+    /// which send through `_z_send_declare`), and its members answer it
+    /// (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `z_result_t _z_interest_process_interest(`). Without it the subscriber still hears every
+    /// token a member announces, and a get asks no member.
     pub fn asks_for_liveliness(self) -> bool {
         self.tells_entities()
     }
@@ -284,57 +287,6 @@ impl GroupProfile {
             policy,
             limits,
         }
-    }
-}
-
-/// Two groups of one session stated on one port ([`first_shared_port`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SharedPort {
-    /// The later group's row among the session's groups.
-    pub row: usize,
-    /// The earlier group's row, whose port `row` states again.
-    pub with: usize,
-    /// The port both state.
-    pub port: u16,
-}
-
-/// The first group of `groups` that states the port of an earlier one, whatever the two
-/// addresses, families and interfaces: a pair a session's receive must tell apart by where each
-/// datagram was sent, since a host may hand a link on a port every group joined on that port (the
-/// receiver binds its family's wildcard). Port 0 asks the host for a port of its own and is never
-/// shared; one link over several groups is `#join=`, which this does not read; an endpoint that
-/// names no UDP group (one that does not parse, or a `reth/` group, which has no port) is the
-/// open's to refuse or to join by another rule, and is passed over here.
-pub fn first_shared_port(groups: &[GroupJoin]) -> Option<SharedPort> {
-    let port_of = |join: &GroupJoin| {
-        wz_session_core::group_locator::parse_group_locator(
-            &join.endpoint,
-            wz_session_core::group_locator::PairRule::OF_THE_BUILD,
-        )
-        .ok()?
-        .udp()
-        .map(|group| group.group().port())
-        .filter(|port| *port != 0)
-    };
-    groups.iter().enumerate().find_map(|(row, later)| {
-        let port = port_of(later)?;
-        let with = groups
-            .iter()
-            .take(row)
-            .position(|earlier| port_of(earlier) == Some(port))?;
-        Some(SharedPort { row, with, port })
-    })
-}
-
-/// The first group of `groups` a session's receive could not tell from an earlier one, the open's
-/// refusal: a group sharing an earlier one's port ([`first_shared_port`]) where the receive does
-/// not keep each datagram by the address it was sent to (`tells_apart` false), and none where it
-/// does, each group link then reading its own group's datagrams alone.
-pub fn first_not_told_apart(groups: &[GroupJoin], tells_apart: bool) -> Option<SharedPort> {
-    if tells_apart {
-        None
-    } else {
-        first_shared_port(groups)
     }
 }
 
@@ -503,10 +455,15 @@ mod tests {
         };
         let policy = SessionPolicy::defaults();
         let zid = wz_session_core::session_zid::SessionZid::from_array([0x5a, 0x5b, 0x5c]);
+        // A window no snapshot of the build's holds, so the queue handed in is the one read back.
+        let tx_queue = TxQueueConf {
+            no_progress_us: Some(321),
+            ..TxQueueConf::of_snapshot(&policy, &SessionLimits::BUILD)
+        };
         let params = profile.params(
             WhatAmI::Router,
             zid,
-            TxQueueConf::of_snapshot(&policy, &SessionLimits::BUILD),
+            tx_queue,
             LinkRxConf::default(),
             policy,
             SessionLimits::BUILD,
@@ -530,112 +487,8 @@ mod tests {
             policy.group_join_rule(),
             "the snapshot's rule"
         );
+        assert_eq!(params.tx_queue, tx_queue);
         assert_eq!(params.link_rx, LinkRxConf::default());
         assert_eq!(params.policy, policy);
-    }
-
-    /// The join of `endpoint`, under any profile: only its endpoint is read here.
-    fn join_of(endpoint: &str) -> GroupJoin {
-        GroupJoin {
-            endpoint: endpoint.into(),
-            profile: GroupProfile {
-                lease_ms: 10_000,
-                join_interval_ms: 100,
-                max_sessions: None,
-                seq_num_res: SnResolution::Bits32,
-                req_id_res: 0x02,
-                batch_size: 2_048,
-                is_qos: false,
-                compression: false,
-            },
-            is_shm: false,
-            declarations: GroupDeclarations::Entities,
-            slot: LinkSlot::group(0),
-            loopback: None,
-        }
-    }
-
-    /// Two groups on one port are the open's refusal only where the session's receive does not
-    /// tell groups apart by destination. Red when a receive that keeps each group's datagrams by
-    /// destination is refused shared ports, or one that does not is let have them.
-    #[test]
-    fn a_receive_that_tells_groups_apart_refuses_no_shared_port() {
-        let joins = [
-            join_of("udp/239.1.1.1:7447#iface=lo"),
-            join_of("udp/239.1.1.2:7447#iface=lo"),
-        ];
-        assert_eq!(first_not_told_apart(&joins, true), None);
-        assert_eq!(
-            first_not_told_apart(&joins, false),
-            Some(SharedPort {
-                row: 1,
-                with: 0,
-                port: 7447
-            })
-        );
-    }
-
-    /// Two groups on one non-zero port are found, whatever their addresses and families, the
-    /// later named by its row and the earlier it shares with; port 0, a distinct port and an
-    /// endpoint that is no UDP group are not. Red when the rule compares the whole address, skips
-    /// a family, or counts port 0.
-    #[test]
-    fn two_groups_on_one_port_are_found_and_port_zero_is_never_shared() {
-        let rows = |endpoints: &[&str]| {
-            first_shared_port(
-                &endpoints
-                    .iter()
-                    .map(|e| join_of(e))
-                    .collect::<alloc::vec::Vec<_>>(),
-            )
-        };
-        assert_eq!(
-            rows(&["udp/239.1.1.1:7447#iface=lo", "udp/239.1.1.2:7448#iface=lo"]),
-            None,
-            "two ports"
-        );
-        assert_eq!(
-            rows(&[
-                "udp/239.1.1.1:7447#iface=lo",
-                "udp/239.1.1.2:7448#iface=lo",
-                "udp/239.1.1.3:7447#iface=lo",
-            ]),
-            Some(SharedPort {
-                row: 2,
-                with: 0,
-                port: 7447
-            })
-        );
-        assert_eq!(
-            rows(&["udp/239.1.1.1:7447#iface=lo", "udp/[ff12::1]:7447#iface=lo"]),
-            Some(SharedPort {
-                row: 1,
-                with: 0,
-                port: 7447
-            }),
-            "families do not tell the ports apart"
-        );
-        assert_eq!(
-            rows(&[
-                "udp/239.1.1.1:7447#iface=lo",
-                "udp/239.1.1.1:7447#iface=lo2"
-            ]),
-            Some(SharedPort {
-                row: 1,
-                with: 0,
-                port: 7447
-            }),
-            "one group on two interfaces shares its port"
-        );
-        assert_eq!(
-            rows(&["udp/239.1.1.1:0#iface=lo", "udp/239.1.1.2:0#iface=lo"]),
-            None,
-            "port 0 asks the host for a port each"
-        );
-        assert_eq!(
-            rows(&["udp/192.0.2.1:7447#iface=lo", "udp/239.1.1.2:7447#iface=lo"]),
-            None,
-            "an endpoint that is no group is another rule's"
-        );
     }
 }

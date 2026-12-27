@@ -265,6 +265,8 @@ fn required_dirs(
             .cargo_tree(
                 "",
                 &[
+                    // An answer the machine keeps while no manifest moves.
+                    "--locked",
                     "--manifest-path",
                     &manifest,
                     "-p",

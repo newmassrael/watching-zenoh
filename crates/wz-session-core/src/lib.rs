@@ -32,6 +32,9 @@
     )
 )]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // Decision D2 of docs/session-lifecycle-intent.md: a lifecycle verb is accepted
 // only from a peer whose key a secure channel proved, so a build with no such
 // channel has no peer it could accept one from. It fails here, closed, rather
@@ -221,6 +224,9 @@ pub mod bounded;
 // Unconditional, like [`bounded`].
 pub mod key_arena;
 
+// The hash a text is placed by, one body for every table of texts.
+mod text_hash;
+
 // The key an object outside the session's lock keeps (a block of the key arena, or a copy of its
 // own), and the one door an engine offers it for holding, sharing and letting go of a block.
 #[cfg(feature = "alloc")]
@@ -268,6 +274,9 @@ pub mod session_tables;
 #[cfg(test)]
 mod built_tables;
 
+// A list of a few values that takes nothing of the heap while it is short.
+#[cfg(feature = "alloc")]
+pub mod few;
 // The write filters' verdicts and plain ways, a word a row, read by a put that finds its session
 // held with nothing of the session taken. Unconditional, like [`session_tables`]; its plain ways
 // are the `alloc` profile's, as a filter's row keeps one there alone.
@@ -340,9 +349,10 @@ mod joined_names;
 // sees. Unconditional, no_std and no_alloc, like `policy`. Documented from inside.
 pub mod policy_binding;
 
-// The order a table's ids are found by, made when the build is compiled, and the walk that halves
-// it. Unconditional, no_std and no_alloc, like `policy_binding`.
-mod id_order;
+// Where the ids of a table lie in its text, made when the build is compiled, and the one search
+// of any table by an id. Unconditional, no_std and no_alloc, like `policy_binding`. Documented
+// from inside.
+pub mod id_order;
 
 // The value of a limit (a quota, or a parameter's integer), the values of it a build allows, and
 // the types that carry it to the stage that selects it. Unconditional, no_std and no_alloc, like
@@ -366,6 +376,11 @@ pub mod process_limits;
 // the reader of a JSON5 tree needs `alloc`. Documented from inside.
 pub mod policy_document;
 
+// What a config states of its session's policies, held as the snapshot an open reads and composed as
+// each layer states it. Unconditional, no_std and no_alloc, like `policy_document`; documented from
+// inside.
+pub mod stated_policies;
+
 // The profiles a build holds beside those the declaration states (an original's, and those the
 // build declares from a file outside the tree) and the checks the build makes of them when it is
 // compiled. Unconditional, no_std and no_alloc, like `policy`. Documented from inside.
@@ -375,6 +390,11 @@ pub mod profile_table;
 // the crate for its tests alone.
 #[cfg(test)]
 mod profile_rows;
+
+// The names a build's environment states policies and limits by and none has, which the build script
+// refuses; compiled into the crate for its tests alone.
+#[cfg(test)]
+mod stated_names;
 
 // The `zext/limits` members every door that reads a document is held to, and what each kind of
 // creator resolves each one to: support for the tests of the doors, which live in other crates.
@@ -425,6 +445,10 @@ pub mod key_allowance;
 #[cfg_attr(not(feature = "key-set-closed"), path = "key_gate_open.rs")]
 pub mod key_gate;
 
+// What a reader keeps of a text it read, for a holder of the process to know the text by.
+#[cfg(feature = "process-runtime")]
+pub mod kept_text;
+
 // How each link names its keys (`key-wire-forms`) and the key ids every node of a deployment shares
 // (`shared-key-ids`), documented from inside for the reason the closed key set's modules are.
 #[cfg(feature = "key-wire-forms")]
@@ -446,10 +470,9 @@ pub mod link_settings;
 pub mod replay_pacing;
 
 // Who sees a sample's timestamp: the `entity-timestamp-opt-in` policy's shared half, what an
-// entity that states nothing gets from its session ([`timestamp_visibility::exposed_by`]), the
-// entity's own option ([`timestamp_visibility::ExposeTimestamp`]), and the conversion of a
-// time in milliseconds to the NTP64 word a publisher is given. Unconditional, no_std and
-// no_alloc.
+// entity that states nothing gets from its session ([`timestamp_visibility::exposed_by`]), and
+// the entity's own option ([`timestamp_visibility::ExposeTimestamp`]). Unconditional, no_std
+// and no_alloc.
 pub mod timestamp_visibility;
 
 // Fixed-memory step S9b — where hand-written text goes: the [`text_out::TextOut`]
@@ -1003,6 +1026,10 @@ pub mod locator_directory;
 #[cfg(feature = "storage-profile")]
 pub mod session_init_params;
 
+// Where a session's policies and limits lie, and how its links hold them.
+#[cfg(feature = "storage-profile")]
+pub mod session_settings;
+
 // Link-layer value types (TxFrame / RxFrame / LinkEvent / LostCause).
 // RxFrame carries `Vec<u8>` so the module is alloc-gated. The
 // LinkDriver trait + concrete TcpDriver/UdpDriver impls remain in
@@ -1348,9 +1375,17 @@ pub mod send_wire_error;
 #[cfg(feature = "storage-profile")]
 pub mod sample;
 
+// Who sent a message and which of theirs it is: what a sample, a query and a reply name
+// their source by (`sample::SourceInfo` re-exports it).
+#[cfg(feature = "storage-profile")]
+pub mod source_info;
+
+// What tells one publication from every other of its key.
+#[cfg(feature = "storage-profile")]
+pub mod message_name;
+
 // An [`sample::EncodingHint`] from an encoding label and back, under each upstream library's
-// rule for the wire id. Moved down from `wz-capi-core` so a C ABI over the cooperative engine
-// reaches it (see the module's own header).
+// rule for the wire id (see the module's own header).
 #[cfg(feature = "alloc")]
 pub mod encoding_hint;
 
@@ -3231,6 +3266,17 @@ mod machine_class_tests;
 // through a port. Gated as `peer_table` is.
 #[cfg(feature = "session-unicast")]
 pub mod peer_planner;
+
+// The peers a host was asked to hold by their zid, over the machines of `peer_planner`: the
+// locators known of each, the waits between its dials and the names of the host's faces, the
+// host's sessions reached through a port. Gated with the `open` that asks for them
+// (`lifecycle_query`).
+#[cfg(all(
+    feature = "alloc",
+    feature = "session-unicast",
+    feature = "session-close-ingress"
+))]
+pub mod held_peers;
 
 /// SCE-generated session-slot table config (Round 3278): how many sessions a
 /// fixed-memory machine holds at once (`SLOT_COUNT`, MAX_SESSIONS) and the byte

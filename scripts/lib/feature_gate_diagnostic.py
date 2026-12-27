@@ -79,6 +79,7 @@ from typing import Callable, NamedTuple
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from artifact_root import artifact  # noqa: E402  (a sibling: where products are)
+# lane-digest: builds in . -- its probe is a package it writes over one of crates/
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 # The directory of the workspace's packages; the workspace's manifest and lock are the root's.
@@ -286,6 +287,9 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # alias rows: a crate-private alias (`bounded::KeyPlans`) and the bodies that read and
             # forget a plan, none an item with a path of its own.
             "rx-key-plans",
+            # `told-group-faces` counts the groups' places among those of a row's told set
+            # (`session_tables::told::ROW_FACES`), read as `cfg!(feature = ..)` in the number itself.
+            "told-group-faces",
             # `link-pipeline` gates the private lanes of a link's records (`link::lanes`), the
             # private arms and fields of `link::records` that read them and the impl blocks of
             # that module's regions that make them.
@@ -341,9 +345,7 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # the census now states in terms: its five sites are `cfg_attr`
             # derives, which are not gates (see `is_cfg_attr` there).
             "dissect-serde",
-            # `liveliness-subscriber` LEFT this list for `DEFERRED`, by the R2386 route: the keys
-            # the faces hold that a history subscriber is replayed, `slot_observer::TokenPresence`,
-            # are a `pub` type behind `all(shared-application-half, liveliness-subscriber)`.
+            "liveliness-subscriber",
             # `no_std` LEFT this list for `DEFERRED` below, by the route `declare-keyexpr`
             # took: the claim held until `pub mod hlc` was put behind
             # `any(target_has_atomic = "64", feature = "no_std")`, a compound cfg, and the
@@ -360,10 +362,11 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # private items, match arms and struct fields. The public surface it touches is
             # `InPlaceRecord::push`, which exists in every build (its gate is the codec's) and
             # answers `None` without it.
-            # `rx-response` and `rx-control` LEFT this list for `DEFERRED`, by the R2386 route:
-            # `InPlaceRecord::kind`, the record's kind a sink switches on, is a `pub` method
-            # behind an `any(..)` that names both.
+            # `rx-response` and `rx-control` select the same of a reply and of a control record:
+            # `InPlaceRecord::kind`, the record's kind a sink switches on, exists in every build.
+            "rx-control",
             "rx-push",
+            "rx-response",
             # `rx-lent-only` LEFT `DEFERRED` for this list once a frame's outcome held no owned
             # record in any build: it is a selector a final build names, which takes the owned
             # projection of a lent record out of the in-place receives (`reply/in_place.rs`,
@@ -449,14 +452,19 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
     } | {
         # The keys of an endpoint's `#config` a capability of the build reads: each is read only as
         # `cfg!(feature = ..)` in the private rows of the locator grammar
-        # (`locator_grammar::TLS_PSK_ROWS`, `PLACE_KEYS`, `LinkKey::DECLARED`, which exist in every build) and by
+        # (`locator_grammar::TLS_PSK_ROWS`, `PLACE_KEYS`, `QUIC_KEYS`, `LinkKey::DECLARED`, which exist in every build) and by
         # its tests; no policy names it and no `#[cfg]` attaches it to an item.
         f: (
             "no `#[cfg]` in this package attaches this feature to any item; it appears only as "
             "`cfg!(feature = ..)` in the private rows of the locator grammar, which the census "
             "re-derives every run"
         )
-        for f in ("carries-tls-psk-at-link", "link-socket-place", "stream-socket-buffers")
+        for f in (
+            "carries-tls-psk-at-link",
+            "link-socket-place",
+            "quic-tuning-keys",
+            "stream-socket-buffers",
+        )
     } | {
         # `link-quic-datagram` (6cf6fa88d2, which added the feature and no row here) gates the
         # variant `endpoint::Scheme::QuicDatagram` of an enum every build has, that variant's
@@ -602,14 +610,9 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "fields only, which the census re-derives every run"
         )
         for f in (
-            # R2571 — `access-extauth-usrpwd` LEFT this list. The claim above is
-            # that no `#[cfg]` in this package attaches the feature to a publicly
-            # visible item, and R2567 falsified it by building the shared
-            # credential store: `lib.rs` gates `pub mod extauth_usrpwd_store` on
-            # it. The declaration was true when written and the round that made
-            # it false did not come back for it, which is why TWO gates reported
-            # the same defect — this one and `feature_public_surface_census`,
-            # which imports these tables.
+            # `access-extauth-usrpwd` is forwarded to the open plan, which reads the dictionary; the
+            # method is `wz-auth`'s and the cooperative engine runs it.
+            "access-extauth-usrpwd",
             "adminspace-metrics",
             "adminspace-read",
             # `metrics-gzip` is forwarded to `wz-admin` (its metrics leg gzipped as upstream's is,
@@ -714,6 +717,10 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # `storage-backend-filesystem` is a forward: the filesystem volume is
             # `wz-storage-filesystem`'s, and this package gates only its tests on it.
             "storage-backend-filesystem",
+            # `storage-aligner` and `storage-replication` are forwards to `wz-storage`'s features
+            # of the names; the exchange on a session is `wz-storage-host`'s.
+            "storage-aligner",
+            "storage-replication",
             "storage-history",
             "storage-mgr-complete-flag",
             # `storage-mgr-dynamic-volume-loading` is a forward: the loaded volume is
@@ -1125,19 +1132,10 @@ DEFERRED: dict[str, dict[str, str]] = {
                 "query-consolidation",
                 "query-queryable",
                 "query-timeout",
-                # `liveliness-subscriber`, `rx-control` and `rx-response` MOVED HERE from
-                # `NO_PUBLIC_PATH` (see the notes there). The one public site of the first is
-                # `slot_observer::TokenPresence`, behind `all(shared-application-half,
-                # liveliness-subscriber)`; the one public site of the two selectors is
-                # `driver_loop::InPlaceRecord::kind`, behind an `any(..)` of three codecs and
-                # `all(codec-frame, any(rx-control, all(codec-response-final, rx-response)))`.
-                "liveliness-subscriber",
-                "rx-control",
                 # `rx-path-counts` gates the receive's count of the paths its units took
                 # (`unicast_rx::RxPathCounts` and its accessor), which only a receive in place
                 # has: each site is behind `all(rx-in-place, rx-path-counts)`.
                 "rx-path-counts",
-                "rx-response",
                 # `reply-egress-gate` compiles in the egress admission of the replies a session
                 # sends. Both of its public items, the gate's type `ReplyEgressGate` and
                 # `SessionLinkActions::set_egress_reply_gate` that installs one, are behind
@@ -1146,7 +1144,9 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # reply passes through (`reply_egress_verdict`) exists in every build with the
                 # codec and admits every reply without it.
                 "reply-egress-gate",
-                "session-matching",
+                # `session-matching` LEFT this list: the form a matching Interest is asked in
+                # (`declare_form::InterestForm`, `InterestAsk`) is under the bare feature, a simple
+                # site the submodule probe reads, so the feature is probed there.
                 # `session-unicast-accept` is in the methods list below. `session-unicast-open`
                 # left this list for `NO_PUBLIC_PATH` (see the note there) once the held answer's
                 # reader `SessionLinkActions::held_answer_len` moved behind the build cfg

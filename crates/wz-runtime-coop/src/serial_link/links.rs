@@ -1107,8 +1107,7 @@ mod tests {
     use super::super::framing::{payload_bound, DATA_HEADER};
     use crate::ip_stack::OwnedHeapLink;
     use crate::session_drive::{
-        AfterUnit, Dialled, NoWaits, OnUnit, OpenedLink, SerialLine, SerialPath,
-        SessionDatagramLink,
+        AfterUnit, Dialled, NoWaits, OpenedLink, SerialLine, SerialPath, SessionDatagramLink,
     };
 
     /// One direction of a line: the bytes written into it and not read yet.
@@ -1406,13 +1405,11 @@ mod tests {
     /// The batch a receive lends lies where it was lent, unwritten, until the link is next asked
     /// to receive: a service in between, with the peer's next frame waiting on the line, leaves it
     /// as it was. What a session's read relies on to read a sample where it lies. Turned red by a
-    /// link that answers the provided `false`, or by a service that reads the line into the
-    /// destuffing buffer.
+    /// service that reads the line into the destuffing buffer.
     #[test]
     fn a_lent_batch_lies_where_it_was_lent_until_the_next_receive() {
         let open = TestOpen::new();
         let link = made(&open);
-        assert!(link.pump().lends_until_next_receive());
         open.peer_sends(DATA_HEADER, b"xyz");
         let mut lent: Option<(*const u8, usize)> = None;
         assert!(link
@@ -1734,10 +1731,10 @@ mod tests {
         open.peer_sends(DATA_HEADER, b"xyz");
         open.peer_sends(DATA_HEADER, b"uvw");
         let mut first = Vec::new();
-        assert!(link.pump().lend(OnUnit::new(&mut |batch: &[u8], _: bool| {
-            first.extend_from_slice(batch);
-            AfterUnit::Keep
-        })));
+        let unit = link.pump().next_unit().expect("a frame");
+        // SAFETY: the link stands, and the unit is over below.
+        first.extend_from_slice(unsafe { unit.bytes() });
+        assert!(link.pump().unit_over(unit, AfterUnit::Keep));
         let mut again = Vec::new();
         assert!(link
             .pump()

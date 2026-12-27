@@ -350,8 +350,7 @@ fn source_text(file: &SourceFile) -> Result<String, String> {
 fn rs_files<'c>(corpus: &'c Corpus, dir: &str) -> Vec<&'c SourceFile> {
     let prefix = format!("{}/", dir.trim_end_matches('/'));
     corpus
-        .files()
-        .iter()
+        .files_in(&[format!("{prefix}**/*.rs")])
         .filter(|file| {
             let Some(rest) = file.path().strip_prefix(&prefix) else {
                 return false;
@@ -364,11 +363,7 @@ fn rs_files<'c>(corpus: &'c Corpus, dir: &str) -> Vec<&'c SourceFile> {
 
 /// Whether the corpus holds a file under `dir`.
 fn is_dir(corpus: &Corpus, dir: &str) -> bool {
-    let prefix = format!("{}/", dir.trim_end_matches('/'));
-    corpus
-        .entries()
-        .keys()
-        .any(|path| path.starts_with(&prefix))
+    corpus.holds_under(dir)
 }
 
 /// `os.path.relpath(path, root)` of a path under the root; none for one outside it.

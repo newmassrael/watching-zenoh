@@ -112,7 +112,7 @@ fn asking(
 /// A sample a client put, a query it asked and the reply it was answered with each name the node
 /// at the far end of their link: the client at the listener, the listener at the client. Run
 /// under each seed of `SEEDS`. Turned red by a delivery that does not state its face's peer
-/// (`hand_lent_push_held`, `hand_query`, `hand_reply` without `link_peer_of`), by a reply named
+/// (`hand_lent_push_held`, `name_repeat`, `hand_stretch`, `hand_query`, `hand_reply` without `link_peer_of`), by a reply named
 /// only after the admission that holds it for the get's consolidation (the get asks under its
 /// default, which holds the latest reply of each key until its end), or by one that states this
 /// session's own zid.
@@ -126,19 +126,40 @@ fn a_message_names_the_node_at_the_far_end_of_its_link() {
         let heard = subscribing(&*listener);
         let asked = answering(&listener);
         sim.turns_to_rest();
-        client
-            .publish_on_wire_all(
-                "demo/t/put",
-                &WireKey::literal(),
-                b"p",
-                &PublishOptions::put().with_locality(Locality::Remote),
-            )
-            .expect("a put the link carries");
-        sim.turns_until("the sample to arrive", || !heard.lock().unwrap().is_empty());
+        // One read whole, one known by its bytes and handed as a run, and one so known that two hear.
+        let mut second = None;
+        for puts in 1..=3 {
+            if puts == 3 {
+                second = Some(subscribing(&*listener));
+                sim.turns_to_rest();
+            }
+            client
+                .publish_on_wire_all(
+                    "demo/t/put",
+                    &WireKey::literal(),
+                    b"p",
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                )
+                .expect("a put the link carries");
+            sim.turns_until("the sample to arrive", || {
+                heard.lock().unwrap().len() == puts
+            });
+            assert_eq!(
+                *heard.lock().unwrap(),
+                vec![node(0xc1); puts],
+                "the client's sample"
+            );
+        }
+        let second = second.expect("a second subscriber");
+        assert_eq!(*second.lock().unwrap(), vec![node(0xc1)], "the second's");
+        #[cfg(wz_push_runs)]
         assert_eq!(
-            *heard.lock().unwrap(),
-            vec![node(0xc1)],
-            "the client's sample"
+            listener
+                .takes
+                .repeats
+                .load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "CONTROL: the two after the first were known by their bytes"
         );
         let mut remote = QueryOptions::get();
         remote.allowed_destination = Locality::Remote;

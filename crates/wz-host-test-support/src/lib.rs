@@ -10,6 +10,9 @@
 //! crate's graph holds no tokio. `wz-runtime-tokio-test-support` re-exports all of it for the
 //! tests that also take its session fixtures.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::sync::Mutex;
 
 // The one wait of a test on the host for an event of the code under test.
@@ -46,6 +49,10 @@ pub mod socket_buffers;
 // Where the kernel holds this process's own sockets: their device, their mark, their address.
 #[cfg(target_os = "linux")]
 pub mod socket_place;
+
+// A port the kernel chose, which the test keeps while a listener of another's binds it.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub mod kept_port;
 
 /// A command that runs one test of the running test binary, named by its whole path, as a process
 /// of its own: the test runs whether it is ignored or not, alone, with what it prints shown. The

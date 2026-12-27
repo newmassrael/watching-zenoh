@@ -120,7 +120,7 @@ fn witness(crate_name: &str) -> Option<(&'static str, &'static str)> {
 /// Every workspace member whose manifest names the fixture crate.
 fn crates_depending_on_fixtures(corpus: &Corpus) -> Result<BTreeSet<String>, String> {
     let mut out = BTreeSet::new();
-    for (path, entry) in corpus.entries() {
+    for (path, entry) in corpus.entries_in(&["crates/*/Cargo.toml"]) {
         let Some(name) = path
             .strip_prefix("crates/")
             .and_then(|rest| rest.strip_suffix("/Cargo.toml"))

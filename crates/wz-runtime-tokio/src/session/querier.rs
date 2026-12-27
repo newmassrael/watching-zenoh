@@ -148,7 +148,7 @@ pub enum LivelinessGetError {
     /// profile drops it at once (`SendWireError::HeldConduit`). The Interest was not emitted.
     HeldConduit,
     /// The session's pending-get registry refused the snapshot ([`RegisterError`]): it holds
-    /// the quota its creator stated (`MAX_PENDING_LIVELINESS_GETS`) or its capacity. Nothing
+    /// the quota its creator stated (`MAX_PENDING_QUERIES`) or its capacity. Nothing
     /// was registered and the Interest was not emitted.
     Refused(RegisterError),
 }
@@ -435,27 +435,6 @@ impl QuerierSlots {
     /// changes nothing. The place goes back when the query ends: see [`QueryPlace`].
     pub(crate) fn take(&self) -> Result<QueryPlace, QueryAliasError> {
         Ok(QueryPlace(Arc::new(QuerySlot::acquire(&self.quota)?)))
-    }
-
-    /// Replace the bound with at most `most` queries; test-only, and takes effect for the queries
-    /// asked after it. Gated on `query-get` as well as `test`: its callers are the query tests,
-    /// so a test build without that feature would carry it unused.
-    #[cfg(all(test, feature = "query-get"))]
-    pub(crate) fn set_limit(&self, most: usize) {
-        let mut held = match self.quota.lock() {
-            Ok(held) => held,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        held.set_limit(wz_session_core::limit_binding::Quota::at_most(most));
-    }
-
-    /// The queries in flight now. Gated as [`Self::set_limit`] is.
-    #[cfg(all(test, feature = "query-get"))]
-    pub(crate) fn pending(&self) -> usize {
-        match self.quota.lock() {
-            Ok(held) => held.live(),
-            Err(poisoned) => poisoned.into_inner().live(),
-        }
     }
 }
 
@@ -821,8 +800,7 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
     ) -> Result<MatchingListener<R, T>, MatchingListenerError> {
         #[cfg(all(feature = "session-matching", feature = "declare-queryable"))]
         {
-            let staging = self.session.registration_staging();
-            let (id, cell) = self.register_matching_watch(callback, false)?;
+            let (id, cell) = self.register_matching_watch(callback)?;
             // R311y771 — the QUERYABLE-plane twin of the emit in
             // `Publisher::declare_matching_listener`; read its comment for
             // the register-first ordering, the rollback, and the recorded
@@ -893,7 +871,7 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
             // registering thread; see `Publisher::declare_matching_listener`
             // for the pico contract this mirrors and why the drain is
             // unconditional and placed after the handle exists.
-            self.session.drain_registration_fires(staging);
+            self.session.drain_registration_fires();
             Ok(listener)
         }
         #[cfg(not(all(feature = "session-matching", feature = "declare-queryable")))]
@@ -911,7 +889,6 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
     fn register_matching_watch(
         &self,
         callback: impl FnMut(MatchingStatus) + Send + 'static,
-        local_any_origin: bool,
     ) -> Result<(u64, super::matching_listener::MatchingListenerCell<R>), MatchingListenerError>
     {
         use super::matching_listener::{BoxedMatchingCallback, MatchingListenerCell};
@@ -931,7 +908,6 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
         )
         .map_err(|_| MatchingListenerError::KeyexprTooLong)?
         .with_remote_inclusion(self.options.remote_inclusion())
-        .with_local_any_origin(local_any_origin)
         .counting_own(self.session.policy().local_queryable());
         let erased: BoxedMatchingCallback = Box::new(callback);
         let cell: MatchingListenerCell<R> =
@@ -961,51 +937,6 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
         })
         .ok_or(MatchingListenerError::TableFull)?;
         Ok((id, cell))
-    }
-
-    /// The row of a matching listener of this querier, registered in the application half its
-    /// session reaches and asked of no link: [`Session::announce_matching_row`] asks a link for
-    /// the declarations it counts, on this session or on any other over the same half. A
-    /// registration that already matches delivers its `true` before this returns, as
-    /// [`Self::declare_matching_listener`] does. The row is refused as that declaration is refused
-    /// before it asks the link; a build without `session-matching` or `declare-queryable` refuses with
-    /// [`MatchingListenerError::FeatureDisabled`].
-    pub fn register_matching_row(
-        &self,
-        callback: impl FnMut(MatchingStatus) + Send + 'static,
-    ) -> Result<MatchingListenerRow<R>, MatchingListenerError> {
-        self.register_matching_row_counting(false, callback)
-    }
-
-    /// [`Self::register_matching_row`], the session's own queryables counted whatever origin
-    /// each accepts when `local_any_origin` is set, as zenoh's session counts them, and not only
-    /// those that answer the session itself (the pico rule, and the default).
-    pub fn register_matching_row_counting(
-        &self,
-        local_any_origin: bool,
-        callback: impl FnMut(MatchingStatus) + Send + 'static,
-    ) -> Result<MatchingListenerRow<R>, MatchingListenerError> {
-        #[cfg(all(feature = "session-matching", feature = "declare-queryable"))]
-        {
-            let (callback, let_go) = super::matching_listener::latched(callback);
-            let staging = self.session.registration_staging();
-            let (watch, cell) = self.register_matching_watch(callback, local_any_origin)?;
-            let row = MatchingListenerRow::new(
-                self.session.observer.clone(),
-                watch,
-                MatchingScope::RemoteQueryables,
-                self.keyexpr.clone(),
-                cell,
-                let_go,
-            );
-            self.session.drain_registration_fires(staging);
-            Ok(row)
-        }
-        #[cfg(not(all(feature = "session-matching", feature = "declare-queryable")))]
-        {
-            let _ = (local_any_origin, callback);
-            Err(MatchingListenerError::FeatureDisabled)
-        }
     }
 }
 

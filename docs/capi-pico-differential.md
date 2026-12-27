@@ -124,8 +124,10 @@ or definition of zenoh-pico (no `#if` reads it), so it moves no function of the 
 
 ### 2.2 What it does not hold
 
-Data objects the library exports (`ZP_ENCODING_*`, `ENCODING_VALUES_ID_TO_STR`) are linked as
-functions are and are no function: a cell needs a call. The single-threaded profile
+The well-known encodings (`ZP_ENCODING_*`) are data a program links as it links a function, and no
+function: a cell needs a call. One program that names every one zenoh-pico's header declares holds
+wz's library to the real one's (`pico_encoding_values_twice_and_diff.rs`). `ENCODING_VALUES_ID_TO_STR`,
+which zenoh-pico's library exports beside them, is in none of its headers. The single-threaded profile
 (`host-peer-ext-admin-st`) is not drawn: a function only its build exports is outside the
 inventory until it is. A macro of the headers that expands to a call is not a root of the probe;
 the functions it calls are, where the headers declare them under a name a program may write.
@@ -234,6 +236,7 @@ harness checks its own fixtures first, constructors and readers before verbs.
 |---|---|
 | defined (it checks the input, or the input is valid) | the two records are equal, a return code to its exact value |
 | undefined: a NULL it dereferences, an enum it indexes past, junk it reads | the **stronger guarantee** (owner 2026-12-18), the same for every function: wz answers `_Z_ERR_NULL` for a NULL a parameter requires (`crates/wz-capi-pico/src/result.rs:127-129`) and `Z_EINVAL` (-75) for any other input it cannot use (`result.rs:172-175`, rule E2 of `docs/design/zext-conventions.md:331`); an owned out parameter holds the gravestone, so the program's drop is safe; a view is left empty, for the header names it an uninitialized place (`vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `view: An uninitialized memory location where a contiguous view on data will be constructed.`), so what it held before the call says nothing; a plain out parameter is untouched; a function returning a pointer returns NULL, a `bool` false, a size 0; nothing crashes, nothing leaks |
+| a refusal of its own that has written part of a plain out parameter (a fixed-width read of a payload that ends early, `vendor/zenoh-pico/include/zenoh-pico/api/serialization.h` @ `if (z_bytes_reader_read(&deserializer->_reader, (uint8_t *)val, sizeof(uint16_t)) != sizeof(uint16_t)) {`) | the **stronger guarantee** too: wz answers zenoh-pico's code to its exact value and leaves the parameter untouched, for no program can use what the refused call left there |
 | defective, named by a row (4.5) | wz equals the row's expected record |
 
 Which classes are undefined in zenoh-pico is a property of the class and the function's body, so
@@ -246,8 +249,11 @@ being wrong.
 ### 4.4 Cells that cannot be equal
 
 zenoh-pico's platform API (clocks, sleeps, random numbers, tasks, mutexes) answers what the machine
-answers. Its rows name a property instead of equality (a clock does not go back, a sleep of 0
-returns, a mutex locked twice by a non-recursive lock is a refusal on both), and say so.
+answers. What a cell of it records is a property a program leans on instead of the answer (a clock
+stands between two readings of the system's own, a sleep lasts at least what it was asked, a random
+number varies, a fill reaches the bytes it was given and none past them, a block that grew keeps what
+it held, a mutex locked twice by a non-recursive lock is a refusal on both), so two such records are
+held equal like any others. A sleep of the greatest durations ends in no run and is an exemption.
 
 ### 4.5 When zenoh-pico is the defective side
 
@@ -267,6 +273,14 @@ a comment of a crate that says the two differ names the cell (5.1). The lane cou
 never as wz PARTIAL. The row is held both ways, as the decode differential holds its pinned
 disagreements (`scripts/run-ci.sh:20250-20256`): a pico-defect row whose cell stops diverging is
 red (zenoh-pico fixed it at a pin move, and wz is now the one that differs or the row is stale).
+
+Where a session's policy decides the behaviour, the row ends with `switched by`, the policy and the
+value that keeps the promise. The policy then defaults to that value, keeps zenoh-pico's own in
+`[policy.original_default]` and names the row in `defect` (`deploy/wz-config.toml`), so a program
+that wants zenoh-pico's behaviour states it and one that states nothing never runs the defect. A
+policy with no such row defaults to zenoh-pico's own value, and each departure from it is refused:
+the default without a `defect` by `wz_config.py`, the row and the policy that do not name each other
+by this gate's `--check`.
 
 A behaviour wz has on purpose is a policy that is off by default
 (`docs/design/behaviour-capabilities-as-policies.md`, section 1: upstream's behaviour by default,
@@ -288,7 +302,8 @@ the landing queue's text merge is enough and no merge driver is declared for the
   4.3); `pico-defect` followed by zenoh-pico's place in the anchor form the tree cites it by (the
   path under `vendor/zenoh-pico` in backticks, `@`, a text of that file in backticks), `against` and
   the promise it breaks in the same form (under `vendor/zenoh-pico/include` or `vendor/zenoh-pico/docs`,
-  or a path of zenoh-c or of zenoh), and `by <path>::<test>` (4.5);
+  or a path of zenoh-c or of zenoh), and `by <path>::<test>`, with ``switched by `<policy>` =
+  `<value>` `` after it where a policy decides the behaviour (4.5);
   `exempt <reason>`. The test's file must exist and name both the test and the function.
 - `deploy/capi-pico-differential/not-compared.toml`: one row a function or a value of an option (3.4)
   not yet compared, `"<name>" = "not compared"`.
@@ -315,6 +330,8 @@ It builds nothing and runs in seconds, in Layer C0. It is red when:
   not in the header or document it names. The text of a promise of zenoh-c or of zenoh is looked up in
   the pinned checkout by the gate that resolves every such citation of the tree
   (`scripts/wz-verify.sh upstream_citation_anchor_gate`, Layer Z), and this one holds its form;
+- a `pico-defect` row is switched by a policy that is not declared, that defaults to another value than
+  the row's or that does not name the row, or a policy's `defect` names no such row (4.5);
 - a value of an option has a row in neither table, as for a function (3.4);
 - a comment of a source under `crates` names a cell (`cell` and the row's key in backticks) no row has.
 
@@ -358,6 +375,15 @@ where either library moves to the other's answer, so a row is read again when ei
 gate cannot read is a test that compares by hand and holds two answers without the door. A source
 whose test runs both libraries through neither the doors nor `--compare` is therefore counted,
 `--check` prints the number, and `--added` refuses a range that raises it.
+
+An answer that parts from zenoh-pico's is a change of the public interface, so the same arm asks for
+its record. A cell `compared` at one end of the range and `stronger` or `pico-defect` at the other
+is refused where the range writes no pending record of the pico family (`docs/abi/pending`) and does
+not move the register a landing files one into. Where only the judgement was wrong, the record is a
+`correction` of the revision whose words said it, or the `meaning` no revision said. The rule reads
+verdicts, so it sees no answer of wz's own doors (`zext_*`), none of a policy past the cell its
+`defect` names, and none that changes under a verdict that stands; their records are their author's
+to write.
 
 The figure joins `docs/completeness-scoreboard.md` as a fifth criterion when the cell runner
 lands (step 4 of 9.3): `e.pico-functions.not-compared` read from the gate, locked at 0 when it
@@ -520,7 +546,8 @@ red.
 2. The base-aware arm of the gate (5.2): a line `not-compared.toml` gains against the base is
    refused unless the commit's drawing gained the function, read from the two commits as
    `abi_register.py --added BASE..HEAD` reads them, and asked by the landing's preflight (gate
-   `pico-diff`). Built.
+   `pico-diff`). Built, with the record it asks of a verdict that parts from zenoh-pico's or comes
+   back to it.
 3. The inventory drawn from the reference (2.1), its `missing` cells, and Layer Zpu's leg
    `pico-reference` that holds the committed drawing to the tree it builds. Built; the census
    reading its names from the same drawing is not.
@@ -548,7 +575,8 @@ red.
 functions named, from the same reading of the inventory, families and rows the check makes, so the
 cells run are the cells counted. A cell's varied parameter takes its class, every other parameter
 the first class of its family the runner can make (`TYPICAL`), and the record says which (`with`).
-A cell runs in a child the program forks, under an alarm, and its record is one line a field: the
+A cell runs in a child the program forks, under an alarm, several children at once because a cell
+waits more than it computes, and its record, printed in the order of the cells, is one line a field: the
 return code or value, a returned pointer placed against the arguments (`null`, `argN`,
 `inside-argN`, `other`), a returned loan as `null` or `non-null` and its readers, an owned target's
 check and readers, whether a moved source was left with the program, how often a closure was called
@@ -567,7 +595,10 @@ the preprocessor condition each stands under; a struct with none has that class 
 
 A session, and what one declares, are made in the cell's own world until step 6 brings the
 deterministic one: the child forks a peer that plays one script on both arms over a loopback link,
-the handshake and, where the cell needs a query, one query. A session with its tasks sends one put
+the handshake and, at each put or get that asks it, the query, the sample or the reply the cell gave
+it over a socket of the two just before: as many values come as a cell asks for, each in a frame
+with a number of its own, and an answer names the request by the id the library gave it. A value
+that never comes ends the cell as soon as its callback is dropped, and the record says which. A session with its tasks sends one put
 before they start, because zenoh-pico's first keep-alive goes out as they start unless something was
 sent, and a put that may be dropped is refused when it meets one. The peer asks at a put the session
 sends once its queryable is declared: a key may be declared in a frame before the queryable's, so a
@@ -576,7 +607,9 @@ A loaned-write argument of the class aliased is the mutable loan of the object a
 of its type holds, so the call reads and writes one object through both; a function with no such
 other argument has that class unmade. An unmade cell must read alike on the two arms.
 
-`--compare REFERENCE WZ` judges the two records by each cell's row: `compared` holds them equal,
+`--compare REFERENCE WZ` judges the two records by each cell's row, and fails a cell whose wz record
+is the alarm, or whose world one arm could not make, whatever its row says: two such records read
+alike and compare nothing. `compared` holds them equal,
 `stronger` holds wz's to the guarantee of 4.3 (no signal, the code of the class from the oracle's
 own header constants, an owned target left the gravestone), `pico-defect` holds them different,
 and a cell with no row is told with both records and judges nothing: that told output is what a
@@ -641,6 +674,13 @@ length no object has is refused, where a payload had answered another length. Wh
 zenoh-pico's: it lends a reply's sample or error whichever the reply holds, calls a reply no
 queryable made one answered with an OK, sends a reply on the key of no text to a query that takes
 any, and says an error reply of no byte it copied is not valid.
+
+The 26 functions of the platform came next, each cell a property (4.4), and moved nothing in wz. What
+stays apart is zenoh-pico's: a null clock or time crashes it, a fill of no bytes or of no buffer never
+returns, a clock offset by the greatest numbers of seconds goes back, and a time that does not fit its
+buffer is answered as a text with no end. The values of the options' enums that no scene had played
+followed (`pico_option_values_twice_and_diff.rs`): what is held equal is the Push of a put and its
+Frame, the bytes of a scout, and what a program's own callbacks hear; all of them are.
 
 ## 10. What each part would have caught, and what it still would not
 

@@ -112,9 +112,9 @@ bound of their steps (the lease test steps bounded at 10 ms). The cause was the 
 not the engine. The round's form reads a record's parts only where its link lent them (`place` in
 `wz_session_core::round`, which keeps no area to copy a part into), and the first simulated ends
 copied each datagram out of the network and let the copy go, so every sample with a payload was
-refused there. Every link the engine opens on a host lends its datagram from a buffer of its own
-until its next receive (`lends_until_next_receive`: the UDP, stream and serial drivers) and keeps
-one its session stopped in (`keeps_input`); the simulated ends now do the same (section 3).
+refused there. Every link the engine opens on a host hands its datagram where it lies until the
+session is done with it (`SessionDatagramLink::next_unit`, `unit_over`) and keeps one its session
+stopped in (`AfterUnit::Keep`); the simulated ends now do the same (section 3).
 
 The engine's part holds as above: in the lane's form a step bounded at nothing makes a look of no
 time (no early return under `listen`, nor under `group` in the round's form), and what the look
@@ -147,7 +147,6 @@ Each figure is the number of lines that match (`git grep -c -E`):
 | `wz-analyze` | 1 | 1 | 0 | 0 | 0 | 0 | 96 |
 | `wz-replay` | 4 | 2 | 0 | 5 | 3 | 0 | 24 |
 | `wz-capture` | 48 | 5 | 5 | 26 | 0 | 0 | 0 |
-| `wz-capi-core` | 1 | 1 | 23 | 0 | 2 | 0 | 0 |
 | `wz-rest` | 3 | 3 | 5 | 12 | 6 | 0 | 0 |
 | `wz-link-lwip` | 2 | 2 | 0 | 12 | 1 | 0 | 0 |
 | `wz-session-lwip` | 22 | 5 | 0 | 11 | 1 | 0 | 0 |
@@ -225,9 +224,8 @@ a parameter of the open, and its waits are the stack's (`SessionLinks::waits`, `
   address and port, with the peer binding of a real datagram link
   (`wz_session_core::datagram_peer`) and the outbound slots a lend-only session needs. A
   datagram for an end nobody bound is lost, as UDP loses it. An end receives as the host's
-  datagram link does: it lends each datagram from a buffer of its own, where the datagram lies
-  until the end's next receive, and lends one its session asked it to keep again
-  (`lends_until_next_receive`, `keeps_input`).
+  datagram link does: it hands each datagram in a buffer of its own, where the datagram lies until
+  the session is done with it, and hands one its session kept again (`next_unit`, `unit_over`).
 - **Waits**: the session's ends are waited on by their owner (`input_wait`), as the host's links
   the engine opens are (`waited_by_owner`). A wait (`SimWaits`) takes no time: it turns the world,
   then finds ready exactly the ends that hold a datagram.
@@ -1005,3 +1003,54 @@ relies on: `align=on,sleep=off` is refused as incompatible, and sleep=off is the
 removed. `scripts/host-bench/mcu_speed.py` builds its argv from a name it is given and states its
 own clock (shift 0, sleep=on: a figure there is a count of instructions, read on the platform its
 table pins), which its selftest holds.
+
+## 13. A program's own clock: `wz-test-clock`
+
+A test over a real program (upstream's library, a stock binary, a C program above wz's) cannot hand
+it a clock: the program reads the host's. Judged by that one, a library that did right fails on a
+host that held it back. A longer tolerance only makes that rarer, so the test is given the clock:
+
+    wz-test-clock PROGRAM ARGUMENTS
+
+runs the program with every process it starts on one clock of their own. The test's own process
+belongs on it too, so that the two ends of a link count alike. The clock stands still while any
+thread of them runs. When all of them wait and nothing is on its way to one, it goes to the earliest
+deadline they wait for and that one wait ends; then it waits for all of them again. So
+
+- a deadline comes when the program's own waits bring it, whatever the host's load, and each run
+  gives each wait the same length to the nanosecond;
+- a lease of an hour is waited out in no time;
+- work takes no time: a test on it does not say how fast a program is.
+
+A test in a network lists the fixture `wz-test-clock` for the door `wz_codegen_build::enter_network`,
+and then every other fixture it reads; the tests of
+`crates/wz-integration-tests/tests/system/files/conformance_cases_netns.rs` do. Any other caller puts the program before its command (`fixtures.py ensure wz-test-clock` says
+where it is), as for a test binary of upstream's.
+
+**How it knows that all of them wait.** It asks the kernel, not the program. All the processes and
+the keeper share one processor, so while the keeper reads, none of them runs. It reads that each
+thread is off the processor in a system call (`/proc/<pid>/task/<tid>/syscall`), that no packet is
+queued for the kernel's receive there, that no TCP socket of theirs waits for an acknowledgement, and
+that no thread ran while it read all this (`src/stillness.rs`). A thread may end between two of these
+reads, and each file then answers in its own way, some as they do for a process that hides itself.
+`src/task.rs` has the table of them and the one judgement: the thread is ending where its `stat` says
+so, and is looked at again; anything else is an error, which ends the run.
+
+**What it answers.** A library loaded before the others (`c/shim.c`) answers each read of the time
+and makes each wait for a time one without, which the keeper ends: the sleeps, `poll`, `select`,
+`epoll`, a socket's receive time, condition variables, semaphores, and a futex by the system call's
+number, which is how Rust waits. A thread that reads the same time a thousand times is waiting for a
+later one, as zenoh-pico's executor does for its last millisecond: its next read is a wait of 100 us.
+
+**Where it does not hold.** Such a run ends with 125 and says why, and its test fails with those words
+and no verdict:
+
+- a program that calls for a time by a call the library does not answer (`c/refused.c`);
+- a process that does not load the library: linked without the host's C library, or started without
+  its parent's environment.
+
+A program that waits for one outside, which is on the host's clock, has its deadline come at once. One
+that asks over and over without a wait whether something is there holds the clock where it is; every
+ten seconds the clock stands, it says which thread runs. The processor's own
+time (`CLOCK_THREAD_CPUTIME_ID`) stays the host's. The program sees one processor.
+

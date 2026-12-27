@@ -1,0 +1,19 @@
+title = "a config's key that no value was written by is answered without a walk"
+design = "docs/size/steps/open-engine-driven.md"
+section = "7.4"
+status = "branch"
+branch = "open-options-1226"
+change = "If885d7413b5c33a6fa161bdf9fab92213c502b4a"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-drive-1220"
+# Images MEASURED at 4eb19d380ae on 65e96b64604. About 700 instructions of a session's prepare, estimated of the
+# lookups and the walks a table by function counts; its instructions are not measured yet.
+estimate = [-300, 0]
+measured = ["nostd=-80", "pdef=-112", "api=-240", "ship=-96"]
+deletes = [
+    "the walk of the rows inlined in the walk and in the insert of a key",
+    "ConfigEntries::holds_any, the walk of the rows for a run of keys",
+    "the turn of the rows after a replaced one",
+]
+adds = ["ConfigEntries::rows_to_last", "ConfigEntries::may_hold_any"]

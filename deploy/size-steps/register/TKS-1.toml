@@ -1,0 +1,13 @@
+title = "where a token stands, read by one look at its slot"
+design = "docs/size/steps/token-state-one-look.md"
+section = "2"
+status = "branch"
+branch = "token-state-1226"
+change = "I9706522af3a980a00bbb972d85db322e41689fd6"
+families = ["liveliness"]
+cases = ["*"]
+owner = "relocation"
+# Of a read's 686 instructions on many threads about 210 are expected to be left (an estimate, not a
+# reading). No image of the four holds the door, so none of them moves.
+measured = ["nostd=+0", "pdef=+0", "api=+0", "ship=+0"]
+deletes = ["Session::each_link_in", "link_sets::LinkUp", "link_sets::LinkVisit"]

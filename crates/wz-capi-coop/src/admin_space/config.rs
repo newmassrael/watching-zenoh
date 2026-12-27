@@ -410,6 +410,31 @@ mod tests {
         assert_eq!(config.statement().metadata_json, "1");
     }
 
+    /// A write names one key and carries one value: a value that carries a second member, and a key
+    /// segment that would close the name it stands in, are refused, and the member each would have
+    /// written stays as it was. The CONTROL is the same key's plain value. Turned red by a value or
+    /// a key placed in the document's text unread.
+    #[test]
+    fn a_write_that_smuggles_a_second_member_writes_nothing() {
+        const READ: &str = "adminspace/permissions/read";
+        let mut config = config(&format!("{{ {WRITABLE} }}"));
+        let before = config.statement();
+        for (sub, text) in [
+            (READ, r#"true, "write": false"#),
+            (READ, r#"true }, "mode": "client""#),
+            (r#"adminspace/permissions/read": true, "write"#, "false"),
+        ] {
+            let written = put(&mut config, sub, text);
+            assert!(
+                matches!(written, Written::Refused(_)),
+                "{sub} = {text}: {written:?}"
+            );
+            assert_eq!(*config.statement(), *before, "{sub} = {text}");
+        }
+        assert_eq!(put(&mut config, READ, "false"), Written::Applied);
+        assert_eq!(put(&mut config, "metadata", "1"), Written::Applied);
+    }
+
     /// Without the write permission nothing is written, and the permission is the one the
     /// configuration states at each write, so a write that takes it away refuses the next. Turned
     /// red by a gate read off the open's statement or not read at all.

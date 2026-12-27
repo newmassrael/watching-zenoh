@@ -705,6 +705,15 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# Not in the census of 2026-12-10, so at the floor until a census measures them.
+[tool."first_error.py"]
+mem_mb = 128
+where = "local"
+
+[tool."first_error.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."fixtures.py"]
 mem_mb = 512
 where = "local"
@@ -776,6 +785,14 @@ where = "local"
 
 [tool."gate_reason_claims.py --selftest"]
 mem_mb = 1536
+where = "local"
+
+[tool."gate_turn.py"]
+mem_mb = 512
+where = "local"
+
+[tool."gate_turn.py --selftest"]
+mem_mb = 128
 where = "local"
 
 [tool."git_scratch.py"]
@@ -915,6 +932,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."land_compiles.py"]
+mem_mb = 512
+where = "local"
+
+[tool."land_compiles.py --selftest"]
+mem_mb = 144
+where = "local"
+
 [tool."land_flow_stats.py"]
 mem_mb = 512
 where = "local"
@@ -962,12 +987,21 @@ where = "local"
 mem_mb = 3072
 where = "local"
 
-[tool."lane_digest.py --check"]
+[tool."lane_digest.py --selftest"]
+mem_mb = 256
+where = "local"
+
+# Analyses HEAD and three changed trees whole.
+[tool."lane_digest_check.py"]
 mem_mb = 3072
 where = "bx"
 
-[tool."lane_digest.py --selftest"]
-mem_mb = 256
+[tool."lane_forms.py"]
+mem_mb = 512
+where = "local"
+
+[tool."lane_forms.py --selftest"]
+mem_mb = 128
 where = "local"
 
 [tool."lane_graph.py"]
@@ -1064,6 +1098,14 @@ mem_mb = 64
 where = "local"
 
 [tool."leg_tree.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."library_profile.py"]
+mem_mb = 128
+where = "local"
+
+[tool."library_profile.py --selftest"]
 mem_mb = 128
 where = "local"
 
@@ -1201,6 +1243,14 @@ mem_mb = 1536
 where = "bx"
 
 [tool."no_panic_gate.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."nondefault_census.py"]
+mem_mb = 512
+where = "local"
+
+[tool."nondefault_census.py --selftest"]
 mem_mb = 128
 where = "local"
 
@@ -1384,6 +1434,15 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# judge makes gate_ledger.py's plan where the candidate builds other code than its base.
+[tool."pin_door.py"]
+mem_mb = 12288
+where = "local"
+
+[tool."pin_door.py --selftest"]
+mem_mb = 256
+where = "local"
+
 [tool."pinned_cc.py"]
 mem_mb = 512
 where = "local"
@@ -1465,6 +1524,14 @@ where = "local"
 mem_mb = 192
 where = "local"
 
+[tool."profile_scenes.py"]
+mem_mb = 128
+where = "local"
+
+[tool."profile_scenes.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."prose_dep_graph_gate.py"]
 mem_mb = 512
 where = "local"
@@ -1491,14 +1558,6 @@ where = "local"
 
 [tool."python_floor_lint.py"]
 mem_mb = 512
-where = "local"
-
-[tool."python_tool.py"]
-mem_mb = 512
-where = "local"
-
-[tool."python_tool.py --selftest"]
-mem_mb = 128
 where = "local"
 
 [tool."quarantine_gate.py"]
@@ -1797,6 +1856,15 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# Not in the census of 2026-12-10, so at the floor until a census measures them.
+[tool."size_inputs.py"]
+mem_mb = 512
+where = "local"
+
+[tool."size_inputs.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."size_ledger_gate.py"]
 mem_mb = 4096
 where = "local"
@@ -1957,6 +2025,19 @@ where = "local"
 
 [tool."tool_memory_gate.py --selftest"]
 mem_mb = 384
+where = "local"
+
+# The lane it runs is a program, which no budget counts.
+[tool."traced_lane.py"]
+mem_mb = 64
+where = "local"
+
+[tool."traced_lane.py --probe"]
+mem_mb = 64
+where = "local"
+
+[tool."traced_lane.py --selftest"]
+mem_mb = 64
 where = "local"
 
 [tool."tree_counts.py"]

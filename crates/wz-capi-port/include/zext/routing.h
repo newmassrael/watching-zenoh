@@ -416,7 +416,11 @@ typedef struct zext_liveliness_subscriber_options_t {
  * shared by a later declaration of the key on the same set alone. An entity
  * declared on the key names it by the declaration only where the entity's own
  * set lies within this one; a put or a get, which may go to any link, names
- * the key whole. */
+ * the key whole. Whether the set is allowed is the session's
+ * entity-link-restriction policy, as for every set here, whatever its
+ * key-wire-form policy: that one says when a link of the set is told, which
+ * under on-use is before the first message that names the key by the
+ * declaration. */
 typedef struct zext_keyexpr_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -440,6 +444,12 @@ zext_get(const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr,
 #endif
 
 /* z_liveliness_get with ext.
+ *
+ * A node that is no router tells the tokens it holds only where its own
+ * session's interest-answer policy is on. Off, which is that policy's default
+ * and zenoh-pico's one behaviour, it answers neither call, its tokens alive or
+ * not: the get hands no reply of that node and ends at its timeout
+ * (ZEXT_GET_TIMED_OUT), where zenoh-pico's never ends.
  * Requires: get-options, Z_FEATURE_QUERY, Z_FEATURE_LIVELINESS. */
 #if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1 && \
     defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1 && \

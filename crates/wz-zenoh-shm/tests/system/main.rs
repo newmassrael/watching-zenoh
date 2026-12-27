@@ -21,4 +21,6 @@
 //! The tests of this crate whose subject is the host itself, as one executable: the watchdog's
 //! thread, which counts on the host's clock. A test of a file is `files::<name>::<test>`.
 
+use wz_test_panics as _;
+
 mod files;

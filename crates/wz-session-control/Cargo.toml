@@ -36,11 +36,16 @@ interest-answer = []
 key-wire-forms = []
 
 [dependencies]
-# The values a change is made of; `declare-subscriber` holds the one kind of entity every build
-# declares.
+# The values a change is made of. Which kinds of entity there are is the session's to name.
+wz-session-core = { path = "../wz-session-core", default-features = false }
+
+[dev-dependencies]
+# The tests name a kind of entity, and tell the faces of tables that keep what each was told.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
     "declare-subscriber",
+    "told-rows",
 ] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

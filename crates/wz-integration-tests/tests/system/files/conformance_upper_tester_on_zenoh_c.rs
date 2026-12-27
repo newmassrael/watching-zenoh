@@ -16,7 +16,7 @@ fn lines(answers: &[String]) -> Vec<&str> {
 /// wz's library answers as zenoh-c's does, line for line.
 // wz-proves: none -- grades the suite's upper tester on the two libraries: the wz node beside it is the means
 #[test]
-#[ignore = "links the zenoh-c oracle and the wz-capi-c of its arm; run by run-ci Layer C1cc"]
+#[ignore = "links the zenoh-c oracle and the wz-capi-c of its arm; run by run-ci Layer C1ut"]
 fn each_primitive_on_zenoh_c_and_on_wz() {
     let (upstream, wz) = (holds("zenoh-c"), holds("wz-zenoh-c"));
     lines_agree(&lines(&wz), &lines(&upstream));

@@ -71,6 +71,7 @@ zenoh-shm = { path = "../wz-zenoh-shm", optional = true }
 [dev-dependencies]
 rand = { version = "0.8.5", default-features = false, features = ["std", "std_rng"] }
 zenoh-protocol = { path = "../wz-zenoh-protocol", default-features = false, features = ["test"] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

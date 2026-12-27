@@ -11,6 +11,7 @@
 //!
 //! - [`stream_link`]: a link that does not keep message boundaries, framed by the length before
 //!   each message, with the split write and the end it reports.
+//! - [`group_link`]: a link that is a multicast group, a whole message in each datagram.
 //! - [`clock`]: the run's logical clock, and the clock a live run is timed by.
 //! - [`adapter`]: the system adapter of a live run over the test links, the channel of the test
 //!   management protocol and the adapter control ports.
@@ -28,12 +29,14 @@
 //!
 //! [`adapter::LiveAdapter`] holds the system ports of one test case's run. A test link is added
 //! with the end the lower tester component takes ([`adapter::LinkEnd`]): it accepts the
-//! implementation's dial on a listener, or dials the implementation at the run's first send on
-//! the link. [`adapter::LiveAdapter::pixit_link`] places the end where the test environment's
-//! PIXIT says ([`pixit::TestLinkPixit`]): the listener at `X-LT-LOCATORS`, the dial to
-//! `X-IUT-LOCATORS` from an optional source address. The channel of the test management protocol
-//! is dialled where the upper tester listens ([`adapter::LiveAdapter::dial_tmp`]), or added over a
-//! connection the test system made ([`adapter::LiveAdapter::tmp`]).
+//! implementation's dial on a listener, dials the implementation at the run's first send on
+//! the link, or is a member of a multicast group from the moment the link is added.
+//! [`adapter::LiveAdapter::pixit_link`] places the end where the test environment's PIXIT says
+//! ([`pixit::TestLinkPixit`]): the listener at `X-LT-LOCATORS`, the dial to `X-IUT-LOCATORS` from
+//! an optional source address, the group of `X-GROUP-LOCATOR` on the interface
+//! `X-LT-GROUP-INTERFACE`. The channel of the test management protocol is dialled where the upper
+//! tester listens ([`adapter::LiveAdapter::dial_tmp`]), or added over a connection the test system
+//! made ([`adapter::LiveAdapter::tmp`]).
 //!
 //! A dial is given its time on the run's clock ([`adapter::Environment::dial_within`]). A link or
 //! channel that cannot be made is a value that says which it is and why ([`fault::Unopened`]):
@@ -45,8 +48,15 @@
 //! A `split-next-write` on the link's adapter control port makes the next send on the link leave
 //! as two writes, cut after the octets it names and the gap it names apart
 //! ([`stream_link::Split`]). The adapter reads the split from the control port's value through
-//! [`adapter::AdapterControl::split_of`]; the values are the records the suite's SCE units of
+//! [`adapter::AdapterControl::asked_of`]; the values are the records the suite's SCE units of
 //! `conformance/suite/ac/` declare, and those documents are what the messages mean.
+//!
+//! # Holding the reading
+//!
+//! A `hold-reads` on the control port holds the link's reading, or ends the hold
+//! ([`stream_link::StreamLink::hold`]), so a component makes the implementation write to a link that
+//! takes nothing more. On a link whose end is `accepts-narrow` ([`pixit::ComponentEnd`]) little is
+//! written before that.
 //!
 //! # Observing the close
 //!
@@ -80,14 +90,19 @@
 //!
 //! # Multicast
 //!
-//! The lower tester makes no multicast link yet. The interface such a link sends on and joins its
-//! group on is read as an index or an address ([`pixit::InterfaceRef`]), the form every host's
-//! sockets take.
+//! A link that is a multicast group ([`group_link::GroupLink`]) carries a batch in each datagram,
+//! with no length before it. The interface it sends on and joins its group on is read as an index
+//! or an address ([`pixit::InterfaceRef`]), the form every host's sockets take. It has no end the
+//! implementation could give it and no split, and its tap names the two addresses of each datagram.
+
+#[cfg(test)]
+use wz_test_panics as _;
 
 pub mod adapter;
 pub mod cancel;
 pub mod clock;
 pub mod fault;
+pub mod group_link;
 pub mod pixit;
 pub mod stream_link;
 pub mod tap;

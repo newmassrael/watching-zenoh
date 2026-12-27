@@ -617,7 +617,8 @@ pub unsafe extern "C" fn zext_interface_time_base_now_ms64(
 ///
 /// Returns `Z_OK`; `Z_ERR_NULL` for a null `data` or `len`, and for a null payload or the
 /// gravestone, and `Z_EINVAL` for a payload of more than one piece (a writer's appends make
-/// one), as `z_bytes_get_contiguous_view` answers it, each with `*data` null and `*len` 0.
+/// one), as `z_bytes_get_contiguous_view` answers it, each with `*data` null and `*len` 0, of
+/// the two whichever is given.
 ///
 /// # Safety
 /// `bytes` is null or a loaned payload of this library; `data` and `len` are null or writable.
@@ -628,11 +629,15 @@ pub unsafe extern "C" fn zext_interface_bytes_view(
     len: *mut usize,
 ) -> ZResult {
     guarded(|| {
+        if !data.is_null() {
+            *data = core::ptr::null();
+        }
+        if !len.is_null() {
+            *len = 0;
+        }
         if data.is_null() || len.is_null() {
             return Z_ERR_NULL;
         }
-        *data = core::ptr::null();
-        *len = 0;
         let Some(buf) = bytes_ref(bytes) else {
             return Z_ERR_NULL;
         };
@@ -646,14 +651,24 @@ pub unsafe extern "C" fn zext_interface_bytes_view(
     })
 }
 
+/// The threads inside a body [`zext_interface_run_in_callback`] runs, which no session's
+/// deliveries note: the door names no session, so every session's waits ask this set.
+#[cfg(wz_bodies_noted)]
+static BODIES: wz_platform::os::ThreadSet = wz_platform::os::ThreadSet::new();
+
+/// Whether the calling thread is inside a body [`zext_interface_run_in_callback`] runs.
+#[cfg(wz_bodies_noted)]
+pub(crate) fn runs_body_here() -> bool {
+    BODIES.holds_current()
+}
+
 /// Run `body(context)` as one of the program's callbacks, on the calling thread: a door of the
 /// core that waits for the program's callbacks to finish (an undeclare, a close) returns without
 /// waiting when `body` calls it, as it does inside a callback the core runs itself, since the
 /// wait would be for the callback that is waiting.
 ///
-/// Returns `Z_OK` once `body` has returned; `Z_ERR_NULL` for no `body`, which runs nothing. Where
-/// the build makes the mark (`InCallback`), every thread is marked, however many run callbacks at
-/// once, so no body is refused.
+/// Returns `Z_OK` once `body` has returned; `Z_ERR_NULL` for no `body`, which runs nothing. Every
+/// thread is marked, however many run callbacks at once, so no body is refused.
 ///
 /// # Safety
 /// `body` is null or safe to call with `context`.
@@ -666,7 +681,11 @@ pub unsafe extern "C" fn zext_interface_run_in_callback(
         return Z_ERR_NULL;
     };
     // `body` is a C function: nothing unwinds out of it into this frame.
-    InCallback::run(&mut || unsafe { body(context) });
+    let run = || InCallback::run(&mut || unsafe { body(context) });
+    #[cfg(wz_bodies_noted)]
+    BODIES.within(run);
+    #[cfg(not(wz_bodies_noted))]
+    run();
     Z_OK
 }
 
@@ -1219,28 +1238,60 @@ mod tests {
             );
             assert!(data.is_null());
             assert_eq!(len, 0);
+        }
+    }
+
+    /// With one of the two places null the other is written the empty view all the same, so a
+    /// program that reads it finds no stale view. Turned red by a door that answers the null
+    /// place before it writes the other.
+    #[test]
+    fn a_view_asked_without_one_place_empties_the_other() {
+        let stale = 0u8;
+        let mut data: *const u8 = &stale;
+        let mut len = 9usize;
+        // SAFETY: locals the door may write, and null pointers.
+        unsafe {
             assert_eq!(
                 zext_interface_bytes_view(core::ptr::null(), core::ptr::null_mut(), &mut len),
                 Z_ERR_NULL
             );
+            assert_eq!(len, 0);
+            assert_eq!(
+                zext_interface_bytes_view(core::ptr::null(), &mut data, core::ptr::null_mut()),
+                Z_ERR_NULL
+            );
+            assert!(data.is_null());
         }
     }
 
-    /// The body runs once, and where the supervisor is built, the mark's one asker, inside the
-    /// mark of its thread, which ends with it. Turned red by a door that does not run the body, or
-    /// one that marks nothing where the supervisor asks.
+    /// Whether the thread is marked for each that asks: the supervisor's hook, and the waits of the
+    /// engine; none for one this build does not have.
+    fn marked() -> [Option<bool>; 2] {
+        #[cfg(wz_bodies_noted)]
+        use {crate::callbacks::PicoCallbacks, wz_capi_port::EngineCallbacks};
+        [
+            #[cfg(feature = "supervision")]
+            Some(InCallback::here()),
+            #[cfg(not(feature = "supervision"))]
+            None,
+            #[cfg(wz_bodies_noted)]
+            Some(PicoCallbacks::runs_callback_here()),
+            #[cfg(not(wz_bodies_noted))]
+            None,
+        ]
+    }
+
+    /// The body runs once, inside the mark of its thread for the supervisor's hook and for the
+    /// engine's waits, where each is built, and both end with it. Turned red by a door that does
+    /// not run the body, or one that marks nothing for either.
     #[test]
     fn the_body_runs_as_a_callback_and_the_mark_is_gone_after() {
         unsafe extern "C" fn probe(context: *mut c_void) {
-            #[cfg(feature = "supervision")]
-            let ran = InCallback::here();
-            #[cfg(not(feature = "supervision"))]
-            let ran = true;
-            *context.cast::<bool>() = ran;
+            *context.cast::<bool>() = marked().into_iter().flatten().all(|marked| marked);
         }
         let mut inside = false;
-        #[cfg(feature = "supervision")]
-        assert!(!InCallback::here());
+        let unmarked = || marked().into_iter().flatten().all(|marked| !marked);
+        assert!(unmarked(), "CONTROL: no mark before");
         // SAFETY: the probe writes the local it is handed, for the call.
         let code = unsafe {
             zext_interface_run_in_callback(
@@ -1249,9 +1300,8 @@ mod tests {
             )
         };
         assert_eq!(code, Z_OK);
-        assert!(inside, "the body ran, inside the mark where one is made");
-        #[cfg(feature = "supervision")]
-        assert!(!InCallback::here(), "the mark ends with the body");
+        assert!(inside, "the body ran, inside each mark");
+        assert!(unmarked(), "each mark ends with the body");
         // SAFETY: no body is named.
         assert_eq!(
             unsafe { zext_interface_run_in_callback(None, core::ptr::null_mut()) },

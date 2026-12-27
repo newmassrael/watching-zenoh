@@ -7,6 +7,8 @@
 
 #![cfg(feature = "zenoh-config")]
 
+use wz_test_panics as _;
+
 #[path = "../../wz-platform/tests/support/freed_secret.rs"]
 mod freed_secret;
 

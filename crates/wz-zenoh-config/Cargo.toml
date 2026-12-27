@@ -59,5 +59,8 @@ zenoh-protocol = { path = "../wz-zenoh-protocol", default-features = false }
 zenoh-result = { path = "../wz-zenoh-result", default-features = false }
 zenoh-util = { path = "../wz-zenoh-util" }
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

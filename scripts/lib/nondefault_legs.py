@@ -27,23 +27,20 @@ legs name. Its id is the package and the CRC of that spelling, so it does not mo
 ## Shards take keys
 
 `WZ_LEGS_SHARDS` jobs split the KEYS, dealt by `census_shard_plan.plan` (heaviest first to the
-least loaded shard), so no key is compiled by two shards. A key weighs its build
-(`c1bnl_build_weights.tsv`, by key id) and its legs' runs (`c1bnl_leg_weights.tsv`, by leg key);
-a leg with no row weighs the median of those that have one, and is named. A build is weighed by its
-key's NAME, its first leg's, with the id it was measured on beside it, so a manifest that moves the
-features a build resolves to leaves its weight in place, counted as measured on other features. A
-plan of shards in which fewer than `WEIGHED_SHARE` of the keys or of the legs have a row is said
-before the legs and after them, and is no verdict: the weights decide the balance of the shards,
-never which legs run or how they are judged, and a shard dealt so much that it overruns its time
-fails by that. Every shard computes the same plan from the same records. A run given `--times`
-writes there each line it prints after a build and after a passed leg, the file a hosted shard
-keeps whatever its verdict, and `weights-from-log <log or times file>...` writes both tables from
-those lines. Given `--timed-tier`, as on a hosted machine, it says each passed leg's time as a line of
-`test_sets.py` too (its "Timings"), which a landing files into `deploy/test-sets/times/C1bnl.txt`:
-`weights-from-log` reads that record as it reads a log. The run and its plan do not read the record: a lane
-that did would run again after each landing that files one. `--check` (`check_tables`) holds a commit to the same share of the leg table, and to no
-row of a leg that is gone. It holds no new leg to a row: the time of a leg is known once the leg has
-run, which is after the commit that adds it has landed.
+least loaded shard), so no key is compiled by two shards. A key weighs its build and its legs' runs,
+in the seconds the layer's record of times holds for them (`test_sets.py`, "Timings"), which the
+file `--seconds` names hands over: `<leg key> <s>` a leg's run and `build/<name> <s>` a build's, by its
+key's NAME, its first leg's, which stays when a manifest moves the features the build resolves to. A
+piece with no time weighs the median of its package's, else of all, and with no time at all every
+piece weighs one (`key_weights`). So a leg is added with nothing written about its cost, and no share
+of the legs has to be timed: the weights decide the balance of the shards, never which legs run or how
+they are judged, and a shard dealt so much that it overruns its time fails by that. Every shard
+computes the same plan from the same records.
+
+A run given `--timed-tier`, as on a hosted machine, says each build's and each passed leg's time as a
+line of that record, which a landing files into `deploy/test-sets/times/C1bnl.txt`. The run reads the
+record through `--seconds` alone: a lane that read it from the tree would run again after each landing
+that files one.
 
 ## The run (`leg_run.py run`)
 
@@ -70,7 +67,8 @@ builds is judged as it was. A leg is judged by the names its harness lists (`scr
 `judge`): each command it runs is run once listing (`--list`) and once running, both with
 `--format pretty`, and it passes when every test listed ran and passed, nothing ran that was not
 listed, and at least one test is listed and passed. A non-zero exit is a FAIL, and a leg that never
-ran because the run stopped is a FAIL too.
+ran because the run stopped is a FAIL too. So is one whose tests hang: they are ended here
+(`run_watch.py`), and the leg says which had not ended.
 
 ## Two drivers
 
@@ -105,6 +103,13 @@ first build, and `ran <leg key>` once each leg has run, whatever it found (`reac
 never ran (its engine could not be had, the build phase stopped) writes nothing. The lane reads the
 file to tell a run that judged its legs from one that stopped before them, which exits the same.
 
+## The names a run listed
+
+A run given `--names` writes there what each leg's harness listed, whatever the leg came to: one block a
+leg, `leg <key>`, a line `test <name>` each and `end <key> <count>` (`keep_names`). A leg one of whose
+commands did not list writes none, and a block with no `end` was cut. The census of the tests no leg runs
+(`nondefault-tests-census.sh`) joins these to what the crates hold, so it builds no leg a second time.
+
 ## The forms a change asks for
 
 `forms` prints, for a range of commits or for files, the clippy commands of the legs' feature sets
@@ -113,6 +118,10 @@ before a landing, so its author runs them. `--first N` and `--after N` cut the r
 prints the forms as the units of bx.toml's `[checks.land-forms]`, whose plan is `form-units` (the
 units it is handed, printed back). `leg_forms.py` says what is asked, what answers it and where a
 landing's forms are compiled.
+
+`command` prints what a unit judged after a landing builds, by its name, which is a digest: the `cargo test` of a build of
+legs, or the command of a form. The line a red of a build of legs ends in says the rows of the table its features stand in
+(`rows_said`), since the line is too short for them.
 
 ## What `leg_run.py plan` refuses
 
@@ -150,12 +159,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import artifact_filenames  # noqa: E402  (a sibling: cargo's JSON messages, read one way)
 import artifact_reap  # noqa: E402  (a sibling: the eviction of a build's test units)
 import census_shard_plan  # noqa: E402  (a sibling: the one rule that deals items to shards)
+import leg_words  # noqa: E402  (a sibling: the lines a run says of its legs, and who reads them)
 import test_legs  # noqa: E402  (a sibling: a leg judged by the names its harness lists)
 import jobs as wz_jobs  # noqa: E402  (a sibling: the one count of every pool's workers)
 import row_table  # noqa: E402  (a sibling: the table of legs, and the part that runs one leg)
-
-#: What `--check` reads of the tree (changed_gate_selftests.py).
-ARM_READS = {"--check": ("scripts/lib/*.toml", "scripts/lib/*.tsv")}
+import run_watch  # noqa: E402  (a sibling: a run that hangs is ended by who started it)
+# lane-digest: builds in . -- a leg is a package of the workspace of the tree itself
 
 #: The fields of a record, as `emit_leg_records` writes them.
 FIELDS = ("idx", "key", "scope", "pkg", "env", "features", "filter", "skips", "label")
@@ -169,6 +178,10 @@ HOST = "host"
 SLOT_LOCK = ".wz-ndt-slot"
 SLOTS = 64
 DRIVERS = ("cargo", "exec", "both")
+#: How long the tests of a leg may print nothing though they work, in seconds, and the exit such a one is given, which is
+#: `timeout`'s. The harness prints each test as it ends, the longest leg of the table takes 451 s, and bx ends a run that is
+#: silent for half an hour.
+SILENT_SECS, HUNG = 1500.0, 124
 #: The crate types of a library cargo runs doc tests for (cargo's `Target::doctestable`).
 DOCTESTABLE = ("lib", "rlib", "proc-macro")
 #: What `scripts/build-rocksdb-engine.sh` prints for a build to link the engine.
@@ -211,10 +224,9 @@ class Key:
 
     @property
     def name(self) -> str:
-        """What `c1bnl_build_weights.tsv` weighs the build by: the name of its first leg. A leg
-        keeps its name when its rows change, where the id moves with every feature the build
-        resolves to, so a build keeps its measured weight through a change of a manifest; the id
-        written beside it says whether it was measured on the build planned now."""
+        """What the build's time is recorded by: the name of its first leg. A leg keeps its name when
+        its rows change, where the id moves with every feature the build resolves to, so a build
+        keeps its measured time through a change of a manifest."""
         return min(leg.key for leg in self.legs)
 
 
@@ -361,6 +373,49 @@ class Reading:
     output: str
     findings: list[str] = field(default_factory=list)
     names: list[str] = field(default_factory=list)
+    #: The tests the leg's harness lists, sorted; None where a command of it did not list.
+    listed: list[str] | None = None
+
+
+#: The last line of a listing whose command failed (`listing_told`), whose names are not all of them.
+UNLISTED = "nondefault-legs: the listing ended with exit "
+
+
+def listing_told(returncode: int, printed: str) -> str:
+    """What a listing whose command ended `returncode` gives: one that failed ends with a line that says so (`UNLISTED`)."""
+    return printed if returncode == 0 else f"{printed}\n{UNLISTED}{exit_status(returncode)}\n"
+
+
+def names_listed(listings: list[str]) -> list[str] | None:
+    """The tests the listings of a leg's commands give, or None when one of them did not list to its end."""
+    if any(line.startswith(UNLISTED) for text in listings for line in text.splitlines()[-1:]):
+        return None
+    return sorted({name for text in listings for name in test_legs.listed(text.splitlines())})
+
+
+#: What the harness prints, as a line, of a test that runs long and, of a test that ended, before its result; with one thread it
+#: prints a test's name as the test begins.
+_RUNS_LONG = re.compile(r"^test (.+) has been running for over \d+ seconds$")
+_TEST_LINE = re.compile(r"^test (.+?)(?: - should panic(?: with .*)?)? \.\.\. ?(.*)$")
+
+
+def hung_in(output: str) -> list[str]:
+    """The tests a run that was ended had begun and not ended, as far as its harness said so."""
+    begun: dict[str, None] = {}
+    for line in output.splitlines():
+        if (long := _RUNS_LONG.match(line)) is not None:
+            begun[long.group(1)] = None
+        elif (one := _TEST_LINE.match(line)) is not None:
+            if one.group(2):
+                begun.pop(one.group(1), None)
+            else:
+                begun[one.group(1)] = None
+    return list(begun)
+
+
+def hung_told(output: str, why: str, waits: str) -> tuple[int, str]:
+    """The exit and the words of tests that were ended for `why` while their processes waited in `waits`."""
+    return HUNG, f"FAIL: ended, having {why}, in {', '.join(hung_in(output)) or 'no test its harness named'}; it waits in: {waits}\n{output}"
 
 
 #: What `test_legs.judge` says of one command that lists or passes nothing, which a leg of several
@@ -374,12 +429,13 @@ def read_leg(parts: list[tuple[int, str, str, list[str]]]) -> Reading:
     every command judged by the names its listing gives (`test_legs.judge`), the findings and
     names of all of them together, and a leg none of whose commands ran a test is red."""
     output = "".join(p[1] for p in parts)
+    listed = names_listed([p[2] for p in parts])
     findings: list[str] = []
     names: list[str] = []
     passed = 0
     for status, out, listing, argv in parts:
         if status != 0:
-            return Reading(status, output)
+            return Reading(status, output, listed=listed)
         said, ran = test_legs.judge(listing, out, 0, argv)
         findings += [f for f in said if not f.startswith(_EMPTY)]
         names += ran
@@ -389,7 +445,7 @@ def read_leg(parts: list[tuple[int, str, str, list[str]]]) -> Reading:
                         "shape a renamed or moved module leaves behind; re-point it in LEGS")
     elif passed == 0:
         findings.append("no test of the leg passed: every one it listed was ignored")
-    return Reading(0, output, findings, sorted(set(names)))
+    return Reading(0, output, findings, sorted(set(names)), listed)
 
 
 def judge(leg: Leg, reading: Reading, seconds: int) -> tuple[bool, str, str]:
@@ -400,172 +456,59 @@ def judge(leg: Leg, reading: Reading, seconds: int) -> tuple[bool, str, str]:
     if reading.findings:
         return False, "", (f"nondefault-tests: FAIL -- {leg.label} [{leg.key}]\n"
                            + "".join(f"  {f}\n" for f in reading.findings) + shown_out)
-    # The leg's key and its own cost, so that the weights can be refreshed from a run log.
     return True, (f"  nondefault-tests: {leg.label} -> {len(reading.names)} test(s) "
                   f"[{leg.key}, {seconds}s]\n"), ""
 
 
-def keep_time(path: Path | None, line: str) -> None:
-    """A line of a time (a build's, a passed leg's) appended to the file a run was given
-    (`--times`), which `weights-from-log` reads as it reads a log; nothing without one. A hosted
-    shard keeps that file whatever its verdict, where its whole log is kept only when it fails, so
-    every run measures the tables and not only a red one."""
-    if path is not None:
+def keep_names(path: Path | None, key: str, names: list[str] | None) -> None:
+    """What a leg listed, one block appended whole to the file a run was given (`--names`), its last line the
+    count, so that a reader tells a block that was cut; nothing without a file or of a leg that did not list."""
+    if path is not None and names is not None:
         with path.open("a", encoding="utf-8") as fh:
-            fh.write(line if line.endswith("\n") else line + "\n")
+            fh.write("".join([f"leg {key}\n", *(f"test {name}\n" for name in names), f"end {key} {len(names)}\n"]))
 
 
-#: The share of the build keys, and of the legs, a plan must weigh by a measured row for the
-#: shards it deals to be a plan and not a guess, said with the run: run 48298372495 planned 474
-#: keys at the median and every one of its eight shards overran its 30 minutes.
-WEIGHED_SHARE = 0.9
+#: What a build's time is recorded under, before its key's name; no package's name holds a `/`.
+BUILD = "build/"
 
 
-def read_build_weights(text: str) -> dict[str, tuple[int, str | None]]:
-    """The rows of `c1bnl_build_weights.tsv`: `<key name> <seconds> <key id>`, the id the one
-    the build was measured on; a row of an id alone (`<key id> <seconds>`) is from before the
-    keys had names, and weighs the build of that id."""
-    rows: dict[str, tuple[int, str | None]] = {}
-    for number, raw in enumerate(text.splitlines(), 1):
-        fields = raw.split("#", 1)[0].split()
-        if not fields:
-            continue
-        if len(fields) not in (2, 3) or not fields[1].isdigit():
-            raise ValueError(f"line {number}: {raw!r} is not '<key name> <seconds> <key id>'")
-        if fields[0] in rows:
-            raise ValueError(f"line {number}: {fields[0]} has a second row")
-        rows[fields[0]] = (int(fields[1]), fields[2] if len(fields) == 3 else None)
-    return rows
+def seconds_of(names: list[str], seconds: dict[str, int]) -> tuple[dict[str, int], int]:
+    """The seconds of each of `names`, pieces of one kind (legs' keys, builds' names), and how many of
+    them no run timed: one of those takes the median of its package's, else of all of them, else 1."""
+    def package(name: str) -> str:
+        return name.removeprefix(BUILD).partition(":")[0]
+
+    timed: dict[str, list[int]] = {}
+    for name in names:
+        if name in seconds:
+            timed.setdefault(package(name), []).append(seconds[name])
+    every = [s for held in timed.values() for s in held] or [1]
+    return ({name: seconds[name] if name in seconds else int(statistics.median(timed.get(package(name), every)))
+             for name in names}, sum(name not in seconds for name in names))
 
 
-@dataclass(frozen=True)
-class Weighing:
-    """How much of a plan its tables weigh: its keys, those whose build has a row measured on the
-    build planned now and those whose row was measured on other features (still nearer than the
-    median), and its legs and those with a row."""
-
-    keys: int
-    current: int
-    stale: int
-    legs: int
-    legs_weighed: int
-
-    def short(self) -> list[str]:
-        """What a plan of shards lacks, a sentence each; nothing when both tables weigh enough."""
-        out = []
-        if self.keys and self.current + self.stale < WEIGHED_SHARE * self.keys:
-            out.append(f"{self.current + self.stale} of {self.keys} build keys have a build weight "
-                       f"({self.stale} of them measured on other features), under the "
-                       f"{WEIGHED_SHARE:.0%} a plan of shards needs")
-        if self.legs and self.legs_weighed < WEIGHED_SHARE * self.legs:
-            out.append(f"{self.legs_weighed} of {self.legs} legs have a weight, under the "
-                       f"{WEIGHED_SHARE:.0%} a plan of shards needs")
-        return out
+def key_weights(keys: list[Key], seconds: dict[str, int]) -> tuple[dict[str, int], str]:
+    """The weight of each key, by its id: its build and its legs' runs (`seconds_of`); and what the plan
+    guessed, "" when every piece was timed."""
+    builds, unbuilt = seconds_of([BUILD + key.name for key in keys], seconds)
+    legs, unrun = seconds_of([leg.key for key in keys for leg in key.legs], seconds)
+    weights = {key.id: builds[BUILD + key.name] + sum(legs[leg.key] for leg in key.legs) for key in keys}
+    if not unbuilt and not unrun:
+        return weights, ""
+    return weights, (f"{unbuilt} of {len(builds)} build(s) and {unrun} of {len(legs)} leg(s) have no recorded time; "
+                     "each is planned at the median of its package's, else of all")
 
 
-def key_weights(keys: list[Key], leg_weights: dict[str, int],
-                build_rows: dict[str, tuple[int, str | None]],
-                notes: list[str]) -> tuple[dict[str, int], Weighing]:
-    """A key weighs its build and its legs' runs. A build is weighed by the row of its name, and by
-    the row of its id when its name has none; a leg with no run row weighs the median run and is
-    named; a key with no build row weighs the median build (none while no build is measured, the
-    legs' rows then carrying their builds as they were measured before the build keys)."""
-    known = [leg_weights[leg.key] for k in keys for leg in k.legs if leg.key in leg_weights]
-    fallback = int(statistics.median(known)) if known else 1
-    measured: dict[str, tuple[int, bool]] = {}
-    for key in keys:
-        if key.name in build_rows:
-            seconds, on = build_rows[key.name]
-            measured[key.id] = (seconds, on == key.id)
-        elif key.id in build_rows:
-            measured[key.id] = (build_rows[key.id][0], True)
-    builds = [seconds for seconds, _ in measured.values()]
-    build_fallback = int(statistics.median(builds)) if builds else 0
-    unbuilt = len(keys) - len(measured)
-    stale = sum(not current for _, current in measured.values())
-    if builds and unbuilt:
-        notes.append(f"{unbuilt} key(s) have no build weight; planned at the median, "
-                     f"{build_fallback} s")
-    if stale:
-        notes.append(f"{stale} key(s) weigh a build measured on other features")
-    weights = {}
-    legs = weighed = 0
-    for key in keys:
-        total = measured.get(key.id, (build_fallback, False))[0]
-        for leg in key.legs:
-            legs += 1
-            if leg.key in leg_weights:
-                weighed += 1
-                total += leg_weights[leg.key]
-            else:
-                total += fallback
-                notes.append(f"{leg.key} has no weight; planned at the median, {fallback} s")
-        weights[key.id] = total
-    return weights, Weighing(len(keys), len(measured) - stale, stale, legs, weighed)
-
-
-#: What the gate prints after a leg and after a build, read back from a run log (a hosted log
-#: prefixes each line with its time).
+#: What the gate prints after a leg, read back from a run log (a hosted log prefixes each line with its time).
 LEG_TIME = re.compile(r"nondefault-tests: (.*) -> \d+ test\(s\) \[(\S+), (\d+)s\]\s*$")
-#: A row of the record a landing files the timed lines into (`test_sets.render_times`).
-RECORD_TIME = re.compile(r'"[^"/]+/(\S+)" = "(\S+) (\d+)(?:\.\d+)?"')
 #: What a run prints of each leg it planned before it builds (`run`), its label and its key: a leg
 #: a run planned and judged neither way was never reached, which a reader of the log tells apart
 #: from a leg another shard ran (scripts/lib/verdict_ledger.py).
 PLANNED = re.compile(r"nondefault-tests: planned (.*) \[(\S+)\]\s*$")
-#: A build's line names its key and the id it was built at; a line of a log from before the keys had
-#: names gives the id alone.
-BUILD_TIME = re.compile(r"nondefault-tests: build (\S+)(?: (\S+))? -> (\d+)s\s*$")
-
 
 def timed_line(tier: str, key: str, seconds: int, at: float) -> str:
-    """A passed leg's time as `test_sets.times_from_log` reads it."""
+    """The time of a build or of a passed leg as `test_sets.times_from_log` reads it."""
     return f"test-sets timed: C1bnl {tier} {key} {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(at))} {seconds}\n"
-
-
-def record_times(lines) -> dict[str, int]:
-    """The seconds of each leg in the lines of a times record, the latest of the tiers that hold it."""
-    rows = sorted((m[2], m[1], int(m[3])) for m in map(RECORD_TIME.fullmatch, lines) if m)
-    return {key: seconds for _, key, seconds in rows}
-
-
-def log_times(lines) -> tuple[dict[str, tuple[int, str]], dict[str, tuple[int, str | None]]]:
-    """The run seconds and label of each leg, and the build seconds of each key with the id it was
-    built at, a run log prints; a later line of one name wins."""
-    legs: dict[str, tuple[int, str]] = {}
-    builds: dict[str, tuple[int, str | None]] = {}
-    for line in lines:
-        if m := BUILD_TIME.search(line):
-            builds[m[1]] = (int(m[3]), m[2])
-        elif m := LEG_TIME.search(line):
-            legs[m[2]] = (int(m[3]), m[1])
-    return legs, builds
-
-
-def merged_table(text: str, updates: dict[str, tuple[int, str | None]],
-                 ids: dict[str, str | None] | None = None) -> str:
-    """A weights table with `updates` written over its rows: its leading comment kept, a row
-    kept unless updated, a comment kept unless the update brings one, rows by name. With `ids`,
-    the field after the seconds of each updated row is its id there (the build's, none for a row
-    of an id alone); a row not updated keeps its own."""
-    head: list[str] = []
-    rows: dict[str, tuple[int, str | None, str | None]] = {}
-    for raw in text.splitlines():
-        line, sep, comment = raw.partition("#")
-        if not line.strip():
-            if not rows:
-                head.append(raw)
-            continue
-        name, seconds, *field = line.split()
-        rows[name] = (int(seconds), field[0] if field else None, comment.strip() if sep else None)
-    for name, (seconds, comment) in updates.items():
-        _, field, kept = rows.get(name, (0, None, None))
-        if ids is not None and name in ids:
-            field = ids[name]
-        rows[name] = (seconds, field, comment if comment is not None else kept)
-    body = [f"{name} {seconds}" + (f" {field}" if field else "") + (f"  # {comment}" if comment else "")
-            for name, (seconds, field, comment) in sorted(rows.items())]
-    return "\n".join(head + body) + "\n"
 
 
 def deal(keys: list[Key], weights: dict[str, int], shards: int) -> dict[str, int]:
@@ -642,50 +585,40 @@ def tree_resolver(crates: Path, legs: list[Leg], cache: Path | None,
 
 
 def only_part(legs: list[Leg], part: str | None) -> list[Leg]:
-    """The legs a run of one part of Layer C1bnl runs: the leg whose part (`row_table.leg_part`) is
-    `part`, or every leg for none. ValueError where no leg is that part's."""
+    """The legs a run of one part of Layer C1bnl runs: those of the build `part` names
+    (`row_table.names_by_part`), or every leg for none. ValueError where no build is that part."""
     if part is None:
         return legs
-    mine = [leg for leg in legs if row_table.leg_part(leg.key) == part]
-    if not mine:
-        raise ValueError(f"no leg of this run is the part {part} (row_table.leg_part)")
-    return mine
+    names = row_table.names_by_part((leg.key, (leg.pkg, frozenset(leg.env), requested(leg))) for leg in legs).get(part)
+    if names is None:
+        raise ValueError(f"no build of this run is the part {part} (row_table.names_by_part)")
+    return [leg for leg in legs if leg.key in names]
 
 
 def parts(table_text: str) -> list[str]:
-    """The parts of a lane that runs the table of legs `table_text`, one a leg, in table order;
-    ValueError where two legs would share one."""
-    out: list[str] = []
-    for leg in row_table.legs(row_table.parse(table_text)):
-        part = row_table.leg_part(leg.name)
-        if part in out:
-            raise ValueError(f"the leg {leg.name!r} is the part {part}, which another leg is")
-        out.append(part)
-    return out
+    """The parts of a lane that runs the table of legs `table_text`, one a build, in table order."""
+    return list(row_table.legs_by_part(row_table.legs(row_table.parse(table_text))))
 
 
-def weights_of(part: str | None, weights_file: Path, build_file: Path
-               ) -> tuple[dict[str, int], dict[str, tuple[int, str | None]]]:
-    """The run and build weights a plan deals by. A run of one part is one leg on no shard, so nothing
-    is dealt and neither table is opened: `lane_digest.LEG_WEIGHTS` leaves both out of its key."""
-    if part is not None:
-        return {}, {}
-    return (census_shard_plan.read_weights(weights_file.read_text(encoding="utf-8")),
-            read_build_weights(build_file.read_text(encoding="utf-8")))
-
-
-def planned(records: Path, weights_file: Path, build_file: Path, shards: int,
-            notes: list[str], cache: Path | None, part: str | None = None
-            ) -> tuple[list[Leg], list[Key], dict[str, int], dict[str, int], Weighing]:
+def planned(records: Path, times: Path | None, shards: int, cache: Path | None, part: str | None = None
+            ) -> tuple[list[Leg], list[Key], dict[str, int], dict[str, int], str]:
+    """The legs, their keys, each key's weight and shard, and what the weights guessed. `times` is opened
+    only for a plan of shards: on one shard nothing is dealt."""
     legs = only_part(parse_records(records.read_text(encoding="utf-8")), part)
     resolve = tree_resolver(HERE.parents[1] / "crates", legs, cache, tree_features, wz_jobs.thread_pool)
     keys = group(legs, resolve)
     problems = check_plan(legs, keys, resolve)
     if problems:
         raise ValueError("the plan is refused: " + "; ".join(problems))
-    leg_rows, build_rows = weights_of(part, weights_file, build_file)
-    weights, weighing = key_weights(keys, leg_rows, build_rows, notes if part is None else [])
-    return legs, keys, weights, deal(keys, weights, shards), weighing
+    weights, guessed = key_weights(keys, times_of(times, shards))
+    return legs, keys, weights, deal(keys, weights, shards), guessed if shards > 1 else ""
+
+
+def times_of(times: Path | None, shards: int) -> dict[str, int]:
+    """The seconds a plan of `shards` weighs by, `<key> <seconds>` lines (`test_sets.py --timed`)."""
+    if times is None or shards == 1:
+        return {}
+    return census_shard_plan.read_weights(times.read_text(encoding="utf-8"))
 
 
 @dataclass(frozen=True)
@@ -967,7 +900,8 @@ class Slot:
     """One process's builds and runs in its target slot (the docstring's run)."""
 
     def __init__(self, repo: Path, target: Path, order: list[Key], ahead: int, keep: bool,
-                 driver: str, facts: Facts | None, times: Path | None = None, tier: str | None = None):
+                 driver: str, facts: Facts | None, tier: str | None = None,
+                 names: Path | None = None):
         self.crates = repo / "crates"
         self.target = target
         self.profile = target / "debug"
@@ -976,8 +910,8 @@ class Slot:
         self.keep = keep
         self.driver = driver
         self.facts = facts
-        self.times = times
         self.tier = tier
+        self.names = names
         # The jobserver the environment names is handed on to every child, as cargo hands it on:
         # a child that reads `MAKEFLAGS` without its descriptors warns that it cannot reach it.
         self.pass_fds = open_fds(jobserver_fds(dict(os.environ)))
@@ -999,11 +933,10 @@ class Slot:
                 sys.stderr.write(err)
                 sys.stderr.flush()
 
-    def timed(self, out: str) -> None:
-        """Says a time line and keeps it (`keep_time`); the builder and the legs both write one."""
-        self.say(out)
-        with self.lock:
-            keep_time(self.times, out)
+    def timed(self, piece: str, seconds: int, at: float) -> None:
+        """Says what a build or a passed leg took, for the record, on a run told the tier it measures."""
+        if self.tier is not None:
+            self.say(timed_line(self.tier, piece, seconds, at))
 
     def fail(self, err: str = "") -> None:
         with self.lock:
@@ -1090,7 +1023,8 @@ class Slot:
                 with self.lock:
                     self.inflight[key.id] = built.messages
                 if built.status == 0:
-                    self.timed(f"  nondefault-tests: build {key.name} {key.id} -> {built.seconds}s\n")
+                    self.say(f"  nondefault-tests: build {key.name} {key.id} -> {built.seconds}s\n")
+                    self.timed(BUILD + key.name, built.seconds, time.time())
                     if self.driver != "cargo":
                         self.doc_tests(key, built)
                 else:
@@ -1116,12 +1050,27 @@ class Slot:
             if leg_target(leg) is not None:
                 continue
             argv = ["cargo", *doc_argv(leg)]
-            done, listed = (subprocess.run(test_legs.leg_argv(argv, listing), cwd=self.crates,
-                                           env=self.env_with(leg.env), stdout=subprocess.PIPE,
-                                           stderr=subprocess.STDOUT, text=True, errors="replace",
-                                           check=False, pass_fds=self.pass_fds)
-                            for listing in (False, True))
-            built.docs[leg.idx] = (exit_status(done.returncode), done.stdout, listed.stdout, argv)
+            env = self.env_with(leg.env)
+            status, output = self.told(test_legs.leg_argv(argv, False), self.crates, env)
+            built.docs[leg.idx] = (status, output, self.list_tests(test_legs.leg_argv(argv, True), self.crates, env), argv)
+
+    def list_tests(self, argv: list[str], cwd: Path, env: dict[str, str]) -> str:
+        """What the harness of a leg lists, by `argv` (`listing_told`)."""
+        done = subprocess.run(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                              check=False, pass_fds=self.pass_fds)
+        return listing_told(done.returncode, done.stdout)
+
+    def told(self, argv: list[str], cwd: Path, env: dict[str, str]) -> tuple[int, str]:
+        """How the tests `argv` runs ended, and what they printed. Tests that hang are ended here, and the first line says
+        which: bx keeps one line of a red leg. One that waits for cargo's lock of the target hangs only once the builder
+        that holds it stands still too."""
+        lines: list[str] = []
+        try:
+            status = run_watch.call_watching(argv, env, lines.append, run_watch.IDLE_SECS, run_watch.LOOK_SECS, lambda _spent: None,
+                                             cwd=cwd, pass_fds=self.pass_fds, silent=SILENT_SECS, beside=True)
+        except run_watch.Hung as err:
+            return hung_told("".join(lines), err.why, str(err))
+        return exit_status(status), "".join(lines)
 
     def cargo_leg(self, leg: Leg, built: Built) -> Reading:
         argv = ["cargo", *leg_argv(leg)]
@@ -1132,11 +1081,9 @@ class Slot:
             # finds them built.
             run = ["python3", str(self.crates.parent / "scripts" / "lib" / "run_tests.py"), "--profile",
                    str(self.profile), "--messages", str(built.messages), "--", *run[1:]]
-        done, listed = (subprocess.run(words, cwd=self.crates, env=self.env_with(leg.env),
-                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                       errors="replace", check=False, pass_fds=self.pass_fds)
-                        for words in (run, listing))
-        return read_leg([(exit_status(done.returncode), done.stdout, listed.stdout, argv)])
+        env = self.env_with(leg.env)
+        status, output = self.told(run, self.crates, env)
+        return read_leg([(status, output, self.list_tests(listing, self.crates, env), argv)])
 
     def exec_leg(self, leg: Leg, built: Built, manifest) -> Reading:
         exes, out_dirs, linked = manifest
@@ -1147,19 +1094,15 @@ class Slot:
         dylib = [p for p in linked if p.startswith(inside)]
         dylib += [str(self.profile), *self.facts.sysroot_libs]
         parts: list[tuple[int, str, str, list[str]]] = []
+        ended = False
         base = self.env_with(leg.env)
         for exe in selected(leg, exes, pkg["id"]):
             argv = exec_argv(leg, exe)
-            done, listed = (subprocess.run(test_legs.leg_argv(argv, listing),
-                                           cwd=Path(pkg["manifest_path"]).parent,
-                                           env=exec_env(base, pkg, exe, out_dirs.get(pkg["id"]), dylib,
-                                                        self.facts.cargo),
-                                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                           errors="replace", check=False, pass_fds=self.pass_fds)
-                            for listing in (False, True))
-            parts.append((exit_status(done.returncode), done.stdout, listed.stdout, argv))
-            if done.returncode != 0:
-                return read_leg(parts)
+            at, env = Path(pkg["manifest_path"]).parent, exec_env(base, pkg, exe, out_dirs.get(pkg["id"]), dylib, self.facts.cargo)
+            # Once one has failed the rest are listed and not run: the leg's names are all of them.
+            status, output = (0, "") if ended else self.told(test_legs.leg_argv(argv, False), at, env)
+            parts.append((status, output, self.list_tests(test_legs.leg_argv(argv, True), at, env), argv))
+            ended = ended or status != 0
         if leg.idx in built.docs:
             parts.append(built.docs[leg.idx])
         elif leg_target(leg) is None and has_doctests(pkg):
@@ -1181,7 +1124,8 @@ class Slot:
         self.settle(leg, reading, other, round(time.monotonic() - started), time.time())
 
     def settle(self, leg: Leg, reading: Reading, other: Reading | None, seconds: int, at: float) -> None:
-        """Judges what a leg gave, says it and keeps its time, `at` being when it ended."""
+        """Judges what a leg gave, says it and keeps its names and its time, `at` being when it ended."""
+        keep_names(self.names, leg.key, reading.listed)
         passed, out, err = judge(leg, reading, seconds)
         why = disagreement(reading, other) if other is not None else None
         if why is not None and other is not None:
@@ -1189,9 +1133,8 @@ class Slot:
             err += (f"nondefault-tests: FAIL -- {leg.label} [{leg.key}]: {why}\n"
                     + other.output.rstrip("\n") + "\n")
         if passed:
-            self.timed(out)
-            if self.tier is not None:
-                self.say(timed_line(self.tier, leg.key, seconds, at))
+            self.say(out)
+            self.timed(leg.key, seconds, at)
         else:
             self.say(out, err)
             self.fail()
@@ -1250,8 +1193,8 @@ def run(order: list[Key], drive: Callable[[list[Key]], int]) -> int:
     return drive(order)
 
 
-def drive_keys(repo: Path, target: Path, slots: Path, order: list[Key], times: Path | None = None,
-               tier: str | None = None) -> int:
+def drive_keys(repo: Path, target: Path, slots: Path, order: list[Key],
+               tier: str | None = None, names: Path | None = None) -> int:
     driver = os.environ.get("WZ_LEGS_DRIVER", "exec")
     if driver not in DRIVERS:
         print(f"nondefault-tests: FAIL -- WZ_LEGS_DRIVER={driver} is none of {', '.join(DRIVERS)}",
@@ -1291,7 +1234,7 @@ def drive_keys(repo: Path, target: Path, slots: Path, order: list[Key], times: P
     print(f"  legs: target slot {n} ({where}), {len(order)} build key(s), driver {driver}",
           flush=True)
     slot = Slot(repo, where, order, int(ahead), os.environ.get("WZ_KEEP_TEST_EXECUTABLES") == "1",
-                driver, facts, times, tier)
+                driver, facts, tier, names)
     return 1 if slot.drive() != 0 or failed else 0
 
 
@@ -1312,25 +1255,27 @@ def selftest() -> int:
     )) + "\n"
     legs = parse_records(text)
     assert [leg.idx for leg in legs] == [0, 1, 2, 3, 4, 5], legs
-    # Red if a part runs another leg than its own, every leg, or nothing without saying so.
-    assert [leg.key for leg in only_part(legs, row_table.leg_part("a:m:::2"))] == ["a:m:::2"], legs
+    # Red if a part leaves out a leg of its build, runs one of another (its package, its features or its environment differ),
+    # every leg, or nothing without saying so; and if the name of a leg that is not the first of its build is a part.
+    assert [leg.key for leg in only_part(legs, row_table.leg_part("a:*:1"))] == ["a:*:1", "a:m:::2"], legs
+    assert [leg.key for leg in only_part(legs, row_table.leg_part("a:--test=f:3"))] == ["a:--test=f:3", "a:--test=g:3"], legs
+    assert [leg.key for leg in only_part(legs, row_table.leg_part("a:*:4"))] == ["a:*:4"], legs
     assert only_part(legs, None) == legs
-    # Red if a run of one part opens a table of weights, which its key does not hold.
-    no_file = Path("no-such-table.tsv")
-    assert weights_of("a.1", no_file, no_file) == ({}, {})
+    # Red if a run on one shard, as every run of a part is, opens the times, or a plan of shards does not.
+    no_file = Path("no-such-times")
+    assert times_of(no_file, 1) == {} and times_of(None, 2) == {}
     try:
-        raise AssertionError(weights_of(None, no_file, no_file))
+        raise AssertionError(times_of(no_file, 2))
     except FileNotFoundError:
         pass
-    try:
-        only_part(legs, row_table.leg_part("c:*:9"))
-        raise AssertionError("a part no leg is was planned")
-    except ValueError:
-        pass
-    table = row_table.legs_text(["a|hook|x|m::|", "b|lane|-default,z||"])
-    listed = parts(table)
-    assert listed == [row_table.leg_part(leg.name) for leg in row_table.legs(row_table.parse(table))] \
-        and len(set(listed)) == 2, listed
+    for gone in ("c:*:9", "a:m:::2"):
+        try:
+            only_part(legs, row_table.leg_part(gone))
+            raise AssertionError(f"{gone}, which no part is named by, was planned")
+        except ValueError:
+            pass
+    listed = parts(row_table.legs_text(["a|hook|x|m::|", "b|lane|-default,z||", "a|lane|x|n::|"]))
+    assert listed == [row_table.leg_part("a:m:::0"), row_table.leg_part("b:*:1")], listed
     # What cargo resolves each spelling to, as `cargo tree` would answer: the defaults joined.
     resolved = {("a", False, ("x", "y")): ("default", "x", "y"), ("a", False, ("x",)): ("default", "x"),
                 ("a", True, ("default", "x", "y")): ("default", "x", "y"), ("b", True, ("z",)): ("z",),
@@ -1405,140 +1350,83 @@ def selftest() -> int:
     assert leg_argv(legs[1]) == ["test", "-p", "a", "--features", "y,x", "m::", "--quiet",
                                  "--", "--skip", "t"]
     assert shown(legs[4].env, leg_argv(legs[4])) == "env WZ_A=off cargo test -p a --features x --quiet"
-    # A key weighs its legs; an unweighed leg weighs the median and is named.
-    notes: list[str] = []
-    weights, weighing = key_weights(keys, {"a:*:1": 10, "a:m:::2": 30, "a:--test=f:3": 4, "b:*:5": 6},
-                                    {}, notes)
-    # Red if the legs a plan weighs are counted other than by their rows, or a plan that guesses
-    # two of its six legs and every build is taken as a plan.
-    assert weighing == Weighing(4, 0, 0, 6, 4), weighing
-    assert [s.split(" have")[0] for s in weighing.short()] == ["0 of 4 build keys", "4 of 6 legs"], weighing
-    assert weights[by_first[0].id] == 40 and weights[by_first[4].id] == 8, weights
-    assert sorted(notes) == ["a:*:4 has no weight; planned at the median, 8 s",
-                             "a:--test=g:3 has no weight; planned at the median, 8 s"], notes
-    # A key's build is added once; an unmeasured build weighs the median of the measured ones.
-    with_builds, _ = key_weights(keys, {"a:*:1": 10, "a:m:::2": 30, "a:--test=f:3": 4, "b:*:5": 6},
-                                 {by_first[0].id: (100, None), by_first[5].id: (20, None),
-                                  "gone:0": (9, None)}, [])
-    assert with_builds[by_first[0].id] == 140 and with_builds[by_first[5].id] == 26, with_builds
-    assert with_builds[by_first[2].id] == 60 + 12, with_builds
-    # A build is weighed by its first leg's name, which stays when the features it resolves to move:
-    # red if the row of the name is not read, if a row measured on another id is not used, or if
-    # it is counted as current.
+    # A key weighs its build and its legs. Red if a leg or a build with no time weighs other than the median of
+    # its package's (the legs of `a` are 10, 30 and 4, its builds 100 and 50, whatever `b`'s are), if a time
+    # of a name nothing has now is counted, or if what was guessed is miscounted.
     assert by_first[0].name == "a:*:1" and by_first[2].name == "a:--test=f:3", by_first[2]
-    named_notes: list[str] = []
-    by_name, named = key_weights(keys, {leg.key: 1 for leg in legs},
-                                 {"a:*:1": (100, by_first[0].id), "a:--test=f:3": (50, "a:00000000"),
-                                  by_first[4].id: (30, None), "b:*:5": (20, by_first[5].id)},
-                                 named_notes)
-    assert (by_name[by_first[0].id], by_name[by_first[2].id], by_name[by_first[4].id]) == (102, 52, 31), by_name
-    assert named == Weighing(4, 3, 1, 6, 6) and named.short() == [], named
-    assert "1 key(s) weigh a build measured on other features" in named_notes, named_notes
-    # Red if a plan that weighs nine of ten keys, the share it needs, is refused, or eight is not.
-    assert Weighing(10, 6, 3, 10, 10).short() == [] and len(Weighing(10, 5, 3, 10, 9).short()) == 1
-    assert read_build_weights("# head\na:*:1 7 a:0000000a  # label\na:0000000b 3\n") == {
-        "a:*:1": (7, "a:0000000a"), "a:0000000b": (3, None)}
-    for bad in ("a 1 2 3\n", "a x\n", "a 1\na 2\n"):
-        try:
-            read_build_weights(bad)
-            raise AssertionError(f"a build table {bad!r} was read")
-        except ValueError:
-            pass
-    # Red if a leg row of a name no leg has, or a build row of no leg's name and no key's id, is
-    # taken: either is a leg renamed or removed without its weight.
-    legs_toml = row_table.legs_text(["a|hook|x|m::|", "b|lane|-default,z||"])
-    leg_names = sorted(leg.name for leg in row_table.legs(row_table.parse(legs_toml)))
-    both = "".join(f"{name} 3\n" for name in leg_names)
-    found, said = check_tables(legs_toml, f"# head\n{both}", f"{leg_names[1]} 9 b:0000000c\nb:0000000d 4\n")
-    assert found == [] and said.startswith("2 of 2 legs have a weight"), (found, said)
-    found, _ = check_tables(legs_toml, f"{both}a:gone:1 2\n", "b:renamed:2 9\n")
-    assert [f.split(" weighs ")[1].split(",")[0] for f in found] == ["a:gone:1", "b:renamed:2"], found
-    # A leg added with no row is taken while nine legs of ten have one: red if the share is not held, or
-    # one leg with no row is refused again.
-    ten_toml = row_table.legs_text([f"a|hook|{f}|m::|" for f in "bcdefghijk"])
-    ten = sorted(leg.name for leg in row_table.legs(row_table.parse(ten_toml)))
-    share = [check_tables(ten_toml, "".join(f"{name} 3\n" for name in ten[:n]), "")[0] for n in (9, 8)]
-    assert share[0] == [] and len(share[1]) == 1 and share[1][0].startswith("8 of 10 legs have a row"), share
-    # A refresh takes the times of the legs the table has now and drops the rest, so an older log
-    # writes no row --check refuses: red if a leg or a build of a name no leg has (and no key's id)
-    # is kept, a current one or a key's id is dropped, or a dropped name is not said.
-    kept_legs, kept_builds, dropped = current_times(
-        {leg_names[0]: (3, "l"), "a:gone:1": (2, "g")},
-        {leg_names[1]: (9, "b:0000000c"), "b:0000000d": (4, None), "b:renamed:2": (5, "b:0000000e")},
-        set(leg_names))
-    assert kept_legs == {leg_names[0]: (3, "l")}, kept_legs
-    assert kept_builds == {leg_names[1]: (9, "b:0000000c"), "b:0000000d": (4, None)}, kept_builds
-    assert dropped == ["a:gone:1", "b:renamed:2"], dropped
-    assert check_tables(legs_toml, merged_table(both, {
-        k: (s, label) for k, (s, label) in kept_legs.items()}), merged_table("", {
-            k: (s, None) for k, (s, _) in kept_builds.items()}, {k: i for k, (_, i) in kept_builds.items()}))[0] == []
-    # What the plan's weights lack decides no verdict of a run: a run of a plan its tables weigh too
-    # little of whose legs all pass passes, and says the shortfall without a FAIL; one whose leg
-    # failed fails. Red if the shortfall fails the run again (`status or (1 if short else 0)`),
-    # or the run's own status is dropped.
-    short = weighing.short()
-    assert short, weighing
+    timed = {"a:*:1": 10, "a:m:::2": 30, "a:--test=f:3": 4, "b:*:5": 60, "a:gone:7": 9000,
+             "build/a:*:1": 100, "build/a:--test=f:3": 50, "build/b:*:5": 20, "build/a:m:::2": 9000}
+    weights, guessed = key_weights(keys, timed)
+    assert [weights[by_first[at].id] for at in (0, 2, 4, 5)] == [140, 50 + 4 + 10, 75 + 10, 80], weights
+    assert guessed.startswith("1 of 4 build(s) and 2 of 6 leg(s) have no recorded time"), guessed
+    # Red if a package none of whose legs or builds has a time weighs other than the median of all, or if with no
+    # time at all a key weighs other than its pieces are many.
+    unknown, _ = key_weights(keys, {name: s for name, s in timed.items() if "b:" not in name})
+    assert unknown[by_first[5].id] == 75 + 10, unknown
+    alike, guessed = key_weights(keys, {})
+    assert [alike[by_first[at].id] for at in (0, 2, 4, 5)] == [3, 3, 2, 2] and guessed.startswith("4 of 4"), (alike, guessed)
+    full = {leg.key: 1 for leg in legs} | {BUILD + key.name: 1 for key in keys}
+    assert key_weights(keys, full) == (alike, ""), full
+    # Red if a run's verdict is not its legs', which alone decide it.
     for status in (0, 1):
-        printed = io.StringIO()
-        with contextlib.redirect_stdout(printed):
-            got = shard_run(keys, deal(keys, weights, 1), 0, weights, short, lambda _order: status)
-        assert got == status, (status, got)
-        notes_said = [x for x in printed.getvalue().splitlines() if "the plan's weights" in x]
-        assert len(notes_said) == len(short) and not any("FAIL" in x for x in notes_said), printed.getvalue()
-    # A run given a times file keeps there each line `weights-from-log` reads, a build's and a passed
-    # leg's: red if either is lost, or a run with no file writes one.
-    with tempfile.TemporaryDirectory() as kept:
-        times = Path(kept) / "shard-0.log"
-        slot = Slot(Path("."), Path(kept), [], 1, True, "exec", None, times)
-        with contextlib.redirect_stdout(io.StringIO()):
-            slot.timed("  nondefault-tests: build a:*:1 a:0000000b -> 41s\n")
-        shutil.rmtree(slot.tmp, ignore_errors=True)
-        keep_time(times, "  nondefault-tests: label a:*:1 -> 2 test(s) [a:*:1, 7s]\n")
-        keep_time(None, "  nondefault-tests: build a:*:9 a:0000000c -> 1s\n")
-        assert log_times(times.read_text(encoding="utf-8").splitlines()) == (
-            {"a:*:1": (7, "label a:*:1")}, {"a:*:1": (41, "a:0000000b")}), times.read_text()
-        assert [p.name for p in Path(kept).iterdir()] == ["shard-0.log"]
-    # Red if a passed leg's time is not said as the record's own reader takes it, a failed leg's is, a run given no
-    # tier says one, or the record a landing writes of it does not read back.
+        assert shard_run(keys, deal(keys, weights, 1), 0, weights, lambda _order: status) == status
+    # Red if a leg that failed, or that lists nothing, keeps no block; if one whose listing failed keeps the names it
+    # had; if a leg of several commands keeps the first one's alone; or if a run given no file writes one.
+    with tempfile.TemporaryDirectory() as kept, contextlib.redirect_stdout(io.StringIO()), \
+            contextlib.redirect_stderr(io.StringIO()):
+        named_in = Path(kept) / "shard-0.names"
+        slot = Slot(Path("."), Path(kept), [], 1, True, "exec", None, names=named_in)
+        nothing = Slot(Path("."), Path(kept), [], 1, True, "exec", None)
+        refused = listing_told(3, "m::z: test\n")
+        assert refused.splitlines()[-1] == f"{UNLISTED}3" and listing_told(0, "m::z: test\n") == "m::z: test\n", refused
+        for leg, commands in ((legs[0], [(101, "", "m::b: test\nm::a: test\n", ["x"]), (0, "", "n::c: test\nm::a: test\n", ["y"])]),
+                              (legs[1], [(0, "", "0 tests, 0 benchmarks\n", ["x"])]),
+                              (legs[2], [(0, "", "m::a: test\n", ["x"]), (0, "", refused, ["y"])])):
+            slot.settle(leg, read_leg(commands), None, 1, 0.0)
+            nothing.settle(leg, read_leg(commands), None, 1, 0.0)
+        for made in (slot, nothing):
+            shutil.rmtree(made.tmp, ignore_errors=True)
+        assert named_in.read_text(encoding="utf-8") == (
+            f"leg {legs[0].key}\ntest m::a\ntest m::b\ntest n::c\nend {legs[0].key} 3\n"
+            f"leg {legs[1].key}\nend {legs[1].key} 0\n"), named_in.read_text()
+        assert [p.name for p in Path(kept).iterdir()] == ["shard-0.names"]
+    # Red if a leg whose tests hang says no more than that its build passed, names a test that had ended for the one that had
+    # not, or is no failure.
+    long = "test {} has been running for over 60 seconds\n"
+    for said, want in ((f"running 3 tests\ntest a::x ... ok\n{long.format('a::y')}{long.format('a::z')}test a::y ... ok\n", ["a::z"]),
+                       ("test a::x ... ok\ntest a::y ... ", ["a::y"]), ("test a::x - should panic ... ok\ntest a::y - should panic ... ", ["a::y"]),
+                       ("test src/lib.rs - f (line 3) ... ok\ntest src/lib.rs - g (line 9) ... ", ["src/lib.rs - g (line 9)"]), ("running 1 test\n", [])):
+        assert hung_in(said) == want, (said, hung_in(said))
+    hung = hung_told("test a::y ... ", "stood still for 300 s", "a-1 --format pretty")
+    assert hung == (HUNG, "FAIL: ended, having stood still for 300 s, in a::y; it waits in: a-1 --format pretty\ntest a::y ... "), hung
+    passed, _, err = judge(legs[0], read_leg([(*hung, "a::y: test\n", ["x"])]), 300)
+    assert not passed and err.splitlines()[1] == hung[1].splitlines()[0], err
+    # Red if a run of one build does not say its rows as the reader of a red takes them.
+    red = leg_words.RedReader("C1bnl")
+    red.feed(rows_said(legs) + "\n")
+    assert (red.rows, red.said()) == (f", rows 1 of {Path(row_table.LEGS_TABLE).name}", ""), (red.rows, red.said())
+    # Red if a build's or a passed leg's time is not said as the record's own reader takes it, a failed leg's is, a run
+    # given no tier says one, or a plan does not weigh by what the record gives back of what a run said.
     import test_sets  # noqa: PLC0415 -- the record's reader, which a run does not need
 
-    for tier, status, want in (("hosted-ubuntu22", 0, {"hosted-ubuntu22/a:*:1"}), ("hosted-ubuntu22", 101, set()),
+    built_row, leg_row = "hosted-ubuntu22/build/a:*:1", "hosted-ubuntu22/a:*:1"
+    for tier, status, want in (("hosted-ubuntu22", 0, {built_row, leg_row}), ("hosted-ubuntu22", 101, {built_row}),
                                (None, 0, set())):
         with tempfile.TemporaryDirectory() as kept, contextlib.redirect_stdout(io.StringIO()) as told, \
                 contextlib.redirect_stderr(io.StringIO()):
-            slot = Slot(Path("."), Path(kept), [], 1, True, "exec", None, None, tier)
-            slot.settle(legs[0], Reading(status, "", [], ["a|lib|m::x"]), None, 0, 0.0)
+            slot = Slot(Path("."), Path(kept), [], 1, True, "exec", None, tier)
+            slot.timed(BUILD + by_first[0].name, 41, 0.0)
+            slot.settle(legs[0], Reading(status, "", [], ["a|lib|m::x"]), None, 7, 0.0)
             shutil.rmtree(slot.tmp, ignore_errors=True)
         rows = test_sets.times_from_log(told.getvalue()).get("C1bnl", {})
         assert rows.keys() == want and told.getvalue().count(test_sets.TIMED) == len(want), (tier, status, told.getvalue())
-        assert record_times(test_sets.render_times(rows).splitlines()) == {k.partition("/")[2]: 0 for k in want}, rows
-    held = {"hosted-a/x:y/z:1": "2026-12-02T00:00:00Z 3", "hosted-b/x:y/z:1": "2026-12-01T00:00:00Z 9.5", "hosted-b/q:*:2":
-            "2026-12-01T00:00:00Z 9.5"}
-    assert record_times(test_sets.render_times(held).splitlines()) == {"x:y/z:1": 3, "q:*:2": 9}, held
-    # Red if the refresh does not take a record's rows, or takes the comment of a row with its seconds.
-    named_leg = row_table.legs(row_table.parse((HERE / "nondefault_test_legs.toml").read_text(encoding="utf-8")))[0].name
-    with tempfile.TemporaryDirectory() as kept, contextlib.redirect_stdout(io.StringIO()):
-        record, weights_at, builds_at = (Path(kept) / name for name in ("C1bnl.txt", "legs.tsv", "builds.tsv"))
-        record.write_text(test_sets.render_times({f"hosted-a/{named_leg}": "2026-12-02T00:00:00Z 3"}), encoding="utf-8")
-        weights_at.write_text(f"{named_leg} 9  # its label\n", encoding="utf-8")
-        builds_at.write_text("a:0000000c 4\n", encoding="utf-8")
-        assert refresh([record], weights_at, builds_at) == 0
-        assert (weights_at.read_text(encoding="utf-8"), builds_at.read_text(encoding="utf-8")) == (
-            f"{named_leg} 3  # its label\n", "a:0000000c 4\n")
-    # A run log refreshes the tables: a timestamped line reads, the later line of a name wins.
-    log = ["2026-12-01T00:00:00Z   nondefault-tests: build a:0000000a -> 40s",
-           "  nondefault-tests: build a:*:1 a:0000000b -> 41s",
-           "  nondefault-tests: a --features <2> m:: -> 3 test(s) [a:m:::2, 5s]",
-           "  nondefault-tests: a --features <2> m:: -> 3 test(s) [a:m:::2, 6s]",
-           "nondefault-tests: FAIL -- a --features <1> <whole crate> (exit 101)"]
-    assert log_times(log) == ({"a:m:::2": (6, "a --features <2> m::")},
-                              {"a:0000000a": (40, None), "a:*:1": (41, "a:0000000b")}), log_times(log)
-    table = "# head\n#\nb:x 3  # old b\na:y 1\n"
-    assert merged_table(table, {"a:y": (2, "new a"), "b:x": (4, None), "c:z": (5, None)}) == (
-        "# head\n#\na:y 2  # new a\nb:x 4  # old b\nc:z 5\n")
-    # Red if a build's row loses the id it was measured at, or a row not measured again loses its own.
-    assert merged_table("a:y 1 a:0000000a\nb:x 3 b:0000000b\n", {"a:y": (2, None)}, {"a:y": "a:0000000c"}) == (
-        "a:y 2 a:0000000c\nb:x 3 b:0000000b\n")
+        if status == 0 and tier is not None:
+            with tempfile.TemporaryDirectory() as kept:
+                test_sets.write_times_pending(Path(kept) / "pending" / "times", {"C1bnl": rows})
+                said, _ = test_sets.timed_report(Path(kept), "C1bnl", tier)
+                given = Path(kept) / "seconds"
+                given.write_text(said, encoding="utf-8")
+                assert times_of(given, 2) == {"build/a:*:1": 41, "a:*:1": 7}, said
     # Shards take whole keys, every key once, the same whatever the order of the keys.
     for shards in (1, 2, 3, 9):
         owner = deal(keys, weights, shards)
@@ -1681,7 +1569,7 @@ def selftest() -> int:
     assert loaded == set(), loaded
     import leg_run  # noqa: PLC0415 -- the program that answers `legs_mode`, for its selftest alone
 
-    given = ("--records", "r", "--weights", "w", "--build-weights", "b", "--shard", "3")
+    given = ("--records", "r", "--seconds", "s", "--shard", "3")
     for mode in ("plan", "shard", "run"):
         more = ("--repo", ".", "--target", "t", "--slots", "s") if mode == "run" else ()
         read = leg_run.arguments().parse_args([mode, *given, *more])
@@ -1721,99 +1609,28 @@ def selftest() -> int:
     return 0
 
 
-#: The id of a build key, which a row of `c1bnl_build_weights.tsv` from before the keys had names
-#: is written by.
-KEY_ID = re.compile(r"[^:\s]+:[0-9a-f]{8}")
-
-
-def current_times(legs_t: dict[str, tuple[int, str | None]], builds_t: dict[str, tuple[int, str | None]],
-                  names: set[str]
-                  ) -> tuple[dict[str, tuple[int, str | None]], dict[str, tuple[int, str | None]], list[str]]:
-    """The times of a log that the tables can take now, and the names dropped: a leg's by a leg of
-    the table, a build's by a leg's name or a key's id, as `check_tables` holds the rows. A log
-    older than the table names legs since renamed or removed, and writing their rows would leave
-    rows `--check` refuses."""
-    legs = {k: v for k, v in legs_t.items() if k in names}
-    builds = {k: v for k, v in builds_t.items() if k in names or KEY_ID.fullmatch(k)}
-    dropped = sorted({*legs_t.keys() - legs.keys(), *builds_t.keys() - builds.keys()})
-    return legs, builds, dropped
-
-
-def refresh(logs: list[Path], weights: Path, build_weights: Path) -> int:
-    """Writes the times of `logs` (a run's log, a shard's times file, or the record) over the rows of both tables."""
-    legs_t: dict[str, tuple[int, str | None]] = {}
-    builds_t: dict[str, tuple[int, str | None]] = {}
-    for log in logs:
-        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
-        got_legs, got_builds = log_times(lines)
-        legs_t.update((key, (seconds, None)) for key, seconds in record_times(lines).items())
-        legs_t.update(got_legs)
-        builds_t.update(got_builds)
-    if not legs_t and not builds_t:
-        print("nondefault-legs: FAIL -- the logs print no leg and no build time", file=sys.stderr)
-        return 1
-    try:
-        legs_text = (HERE / "nondefault_test_legs.toml").read_text(encoding="utf-8")
-        names = {leg.name for leg in row_table.legs(row_table.parse(legs_text))}
-    except (OSError, ValueError, row_table.Malformed) as err:
-        print(f"nondefault-legs: FAIL -- {err}", file=sys.stderr)
-        return 1
-    legs_t, builds_t, dropped = current_times(legs_t, builds_t, names)
-    if dropped:
-        print(f"nondefault-legs: {len(dropped)} time(s) dropped, their names no leg of the table "
-              f"now: {', '.join(dropped)}")
-    refreshed = merged_table(weights.read_text(encoding="utf-8"),
-                             {k: (s, label) for k, (s, label) in legs_t.items()})
-    weights.write_text(refreshed, encoding="utf-8")
-    build_weights.write_text(merged_table(
-        build_weights.read_text(encoding="utf-8"),
-        {k: (s, None) for k, (s, _) in builds_t.items()},
-        {k: built_at for k, (_, built_at) in builds_t.items()}), encoding="utf-8")
-    print(f"nondefault-legs: {len(legs_t)} leg and {len(builds_t)} build time(s) written")
-    return 0
-
-
-def check_tables(legs_text: str, leg_weights_text: str, build_text: str) -> tuple[list[str], str]:
-    """What a commit can be held to of the weight tables. A row of a name no leg has is a leg
-    renamed or removed without its weight, which would plan the leg at the median from then on;
-    renaming the row repays it. The legs with a row may not fall under the share a plan of shards
-    wants (`WEIGHED_SHARE`): the rows are then too old to deal the shards by, and a refresh from the
-    runs since repays it. How much of the build keys has a row is no finding here: which legs share a
-    build is cargo's resolution of their features, which only a plan reads (`Weighing.short`)."""
-    names = {leg.name for leg in row_table.legs(row_table.parse(legs_text))}
-    leg_rows = census_shard_plan.read_weights(leg_weights_text)
-    findings = [f"c1bnl_leg_weights.tsv weighs {name}, which no leg of nondefault_test_legs.toml "
-                f"is: give the row the leg's name, or take it out" for name in sorted(set(leg_rows) - names)]
-    findings += [f"c1bnl_build_weights.tsv weighs {name}, which is no leg's name and no key's id: "
-                 f"give the row the name of the first leg of its build, or take it out"
-                 for name in sorted(read_build_weights(build_text))
-                 if name not in names and not KEY_ID.fullmatch(name)]
-    weighed = len(names & set(leg_rows))
-    if weighed < WEIGHED_SHARE * len(names):
-        findings.append(f"{weighed} of {len(names)} legs have a row in c1bnl_leg_weights.tsv, under the "
-                        f"{WEIGHED_SHARE:.0%} a plan of shards needs: write the times of the last runs into "
-                        f"it (`weights-from-log`)")
-    return findings, (f"{weighed} of {len(names)} legs have a weight; every row names a leg (a plan of "
-                      f"shards wants {WEIGHED_SHARE:.0%} of its legs and its keys)")
-
-
 def shard_run(keys: list[Key], owner: dict[str, int], shard: int, weights: dict[str, int],
-              short: list[str], drive: Callable[[list[Key]], int]) -> int:
-    """The run of one shard (`run` over its keys) and its verdict, which its legs alone decide:
-    what the plan's weights lack is said after them, and a run whose legs all passed passes."""
-    status = run(build_order([k for k in keys if owner[k.id] == shard], weights), drive)
-    for line in short:
-        print(f"  nondefault-tests: the plan's weights: {line}; the shards may be uneven, which "
-              f"decides no verdict. Write the times of every shard into the tables with "
-              f"`python3 scripts/lib/nondefault_legs.py weights-from-log <each shard's times "
-              f"file or log> --weights scripts/lib/c1bnl_leg_weights.tsv --build-weights "
-              f"scripts/lib/c1bnl_build_weights.tsv`", flush=True)
-    return status
+              drive: Callable[[list[Key]], int]) -> int:
+    """The run of one shard (`run` over its keys) and its verdict, which its legs alone decide."""
+    return run(build_order([k for k in keys if owner[k.id] == shard], weights), drive)
 
 
 def forms_mode(args: argparse.Namespace, ask: Callable[..., int]) -> int:
     """The mode `forms` over this checkout, answered by `ask` (`leg_forms.main`)."""
     return ask(HERE.parents[1], args.range, args.files, first=args.first, after=args.after, units=args.units)
+
+
+def command_mode(unit: str) -> int:
+    """The mode `command` over this checkout (`leg_forms.command_of`)."""
+    import git_tree  # noqa: PLC0415 -- as `form_units_mode`
+    import leg_forms  # noqa: PLC0415
+
+    said = leg_forms.command_of(git_tree.GitTree(HERE.parents[1], "HEAD"), unit)
+    if not said:
+        print(f"nondefault-legs: FAIL -- HEAD has no unit {unit} of legs or of a form", file=sys.stderr)
+        return 1
+    print("\n".join(said))
+    return 0
 
 
 def form_units_mode(words: list[str]) -> int:
@@ -1838,33 +1655,27 @@ def run_arguments(sub) -> None:
         p.add_argument("--records", type=Path, required=True)
         p.add_argument("--shards", type=int, default=1)
         p.add_argument("--shard", type=int, default=0)
-        p.add_argument("--weights", type=Path, required=True)
-        p.add_argument("--build-weights", type=Path, required=True)
+        p.add_argument("--seconds", type=Path, default=None,
+                       help="the times a plan of shards weighs by, a line a build or leg (test_sets.py --timed)")
         p.add_argument("--resolved", type=Path, default=None)
         p.add_argument("--only-part", metavar="PART",
-                       help="plan the one leg whose part (row_table.leg_part) is PART")
+                       help="plan the legs of the build PART names (row_table.names_by_part)")
         if mode == "run":
             p.add_argument("--repo", type=Path, required=True)
             p.add_argument("--target", type=Path, required=True)
             p.add_argument("--slots", type=Path, required=True)
-            p.add_argument("--times", type=Path, default=None,
-                           help="write each build's and each passed leg's time line here too")
             p.add_argument("--timed-tier", metavar="TIER", default=None,
-                           help="say each passed leg's time as measured on this tier of host, for the times record")
+                           help="say each build's and passed leg's time as measured on this tier of host, for the times record")
+            p.add_argument("--names", type=Path, default=None,
+                           help="write the tests each leg lists here, for the census of the tests no leg runs")
 
 
 def arguments() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--selftest", action="store_true")
-    parser.add_argument("--check", action="store_true",
-                        help="hold the weight tables to the table of legs (`check_tables`)")
     sub = parser.add_subparsers(dest="mode")
     lister = sub.add_parser("parts", help="print the parts of a lane that runs a table of legs, one a leg")
     lister.add_argument("--table", type=Path, required=True)
-    refresh = sub.add_parser("weights-from-log")
-    refresh.add_argument("logs", type=Path, nargs="+")
-    refresh.add_argument("--weights", type=Path, required=True)
-    refresh.add_argument("--build-weights", type=Path, required=True)
     reached = sub.add_parser("forms", help="the clippy commands of the forms a change has to compile in")
     reached.add_argument("--range", metavar="BASE..TIP", help="what the commits since the merge base changed")
     cut = reached.add_mutually_exclusive_group()
@@ -1874,6 +1685,8 @@ def arguments() -> argparse.ArgumentParser:
     reached.add_argument("files", nargs="*", help="sources, every line of them asked for")
     planned_units = sub.add_parser("form-units", help="the plan of [checks.land-forms]: the units it is given")
     planned_units.add_argument("units", nargs="+", help="a unit a form's leg_forms.unit printed, as JSON")
+    named = sub.add_parser("command", help="what a unit judged after a landing builds, by its name in the red's line")
+    named.add_argument("unit", help="as C1bnl:<package>.<digits> or form:<package>.<digits>")
     return parser
 
 
@@ -1882,19 +1695,6 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
-    if args.check:
-        try:
-            findings, said = check_tables(
-                (HERE / "nondefault_test_legs.toml").read_text(encoding="utf-8"),
-                (HERE / "c1bnl_leg_weights.tsv").read_text(encoding="utf-8"),
-                (HERE / "c1bnl_build_weights.tsv").read_text(encoding="utf-8"))
-        except (OSError, ValueError, row_table.Malformed) as err:
-            findings, said = [str(err)], ""
-        for finding in findings:
-            print(f"nondefault-legs: FAIL -- {finding}", file=sys.stderr)
-        if not findings:
-            print(f"nondefault-legs: OK -- {said}")
-        return 1 if findings else 0
     if args.mode is None:
         parser.error("give --selftest or a mode")
     if args.mode == "forms":
@@ -1906,17 +1706,17 @@ def main(argv: list[str]) -> int:
         if said := tool_memory.most_held():
             print(f"nondefault-legs: forms {said}", file=sys.stderr)
         return rc
+    if args.mode == "command":
+        return command_mode(args.unit)
     if args.mode == "form-units":
         return form_units_mode(args.units)
-    if args.mode == "parts":
-        try:
-            names = parts(args.table.read_text(encoding="utf-8"))
-        except (OSError, ValueError, row_table.Malformed) as err:
-            print(f"nondefault-legs: FAIL -- {err}", file=sys.stderr)
-            return 1
-        print("\n".join(names))
-        return 0
-    return refresh(args.logs, args.weights, args.build_weights)
+    try:
+        names = parts(args.table.read_text(encoding="utf-8"))
+    except (OSError, ValueError, row_table.Malformed) as err:
+        print(f"nondefault-legs: FAIL -- {err}", file=sys.stderr)
+        return 1
+    print("\n".join(names))
+    return 0
 
 
 def is_shard(shard: int, shards: int) -> bool:
@@ -1924,35 +1724,37 @@ def is_shard(shard: int, shards: int) -> bool:
     return 0 <= shard < shards
 
 
+def rows_said(legs: list[Leg]) -> str:
+    """Where the features of the build that is `legs` stand in the table: at the digits its first leg's name ends in, which
+    stand before each of its tokens."""
+    return leg_words.ROWS_SAID.format(legs[0].key.rpartition(":")[2], Path(row_table.LEGS_TABLE).name)
+
+
 def legs_mode(args: argparse.Namespace) -> int:
     """The mode `plan`, `shard` or `run` of `run_arguments`."""
     if not is_shard(args.shard, args.shards):
         print("nondefault-tests: FAIL -- the shard is not one of a positive count", file=sys.stderr)
         return 2
-    notes: list[str] = []
     try:
-        legs, keys, weights, owner, weighing = planned(
-            args.records, args.weights, args.build_weights, args.shards, notes, args.resolved,
-            args.only_part)
+        legs, keys, weights, owner, guessed = planned(args.records, args.seconds, args.shards, args.resolved, args.only_part)
     except (OSError, ValueError) as err:
         print(f"nondefault-tests: FAIL -- {err}", file=sys.stderr)
         return 1
-    short = weighing.short() if args.shards > 1 else []
+    if guessed and args.mode != "shard":
+        print(f"nondefault-legs: {guessed}", file=sys.stderr)
     if args.mode == "run":
+        if args.only_part:
+            print(rows_said(legs), flush=True)
         try:
-            if args.times is not None:
-                args.times.parent.mkdir(parents=True, exist_ok=True)
-                args.times.write_text("", encoding="utf-8")
-            return shard_run(keys, owner, args.shard, weights, short,
+            if args.names is not None:
+                args.names.parent.mkdir(parents=True, exist_ok=True)
+                args.names.write_text("", encoding="utf-8")
+            return shard_run(keys, owner, args.shard, weights,
                              lambda order: drive_keys(args.repo, args.target, args.slots, order,
-                                                      args.times, args.timed_tier))
+                                                      args.timed_tier, args.names))
         except (OSError, RuntimeError) as err:
             print(f"nondefault-tests: FAIL -- {err}", file=sys.stderr)
             return 1
-    for line in short:
-        notes.append(f"the plan's weights: {line}; the shards may be uneven, which decides no verdict")
-    for note in notes:
-        print(f"nondefault-legs: {note}", file=sys.stderr)
     if args.mode == "plan":
         print("\n".join(plan_lines(legs, keys, owner, weights, args.shards)))
         return 0

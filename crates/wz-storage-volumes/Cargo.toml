@@ -52,6 +52,7 @@ libloading = { version = "0.8", optional = true }
 tempfile = "3"
 # The test fixtures (the example volume and the example plugin).
 wz-codegen-build = { path = "../wz-codegen-build" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

@@ -41,7 +41,7 @@ use zenoh::{Config, Session, Wait};
 
 use crate::args::{SessionAdminSpec, TransportTuning};
 use crate::coop_demo::{
-    admin_members, json_list, json_text, listening_lines, locator_of, tokio_engine_refusal,
+    admin_members, json_list, json_text, listening_lines, locator_of, locators_of,
     tuning_is_carried, tuning_members, TUNING_NOT_CARRIED,
 };
 
@@ -319,9 +319,6 @@ fn hosted_now(session: &Session) -> Vec<(String, String)> {
 
 /// Run the storage host `host` asks until the shutdown signal.
 pub(crate) async fn run(host: CoopStorageHost) -> io::Result<()> {
-    if let Some(why) = tokio_engine_refusal() {
-        return Err(io::Error::new(io::ErrorKind::Unsupported, why));
-    }
     let refused = host.refused();
     if !refused.is_empty() {
         return Err(io::Error::new(
@@ -380,14 +377,7 @@ pub(crate) async fn run(host: CoopStorageHost) -> io::Result<()> {
     for line in storage_lines(&[], &hosted) {
         log::info!("{line}");
     }
-    let locators: Vec<String> = session
-        .info()
-        .locators()
-        .wait()
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    for line in listening_lines(&locators, &host.listen) {
+    for line in listening_lines(&locators_of(&session), &host.listen) {
         log::info!("{line}");
     }
     log::info!(

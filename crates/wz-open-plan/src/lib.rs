@@ -28,12 +28,17 @@
 //!   nothing, the budget and the failure policy of a startup phase, and the pubkey identity's
 //!   four keys.
 //! * `node_role`: the role a forwarding node runs as.
+//! * `node_declaration`, `lifecycle_seal` (with `session-close-ingress`): who may command a node's
+//!   sessions, as its declaration states it, and the verifier of the commands sealed to it.
 //! * `open_plan`, `open_facilities` (with `open-plan`): what a document means for an open,
 //!   read for what the opening engine carries, refused by the key that asks what it does not, and
 //!   what a run of it asks of the operating system.
 //!
 //! The tokio runtime re-exports these modules at the paths it has always had
 //! (docs/design/tokio-engine-exit.md, step T1a).
+
+#[cfg(test)]
+use wz_test_panics as _;
 
 pub mod accept_bounds;
 pub mod auth_statement;
@@ -44,6 +49,12 @@ pub mod face_links;
 pub use wz_router_core::interceptor_rules;
 pub mod node_defaults;
 pub mod node_role;
+// What a host of the lifecycle queries reads when it starts: the grants its declaration states and
+// the verifier of the sealed commands it is sent.
+#[cfg(feature = "session-close-ingress")]
+pub mod lifecycle_seal;
+#[cfg(feature = "session-close-ingress")]
+pub mod node_declaration;
 #[cfg(feature = "open-plan")]
 pub mod open_facilities;
 #[cfg(feature = "open-plan")]

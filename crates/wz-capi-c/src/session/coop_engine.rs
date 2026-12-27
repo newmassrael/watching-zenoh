@@ -10,7 +10,7 @@
 //! the host's sockets and clock, and its read task starts with the open, as zenoh-c's runtime
 //! drives a session from its open.
 
-use wz_capi_coop::arena::{ArenaRefused, HostPages};
+use wz_capi_coop::arena::{AnyMemory, ArenaRefused, HostPages};
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
 use wz_capi_coop::{ComposedLinks, CoopDrive, LeaseBesideRead, LeaseTask, OpenError, Session};
 use wz_open_plan::open_plan::{EngineBuild, EngineCarries, OpenPlan, OpenRefusal};
@@ -773,7 +773,7 @@ where
         clock: &SessionClock,
         _place: &mut core::mem::MaybeUninit<()>,
     ) {
-        let survey = survey.take();
+        let survey = wz_session_core::placed::ValueWritten::into_value(survey);
         let mut buffer = vec![0u8; wz_capi_coop::scout::DATAGRAM_BYTES];
         wz_capi_coop::scout::survey::<host::Multicast, _>(
             clock,
@@ -785,25 +785,20 @@ where
     }
 }
 
-/// [`open`], the session reading shared memory through `storage` and advertising its protocols,
-/// which `z_open_with_custom_shm_clients` is.
+/// [`open`] of the config `cfg` the door took, the session reading shared memory through `storage`
+/// and advertising its protocols, which `z_open_with_custom_shm_clients` is.
 ///
 /// # Safety
-/// As `z_open`.
+/// `this_` must be valid and writable.
 #[cfg(all(
     feature = "zenoh-c-shared-memory",
     not(feature = "zenoh-c-no-unstable-api")
 ))]
 pub(crate) unsafe fn open_with_shm_clients(
     this_: *mut z_owned_session_t,
-    config: *mut z_moved_config_t,
+    cfg: Box<ConfigState>,
     storage: std::sync::Arc<wz_shm_host::shm_reader::ShmClientStorage>,
 ) -> ZResult {
-    // SAFETY: the caller's contract, delegated.
-    let cfg = match unsafe { take_config(this_, config) } {
-        Ok(cfg) => cfg,
-        Err(code) => return code,
-    };
     match open_config(cfg, Some(storage)) {
         Ok(session) => {
             let handle = Box::into_raw(Box::new(session)) as Handle;
@@ -852,6 +847,9 @@ enum NotOpened {
     /// scouting socket it cannot bind.
     #[cfg(feature = "peer-scouting")]
     Scouting,
+    /// The connect phase did not end in the document's `connect/timeout_ms`.
+    #[cfg(feature = "peer")]
+    ConnectTimedOut,
     /// The client storage the program gave lists more protocols than an auth segment has slots
     /// for, which upstream's `AuthUnicast::new` refuses.
     #[cfg(all(
@@ -919,6 +917,8 @@ impl NotOpened {
             Self::AdminSpace => Z_ENETWORK,
             #[cfg(feature = "peer-scouting")]
             Self::Scouting => Z_ENETWORK,
+            #[cfg(feature = "peer")]
+            Self::ConnectTimedOut => Z_ENETWORK,
             #[cfg(any(feature = "app-transport", feature = "config-drive"))]
             Self::Refused(code) => *code,
             #[cfg(all(
@@ -1101,7 +1101,17 @@ fn declare_session_admin(engine: &EngineHold, zid: &[u8; 16]) {
 /// anything is bound or dialled. A client with no endpoint to dial that scouts opens to the first
 /// node it finds, which the engine's dial walk looks up (`scout`, `wz_capi_coop::look_up`).
 fn open_config(cfg: Box<ConfigState>, shm_clients: ShmClients) -> Result<SessionHandle, NotOpened> {
-    open_keeping(cfg, shm_clients, Some(LeaseBesideRead))
+    let plan = plan_of(&cfg).map_err(NotOpened::Read)?;
+    plan.admit_process_limits().map_err(NotOpened::Read)?;
+    let keeps = ConfigKeeps::of(&cfg);
+    drop(cfg);
+    #[cfg(any(feature = "app-transport", feature = "config-drive"))]
+    if let Some(code) = keeps.refuses(&plan) {
+        return Err(NotOpened::Refused(code));
+    }
+    #[cfg(feature = "concurrent-reads")]
+    wz_capi_coop::set_read_spin(wz_host_sync::env_var(c"WZ_CAPI_RX_BUSY_POLL_US", read_spin));
+    open_planned(plan, keeps, shm_clients)
 }
 
 /// How long a read that would sleep looks for input awake first, for the sessions of the process:
@@ -1132,26 +1142,6 @@ fn read_spin(text: Option<&[u8]>) -> core::time::Duration {
 #[cfg(feature = "concurrent-reads")]
 const READ_SPIN_US: u64 = 50;
 
-/// [`open_config`] with the keep-alives sent where `lease` says: beside the read, as zenoh-c's
-/// are, or by the read, as zenoh-pico's are, which a test opens to read the difference.
-fn open_keeping(
-    cfg: Box<ConfigState>,
-    shm_clients: ShmClients,
-    lease: Option<LeaseBesideRead>,
-) -> Result<SessionHandle, NotOpened> {
-    let plan = plan_of(&cfg).map_err(NotOpened::Read)?;
-    plan.admit_process_limits().map_err(NotOpened::Read)?;
-    let keeps = ConfigKeeps::of(&cfg);
-    drop(cfg);
-    #[cfg(any(feature = "app-transport", feature = "config-drive"))]
-    if let Some(code) = keeps.refuses(&plan) {
-        return Err(NotOpened::Refused(code));
-    }
-    #[cfg(feature = "concurrent-reads")]
-    wz_capi_coop::set_read_spin(wz_host_sync::env_var(c"WZ_CAPI_RX_BUSY_POLL_US", read_spin));
-    open_planned(plan, keeps, shm_clients, lease)
-}
-
 /// What a session finds over the host's sockets for its life, the engine's own
 /// (`wz_capi_coop::scout::scouted`): the faces to the nodes its scouting finds where it
 /// autoconnects, and the start window its open is held for, on this host's sockets and the
@@ -1159,6 +1149,7 @@ fn open_keeping(
 #[cfg(feature = "peer-scouting")]
 mod scouted {
     pub(super) use wz_capi_coop::scout::autoconnect::Connecting;
+    use wz_capi_coop::scout::scouted::NotStarted;
     pub(super) use wz_capi_coop::scout::scouted::ScoutedPlan;
     use wz_session_core::policy::SessionPolicy;
 
@@ -1175,7 +1166,10 @@ mod scouted {
         wz_capi_coop::scout::scouted::start_on_session_clock::<host::Multicast, _, _, _>(
             plan, policy, engine,
         )
-        .map_err(|_| NotOpened::Scouting)
+        .map_err(|refused| match refused {
+            NotStarted::Thread(_) => NotOpened::Scouting,
+            NotStarted::ConnectTimedOut => NotOpened::ConnectTimedOut,
+        })
     }
 }
 
@@ -1429,12 +1423,11 @@ impl HostMade<'_> {
 }
 
 /// Open the session `plan` states over the host, with what `keeps` kept of its config, reading
-/// shared memory through `shm_clients` and its keep-alives sent where `lease` says.
+/// shared memory through `shm_clients`.
 fn open_planned(
     plan: OpenPlan,
     keeps: ConfigKeeps,
     shm_clients: ShmClients,
-    lease: Option<LeaseBesideRead>,
 ) -> Result<SessionHandle, NotOpened> {
     // The rows of its endpoints are the engine's from here.
     let plan = wz_capi_coop::open_plan::tried_once_first(plan);
@@ -1479,9 +1472,12 @@ fn open_planned(
     } else {
         None
     };
-    // Nothing beside the application's steps sends a session's keep-alives that it drives.
+    // A session's keep-alives go beside its read, as zenoh-c's do. Nothing beside the application's
+    // steps sends those of a session it drives.
     #[cfg(feature = "config-drive")]
-    let lease = lease.filter(|_| !app_driven);
+    let lease = (!app_driven).then_some(LeaseBesideRead);
+    #[cfg(not(feature = "config-drive"))]
+    let lease = Some(LeaseBesideRead);
     let ConfigKeeps {
         #[cfg(feature = "time-base")]
         time_base,
@@ -1513,7 +1509,7 @@ fn open_planned(
         // liveliness gets with them; a build without the
         // liveliness plane has no token to tell.
         #[cfg(feature = "liveliness")]
-        liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf),
+        liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf::EachKey),
         #[cfg(not(feature = "liveliness"))]
         liveliness_to_self: None,
         // The word of the session's time base, which its assembly sets (`Session::assemble_timed`).
@@ -1702,7 +1698,7 @@ fn open_planned(
         &policy,
         key_ids,
         wz_capi_coop::arena::OpenStorage {
-            memory: &HostPages,
+            memory: AnyMemory::of(&HostPages),
             plan: wz_capi_coop::arena::PlanFrom::config(),
         },
     )
@@ -1738,7 +1734,9 @@ fn open_planned(
     // A peer that looks for nobody is held for its window alone.
     #[cfg(all(feature = "peer", not(feature = "peer-scouting")))]
     if reads {
-        start_window.hold(drive.engine_hold());
+        start_window
+            .hold(drive.engine_hold())
+            .map_err(|_| NotOpened::ConnectTimedOut)?;
     }
     // The keep-alives start with the read, beside it, where the session sends them there.
     let lease = lease
@@ -1799,16 +1797,6 @@ mod tests {
         )
     ))]
     mod admin_space;
-    // A callback that blocks past the lease, against the keep-alives beside the read, in the
-    // simulated world.
-    #[cfg(all(
-        feature = "peer",
-        feature = "time-base",
-        feature = "app-transport",
-        feature = "config-drive",
-        feature = "session-step"
-    ))]
-    mod blocked_callback;
     // A second link to a node the session holds, against the one transport zenoh-c holds to it, in
     // the simulated world.
     #[cfg(all(
@@ -2453,9 +2441,10 @@ mod tests {
     }
 
     /// Through the door: a refused open leaves the slot a gravestone, which reads as closed and
-    /// drops as nothing, and no slot or no config is `Z_ENULL` with the config left to its
-    /// owner. The refusal is a client's with nothing to dial, which every build of this engine
-    /// refuses. Turned red by a handle written for a session that was not opened.
+    /// drops as nothing, and no slot or no config is `Z_ENULL`, the config taken all the same. The
+    /// refusal is a client's with nothing to dial, which every build of this engine refuses. Turned
+    /// red by a handle written for a session that was not opened, and by a config an open with no
+    /// slot leaves behind.
     #[test]
     #[cfg_attr(
         miri,
@@ -2506,7 +2495,10 @@ mod tests {
                 ),
                 Z_ENULL
             );
-            assert!(!cfg.handle.is_null(), "the config is not taken");
+            assert!(
+                cfg.handle.is_null(),
+                "the config was taken, as by every refusal"
+            );
             z_config_drop((&mut cfg as *mut z_owned_config_t).cast());
         }
     }

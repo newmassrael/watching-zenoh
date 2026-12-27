@@ -54,9 +54,12 @@ extern "C" {
  * THREADS. One sender may be called from several threads: a message's pieces
  * are written and handed on under one lock, so two messages on one sender never
  * interleave. A split callback runs on the calling thread, inside that lock, so
- * it must not call its own sender. In the single-threaded arm a call of a
- * session's functions on another thread meanwhile, another sender's put among
- * them, is a second call at once (session.h). */
+ * it must not call its own sender.
+ * @arm(single-threaded)
+ * A call of a session's functions on another thread meanwhile, another
+ * sender's put among them, is a second call at once (session.h).
+ * @arm-end
+ */
 
 /* What a sender does after the largest transfer number (THE TRANSFER NUMBER,
  * above). */
@@ -202,7 +205,7 @@ ZEXT_API bool ZEXT_CALL zext_locality_is_valid(z_locality_t locality);
 /* An encoding read as its id, the id's text and its schema, apart and where
  * they lie, so a program without a heap reads it (z_encoding_to_string
  * allocates a string). Nothing is copied: mime is the library's static table,
- * not NUL-terminated, and NULL for an id the table does not name; schema lies
+ * mime_len bytes, and NULL for an id the table does not name; schema lies
  * in the encoding and is valid while the encoding lies where it was read (a
  * short one lies in the z_owned_encoding_t itself, so a move of it takes the
  * bytes along) and is not written, NULL for none (an empty schema is none). A
@@ -242,6 +245,16 @@ typedef struct zext_encoding_parts_t {
 ZEXT_API z_result_t ZEXT_CALL
 zext_encoding_get_parts(const z_loaned_encoding_t *encoding,
                         zext_encoding_parts_t *out);
+#endif
+
+/* The text of the encoding's id alone, as mime above and NUL-terminated: a
+ * static string, never freed. NULL for an id the table does not name;
+ * zenoh/bytes for an encoding never set, and for one made from a text whose
+ * MIME the table does not name (text_mime reads that one). encoding must not
+ * be NULL: it is read unasked. Since revision @abi-revision(encoding-name). */
+#if defined(ZEXT_FEATURE_ENCODING_PARTS) && ZEXT_FEATURE_ENCODING_PARTS == 1
+ZEXT_API const char *ZEXT_CALL
+zext_encoding_name(const z_loaned_encoding_t *encoding);
 #endif
 
 /* ================================================ what a write states
@@ -804,7 +817,10 @@ zext_publisher_get_settings(const z_loaned_publisher_t *publisher,
  * listeners, told of a change, count by the new one. With is_timestamped, each
  * put and delete whose options carry no timestamp carries the session's next
  * time, as z_timestamp_new gives it, and one the session has no time for is
- * refused with that function's code; a publisher is declared without it. With
+ * refused with that function's code; a publisher is declared without it. A
+ * session whose entity-timestamp-opt-in policy is on takes a write whose
+ * options carry a timestamp from no publisher without it, which answers
+ * ZEXT_ERR_UNSUPPORTED and sends nothing. With
  * is_matching false, z_publisher_declare_matching_listener and
  * z_publisher_declare_background_matching_listener refuse the publisher with
  * ZEXT_ERR_POLICY_OFF, the moved closure let go of and no listener declared;
@@ -913,6 +929,8 @@ typedef bool (ZEXT_CALL *zext_pfn_locality_allows_remote_t)(
     z_locality_t locality);
 typedef z_result_t (ZEXT_CALL *zext_pfn_encoding_get_parts_t)(
     const z_loaned_encoding_t *encoding, zext_encoding_parts_t *out);
+typedef const char *(ZEXT_CALL *zext_pfn_encoding_name_t)(
+    const z_loaned_encoding_t *encoding);
 typedef void (ZEXT_CALL *zext_pfn_put_options_default_t)(
     zext_put_options_t *options);
 typedef void (ZEXT_CALL *zext_pfn_delete_options_default_t)(

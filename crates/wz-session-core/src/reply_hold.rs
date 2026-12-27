@@ -24,7 +24,7 @@
 use crate::bounded::{BoundedVec, Profile, SeqBacking, SeqGrow, Storage, VecColumn, VecRows};
 use crate::byte_run::ReplyRun;
 use crate::caps;
-use crate::policy::{ConsolidationTie, HeldRepliesAtDeadline};
+use crate::policy::ConsolidationTie;
 use crate::query_mode::ConsolidationMode;
 use crate::reply_sink::{ReplyKind, ReplyRef};
 use crate::reply_stage::TimestampParts;
@@ -97,27 +97,6 @@ pub trait ReplyHold {
     /// Hand every whole reply held to `each`, and hold nothing after: under `rid`, the request id
     /// of the get they answer, where the hold keeps none of its own.
     fn drain(&mut self, rid: crate::wire_id::RequestId, each: &mut dyn FnMut(&ReplyRef<'_>));
-}
-
-/// What a session's policies say of the replies its consolidating gets hold: what a get's
-/// deadline hands of them, and which reply of a key a tie keeps. Each get is made with its
-/// session's, so a hold reads the value its session holds and not the build's alone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HoldRules {
-    /// `held-replies-at-deadline`.
-    pub at_deadline: HeldRepliesAtDeadline,
-    /// `consolidation-tie`.
-    pub tie: ConsolidationTie,
-}
-
-impl HoldRules {
-    /// The rules `policy` holds.
-    pub const fn of(policy: &crate::policy::SessionPolicy) -> Self {
-        Self {
-            at_deadline: policy.held_replies_at_deadline(),
-            tie: policy.consolidation_tie(),
-        }
-    }
 }
 
 impl ConsolidationTie {
@@ -696,7 +675,7 @@ type HeldColumn<P> = <P as Storage>::VecColumn<HeldReply<P>, { caps::MAX_PENDING
 
 /// The rows of a [`HeldReplies`] where its set lends them ([`HeldLend`]): the hold's table in the
 /// block the set lays out, as each table of the set has its rows there
-/// (`crate::session_tables::SessionRows`). The rows are `MaybeUninit`, made and dropped by the hold.
+/// (`crate::session_tables::SessionTableRows`). The rows are `MaybeUninit`, made and dropped by the hold.
 #[repr(transparent)]
 pub struct HeldRows<P: Storage>(VecRows<HeldReply<P>, { caps::MAX_PENDING_REPLIES }>);
 

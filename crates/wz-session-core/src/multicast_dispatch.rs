@@ -52,20 +52,14 @@
 //! clock: each live peer carries `last_seen_ms`, refreshed on every inbound
 //! message; [`MulticastDispatcher::sweep`] drives `peer.lost` into only the
 //! peers whose hold window has elapsed (a recycled slot is `Free` and
-//! cannot see a stale lease). Under `after-last-receipt` the window is PER
+//! cannot see a stale lease). The window is PER
 //! PEER: each peer is held for the lease ITS OWN JOIN advertised, as zenoh's
 //! transport times each member it adds
 //! (`io/zenoh-transport/src/multicast/transport.rs` @
 //! `tokio::time::interval_at(tokio::time::Instant::now() + join.lease, join.lease);`),
-//! capped by the local [`MulticastConfig::lease_ms`] bound (without the cap
-//! one absurd advertisement would pin a bounded pool slot forever). Under
-//! `once-a-lease` the members are judged together, at the least lease of
-//! the group, by whether each was heard since the judgment before, as
-//! zenoh-pico's lease task judges them
-//! (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
-//! `return !peer->common._received;`). Mirrors
-//! the reassembly Router's deadline split: value = wire advertisement +
-//! local cap, transition = statechart, clock = runtime.
+//! whatever the group's own lease. Mirrors
+//! the reassembly Router's deadline split: value = wire advertisement,
+//! transition = statechart, clock = runtime.
 //!
 //! ## Duty bindings
 //!
@@ -203,12 +197,9 @@ const MAX_SUBS_PER_PEER: usize = 256;
 /// follow-up; callers pass spec values today.
 #[derive(Debug, Clone, Copy)]
 pub struct MulticastConfig {
-    /// The group's own lease in milliseconds. A peer is held for the lease its own JOIN advertised
-    /// ([`JoinBaseline::lease_ms`]), and under `link-lease` = `dialler-adopts` never longer than
-    /// this (`MulticastDispatcher::member_lease_cap`): [`MulticastDispatcher::sweep`] evicts a
-    /// peer whose `last_seen + min(advertised, lease_ms)` has elapsed, the deadline-model
-    /// equivalent of zenoh-pico's group-min sweep cadence (lease.c
-    /// `_z_get_minimum_lease(peers, local_lease)`).
+    /// The group's own lease in milliseconds, which holds none of its peers: each is held for the
+    /// lease its own JOIN advertised ([`JoinBaseline::lease_ms`]), longer or shorter
+    /// ([`MulticastDispatcher::sweep`]).
     pub lease_ms: u64,
     /// `transport/multicast/max_sessions`: how many members the group's table may hold at once,
     /// or `None` when the host states no cap, as zenoh-pico states none. zenoh ignores the Join of
@@ -230,9 +221,8 @@ pub struct MulticastConfig {
     /// `codec-declare` has no member declarations to keep apart.
     pub scope_members: bool,
     /// The rules the records of the group's members are judged by: the group's link's
-    /// (`crate::session_init_params::LinkRxConf::chain_rules`), a Reply's chain read as the
-    /// group's `reply-ext-chain` policy says, where the config is a group session's
-    /// (`Self::of_group`); the build's for one built of the lease alone.
+    /// (`crate::session_init_params::LinkRxConf::chain_rules`) where the config is a group
+    /// session's (`Self::of_group`); the build's for one built of the lease alone.
     pub chain_rules: crate::ext_admit::ChainRules,
     /// What a member's JOIN of terms it can no longer be read by does (`known-peer-mismatch`,
     /// [`MulticastDispatcher::meet_join`]): the group's session's where the config is a group
@@ -241,23 +231,6 @@ pub struct MulticastConfig {
     pub known_peer_mismatch: crate::policy_binding::Bound<
         crate::policy::KnownPeerMismatch,
         { <crate::policy::KnownPeerMismatch as crate::policy_binding::PolicyValue>::HELD },
-    >,
-    /// Whether a member is held for at most [`Self::lease_ms`] or for the lease its Join
-    /// advertised (`link-lease`, `MulticastDispatcher::member_lease_cap`): the group's session's
-    /// where the config is a group session's (`Self::of_group`), the build's for one built of
-    /// the lease alone. Held in no byte where the build's domain is one value.
-    pub link_lease: crate::policy_binding::Bound<
-        crate::policy::LinkLease,
-        { <crate::policy::LinkLease as crate::policy_binding::PolicyValue>::HELD },
-    >,
-    /// Whether a member's message being rejoined on a channel ends where the SN gate drops a
-    /// `Frame` or a `Fragment` of it (`stale-sn-chain`, `MulticastDispatcher::stale_ends_chain`):
-    /// the group's session's where the config is a group session's (`Self::of_group`), the
-    /// build's for one built of the lease alone. Held in no byte where the build's domain is one
-    /// value.
-    pub stale_sn_chain: crate::policy_binding::Bound<
-        crate::policy::StaleSnChain,
-        { <crate::policy::StaleSnChain as crate::policy_binding::PolicyValue>::HELD },
     >,
     /// What a start marker on a member's fragment past a gap does to the message under way in the
     /// member's own buffers (`fragment-first-after-gap`, `MulticastDispatcher::first_after_gap`):
@@ -296,8 +269,6 @@ impl MulticastConfig {
             scope_members: false,
             chain_rules: crate::ext_admit::ChainRules::BUILD,
             known_peer_mismatch: crate::policy_binding::Bound::build_default(),
-            link_lease: crate::policy_binding::Bound::build_default(),
-            stale_sn_chain: crate::policy_binding::Bound::build_default(),
             first_after_gap: crate::policy_binding::Bound::build_default(),
         }
     }
@@ -362,15 +333,10 @@ impl MulticastConfig {
             lease_ms: params.lease_ms,
             max_sessions: params.max_sessions,
             scope_members,
-            chain_rules: params
-                .link_rx
-                .chain_rules
-                .reading_replies_by(params.policy.reply_ext_chain()),
+            chain_rules: params.link_rx.chain_rules,
             known_peer_mismatch: crate::policy_binding::Bound::inside(
                 params.policy.known_peer_mismatch(),
             ),
-            link_lease: crate::policy_binding::Bound::inside(params.policy.link_lease()),
-            stale_sn_chain: crate::policy_binding::Bound::inside(params.policy.stale_sn_chain()),
             first_after_gap: crate::policy_binding::Bound::inside(
                 params.policy.fragment_first_after_gap(),
             ),
@@ -448,9 +414,8 @@ pub struct JoinBaseline {
     /// The lease window the announcer advertises, in milliseconds (the
     /// JOIN wire T-flag seconds form is already projected back by the
     /// decoder, R311kr). The Router holds the peer alive for
-    /// `min(this, MulticastConfig::lease_ms)` after each inbound
-    /// message (R311ks; zenoh-pico `entry->_lease = msg->_lease`,
-    /// multicast/rx.c:393/456).
+    /// it after each inbound message (R311ks; zenoh-pico
+    /// `entry->_lease = msg->_lease`, multicast/rx.c:393/456).
     pub lease_ms: u64,
     /// The announcer's node role, from the JOIN's whatami wire field: one the
     /// protocol defines, as the judge refuses a Join of any other
@@ -472,8 +437,7 @@ pub struct JoinBaseline {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeadIngest {
     /// The member keyed at the address was heard and its gates judged the head.
-    /// [`sn::RxAdmit::Stale`] drops it, and a fragment's channel chain with it, as pico clears
-    /// the channel's buffer; any other verdict admits it, a gap included, as pico's multicast
+    /// [`sn::RxAdmit::Stale`] drops it alone; any other verdict admits it, a gap included, as pico's multicast
     /// receive does. `peer_idx` is the member's row, the key of its reassembly chains
     /// ([`multicast_chain_key`]); `sn_mask` the ring its JOIN gave, which a chain's continuation
     /// is compared on.
@@ -1580,6 +1544,10 @@ impl<F: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink fo
         self.sink.leaves_request()
     }
 
+    fn leaves_long_request(&mut self, wire: usize) -> bool {
+        self.sink.leaves_long_request(wire)
+    }
+
     fn end_records(&mut self) {
         self.sink.end_records()
     }
@@ -2424,8 +2392,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// A member was admitted or restated its lease, `lease_ms`, by a JOIN heard at `now_ms`: the
-    /// first lapse comes down to its own where that is earlier, whatever the session's
-    /// `lease-expiry`, so a member is let go its own lease after it was last heard and no later,
+    /// first lapse comes down to its own where that is earlier,
+    /// so a member is let go its own lease after it was last heard and no later,
     /// however long the group's own lease or the wait for the walk due before it. The group's
     /// least lease is at most its from now on, as the next walk of the members may be a lease away.
     // The JOIN's own words and not its row's, read back: each of the two that call it holds them.
@@ -2434,8 +2402,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         {
             self.least_lease_ms = self.least_lease_ms.min(lease_ms);
         }
-        let held_to_ms = lease_ms.min(self.member_lease_cap());
-        let lapse_ms = crate::dues::deadline_after(now_ms, held_to_ms);
+        let lapse_ms = crate::dues::deadline_after(now_ms, lease_ms);
         self.first_lapse_ms = self.first_lapse_ms.min(lapse_ms);
     }
 
@@ -2791,13 +2758,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// Evict every live peer whose hold window
-    /// (`last_seen + min(advertised lease, MulticastConfig::lease_ms)`)
+    /// (`last_seen + advertised lease`)
     /// has wholly elapsed at `now_ms`, counted from the end of the
     /// millisecond `last_seen` names, driving `peer.lost` (`emit_peer_lost`) +
     /// recycle into only those slots (a recycled slot is Free and cannot
     /// fire a stale lease). R311ks — each peer is held per ITS OWN
     /// JOIN-advertised lease (zenoh-pico evicts against `peer->_lease`,
-    /// multicast/lease.c:124), capped by the local config bound. Returns
+    /// multicast/lease.c:124). Returns
     /// the number of peers expired (§3.1 PeerSweep).
     pub fn sweep(&mut self, now_ms: u64) -> usize {
         self.sweep_with(now_ms, |_| {}, |_| {})
@@ -2852,7 +2819,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// (`PeerCommon::lapse_due_ms`), as a link's is. One member a call, so a host that tells each
     /// departure while the table is not held lets each go apart.
     ///
-    /// Each member is judged at its own lapse whatever the session's `lease-expiry`: a group holds
+    /// Each member is judged at its own lapse: a group holds
     /// no judgment of its own, so a member quiet for its lease is let go then, never later than
     /// zenoh-pico's lease task, which judges every member at once each least lease of the group
     /// (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
@@ -2864,7 +2831,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         on_evict: &mut impl FnMut(usize, &mut W::Chains),
     ) -> Option<Option<MulticastPeerLost>> {
         // A session that is not running holds no member for the walk to find.
-        let cap = self.member_lease_cap();
         // It moves on only once a walk has passed every row, so each call of one walk reads the same.
         if now_ms < self.first_lapse_ms {
             return None;
@@ -2873,7 +2839,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             let at = walk.at;
             walk.at = at.wrapping_add(1);
             // A free row holds no member, and so no lease to judge.
-            let Some(due_ms) = slot.rx.lapse_due_ms(cap).filter(|_| slot.stands()) else {
+            let Some(due_ms) = slot.rx.lapse_due_ms().filter(|_| slot.stands()) else {
                 continue;
             };
             if now_ms >= due_ms {
@@ -2894,20 +2860,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         None
     }
 
-    /// The most a member is held for once quiet, as the session's `link-lease` says: the
-    /// group's own lease under `dialler-adopts`, as zenoh-pico's lease task wakes at the least of
-    /// its own lease and its members' (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
-    /// `return _z_fut_fn_result_wake_up_after(min_lease);`), and no bound under `peers`, as
-    /// zenoh's timer of a member ticks at the lease its Join advertised
-    /// (`io/zenoh-transport/src/multicast/transport.rs` @
-    /// `tokio::time::interval_at(tokio::time::Instant::now() + join.lease, join.lease);`).
-    fn member_lease_cap(&self) -> u64 {
-        match self.config.link_lease.get() {
-            crate::policy::LinkLease::DiallerAdopts => self.config.lease_ms,
-            crate::policy::LinkLease::Peers => u64::MAX,
-        }
-    }
-
     /// What a start marker on a member's fragment past a gap does to the message under way, as
     /// the session's `fragment-first-after-gap` says.
     #[cfg(all(
@@ -2919,27 +2871,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     ))]
     pub(crate) fn first_after_gap(&self) -> crate::reassembly_dispatch::FirstAfterGap {
         crate::reassembly_dispatch::FirstAfterGap::of_policy(self.config.first_after_gap.get())
-    }
-
-    /// Whether a member's message being rejoined on a channel ends where the SN gate drops a
-    /// `Frame` or a `Fragment` of that channel, as the session's `stale-sn-chain` says: zenoh-pico
-    /// clears the member's buffer where its gate drops a `Frame` or a `Fragment`
-    /// (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
-    /// `static z_result_t _z_multicast_handle_frame(_z_transport_multicast_t *ztm, uint8_t header, _z_t_msg_frame_t *msg,`),
-    /// zenoh leaves it
-    /// (`io/zenoh-transport/src/multicast/rx.rs` @ `if !self.verify_sn("Fragment", sn, &mut guard)? {`).
-    #[cfg(all(
-        feature = "reassembly",
-        feature = "storage-profile",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close"
-    ))]
-    pub(crate) fn stale_ends_chain(&self) -> bool {
-        matches!(
-            self.config.stale_sn_chain.get(),
-            crate::policy::StaleSnChain::End
-        )
     }
 
     /// The row of the member at `src`: by the index of a table that grows, and by a scan of the
@@ -3125,19 +3056,11 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         .get(on_event.hold())
         .admit_member_head(src, head, now_ms);
     let (peer_idx, sn_mask, follows) = match judged {
+        // Dropped alone: the message under way on its channel is as it was.
         HeadIngest::Judged {
-            peer_idx,
             verdict: crate::sn::RxAdmit::Stale,
             ..
-        } => {
-            let table = dispatcher.exclusive(on_event.hold());
-            if table.stale_ends_chain() {
-                if let Some(chains) = table.member_chains_mut(peer_idx) {
-                    reasm.clear_channel(peer_idx, chains, priority, reliable);
-                }
-            }
-            return;
-        }
+        } => return,
         HeadIngest::Judged {
             peer_idx,
             sn_mask,
@@ -3323,7 +3246,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow> crate::chain_stagi
 
 /// Where a group's members' fragments rejoin, keyed by each member's row of the member table: the
 /// face's reassembly Router (`ReassemblyDispatcher`), its chains keyed by
-/// [`multicast_chain_key`], or a member's own buffers, one for each reliability, which lie in its
+/// [`multicast_chain_key`], or a member's own buffers, one for each channel, which lie in its
 /// row of that table (`crate::face_rejoin::MemberRejoin`), as zenoh-pico's member entries hold
 /// theirs. `X` is what the table's rows keep ([`MemberRow::Chains`]): each call that reads or
 /// changes a member's chains is handed its row's. A row's chains are let go of before the row is
@@ -3338,15 +3261,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow> crate::chain_stagi
 pub(crate) trait MemberChains<X> {
     /// A fragment read into its member's chains ([`Self::stage`]), for [`Self::hand`].
     type Staged<'f>;
-    /// The gate of the member at `member` dropped a message of `priority` on the channel of
-    /// `reliable`: the partial message under way there is dropped.
-    fn clear_channel(
-        &mut self,
-        member: usize,
-        chains: &mut X,
-        priority: crate::qos::Priority,
-        reliable: bool,
-    );
     /// The member at `member` leaves: every chain of its row is let go of.
     fn let_go(&mut self, member: usize, chains: &mut X);
     /// End the chains past their deadline at `now_ms`, each told `on_event`; nothing where a
@@ -3386,16 +3300,6 @@ where
     P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
 {
     type Staged<'f> = MemberFragment<'f>;
-
-    fn clear_channel(
-        &mut self,
-        member: usize,
-        _: &mut X,
-        priority: crate::qos::Priority,
-        reliable: bool,
-    ) {
-        self.abort_channel(&multicast_chain_key(member), priority, reliable);
-    }
 
     fn let_go(&mut self, member: usize, _: &mut X) {
         abort_peer_chains(self, member);
@@ -3482,19 +3386,6 @@ impl<X, R: MemberChains<X>, O: MemberChains<X>> MemberChains<X>
 {
     type Staged<'f> = ChosenStaged<R::Staged<'f>, O::Staged<'f>>;
 
-    fn clear_channel(
-        &mut self,
-        member: usize,
-        chains: &mut X,
-        priority: crate::qos::Priority,
-        reliable: bool,
-    ) {
-        match self {
-            Self::Router(router) => router.clear_channel(member, chains, priority, reliable),
-            Self::Own(own) => own.clear_channel(member, chains, priority, reliable),
-        }
-    }
-
     fn let_go(&mut self, member: usize, chains: &mut X) {
         match self {
             Self::Router(router) => router.let_go(member, chains),
@@ -3549,7 +3440,7 @@ impl<X, R: MemberChains<X>, O: MemberChains<X>> MemberChains<X>
     feature = "codec-join",
     feature = "codec-close"
 ))]
-impl<const SLOTS: usize, const CAP: usize, S> MemberChains<crate::face_rejoin::RejoinPair<S::Chain>>
+impl<const SLOTS: usize, const CAP: usize, S> MemberChains<crate::face_rejoin::PeerRejoin<S::Chain>>
     for crate::face_rejoin::MemberRejoin<SLOTS, CAP, S>
 where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
@@ -3561,17 +3452,7 @@ where
         crate::face_rejoin::FragmentRead<S::Chain>,
     );
 
-    fn clear_channel(
-        &mut self,
-        _member: usize,
-        chains: &mut crate::face_rejoin::RejoinPair<S::Chain>,
-        priority: crate::qos::Priority,
-        reliable: bool,
-    ) {
-        crate::face_rejoin::MemberRejoin::clear_channel(self, chains, reliable, priority);
-    }
-
-    fn let_go(&mut self, _member: usize, chains: &mut crate::face_rejoin::RejoinPair<S::Chain>) {
+    fn let_go(&mut self, _member: usize, chains: &mut crate::face_rejoin::PeerRejoin<S::Chain>) {
         crate::face_rejoin::MemberRejoin::let_go(self, chains);
     }
 
@@ -3584,7 +3465,7 @@ where
 
     fn stage<'f>(
         &mut self,
-        chains: &mut crate::face_rejoin::RejoinPair<S::Chain>,
+        chains: &mut crate::face_rejoin::PeerRejoin<S::Chain>,
         fragment: MemberFragment<'f>,
     ) -> Self::Staged<'f> {
         let MemberFragment {
@@ -4834,9 +4715,8 @@ mod tests {
         assert_eq!(d.ingest_join(ZID_C, SRC_C, sn0(), 2), JoinOutcome::Admitted);
     }
 
-    /// Each member is let go a lease after it was last heard, whatever the session's
-    /// `lease-expiry`: A and B, admitted at 1 s with a 5 s lease, and B heard at 3 s, A at 6.001 s
-    /// and B at 8.001 s. The CONTROL is the walk a millisecond before each due, which lets nobody
+    /// Each member is let go a lease after it was last heard: A and B, admitted at 1 s with a 5 s
+    /// lease, and B heard at 3 s, A at 6.001 s and B at 8.001 s. The CONTROL is the walk a millisecond before each due, which lets nobody
     /// go. Turned red by a member let go a lease after a judgment of the group's, or kept by a
     /// receipt before it.
     #[test]
@@ -4921,9 +4801,8 @@ mod tests {
     }
 
     /// A member that joins after the group's walk with a lease shorter than the time to the next
-    /// due brings the due down to its own lapse, and is let go a lease after it was last heard,
-    /// whatever the session's `lease-expiry`: B, held to 3 s and admitted at 5 s beside A, held
-    /// to 9 s, is let go at 8.001 s, and a frame it sends after is read from no member. The
+    /// due brings the due down to its own lapse, and is let go a lease after it was last heard:
+    /// B, held to 3 s and admitted at 5 s beside A, held to 9 s, is let go at 8.001 s, and a frame it sends after is read from no member. The
     /// CONTROL is A, heard at 7 s, which stands. Turned red by an admission that leaves the due
     /// where the walk before it put it (`MulticastDispatcher::hold_lapse`), under which B stood
     /// and its frame was read until a judgment of the group's.
@@ -5434,62 +5313,21 @@ mod tests {
         assert_eq!(d.active_peers(), 0);
     }
 
-    /// R311ks — the local config bound caps the hold window: a peer
-    /// advertising an absurd lease (u64::MAX) cannot pin its bounded
-    /// pool slot past the cap (the deadline-model equivalent of pico's
-    /// group-min sweep cadence).
+    /// A member is held for the lease its Join advertised, past the group's own; one that
+    /// advertised the longest a wire can say is not let go by a sweep. Turned red by a walk that
+    /// bounds a member by the group's lease, or a lapse whose sum wraps.
     #[test]
-    fn sweep_caps_advertised_lease_at_local_bound() {
+    fn a_member_is_held_for_the_lease_its_join_said() {
         let mut d = running_dispatcher::<4>(5_000);
-        d.ingest_join(
-            ZID_A,
-            SRC_A,
-            JoinBaseline {
-                lease_ms: u64::MAX,
-                ..sn0()
-            },
-            0,
-        );
+        let of = |lease_ms| JoinBaseline { lease_ms, ..sn0() };
+        d.ingest_join(ZID_A, SRC_A, of(8_000), 0);
+        d.ingest_join(ZID_B, SRC_B, of(u64::MAX), 0);
         assert_eq!(d.sweep(0), 0, "the admissions' walk");
-        let (held, lost) = (5_000, 5_001);
-        assert_eq!(d.sweep_with(held, |_| {}, |_| {}), 0, "inside the cap");
-        assert_eq!(d.sweep_with(lost, |_| {}, |_| {}), 1, "cap bounds the hold");
-    }
-
-    /// Under `link-lease` = `peers` a member is held for the lease its Join advertised past the
-    /// group's own, and under `dialler-adopts` for the group's. Turned red by a
-    /// `member_lease_cap` that bounds a member by the group's lease under `peers`.
-    #[test]
-    fn a_member_is_held_for_the_lease_its_link_lease_says() {
-        use crate::policy::LinkLease;
-        use crate::policy_binding::Bound;
-        let mut read = 0;
-        for (value, held, lost) in [
-            (LinkLease::Peers, 8_000, 8_001),
-            (LinkLease::DiallerAdopts, 5_000, 5_001),
-        ] {
-            let Ok(link_lease) = Bound::select(value) else {
-                continue;
-            };
-            read += 1;
-            let mut d = running_with::<4>(MulticastConfig {
-                link_lease,
-                ..MulticastConfig::new(5_000)
-            });
-            d.ingest_join(
-                ZID_A,
-                SRC_A,
-                JoinBaseline {
-                    lease_ms: 8_000,
-                    ..sn0()
-                },
-                0,
-            );
-            assert_eq!(d.sweep(0), 0, "{value:?}: the admission's walk");
-            assert_eq!(d.sweep(held), 0, "{value:?}: held at {held}");
-            assert_eq!(d.sweep(lost), 1, "{value:?}: let go at {lost}");
-        }
-        assert!(read > 0, "the build's domain holds a value of link-lease");
+        assert_eq!(d.sweep(8_000), 0, "held for its own lease");
+        assert_eq!(d.sweep(8_001), 1, "and let go once it passed");
+        assert_eq!(d.peer_state(&ZID_A), None);
+        assert_eq!(d.sweep(u64::MAX / 2), 0);
+        assert_eq!(d.peer_state(&ZID_B), Some(MulticastPeerState::Active));
     }
 
     /// R311ks — a re-JOIN re-stores the advertised lease (zenoh-pico
@@ -5528,8 +5366,8 @@ mod tests {
         assert_eq!(d.sweep_with(lost, |_| {}, |_| {}), 1);
     }
 
-    /// The least lease of the members that stand is the one each stated, uncapped by the local
-    /// bound, read by the walk the leases are judged by, and a member that went counts no more
+    /// The least lease of the members that stand is the one each stated, whatever the group's
+    /// own, read by the walk the leases are judged by, and a member that went counts no more
     /// from the next walk on. A member's is read as it is admitted too, the next walk being a lapse
     /// that may be a lease away. CONTROL: none before
     /// a member stood. Turned red by a walk that caps the leases, keeps the greatest, counts a
@@ -6724,7 +6562,7 @@ mod tests {
         #[cfg(feature = "alloc")]
         type OwnRow = crate::member_row::RowWithChains<
             core::cell::Cell<u64>,
-            crate::face_rejoin::RejoinPair<crate::chain_staging::HeapChain<4096>>,
+            crate::face_rejoin::PeerRejoin<crate::chain_staging::HeapChain<4096>>,
         >;
 
         /// What the members of a table of [`OwnRow`]s claim their buffers of, four at most.
@@ -6829,24 +6667,26 @@ mod tests {
             );
             assert!(d.stop().release());
             assert_eq!(d.peers.len(), 1, "the grown row went with the session");
-            assert!(d.member_chains_mut(0).is_some_and(|bufs| !bufs.holds(true)));
+            assert!(d
+                .member_chains_mut(0)
+                .is_some_and(|bufs| !bufs.holds(true, crate::qos::Priority::DEFAULT)));
             chains.let_go_every();
             assert_eq!(claims_left(&chains), 4);
         }
 
-        /// A table states what its rows claim: two buffers for each member where the rows hold
-        /// them, no bound where it grows, and none where its members' chains lie elsewhere. Turned
+        /// A table states what its rows claim: a buffer for each channel of each member where the
+        /// rows hold them, no bound where it grows, and none where its members' chains lie elsewhere. Turned
         /// red by a claim that does not read the row's type (`ChainClaims`).
         #[test]
         fn a_table_claims_what_its_rows_hold() {
             use crate::chain_staging::{ChainClaims, HeapChain};
             type Row = crate::member_row::RowWithChains<
                 core::cell::Cell<u64>,
-                crate::face_rejoin::RejoinPair<HeapChain<4096>>,
+                crate::face_rejoin::PeerRejoin<HeapChain<4096>>,
             >;
             assert_eq!(
                 <MulticastDispatcher<3, FixedTable, Row> as ChainClaims>::AT_ONCE,
-                Some(6)
+                Some(3 * crate::sn::PEER_CHANNELS)
             );
             assert_eq!(<MulticastDispatcher<3> as ChainClaims>::AT_ONCE, Some(0));
             #[cfg(feature = "alloc")]
@@ -7204,99 +7044,35 @@ mod tests {
             assert_eq!(r.active_chains(), 0);
         }
 
-        /// A channel-gate rejection (stale / replayed fragment SN) aborts
-        /// the channel's in-progress chain silently (pico clears the dbuf
-        /// and logs; the fragment never reaches the Router).
+        /// A fragment whose number is behind its channel's is dropped alone, unreported, and the
+        /// chain under way there stands, so the fragment that follows it in order completes the
+        /// message, as zenoh leaves the buffer
+        /// (`io/zenoh-transport/src/multicast/rx.rs` @
+        /// `if !self.verify_sn("Fragment", sn, &mut guard)? {`). Turned red by a stale fragment that
+        /// ends its channel's chain (`ingest_multicast_fragment_in_place`).
         #[test]
-        fn stale_fragment_aborts_channel_chain() {
+        fn a_stale_fragment_leaves_its_channels_chain() {
             let mut d = running_dispatcher::<4>(5_000);
             d.ingest_join(ZID_A, SRC_A, sn0(), 0);
             let mut r = reasm();
             let mut cap = Captured::default();
+            let batch = push_batch_bytes("demo/mc", b"told-in-two");
+            let (head, tail) = batch.split_at(batch.len() / 2);
+            for (sn, more, part, chains) in
+                [(0, true, head, 1), (0, true, head, 1), (1, false, tail, 0)]
             {
-                let on_event = &mut cap;
                 ingest_multicast_fragment(
                     &mut d,
                     &mut r,
-                    frag(SRC_A, true, 0, true, b"head"),
+                    frag(SRC_A, true, sn, more, part),
                     0,
-                    &mut *on_event,
+                    &mut cap,
                 );
-                assert_eq!(r.active_chains(), 1);
-                // Replay of SN 0: channel-gate reject -> chain aborted.
-                ingest_multicast_fragment(
-                    &mut d,
-                    &mut r,
-                    frag(SRC_A, true, 0, true, b"head"),
-                    1,
-                    &mut *on_event,
-                );
+                assert_eq!(r.active_chains(), chains, "after {sn}, more: {more}");
             }
-            assert_eq!(r.active_chains(), 0, "channel reject clears the chain");
-            assert!(cap.payloads.is_empty() && cap.drops.is_empty());
-        }
-
-        /// Under `stale-sn-chain` = `keep` a stale fragment is dropped and the chain it would
-        /// have ended stays open, so the fragment that follows it in order completes the message;
-        /// under `end` the chain ends with the stale fragment and the message is not delivered. Turned red by a stale fragment that
-        /// clears its chain whatever the policy (`ingest_multicast_fragment_in_place`).
-        #[test]
-        fn a_stale_fragment_ends_or_keeps_the_chain_as_the_policy_says() {
-            use crate::policy::StaleSnChain;
-            use crate::policy_binding::Bound;
-            let mut read = 0;
-            for (value, delivered) in [(StaleSnChain::End, 0usize), (StaleSnChain::Keep, 1)] {
-                let Ok(stale_sn_chain) = Bound::select(value) else {
-                    continue;
-                };
-                read += 1;
-                let mut d = running_with::<4>(MulticastConfig {
-                    stale_sn_chain,
-                    ..MulticastConfig::new(5_000)
-                });
-                d.ingest_join(ZID_A, SRC_A, sn0(), 0);
-                let mut r = reasm();
-                let mut cap = Captured::default();
-                let batch = push_batch_bytes("demo/mc", b"kept-or-not");
-                let (head, tail) = batch.split_at(batch.len() / 2);
-                {
-                    let on_event = &mut cap;
-                    ingest_multicast_fragment(
-                        &mut d,
-                        &mut r,
-                        frag(SRC_A, true, 0, true, head),
-                        0,
-                        &mut *on_event,
-                    );
-                    ingest_multicast_fragment(
-                        &mut d,
-                        &mut r,
-                        frag(SRC_A, true, 0, true, head),
-                        1,
-                        &mut *on_event,
-                    );
-                    assert_eq!(
-                        r.active_chains(),
-                        delivered,
-                        "{value:?}: the chain after the stale fragment"
-                    );
-                    ingest_multicast_fragment(
-                        &mut d,
-                        &mut r,
-                        frag(SRC_A, true, 1, false, tail),
-                        2,
-                        &mut *on_event,
-                    );
-                }
-                // The message whole is one record; under `end` its tail alone holds none whole.
-                let whole = cap.payloads.iter().filter(|p| p.2 == 1).count();
-                assert_eq!(whole, delivered, "{value:?}: {:?}", cap.payloads);
-                assert_eq!(r.active_chains(), 0, "{value:?}");
-            }
-            assert!(
-                read > 0,
-                "the build's domain holds a value of stale-sn-chain"
-            );
+            // The message whole is one record.
+            assert_eq!(cap.payloads.iter().filter(|p| p.2 == 1).count(), 1);
+            assert_eq!((cap.payloads.len(), cap.drops.len()), (1, 0));
         }
 
         /// A fragment from an address that never JOINed opens no chain and

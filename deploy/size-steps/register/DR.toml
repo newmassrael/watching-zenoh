@@ -1,0 +1,10 @@
+title = "one walk of the config's document, over one table form, into one value"
+design = "docs/size/steps/document-one-walk.md"
+section = "3"
+status = "folded"
+into = ["DR-2", "DR-3", "DR-1"]
+families = ["open-close"]
+cases = ["*"]
+owner = "st-rx"
+# A structural replacement; its steps are rows of their own, filed as each is built, and each names
+# the bodies it deletes. 340 code lines of a first session's prepare under a profile to 122, estimated.

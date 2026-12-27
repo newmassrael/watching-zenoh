@@ -39,7 +39,7 @@ use crate::ffi::guarded;
 use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::pubsub::{liveliness_sink, z_moved_closure_sample_t, z_owned_subscriber_t};
 use crate::refusal::Door;
-use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
+use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_NULL, Z_OK};
 use crate::session::{z_loaned_session_t, EngineHold};
 
 /// pico `z_liveliness_token_options_t` — a single `uint8_t __dummy`
@@ -85,13 +85,14 @@ pub struct z_moved_liveliness_token_t {
 ///
 /// # Safety
 /// None of its own; a function of the facts' type, which every order is.
-pub(crate) unsafe fn token_order(
+pub(crate) unsafe fn token_order<'p>(
     _callback: *mut c_void,
     _options: *const c_void,
     _engine: &EngineHold,
     _then: Option<wz_capi_port::LetGo>,
-) -> Result<crate::session::Order, crate::locality::FieldRefusal> {
-    Ok(crate::session::Order::token(()))
+    place: crate::door::OrderPlace<'p>,
+) -> Result<crate::door::OrderWritten<'p>, crate::locality::FieldRefusal> {
+    Ok(place.write(Some(crate::session::Order::token(()))))
 }
 
 /// A token's facts. R2959 — pico declares the whole key, announces the token on that declaration,
@@ -106,7 +107,6 @@ pub(crate) unsafe fn token_order(
 pub(crate) const TOKEN_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::Token,
     retraction: crate::door::Retraction::NamingKey,
-    lends_key: false,
     door: Door::Token,
     encoding_at: None,
 };
@@ -116,8 +116,7 @@ pub(crate) const TOKEN_MOVES: crate::door::Moves = crate::door::Moves::Listener(
 
 /// Declare a token on `keyexpr` of `session`, as its door does ([`TOKEN_FACTS`]), for a composite
 /// that keeps the token's row itself, on the links of `links` (the composite's set, `Any` for
-/// none). Answers the row, which its owner retracts on the session's engine. `existing` is the
-/// caller's own key when it is already a declaration, which is shared rather than declared again.
+/// none). Answers the row, which its owner retracts on the session's engine.
 #[cfg(any(
     feature = "advanced",
     all(test, feature = "peer", feature = "link-tcp")
@@ -125,17 +124,13 @@ pub(crate) const TOKEN_MOVES: crate::door::Moves = crate::door::Moves::Listener(
 pub(crate) fn declare_token(
     session: crate::write_filter::PicoSession<'_>,
     keyexpr: &str,
-    existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
     links: wz_session_core::link_restriction::EntityLinks,
 ) -> Result<wz_capi_port::EntityRow, ZResult> {
-    crate::door::declare_by(
+    crate::door::declare_part(
         &TOKEN_FACTS,
-        session.engine(),
-        session.handle.ext.entity_keys(),
-        Some(session.mode()),
+        session.parts(),
         keyexpr,
-        existing,
-        false,
+        None,
         crate::session::RowAsk::Listener(&mut Some(crate::session::Order::token(()))),
         links,
     )
@@ -229,9 +224,12 @@ crate::abi::impl_type_facts!(z_owned_liveliness_token_t, entity);
 
 crate::abi::retire_doors! {
     /// Retract a liveliness token, notifying subscribers (pico `z_liveliness_undeclare_token`).
-    /// Consumes the moved value.
+    /// Consumes the moved value. A gravestone is answered `Z_OK`, as pico's undeclaration
+    /// answers a token that holds nothing to retract
+    /// (`vendor/zenoh-pico/src/api/liveliness.c` @
+    /// `z_result_t _z_liveliness_token_clear(_z_liveliness_token_t *token) {`).
     z_liveliness_undeclare_token(z_moved_liveliness_token_t => z_owned_liveliness_token_t)
-        -> ZResult;
+        -> ZResult, vacant crate::result::Z_OK;
     /// Drop a liveliness token (pico `z_liveliness_token_drop`): the same path as its
     /// undeclaration. This UNDECLARES (see the module docs): upstream's `z_liveliness.c` never
     /// calls the explicit undeclare, so a drop that only freed memory would leave every
@@ -292,6 +290,44 @@ pub unsafe extern "C" fn z_liveliness_token_take(
         src.cast(),
         <z_owned_liveliness_token_t>::facts(),
     );
+}
+
+/// Take the token a loan names into `dst`, leaving the loaned block null (pico
+/// `z_liveliness_token_take_from_loaned`): no message is sent, the token's owner alone changes.
+/// zenoh-pico declares it (`vendor/zenoh-pico/include/zenoh-pico/api/liveliness.h` @
+/// `_Z_OWNED_FUNCTIONS_DEF(liveliness_token)`) and defines it in no build.
+///
+/// # Safety
+/// Each pointer is null or names a token's block, `dst`'s written whatever it held.
+#[no_mangle]
+pub unsafe extern "C" fn z_liveliness_token_take_from_loaned(
+    dst: *mut z_owned_liveliness_token_t,
+    src: *mut z_loaned_liveliness_token_t,
+) -> ZResult {
+    let size = usize::from(<z_owned_liveliness_token_t>::facts().size);
+    // SAFETY: the caller's: the loaned form is the owned one's block.
+    unsafe { crate::abi::take_loaned(dst.cast(), src.cast(), size) }
+}
+
+/// Refuse a second owner of a token (pico `z_liveliness_token_clone`): `ZEXT_ERR_UNSUPPORTED`,
+/// `dst` left null; `Z_ERR_NULL` for a null pointer. A token has one owner, whose drop is its
+/// undeclaration, so of two the first to go would end the token under the other. zenoh-pico
+/// declares the function with the family's and defines it in no build, and neither its `z_clone` nor
+/// zenoh's token has one.
+///
+/// # Safety
+/// Each pointer is null or names a token's block, `dst`'s written whatever it held.
+#[no_mangle]
+pub unsafe extern "C" fn z_liveliness_token_clone(
+    dst: *mut z_owned_liveliness_token_t,
+    src: *const z_loaned_liveliness_token_t,
+) -> ZResult {
+    // SAFETY: the caller's; a null block is left alone.
+    unsafe { z_internal_liveliness_token_null(dst) };
+    if dst.is_null() || src.is_null() {
+        return Z_ERR_NULL;
+    }
+    ZEXT_ERR_UNSUPPORTED
 }
 
 /// Declare a subscriber on liveliness tokens intersecting `keyexpr` (pico
@@ -358,21 +394,24 @@ pub(crate) static LIVELINESS_SUBSCRIBER: crate::door::DeclareRow = crate::door::
 ///
 /// # Safety
 /// `callback` is a valid moved sample closure; `options` null or liveliness subscriber options.
-pub(crate) unsafe fn liveliness_subscriber_order(
+pub(crate) unsafe fn liveliness_subscriber_order<'p>(
     callback: *mut c_void,
     options: *const c_void,
     _engine: &EngineHold,
     then: Option<wz_capi_port::LetGo>,
-) -> Result<crate::session::Order, crate::locality::FieldRefusal> {
+    place: crate::door::OrderPlace<'p>,
+) -> Result<crate::door::OrderWritten<'p>, crate::locality::FieldRefusal> {
     // SAFETY: the caller's.
     let closure = unsafe { crate::pubsub::adopt_sample_closure(callback.cast()) };
     let options = options.cast::<z_liveliness_subscriber_options_t>();
     // SAFETY: the caller's: null or liveliness subscriber options.
     let history = !options.is_null() && unsafe { (*options).history };
-    Ok(crate::session::Order::liveliness_subscriber(
-        history,
-        liveliness_sink(closure, then),
-    ))
+    Ok(
+        place.write(Some(crate::session::Order::liveliness_subscriber(
+            history,
+            liveliness_sink(closure, then),
+        ))),
+    )
 }
 
 /// A liveliness subscriber's facts. R2959 — pico declares the WHOLE key for a liveliness
@@ -387,7 +426,6 @@ pub(crate) unsafe fn liveliness_subscriber_order(
 pub(crate) const LIVELINESS_SUBSCRIBER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::LivelinessSubscriber,
     retraction: crate::door::Retraction::ById,
-    lends_key: true,
     door: Door::Entity,
     encoding_at: None,
 };
@@ -405,14 +443,12 @@ pub(crate) const LIVELINESS_SUBSCRIBER_MOVES: crate::door::Moves =
 /// callback, which drops the closure.
 ///
 /// # Safety
-/// `existing` is the caller's own key when it is already a declaration; `closure` is counted in
-/// no owner (`CClosure::uncounted`).
+/// `closure` is counted in no owner (`CClosure::uncounted`).
 #[cfg(feature = "advanced")]
 pub(crate) unsafe fn declare_liveliness_subscriber_in(
     engine: &EngineHold,
     keys: crate::session_ext::EntityKeys,
     keyexpr: &str,
-    existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
     closure: crate::pubsub::CClosure,
     history: bool,
     session: Option<wz_capi_port::LetGo>,
@@ -420,14 +456,15 @@ pub(crate) unsafe fn declare_liveliness_subscriber_in(
     // The row holds the closure; a refusal drops the sink, which lets the closure go, and the
     // session's hold after it.
     let sink = liveliness_sink(closure, session);
-    crate::door::declare_by(
+    crate::door::declare_part(
         &LIVELINESS_SUBSCRIBER_FACTS,
-        engine,
-        keys,
-        None,
+        crate::door::PartsOf {
+            engine,
+            keys,
+            role: None,
+        },
         keyexpr,
-        existing,
-        false,
+        None,
         crate::session::RowAsk::Listener(&mut Some(crate::session::Order::liveliness_subscriber(
             history, sink,
         ))),
@@ -554,6 +591,10 @@ pub unsafe extern "C" fn z_liveliness_get_options_default(
 /// `z_owned_closure_reply_t` and the same `crate::get::reply_callback` marshal that
 /// `z_get` uses, rather than a parallel one.
 ///
+/// A node that is no router tells its tokens only where its own session's `interest-answer`
+/// policy is on; off, as by default and as zenoh-pico's, it answers nothing and the get ends at its
+/// timeout with no reply of it.
+///
 /// Consumes the moved closure on EVERY path (pico's contract), and because the
 /// C `drop(context)` IS the completion signal, an early error correctly reports
 /// "this snapshot is over".
@@ -564,8 +605,8 @@ pub unsafe extern "C" fn z_liveliness_get_options_default(
 /// the get's place as its owner across the fan so a leg that answers and
 /// finalises early cannot complete the get while later legs are still being
 /// issued — the discipline of [`crate::get`]'s fan, which this one is. The
-/// place is one of the session's pending liveliness gets
-/// (`MAX_PENDING_LIVELINESS_GETS`), refused with `_Z_ERR_SYSTEM_OUT_OF_MEMORY`
+/// place is one of the session's pending gets
+/// (`MAX_PENDING_QUERIES`), refused with `_Z_ERR_SYSTEM_OUT_OF_MEMORY`
 /// when every one is held.
 #[cfg(feature = "liveliness-get")]
 #[no_mangle]
@@ -739,6 +780,67 @@ mod tests {
         assert!(owned.drop.is_none(), "the caller's closure was taken");
     }
 
+    /// A token's block whose handle names no declaration: no test below lets it go.
+    fn standing() -> z_owned_liveliness_token_t {
+        z_owned_liveliness_token_t {
+            handle: core::ptr::NonNull::<u64>::dangling().as_ptr().cast(),
+            _pad: [core::ptr::null_mut(); 2],
+        }
+    }
+
+    /// A token taken from its loan is its new owner's and the loaned block is null; a null pointer
+    /// takes nothing and leaves `dst` null. Turned red by a take that copies and keeps
+    /// (`crate::abi::take_loaned`).
+    #[test]
+    fn a_token_taken_from_its_loan_leaves_the_loan_null() {
+        let mut source = standing();
+        let handle = source.handle;
+        let mut taken = z_owned_liveliness_token_t {
+            handle: core::ptr::null_mut(),
+            _pad: [core::ptr::null_mut(); 2],
+        };
+        // SAFETY: both blocks are this frame's, and neither is let go of.
+        unsafe {
+            let code = z_liveliness_token_take_from_loaned(
+                &mut taken,
+                z_liveliness_token_loan_mut(&mut source),
+            );
+            assert_eq!(code, Z_OK);
+            assert_eq!(taken.handle, handle);
+            assert!(!z_internal_liveliness_token_check(&source));
+            assert_eq!(
+                z_liveliness_token_take_from_loaned(&mut taken, core::ptr::null_mut()),
+                Z_ERR_NULL
+            );
+            assert!(!z_internal_liveliness_token_check(&taken));
+        }
+    }
+
+    /// A token has one owner: a clone is refused by name with `dst` null, and the token it was
+    /// asked of stands. Turned red by a clone that answers `Z_OK` or writes the handle into `dst`.
+    #[test]
+    fn a_token_refuses_a_second_owner() {
+        let source = standing();
+        let mut copy = standing();
+        // SAFETY: both blocks are this frame's, and neither is let go of.
+        unsafe {
+            assert_eq!(
+                z_liveliness_token_clone(&mut copy, z_liveliness_token_loan(&source)),
+                ZEXT_ERR_UNSUPPORTED
+            );
+            assert!(!z_internal_liveliness_token_check(&copy));
+            assert!(z_internal_liveliness_token_check(&source));
+            assert_eq!(
+                z_liveliness_token_clone(&mut copy, core::ptr::null()),
+                Z_ERR_NULL
+            );
+            assert_eq!(
+                z_liveliness_token_clone(core::ptr::null_mut(), z_liveliness_token_loan(&source)),
+                Z_ERR_NULL
+            );
+        }
+    }
+
     /// A token's door declares its whole key by one request: the token's record holds the
     /// declaration by the hold the engine's key step took, which is the declaration's one count
     /// while the token stands, and a hold the program takes of the same key is the second.
@@ -768,7 +870,6 @@ mod tests {
         let token = declare_token(
             crate::write_filter::PicoSession::of(handle),
             "demo/tok/*",
-            None,
             wz_session_core::link_restriction::EntityLinks::ANY,
         )
         .expect("declared");

@@ -1339,7 +1339,7 @@ fn a_new_source_takes_the_row_of_the_idle_one_met_longest_ago() {
     let delivered = Arc::new(Mutex::new(Vec::<u32>::new()));
     let d = Arc::clone(&delivered);
     let mut state = machine(
-        Box::new(move |s: Sample| d.lock().unwrap().push(s.source_info.unwrap().eid)),
+        Box::new(move |s: Sample| d.lock().unwrap().push(s.source_info.unwrap().eid())),
         MissHandlers::default(),
         true,
         0,
@@ -1382,6 +1382,31 @@ fn a_new_source_takes_the_row_of_the_idle_one_met_longest_ago() {
     );
 }
 
+/// While a get of every publisher's history is out, a source something of which was delivered keeps
+/// its row, idle as it is: forgotten, that get's replies would hand its history on once more. The
+/// CONTROL is the same table once the history is in. Turned red by a row given to a new source
+/// while the history is out.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_delivered_source_keeps_its_row_while_every_history_is_asked_for() {
+    let rows = u32::try_from(caps::MAX_ADVANCED_SOURCES).expect("a table of a u32 of rows");
+    let mut state = silent(true);
+    for eid in 0..rows {
+        put(&mut state, src(&[0x02], eid), source_at(Some(0)));
+    }
+    state.open_global_history_slot();
+    assert!(state
+        .handle_recovered(&from_publisher(rows, 0, vec![0]).record(), NOW)
+        .is_none());
+    assert!(!has(&state, &src(&[0x02], rows)));
+    assert!((0..rows).all(|eid| has(&state, &src(&[0x02], eid))));
+    state.finish_history();
+    assert!(state
+        .handle_recovered(&from_publisher(rows, 1, vec![0]).record(), NOW)
+        .is_none());
+    assert!(has(&state, &src(&[0x02], rows)), "CONTROL");
+}
+
 /// A gap's samples are held in the subscriber's ring until one finds no room; then what the
 /// source holds goes on first, in order, with the hole given up reported, and then that sample:
 /// the ring's bound gives up the wait and never a sample or its order.
@@ -1398,7 +1423,7 @@ fn a_gap_sample_the_ring_has_no_room_for_goes_on_after_what_is_held() {
     let misses = Arc::new(Mutex::new(Vec::new()));
     let d = Arc::clone(&delivered);
     let mut state = machine(
-        Box::new(move |s: Sample| d.lock().unwrap().push(s.source_info.unwrap().sn)),
+        Box::new(move |s: Sample| d.lock().unwrap().push(s.source_info.unwrap().sn())),
         recording_miss_handlers(Arc::clone(&misses)),
         true,
         0,
@@ -1841,7 +1866,7 @@ unsafe fn over_lent<'p>(
         )
     };
     state.on_sample = OnSample::boxed_mut(owned_samples(Box::new(move |s: Sample| {
-        d.lock().unwrap().push(s.source_info.unwrap().sn)
+        d.lock().unwrap().push(s.source_info.unwrap().sn())
     })));
     state.miss_handlers = recording_miss_handlers(Arc::clone(misses));
     state
@@ -1989,7 +2014,7 @@ fn a_recovered_reply_in_order_goes_on_where_it_lies_while_the_ring_is_full() {
     state.on_sample = OnSample::boxed_mut(owned_samples(Box::new(move |s: Sample| {
         into.lock()
             .unwrap()
-            .push((s.source_info.unwrap().sn, s.payload.as_slice().to_vec()))
+            .push((s.source_info.unwrap().sn(), s.payload.as_slice().to_vec()))
     })));
     let sns = || {
         seen.lock()

@@ -1,0 +1,18 @@
+{
+  "format": "sce-name-table",
+  "v": 1,
+  "machine": "clock_quality",
+  "source_hash": "490f02bfa8cc06c553c21f295a83b820593ed2cc560ce5f43f1bef940795b472",
+  "states": [
+    "Unsynchronized",
+    "Synchronized",
+    "Holdover",
+    "FreeRunning"
+  ],
+  "events": [
+    "holdover.expired",
+    "sync.acquired",
+    "sync.lost",
+    ""
+  ]
+}

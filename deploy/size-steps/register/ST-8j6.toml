@@ -11,7 +11,8 @@ owner = "one-owner"
 # RAM 0. The estimate holds for nostd alone. It is stack bought with code: the reading answered in
 # place, the room's place counted at the open, and the zeros written over it. nostd is owed 96 over
 # ST-8j4 to ST-8j6, the 16 of the first two among them, before the three are judged complete.
-# The frames of the image it is built for are not read yet: the 2,688 of the note is a sum.
+# On main since 0db17f6ad93. Read there, the deepest place of session 1's open on one thread is the
+# reading of the config document and no longer the open's own stages.
 estimate = [0, 160]
 deletes = [
     "the reading's answer, the endpoints, the engine's input and the links' parts in place_in's frame",

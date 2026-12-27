@@ -136,7 +136,7 @@ pub fn store_reasons(
 /// directory.
 pub fn upstream_texts(root: &Corpus, shown: &str) -> Result<Vec<(String, String)>, InputError> {
     let mut texts = Vec::new();
-    for (path, entry) in root.entries() {
+    for (path, entry) in root.entries_in(&["**/*.rs"]) {
         if !entry.is_blob() || !path.ends_with(".rs") || py::basename(path) == ".rs" {
             continue;
         }

@@ -12,7 +12,6 @@
 use crate::entity_handle::{entity_of, EntityHandle};
 pub use crate::link_slots::zext_link_set_t;
 use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_NULL, Z_ERR_TRANSPORT_TX_FAILED, Z_OK};
-use crate::session::EngineHold;
 use crate::sized::{Out, SizedOut};
 
 /// A liveliness token's phase, as `zext_liveliness_token_get_state` writes it. A later release may add
@@ -86,12 +85,16 @@ const UNTOLD: zext_liveliness_token_state_t = zext_liveliness_token_state_t {
 /// where the token stands. Owed somewhere is opening, whatever is told elsewhere; told nowhere and
 /// owed nowhere is pending.
 fn token_state_of(state: wz_capi_port::TokenState) -> zext_liveliness_token_state_t {
+    // Both answers are made and one is taken, so the phase costs the read no branch.
+    let unowed = if (state.told != 0) | state.told_unnamed {
+        ZEXT_TOKEN_ACTIVE
+    } else {
+        ZEXT_TOKEN_PENDING
+    };
     let phase = if state.owed {
         ZEXT_TOKEN_OPENING
-    } else if state.told == 0 && !state.told_unnamed {
-        ZEXT_TOKEN_PENDING
     } else {
-        ZEXT_TOKEN_ACTIVE
+        unowed
     };
     zext_liveliness_token_state_t {
         phase,
@@ -123,22 +126,31 @@ unsafe fn token_state(
     let Some(token) = token else {
         return Z_ERR_NULL;
     };
-    let engine = token.engine();
-    let state = match engine.as_ref().map(EngineHold::as_ref) {
-        Some(engine) if !wz_capi_port::SessionApi::is_closed(engine) => {
-            match wz_capi_port::SessionApi::token_state(engine, token.row()) {
-                Some(state) => token_state_of(state),
-                None if engine.is_in_program_call() => return Z_ERR_TRANSPORT_TX_FAILED,
-                None => return ZEXT_ERR_UNSUPPORTED,
-            }
-        }
+    let row = token.row();
+    // An engine that answers nothing is asked why only then: a session that answers stands.
+    // SAFETY: the engine reads its tables and its links, and calls nothing.
+    let read = unsafe {
+        token.read_engine(|engine| {
+            wz_capi_port::SessionApi::token_state(engine, row).ok_or_else(|| {
+                if engine.is_in_program_call() {
+                    Some(Z_ERR_TRANSPORT_TX_FAILED)
+                } else if wz_capi_port::SessionApi::is_closed(engine) {
+                    None
+                } else {
+                    Some(ZEXT_ERR_UNSUPPORTED)
+                }
+            })
+        })
+    };
+    match read {
+        Some(Ok(state)) => out.put_in_line(|| token_state_of(state)),
+        Some(Err(Some(code))) => return code,
         // A session gone is one closed before it.
-        _ => zext_liveliness_token_state_t {
+        Some(Err(true)) | None => out.put(&zext_liveliness_token_state_t {
             phase: ZEXT_TOKEN_CLOSED,
             ..UNTOLD
-        },
-    };
-    out.put(&state);
+        }),
+    }
     Z_OK
 }
 
@@ -304,7 +316,7 @@ mod tests {
         /// token is active on its connect row's slot; and once the
         /// listener's session is closed its token reads closed. Turned red by a link counted that
         /// the token's set does not admit, a token read active before its link's replay reached it
-        /// (`Replay::has_told`), or a closed session read as a refusal.
+        /// (`StandingToken::told`), or a closed session read as a refusal.
         #[test]
         fn a_token_is_pending_until_a_link_it_may_use_tells_its_peer() {
             let world = World::new();

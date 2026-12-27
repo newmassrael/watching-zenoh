@@ -75,6 +75,9 @@
 
 #![cfg_attr(not(test), no_std)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 extern crate alloc;
 
 use alloc::string::{String, ToString};
@@ -409,9 +412,7 @@ impl core::fmt::Display for Zid {
     /// that holds it, so it is rendered here from the same `le16` input, and a
     /// test in `wz-runtime-tokio` pins the two equal.
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let id = u128::from_le_bytes(self.le16());
-        let s = format!("{id:02x}");
-        f.write_str(s.strip_prefix('0').unwrap_or(s.as_str()))
+        write!(f, "{:x}", u128::from_le_bytes(self.le16()))
     }
 }
 
@@ -1036,6 +1037,22 @@ impl LinkstateNetwork {
     /// signature-stable default for a node that does not announce locators).
     pub fn set_self_locators(&mut self, locators: Vec<String>) {
         self.graph[self.idx].locators = (!locators.is_empty()).then_some(locators);
+    }
+
+    /// Number self's next entry after `last`, the last its node was told under by another speaker
+    /// for it: a neighbour takes no entry numbered before the one it holds. Nothing is written where
+    /// the entry is numbered so far already, as a write of the graph moves
+    /// [`Self::route_version`] and every route kept goes with it.
+    pub fn number_after(&mut self, last: u64) {
+        if self.graph[self.idx].sn < last {
+            self.graph[self.idx].sn = last;
+        }
+    }
+
+    /// Number self's entry anew where nothing of it changed: a neighbour that was told it with less
+    /// than it holds ([`Self::build_new_link_bootstrap`]) reads one that says more only as newer.
+    pub fn renumber(&mut self) {
+        self.graph[self.idx].sn += 1;
     }
 
     /// The nodes of this net that advertise themselves as region gateways,
@@ -1770,10 +1787,25 @@ impl LinkstateNetwork {
     /// pin's bootstrap "carries none" and registered that as a divergence: the
     /// pin's own send overwrites the bootstrap's locator choice with the gate,
     /// so it carries them exactly as wz's full list does.
+    ///
+    /// Without `own_links` a peer's `Gossip` leaves self's links out: a new gateway is linked that
+    /// `new_link` is not to be told of yet.
     pub fn build_new_link_bootstrap(
         &self,
         new_link: LinkId,
+        own_links: bool,
     ) -> Result<LinkstateListOwned, CodecError> {
+        if self.object == NetObject::Gossip && !own_links {
+            let others = if self.is_single_hop_gossip() {
+                Details::ZidOnly
+            } else {
+                Details::Full
+            };
+            return into_list(self.graph.node_indices().map(|idx| {
+                let own = idx == self.idx;
+                self.make_link_state(idx, if own { Details::ZidOnly } else { others })
+            }));
+        }
         if self.is_single_hop_gossip() {
             let to_gateway = self
                 .links
@@ -1872,6 +1904,15 @@ impl LinkstateNetwork {
         }
         entries.push(self.make_link_state(self.idx, Details::LinksOnly));
         into_list(entries)
+    }
+
+    /// [`Self::build_link_added_delta`] without self's links, for a link that is not to be told them
+    /// yet.
+    pub fn build_neighbour_delta(&self, neighbour: &Zid) -> Result<LinkstateListOwned, CodecError> {
+        into_list(
+            self.get_idx(neighbour)
+                .map(|idx| self.make_link_state(idx, Details::ZidOnly)),
+        )
     }
 
     /// R2893 (open-debt item 751, rule 8d) — what self's EXISTING links are
@@ -3038,6 +3079,20 @@ mod tests {
         assert!(net.get_idx(&zid(0x08)).is_some(), "B remains a graph node");
     }
 
+    /// The next entry is numbered after what another speaker told, and a number that is no news
+    /// moves no route. Turned red by a graph written for a number it holds, or by one set back.
+    #[test]
+    fn a_number_that_is_no_news_moves_no_route() {
+        let mut net = LinkstateNetwork::new(zid(0x01), WhatAmI::Peer);
+        net.number_after(5);
+        assert_eq!(net.graph[net.idx].sn, 5);
+        let before = net.route_version();
+        net.number_after(5);
+        net.number_after(3);
+        assert_eq!(net.route_version(), before);
+        assert_eq!(net.graph[net.idx].sn, 5, "nor is it set back");
+    }
+
     /// R2908 — `route_version` moves on every change a route reads and on no
     /// read. Each step names the input it changes, so a field that stops
     /// being counted reds the step that changes it.
@@ -3219,6 +3274,22 @@ mod tests {
         assert_eq!(node.whatami, Some(WhatAmI::Peer));
         // the source link learned psid 10 -> 0xAA.
         assert_eq!(net.get_link(link).unwrap().get_zid(10), Some(&zid(0xAA)));
+    }
+
+    /// Self's next entry is numbered after what another speaker for its node told, and a number the
+    /// graph is past already changes nothing. Turned red by `number_after` writing the number
+    /// whatever self's is.
+    #[test]
+    fn selfs_entries_go_on_after_what_another_speaker_told() {
+        let zid = |b: u8| Zid::from_slice(&[b; 4]);
+        let mut net = LinkstateNetwork::new(zid(1), WhatAmI::Peer);
+        let own = |net: &LinkstateNetwork| net.graph[net.idx].sn;
+        net.number_after(7);
+        assert_eq!(own(&net), 7);
+        net.add_link(zid(2), WhatAmI::Peer);
+        assert_eq!(own(&net), 8, "the next is after it");
+        net.number_after(3);
+        assert_eq!(own(&net), 8, "CONTROL: a lower number changes nothing");
     }
 
     #[test]
@@ -3649,7 +3720,7 @@ mod tests {
         );
         network.ensure_node(near); // `near` has announced itself; `quiet` has not
         let bootstrap = network
-            .build_new_link_bootstrap(quiet_link)
+            .build_new_link_bootstrap(quiet_link, true)
             .expect("within the bound");
         assert_eq!(bootstrap.link_states.len(), 1, "announced neighbours only");
         let entry = &bootstrap.link_states[0];
@@ -3680,7 +3751,7 @@ mod tests {
             "the Gossip graph adds the neighbour"
         );
         assert!(gossip
-            .build_new_link_bootstrap(gossip_link)
+            .build_new_link_bootstrap(gossip_link, true)
             .expect("within the bound")
             .link_states
             .iter()
@@ -3785,12 +3856,12 @@ mod tests {
         };
         let to_gateway = links_of(
             &gossip
-                .build_new_link_bootstrap(to_router)
+                .build_new_link_bootstrap(to_router, true)
                 .expect("within the bound"),
         );
         let to_sibling = links_of(
             &gossip
-                .build_new_link_bootstrap(to_peer)
+                .build_new_link_bootstrap(to_peer, true)
                 .expect("within the bound"),
         );
         assert_eq!(to_gateway.len(), 3, "every node, to a gateway");

@@ -44,6 +44,7 @@
 //! of `z_open(listen)`, and the accept loop races a cancellable shutdown.
 
 use core::ffi::c_void;
+use core::hint::cold_path;
 
 use wz_session_core::session_zid::SessionZid;
 
@@ -52,6 +53,8 @@ use crate::config::{
     ConfigState, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY,
     Z_CONFIG_SESSION_ZID_KEY,
 };
+use crate::config_policy::OpenPolicy;
+#[cfg(test)]
 use crate::config_policy::PolicyStatements;
 use crate::endpoint::Side;
 use crate::ffi::guarded;
@@ -74,7 +77,7 @@ use crate::result::{
 use wz_capi_coop::open_source::RowText;
 use wz_capi_coop::CoopConfig;
 #[cfg(not(feature = "multi-thread"))]
-use wz_capi_coop::{ReadTook, TransportHeld};
+use wz_capi_coop::ReadTook;
 use wz_capi_port::BatchStep;
 #[cfg(feature = "multi-thread")]
 use wz_capi_port::ReadTaskStartRefused;
@@ -196,6 +199,10 @@ pub(crate) struct ReadEndpoints<'cfg> {
     /// The codes of the first and of the last connect locator the reading refuses, in the order
     /// pico's open walks them.
     refused: Option<(ZResult, ZResult)>,
+    /// Whether the config names an endpoint and every one it names is a `tcp/` one the reading takes,
+    /// which the program's transport carries: no locator is then read again to be judged for it.
+    #[cfg(feature = "app-transport")]
+    all_tcp: bool,
 }
 
 impl<'cfg> ReadEndpoints<'cfg> {
@@ -226,6 +233,8 @@ impl<'cfg> ReadEndpoints<'cfg> {
             #[cfg(not(feature = "multi-thread"))]
             read_wait: Default::default(),
             refused: None,
+            #[cfg(feature = "app-transport")]
+            all_tcp: false,
         }
     }
 
@@ -238,6 +247,9 @@ impl<'cfg> ReadEndpoints<'cfg> {
         let listens = open.listen_each();
         #[cfg(not(feature = "listen-set"))]
         let listens = open.listen.into_iter();
+        // An address not read here, a group's or a client build's, is none known to be `tcp/`.
+        #[cfg(feature = "app-transport")]
+        let mut all_tcp = open.listen.is_none() || (cfg!(feature = "peer") && !open.joins_group());
         for (at, endpoint) in listens.enumerate() {
             // A client build links no reading of a listener.
             if !cfg!(feature = "peer") {
@@ -249,6 +261,10 @@ impl<'cfg> ReadEndpoints<'cfg> {
             }
             match crate::endpoint::checked(endpoint, open.listen_side(port_zero)) {
                 Ok(taken) => {
+                    #[cfg(feature = "app-transport")]
+                    {
+                        all_tcp &= taken.tcp;
+                    }
                     // An address past the build's rows has no view: `read_open` refuses the list.
                     let _ = self.listens.push(taken.row);
                     #[cfg(feature = "listen-set")]
@@ -265,6 +281,10 @@ impl<'cfg> ReadEndpoints<'cfg> {
         for endpoint in open.connect.iter() {
             match crate::endpoint::checked(endpoint, side) {
                 Ok(taken) => {
+                    #[cfg(feature = "app-transport")]
+                    {
+                        all_tcp &= taken.tcp;
+                    }
                     // A dial past the region's rows has no view; the count holds it, to be refused.
                     let _ = self.dials.push(taken.row);
                     self.dialled = self.dialled.and([taken.row.written()]);
@@ -276,6 +296,13 @@ impl<'cfg> ReadEndpoints<'cfg> {
                     self.refused = Some((first, code));
                 }
             }
+        }
+        #[cfg(feature = "app-transport")]
+        {
+            self.all_tcp = all_tcp
+                && self.listen_refused.is_none()
+                && self.refused.is_none()
+                && (self.dialled.count != 0 || !self.listens.is_empty());
         }
     }
 
@@ -475,11 +502,11 @@ fn pico_reconnect(
 
 /// How often a session of this ABI sends a keepalive on an idle link, on either engine: pico's
 /// `Z_TRANSPORT_LEASE_EXPIRE_FACTOR` as the open's snapshot `limits` holds it
-/// (`PICO_KEEPALIVES_PER_LEASE`), dividing the adopted lease. The limit's domain starts at 1, so
+/// (`PICO_KEEPALIVES_PER_LEASE`). The limit's domain starts at 1, so
 /// no snapshot holds the factor of 0 that would divide by zero in pico's own task, and ends at
 /// `u32::MAX`, so the factor always fits.
 fn pico_keep_alive(limits: &SessionLimits) -> KeepAliveConf {
-    KeepAliveConf::pico(u32::try_from(limits.pico_keepalives_per_lease()).unwrap_or(u32::MAX))
+    KeepAliveConf::new(u32::try_from(limits.pico_keepalives_per_lease()).unwrap_or(u32::MAX))
 }
 
 /// How long one read step of the cooperative engine waits on its links, in milliseconds: pico's
@@ -597,26 +624,14 @@ const fn group_declarations(policy: &SessionPolicy) -> wz_capi_port::group::Grou
     wz_capi_port::group::GroupDeclarations::Entities
 }
 
-/// The policies and the session limits a session [`z_open`] opens from a config runs under: the
-/// one place this ABI decides them, resolved once and handed to the engine and to the session's
-/// handle. `policies` is what the config's doors stated (`ConfigState::policies`), written over
-/// the build's policies and the limits a session opens under ([`opening_limits`],
-/// [`PolicyStatements::compose_into`]); `Z_ERR_CONFIG_INVALID_VALUE` when the build refuses any of
-/// it. The doors check a change through this before they keep it, so they and the open cannot
-/// judge a config differently. Only the policies' doors, the scout and the tests resolve a config
-/// apart from an open, which composes in place through `resolve_open`.
-#[cfg(any(
-    test,
-    feature = "config-policy",
-    feature = "scout",
-    feature = "scout-mcu"
-))]
-pub(crate) fn resolve_snapshots(
-    policies: &PolicyStatements,
-) -> Result<(SessionPolicy, SessionLimits), ZResult> {
+/// The policies and the session limits a session [`z_open`] opens from a config runs under, of which
+/// `policies` is what the config's doors stated (`ConfigState::policies`), without what its
+/// limits key states over them ([`resolve_limits`]).
+#[cfg(test)]
+pub(crate) fn resolve_snapshots(policies: &PolicyStatements) -> (SessionPolicy, SessionLimits) {
     let mut limits = opening_limits();
-    let policy = compose_snapshots(policies, &mut limits)?;
-    Ok((policy, limits))
+    policies.write_limits(&mut limits);
+    (*policies.policy().get(), limits)
 }
 
 /// The upstream implementation this ABI stands in for: a session it opens starts from that
@@ -626,12 +641,16 @@ pub(crate) const STANDS_IN_FOR: Original = Original::ZenohPico;
 
 /// The policies a session of this ABI opens under before its config states any: zenoh-pico's own
 /// where the build states none, as no document reaches a build. The base a config's doors compose
-/// over ([`compose_snapshots`]) and the policy every region the build lays out when it is compiled
-/// is laid out under (`preset_shapes`), read in this one place so that a session whose config
-/// states no policy is of its region's shape.
+/// over (`crate::config_policy`) and the policy every region the build lays out when it is
+/// compiled is laid out under (`preset_shapes`), read in this one place so that a session whose
+/// config states no policy is of its region's shape.
 pub(crate) const fn opening_policy() -> SessionPolicy {
     SessionPolicy::of_original(STANDS_IN_FOR)
 }
+
+/// [`opening_policy`] where the image holds it: what an open whose config states no policy reads,
+/// so no frame of the open holds a copy.
+pub(crate) static OPENING_POLICY: SessionPolicy = opening_policy();
 
 /// [`opening_policy`] with `connect-joins-group` on, which a build with the capability allows:
 /// the policy a test opens under where a group it connects to is joined.
@@ -655,14 +674,12 @@ const _: () = assert!(
         || opening_policy().tx_expiry_keeps_session(),
     "a session of the pico ABI opens at zenoh-pico's own tx-expiry-keeps-session, `on`"
 );
+// zenoh-pico's own value here is a defect: cell `z_open 0 scene-foreign-cookie`.
 const _: () = assert!(
     HandshakeCookie::STATED
         || HandshakeCookie::own_allowance_stated(STANDS_IN_FOR)
-        || matches!(
-            opening_policy().handshake_cookie(),
-            HandshakeCookie::Unchecked
-        ),
-    "a session of the pico ABI opens at zenoh-pico's own handshake-cookie, `unchecked`"
+        || matches!(opening_policy().handshake_cookie(), HandshakeCookie::Drawn),
+    "a session of the pico ABI compares the cookie it drew for the link, `drawn`"
 );
 const _: () = assert!(
     AggregateFilterMatch::STATED
@@ -692,42 +709,29 @@ const _: () = assert!(
     "a session of the pico ABI opens at zenoh-pico's own entity-key-declaration, `zenoh-pico`"
 );
 
-/// The policies a session opens under ([`opening_policy`]) with `policies` written over them,
-/// returned, and the limits they state written over `limits` in place. The one composition the
-/// doors' check and the open share; on a refusal what was written is no resolution.
-fn compose_snapshots(
-    policies: &PolicyStatements,
-    limits: &mut SessionLimits,
-) -> Result<SessionPolicy, ZResult> {
-    let mut policy = opening_policy();
-    policies.compose_into(&mut policy, limits)?;
-    Ok(policy)
-}
-
-/// The snapshots `z_open` opens `cfg` under, its limits composed over `stated`, which an open
-/// hands as [`Stated::OPENING`]: the policies its doors state over the build's, returned, and the
-/// limits they state written over `stated`, as `compose_snapshots` composes both, and over them
-/// the counts its [`ZEXT_CONFIG_LIMITS_KEY`] states, which a build with `config-limits` reads, the
+/// The limits `z_open` opens `cfg` under, written over
+/// `stated`, which an open hands as [`Stated::OPENING`]: those its doors state and over them the
+/// counts its [`ZEXT_CONFIG_LIMITS_KEY`] states, which a build with `config-limits` reads, the
 /// held values an open is judged against the process pools by among them;
-/// `Z_ERR_CONFIG_INVALID_VALUE` when the build refuses any of it, and then what was written is no
-/// resolution, which the caller drops.
+/// `Z_ERR_CONFIG_INVALID_VALUE` when the build refuses any of those counts, and then what was
+/// written is no resolution, which the caller drops.
 ///
 /// Read by the open's reading ([`read_open`]), which holds it inline. The limits are written in
 /// place where the caller holds them, not returned and moved through each layer.
 ///
 /// [`Stated::OPENING`]: crate::config_limits::Stated::OPENING
 /// [`ZEXT_CONFIG_LIMITS_KEY`]: crate::config_limits::ZEXT_CONFIG_LIMITS_KEY
-pub(crate) fn resolve_open(
+pub(crate) fn resolve_limits(
     cfg: &ConfigState,
     stated: crate::config_limits::StatedAt<'_>,
-) -> Result<SessionPolicy, ZResult> {
-    let policy = compose_snapshots(&cfg.policies, stated.limits)?;
+) -> Result<(), ZResult> {
+    cfg.policies.write_limits(stated.limits);
     #[cfg(feature = "config-limits")]
     crate::config_limits::state_over(
         cfg.get(crate::config_limits::ZEXT_CONFIG_LIMITS_KEY),
         stated,
     )?;
-    Ok(policy)
+    Ok(())
 }
 
 /// The limits a session of this ABI opens under before its config states any: the build's own
@@ -765,35 +769,27 @@ mod opening_limits_tests {
     }
 }
 
-/// [`resolve_snapshots`] with where each value came from, which no door of this ABI reports: what
-/// the tests read the doors and the open against.
+/// What the doors of a config state of its session's policies and limits, with where each value came
+/// from, which no door of this ABI reports: what the tests read the doors and the open against.
 #[cfg(test)]
 pub(crate) fn resolve_policy(
     policies: &PolicyStatements,
 ) -> Result<wz_session_core::policy_document::Resolved, ZResult> {
-    policies.compose(opening_policy())
+    policies.compose()
 }
 
 /// The wire this ABI's sessions write where zenoh and zenoh-pico write an act apart: zenoh-pico's,
-/// which no configuration moves. Its session's queue is built in it (`pico_link_policy`).
+/// which no configuration moves.
 const PICO_WIRE_DIALECT: wz_session_core::wire_dialect::WireDialect =
     wz_session_core::wire_dialect::WireDialect::Pico;
 
 /// pico's transmit model and the width of the sequence numbers its handshake advertises, under
 /// `policy` and `limits`, the two snapshots of the open: what both engines' opens are given.
-/// The queue is built in this ABI's dialect, so a link's end says nothing to its peer, as
-/// zenoh-pico's close writes nothing on its transport. A session whose `close-tells-peers` is on,
-/// which only a build with the capability admits, tells the peer of each link with a Close as the
-/// link ends, as zenoh's close tells every link
-/// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
-/// `let msg: TransportMessage = Close {`); the rest of its wire stays zenoh-pico's.
 fn pico_link_policy(policy: &SessionPolicy, limits: &SessionLimits) -> (TxQueueConf, SnResolution) {
-    let mut queue = TxQueueConf::pico_of_snapshot_in(policy, limits, PICO_WIRE_DIALECT);
-    // A build whose domain of the policy is off alone reads a constant here and writes nothing.
-    if policy.close_tells_peers() {
-        queue.tells_its_end = true;
-    }
-    (queue, policy.sn_resolution())
+    (
+        TxQueueConf::pico_of_snapshot(policy, limits),
+        policy.sn_resolution(),
+    )
 }
 
 // --- ABI structs (session owned = pico rc `{ void* _val; void* _cnt }`) ----
@@ -1020,34 +1016,42 @@ pub(crate) type PicoLinks = wz_capi_coop::either_links::EitherLinks<HostLinks, A
 pub(crate) type PicoLinks = HostLinks;
 
 /// What a C session handle points at: the engine's session, behind the port, and what this ABI
-/// keeps per session itself (`docs/capi-pico-on-coop-engine.md`, decision D7).
+/// keeps per session itself (`docs/capi-pico-on-coop-engine.md`, decision D7). Laid out as declared
+/// (`repr(C)`): every call of the program's reads the drive, which lies in one line with the word
+/// that says whether the handle stands (`SessionPlace`).
+#[repr(C)]
 pub(crate) struct PicoSessionHandle {
     /// The session as the engine runs it, made by the engine (`into_drive`).
     pub(crate) drive: HeldDrive,
-    /// The session's role, clock, connectivity listeners and admin space.
-    pub(crate) ext: crate::session_ext::PicoSessionExt,
     /// The drive thread of a session the application drives (`zext_config_set_drive`); `None` for
     /// one the library drives. After `drive`, so the session is closed before the transport's
     /// binding goes.
     #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     pub(crate) drive_thread: Option<crate::drive_mode::DriveThread>,
+    /// The session's role, clock, connectivity listeners and admin space.
+    pub(crate) ext: crate::session_ext::PicoSessionExt,
+    /// The code the open's walk keeps of a connect locator its reading refused, which a refusal of
+    /// the session's links is answered over where a retry could change it ([`walk_answer`]).
+    passed_over: Option<ZResult>,
     /// Whether the start of a prepared session starts the library's read task, as its open would
     /// have (`zext_session_start`): written by the open before the session is handed out.
     #[cfg(all(feature = "open-declared", feature = "multi-thread"))]
     start_task_at_start: core::sync::atomic::AtomicBool,
-    /// The code the open's walk keeps of a connect locator its reading refused, which a refusal of
-    /// the session's links is answered over where a retry could change it ([`walk_answer`]).
-    passed_over: Option<ZResult>,
 }
 
 impl PicoSessionHandle {
+    /// The code `z_open` answers with where the engine refused the session's links for `refused`.
+    #[cfg(any(feature = "session-state", feature = "open-declared"))]
+    pub(crate) fn open_refusal(&self, refused: &wz_capi_coop::OpenError) -> ZResult {
+        walk_answer(self.passed_over, coop_open_refusal(refused))
+    }
+
     /// Make the handle of the session `drive` runs where it lies, at `at`, the handle written
     /// field by field so no part of it is a value on the open's stack: its pico-side state made
-    /// there first from `ext` (`PicoSessionExt::make_in`), and only then the drive moved in. A
+    /// there first from `ext` (`PicoSessionExt::make_in`), and then the drive moved in. A
     /// door that declares on it borrows the drive's engine and the role from here
-    /// (`crate::write_filter::PicoSession::of`), so the handle holds the engine once. A state
-    /// refused leaves nothing written and hands the drive back, for its caller to close in a frame
-    /// that does not lie on this one.
+    /// (`crate::write_filter::PicoSession::of`), so the handle holds the engine once. Nothing of it
+    /// is refused: its place and all its state keeps were taken with the session's memory.
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it.
@@ -1058,8 +1062,9 @@ impl PicoSessionHandle {
         #[cfg(any(feature = "multi-thread", feature = "config-drive"))] drive_thread: Option<
             crate::drive_mode::DriveThread,
         >,
+        #[cfg(all(feature = "open-declared", feature = "multi-thread"))] start_task_at_start: bool,
         passed_over: Option<ZResult>,
-    ) -> Result<(), (crate::session_ext::ExtRefused, HeldDrive)> {
+    ) {
         // Every field named, so a field added to the handle and not written here does not compile.
         let _every_field = |handle: &Self| {
             let Self {
@@ -1073,26 +1078,21 @@ impl PicoSessionHandle {
             } = handle;
         };
         let at = at.as_ptr();
-        // SAFETY: the caller's: the state is made at its field's pointer, refused with nothing
-        // written; then each other field is written once through a pointer to it.
+        // SAFETY: the caller's: the state is made at its field's pointer, then each other field is
+        // written once through a pointer to it.
         unsafe {
-            if let Err(refused) = crate::session_ext::PicoSessionExt::make_in(
+            crate::session_ext::PicoSessionExt::make_in(
                 core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!((*at).ext)),
                 ext,
-                #[cfg(any(feature = "connectivity", wz_session_value))]
-                drive.engine_hold(),
-            ) {
-                return Err((refused, drive));
-            }
+            );
             core::ptr::addr_of_mut!((*at).drive).write(drive);
             #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
             core::ptr::addr_of_mut!((*at).drive_thread).write(drive_thread);
             #[cfg(all(feature = "open-declared", feature = "multi-thread"))]
             core::ptr::addr_of_mut!((*at).start_task_at_start)
-                .write(core::sync::atomic::AtomicBool::new(false));
+                .write(core::sync::atomic::AtomicBool::new(start_task_at_start));
             core::ptr::addr_of_mut!((*at).passed_over).write(passed_over);
         }
-        Ok(())
     }
 }
 
@@ -1175,9 +1175,15 @@ impl Told {
         }
     }
 
-    /// The code the declaration of this kind answers where nothing can be sent, the key declared
-    /// whole on the session where `whole`: `None` for a send it does not make.
-    const fn unsent(self, whole: bool) -> Option<ZResult> {
+    /// The code the declaration of this kind on the key `declared` keeps (`None` for a view)
+    /// answers where nothing can be sent on the session of `engine`: `None` for a send it does not
+    /// make.
+    pub(crate) fn unsent(
+        self,
+        declared: Option<&crate::keyexpr::DeclaredKeyexpr>,
+        engine: &Engine,
+    ) -> Option<ZResult> {
+        let whole = declared.is_some_and(|declared| declared.declared_whole_on(engine));
         match (self, whole) {
             (Self::Key, true) => None,
             (Self::Filter, true) => Some(Z_ERR_GENERIC),
@@ -1191,11 +1197,12 @@ impl Told {
 /// place, in that order: the session as [`session_of`] reads it, a closed one refused as
 /// `on_closed` says, then the key as [`crate::keyexpr::key_of`] reads it, then a declaration the
 /// session cannot tell its links
-/// (`wz_capi_coop::Session::declaration_unlinked`) refused as `told` says; and, in a build
+/// (`wz_capi_coop::Session::declaration_unlinked`) refused as `told` says, `None` where the
+/// session asks it under the declaration's own take (`KeyStated::needs_link`); and, in a build
 /// whose closed key set names an entity's set (`entity-link-table`), the set the entity is
 /// declared on: `entity` holds its kind (`None` for one the key set declares no row of) and the
 /// set its door stated, which a door that stated none finds replaced by the set its own row names
-/// ([`crate::link_table::EntitySets::entity_set`]). One body out of line every such door calls
+/// ([`crate::link_table::LinkSets::entity_set`]). One body out of line every such door calls
 /// once, so the reads, their order and their codes are not copied into each door, and an entity's
 /// set is read by this one way whatever door declares it.
 ///
@@ -1206,7 +1213,7 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
     zs: *const z_loaned_session_t,
     keyexpr: *const crate::abi::z_loaned_keyexpr_t,
     on_closed: OnClosed,
-    told: Told,
+    told: Option<Told>,
     #[cfg(feature = "entity-link-table")] entity: (
         Option<wz_session_core::key_gate::EntityKind>,
         &mut wz_session_core::link_restriction::LinkRestriction,
@@ -1216,22 +1223,28 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
     match shut_code(engine_held(handle)) {
         // The engine's refusal of a closed session answers such a door.
         Some(Z_ERR_SESSION_CLOSED) if matches!(on_closed, OnClosed::Declare) => {}
-        Some(code) => return Err(code),
+        Some(code) => {
+            cold_path();
+            return Err(code);
+        }
         None => {}
     }
     let key = crate::keyexpr::key_of(keyexpr)?;
-    let engine: &Engine = engine_held(handle);
-    if engine.declaration_unlinked() {
-        let whole = crate::keyexpr::declared_of(keyexpr)
-            .is_some_and(|declared| declared.declared_whole_on(engine));
-        if let Some(code) = told.unsent(whole) {
-            return Err(code);
+    if let Some(told) = told {
+        let engine: &Engine = engine_held(handle);
+        if engine.declaration_unlinked() {
+            if let Some(code) = told.unsent(crate::keyexpr::declared_of(keyexpr), engine) {
+                return Err(code);
+            }
         }
     }
     #[cfg(feature = "entity-link-table")]
     {
         let (kind, set) = entity;
-        *set = handle.ext.entity_sets.entity_set(kind, key, *set);
+        *set = handle
+            .ext
+            .link_sets
+            .entity_set(*set, || engine_held(handle).named_link_set(kind?, key));
     }
     Ok((handle, key))
 }
@@ -1296,6 +1309,10 @@ unsafe fn release_handle(val: *mut c_void) {
     // The handle is dropped where it lies, in the engine's arena, so the engine is held past it.
     let engine = engine_held(handle).clone();
     SessionPlace::let_go(val as *mut SessionPlace);
+    // The C contexts of the session's connectivity listeners are released no later than the session
+    // is, closed or not, which is when pico clears the session's listener maps.
+    #[cfg(feature = "connectivity")]
+    EngineHold::as_ref(&engine).close_face_watchers();
     drop(engine);
 }
 
@@ -1374,9 +1391,9 @@ pub(crate) fn engine_ref(handle: &PicoSessionHandle) -> &Engine {
 /// `options->auto_start_read_task` decides whether the session's read task runs
 /// from the open, as pico starts its executor only if it is set (default true);
 /// without it the session is connected or bound and reads nothing until
-/// `zp_start_read_task`; under `link-activation` `at-first-run` such a session
-/// opens its links at the task's first run instead, and is neither connected nor
-/// bound until then. With `admin-space`, `options->auto_start_admin_space`
+/// `zp_start_read_task`. Under `link-activation` `at-first-run` the open returns
+/// before the session's links, which the first step made of it begins: the read
+/// task's, or the program's. With `admin-space`, `options->auto_start_admin_space`
 /// starts the admin space once the session is open, and a start that fails
 /// drops the session and returns its error, as pico's `z_open` does
 /// (`vendor/zenoh-pico/src/api/api.c` @ `if (opts.auto_start_admin_space) {`).
@@ -1400,6 +1417,7 @@ pub unsafe extern "C" fn z_open(
                 options,
                 #[cfg(feature = "open-declared")]
                 false,
+                #[cfg(feature = "open-declared")]
                 None,
             ),
             Err(code) => code,
@@ -1415,26 +1433,27 @@ pub unsafe extern "C" fn z_open(
 /// (`zext_open`): the declarations each link's first replay then carries, and their
 /// undoing when the open fails after them. The cooperative engine's alone: the tokio engine opens
 /// no session held back (`docs/c-abi-engine-and-memory.md`, P5: its path of the C library goes).
+#[cfg(feature = "open-declared")]
 pub(crate) trait BeforeLinks {
-    /// Declare into `session`, made and not yet linked; anything but `Z_OK` has undone what it
-    /// declared.
+    /// Declare into the session of `handle`, which is prepared and whose engine the open makes once
+    /// this has answered. Anything but `Z_OK` ends the open, and what was declared before it stands
+    /// for [`Self::undo`].
     ///
     /// # Safety
-    /// `session` is the loan of the session the open made.
-    unsafe fn declare(&mut self, session: *const z_loaned_session_t) -> ZResult;
+    /// The engine `handle` names is prepared and not made, and nothing else reaches the session.
+    unsafe fn declare(&mut self, handle: &PicoSessionHandle) -> ZResult;
 
     /// Undo what [`Self::declare`] declared, the last first, before the open drops the session.
     ///
     /// # Safety
-    /// The session [`Self::declare`] declared into is still live.
+    /// The session [`Self::declare`] declared into is still live, its engine made.
     unsafe fn undo(&mut self);
 }
 
 /// The one call every door that opens a session makes: the session placed in `zs` in a frame of
 /// its own ([`place_session`]), which reads the config `of` lends once and has returned, the
-/// config's place given back, before the steps past the place (`open_placed`): what `before`
-/// declares into the session, then its links opened, so each link's first replay carries what it
-/// declared. A plan (`zs` null) ends at the session's memory, which gives none and refuses it.
+/// config's place given back, before the steps past the place (`open_placed`), which open its links.
+/// What `before` declares is in the session by then, so each link's first replay carries it. A plan (`zs` null) ends at the session's memory, which gives none and refuses it.
 ///
 /// The session is dialled over the sockets of the system the build runs on (`crate::coop_host`),
 /// and with `peer` it listens on the endpoint of its `listen` key as well, opened on this thread
@@ -1456,7 +1475,7 @@ unsafe fn open_of(
     of: OpenOf,
     options: *const z_open_options_t,
     #[cfg(feature = "open-declared")] start_later: bool,
-    before: Option<&mut dyn BeforeLinks>,
+    #[cfg(feature = "open-declared")] mut before: Option<&mut dyn BeforeLinks>,
 ) -> ZResult {
     match place_session(
         zs,
@@ -1464,8 +1483,15 @@ unsafe fn open_of(
         options,
         #[cfg(feature = "open-declared")]
         start_later,
+        #[cfg(feature = "open-declared")]
+        &mut before,
     ) {
-        Ok(opening) => open_placed(zs, opening, before),
+        Ok(opening) => open_placed(
+            zs,
+            opening,
+            #[cfg(feature = "open-declared")]
+            before,
+        ),
         Err(code) => code,
     }
 }
@@ -1484,11 +1510,12 @@ pub(crate) unsafe fn plan_open(of: OpenOf) -> ZResult {
         core::ptr::null(),
         #[cfg(feature = "open-declared")]
         false,
+        #[cfg(feature = "open-declared")]
         None,
     )
 }
 
-/// [`z_open`] with `before` run on the session before its links are opened, which wait for the
+/// [`z_open`] with `before` run on the session before its engine is made, its links to wait for the
 /// program's start where `start_later` says so (`zext_open`'s `ZEXT_OPEN_START_LATER`).
 ///
 /// # Safety
@@ -1598,7 +1625,7 @@ pub(crate) fn names_no_link(cfg: &ConfigState, open: &OpenConfig<'_>) -> bool {
         let _ = cfg;
         false
     };
-    open.connect.is_empty() && open.listen.is_none() && !rows
+    open.dials() == 0 && open.listen.is_none() && !rows
 }
 
 /// What [`read_open`] reads off a config: what `z_open` acts on once nothing in the config is
@@ -1608,7 +1635,7 @@ pub(crate) struct OpenReading<'r, 'cfg> {
     pub(crate) open: &'r OpenConfig<'cfg>,
     /// What the open listens on and dials, the locators as their rows hold them
     /// ([`judged_endpoints`]): none for one passed over, and none beside a group.
-    pub(crate) endpoints: &'r ReadEndpoints<'cfg>,
+    pub(crate) endpoints: &'r mut ReadEndpoints<'cfg>,
     /// The locator of the group the session joins as its one transport ([`group_opened`]).
     pub(crate) group: Option<&'cfg str>,
     /// How the open goes on past an endpoint it could not open ([`open_persistence`]).
@@ -1629,8 +1656,31 @@ pub(crate) struct OpenReading<'r, 'cfg> {
         feature = "transport-link-quic"
     ))]
     tls: SessionTls,
-    /// The policies the session runs under ([`resolve_open`]).
-    pub(crate) policy: SessionPolicy,
+    /// The policies the session runs under, composed where every later step reads them
+    /// (`crate::config_policy`).
+    pub(crate) policy: OpenPolicy,
+    /// What the config's tables state, or none where it states no table
+    /// (`ConfigState::states_tables`).
+    #[cfg(any(
+        feature = "key-wire-forms",
+        feature = "link-settings",
+        feature = "session-groups"
+    ))]
+    tables: Option<TablesAtOpen>,
+    /// How the session gossips, resolved for its role (`crate::gossip::policy_at_open`); `None`
+    /// for one that does not.
+    #[cfg(feature = "gossip")]
+    gossip: Option<wz_router_core::gossip::GossipPolicy>,
+}
+
+/// What the tables of a config state for its open, each admitted for the config's endpoints, its
+/// policies and its limits.
+#[cfg(any(
+    feature = "key-wire-forms",
+    feature = "link-settings",
+    feature = "session-groups"
+))]
+pub(crate) struct TablesAtOpen {
     /// The key ids every node shares that the config states, admitted for the key-wire form. Taken
     /// by the open, which hands them to the engine.
     #[cfg(feature = "key-wire-forms")]
@@ -1641,13 +1691,98 @@ pub(crate) struct OpenReading<'r, 'cfg> {
     #[cfg(feature = "link-settings")]
     link_settings: core::cell::Cell<wz_session_core::link_settings::LinkStatements>,
     /// The groups the session joins beyond the one its keys name, in the order of their slots
-    /// (`crate::session_groups::admit_at_open`).
+    /// (`crate::session_groups::admit_at_open`), which the reading admits last.
     #[cfg(feature = "session-groups")]
     groups: Vec<crate::session_groups::SessionGroup>,
-    /// How the session gossips, resolved for its role (`crate::gossip::policy_at_open`); `None`
-    /// for one that does not.
-    #[cfg(feature = "gossip")]
-    gossip: Option<wz_router_core::gossip::GossipPolicy>,
+}
+
+#[cfg(any(
+    feature = "key-wire-forms",
+    feature = "link-settings",
+    feature = "session-groups"
+))]
+impl TablesAtOpen {
+    /// The tables of `cfg`, but for the groups they join, admitted into `reading`. Never inlined:
+    /// the open of a config that states no table reads none of this.
+    #[inline(never)]
+    fn admit(
+        cfg: &ConfigState,
+        reading: &mut OpenReading<'_, '_>,
+        limits: &SessionLimits,
+    ) -> Result<(), OpenRefused> {
+        // Each is read by one of the tables, which a build may not have.
+        let _ = (cfg, limits);
+        reading.tables = Some(Self {
+            #[cfg(feature = "key-wire-forms")]
+            key_ids: core::cell::Cell::new(
+                crate::key_ids::admit_at_open(cfg, reading.policy.get(), limits)
+                    .map_err(OpenRefused::KeyIds)?,
+            ),
+            #[cfg(feature = "link-settings")]
+            link_settings: core::cell::Cell::new(
+                crate::link_settings::admit_at_open(cfg, reading.open)
+                    .map_err(OpenRefused::LinkSettings)?,
+            ),
+            #[cfg(feature = "session-groups")]
+            groups: Vec::new(),
+        });
+        Ok(())
+    }
+}
+
+/// Judge the key-wire form of the session `cfg` opens, and admit the tables the config states, but
+/// for the groups they join, into `reading`, which holds none where it states none.
+#[inline(always)]
+fn admit_tables(
+    cfg: &ConfigState,
+    reading: &mut OpenReading<'_, '_>,
+    limits: &SessionLimits,
+) -> Result<(), OpenRefused> {
+    // Read by the tables, which a build may not have.
+    let _ = limits;
+    #[cfg(not(feature = "key-wire-forms"))]
+    crate::key_ids::admit_at_open(cfg, reading.policy.get()).map_err(OpenRefused::KeyIds)?;
+    #[cfg(any(
+        feature = "key-wire-forms",
+        feature = "link-settings",
+        feature = "session-groups"
+    ))]
+    if cfg.states_tables() {
+        return TablesAtOpen::admit(cfg, reading, limits);
+    }
+    #[cfg(feature = "key-wire-forms")]
+    crate::key_ids::admit_none(reading.policy.get()).map_err(OpenRefused::KeyIds)?;
+    Ok(())
+}
+
+/// What the tables hand the open, each empty where the config states no table.
+impl OpenReading<'_, '_> {
+    /// The key ids, taken.
+    #[cfg(feature = "key-wire-forms")]
+    fn take_key_ids(&self) -> wz_session_core::shared_key_ids::KeyIdsAtOpen {
+        match &self.tables {
+            Some(tables) => tables.key_ids.take(),
+            None => Default::default(),
+        }
+    }
+
+    /// What the links state, taken.
+    #[cfg(feature = "link-settings")]
+    fn take_link_settings(&self) -> wz_session_core::link_settings::LinkStatements {
+        match &self.tables {
+            Some(tables) => tables.link_settings.take(),
+            None => Default::default(),
+        }
+    }
+
+    /// The groups the rows join.
+    #[cfg(feature = "session-groups")]
+    fn groups(&self) -> &[crate::session_groups::SessionGroup] {
+        match &self.tables {
+            Some(tables) => &tables.groups,
+            None => &[],
+        }
+    }
 }
 
 /// The step of [`read_open`] that refused a config, with the code `z_open` answers. `z_open`
@@ -1660,7 +1795,7 @@ pub(crate) enum OpenRefused {
     /// A stated id pico's reader cannot take ([`session_zid`]).
     Zid(ZResult),
     /// The program's transport the config is handed carries a locator it names no link of, or it
-    /// names none and would scout on the system's sockets (`crate::app_transport::refused_open`).
+    /// names none and would scout on the system's sockets (`crate::app_transport::carries`).
     #[cfg(feature = "app-transport")]
     NotCarried(ZResult),
     /// The document asks for the program's transport and the config is handed none
@@ -1675,7 +1810,7 @@ pub(crate) enum OpenRefused {
         feature = "transport-link-quic"
     ))]
     TlsMaterial(ZResult),
-    /// A policy or a limit the build refuses ([`resolve_open`]).
+    /// A limit the build refuses ([`resolve_limits`]).
     Resolution(ZResult),
     /// A zid to derive from the node's own address and no address to derive it from
     /// ([`NO_OWNED_ADDRESS`]).
@@ -1796,81 +1931,174 @@ fn key_set_refused(states_key_set: bool, policy: &SessionPolicy) -> Option<ZResu
     None
 }
 
-/// The open's reading of `cfg`: everything `z_open` refuses a config for, judged in the order
-/// `z_open` judges it, with nothing acted on (no pool reserved, no scout, no place taken, no link
-/// opened), and what the open acts on once the config is admitted. The limits are written over
-/// `stated` where the caller holds them ([`resolve_open`]), and the locators read into `endpoints`,
-/// which nothing was read into yet. `z_open` and the door that describes
-/// the open (`zext_config_get_device_requires`) read a config by this one body, so the door refuses
-/// what `z_open` refuses, with its code, in its order. Its answer is written whole at `place`, where
-/// the open keeps it, unless it refuses. Never inlined: its frame, the reading's iterators and the
-/// TLS material's on their way among it, has returned before the open's assembly runs under
-/// `place_session`'s.
-#[inline(never)]
-fn read_open_in<'r, 'cfg>(
-    cfg: &'cfg ConfigState,
-    open: &'r Result<OpenConfig<'cfg>, ZResult>,
-    endpoints: &'r mut ReadEndpoints<'cfg>,
-    mut stated: crate::config_limits::StatedAt<'_>,
-    place: &mut core::mem::MaybeUninit<OpenReading<'r, 'cfg>>,
-) -> Result<(), OpenRefused> {
-    let lent = match open {
-        Ok(open) => open,
-        Err(code) => return Err(OpenRefused::Mode(*code)),
+/// What `$read` answers, or the refusal `$refuse` makes of its error, returned. The refusal's arm is
+/// said cold, so that it lies behind the body: an open judges its config once, and a branch taken
+/// past a refusal in its way is one no predictor has seen.
+macro_rules! or_refuse {
+    ($read:expr, $refuse:expr $(,)?) => {
+        match $read {
+            Ok(read) => read,
+            Err(why) => {
+                cold_path();
+                return Err($refuse(why));
+            }
+        }
     };
-    let open = lent;
-    let zid = session_zid(open).map_err(OpenRefused::Zid)?;
+}
+
+impl<'r, 'cfg> OpenReading<'r, 'cfg> {
+    /// The reading of a config whose zid is read and which opens under `policy`, as
+    /// it stands before anything else is asked of it: the answers of a config that states nothing
+    /// [`read_asked`] has a question about ([`asks_at_open`]). It is made where it is to lie, and
+    /// what is asked after it is answered there, so no answer lies in a frame of the reading.
+    #[inline(always)]
+    fn unasked(
+        open: &'r OpenConfig<'cfg>,
+        endpoints: &'r mut ReadEndpoints<'cfg>,
+        zid: Option<SessionZid>,
+        policy: OpenPolicy,
+    ) -> Self {
+        Self {
+            open,
+            endpoints,
+            group: None,
+            persistence: OpenPersistence::UNREAD,
+            zid,
+            scouts: false,
+            passed_over: None,
+            #[cfg(any(
+                feature = "tls-mbedtls",
+                feature = "transport-link-tls",
+                feature = "transport-link-quic"
+            ))]
+            tls: crate::tls_config::unstated(policy.get().tls_empty_roots_refused()),
+            policy,
+            #[cfg(any(
+                feature = "key-wire-forms",
+                feature = "link-settings",
+                feature = "session-groups"
+            ))]
+            tables: None,
+            #[cfg(feature = "gossip")]
+            gossip: None,
+        }
+    }
+}
+
+/// Whether `cfg` states anything the open has a question about past its mode, its zid and its
+/// endpoints' own texts: everything [`read_asked`] could refuse, or answer other than
+/// [`OpenReading::unasked`] does. A client that dials `tcp/` endpoints and states no set, no group,
+/// no material and no policy those questions read has none, the key ids it states judged either way.
+/// Each is a word the config or the policy already holds, joined without a branch, so the open of
+/// such a config runs none of the questions.
+///
+/// A question added to [`read_asked`] is named here too:
+/// `tests::a_config_the_open_asks_nothing_of_is_answered_as_the_asking_body_answers_it` holds the
+/// two to one answer.
+#[cfg(feature = "app-transport")]
+#[inline(always)]
+fn asks_at_open(
+    cfg: &ConfigState,
+    open: &OpenConfig<'_>,
+    endpoints: &ReadEndpoints<'_>,
+    policy: &SessionPolicy,
+) -> bool {
+    !endpoints.all_tcp
+        | open.listen.is_some()
+        | (open.dial_whatami != WhatAmI::Client)
+        | cfg.states_beside_its_keys()
+        | asks_of_policy(policy)
+}
+
+/// A build without the program's transport asks every config: it reads no endpoint's scheme apart
+/// from its row.
+#[cfg(not(feature = "app-transport"))]
+#[inline(always)]
+fn asks_at_open(
+    _cfg: &ConfigState,
+    _open: &OpenConfig<'_>,
+    _endpoints: &ReadEndpoints<'_>,
+    _policy: &SessionPolicy,
+) -> bool {
+    true
+}
+
+/// Whether `policy` selects a value a question of [`read_asked`] reads of a config that states
+/// nothing else.
+#[cfg(feature = "app-transport")]
+#[inline(always)]
+const fn asks_of_policy(policy: &SessionPolicy) -> bool {
+    use wz_session_core::policy::{KeySet, ZidDerivation};
+    matches!(policy.key_set(), KeySet::Closed)
+        | matches!(policy.zid_derivation(), ZidDerivation::AddressPorts)
+}
+
+/// The questions [`read_open_in`] asks of a config between its endpoints and its persistence, in
+/// `z_open`'s order: what it refuses, and what its tables, its material and its role answer, written
+/// in `reading`, which holds the answers of a config that asks nothing ([`OpenReading::unasked`]).
+/// `resolved` is the resolution of its limits. Apart from the plain way, which a
+/// config that asks none of them ([`asks_at_open`]) takes past them.
+#[cfg_attr(feature = "app-transport", cold, inline(never))]
+#[cfg_attr(not(feature = "app-transport"), inline(always))]
+fn read_asked<'cfg>(
+    cfg: &'cfg ConfigState,
+    reading: &mut OpenReading<'_, 'cfg>,
+    resolved: Result<(), ZResult>,
+    limits: &SessionLimits,
+) -> Result<(), OpenRefused> {
+    let (open, policy) = (reading.open, reading.policy.get());
     let scouts = names_no_link(cfg, open);
+    reading.scouts = scouts;
     // A config that carries the program's transport opens on it every link no statement moves to
     // the system's sockets (`crate::link_settings`), so a locator of those the transport does not
     // carry, and an open that would scout on the system's sockets, are refused before anything
-    // else is read.
+    // else the reading refuses, the policies it has composed by now among it.
     #[cfg(feature = "app-transport")]
-    if cfg.transport.is_some() {
-        let rides = |locator: &&str| rides_transport(cfg, locator);
+    if cfg.transport.is_some() && !reading.endpoints.all_tcp {
+        let left = |locator: &str, listen: bool| {
+            rides_transport(cfg, locator) && !crate::app_transport::carries(locator, listen)
+        };
         // Every address of a listen list is one the transport carries or is refused.
         #[cfg(feature = "listen-set")]
-        let carried_listen = open.listen_each().filter(rides);
+        let mut listens = open.listen_each();
         #[cfg(not(feature = "listen-set"))]
-        let carried_listen = open.listen.filter(rides);
-        #[cfg(not(feature = "listen-set"))]
-        let listens_carried = carried_listen.is_some();
-        #[cfg(feature = "listen-set")]
-        let listens_carried = carried_listen.clone().next().is_some();
-        if scouts || listens_carried || open.connect.iter().any(|locator| rides(&locator)) {
-            if let Some(code) = crate::app_transport::refused_open(
-                open.connect.iter().filter(rides),
-                carried_listen,
-            ) {
-                return Err(OpenRefused::NotCarried(code));
-            }
+        let mut listens = open.listen.into_iter();
+        let code = if scouts {
+            Some(crate::result::ZEXT_ERR_UNSUPPORTED)
+        } else if listens.any(|locator| left(locator, true))
+            || open.connect.iter().any(|locator| left(locator, false))
+        {
+            Some(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
+        } else {
+            None
+        };
+        if let Some(code) = code {
+            cold_path();
+            return Err(OpenRefused::NotCarried(code));
         }
     }
     #[cfg(feature = "app-transport")]
     if let Some(code) = transport_refused(cfg) {
+        cold_path();
         return Err(OpenRefused::NoTransport(code));
     }
-    let resolved = resolve_open(cfg, stated.again());
     // R311y406 / R311y534 — the TLS material, RESOLVED here (path or inline
     // base64 -> PEM bytes) because the key numbers are this ABI's knowledge.
     // A malformed value fails the open rather than degrading to a plaintext
     // or trust-free session: a caller that asked for TLS and silently got
     // something else is the one outcome worse than a failed z_open.
-    // Each endpoint is read here, once, whatever the resolution was: the rows of the dials beside a
-    // listener follow the listener the policy takes, and a material the reading refuses is
-    // answered before a resolution the build refuses, either way.
-    endpoints.fill(
-        open,
-        resolved.as_ref().is_ok_and(SessionPolicy::listen_port_zero),
-    );
     #[cfg(any(
         feature = "tls-mbedtls",
         feature = "transport-link-tls",
         feature = "transport-link-quic"
     ))]
-    let mut tls = crate::tls_config::resolve_session_tls(cfg, open, endpoints)
-        .map_err(OpenRefused::TlsMaterial)?;
-    let policy = resolved.map_err(OpenRefused::Resolution)?;
+    if let Err(code) =
+        crate::tls_config::resolve_session_tls(cfg, open, reading.endpoints, &mut reading.tls)
+    {
+        cold_path();
+        return Err(OpenRefused::TlsMaterial(code));
+    }
+    or_refuse!(resolved, OpenRefused::Resolution);
     // Whether a dial refuses roots that hold no certificate is the session's policy, on in
     // zenoh-pico's own reading.
     #[cfg(any(
@@ -1878,27 +2106,33 @@ fn read_open_in<'r, 'cfg>(
         feature = "transport-link-tls",
         feature = "transport-link-quic"
     ))]
-    tls.refuse_empty_roots(policy.tls_empty_roots_refused());
+    reading
+        .tls
+        .refuse_empty_roots(policy.tls_empty_roots_refused());
     // Every set an entity names is one the session can give it, under the policy that lets an
     // entity have one.
     #[cfg(feature = "entity-link-table")]
     if crate::link_table::refused_at_open(cfg, policy.entity_link_restriction()) {
+        cold_path();
         return Err(OpenRefused::LinkSets);
     }
     // A table of peers names slots only a set reads, which the policy that lets an entity have
     // one admits.
     #[cfg(feature = "peer-slots")]
     if !cfg.peer_slots.is_empty() && !policy.entity_link_restriction() {
+        cold_path();
         return Err(OpenRefused::PeerSlots);
     }
     #[cfg(feature = "key-set-closed")]
     let states_key_set = cfg.key_set.is_some();
     #[cfg(not(feature = "key-set-closed"))]
     let states_key_set = false;
-    if let Some(code) = key_set_refused(states_key_set, &policy) {
+    if let Some(code) = key_set_refused(states_key_set, policy) {
+        cold_path();
         return Err(OpenRefused::KeySet(code));
     }
-    if lacks_owned_address(cfg, open, zid.is_some(), &policy) {
+    if lacks_owned_address(cfg, open, reading.zid.is_some(), policy) {
+        cold_path();
         // A local, since a `const` lent to the format is a constant holding an address.
         let why = NO_OWNED_ADDRESS;
         wz_session_core::diag_warn!("z_open: the open refuses this config: {why}");
@@ -1906,25 +2140,24 @@ fn read_open_in<'r, 'cfg>(
     }
     // How the session gossips, from the keys its document states for its role.
     #[cfg(feature = "gossip")]
-    let gossip = crate::gossip::policy_at_open(&cfg.policies.document_gossip(), open.dial_whatami)
-        .map_err(|_| OpenRefused::GossipTarget)?;
+    {
+        reading.gossip = or_refuse!(
+            crate::gossip::policy_at_open(&cfg.policies.document_gossip(), open.dial_whatami),
+            |_| OpenRefused::GossipTarget
+        );
+    }
     // The key-wire form, judged for the engine the session opens on, and the key ids every
-    // node shares that the config states (`crate::key_ids`).
-    #[cfg(feature = "key-wire-forms")]
-    let key_ids =
-        crate::key_ids::admit_at_open(cfg, &policy, stated.limits).map_err(OpenRefused::KeyIds)?;
-    #[cfg(not(feature = "key-wire-forms"))]
-    crate::key_ids::admit_at_open(cfg, &policy).map_err(OpenRefused::KeyIds)?;
-    // What each link states apart from the session's, judged against the config's endpoints and
-    // stacks (`crate::link_settings`); the engine judges each against its link's layer.
-    #[cfg(feature = "link-settings")]
-    let link_settings =
-        crate::link_settings::admit_at_open(cfg, open).map_err(OpenRefused::LinkSettings)?;
+    // node shares that the config states (`crate::key_ids`). What each link states apart from the
+    // session's, judged against the config's endpoints and stacks (`crate::link_settings`); the
+    // engine judges each against its link's layer.
+    or_refuse!(admit_tables(cfg, reading, limits), |refused| refused);
+    let policy = reading.policy.get();
     // With neither locator pico scouts for a node (`vendor/zenoh-pico/src/net/session.c` @
     // `ret = _z_locators_by_scout(config, zid, &connect_locators);`), which a build without
     // scouting answers `_Z_ERR_SCOUT_NO_RESULTS`.
     #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
     if scouts {
+        cold_path();
         return Err(OpenRefused::NoLocator);
     }
     // A build without the `peer` feature is a client build: it opens to the endpoint it is
@@ -1937,6 +2170,7 @@ fn read_open_in<'r, 'cfg>(
     // A group that names no interface is none the session joins where its policy requires one, as
     // zenoh-pico's listen has no link for it.
     if policy.multicast_link_requires_iface() && open.link == Some(UdpLink::UnpinnedGroup) {
+        cold_path();
         return Err(OpenRefused::UnpinnedGroup);
     }
     // The locator pico opens its one transport on is that transport when it names a group, which
@@ -1944,9 +2178,11 @@ fn read_open_in<'r, 'cfg>(
     // cooperative engine is handed is judged where the config holds it, the listener first, as
     // pico's link of the scheme reads it. What is dialled beside a group is no unicast endpoint:
     // the group is the session's one transport.
-    let group = group_opened(open.listen, open.joins_group(), open.connect, &policy);
+    let group = group_opened(open.listen, open.joins_group(), open.connect, policy);
+    reading.group = group;
     #[cfg(not(feature = "multicast-transport"))]
     if group.is_some() {
+        cold_path();
         return Err(OpenRefused::Group);
     }
     // pico's open takes one locator to listen on, and refuses a second, which its read of the
@@ -1954,60 +2190,126 @@ fn read_open_in<'r, 'cfg>(
     // (`crate::config::KeyValues`).
     #[cfg(not(feature = "listen-set"))]
     if open.listens > 1 {
+        cold_path();
         return Err(OpenRefused::Listens);
     }
     // A listen list is bound by the build's `MAX_LISTENS`, the rows a session's list is laid out
     // in, which the document door held it to.
     #[cfg(feature = "listen-set")]
     if open.listens > wz_session_core::caps::MAX_LISTENS {
+        cold_path();
         return Err(OpenRefused::Listens);
     }
     // The groups the config's rows join beside the group the keys name, judged against it and the
     // session's limits (`crate::session_groups`).
     #[cfg(feature = "session-groups")]
-    let groups = crate::session_groups::admit_at_open(cfg, group, stated.limits, |endpoint| {
-        crate::session_groups::rides_program(cfg, endpoint)
-    })
-    .map_err(OpenRefused::Groups)?;
+    if let Some(tables) = reading
+        .tables
+        .as_mut()
+        .filter(|_| crate::session_groups::states_a_row(cfg))
+    {
+        tables.groups = or_refuse!(
+            crate::session_groups::admit_at_open(cfg, group, limits, |endpoint| {
+                crate::session_groups::rides_program(cfg, endpoint)
+            }),
+            OpenRefused::Groups
+        );
+    }
     // A group row a set names by id is read as the slot the session gives that row's group, so the
     // rows are composed before the sets are judged: a row the session has not refuses the set.
     #[cfg(feature = "named-link-sets")]
     if crate::link_table::names_a_row_not_joined(cfg, group) {
+        cold_path();
         return Err(OpenRefused::LinkSets);
     }
+    Ok(())
+}
+
+/// What the open asks of `cfg` past its zid and its endpoints, each answer in its place in
+/// `reading`, which holds those of a config that asks nothing: [`read_asked`]'s questions where the
+/// config asks one, and then how the open goes on past an endpoint it could not open.
+#[inline(always)]
+fn judge_open<'cfg>(
+    cfg: &'cfg ConfigState,
+    reading: &mut OpenReading<'_, 'cfg>,
+    resolved: Result<(), ZResult>,
+    limits: &SessionLimits,
+) -> Result<(), OpenRefused> {
+    // A config that states nothing the open would have to judge past its key ids has its other
+    // answers in the build.
+    let judged = if resolved.is_ok()
+        && !asks_at_open(cfg, reading.open, reading.endpoints, reading.policy.get())
+    {
+        admit_tables(cfg, reading, limits)
+    } else {
+        read_asked(cfg, reading, resolved, limits)
+    };
+    or_refuse!(judged, |refused| refused);
     // How the open goes on past an endpoint it could not open, read after the listen locators are
     // counted, as pico reads it.
     // The tokio engine's runtime opens every endpoint it is handed as it reads it, and reads none
     // of these keys.
-    let persistence =
-        open_persistence(cfg, open.dial_whatami, &policy).map_err(OpenRefused::Persistence)?;
-    let passed_over =
-        judged_endpoints(open, &persistence, group, endpoints).map_err(OpenRefused::Endpoint)?;
-    place.write(OpenReading {
-        open: lent,
-        endpoints,
-        group,
-        persistence,
-        zid,
-        scouts,
-        passed_over,
-        #[cfg(any(
-            feature = "tls-mbedtls",
-            feature = "transport-link-tls",
-            feature = "transport-link-quic"
-        ))]
-        tls,
-        policy,
-        #[cfg(feature = "key-wire-forms")]
-        key_ids: core::cell::Cell::new(key_ids),
-        #[cfg(feature = "link-settings")]
-        link_settings: core::cell::Cell::new(link_settings),
-        #[cfg(feature = "session-groups")]
-        groups,
-        #[cfg(feature = "gossip")]
-        gossip,
-    });
+    reading.persistence = or_refuse!(
+        open_persistence(cfg, reading.open.dial_whatami, reading.policy.get()),
+        OpenRefused::Persistence
+    );
+    reading.passed_over = or_refuse!(
+        judged_endpoints(
+            reading.open,
+            &reading.persistence,
+            reading.group,
+            reading.endpoints
+        ),
+        OpenRefused::Endpoint
+    );
     Ok(())
+}
+
+/// The open's reading of `cfg`: everything `z_open` refuses a config for, judged in the order
+/// `z_open` judges it, with nothing acted on (no pool reserved, no scout, no place taken, no link
+/// opened), and what the open acts on once the config is admitted. The limits are written over
+/// `stated` where the caller holds them ([`resolve_limits`]), and the locators read into `endpoints`,
+/// which nothing was read into yet. `z_open` and the door that describes
+/// the open (`zext_config_get_device_requires`) read a config by this one body, so the door refuses
+/// what `z_open` refuses, with its code, in its order. Its answer lies at `place`, where the open
+/// keeps it, from before the first question past the endpoints is asked, and is dropped there by a
+/// question that refuses. Never inlined: its frame, the reading's iterators among it, has returned
+/// before the open's assembly runs under `place_session`'s.
+#[inline(never)]
+fn read_open_in<'a, 'r, 'cfg>(
+    cfg: &'cfg ConfigState,
+    open: &'r Result<OpenConfig<'cfg>, ZResult>,
+    endpoints: &'r mut ReadEndpoints<'cfg>,
+    mut stated: crate::config_limits::StatedAt<'_>,
+    place: ValuePlace<'a, OpenReading<'r, 'cfg>>,
+) -> Result<ValueWritten<'a, OpenReading<'r, 'cfg>>, OpenRefused> {
+    let open = match open {
+        Ok(open) => open,
+        Err(code) => {
+            cold_path();
+            return Err(OpenRefused::Mode(*code));
+        }
+    };
+    let zid = or_refuse!(session_zid(open), OpenRefused::Zid);
+    // The policies are composed where the reading holds them, whatever its limits' resolution is; one
+    // the build refuses is answered in its turn.
+    let mut reading = place.write(OpenReading::unasked(
+        open,
+        endpoints,
+        zid,
+        cfg.policies.policy(),
+    ));
+    let resolved = resolve_limits(cfg, stated.again());
+    // Each endpoint is read here, once, whatever the resolution was: the rows of the dials beside a
+    // listener follow the listener the policy takes, and a material the reading refuses is
+    // answered before a resolution the build refuses, either way.
+    let port_zero = resolved.is_ok() && reading.policy.get().listen_port_zero();
+    reading.endpoints.fill(open, port_zero);
+    or_refuse!(
+        judge_open(cfg, &mut reading, resolved, stated.limits),
+        |refused| refused
+    );
+    Ok(reading)
 }
 
 /// [`read_open_in`] for a caller that opens nothing of its answer.
@@ -2018,10 +2320,9 @@ pub(crate) fn read_open<'r, 'cfg>(
     endpoints: &'r mut ReadEndpoints<'cfg>,
     stated: crate::config_limits::StatedAt<'_>,
 ) -> Result<OpenReading<'r, 'cfg>, OpenRefused> {
-    let mut reading = core::mem::MaybeUninit::uninit();
-    read_open_in(cfg, open, endpoints, stated, &mut reading)?;
-    // SAFETY: written whole by the reading, which refused nothing.
-    Ok(unsafe { reading.assume_init() })
+    let mut place = core::mem::MaybeUninit::uninit();
+    let reading = read_open_in(cfg, open, endpoints, stated, ValuePlace::new(&mut place))?;
+    Ok(ValueWritten::into_value(reading))
 }
 
 /// Every locator a config states to listen on, in the order the session binds them: the listen
@@ -2058,6 +2359,9 @@ pub(crate) struct OpenConfig<'cfg> {
     /// Every connect locator the config states, in the order pico's open reads them, the last
     /// inserted first ([`crate::config::KeyValues`]); none for a config that states none.
     pub(crate) connect: crate::config::KeyValues<'cfg>,
+    /// How many `connect` holds ([`Self::dials`]).
+    #[cfg(feature = "peer")]
+    dials: usize,
     pub(crate) listen: Option<&'cfg str>,
     /// The link of the listen locator, a list's first, where it is a `udp/` one or a group's
     /// ([`listened_link`]); `None` in a client build, which refuses one.
@@ -2087,6 +2391,16 @@ pub(crate) struct OpenConfig<'cfg> {
 }
 
 impl OpenConfig<'_> {
+    /// How many connect locators the config states. A client build, whose session is of one kind
+    /// however many it dials, answers one for any, and asks where the answer is read.
+    pub(crate) fn dials(&self) -> usize {
+        #[cfg(feature = "peer")]
+        let dials = self.dials;
+        #[cfg(not(feature = "peer"))]
+        let dials = usize::from(!self.connect.is_empty());
+        dials
+    }
+
     /// Whether the open joins the group its listen locator names ([`joins`]); a client build joins
     /// none, whatever the locator it refuses says.
     fn joins_group(&self) -> bool {
@@ -2140,8 +2454,6 @@ pub(crate) fn stated_zid(text: Option<&str>) -> Result<Option<SessionZid>, ZResu
 /// the string, so what it makes of it is not an id anyone named: this takes the one shape the
 /// reader was written for and refuses the rest, and an id of sixteen zero bytes, which zenoh
 /// refuses.
-// Out of line: the open and the scout each inlined the walk of the digits.
-#[inline(never)]
 fn pico_uuid_wire(text: &str) -> Option<SessionZid> {
     let text: &[u8; 36] = text.as_bytes().try_into().ok()?;
     // The dashes part the digits into groups of 8, 4, 4, 4 and 12.
@@ -2152,7 +2464,7 @@ fn pico_uuid_wire(text: &str) -> Option<SessionZid> {
     let digits = |at: usize| text.get(at..)?.first_chunk::<4>().copied();
     let mut bytes = [0u8; 16];
     let (fours, _) = bytes.as_chunks_mut::<4>();
-    for (four, (high, low)) in fours.iter_mut().zip([(0, 4), (9, 14), (19, 24), (28, 32)]) {
+    for (four, &(high, low)) in fours.iter_mut().zip(&[(0, 4), (9, 14), (19, 24), (28, 32)]) {
         let eight = u64::from(u32::from_le_bytes(digits(high)?))
             | u64::from(u32::from_le_bytes(digits(low)?)) << 32;
         four.copy_from_slice(&hex_bytes(eight)?.to_le_bytes());
@@ -2164,8 +2476,7 @@ fn pico_uuid_wire(text: &str) -> Option<SessionZid> {
 /// The four bytes the eight hex digits `text` holds name, the first digit in the lowest byte of
 /// `text` and the first byte in the lowest of the answer; `None` where one of the eight is no hex
 /// digit of either case. The eight are read together, each in its own byte.
-// One body for the four times an id is read by it.
-#[inline(never)]
+#[inline]
 fn hex_bytes(text: u64) -> Option<u32> {
     const EACH: u64 = u64::from_le_bytes([1; 8]);
     // A letter has the bit 0x40 and a digit has not; a letter's low four bits count from 1.
@@ -2200,7 +2511,7 @@ unsafe fn prologue_of_no_entity<'a, 'k>(
             zs,
             keyexpr,
             on_closed,
-            Told::Declaration,
+            Some(Told::Declaration),
             #[cfg(feature = "entity-link-table")]
             (
                 None,
@@ -2321,6 +2632,14 @@ impl OpenPersistence {
 }
 
 impl OpenPersistence {
+    /// These before the config was asked of them ([`open_persistence`]).
+    const UNREAD: Self = Self {
+        listen_timeout_ms: 0,
+        listen_exit_on_failure: true,
+        connect_timeout_ms: 0,
+        connect_exit_on_failure: true,
+    };
+
     /// The cooperative engine's reading of these: each timeout a retry, `0` once and `-1`
     /// without end, each flag whether the open fails.
     pub(crate) fn engine(&self) -> wz_capi_coop::OpenPersistence {
@@ -2360,47 +2679,51 @@ fn open_persistence(
     whatami: WhatAmI,
     policy: &SessionPolicy,
 ) -> Result<OpenPersistence, ZResult> {
+    let unstated = OpenPersistence {
+        listen_timeout_ms: 0,
+        listen_exit_on_failure: true,
+        connect_timeout_ms: unstated_connect_timeout_ms(whatami, policy),
+        connect_exit_on_failure: whatami == WhatAmI::Client,
+    };
     #[cfg(feature = "unstable-api")]
-    let [listen_timeout, listen_exit, connect_timeout, connect_exit] = {
+    {
         use crate::config::{
             Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, Z_CONFIG_CONNECT_TIMEOUT_KEY,
             Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, Z_CONFIG_LISTEN_TIMEOUT_KEY,
         };
-        const RUN: core::ops::RangeInclusive<u8> =
-            Z_CONFIG_CONNECT_TIMEOUT_KEY..=Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY;
-        let keys = [
-            Z_CONFIG_LISTEN_TIMEOUT_KEY,
-            Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY,
-            Z_CONFIG_CONNECT_TIMEOUT_KEY,
-            Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY,
-        ];
-        debug_assert!(keys.iter().all(|key| RUN.contains(key)));
-        // Most configs state none of the four, which follow one another: one walk of the rows
-        // tells it.
-        if cfg.entries.holds_any(RUN) {
-            keys.map(|key| cfg.get(key))
-        } else {
-            [None; 4]
+        const FIRST: u8 = Z_CONFIG_CONNECT_TIMEOUT_KEY;
+        const LAST: u8 = Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY;
+        const {
+            assert!(FIRST < Z_CONFIG_LISTEN_TIMEOUT_KEY);
+            assert!(Z_CONFIG_LISTEN_TIMEOUT_KEY < LAST);
+            assert!(FIRST < Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY);
+            assert!(Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY < LAST);
         }
-    };
+        // Most configs state none of the four, which follow one another, and one question tells it.
+        if cfg.entries.holds_any::<FIRST, LAST>() {
+            return Ok(OpenPersistence {
+                listen_timeout_ms: open_timeout(
+                    cfg.get(Z_CONFIG_LISTEN_TIMEOUT_KEY),
+                    unstated.listen_timeout_ms,
+                )?,
+                listen_exit_on_failure: open_flag(
+                    cfg.get(Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY),
+                    unstated.listen_exit_on_failure,
+                )?,
+                connect_timeout_ms: open_timeout(
+                    cfg.get(Z_CONFIG_CONNECT_TIMEOUT_KEY),
+                    unstated.connect_timeout_ms,
+                )?,
+                connect_exit_on_failure: open_flag(
+                    cfg.get(Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY),
+                    unstated.connect_exit_on_failure,
+                )?,
+            });
+        }
+    }
     #[cfg(not(feature = "unstable-api"))]
-    let [listen_timeout, listen_exit, connect_timeout, connect_exit] = {
-        let _ = cfg;
-        [None::<&str>; 4]
-    };
-    let listen_timeout_ms = open_timeout(listen_timeout, 0)?;
-    let listen_exit_on_failure = open_flag(listen_exit, true)?;
-    let connect_timeout_ms = open_timeout(
-        connect_timeout,
-        unstated_connect_timeout_ms(whatami, policy),
-    )?;
-    let connect_exit_on_failure = open_flag(connect_exit, whatami == WhatAmI::Client)?;
-    Ok(OpenPersistence {
-        listen_timeout_ms,
-        listen_exit_on_failure,
-        connect_timeout_ms,
-        connect_exit_on_failure,
-    })
+    let _ = cfg;
+    Ok(unstated)
 }
 
 /// The connect timeout of an open whose config states none. zenoh-pico's is `0`, each endpoint
@@ -2426,6 +2749,7 @@ fn unstated_connect_timeout_ms(whatami: WhatAmI, policy: &SessionPolicy) -> i32 
 /// (`vendor/zenoh-pico/src/utils/string.c` @ `bool _z_str_parse_i32(const char *s, int32_t *out) {`),
 /// and at least `-1` (`vendor/zenoh-pico/src/net/session.c` @
 /// `return (timeout_ms >= -1) ? _Z_RES_OK : _Z_ERR_CONFIG_INVALID_VALUE;`).
+#[cfg(any(test, feature = "unstable-api"))]
 fn open_timeout(stated: Option<&str>, unstated: i32) -> Result<i32, ZResult> {
     match stated.map_or(Some(unstated), |text| {
         wz_session_core::integer_text::read_i32(text)
@@ -2438,6 +2762,7 @@ fn open_timeout(stated: Option<&str>, unstated: i32) -> Result<i32, ZResult> {
 /// A flag of the open as pico reads it: none stated is `default`, and a stated one is `true` or
 /// `false` exactly (`vendor/zenoh-pico/src/utils/string.c` @
 /// `bool _z_str_parse_bool(const char *s, bool *out) {`).
+#[cfg(any(test, feature = "unstable-api"))]
 fn open_flag(stated: Option<&str>, default: bool) -> Result<bool, ZResult> {
     match stated {
         None => Ok(default),
@@ -2496,6 +2821,7 @@ fn judged_endpoints(
         .listen_refused
         .filter(|_| persistence.listen_exit_on_failure)
     {
+        cold_path();
         return Err(code);
     }
     let listening = !endpoints.listens.is_empty();
@@ -2506,16 +2832,20 @@ fn judged_endpoints(
     }
     if let Some((first, last)) = endpoints.refused {
         if persistence.connect_exit_on_failure && open.dial_whatami == WhatAmI::Peer {
+            cold_path();
             return Err(if listening { last } else { first });
         }
         if !listening && endpoints.dialled.count == 0 {
+            cold_path();
             return Err(last);
         }
     }
     if endpoints.dialled.count > OPEN_DIALS {
+        cold_path();
         return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
     }
-    if open.listen.is_some() && !listening && open.connect.is_empty() {
+    if open.listen.is_some() && !listening && open.dials() == 0 {
+        cold_path();
         return Err(crate::result::Z_ERR_TRANSPORT_OPEN_FAILED);
     }
     let last = endpoints.refused.map(|(_, last)| last);
@@ -2590,6 +2920,8 @@ pub(crate) fn open_config(cfg: &ConfigState) -> Result<OpenConfig<'_>, ZResult> 
     };
     Ok(OpenConfig {
         connect,
+        #[cfg(feature = "peer")]
+        dials: connect.count(),
         listen,
         link,
         #[cfg(not(feature = "listen-set"))]
@@ -2739,13 +3071,13 @@ mod open_persistence_tests {
     ) -> Result<Option<ZResult>, ZResult> {
         let cfg = config(entries);
         let open = open_config(&cfg).expect("a mode pico takes");
-        let mut stated = crate::config_limits::Stated::OPENING;
-        let policy = super::resolve_open(&cfg, stated.at()).expect("the build takes the config");
+        let policy = cfg.policies.policy();
+        let policy = policy.get();
         let mut read = endpoints_of(&open, policy.listen_port_zero());
         judged_endpoints(
             &open,
             &persistence,
-            opened_group(open.listen, open.connect, &policy),
+            opened_group(open.listen, open.connect, policy),
             &mut read,
         )
     }
@@ -3179,11 +3511,11 @@ mod open_persistence_tests {
         let judged_on = |listen: &str| {
             let mut cfg = config(&[(Z_CONFIG_LISTEN_KEY, listen)]);
             cfg.policies
-                .state_policy("listen-port-zero", "on")
+                .state_policy(b"listen-port-zero", b"on")
                 .expect("a policy of the build at a value of its domain");
             let open = open_config(&cfg).expect("a mode pico takes");
-            let mut stated = crate::config_limits::Stated::OPENING;
-            let policy = super::resolve_open(&cfg, stated.at()).expect("the build takes it");
+            let policy = cfg.policies.policy();
+            let policy = policy.get();
             let mut read = endpoints_of(&open, policy.listen_port_zero());
             let passed = judged_endpoints(&open, &EXITING, None, &mut read)?;
             Ok::<_, ZResult>((!read.listens.is_empty(), passed))
@@ -3688,6 +4020,242 @@ mod read_open_tests {
         );
     }
 
+    /// The reading of the endpoints says that every one is a `tcp/` one it takes, which an open over
+    /// the program's transport asks no more of, only where that is so: not for a config that names
+    /// none, nor where one of them, dialled or listened on, is of another scheme or is refused.
+    /// Turned red by a reading that leaves out either list, or a locator it refuses.
+    #[test]
+    #[cfg(all(feature = "app-transport", feature = "link-tcp"))]
+    fn the_endpoints_are_all_tcp_only_where_each_is_one_the_reading_takes() {
+        let all_tcp = |entries: &[(u8, &str)]| {
+            let mut cfg = ConfigState::default();
+            for (key, value) in entries {
+                cfg.insert(*key, value);
+            }
+            let open = open_config(&cfg).expect("a mode pico takes");
+            let mut endpoints = ReadEndpoints::unread();
+            endpoints.fill(&open, false);
+            endpoints.all_tcp
+        };
+        let dial = |locator| (Z_CONFIG_CONNECT_KEY, locator);
+        let listen = |locator| (crate::config::Z_CONFIG_LISTEN_KEY, locator);
+        let (one, two) = ("tcp/127.0.0.1:7447", "tcp/127.0.0.1:7448");
+        assert!(all_tcp(&[dial(one)]));
+        assert!(all_tcp(&[dial(one), dial(two)]));
+        assert!(!all_tcp(&[]), "a config that names none");
+        for other in ["udp/127.0.0.1:7447", "vsock/2:7447", "tcp/", "tcp"] {
+            assert!(!all_tcp(&[dial(other)]), "{other}");
+            assert!(!all_tcp(&[dial(one), dial(other)]), "{other} read first");
+            assert!(!all_tcp(&[dial(other), dial(one)]), "{other} read last");
+            assert!(!all_tcp(&[listen(other), dial(one)]), "{other} listened on");
+        }
+        // A client build reads no listener, and says nothing of its scheme.
+        let peer = cfg!(feature = "peer");
+        assert_eq!(all_tcp(&[listen(one)]), peer);
+        assert_eq!(all_tcp(&[listen(one), dial(two)]), peer);
+    }
+
+    /// What the open asks of the config `cfg` past its endpoints: whether it asks at all, and what
+    /// the asking body answers, whichever way the open takes.
+    #[cfg(all(feature = "app-transport", feature = "link-tcp"))]
+    fn asked(cfg: &ConfigState) -> (bool, Result<(), OpenRefused>) {
+        let mut stated = Stated::OPENING;
+        let open = open_config(cfg).expect("a mode pico takes");
+        super::resolve_limits(cfg, stated.at()).expect("the build takes the config");
+        let composed = || cfg.policies.policy();
+        let policy = composed();
+        let policy = policy.get();
+        let zid = super::session_zid(&open).expect("an id pico takes, or none");
+        let read = || {
+            let mut endpoints = ReadEndpoints::unread();
+            endpoints.fill(&open, policy.listen_port_zero());
+            endpoints
+        };
+        let (mut asked_of, mut plain_of) = (read(), read());
+        let asks = super::asks_at_open(cfg, &open, &asked_of, policy);
+        let mut answer = super::OpenReading::unasked(&open, &mut asked_of, zid, composed());
+        let answered = super::read_asked(cfg, &mut answer, Ok(()), stated.at().limits);
+        if asks {
+            return (true, answered);
+        }
+        let mut plain = super::OpenReading::unasked(&open, &mut plain_of, zid, composed());
+        let untouched = super::admit_tables(cfg, &mut plain, stated.at().limits);
+        assert_eq!(untouched, answered);
+        if answered.is_ok() {
+            assert_eq!(answer.policy, plain.policy);
+            assert_eq!(answer.scouts, plain.scouts);
+            assert_eq!(answer.group, plain.group);
+            #[cfg(any(
+                feature = "tls-mbedtls",
+                feature = "transport-link-tls",
+                feature = "transport-link-quic"
+            ))]
+            assert_eq!(format!("{:?}", answer.tls), format!("{:?}", plain.tls));
+            #[cfg(any(
+                feature = "key-wire-forms",
+                feature = "link-settings",
+                feature = "session-groups"
+            ))]
+            assert_eq!(answer.tables.is_some(), plain.tables.is_some());
+            #[cfg(feature = "gossip")]
+            assert_eq!(answer.gossip, plain.gossip);
+        }
+        (asks, answered)
+    }
+
+    /// A client's config that dials one `tcp/` endpoint, which the open asks nothing more of.
+    #[cfg(all(feature = "app-transport", feature = "link-tcp"))]
+    fn plain() -> ConfigState {
+        let mut cfg = ConfigState::default();
+        cfg.insert(Z_CONFIG_MODE_KEY, "client");
+        cfg.insert(Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447");
+        cfg
+    }
+
+    /// A config the open asks nothing of past its endpoints is answered as the asking body answers
+    /// it, one that names keys by a dictionary it has not refused by both: under each value of each
+    /// policy the build takes, one at a time. A value a question reads makes the open ask. Turned
+    /// red by a question of `read_asked` that reads a policy `asks_of_policy` leaves out.
+    #[test]
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "link-tcp",
+        feature = "config-policy"
+    ))]
+    fn a_config_the_open_asks_nothing_of_is_answered_as_the_asking_body_answers_it() {
+        let (asks, answered) = asked(&plain());
+        assert_eq!(answered, Ok(()), "CONTROL: a plain config opens");
+        let always = super::asks_of_policy(&super::OPENING_POLICY);
+        assert_eq!(
+            asks, always,
+            "a plain config is asked nothing the build does not ask"
+        );
+        let mut unasked = 0;
+        for entry in &wz_session_core::policy::POLICIES {
+            for value in entry.values() {
+                let mut cfg = plain();
+                let (policy, value) = (entry.id(), value);
+                if cfg
+                    .policies
+                    .state_policy(policy.as_bytes(), value.as_bytes())
+                    .is_err()
+                {
+                    continue;
+                }
+                let (asks, answered) = asked(&cfg);
+                if !asks {
+                    unasked += 1;
+                    let judged = matches!(answered, Ok(()) | Err(OpenRefused::KeyIds(_)));
+                    assert!(judged, "{policy} = {value}: {answered:?}");
+                }
+            }
+        }
+        assert!(always || unasked > 0, "CONTROL: most policies ask nothing");
+    }
+
+    /// Everything a config states that the open has a question about makes it ask: a listener, a
+    /// peer's role, an endpoint that is no `tcp/` one, one the reading refuses, no endpoint, and a
+    /// key of a TLS link's material. Turned red by one of them left out of `asks_at_open`.
+    #[test]
+    #[cfg(all(feature = "app-transport", feature = "link-tcp"))]
+    fn a_config_that_states_what_the_open_judges_is_asked() {
+        use crate::config::Z_CONFIG_LISTEN_KEY;
+        let with = |entries: &[(u8, &str)]| {
+            let mut cfg = plain();
+            for (key, value) in entries {
+                cfg.insert(*key, value);
+            }
+            asked(&cfg).0
+        };
+        assert!(with(&[(Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:7448")]));
+        assert!(with(&[(Z_CONFIG_MODE_KEY, "peer")]));
+        assert!(with(&[(Z_CONFIG_CONNECT_KEY, "udp/127.0.0.1:7447")]));
+        assert!(with(&[(Z_CONFIG_CONNECT_KEY, "tcp/")]));
+        #[cfg(any(
+            feature = "tls-mbedtls",
+            feature = "transport-link-tls",
+            feature = "transport-link-quic"
+        ))]
+        assert!(with(&[(
+            crate::config::Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY,
+            "roots.pem"
+        )]));
+        let mut none = ConfigState::default();
+        none.insert(Z_CONFIG_MODE_KEY, "client");
+        assert!(asked(&none).0, "no endpoint: the open scouts, or refuses");
+        #[cfg(any(
+            feature = "key-wire-forms",
+            feature = "link-settings",
+            feature = "session-groups"
+        ))]
+        {
+            let mut tables = plain();
+            let _ = tables.beside_mut();
+            assert!(
+                !asked(&tables).0,
+                "tables that state nothing the open judges"
+            );
+        }
+    }
+
+    /// `cfg` with the document `text` read into it.
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "link-tcp",
+        feature = "config-document"
+    ))]
+    fn documented(text: &core::ffi::CStr) -> ConfigState {
+        let mut cfg = plain();
+        let mut loaned = crate::abi::z_loaned_config_t {
+            handle: core::ptr::from_mut(&mut cfg).cast(),
+            _pad: [core::ptr::null_mut(); 3],
+        };
+        // SAFETY: the handle is of a live config, reached by nothing else, and the text a string.
+        let code =
+            unsafe { crate::config_policy::zext_config_apply_document(&mut loaned, text.as_ptr()) };
+        assert_eq!(code, crate::result::Z_OK, "{text:?}");
+        cfg
+    }
+
+    /// A document makes the open ask only for the rows a question reads: a set and a group, and the
+    /// program's transport where the config is handed none. A document of the rest, its key ids
+    /// among it, is answered on the plain way as the asking body answers it. Turned red by a row left
+    /// out of `DocumentTables::asks_at_open`, or by one that asks for nothing.
+    #[test]
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "link-tcp",
+        feature = "config-document"
+    ))]
+    fn a_document_asks_for_the_rows_the_open_judges_alone() {
+        let always = super::asks_of_policy(&super::OPENING_POLICY);
+        let plain = [
+            c"{ zext: {} }",
+            c"{ zext: { transport: \"system\", \"owned-address\": \"192.0.2.7\" } }",
+            #[cfg(feature = "shared-key-ids")]
+            c"{ zext: { \"key-ids\": { dictionary: [ { id: 3, key: \"asked/one\" } ] } } }",
+        ];
+        for text in plain {
+            assert_eq!(asked(&documented(text)), (always, Ok(())), "{text:?}");
+        }
+        let judged = [
+            c"{ zext: { transport: \"application\" } }",
+            #[cfg(feature = "session-groups")]
+            c"{ zext: { groups: [ { endpoint: \"udp/239.10.0.1:7450#iface=lo\" } ] } }",
+            #[cfg(feature = "entity-link-table")]
+            c"{ zext: { \"link-sets\": [ { links: [1] } ] } }",
+        ];
+        for text in judged {
+            assert!(asked(&documented(text)).0, "{text:?}");
+        }
+        assert_eq!(
+            asked(&documented(judged[0])).1,
+            Err(OpenRefused::NoTransport(
+                crate::result::Z_ERR_CONFIG_INVALID_VALUE
+            ))
+        );
+    }
+
     /// The reading refuses a config at the first of its steps that refuses it, in `z_open`'s
     /// order: a mode pico has no role for before an id its reader cannot take, and that id before
     /// anything read after it. Turned red by a reading that judges the id before the mode.
@@ -3870,7 +4438,7 @@ mod read_open_tests {
         };
         assert_eq!(open(&cfg), Err(OpenRefused::UnpinnedGroup), "CONTROL");
         cfg.policies
-            .state_policy("multicast-link-requires-iface", "off")
+            .state_policy(b"multicast-link-requires-iface", b"off")
             .expect("a policy of the build at a value of its domain");
         #[cfg(feature = "multicast-transport")]
         assert_eq!(open(&cfg), Ok(true));
@@ -3891,7 +4459,7 @@ struct OpenSnapshots;
 
 #[cfg(not(any(feature = "config-policy", feature = "config-limits")))]
 impl OpenSnapshots {
-    /// The snapshots [`resolve_open`] composed, which no config of this build moves off the
+    /// The snapshots an open composed, which no config of this build moves off the
     /// build's own: what the open reads is those.
     fn resolved(_policy: &SessionPolicy, _limits: &SessionLimits) -> Self {
         Self
@@ -3912,12 +4480,8 @@ impl OpenSnapshots {
 #[cfg(not(any(feature = "config-policy", feature = "config-limits")))]
 const OPENING_LIMITS: SessionLimits = opening_limits();
 
-/// [`opening_policy`] as a constant the region build's open borrows ([`OpenSnapshots::policy`]).
-#[cfg(not(any(feature = "config-policy", feature = "config-limits")))]
-const OPENING_POLICY: SessionPolicy = opening_policy();
-
 /// See the region build's twin: a build whose config may state a policy or a limit carries what
-/// [`resolve_open`] composed, both borrowed where the reading stated them, so the open's frame
+/// its reading composed, both borrowed where the reading stated them, so the open's frame
 /// holds each once.
 #[cfg(any(feature = "config-policy", feature = "config-limits"))]
 #[derive(Clone, Copy)]
@@ -3947,7 +4511,7 @@ impl<'s> OpenSnapshots<'s> {
 mod open_snapshot_tests {
     use super::OpenSnapshots;
 
-    /// A region build's open carries no snapshot, and reads what `resolve_open` composes for any
+    /// A region build's open carries no snapshot, and reads what a reading composes for any
     /// config of the build: for one that states nothing and for one that names an endpoint and a
     /// mode. Turned red by a source of a policy or a limit added to such a build's open without the
     /// cfg of `OpenSnapshots` (the composed value then differs from the build's), or by
@@ -3966,9 +4530,11 @@ mod open_snapshot_tests {
         );
         for cfg in [ConfigState::default(), named] {
             let mut stated = crate::config_limits::Stated::OPENING;
-            let policy = super::resolve_open(&cfg, stated.at()).expect("a config of no statement");
-            let snapshots = OpenSnapshots::resolved(&policy, &stated.limits);
-            assert_eq!(*snapshots.policy(), policy);
+            super::resolve_limits(&cfg, stated.at()).expect("a config of no statement");
+            let policy = cfg.policies.policy();
+            let policy = policy.get();
+            let snapshots = OpenSnapshots::resolved(policy, &stated.limits);
+            assert_eq!(snapshots.policy(), policy);
             assert!(*snapshots.limits() == stated.limits);
             assert!(*snapshots.limits() == super::opening_limits());
         }
@@ -5007,11 +5573,11 @@ type OpenBy = wz_capi_coop::arena::NoRegions;
 ))]
 static PRESET_BOTH_REGIONS: PresetRegions = PRESET_BOTH;
 
-/// Where every session of the build is opened from, which is the build's and no config's: the
-/// memory its arena is reserved of, and where its rows come from over each stack of links the
-/// build opens on. The open reads it and decides none of it.
+/// Where every session of the build is opened from, which is the build's and no config's: where
+/// its rows come from over each stack of links the build opens on, its arena reserved of
+/// [`SESSION_MEMORY`], which each open names, for a static that held it would hold a function's
+/// address. The open reads it and decides none of it.
 struct PresetOpen {
-    memory: &'static dyn wz_capi_coop::arena::ArenaMemory,
     /// Over the host's links.
     host: wz_capi_coop::arena::PlanFrom<OpenBy>,
     /// Over the program's transport, whose links' cells are its own.
@@ -5026,7 +5592,7 @@ impl PresetOpen {
     /// The storage of an open over the host's links.
     fn over_host(&self) -> wz_capi_coop::arena::OpenStorage<OpenBy> {
         wz_capi_coop::arena::OpenStorage {
-            memory: self.memory,
+            memory: SESSION_MEMORY,
             plan: self.host,
         }
     }
@@ -5035,7 +5601,7 @@ impl PresetOpen {
     #[cfg(feature = "app-transport")]
     fn over_app(&self) -> wz_capi_coop::arena::OpenStorage<OpenBy> {
         wz_capi_coop::arena::OpenStorage {
-            memory: self.memory,
+            memory: SESSION_MEMORY,
             plan: self.app,
         }
     }
@@ -5044,7 +5610,7 @@ impl PresetOpen {
     #[cfg(all(feature = "app-transport", feature = "link-settings"))]
     fn over_both(&self) -> wz_capi_coop::arena::OpenStorage<OpenBy> {
         wz_capi_coop::arena::OpenStorage {
-            memory: self.memory,
+            memory: SESSION_MEMORY,
             plan: self.both,
         }
     }
@@ -5069,7 +5635,6 @@ impl wz_capi_coop::arena::RegionSet for PresetOpen {
 
 /// The build's open, read by every session's (`place_session`).
 static PRESET_OPEN: PresetOpen = PresetOpen {
-    memory: SESSION_MEMORY,
     #[cfg(all(wz_preset_regions, not(feature = "app-transport")))]
     host: preset_plan(&PRESET_OPEN),
     #[cfg(all(wz_preset_regions, feature = "app-transport"))]
@@ -5098,18 +5663,19 @@ static PRESET_OPEN: PresetOpen = PresetOpen {
 /// The memory of a session's arena: the build's, unless a program provides another
 /// (`zext_memory_provide`).
 #[cfg(feature = "memory-provider")]
-const SESSION_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory = &crate::memory_provider::SESSION;
+const SESSION_MEMORY: wz_capi_coop::arena::AnyMemory =
+    wz_capi_coop::arena::AnyMemory::of(&crate::memory_provider::SESSION);
 
 /// The memory of a session's arena: the build's.
 #[cfg(not(feature = "memory-provider"))]
-const SESSION_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory = PRESET_MEMORY;
+const SESSION_MEMORY: wz_capi_coop::arena::AnyMemory = PRESET_MEMORY;
 
 /// A host's session arena is the system's fresh pages, zero as handed, so the open writes no row
 /// it does not use and a page no row uses is never resident; the process pools' region is
 /// reserved from the same memory (`crate::process_pool`).
 #[cfg(all(feature = "os-host", any(unix, windows)))]
-pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory =
-    &wz_capi_coop::arena::HostPages;
+pub(crate) const PRESET_MEMORY: wz_capi_coop::arena::AnyMemory =
+    wz_capi_coop::arena::AnyMemory::of(&wz_capi_coop::arena::HostPages);
 
 /// An image's sessions lie in its static storage, laid out when it is compiled: one block for
 /// each session the program holds at once (`caps::HELD_SESSIONS`), each the largest image an open
@@ -5117,7 +5683,8 @@ pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory =
 /// run time and what its sessions hold is its image's own RAM. An open past the blocks is refused
 /// for want of memory, as one the heap has no room for is.
 #[cfg(all(wz_preset_regions, not(all(feature = "os-host", any(unix, windows)))))]
-pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory = &SESSION_IMAGES;
+pub(crate) const PRESET_MEMORY: wz_capi_coop::arena::AnyMemory =
+    wz_capi_coop::arena::AnyMemory::of(&SESSION_IMAGES);
 
 /// The blocks an image's sessions lie in ([`PRESET_MEMORY`]).
 #[cfg(all(wz_preset_regions, not(all(feature = "os-host", any(unix, windows)))))]
@@ -5215,8 +5782,8 @@ const fn largest_image(regions: &PresetRegions) -> Option<usize> {
     not(wz_preset_regions),
     not(all(feature = "os-host", any(unix, windows)))
 ))]
-pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory =
-    &wz_capi_coop::arena::AllocatorMemory;
+pub(crate) const PRESET_MEMORY: wz_capi_coop::arena::AnyMemory =
+    wz_capi_coop::arena::AnyMemory::of(&wz_capi_coop::arena::AllocatorMemory);
 
 /// Where the rows of an open over `regions` come from: the region of its kind, a policy it may
 /// select among the regions' layouts (`preset_layouts`). The place of the region is each open's,
@@ -5892,21 +6459,25 @@ mod config_region_tests {
             InputAsk {
                 cfg: &cfg,
                 purpose: crate::open_purpose::OpenPurpose::SESSION,
-                reading,
-                snapshots: OpenSnapshots::resolved(&reading.policy, &stated.limits),
-                #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
-                app_driven: false,
+                under: OpenUnder {
+                    reading,
+                    snapshots: OpenSnapshots::resolved(reading.policy.get(), &stated.limits),
+                    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+                    app_driven: false,
+                },
             },
             &mut beside,
             #[cfg(feature = "session-groups")]
             &mut listed,
+            #[cfg(feature = "config-e2e")]
+            &mut None,
             (ValuePlace::new(&mut config), None),
             ValuePlace::new(&mut input),
         ) {
             Ok(input) => input,
             Err(code) => panic!("{entries:?}: refused with {code}"),
         };
-        let kind = config_kind(reading.group.is_some(), &input.config, &reading.policy);
+        let kind = config_kind(reading.group.is_some(), &input.config, reading.policy.get());
         // An open that takes its block before it reads the config takes it for that kind.
         #[cfg(wz_open_ahead)]
         assert_eq!(
@@ -5915,7 +6486,7 @@ mod config_region_tests {
             "{entries:?}"
         );
         let shape = PlanShape::of(&input.config, input.endpoints.groups)
-            .under_held_publish_drop(reading.policy.held_publish_drop())
+            .under_held_publish_drop(reading.policy.get().held_publish_drop())
             .over::<PicoLinks>();
         (kind, shape)
     }
@@ -6202,15 +6773,15 @@ struct Opening {
     purpose: crate::open_purpose::OpenPurpose,
     /// How far the open takes the first dial before it returns.
     until: wz_capi_coop::OpenUntil,
-    /// The links wait for the read task's first run.
-    #[cfg(feature = "multi-thread")]
-    first_run: bool,
     /// The read task starts with the open.
     #[cfg(feature = "multi-thread")]
     start_read_task: bool,
     /// The links and the read task wait for the program's start (`zext_session_start`).
     #[cfg(feature = "open-declared")]
     start_later: bool,
+    /// What the declarations made into the session as it was opened answered ([`BeforeLinks`]).
+    #[cfg(feature = "open-declared")]
+    declared: ZResult,
     /// The admin space starts with the open.
     #[cfg(feature = "admin-space")]
     start_admin_space: bool,
@@ -6218,7 +6789,6 @@ struct Opening {
 
 impl Opening {
     /// Whether the session's links and read task wait for the program's start.
-    #[cfg(feature = "multi-thread")]
     fn starts_later(&self) -> bool {
         #[cfg(feature = "open-declared")]
         let later = self.start_later;
@@ -6228,30 +6798,14 @@ impl Opening {
     }
 }
 
-/// Where an open past its session's place ended short, and what the step it ended at answered: the
-/// open's one account of its failure, which says what the steps before it did and so what is
-/// undone.
-enum OpenShort {
-    /// What `before` declares was refused, and it undid what it had declared.
-    Declarations(ZResult),
-    /// A step after the declarations ended the open: the engine refused the session's links,
-    /// answered as the open's purpose answers a refusal, or the read task or the admin space did
-    /// not start. What `before` declared stands, to be undone.
-    Declared(ZResult),
-}
-
 /// What the open holds beside its engine's input while the engine is assembled: the
-/// joins the input names and does not hold, and what of the config's own tables the session's handle
-/// takes. Filled by the stage that makes the input ([`state_input`]).
+/// joins the input names and does not hold. Filled by the stage that makes the input ([`state_input`]).
 struct OpenBeside<'t> {
     /// The texts are the config's, in a build where no other member names one too.
     _texts: core::marker::PhantomData<&'t str>,
     /// The group the listen key names.
     #[cfg(feature = "multicast-transport")]
     keyed: Option<wz_capi_port::group::GroupJoin<&'t str>>,
-    /// The table of the config's `zext/e2e`.
-    #[cfg(feature = "config-e2e")]
-    e2e: Option<alloc::sync::Arc<crate::config_e2e::SessionE2e>>,
 }
 
 impl<'t> OpenBeside<'t> {
@@ -6263,8 +6817,6 @@ impl<'t> OpenBeside<'t> {
             _texts: core::marker::PhantomData,
             #[cfg(feature = "multicast-transport")]
             keyed: None,
-            #[cfg(feature = "config-e2e")]
-            e2e: None,
         }
     }
 
@@ -6285,10 +6837,9 @@ impl<'t> OpenBeside<'t> {
     }
 }
 
-/// What the stage that makes the engine's input reads of the open ([`state_input`]).
-struct InputAsk<'t, 'cfg> {
-    cfg: &'t ConfigState,
-    purpose: crate::open_purpose::OpenPurpose,
+/// What each stage of an open past its config's reading reads of it.
+#[derive(Clone, Copy)]
+struct OpenUnder<'t, 'cfg> {
     reading: &'t OpenReading<'t, 'cfg>,
     /// The policies and the limits the session runs under. Handed as the snapshots and not as the
     /// two references: a region build's carry nothing, so the stage reads the build's own as
@@ -6302,15 +6853,26 @@ struct InputAsk<'t, 'cfg> {
     app_driven: bool,
 }
 
+/// What the stage that makes the engine's input reads of the open ([`state_input`]).
+struct InputAsk<'t, 'cfg> {
+    cfg: &'t ConfigState,
+    purpose: crate::open_purpose::OpenPurpose,
+    under: OpenUnder<'t, 'cfg>,
+}
+
 /// The engine's input of what the open read, written at `place`, its config at `config_at`, in the
-/// block `ahead` where the open took one, the joins it names kept in `beside`: every value the config's numbers are computed from is this stage's. Never
-/// inlined: its frame has returned before the engine is assembled under the open's, which keeps
-/// the input and what it names alone.
+/// block `ahead` where the open took one, the joins it names kept in `beside` and the table of the
+/// config's `zext/e2e` in `e2e`: every value the config's numbers are computed from is this stage's.
+/// Never inlined: its frame has returned before the engine is prepared, which reads the input and
+/// what it names alone.
 #[inline(never)]
 fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     ask: InputAsk<'t, 'cfg>,
     beside: &'a mut OpenBeside<'t>,
     #[cfg(feature = "session-groups")] listed: &'a mut Vec<wz_capi_port::group::GroupJoin<&'t str>>,
+    #[cfg(feature = "config-e2e")] e2e: &mut Option<
+        alloc::sync::Arc<crate::config_e2e::SessionE2e>,
+    >,
     (mut config_at, ahead): (
         ValuePlace<'a, wz_capi_coop::CoopConfig>,
         Option<wz_capi_coop::open_ahead::AheadRef<'a>>,
@@ -6320,10 +6882,13 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     let InputAsk {
         cfg,
         purpose,
-        reading,
-        snapshots,
-        #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
-        app_driven,
+        under:
+            OpenUnder {
+                reading,
+                snapshots,
+                #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+                app_driven,
+            },
     } = ask;
     let (policy, limits) = (snapshots.policy(), snapshots.limits());
     // The node's own address the config's document states, which heads a zid the session derives
@@ -6352,7 +6917,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     // before anything is dialled or bound.
     #[cfg(feature = "config-e2e")]
     if let Some(statement) = cfg.policies.document_e2e() {
-        beside.e2e = Some(alloc::sync::Arc::new(crate::config_e2e::SessionE2e::make(
+        *e2e = Some(alloc::sync::Arc::new(crate::config_e2e::SessionE2e::make(
             statement,
         )?));
     }
@@ -6384,10 +6949,10 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     // The groups the config's rows join, after the key's, each in the slot its place names and
     // with what its row states over the session's.
     #[cfg(feature = "session-groups")]
-    {
+    if !reading.groups().is_empty() {
         *listed = session_group_joins(
             keyed,
-            &reading.groups,
+            reading.groups(),
             pico_group(sn_resolution, limits),
             group_declarations(policy),
         )?;
@@ -6453,10 +7018,9 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
         listed,
     );
     let endpoints = unicast_endpoints(&reading.endpoints.dials, &reading.endpoints.listens, groups);
-    let judged = endpoints.judge(
-        #[cfg(feature = "link-settings")]
+    let judged = endpoints.judge(wz_capi_coop::open_source::TextBatch::of(
         pico_unicast_batch(limits),
-    );
+    ));
     let write_config = |at: *mut CoopConfig| {
         wz_session_core::write_fields!(at, CoopConfig {
             endpoints: *dial_list,
@@ -6513,10 +7077,14 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             // a peer's new link for its liveliness subscribers, and a close that tells the
             // peers of its links nothing.
             wire_dialect: PICO_WIRE_DIALECT,
-            // A snapshot asks the session's peers alone, as zenoh-pico's get sends its
-            // Interest and reads no token of its own
-            // (`vendor/zenoh-pico/src/net/liveliness.c` @
-            // `_Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT);`).
+            // The header states what a liveliness subscriber and a get are told of a key, whichever
+            // session holds the token on it, so the session's own count beside its peers', each token
+            // told. zenoh-pico's session tells and asks its peers alone (the cells
+            // `z_liveliness_declare_subscriber 0 scene-own-token` and
+            // `z_liveliness_get 0 scene-own-token`).
+            #[cfg(feature = "liveliness")]
+            liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf::EachToken),
+            #[cfg(not(feature = "liveliness"))]
             liveliness_to_self: None,
             // zenoh-pico bounds no interest of the session's beside its own get's timeout.
             interest_timeout: None,
@@ -6532,6 +7100,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             gossip: None,
             // zenoh-pico's sessions forward between none of their faces.
             node: None,
+            node_at_south: None,
             // zenoh-pico's unicast transport is the universal one: it offers neither QoS nor the
             // lean transport.
             transport_mode: None,
@@ -6556,7 +7125,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             scout_answer: None,
             // The judge of the end-to-end protection the config's document states.
             #[cfg(feature = "config-e2e")]
-            sample_judge: beside.e2e.clone().map(|e2e| {
+            sample_judge: e2e.clone().map(|e2e| {
                 wz_capi_coop::SessionSampleJudge(
                     e2e as alloc::sync::Arc<dyn wz_session_core::sink::SampleJudge>,
                 )
@@ -6564,6 +7133,12 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             // zenoh-pico judges no sample it receives.
             #[cfg(not(feature = "config-e2e"))]
             sample_judge: None,
+            #[cfg(feature = "peer-slots")]
+            peer_slots: (!cfg.peer_slots.is_empty())
+                .then_some(wz_capi_coop::SessionPeerSlots(cfg.peer_slots)),
+            // zenoh-pico names no peer's links.
+            #[cfg(not(feature = "peer-slots"))]
+            peer_slots: None,
             // zenoh-pico keeps no transport counters.
             stats: None,
         } in_place {
@@ -6572,22 +7147,20 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
         });
     };
     dial_from.keep();
+    // The engine's config, written where the caller gave it a place: the session's own, or one the
+    // open moves it to the session from.
+    // SAFETY: `write_config` names every field, or it does not compile, and writes each at the
+    // pointer it is given; the one it leaves was written there and kept.
+    let config = unsafe { config_at.write_with(write_config) };
     Ok(place.write(wz_capi_coop::open_source::OpenInput {
-        // The engine's config, written where the caller gave it a place: the session's own, or one
-        // the open moves it to the session from.
-        // SAFETY: `write_config` names every field, or it does not compile, and writes each at the
-        // pointer it is given; the one it leaves was written there and kept.
-        config: unsafe { config_at.write_with(write_config) },
-        // The session limits the config states, which the engine's tables are held to, where
-        // the reading stated them: the open writes them once, into the session.
-        limits,
-        endpoints,
         // What each link states apart from the session's, which the session holds and reads
         // where it makes each link and joins each group.
         #[cfg(feature = "link-settings")]
-        link_settings: reading.link_settings.take(),
-        judged,
+        link_settings: reading.take_link_settings(),
         ahead,
+        // Under the session limits the config states, which the engine's tables are held to, where
+        // the reading stated them: the open writes them once, into the session.
+        ..wz_capi_coop::open_source::OpenInput::judged(config, limits, endpoints, judged)
     }))
 }
 
@@ -6650,7 +7223,7 @@ fn seeming_kind(cfg: &ConfigState, open: &OpenConfig<'_>, policy: &SessionPolicy
     let dials = if joined || !cfg!(feature = "peer") {
         0
     } else {
-        open.connect.count()
+        open.dials()
     };
     region_kind(
         joined,
@@ -6663,7 +7236,7 @@ fn seeming_kind(cfg: &ConfigState, open: &OpenConfig<'_>, policy: &SessionPolicy
     )
 }
 
-/// What the first step of an open ([`place_in`]) holds of its config while it assembles the session,
+/// What the first step of an open ([`place_in`]) holds of its config while the session is assembled,
 /// each a place it writes: they lie where `wz_capi_coop::open_ahead` has room for them, in the
 /// session's block or a frame, and in no frame the assembly runs under where it is the block. Each
 /// value's borrows end with the step, whatever they are; its place is as long.
@@ -6672,6 +7245,27 @@ struct OpenRoom {
     reading: core::mem::MaybeUninit<OpenReading<'static, 'static>>,
     input: core::mem::MaybeUninit<wz_capi_coop::open_source::OpenInput<'static>>,
     parts: core::mem::MaybeUninit<LinkParts<'static>>,
+    beside: core::mem::MaybeUninit<OpenBeside<'static>>,
+    stated: core::mem::MaybeUninit<OpenStated<'static, 'static, 'static>>,
+    #[cfg(feature = "open-declared")]
+    prepared: core::mem::MaybeUninit<PreparedSession>,
+}
+
+/// A session of this build whose engine is still to be made.
+#[cfg(feature = "open-declared")]
+type PreparedSession = wz_capi_coop::Prepared<PicoLinks, SessionClockOf, Callbacks>;
+
+/// What the assembly of a session ([`assemble_stated`]) leaves for the steps after it.
+struct AssembledOpen<'a> {
+    opening: Opening,
+    /// The session, its engine not made: what is declared before its links goes into its tables
+    /// first.
+    #[cfg(feature = "open-declared")]
+    prepared: ValueWritten<'a, PreparedSession>,
+    /// Its handle, in its place, which stands while the session does.
+    #[cfg(feature = "open-declared")]
+    handle: core::ptr::NonNull<PicoSessionHandle>,
+    _room: core::marker::PhantomData<&'a mut ()>,
 }
 
 /// The first step of the open ([`place_in`]), its config read into the session's block where the
@@ -6687,6 +7281,7 @@ unsafe fn place_session(
     placed: OpenOf,
     options: *const z_open_options_t,
     #[cfg(feature = "open-declared")] start_later: bool,
+    #[cfg(feature = "open-declared")] before: &mut Option<&mut dyn BeforeLinks>,
 ) -> Result<Opening, ZResult> {
     let open = open_config(&placed);
     #[cfg(wz_open_ahead)]
@@ -6699,7 +7294,7 @@ unsafe fn place_session(
     wz_capi_coop::open_ahead::read_into(&mut ahead, |places| {
         #[cfg(all(test, wz_open_ahead))]
         open_ahead_tests::READS.with_borrow_mut(|reads| reads.push(places.ahead.is_some()));
-        place_in(
+        let assembled = place_in(
             zs,
             &placed,
             &open,
@@ -6707,8 +7302,32 @@ unsafe fn place_session(
             #[cfg(feature = "open-declared")]
             start_later,
             places,
-        )
+        )?;
+        #[cfg(feature = "open-declared")]
+        let opening = assembled.built(before);
+        #[cfg(not(feature = "open-declared"))]
+        let opening = assembled.opening;
+        Ok(opening)
     })
+}
+
+#[cfg(feature = "open-declared")]
+impl AssembledOpen<'_> {
+    /// Make the engine of the session, once what `before` declares is in its tables, which the
+    /// engine takes as they stand. The declarations stand on the frame of the open's first step
+    /// alone, those the session was assembled in having returned.
+    ///
+    /// # Safety
+    /// Called once, and nothing else reaches the session.
+    #[inline(always)]
+    unsafe fn built(mut self, before: &mut Option<&mut dyn BeforeLinks>) -> Opening {
+        let handle = self.handle.as_ref();
+        if let Some(before) = before.as_mut() {
+            self.opening.declared = before.declare(handle);
+        }
+        build_assembled(self.prepared, handle);
+        self.opening
+    }
 }
 
 #[cfg(all(test, wz_open_ahead))]
@@ -6754,6 +7373,8 @@ pub(crate) mod open_ahead_tests {
                 core::ptr::null(),
                 #[cfg(feature = "open-declared")]
                 false,
+                #[cfg(feature = "open-declared")]
+                &mut None,
             )
             .err();
             z_session_drop(z_session_move(&mut session));
@@ -6764,7 +7385,9 @@ pub(crate) mod open_ahead_tests {
 
     /// The session of each kind of open lies in the block taken before its config was read: one that
     /// dials, one that listens, one that does both, over a stream and over `udp/`, a group's member and
-    /// one that looks its node up. Turned red by a guess that names another kind than the open does, by
+    /// one that looks its node up. A group's first buffer holds one datagram, so where the open holds more
+    /// beside its config than that its member is given no block ahead and reads its config once, apart
+    /// (`Session::take_ahead`). Turned red by a guess that names another kind than the open does, by
     /// rows counted under other limits than the open's, or by a count of the links' queues that is not
     /// the open's: each reads every config twice.
     #[cfg(feature = "link-tcp")]
@@ -6790,7 +7413,21 @@ pub(crate) mod open_ahead_tests {
                 lies(&[PEER, LISTENS, DIALS]);
             }
             #[cfg(feature = "multicast-transport")]
-            lies(&[PEER, (Z_CONFIG_LISTEN_KEY, "udp/224.0.0.224:7447#iface=lo")]);
+            {
+                const JOINS: (u8, &str) = (Z_CONFIG_LISTEN_KEY, "udp/224.0.0.224:7447#iface=lo");
+                #[cfg(feature = "raweth-transport")]
+                let datagram = usize::from(wz_session_core::raweth_link::TAGGED_FRAME_BUDGET);
+                #[cfg(not(feature = "raweth-transport"))]
+                let datagram = wz_session_core::link::UDP_LINK_MTU;
+                let slot = opening_limits().pico_multicast_batch_bytes().min(datagram);
+                let buffer = slot * wz_session_core::caps::LINK_TX_BATCHES;
+                let held = size_of::<OpenRoom>();
+                assert_eq!(
+                    placed(&[PEER, JOINS]),
+                    (None, vec![held <= buffer]),
+                    "an open that holds {held} bytes over a buffer of {buffer}"
+                );
+            }
         }
     }
 
@@ -6846,31 +7483,187 @@ pub(crate) mod open_ahead_tests {
     }
 }
 
-/// The first step of the open, in one frame: the config `placed` and `options` read, every
-/// refusal of them answered before anything is acted on, the engine assembled in the session's
-/// arena with its links held back, and the session's handle made and written in its place there
-/// and in `zs`. The config is read once, by the reading `z_open` shares with the door that
-/// describes the open ([`read_open`]), and its endpoints' texts are handed to the engine where it
-/// holds them. The limits and the engine's config are written at `places`, where the session keeps
-/// them or in its caller's frame, and the longest of the other values the config makes in the room
-/// beside them ([`OpenRoom`]). The frame, with the rest of them and a scout for a locator, has
-/// returned and the config's place has been given back before any link is opened.
-/// What the steps after it read of the open is the [`Opening`] it answers.
+/// The first step of the open: the config `placed` read, every refusal of it answered before
+/// anything is acted on, then what the session is made of stated ([`state_open`]), and then the
+/// session assembled of it ([`assemble_stated`]). The
+/// config is read once, by the reading `z_open` shares with the door that describes the open
+/// ([`read_open`]). The limits are written at `places`, where the session keeps them or in its
+/// caller's frame, and what the reading and the statement answer in the room beside them
+/// ([`OpenRoom`]). So this frame holds little more than their addresses, and each of the three has
+/// returned before the next is made: the step is as deep as the deepest of them, not as all. What
+/// the steps after it read of the open is the [`AssembledOpen`] it answers, the session's engine made
+/// after it has returned.
 ///
 /// # Safety
 /// As [`z_open`]'s for `zs` and `options`; the config `placed` lends is live and unchanged for
 /// the call.
 #[cfg_attr(wz_open_ahead, inline(never))]
 #[cfg_attr(not(wz_open_ahead), inline(always))]
-unsafe fn place_in(
+unsafe fn place_in<'a>(
     zs: *mut z_owned_session_t,
     placed: &OpenOf,
     open: &Result<OpenConfig<'_>, ZResult>,
     options: *const z_open_options_t,
     #[cfg(feature = "open-declared")] start_later: bool,
-    places: wz_capi_coop::open_ahead::ReadPlaces<'_, OpenRoom>,
-) -> Result<Opening, ZResult> {
-    let cfg: &ConfigState = placed;
+    places: wz_capi_coop::open_ahead::ReadPlaces<'a, OpenRoom>,
+) -> Result<AssembledOpen<'a>, ZResult> {
+    let wz_capi_coop::open_ahead::ReadPlaces {
+        limits: limits_at,
+        config,
+        room,
+        ahead,
+    } = places;
+    // SAFETY: the room is places, none of which promises a value.
+    let room = room.assume_init_mut();
+    let limits: &mut SessionLimits = limits_at.write(opening_limits());
+    #[cfg(feature = "config-limits")]
+    let mut held = crate::process_pool::Held::BUILD;
+    // No config of a build without `config-limits` states a held value.
+    #[cfg(not(feature = "config-limits"))]
+    let held = crate::process_pool::Held::BUILD;
+    let mut endpoints =
+        ValuePlace::new(place_within(&mut room.endpoints)).write(ReadEndpoints::unread());
+    let read = read_open_in(
+        placed,
+        open,
+        &mut endpoints,
+        crate::config_limits::StatedAt {
+            limits: &mut *limits,
+            #[cfg(feature = "config-limits")]
+            held: &mut held,
+        },
+        ValuePlace::new(place_within(&mut room.reading)),
+    );
+    let mut reading = or_refuse!(read, OpenRefused::code);
+    let mut beside = ValuePlace::new(place_within(&mut room.beside)).write(OpenBeside::none());
+    #[cfg(feature = "session-groups")]
+    let mut listed = Vec::new();
+    #[cfg(feature = "config-e2e")]
+    let mut e2e = None;
+    let stated = state_open(
+        options,
+        ConfigRead {
+            placed,
+            #[cfg(feature = "open-declared")]
+            start_later,
+            reading: &mut reading,
+            limits,
+            held: &held,
+            config,
+            input: &mut room.input,
+            parts: &mut room.parts,
+            beside: &mut beside,
+            #[cfg(feature = "session-groups")]
+            listed: &mut listed,
+            ahead,
+        },
+        #[cfg(feature = "config-e2e")]
+        &mut e2e,
+        ValuePlace::new(place_within(&mut room.stated)),
+    )?;
+    assemble_stated(
+        zs,
+        stated,
+        #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
+        e2e,
+        #[cfg(feature = "open-declared")]
+        ValuePlace::new(place_within(&mut room.prepared)),
+    )
+}
+
+/// The engine of the `prepared` session of `handle`, made of its tables as they stand. Never
+/// inlined: what the rows are read from again stands in this frame, and not under the declarations
+/// made before it.
+///
+/// # Safety
+/// `handle` holds the first holder of `prepared`, and nothing else reaches the session.
+#[cfg(feature = "open-declared")]
+#[inline(never)]
+unsafe fn build_assembled(prepared: ValueWritten<'_, PreparedSession>, handle: &PicoSessionHandle) {
+    ValueWritten::into_value(prepared).build_held(engine_held(handle));
+}
+
+/// What the reading of a config leaves to the statement of its open ([`state_open`]), each value
+/// where the open keeps it, and the places of the values the statement makes.
+struct ConfigRead<'a, 't, 'r, 'cfg> {
+    placed: &'t OpenOf,
+    #[cfg(feature = "open-declared")]
+    start_later: bool,
+    reading: &'t mut OpenReading<'r, 'cfg>,
+    /// The limits the session runs under.
+    limits: &'t mut SessionLimits,
+    /// The values held for the process, as the config states them.
+    held: &'a crate::process_pool::Held,
+    /// The place of the engine's config.
+    config: &'a mut core::mem::MaybeUninit<wz_capi_coop::CoopConfig>,
+    input: &'a mut core::mem::MaybeUninit<wz_capi_coop::open_source::OpenInput<'static>>,
+    parts: &'a mut core::mem::MaybeUninit<LinkParts<'static>>,
+    /// The groups the engine's input names, held for as long as it does.
+    beside: &'a mut OpenBeside<'t>,
+    #[cfg(feature = "session-groups")]
+    listed: &'a mut Vec<wz_capi_port::group::GroupJoin<&'t str>>,
+    ahead: Option<wz_capi_coop::open_ahead::AheadRef<'a>>,
+}
+
+/// What a session is assembled of ([`assemble_stated`]): its engine's input and its links' parts,
+/// each where the open keeps it, and what the config and the options state of the rest, no step
+/// of whose assembly reads the config for more.
+struct OpenStated<'a, 't: 'a, 'cfg> {
+    #[cfg(any(feature = "key-set-closed", feature = "entity-link-table"))]
+    cfg: &'t ConfigState,
+    under: OpenUnder<'t, 'cfg>,
+    #[cfg(wz_limits_told)]
+    limits_told: crate::session_ext::LimitsTold,
+    opening: Opening,
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+    drive_thread: Option<crate::drive_mode::DriveThread>,
+    clocked: wz_capi_coop::session_time::Clocked<'a, 't, crate::coop_host::Clock, LinkSources<'t>>,
+    #[cfg(feature = "entropy-source")]
+    entropy: crate::entropy::SessionEntropy,
+    #[cfg(not(feature = "entropy-source"))]
+    entropy: crate::coop_host::Entropy,
+    input: ValueWritten<'a, wz_capi_coop::open_source::OpenInput<'a>>,
+    key_ids: wz_capi_coop::OpenKeyIds,
+    storage: wz_capi_coop::arena::OpenStorage<OpenBy>,
+    /// The program's region the session's memory is asked of, taken for this open until it ends.
+    #[cfg(feature = "object-pool-region")]
+    region_claim: Option<crate::session_region::RegionClaim>,
+}
+
+/// What the session of the config `read` is assembled of, written at `place`: a scout for a
+/// locator where the config names none, the engine's input, its endpoints' texts read where the
+/// config holds them, the parts of its links, and the table of its `zext/e2e` in `e2e`. Every
+/// refusal but the engine's own is answered here. Never inlined: its frame has returned before the
+/// engine is prepared, whose own is the open's deepest ([`assemble_stated`]).
+///
+/// # Safety
+/// As [`z_open`]'s for `options`; the config `read.placed` lends is live and unchanged for as long
+/// as what is written.
+#[inline(never)]
+unsafe fn state_open<'a, 't: 'a, 'r: 't, 'cfg: 't>(
+    options: *const z_open_options_t,
+    read: ConfigRead<'a, 't, 'r, 'cfg>,
+    #[cfg(feature = "config-e2e")] e2e: &mut Option<
+        alloc::sync::Arc<crate::config_e2e::SessionE2e>,
+    >,
+    place: ValuePlace<'a, OpenStated<'a, 't, 'cfg>>,
+) -> Result<ValueWritten<'a, OpenStated<'a, 't, 'cfg>>, ZResult> {
+    let ConfigRead {
+        placed,
+        #[cfg(feature = "open-declared")]
+        start_later,
+        reading,
+        limits: stated_limits,
+        held,
+        config: config_at,
+        input: input_at,
+        parts: parts_at,
+        beside,
+        #[cfg(feature = "session-groups")]
+        listed,
+        ahead,
+    } = read;
+    let cfg: &'t ConfigState = placed;
     let purpose = placed.purpose();
     // pico reads the options only when they are given and otherwise takes
     // `z_open_options_default`, whose read task starts.
@@ -6888,40 +7681,6 @@ unsafe fn place_in(
     // And its admin space does not start unless asked to.
     #[cfg(feature = "admin-space")]
     let start_admin_space = !options.is_null() && (*options).auto_start_admin_space;
-    // Every refusal of the config is the reading's, in its order, taken before anything is acted
-    // on; what follows acts on what it read (the pools, the scout, the session's place).
-    let wz_capi_coop::open_ahead::ReadPlaces {
-        limits: limits_at,
-        config: config_at,
-        room,
-        ahead,
-    } = places;
-    // SAFETY: the room is four places, none of which promises a value.
-    let room = room.assume_init_mut();
-    let stated_limits: &mut SessionLimits = limits_at.write(opening_limits());
-    #[cfg(feature = "config-limits")]
-    let mut held = crate::process_pool::Held::BUILD;
-    // No config of a build without `config-limits` states a held value.
-    #[cfg(not(feature = "config-limits"))]
-    let held = crate::process_pool::Held::BUILD;
-    let mut endpoints =
-        ValuePlace::new(place_within(&mut room.endpoints)).write(ReadEndpoints::unread());
-    let reading_at = place_within(&mut room.reading);
-    if let Err(refused) = read_open_in(
-        cfg,
-        open,
-        &mut endpoints,
-        crate::config_limits::StatedAt {
-            limits: &mut *stated_limits,
-            #[cfg(feature = "config-limits")]
-            held: &mut held,
-        },
-        reading_at,
-    ) {
-        return Err(refused.code());
-    }
-    // SAFETY: written whole by the reading, which refused nothing.
-    let reading = unsafe { ValuePlace::new(reading_at).write_with(|_| {}) };
     #[cfg(not(any(
         feature = "multi-thread",
         feature = "config-drive",
@@ -6933,6 +7692,7 @@ unsafe fn place_in(
     // answers, which a session the application drives may not: nothing of its open waits.
     #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     if drive == crate::drive_mode::Drive::Application && reading.scouts {
+        cold_path();
         return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
     }
     // A session the application drives has one reader, the program's steps on its drive thread,
@@ -6940,23 +7700,24 @@ unsafe fn place_in(
     // so the engine is handed the policy off, its reads and writes take no reader's seat, and a
     // path that asks a receive task, which nothing would start, is refused at the open.
     #[cfg(all(feature = "concurrent-reads", feature = "config-drive"))]
-    let mut reading = reading;
-    #[cfg(all(feature = "concurrent-reads", feature = "config-drive"))]
     if drive == crate::drive_mode::Drive::Application {
-        reading
-            .policy
-            .select_concurrent_reads(wz_session_core::policy::ConcurrentReads::Off)
+        let mut off = *reading.policy.get();
+        off.select_concurrent_reads(wz_session_core::policy::ConcurrentReads::Off)
             .map_err(|_| crate::result::Z_ERR_CONFIG_INVALID_VALUE)?;
+        reading.policy = OpenPolicy::Composed(off);
     }
     // Nor does it start a path's lease task, which runs beside the read task alone: a path that
     // asks one is refused at the open rather than never run.
     #[cfg(all(feature = "link-tasks", feature = "config-drive"))]
     if drive == crate::drive_mode::Drive::Application
-        && cfg
-            .link_settings
-            .paths()
-            .any(|path| path.tasks().lease_apart)
+        && cfg.beside().is_some_and(|beside| {
+            beside
+                .link_settings
+                .paths()
+                .any(|path| path.tasks().lease_apart)
+        })
     {
+        cold_path();
         return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
     }
     #[cfg(feature = "app-transport")]
@@ -6971,26 +7732,25 @@ unsafe fn place_in(
         app_transport.filter(|_| stacks != crate::link_settings::SessionStacks::System);
     // The process pools are one region the open reserves nothing of; an open that states more of
     // a held value than it holds is refused here, by name and counted, before it takes anything.
-    purpose
-        .admit_held(&held)
-        .map_err(crate::process_pool::OpenRefusal::code)?;
+    or_refuse!(
+        purpose.admit_held(held),
+        crate::process_pool::OpenRefusal::code
+    );
     // A plan makes its links' channel without the material the reading judged: made with it, the
     // channel starts the TLS library, which takes its memory for the process. Written over where
     // the reading's lies, which the write lets go of, so the open's frame holds one material.
-    #[cfg(feature = "tls-mbedtls")]
-    let mut reading = reading;
     #[cfg(feature = "tls-mbedtls")]
     if !purpose.opens() {
         reading.tls = SessionTls::default();
     }
     let key_ids = crate::key_ids::coop_key_ids(
         #[cfg(feature = "key-wire-forms")]
-        reading.key_ids.take(),
+        reading.take_key_ids(),
     );
-    let reading: &OpenReading<'_, '_> = &reading;
+    let reading: &'t OpenReading<'t, 'cfg> = reading;
     // The policies and the limits the session runs under, read where the build or the reading
     // holds them.
-    let snapshots = OpenSnapshots::resolved(&reading.policy, stated_limits);
+    let snapshots = OpenSnapshots::resolved(reading.policy.get(), stated_limits);
     let (policy, limits) = (snapshots.policy(), snapshots.limits());
     // Read before the engine is assembled, whose own the limits are from then on.
     #[cfg(wz_limits_told)]
@@ -6998,23 +7758,25 @@ unsafe fn place_in(
     // Whether the application drives the session, its opening thread its drive thread.
     #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     let app_driven = drive == crate::drive_mode::Drive::Application;
-    let mut beside = OpenBeside::none();
-    #[cfg(feature = "session-groups")]
-    let mut listed = Vec::new();
+    let under = OpenUnder {
+        reading,
+        snapshots,
+        #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+        app_driven,
+    };
     let input = state_input(
         InputAsk {
             cfg,
             purpose,
-            reading,
-            snapshots,
-            #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
-            app_driven,
+            under,
         },
-        &mut beside,
+        beside,
         #[cfg(feature = "session-groups")]
-        &mut listed,
+        listed,
+        #[cfg(feature = "config-e2e")]
+        e2e,
         (ValuePlace::new(config_at), ahead),
-        ValuePlace::new(place_within(&mut room.input)),
+        ValuePlace::new(place_within(input_at)),
     )?;
     // A session the application drives binds the program's transport to the opening thread, its
     // drive thread, before anything is dialled; one the library drives is refused a transport an
@@ -7035,6 +7797,7 @@ unsafe fn place_in(
             .as_deref()
             .and_then(crate::drive_mode::refuses_library_drive)
         {
+            cold_path();
             return Err(code);
         }
         None
@@ -7083,7 +7846,7 @@ unsafe fn place_in(
     // one held by another open or a session refuses this one before anything is bound or dialled,
     // as a memory with none to give does.
     #[cfg(feature = "object-pool-region")]
-    let (storage, _region_claim) = match cfg
+    let (storage, region_claim) = match cfg
         .region
         .filter(|_| purpose.opens())
         .map(|region| region.claim())
@@ -7139,27 +7902,12 @@ unsafe fn place_in(
             both_stacks: stacks == crate::link_settings::SessionStacks::Both,
         },
     })
-    .clocked(place_within(&mut room.parts))
+    .clocked(place_within(parts_at))
     {
         Ok(clocked) => clocked,
         // Material that cannot make a link's channel, refused as its keys' malformed value is.
         Err(code) => return Err(code),
     };
-    let assembled = Engine::assemble_timed(clocked, entropy, input, policy, key_ids, storage);
-    // The config's closed key set, held by the engine before its open installs the session's gate.
-    #[cfg(feature = "key-set-closed")]
-    let assembled = assembled.inspect(|engine| {
-        if let Some(catalogue) = cfg.key_set {
-            engine.hold_key_set(catalogue);
-        }
-    });
-    // The config's table of peers, judged against the slots the engine numbers its links by and
-    // held before any face comes up.
-    #[cfg(feature = "peer-slots")]
-    let assembled = assembled.and_then(|engine| match engine.name_peers(cfg.peer_slots) {
-        Ok(_) => Ok(engine),
-        Err(refused) => Err(wz_capi_coop::OpenError::PeerSlots(refused)),
-    });
     // A session the application drives only begins its dial: its steps complete the handshake.
     #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     let until = if app_driven {
@@ -7172,60 +7920,152 @@ unsafe fn place_in(
     let opening = Opening {
         purpose,
         until,
-        // A session whose read task does not start with its open holds its links back to the
-        // task's first run under `link-activation` `at-first-run` (`zp_start_read_task`, or the
-        // program's run of the task it armed); one the application drives runs no task, and one
-        // whose task the open starts runs it at once, so each opens its links in the open.
-        #[cfg(feature = "multi-thread")]
-        first_run: !start_read_task
-            && !app_driven
-            && policy.link_activation() == wz_session_core::policy::LinkActivation::AtFirstRun,
         #[cfg(feature = "multi-thread")]
         start_read_task,
         // A session `zext_open` leaves prepared opens no link and starts no read task: its start
         // does.
         #[cfg(feature = "open-declared")]
         start_later,
+        #[cfg(feature = "open-declared")]
+        declared: Z_OK,
         #[cfg(feature = "admin-space")]
         start_admin_space,
     };
+    Ok(place.write(OpenStated {
+        #[cfg(any(feature = "key-set-closed", feature = "entity-link-table"))]
+        cfg,
+        under,
+        #[cfg(wz_limits_told)]
+        limits_told,
+        opening,
+        #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+        drive_thread,
+        clocked,
+        entropy,
+        input,
+        key_ids,
+        storage,
+        #[cfg(feature = "object-pool-region")]
+        region_claim,
+    }))
+}
+
+/// The session of what the open `stated`: the engine prepared in the session's arena with its links
+/// held back, and the session's handle made and written in its place there and in `zs`. Never
+/// inlined, or its frame would stand under the config's reading and the statement ([`place_in`]).
+/// It has returned, and the config's place has been given back, before any link is opened.
+///
+/// # Safety
+/// As [`z_open`]'s for `zs`; the config `stated` reads is live and unchanged for the call.
+#[inline(never)]
+unsafe fn assemble_stated<'a>(
+    zs: *mut z_owned_session_t,
+    stated: ValueWritten<'_, OpenStated<'_, '_, '_>>,
+    #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))] e2e: Option<
+        alloc::sync::Arc<crate::config_e2e::SessionE2e>,
+    >,
+    #[cfg(feature = "open-declared")] prepared_at: ValuePlace<'a, PreparedSession>,
+) -> Result<AssembledOpen<'a>, ZResult> {
+    let OpenStated {
+        #[cfg(any(feature = "key-set-closed", feature = "entity-link-table"))]
+        cfg,
+        under:
+            OpenUnder {
+                reading,
+                snapshots,
+                #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+                app_driven,
+            },
+        #[cfg(wz_limits_told)]
+        limits_told,
+        opening,
+        #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+        drive_thread,
+        clocked,
+        entropy,
+        input,
+        key_ids,
+        storage,
+        #[cfg(feature = "object-pool-region")]
+            region_claim: _region_claim,
+    } = ValueWritten::into_value(stated);
+    let policy = snapshots.policy();
+    let mut prepared =
+        match Engine::prepare_timed(clocked, entropy, input, policy, key_ids, storage) {
+            Ok(prepared) => prepared,
+            // Read where the answer holds it: a refusal is never moved out of it to be read.
+            Err(ref refused) => return Err(opening.purpose.refused(refused)),
+        };
+    // Nothing of the open refuses from here: what follows states on the session what its tables are
+    // made with.
+    // The config's closed key set, which every declaration from here on is asked of.
+    #[cfg(feature = "key-set-closed")]
+    if let Some(catalogue) = cfg.key_set {
+        prepared.hold_key_set(catalogue);
+    }
     // The engine is made with its links held back: the step that opens them runs once the session
     // is in its place, from a frame that holds none of this one's (`open_placed`).
-    let drive = match assembled {
-        Ok(engine) => wz_capi_coop::Session::into_drive(engine),
-        // Read where the answer holds it: a refusal is never moved out of it to be read.
-        Err(ref refused) => return Err(purpose.refused(refused)),
-    };
-    // The session keeps a place for its handle among this ABI's places; a session that lends
-    // none is answered as memory with no room for it, the session closed as the drive drops.
-    let Some(place) = drive.claim_place((), crate::session_places::PicoPlaces::claim_handle) else {
-        return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
-    };
-    let zid = drive.zid();
-    // The handle is made where it lies, in the place the session lent: never a value in this
-    // frame.
-    // SAFETY: the session lent the place, of `SessionPlace::LAYOUT` and aligned as a span starts,
-    // once, to this handle alone, and it stands while the session's places do, so while the engine
-    // the handle holds does; the handle is made there, and stays.
-    let filled = unsafe {
-        SessionPlace::fill_in(place, |at| {
+    // An open that returns before its links hands them on to the first step made of the session,
+    // stated on the session here, where the policy is at hand, and read off it by the open's step
+    // that would open them (`open_session_links`): a build whose domain leaves the value out holds
+    // neither. One the application drives is one before that step.
+    let at_first_run =
+        policy.link_activation() == wz_session_core::policy::LinkActivation::AtFirstRun;
+    if at_first_run {
+        #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+        if app_driven {
+            prepared.driven_by_program();
+        }
+        prepared.hold_links_to_first_step();
+    }
+    // A prepared session's wait for its start, which then opens them as its open would have or
+    // hands them on to the session's first step.
+    #[cfg(feature = "open-declared")]
+    if opening.start_later {
+        prepared.hold_links_to_start(if at_first_run {
+            wz_capi_coop::AfterStart::FirstStep
+        } else {
+            wz_capi_coop::AfterStart::Open(opening.until)
+        });
+    }
+    let own = prepared.own();
+    // The tables are made here for a session that waits for its start too: made at the first door
+    // that came to one, every door of every session would ask whether they are, a program's step of
+    // it among them, on each turn.
+    #[cfg(not(feature = "open-declared"))]
+    let engine = prepared.build().engine;
+    // SAFETY: the holder goes into the handle, whose engine is made before the open's next step
+    // ([`build_assembled`]); until then its address and its reach alone are read, and weak holders
+    // taken.
+    #[cfg(feature = "open-declared")]
+    let engine = unsafe { prepared.first_holder() };
+    let drive = wz_capi_coop::Session::into_drive(engine);
+    #[cfg(feature = "open-declared")]
+    let mut handle = core::ptr::NonNull::dangling();
+    // The handle is made where it lies, in the place of it the session's memory holds: never a
+    // value in this frame.
+    // SAFETY: the session handed the place, of `SessionPlace::LAYOUT` and aligned as a span starts,
+    // to its one open, and it stands while the session's places do, so while the engine the handle
+    // holds does; the handle is made there, and stays. The place of the session's value stands as
+    // long.
+    let place = unsafe {
+        SessionPlace::fill_in(own.handle, |at| {
             PicoSessionHandle::make_in(
                 at,
                 drive,
                 crate::session_ext::ExtParts {
                     mode: reading.open.dial_whatami,
-                    zid: &zid,
                     policy,
                     #[cfg(wz_limits_told)]
                     limits: limits_told,
                     #[cfg(feature = "entity-link-table")]
-                    entity_sets: crate::link_table::EntitySets::of_config(
+                    link_sets: crate::link_table::LinkSets::of_config(
                         cfg,
                         #[cfg(feature = "named-link-sets")]
                         reading.group,
                     ),
                     #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
-                    e2e: beside.e2e,
+                    e2e,
                     // Which endpoint pico's one transport is opened on, which its admin space
                     // reports as the transport's link.
                     #[cfg(feature = "admin-space")]
@@ -7233,119 +8073,94 @@ unsafe fn place_in(
                         reading.group,
                         reading.endpoints.listens.first().map(RowText::written),
                     ),
+                    #[cfg(wz_session_value)]
+                    value: own.value,
                 },
                 #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
                 drive_thread,
+                #[cfg(all(feature = "open-declared", feature = "multi-thread"))]
+                {
+                    opening.start_later && opening.start_read_task
+                },
                 reading.passed_over,
-            )
+            );
+            #[cfg(feature = "open-declared")]
+            {
+                handle = at;
+            }
         })
-    };
-    // A heap with no room for the session's own state is pico's out of memory, and an engine
-    // that would not tell the connectivity plane its faces is refused at the session's door: the
-    // engine's session closed first either way, here, so its close lies on this frame alone.
-    let place = match filled {
-        Ok(place) => place,
-        Err((refused, drive)) => {
-            drive.close();
-            return Err(refused.code());
-        }
     };
     *zs = z_owned_session_t {
         _val: place as *mut c_void,
         _cnt: core::ptr::null_mut(),
     };
-    Ok(opening)
+    Ok(AssembledOpen {
+        opening,
+        #[cfg(feature = "open-declared")]
+        prepared: prepared_at.write(prepared),
+        #[cfg(feature = "open-declared")]
+        handle,
+        _room: core::marker::PhantomData,
+    })
 }
 
 /// The steps of an open past its session's place (`place_session`), each a frame of its own that
 /// has returned before the next is made, so the open's deepest stack is its deepest step's and not
-/// the sum of them: what `before` declares, then the links opened, or held back to the program's
-/// start or the read task's first run, then the read task and the admin space started. A step
-/// that ends the open short says where and why ([`OpenShort`]), and the session is dropped, what
-/// `before` declared undone first where it stands.
+/// the sum of them: the links opened, or held back to the program's start or the session's first
+/// step, then the read task and the admin space started. An open ended short, by a declaration of
+/// `before`'s refused as the session was placed or by one of these, drops the session, what `before`
+/// declared undone first.
 ///
 /// # Safety
 /// `zs` holds the session `place_session` placed there and answered `opening` of.
 unsafe fn open_placed(
     zs: *mut z_owned_session_t,
     opening: Opening,
-    mut before: Option<&mut dyn BeforeLinks>,
+    #[cfg(feature = "open-declared")] before: Option<&mut dyn BeforeLinks>,
 ) -> ZResult {
-    let short = match steps_past_place(zs, &opening, &mut before) {
-        Ok(()) => return Z_OK,
-        Err(short) => short,
-    };
-    let code = match short {
-        OpenShort::Declarations(code) => code,
-        OpenShort::Declared(code) => {
-            undo_before(&mut before);
-            code
-        }
-    };
+    let code = steps_past_place(zs, &opening);
+    if code == Z_OK {
+        return code;
+    }
+    #[cfg(feature = "open-declared")]
+    if let Some(before) = before {
+        before.undo();
+    }
     z_session_drop(z_session_move(zs));
     code
 }
 
-/// [`open_placed`]'s steps, the first that ends the open short answering where and why.
+/// [`open_placed`]'s steps: the code of the first that ends the open short.
 ///
 /// # Safety
 /// As [`open_placed`]'s.
-unsafe fn steps_past_place(
-    zs: *mut z_owned_session_t,
-    opening: &Opening,
-    before: &mut Option<&mut dyn BeforeLinks>,
-) -> Result<(), OpenShort> {
-    // What `before` declares goes into the session before any link of it is opened, so each
-    // link's first replay carries it.
-    if let Some(hooks) = before.as_mut() {
-        let code = hooks.declare(z_session_loan(zs));
-        if code != Z_OK {
-            return Err(OpenShort::Declarations(code));
-        }
+unsafe fn steps_past_place(zs: *mut z_owned_session_t, opening: &Opening) -> ZResult {
+    #[cfg(feature = "open-declared")]
+    if opening.declared != Z_OK {
+        return opening.declared;
     }
     match open_session_links(zs, opening) {
-        Z_OK => {}
-        code => return Err(OpenShort::Declared(code)),
-    }
-    match start_session(zs, opening) {
-        Z_OK => Ok(()),
-        code => Err(OpenShort::Declared(code)),
+        Z_OK => start_session(zs, opening),
+        code => code,
     }
 }
 
 /// The step of an open that opens the placed session's links as far as `opening.until`, or holds
 /// them back: a prepared session's to its start, which then opens them as this step would have or
-/// hands them on to the read task's first run; and a session whose read task does not start with
-/// the open to the task's first run. The engine's refusal is answered here, as the open's purpose
+/// hands them on to the session's first step; and to that step under `link-activation`
+/// `at-first-run`, whoever makes it. The engine's refusal is answered here, as the open's purpose
 /// answers it, so no refusal of the engine's leaves this step's frame.
 ///
 /// # Safety
 /// As [`open_placed`]'s.
 unsafe fn open_session_links(zs: *mut z_owned_session_t, opening: &Opening) -> ZResult {
+    if opening.starts_later() {
+        return Z_OK;
+    }
     let Some(handle) = session_handle(z_session_loan_mut(zs)) else {
         return Z_OK;
     };
-    #[cfg(feature = "open-declared")]
-    if opening.start_later {
-        #[cfg(feature = "multi-thread")]
-        let after = if opening.first_run {
-            wz_capi_coop::AfterStart::FirstRun
-        } else {
-            wz_capi_coop::AfterStart::Open(opening.until)
-        };
-        #[cfg(not(feature = "multi-thread"))]
-        let after = wz_capi_coop::AfterStart::Open(opening.until);
-        handle.drive.hold_links_to_start(after);
-        #[cfg(feature = "multi-thread")]
-        handle.start_task_at_start.store(
-            opening.start_read_task,
-            core::sync::atomic::Ordering::Release,
-        );
-        return Z_OK;
-    }
-    #[cfg(feature = "multi-thread")]
-    if opening.first_run {
-        handle.drive.hold_links_to_first_run();
+    if handle.drive.opens_by_steps() {
         return Z_OK;
     }
     // Read where the answer holds it: a refusal is never moved out of it to be read.
@@ -7551,7 +8366,8 @@ fn session_links(
     place: &mut core::mem::MaybeUninit<PicoLinks>,
 ) {
     // SAFETY: the parts' own fields, each asked once, and the parts are kept below.
-    let stage = unsafe { parts.part(|at| core::ptr::addr_of_mut!((*at).stage)) }.take();
+    let stage = unsafe { parts.part(|at| core::ptr::addr_of_mut!((*at).stage)) };
+    let stage = ValueWritten::into_value(stage);
     #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
     // SAFETY: as above.
     let tls = unsafe { parts.part(|at| core::ptr::addr_of_mut!((*at).tls)) };
@@ -7587,7 +8403,7 @@ fn session_links(
             #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
             tls,
             #[cfg(feature = "link-dtls")]
-            dtls.take(),
+            ValueWritten::into_value(dtls),
             #[cfg(feature = "transport-link-ws")]
             accept_pending,
             #[cfg(feature = "transport-link-quic")]
@@ -7723,16 +8539,6 @@ fn host_links(
         let links = crate::coop_host::with_quic(links, quic).waited_by_owner();
         // SAFETY: the caller's place for the links.
         unsafe { at.as_ptr().write(links) };
-    }
-}
-
-/// Undo what `before` declared into a session the open is about to drop.
-///
-/// # Safety
-/// The session `before` declared into is still live.
-unsafe fn undo_before(before: &mut Option<&mut dyn BeforeLinks>) {
-    if let Some(hooks) = before.as_mut() {
-        hooks.undo();
     }
 }
 
@@ -8417,7 +9223,11 @@ unsafe fn close_by(zs: *mut z_loaned_session_t, close: impl FnOnce(&HeldDrive) -
         if !close(&handle.drive) {
             return crate::result::ZEXT_ERR_CLOSE_PENDING;
         }
-        handle.ext.close_listeners();
+        // The session was closed: its connectivity listeners are let go of, which runs their
+        // closures' `drop(context)` now and not when the session handle is dropped. A closed session
+        // delivers nothing, and pico clears its listener maps in `z_close`.
+        #[cfg(feature = "connectivity")]
+        engine_ref(handle).close_face_watchers();
         // What the close told the library's log, the ends of the session's links among it, is
         // handed on as it returns, on the caller's thread.
         wz_session_core::diag::flush();
@@ -8487,7 +9297,7 @@ pub unsafe extern "C" fn z_session_drop(obj: *mut z_moved_session_t) {
 // `z_result_t zp_stop_read_task(z_loaned_session_t *zs) {`), and while it is
 // stopped the session reads nothing and sends no keep-alive; the lease pair is a
 // literal no-op (`zp_start_lease_task` returns `_Z_RES_OK` and touches nothing).
-// The same gate answers all of it: see `wz_capi_core::drive::ReadGate`. pico declares
+// The engine's read task answers all of it (`SessionDrive::start_read_task`). pico declares
 // the family only in its multi-threaded arm (`Z_FEATURE_MULTI_THREAD == 1`), and so
 // does this crate, under `multi-thread`.
 //
@@ -8502,9 +9312,9 @@ pub unsafe extern "C" fn z_session_drop(obj: *mut z_moved_session_t) {
 /// `_Z_ERR_INVALID` and changes nothing, as pico's does from its executor's
 /// thread. A system that gives no thread answers `_Z_ERR_SYSTEM_GENERIC`, as
 /// pico's task creation does where `pthread_create` refuses, and the task is
-/// not running. The first start of a session whose links wait for it
-/// (`link-activation` `at-first-run`) opens them first, on the calling thread,
-/// and answers a refusal of them as `z_open` would have, the session closed.
+/// not running. The task of a session whose open returned before its links
+/// (`link-activation` `at-first-run`) opens them on its own thread, and the
+/// start does not wait for them: a refusal of them closes the session.
 #[cfg(feature = "multi-thread")]
 #[no_mangle]
 pub unsafe extern "C" fn zp_start_read_task(
@@ -8514,21 +9324,16 @@ pub unsafe extern "C" fn zp_start_read_task(
     guarded(|| match session_of(zs) {
         // No thread of the library drives a session the application drives.
         Ok(handle) if handle.drive_thread.is_some() => crate::result::ZEXT_ERR_APP_DRIVEN,
-        // Links held back to the task's first run (`link-activation` `at-first-run`) are opened
-        // here, before the task starts, and a refusal answers as the open would have.
         // A prepared session starts no read task before its start (`zext_session_start`).
         Ok(handle) if handle.drive.waits_for_start() => crate::result::ZEXT_ERR_SESSION_NOT_STARTED,
-        Ok(handle) => match &handle.drive.open_held_links() {
-            Ok(()) => read_task_start_code(handle.drive.start_read_task()),
-            Err(refused) => walk_answer(handle.passed_over, coop_open_refusal(refused)),
-        },
+        Ok(handle) => read_task_start_code(handle.drive.start_read_task()),
         Err(code) => code,
     })
 }
 
 /// Start the session `zs` a `zext_open` left prepared (`ZEXT_OPEN_START_LATER`): its links
-/// opened on the calling thread as its open would have opened them, or handed on to its read
-/// task's first run under `link-activation` `at-first-run`, and then its read task started where
+/// opened on the calling thread as its open would have opened them, or handed on to the first
+/// step made of it under `link-activation` `at-first-run`, and then its read task started where
 /// the open's options asked for it. `Z_OK`; `Z_ERR_NULL` for no session; `Z_EINVAL` for one not
 /// prepared or started already, which changes nothing; `Z_ERR_SESSION_CLOSED` for a closed one,
 /// or one whose close began before the start took it; for links refused, the code `z_open`
@@ -8546,9 +9351,7 @@ pub(crate) unsafe fn start_prepared(zs: *const z_loaned_session_t) -> ZResult {
         Ok(()) => {}
         Err(wz_capi_coop::StartRefused::NotPrepared) => return crate::result::Z_EINVAL,
         Err(wz_capi_coop::StartRefused::Closed) => return Z_ERR_SESSION_CLOSED,
-        Err(wz_capi_coop::StartRefused::Links(ref refused)) => {
-            return walk_answer(handle.passed_over, coop_open_refusal(refused))
-        }
+        Err(wz_capi_coop::StartRefused::Links(ref refused)) => return handle.open_refusal(refused),
     }
     #[cfg(feature = "multi-thread")]
     if handle
@@ -8610,13 +9413,14 @@ fn read_task_stop_code(stopped: Result<(), wz_capi_port::ReadTaskStopRefused>) -
 /// answers `_Z_ERR_INVALID` and stops nothing. In a build with
 /// `task-deadlines`, with a stop deadline stated
 /// (`zext_session_task_set_attributes`) it answers `Z_ETIMEDOUT` at the
-/// deadline, and a later stop, or the close, waits for the rest.
+/// deadline, and a later stop, or the close, waits for the rest. A loan that holds no session is
+/// refused as every other door of a session refuses it (`session_of`).
 #[cfg(feature = "multi-thread")]
 #[no_mangle]
 pub unsafe extern "C" fn zp_stop_read_task(zs: *mut z_loaned_session_t) -> ZResult {
-    match session_handle(zs) {
-        Some(handle) => read_task_stop_code(handle.drive.stop_read_task()),
-        None => Z_ERR_NULL,
+    match session_of(zs) {
+        Ok(handle) => read_task_stop_code(handle.drive.stop_read_task()),
+        Err(refused) => refused,
     }
 }
 
@@ -8797,6 +9601,13 @@ pub unsafe extern "C" fn zp_read_options_default(options: *mut zp_read_options_t
 ///   (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `ret = _Z_ERR_TRANSPORT_RX_FAILED;`;
 ///   [`Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES`], [`Z_NO_DATA_PROCESSED`]).
 ///
+/// A single read (`single_read`) takes one transport message, a link's batch or a datagram, and
+/// leaves what came behind it to the next read, as the header states it
+/// (`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @
+/// `Read a single packet instead of the whole buffer`). Of several links that hold input it takes
+/// the first's in the order the links were given places, and zenoh-pico's reads its first peer
+/// alone (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `_Z_RETURN_IF_ERR(_z_unicast_recv_t_msg(ztu, &t_msg));`).
+///
 /// A null session answers `_Z_ERR_SESSION_CLOSED`, where zenoh-pico reads through the pointer.
 ///
 /// A session has one reader at a time. A `zp_read` made while another reads it (a second
@@ -8816,7 +9627,7 @@ pub unsafe extern "C" fn zp_read(
         let Some(handle) = session_handle(zs) else {
             return Z_ERR_SESSION_CLOSED;
         };
-        let read = match driven(handle, || engine_ref(handle).read_took()) {
+        let read = match driven(handle, || engine_ref(handle).read_took(single)) {
             Ok(read) => read,
             Err(code) => return code,
         };
@@ -8854,13 +9665,10 @@ pub unsafe extern "C" fn zp_send_keep_alive_options_default(
 /// transport, one closed (its close let its links go) or a client's whose link is gone, answers
 /// `_Z_ERR_TRANSPORT_NOT_AVAILABLE`, as zenoh-pico's does on a transport cleared
 /// (`vendor/zenoh-pico/src/transport/common/lease.c` @
-/// `z_result_t _z_send_keep_alive(_z_transport_t *zt) {`). A peer whose listen came up holds the
-/// listener as its transport, as zenoh-pico's peer does, and sends nothing: zenoh-pico's writes the
-/// KeepAlive on its listening socket alone, which takes no write, and answers that send's failure,
-/// `_Z_ERR_TRANSPORT_TX_FAILED`, whether or not a peer dialled it
-/// (`vendor/zenoh-pico/src/transport/common/tx.c` @
-/// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`). The leases of the peers
-/// that dialled it are the engine's step's to keep. A null session answers
+/// `z_result_t _z_send_keep_alive(_z_transport_t *zt) {`). A peer that listens sends one to each
+/// node that dialled it, and has none to send while nobody did; zenoh-pico's writes it on its
+/// listening socket, which takes no write, and answers that send's failure: the cell
+/// `z_open 0 scene-listener-keep-alive`. A null session answers
 /// `_Z_ERR_SESSION_CLOSED`, where zenoh-pico reads through the pointer.
 #[cfg(not(feature = "multi-thread"))]
 #[no_mangle]
@@ -8873,10 +9681,9 @@ pub unsafe extern "C" fn zp_send_keep_alive(
             return Z_ERR_SESSION_CLOSED;
         };
         driven(handle, || {
-            match engine_ref(handle).transport_held() {
-                TransportHeld::None => return Z_ERR_TRANSPORT_NOT_AVAILABLE,
-                TransportHeld::Listener => return crate::result::Z_ERR_TRANSPORT_TX_FAILED,
-                TransportHeld::Links => {}
+            engine_ref(handle).make_first_step();
+            if !engine_ref(handle).has_transport() {
+                return Z_ERR_TRANSPORT_NOT_AVAILABLE;
             }
             match handle.drive.send_keep_alive() {
                 Ok(()) => Z_OK,
@@ -8918,6 +9725,7 @@ pub unsafe extern "C" fn zp_send_join(
             return Z_ERR_SESSION_CLOSED;
         };
         driven(handle, || {
+            engine_ref(handle).make_first_step();
             // Either engine's groups, through the port's trait, named: the cooperative engine's own
             // method of that name is its crate's alone. A session closed meanwhile is refused there.
             #[cfg(feature = "multicast-transport")]
@@ -8965,8 +9773,9 @@ pub unsafe extern "C" fn zp_batch_stop(zs: *const z_loaned_session_t) -> ZResult
 }
 
 /// The body the three batch doors share, out of line so that none of them holds a copy of the
-/// session's lookup and the step. pico answers a null session as a closed one for all
-/// three (`if (_Z_RC_IS_NULL(zs)) _Z_ERROR_RETURN(_Z_ERR_SESSION_CLOSED);`), a session with no
+/// session's lookup and the step. pico answers a loan of no session as a closed one for all
+/// three (`if (_Z_RC_IS_NULL(zs)) _Z_ERROR_RETURN(_Z_ERR_SESSION_CLOSED);`), which reads through a
+/// null pointer: that one is refused `Z_ERR_NULL`. It answers a session with no
 /// transport `_Z_ERR_TRANSPORT_NOT_AVAILABLE`, and a flush or a stop whose link did not write, or
 /// failed, what the window held as the failed send (`wz_capi_coop::BatchStepped::written`). A
 /// closed session, or one whose close has begun, is answered closed as at every write's door: its
@@ -9001,26 +9810,38 @@ unsafe fn batch_door(zs: *const z_loaned_session_t, step: BatchStep) -> ZResult 
                 Some(false) => Z_ERR_TRANSPORT_TX_FAILED,
             }
         }
-        None => Z_ERR_SESSION_CLOSED,
+        None => crate::abi::vacant_code(zs, Z_ERR_SESSION_CLOSED),
     })
 }
 
-/// The three batch doors share one body: each answers a null session, and a loan of no session,
-/// as a closed one.
+/// The three batch doors share one body: each refuses a null pointer, and answers a loan of no
+/// session as a closed one.
 #[cfg(test)]
 mod batch_door_tests {
     use super::*;
 
     #[test]
     fn every_batch_door_answers_no_session_as_a_closed_one() {
-        // SAFETY: a null session and a loan holding none are what the doors refuse.
+        // SAFETY: a null pointer and a loan holding no session are what the doors refuse.
         unsafe {
             let empty = z_owned_session_t::null_value();
             let loaned = z_session_loan(&empty);
             for door in [zp_batch_start, zp_batch_flush, zp_batch_stop] {
-                assert_eq!(door(core::ptr::null()), Z_ERR_SESSION_CLOSED);
+                assert_eq!(door(core::ptr::null()), Z_ERR_NULL);
                 assert_eq!(door(loaned), Z_ERR_SESSION_CLOSED);
             }
+        }
+    }
+
+    /// Turned red by a stop that answers a loan of no session as a null pointer.
+    #[cfg(feature = "multi-thread")]
+    #[test]
+    fn a_read_task_stop_tells_a_null_pointer_from_a_loan_of_no_session() {
+        let mut empty = z_owned_session_t::null_value();
+        // SAFETY: a null pointer and a loan holding no session are what the door refuses.
+        unsafe {
+            assert_eq!(zp_stop_read_task(core::ptr::null_mut()), Z_ERR_NULL);
+            assert_eq!(zp_stop_read_task(z_session_loan_mut(&mut empty)), Z_EINVAL);
         }
     }
 }
@@ -9968,10 +10789,9 @@ mod build_numbers {
         stated(
             |limits| limits.select_pico_keepalives_per_lease(value),
             |limits| {
-                let (own, adopted) = (10_000u64, 6_000u64);
                 assert_eq!(
-                    pico_keep_alive(&limits).interval_ms(own, adopted),
-                    adopted / value as u64
+                    pico_keep_alive(&limits).interval_ms(6_000),
+                    6_000 / value as u64
                 );
             },
         );
@@ -10086,57 +10906,29 @@ mod build_numbers {
         }
     }
 
-    /// The keepalive of this ABI divides the ADOPTED lease by the factor the snapshot states for
-    /// pico's `Z_TRANSPORT_LEASE_EXPIRE_FACTOR`, as pico's task does, and not the session's own
-    /// lease as zenoh does.
-    #[test]
-    fn the_keepalive_divides_the_adopted_lease_by_the_snapshots_factor() {
-        let keep_alive = pico_keep_alive(&SessionLimits::defaults());
-        let factor = u64::from(keep_alive.per_lease);
-        let (own, adopted) = (10_000u64, 6_000u64);
-        assert_eq!(
-            keep_alive.interval_ms(own, adopted),
-            adopted / factor,
-            "pico divides the lease it adopted at the handshake"
-        );
-        // Control: the zenoh interface divides the other lease, so the number above is the
-        // basis this ABI states and not one every interface shares.
-        assert_ne!(
-            KeepAliveConf::zenoh(keep_alive.per_lease).interval_ms(own, adopted),
-            keep_alive.interval_ms(own, adopted)
-        );
-    }
-
     /// What an open is given of its links follows the snapshot it is handed and not the build:
-    /// the width its handshake advertises and the two policies its transmit queue carries. The
-    /// queue is built in this ABI's dialect whatever the snapshot, so a link's end says nothing to
-    /// its peer, unless the snapshot's `close-tells-peers` is on, which only a build with the
-    /// capability admits. Turned red by a queue built in no dialect, or one that tells the peer
-    /// whatever the snapshot (`pico_link_policy`).
+    /// the width its handshake advertises and the policies its transmit queue carries. A session
+    /// that states nothing tells the peer of each link its end, and one that states
+    /// `close-tells-peers` off, where the build admits it, tells none, as zenoh-pico's close.
+    /// Turned red by a queue that reads the build and not the snapshot (`pico_link_policy`).
     #[test]
     fn the_links_of_an_open_follow_the_snapshot_it_is_handed() {
-        let tells = SessionPolicy::defaults().close_tells_peers();
-        assert_eq!(
+        assert!(
             pico_link_policy(&SessionPolicy::defaults(), &SessionLimits::defaults())
                 .0
                 .tells_its_end,
-            tells,
-            "a link's end tells its peer only where the snapshot says so, zenoh-pico's close nothing"
+            "a close is told unless the session states otherwise"
         );
-        let mut telling = SessionPolicy::defaults();
-        let admitted = telling
-            .select_close_tells_peers(wz_session_core::policy::CloseTellsPeers::On)
+        let mut silent = SessionPolicy::defaults();
+        let admitted = silent
+            .select_close_tells_peers(wz_session_core::policy::CloseTellsPeers::Off)
             .is_ok();
-        assert!(
-            !admitted || cfg!(feature = "close-tells-peers"),
-            "a build without the capability admits off alone"
-        );
         assert_eq!(
-            pico_link_policy(&telling, &SessionLimits::defaults())
+            pico_link_policy(&silent, &SessionLimits::defaults())
                 .0
                 .tells_its_end,
-            admitted,
-            "a snapshot that turns the policy on tells the peer of each link its end"
+            !admitted,
+            "a snapshot that turns the policy off tells no peer"
         );
         let build = SessionPolicy::defaults();
         let other = if build.sn_resolution() == SnResolution::Bits16 {
@@ -10152,13 +10944,7 @@ mod build_numbers {
         let limits = SessionLimits::defaults();
         let (queue, width) = pico_link_policy(&handed, &limits);
         assert_eq!(width, other);
-        assert_eq!(
-            queue,
-            TxQueueConf {
-                tells_its_end: tells,
-                ..TxQueueConf::pico_of_snapshot_in(&handed, &limits, PICO_WIRE_DIALECT)
-            }
-        );
+        assert_eq!(queue, TxQueueConf::pico_of_snapshot(&handed, &limits));
         // Control: the open that resolves its own snapshot is given the build's width.
         let config = ConfigState::default();
         let resolved = resolve_policy(&config.policies).unwrap();
@@ -11069,6 +11855,74 @@ mod socket_place_tests {
     }
 }
 
+/// Where the words of a step lie in this build's own layout, over the simulated world.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base"
+))]
+mod step_words_tests {
+    use super::*;
+    use crate::sim_world::World;
+
+    /// The words a call of the program's that finds nothing reads lie in seven lines of 64 bytes at
+    /// most, and no two of the lines in one set of a cache of 64 sets, which a page of 4 KiB covers:
+    /// the handle's, the session's and the dialling face's, each counted by how far into the
+    /// session's block it lies, so what the memory answered decides nothing. A block of the host's
+    /// pages starts at a page, so its lines are the cache's own and the sets of one step stay apart
+    /// however many sessions the program steps. Turned red by a field put among those words of the
+    /// session (`Session::step_words`) or of the row, by a place of the arena that lays the row a
+    /// whole number of pages past the session's words, or by a host's block that starts within a
+    /// page.
+    #[test]
+    fn the_words_of_a_step_that_finds_nothing_share_no_set_of_the_cache() {
+        const LINE: usize = 64;
+        const SETS: usize = 64;
+        const PAGE: usize = LINE * SETS;
+        let world = World::new();
+        let listener = world.listening();
+        let client = world.driven();
+        let (block, runs) = {
+            // SAFETY: a session of the world's, whose handle stands while the test holds the node.
+            let (place, handle) = unsafe {
+                (
+                    (*client.place())._val.addr(),
+                    session_handle(z_session_loan(client.place()))
+                        .expect("an open session has its handle"),
+                )
+            };
+            let (block, [engine, face]) = engine_ref(handle)
+                .step_words()
+                .expect("a dialling session has its face's row");
+            let drive = core::ptr::from_ref(&handle.drive).addr() + size_of::<usize>();
+            let runs = [
+                ("handle", (place - block, drive - place)),
+                ("session", engine),
+                ("face", face),
+            ];
+            (block, runs)
+        };
+        world.end([listener, client]);
+        if cfg!(feature = "os-host") {
+            assert_eq!(block % PAGE, 0, "a session's block is the host's pages");
+        }
+        let mut lines = std::vec::Vec::new();
+        for (name, (at, bytes)) in runs {
+            std::eprintln!("step words {name}: {at:#x}, {bytes} bytes");
+            lines.extend((at / LINE..=(at + bytes - 1) / LINE).map(|line| line % SETS));
+        }
+        let count = lines.len();
+        lines.sort_unstable();
+        lines.dedup();
+        assert_eq!(lines.len(), count, "two lines lie in one set: {runs:x?}");
+        assert!(count <= 7, "the words lie in {count} lines: {runs:x?}");
+    }
+}
+
 #[cfg(all(
     test,
     feature = "app-transport",
@@ -11106,36 +11960,41 @@ mod open_step_tests {
         world.end(opened.ok());
     }
 
-    /// What `before` declared is undone when the links are refused after it, and nothing is
-    /// undone when the declarations themselves were refused, which undid their own; either way
-    /// the placed session is dropped and the open answers the step that ended it. Turned red by
-    /// an undo left out of the links' end, or added to the declarations' (`open_placed`).
+    /// What `before` declared is undone when the links are refused after it and when a declaration
+    /// of its own is, over the engine made since, once either way; the placed session is dropped
+    /// and the open answers the step that ended it. The declarations refused, no link is dialled.
+    /// Turned red by an undo left out of either end (`open_placed`), by one run before the engine is
+    /// made, or by links opened past a refused declaration (`steps_past_place`).
     #[cfg(feature = "open-declared")]
     #[test]
-    fn an_open_ended_short_undoes_the_declarations_only_where_they_stand() {
+    fn an_open_ended_short_undoes_the_declarations_over_the_engine_made_since() {
         struct Counting {
             answer: ZResult,
-            declared: usize,
+            engine: Option<EngineWeak>,
             undone: usize,
         }
         impl BeforeLinks for Counting {
-            unsafe fn declare(&mut self, _session: *const z_loaned_session_t) -> ZResult {
-                self.declared += 1;
+            unsafe fn declare(&mut self, handle: &PicoSessionHandle) -> ZResult {
+                let engine = EngineHold::weak(engine_held(handle));
+                assert!(engine.hold().is_none(), "declared before the engine");
+                assert!(self.engine.replace(engine).is_none(), "declared once");
                 self.answer
             }
             unsafe fn undo(&mut self) {
+                let engine = self.engine.as_ref().and_then(EngineWeak::hold);
+                assert!(engine.is_some(), "undone over the engine");
                 self.undone += 1;
             }
         }
         let refused_declaration = crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        for (answer, undone, code) in [
+        for (answer, dials, code) in [
             (Z_OK, 1, Z_ERR_TRANSPORT_OPEN_FAILED),
             (refused_declaration, 0, refused_declaration),
         ] {
             let world = World::new();
             let mut before = Counting {
                 answer,
-                declared: 0,
+                engine: None,
                 undone: 0,
             };
             let mut left_empty = None;
@@ -11153,8 +12012,8 @@ mod open_step_tests {
                 Some(&code),
                 "the declarations answered {answer}"
             );
-            assert_eq!(before.declared, 1, "declared into the placed session");
-            assert_eq!(before.undone, undone, "the declarations answered {answer}");
+            assert_eq!(world.dials(), dials, "the declarations answered {answer}");
+            assert_eq!(before.undone, 1, "the declarations answered {answer}");
             assert_eq!(left_empty, Some(true), "the placed session was dropped");
             world.end(opened.ok());
         }

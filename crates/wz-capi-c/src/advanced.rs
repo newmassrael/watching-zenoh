@@ -71,7 +71,8 @@ use std::time::Duration;
 
 use wz_ext_pubsub::advanced_cache::{CacheConfig, RepliesConfig};
 use wz_ext_pubsub::advanced_publisher::{
-    AdvancedPublisherError, AdvancedPublisherOptions, MissDetectionConfig, Sequencing,
+    AdvancedPublisherError, AdvancedPublisherOptions, AdvancedPutOptions, MissDetectionConfig,
+    Sequencing,
 };
 use wz_ext_pubsub::advanced_subscriber::{
     AdvancedSubscriberOptions, HistoryConfig, Miss, PeriodicJobs, RecoveryConfig,
@@ -81,7 +82,7 @@ use wz_session_core::publish_options::PublishError;
 
 use crate::abi::{
     z_closure_drop_callback_t, z_loaned_keyexpr_t, z_loaned_session_t, z_moved_bytes_t,
-    z_moved_closure_sample_t, z_owned_closure_sample_t, z_owned_subscriber_t, Handle,
+    z_moved_closure_sample_t, z_owned_subscriber_t, Handle,
 };
 use crate::bytes::{take_outbound, take_payload, Outbound};
 use crate::entity::z_entity_global_id_t;
@@ -159,7 +160,7 @@ pub struct ze_moved_closure_miss_t {
     pub(crate) _this: ze_owned_closure_miss_t,
 }
 
-crate::abi::owned_type!(closure ze_owned_closure_miss_t, ze_moved_closure_miss_t);
+crate::abi::owned_type!(closure ze_owned_closure_miss_t, ze_moved_closure_miss_t, ze_closure_miss_callback_t);
 
 impl ze_owned_closure_miss_t {
     /// The gravestone: no context, no callbacks.
@@ -365,7 +366,7 @@ pub struct ze_advanced_publisher_put_options_t {
 /// which is `{ const z_timestamp_t* timestamp; }`.
 #[repr(C)]
 pub struct ze_advanced_publisher_delete_options_t {
-    /// Timestamp for the delete. Accepted for ABI compatibility; not read.
+    /// The timestamp of the delete, null for the publisher's own.
     pub timestamp: *const c_void,
 }
 
@@ -556,29 +557,6 @@ impl AdvPubState {
     /// The publisher's entity id.
     fn eid(&self) -> u32 {
         self.publisher.eid()
-    }
-
-    /// Publish `bytes`; what the publisher answered.
-    fn put(&self, bytes: &[u8]) -> Result<usize, PublishError> {
-        self.publisher.put(bytes)
-    }
-
-    /// Publish a chunk of shared memory; what the publisher answered.
-    #[cfg(all(
-        feature = "zenoh-c-shared-memory",
-        not(feature = "zenoh-c-no-unstable-api")
-    ))]
-    fn put_chunk(
-        &self,
-        chunk: &Arc<dyn wz_ext_pubsub::advanced_publisher::ShmChunk>,
-    ) -> Result<usize, PublishError> {
-        let options = wz_ext_pubsub::advanced_publisher::AdvancedPutOptions::default();
-        self.publisher.put_shm_with(chunk, options)
-    }
-
-    /// Publish a delete; whether the plane took it.
-    fn delete(&self) -> bool {
-        self.publisher.delete().is_ok()
     }
 }
 
@@ -935,9 +913,14 @@ unsafe fn declare_advanced_publisher(
 /// Publish through an advanced publisher (zenoh-c
 /// `ze_advanced_publisher_put`, `zenoh_commons.h:5799-5801`).
 ///
-/// The payload — and the attachment inside `options` — are CONSUMED on every
-/// path, as upstream specifies, so an error return still invalidates the
-/// caller's values rather than leaving them a double-free.
+/// The payload — and the encoding and the attachment inside `options` — are
+/// CONSUMED on every path, as upstream specifies, so an error return still
+/// invalidates the caller's values rather than leaving them a double-free.
+/// The sample is sent and kept with them and with the timestamp `options` state,
+/// the publisher's own stamp where they state none, as zenoh-ext's builder takes it
+/// (`zenoh-ext/src/advanced_publisher.rs` @
+/// `builder: self.builder.timestamp(timestamp),`). The source info is the
+/// publisher's number, which its subscribers order and recover by, and no caller's.
 ///
 /// # Safety
 /// `this_` must be null or a valid loaned advanced publisher; `payload` must be
@@ -954,16 +937,14 @@ pub unsafe extern "C" fn ze_advanced_publisher_put(
         // sends it, and goes out as the descriptor to a peer that negotiated shared memory.
         // SAFETY: the caller's contract.
         let buf = unsafe { take_outbound(payload) };
-        if !options.is_null() {
-            // SAFETY: the caller's contract.
-            drop(unsafe { take_payload((*options).put_options.attachment) });
-        }
+        // SAFETY: the caller's contract, delegated.
+        let stated = unsafe { taken_put_options(options) };
         // SAFETY: the caller's contract.
         let (Some(state), Some(buf)) = (unsafe { adv_pub_state(this_) }, buf) else {
             return Z_ENULL;
         };
         let sent = match buf {
-            Outbound::Bytes(bytes) => state.put(&bytes),
+            Outbound::Bytes(bytes) => state.publisher.put_with(&bytes, stated),
             #[cfg(all(
                 feature = "zenoh-c-shared-memory",
                 not(feature = "zenoh-c-no-unstable-api")
@@ -973,11 +954,43 @@ pub unsafe extern "C" fn ze_advanced_publisher_put(
                 // the descriptor, and the cache holds the chunk so a recovery reply replays it
                 // as shared memory.
                 let chunk: Arc<dyn wz_ext_pubsub::advanced_publisher::ShmChunk> = chunk;
-                state.put_chunk(&chunk)
+                state.publisher.put_shm_with(&chunk, stated)
             }
         };
         advanced_put_code(sent)
     })
+}
+
+/// What `options` state of a put: the encoding and the attachment are taken out of them, the
+/// timestamp read where the program keeps it.
+///
+/// # Safety
+/// `options` must be null or a valid put-options struct whose `encoding` and `attachment` are
+/// null or valid moved values and whose `timestamp` is null or a live one.
+unsafe fn taken_put_options(
+    options: *mut ze_advanced_publisher_put_options_t,
+) -> AdvancedPutOptions<'static> {
+    let mut stated = AdvancedPutOptions::default();
+    if options.is_null() {
+        return stated;
+    }
+    // SAFETY: the caller's contract, for the three.
+    let (encoding, attachment, timestamp) = unsafe {
+        let put = &(*options).put_options;
+        (
+            crate::encoding::take_moved_encoding(put.encoding),
+            take_payload(put.attachment),
+            crate::timestamp::timestamp_hint(put.timestamp),
+        )
+    };
+    if let Some(encoding) = encoding {
+        stated = stated.with_encoding(encoding);
+    }
+    if let Some(attachment) = attachment {
+        stated = stated.with_attachment(attachment);
+    }
+    stated.timestamp = timestamp;
+    stated
 }
 
 /// What `ze_advanced_publisher_put` answers for what the publisher did with the sample.
@@ -1066,37 +1079,30 @@ pub unsafe extern "C" fn ze_advanced_publisher_keyexpr(
 /// declared QoS and the same sequencing — the sample-miss detection a subscriber
 /// runs counts both, which is why a Del must not bypass the counter.
 ///
-/// ## The options' `timestamp` is ACCEPTED and NOT USED, and that is FAITHFUL
-///
-/// `ze_advanced_publisher_delete_options_t` embeds a
-/// `z_publisher_delete_options_t`, whose only field is a timestamp — and the
-/// base-plane [`crate::publisher::z_publisher_delete`] honours it. Here it is
-/// deliberately ignored, because upstream ignores it too: an advanced publisher
-/// OVERWRITES `put_options.timestamp` and `put_options.source_info` with its own
-/// sequencing values (`vendor/zenoh-pico/src/api/advanced_publisher.c:402-407`),
-/// which is the same reason
-/// [`PublisherBlock::delete`](wz_ext_pubsub::advanced_publisher::PublisherBlock::delete)
-/// takes no timestamp parameter. Honouring the caller's value here would let a C
-/// program stamp a Del out of order with the Puts its own subscribers use to
-/// detect misses.
+/// The Del carries the timestamp `options` state, as a Put does, and the
+/// publisher's own stamp where they state none.
 ///
 /// # Safety
-/// `this_` must be null or a valid loaned advanced publisher; `_options` must be
-/// null or a valid delete-options struct.
+/// `this_` must be null or a valid loaned advanced publisher; `options` must be
+/// null or a valid delete-options struct, whose timestamp is null or a live one.
 #[no_mangle]
 pub unsafe extern "C" fn ze_advanced_publisher_delete(
     this_: *const ze_loaned_advanced_publisher_t,
-    _options: *mut ze_advanced_publisher_delete_options_t,
+    options: *mut ze_advanced_publisher_delete_options_t,
 ) -> ZResult {
     guarded(|| {
         // SAFETY: the caller's contract, delegated.
         let Some(state) = (unsafe { adv_pub_state(this_) }) else {
             return Z_ENULL;
         };
-        if state.delete() {
-            Z_OK
-        } else {
-            Z_EINVAL
+        let timestamp = match options.is_null() {
+            true => None,
+            // SAFETY: the caller's contract, borrowed as a put's is.
+            false => unsafe { crate::timestamp::timestamp_hint((*options).timestamp) },
+        };
+        match state.publisher.delete_at(timestamp) {
+            Ok(_) => Z_OK,
+            Err(_) => Z_EINVAL,
         }
     })
 }
@@ -1559,11 +1565,13 @@ pub unsafe extern "C" fn ze_declare_background_advanced_subscriber(
     options: *mut ze_advanced_subscriber_options_t,
 ) -> ZResult {
     guarded(|| {
-        if callback.is_null() {
+        // Consume the moved closure FIRST, as `crate::sub` documents.
+        // SAFETY: the caller's contract.
+        let Some(cclosure) = (unsafe { CClosure::take(callback) }) else {
             return Z_ENULL;
-        }
+        };
         // SAFETY: the caller's contract, delegated.
-        match unsafe { declare_subscriber_state(session, key_expr, callback, options) } {
+        match unsafe { declare_subscriber_state(session, key_expr, cclosure, options) } {
             Ok(state) => {
                 // No handle is left, so nothing will retract what the subscriber declared: it
                 // runs in the background, its entities standing until the session ends.
@@ -1592,14 +1600,17 @@ pub unsafe extern "C" fn ze_declare_advanced_subscriber(
     options: *mut ze_advanced_subscriber_options_t,
 ) -> ZResult {
     guarded(|| {
-        if subscriber.is_null() || callback.is_null() {
+        // Consume the moved closure FIRST, as `crate::sub` documents.
+        // SAFETY: the caller's contract.
+        let taken = unsafe { CClosure::take(callback) };
+        let (Some(cclosure), false) = (taken, subscriber.is_null()) else {
             return Z_ENULL;
-        }
+        };
         // The gravestone contract, written before any fallible work.
         // SAFETY: the caller's contract.
         unsafe { *subscriber = ze_owned_advanced_subscriber_t::null_value() };
         // SAFETY: the caller's contract, delegated.
-        match unsafe { declare_subscriber_state(session, key_expr, callback, options) } {
+        match unsafe { declare_subscriber_state(session, key_expr, cclosure, options) } {
             Ok(boxed) => {
                 // SAFETY: `subscriber` was checked non-null above.
                 unsafe { (*subscriber).handle = Box::into_raw(boxed) as Handle };
@@ -1611,26 +1622,17 @@ pub unsafe extern "C" fn ze_declare_advanced_subscriber(
 }
 
 /// What an advanced subscriber's two entry points, owned and background, both make: the
-/// subscriber on the session's engine, and the state a handle to it stands on. Consumes the moved
-/// sample closure on every path.
+/// subscriber on the session's engine, and the state a handle to it stands on. `cclosure` is the
+/// program's, let go of on a refusal.
 ///
 /// # Safety
-/// As [`ze_declare_advanced_subscriber`], with `callback` non-null.
+/// As [`ze_declare_advanced_subscriber`].
 unsafe fn declare_subscriber_state(
     session: *const z_loaned_session_t,
     key_expr: *const z_loaned_keyexpr_t,
-    callback: *mut z_moved_closure_sample_t,
+    cclosure: CClosure,
     options: *mut ze_advanced_subscriber_options_t,
 ) -> Result<Box<AdvSubState>, ZResult> {
-    // Consume the moved closure FIRST (consume-on-all-paths, as
-    // `crate::sub` documents): from here the `CClosure` owns the C
-    // `drop(context)` responsibility, so every early return frees the
-    // caller's context exactly as upstream does.
-    // SAFETY: the caller's contract.
-    let owned = unsafe { &mut (*callback)._this };
-    let cclosure = Arc::new(CClosure::new(owned.context, owned.call, owned.drop));
-    *owned = z_owned_closure_sample_t::null_value();
-
     // SAFETY: the caller's contract for both handles.
     let (Some(held), Some(ke)) = (unsafe { session_handle(session) }, unsafe {
         keyexpr_str(key_expr)
@@ -1647,7 +1649,7 @@ unsafe fn declare_subscriber_state(
     let engine = held.engine();
     let subscriber = {
         let miss = miss.clone();
-        let inner = crate::sub::make_subscriber_callback(cclosure);
+        let inner = crate::sub::make_subscriber_callback(Arc::new(cclosure));
         EngineSubscriber::declare_with_miss_listener(
             &engine,
             ke,
@@ -1919,25 +1921,19 @@ pub unsafe extern "C" fn ze_advanced_subscriber_declare_sample_miss_listener(
     callback: *mut ze_moved_closure_miss_t,
 ) -> ZResult {
     guarded(|| {
-        if callback.is_null() {
-            return Z_ENULL;
-        }
         // Consume the moved closure FIRST.
         // SAFETY: the caller's contract.
-        let owned = unsafe { &mut (*callback)._this };
-        let cclosure = Arc::new(CMissClosure::new(owned.context, owned.call, owned.drop));
-        *owned = ze_owned_closure_miss_t::null_value();
-
-        if listener.is_null() {
+        let taken = unsafe { CMissClosure::take(callback) };
+        let (Some(cclosure), false) = (taken, listener.is_null()) else {
             return Z_ENULL;
-        }
+        };
         // SAFETY: the caller's contract.
         unsafe { *listener = ze_owned_sample_miss_listener_t::null_value() };
         // SAFETY: the caller's contract.
         let Some(state) = (unsafe { adv_sub_state(subscriber) }) else {
             return Z_ENULL;
         };
-        let id = state.miss.insert(cclosure);
+        let id = state.miss.insert(Arc::new(cclosure));
         let boxed = Box::new(MissListenerState {
             slot: state.miss.clone(),
             id,
@@ -1968,23 +1964,19 @@ pub unsafe extern "C" fn ze_advanced_subscriber_declare_background_sample_miss_l
     callback: *mut ze_moved_closure_miss_t,
 ) -> ZResult {
     guarded(|| {
-        if callback.is_null() {
-            return Z_ENULL;
-        }
         // Consume the moved closure FIRST, so an early return still runs the C
         // `drop(context)` exactly once.
         // SAFETY: the caller's contract.
-        let owned = unsafe { &mut (*callback)._this };
-        let cclosure = Arc::new(CMissClosure::new(owned.context, owned.call, owned.drop));
-        *owned = ze_owned_closure_miss_t::null_value();
-
+        let Some(cclosure) = (unsafe { CMissClosure::take(callback) }) else {
+            return Z_ENULL;
+        };
         // SAFETY: the caller's contract.
         let Some(state) = (unsafe { adv_sub_state(subscriber) }) else {
             return Z_ENULL;
         };
         // The id is not kept: no handle exists to remove it, which is what
         // "background" means.
-        let _ = state.miss.insert(cclosure);
+        let _ = state.miss.insert(Arc::new(cclosure));
         Z_OK
     })
 }
@@ -2092,18 +2084,12 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
     options: *mut crate::liveliness::z_liveliness_subscriber_options_t,
 ) -> ZResult {
     guarded(|| {
-        if callback.is_null() {
-            return Z_ENULL;
-        }
         // Consume the moved closure FIRST.
         // SAFETY: the caller's contract.
-        let owned = unsafe { &mut (*callback)._this };
-        let cclosure = CClosure::new(owned.context, owned.call, owned.drop);
-        *owned = z_owned_closure_sample_t::null_value();
-
-        if liveliness_subscriber.is_null() {
+        let taken = unsafe { CClosure::take(callback) };
+        let (Some(cclosure), false) = (taken, liveliness_subscriber.is_null()) else {
             return Z_ENULL;
-        }
+        };
         // SAFETY: the caller's contract.
         unsafe { *liveliness_subscriber = z_owned_subscriber_t::null_value() };
         // SAFETY: the caller's contract.
@@ -2123,7 +2109,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
         // detection that could not subscribe (`Z_EGENERIC`), but for a session whose entity ids
         // are spent, which this ABI answers as it answers every declaration it cannot number.
         // Told of the key, as the liveliness door's subscriber is.
-        let sink = LivelinessSink::per_key(crate::liveliness::make_liveliness_callback(Arc::new(
+        let sink = LivelinessSink::shared(crate::liveliness::make_liveliness_callback(Arc::new(
             cclosure,
         )));
         let row = match state.engine.declare_entity_on_wire(
@@ -2542,7 +2528,7 @@ mod tests {
         DETECTED.store(0, Ordering::SeqCst);
         DETECTION_DROPS.store(0, Ordering::SeqCst);
         let mut callback = z_moved_closure_sample_t {
-            _this: z_owned_closure_sample_t {
+            _this: crate::abi::z_owned_closure_sample_t {
                 context: std::ptr::null_mut(),
                 call: Some(count_detection),
                 drop: Some(count_detection_drop),

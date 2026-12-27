@@ -7,9 +7,9 @@
  * call order is the one docs/periodic-run-api.md and zext/session.h ("the periodic run API")
  * state:
  *
- *   open        z_open; in the multi-threaded arm the read task starts with the session
- *               (zp_read_task_is_running says so), and it does the reading, the lease and
- *               the keep-alives between the program's calls;
+ *   open        z_open; the read task starts with the session (zp_read_task_is_running says
+ *               so), and it does the reading, the lease and the keep-alives between the
+ *               program's calls;
  *   declare     the subscriber hands its samples to a ring channel, which the program pulls
  *               from its own thread, so no callback of the program runs on the library's;
  *   each cycle  zp_batch_start, the cycle's puts, zp_batch_flush: the cycle's samples
@@ -18,11 +18,9 @@
  *               z_clock_t reading, with z_condvar_wait_until;
  *   end         zp_batch_stop, the undeclare, z_close.
  *
- * In the single-threaded arm (a library built without multi-thread) there is no read task
- * and the program's cycle also steps the session: zp_spin_once on each session, which reads,
- * keeps the lease and serves what is due. That arm is the `#if Z_FEATURE_MULTI_THREAD == 0`
- * branch below; a library built with multi-thread support, whose config.h defines
- * Z_FEATURE_MULTI_THREAD 1, takes the other.
+ * Built against the library with the multi-thread capability.
+ *
+ * requires: multi-thread
  */
 
 #define EXAMPLE_NAME "example-periodic"
@@ -34,33 +32,22 @@
 #define PERIOD_MS 20
 #define CYCLES 25
 
-#if Z_FEATURE_MULTI_THREAD == 1
 static z_owned_mutex_t tick_lock;
 static z_owned_condvar_t tick;
-#endif
 
-/* Wait until `deadline`, a reading of the monotonic clock. In the multi-threaded arm the
- * wait is an event wait that a callback could end early with z_condvar_signal; nothing
- * signals it here, so it ends at the deadline with Z_ETIMEDOUT. */
+/* Wait until `deadline`, a reading of the monotonic clock. The wait is an event wait that a
+ * callback could end early with z_condvar_signal; nothing signals it here, so it ends at the
+ * deadline with Z_ETIMEDOUT. */
 static int wait_until(const z_clock_t *deadline) {
-#if Z_FEATURE_MULTI_THREAD == 1
     z_mutex_lock(z_mutex_loan_mut(&tick_lock));
     z_result_t rc = z_condvar_wait_until(z_condvar_loan_mut(&tick), z_mutex_loan_mut(&tick_lock), deadline);
     z_mutex_unlock(z_mutex_loan_mut(&tick_lock));
     return rc == Z_ETIMEDOUT || rc == Z_OK;
-#else
-    z_clock_t now = z_clock_now();
-    unsigned long left = zp_clock_elapsed_ms_since((z_clock_t *)deadline, &now);
-    if (left > 0) z_sleep_ms(left);
-    return 1;
-#endif
 }
 
 int main(void) {
-#if Z_FEATURE_MULTI_THREAD == 1
     z_mutex_init(&tick_lock);
     z_condvar_init(&tick);
-#endif
     char locator[64];
     snprintf(locator, sizeof locator, "tcp/127.0.0.1:%u", ex_port());
 
@@ -75,10 +62,8 @@ int main(void) {
         ex_close(&listener);
         return ex_finish();
     }
-#if Z_FEATURE_MULTI_THREAD == 1
     CHECK(zp_read_task_is_running(z_session_loan(&listener)), "the listener's read task did not start with it");
     CHECK(zp_read_task_is_running(z_session_loan(&dialer)), "the dialer's read task did not start with it");
-#endif
 
     z_owned_closure_sample_t closure;
     z_owned_ring_handler_sample_t handler;
@@ -95,10 +80,6 @@ int main(void) {
     int routed = 0;
     for (int i = 0; i < 400 && !routed; i++) {
         ex_put(z_session_loan(&dialer), "example/periodic/probe", "probe", NULL);
-#if Z_FEATURE_MULTI_THREAD == 0
-        zp_spin_once(z_session_loan(&dialer));
-        zp_spin_once(z_session_loan(&listener));
-#endif
         z_sleep_ms(25);
         z_owned_sample_t sample;
         while (z_ring_handler_sample_try_recv(z_ring_handler_sample_loan(&handler), &sample) == Z_OK) {
@@ -129,11 +110,6 @@ int main(void) {
         ex_put(s, "example/periodic/tick", text, NULL);
         CHECK(zp_batch_flush(s) == Z_OK, "cycle %d: zp_batch_flush", cycle);
 
-#if Z_FEATURE_MULTI_THREAD == 0
-        zp_spin_once(s);
-        zp_spin_once(z_session_loan(&listener));
-#endif
-
         /* Take what arrived since the last cycle. */
         z_owned_sample_t sample;
         z_result_t got;
@@ -157,9 +133,6 @@ int main(void) {
 
     /* What the last cycle sent arrives after its pull: one more pull, bounded. */
     for (int i = 0; i < 200 && pulled < CYCLES; i++) {
-#if Z_FEATURE_MULTI_THREAD == 0
-        zp_spin_once(z_session_loan(&listener));
-#endif
         z_owned_sample_t sample;
         while (z_ring_handler_sample_try_recv(z_ring_handler_sample_loan(&handler), &sample) == Z_OK) {
             char seen[32];
@@ -185,9 +158,7 @@ int main(void) {
     z_ring_handler_sample_drop(z_ring_handler_sample_move(&handler));
     ex_close(&dialer);
     ex_close(&listener);
-#if Z_FEATURE_MULTI_THREAD == 1
     z_condvar_drop(z_condvar_move(&tick));
     z_mutex_drop(z_mutex_move(&tick_lock));
-#endif
     return ex_finish();
 }

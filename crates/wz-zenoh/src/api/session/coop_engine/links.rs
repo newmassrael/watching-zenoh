@@ -410,6 +410,9 @@ fn host_made(
             })
         })?
     };
+    #[cfg(feature = "transport_quic")]
+    wz_capi_coop::quic::listeners_tuned(&plan.stated.listen)
+        .map_err(|refused| zerror!("{refused}"))?;
     // Every link the session reads is the one type the host's links are: a socket of another
     // family, a line, a FIFO pair or a QUIC connection is placed as their variant where the build
     // opens it.
@@ -578,6 +581,10 @@ mod tests {
     /// (`HostTls::dial_of` asking `HostChannel::roots`), or a refusal that ignores the policy.
     #[cfg(feature = "transport_tls")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the root is signed by a library of foreign code, which the interpreter does not run"
+    )]
     fn a_secure_channel_of_roots_that_hold_nothing_dials_by_the_public_authorities() {
         use wz_platform::tls_material::CapiTlsConfig;
 

@@ -3,6 +3,7 @@
 
 //! A send the session's reader makes, from a callback of what it read, waits for no room: a
 //! blocking put whose link has none is refused to the callback at once (`FanoutError::NoRoom`),
+//! and a droppable one is dropped and told at once under pico's queue (`FanoutError::HeldConduit`),
 //! whatever the session's `tx-expiry-keeps-session` policy, and the session is kept, as the room
 //! the link lacks is made by the reads of a peer that may be waiting for this reader's own. Every
 //! put a callback was answered as sent reaches its peer, and no refused one does.
@@ -43,11 +44,16 @@ const COUNT: u8 = 6;
 #[cfg(feature = "listen")]
 const HOPS: u8 = 4;
 
-/// A blocking put that reaches the session's peers alone.
-fn blocking() -> PublishOptions<'static> {
+/// A put under `congestion` that reaches the session's peers alone.
+fn put(congestion: CongestionControl) -> PublishOptions<'static> {
     PublishOptions::put()
         .with_locality(Locality::Remote)
-        .with_congestion_control(CongestionControl::Block)
+        .with_congestion_control(congestion)
+}
+
+/// A blocking put that reaches the session's peers alone.
+fn blocking() -> PublishOptions<'static> {
+    put(CongestionControl::Block)
 }
 
 /// pico's queue profile, as the package library opens its sessions, whose expiry keeps the
@@ -78,13 +84,14 @@ struct Answers {
 type Shared = Arc<Mutex<Answers>>;
 
 /// Declare on `engine` a subscriber of `key` whose callback answers each sample whose first byte
-/// is under `hops` with a blocking put on `to` of the same payload, its first byte one more,
-/// and notes what the session answered.
+/// is under `hops` with a put on `to` under `congestion` of the same payload, its first byte one
+/// more, and notes what the session answered.
 fn answering(
     engine: &EngineHold<IpEngine>,
     key: &'static str,
     to: &'static str,
     hops: u8,
+    congestion: CongestionControl,
 ) -> Shared {
     let answers: Shared = Arc::default();
     let session = EngineHold::downgrade(engine);
@@ -109,8 +116,12 @@ fn answering(
                     let Some(engine) = session.upgrade() else {
                         return;
                     };
-                    let answer =
-                        engine.publish_on_wire_all(to, &WireKey::literal(), &next, &blocking());
+                    let answer = engine.publish_on_wire_all(
+                        to,
+                        &WireKey::literal(),
+                        &next,
+                        &put(congestion),
+                    );
                     let mut answers = into.lock().unwrap();
                     match answer {
                         Ok(_) => answers.sent.push(next),
@@ -124,17 +135,16 @@ fn answering(
 }
 
 /// What every reader's callbacks hold once the link they put on had no room: each put was
-/// answered as sent or refused for room, at least one was refused (the CONTROL that the link
+/// answered as sent or refused as `told`, at least one was refused (the CONTROL that the link
 /// filled), and what reached the peer, `arrived`, is exactly the puts answered as sent, in order.
-fn assert_refused_for_room(answers: &Answers, arrived: &[Vec<u8>], who: &str) {
+fn assert_refused(answers: &Answers, told: FanoutError, arrived: &[Vec<u8>], who: &str) {
     assert!(
         !answers.refused.is_empty(),
         "CONTROL: {who}'s link filled and a callback's put found no room"
     );
     for (payload, why) in &answers.refused {
         assert_eq!(
-            *why,
-            FanoutError::NoRoom,
+            *why, told,
             "{who}'s callback was refused {payload:?} otherwise than for room"
         );
         assert!(
@@ -150,10 +160,15 @@ fn assert_refused_for_room(answers: &Answers, arrived: &[Vec<u8>], who: &str) {
 
 /// A client publisher whose expiry keeps its session when `keeps` brings its session up with the
 /// stand-in, whose link then takes nothing more, and is handed [`COUNT`] samples in one frame,
-/// each answered by its callback with a blocking put: the session is kept and its reader waits for
-/// nothing. Once the peer reads again the session rests, and what reached the peer is exactly the
-/// puts answered as sent.
-fn callbacks_on_a_full_link(seed: u64, keeps: bool) {
+/// each answered by its callback with a put under `congestion`: the session is kept and its reader
+/// waits for nothing. Once the peer reads again the session rests, and what reached the peer is
+/// exactly the puts answered as sent, every other told as `told`.
+fn callbacks_on_a_full_link(
+    seed: u64,
+    keeps: bool,
+    congestion: CongestionControl,
+    told: FanoutError,
+) {
     let sim = Sim::new(seed);
     let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
     let publisher = sim.open_ip(
@@ -166,7 +181,7 @@ fn callbacks_on_a_full_link(seed: u64, keeps: bool) {
             .dial(vec![format!("tcp/{STAND_IN_AT}")]),
     );
     let declares_before = peer.seen(|seen| seen.declares);
-    let answers = answering(&publisher, "demo/ask", "demo/answer", u8::MAX);
+    let answers = answering(&publisher, "demo/ask", "demo/answer", u8::MAX, congestion);
     sim.reads_until(&publisher, "the peer to see the subscriber", || {
         peer.seen(|seen| seen.declares) > declares_before
     });
@@ -202,7 +217,7 @@ fn callbacks_on_a_full_link(seed: u64, keeps: bool) {
         usize::from(COUNT),
         "CONTROL: every sample's callback put once"
     );
-    assert_refused_for_room(&answers, &arrived, "the publisher");
+    assert_refused(&answers, told, &arrived, "the publisher");
     assert!(!SessionDrive::is_closed(&*publisher), "the session is kept");
 }
 
@@ -213,9 +228,25 @@ fn callbacks_on_a_full_link(seed: u64, keeps: bool) {
 /// upstream's policy, or the refusal is `Expired`), or a refused put the link sends after all.
 #[test]
 fn a_callbacks_blocking_put_on_a_full_link_is_refused_for_room_and_the_session_kept() {
+    let (block, told) = (CongestionControl::Block, FanoutError::NoRoom);
     each_seed(|seed| {
-        callbacks_on_a_full_link(seed, true);
-        callbacks_on_a_full_link(seed, false);
+        callbacks_on_a_full_link(seed, true, block, told);
+        callbacks_on_a_full_link(seed, false, block, told);
+    });
+}
+
+/// A callback's droppable put that finds its link with no room is dropped at once and its caller
+/// told, as pico's queue tells of a drop, and every put answered as sent arrives. Turned red by a
+/// drop on the session's reader answered as sent.
+#[test]
+fn a_callbacks_droppable_put_on_a_full_link_is_dropped_and_told_at_once() {
+    each_seed(|seed| {
+        callbacks_on_a_full_link(
+            seed,
+            false,
+            CongestionControl::Drop,
+            FanoutError::HeldConduit,
+        );
     });
 }
 
@@ -244,7 +275,13 @@ fn mutual_fill(seed: u64, keeps: bool) {
             })
             .listen(vec![format!("tcp/{at}")]),
     );
-    let to_listener = answering(&listener, "demo/fill/l", "demo/fill/c", HOPS);
+    let to_listener = answering(
+        &listener,
+        "demo/fill/l",
+        "demo/fill/c",
+        HOPS,
+        CongestionControl::Block,
+    );
     let client = {
         let _listener_turned = sim.beside(&listener);
         open(
@@ -258,7 +295,13 @@ fn mutual_fill(seed: u64, keeps: bool) {
                 .dial(vec![format!("tcp/{at}")]),
         )
     };
-    let to_client = answering(&client, "demo/fill/c", "demo/fill/l", HOPS);
+    let to_client = answering(
+        &client,
+        "demo/fill/c",
+        "demo/fill/l",
+        HOPS,
+        CongestionControl::Block,
+    );
     let _client_turned = sim.beside(&client);
     sim.steps_until(
         &listener,
@@ -313,8 +356,9 @@ fn mutual_fill(seed: u64, keeps: bool) {
             .cloned()
             .collect()
     };
-    assert_refused_for_room(&to_listener, &answered(&to_client), "the listener");
-    assert_refused_for_room(&to_client, &answered(&to_listener), "the client");
+    let told = FanoutError::NoRoom;
+    assert_refused(&to_listener, told, &answered(&to_client), "the listener");
+    assert_refused(&to_client, told, &answered(&to_listener), "the client");
     assert!(
         !SessionDrive::is_closed(&*listener) && !SessionDrive::is_closed(&*client),
         "the sessions are kept"
@@ -366,7 +410,13 @@ fn a_callbacks_blocking_put_is_not_held_back_by_a_faces_line() {
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
         let declares_before = peer.seen(|seen| seen.declares);
-        let answers = answering(&publisher, "demo/ask", "demo/answer", u8::MAX);
+        let answers = answering(
+            &publisher,
+            "demo/ask",
+            "demo/answer",
+            u8::MAX,
+            CongestionControl::Block,
+        );
         sim.reads_until(&publisher, "the peer to see the subscriber", || {
             peer.seen(|seen| seen.declares) > declares_before
         });
@@ -470,7 +520,7 @@ fn silent_subscriber(engine: &EngineHold<IpEngine>, key: &str) -> wz_capi_port::
 /// owed to it, never counted as told when its send found no room. CONTROL: a put of the callback
 /// was refused for room before the retraction was made, and the retraction is answered as made.
 /// Turned red by a retraction whose send found no room and was taken as sent
-/// (`ControlMsg::send_to`), which the peer never hears. A session that keeps nothing of what its
+/// (`replay::send_change`), which the peer never hears. A session that keeps nothing of what its
 /// link was told ends the link instead (the tests of `wz_told_at_once` below).
 #[cfg(not(wz_told_at_once))]
 #[test]

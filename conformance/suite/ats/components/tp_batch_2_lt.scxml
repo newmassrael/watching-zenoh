@@ -5,7 +5,8 @@
 -->
 <!--
   The lower tester of TP-BATCH-2, in CF-UC-IUT-DIALS: it opens the session the client dials with an
-  InitAck of the batch size 512, and the upper tester puts 2000 bytes on a/b. The Fragments the
+  InitAck of the batch size 512, and the upper tester puts 2000 bytes on a/b, with block, since an
+  implementation may drop a put that does not wait for its transport. The Fragments the
   client sends must hold the payload, and no batch may be larger than 512 bytes. A batch is measured
   by the Fragments it holds, each with its header byte, its sequence number and its bytes, so what
   else stands in a batch is not counted against the client.

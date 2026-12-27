@@ -3,8 +3,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
 # R2153 (no register item) — RUN the tests a non-default feature is the only way
-# to reach. `nondefault-features-gate.sh` beside this one COMPILES them; nothing
-# ran them before a push.
+# to reach. Layer C1bf COMPILES them; nothing ran them before a push.
 #
 # The citation reads `no register item` for the reason `debt_plane_census.py`
 # gives for its own: the item this closes -- unregistered open-debt item 542 --
@@ -89,7 +88,7 @@
 #   * FEATURE COMBINATIONS. Each leg is ONE build. A defect that needs feature A
 #     on and B off is invisible -- open-debt item 374, still without an
 #     instrument;
-#   * the `wz` facade crate, which `nondefault-features-gate.sh` excludes from
+#   * the `wz` facade crate, which `nondefault-members.sh` excludes from
 #     all-features entirely (a vendored `compile_error!`); `--list-members`
 #     reports it as `excluded` and the census prints it as SKIPPED rather than
 #     counting it silently;
@@ -154,48 +153,113 @@ unset legs_listed leg_name leg_row
 # census treats the name as claimed. Both readings come from this one table, so
 # "what we do not run" and "what we do not count" cannot drift apart.
 SKIPS=(
-    # A pinned OpenMetrics body. `transport-stats` adds four counters (tx_bytes,
-    # rx_bytes, wz_tx_batches, wz_rx_batches) that the pinned text does not
-    # carry, so the equality fails on a body that is CORRECT for the wider build.
-    # Not a defect and not a network risk -- the pin simply describes a narrower
-    # build than this leg makes.
-    "wz-runtime-tokio|session::tests::declare_adminspace_metrics_get_returns_openmetrics_text|\
-the pinned OpenMetrics text describes a build without transport-stats' four counters"
+    # The tests that start an io_uring ring, which a machine of the legs may refuse (ENOSYS): Layer
+    # C1br asks its machine for one before it runs them. The rest of these modules start none.
+    "wz-runtime-tokio|stream_link::ring_selection::a_descriptor_bearing_half_is_read_through_the_ring|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|stream_link::ring_selection::a_half_with_no_descriptor_keeps_the_framed_body|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|stream_link::ring_selection::an_expiring_link_keeps_the_framed_body|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|udp_pipeline::ring_selection::a_dialed_link_reads_its_datagrams_through_the_ring|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|udp_pipeline::ring_selection::an_unconnected_socket_stays_on_the_tokio_read|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|the_window_counts_an_allocation_on_the_ring_worker|\
+counts what an io_uring ring's worker allocates, run by lane C1br datagram receive allocation"
+    "wz-runtime-tokio|uring::tests::a_frame_split_across_two_completions_is_assembled_on_the_second|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring::tests::a_short_read_narrows_the_frame_to_what_the_kernel_wrote|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring::tests::a_spilled_frame_is_refused_because_it_is_not_in_the_registration|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring::tests::an_empty_completion_is_reported_as_eof_and_frames_nothing|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring::tests::one_completion_carrying_two_frames_is_framed_inside_the_slot|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring::tests::registration_covers_every_link_rx_slot|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring::tests::the_kernel_writes_into_the_frames_own_link_rx_slot|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring::tests::the_registered_table_outlives_the_callers_handle|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::a_cancelled_poll_does_not_lose_its_frame|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::a_datagram_read_through_the_ring_takes_the_class_its_size_picks|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::a_detached_links_read_is_cancelled_and_its_slot_comes_home|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::a_dry_table_still_delivers_frames_the_ordinary_way|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::a_frame_split_across_two_completions_arrives_on_the_second|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::a_second_link_is_served_while_the_first_read_never_completes|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::a_width_flip_at_a_frame_boundary_is_honoured|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::a_width_flip_between_two_frames_of_one_completion_is_honoured|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::an_attached_link_holds_room_for_its_ask_until_it_detaches|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::an_ended_stream_loses_the_link_and_keeps_it_lost|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::an_oversize_lowlatency_prefix_loses_the_link|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::datagrams_on_a_connected_socket_arrive_one_frame_each|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::dropping_the_reactor_ends_a_worker_with_a_read_outstanding|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::every_slot_goes_home_when_the_links_do|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::one_completion_carrying_two_frames_yields_two_events|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::two_frames_of_one_completion_are_ranges_of_its_slot|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::two_links_on_one_ring_each_get_their_own_bytes|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
+    "wz-runtime-tokio|uring_reactor::tests::with_every_slot_out_a_datagram_is_consumed_counted_and_the_link_reads_on|\
+starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
     # A session over the kernel's loopback vsock transport (`vsock_loopback`), which the machines of
     # the legs do not load: `bx --require module:vsock_loopback --command vsock-loopback` runs it.
     "wz-capi-c|files::links::a_client_reaches_a_peer_over_vsock|\
 needs the vsock_loopback kernel module, run by the bx command vsock-loopback"
     # The `tls/` link of the COOPERATIVE engine through the pico ABI
-    # (`tests/it/files/tls_coop_roundtrip.rs`, `tls-mbedtls`; a module of the merged target `it`,
+    # (`tests/system/files/tls_coop_roundtrip.rs`, `tls-mbedtls`; a module of the target `system`,
     # so a row names its test by the path `-- --list` reports there). `run-ci.sh` runs the file
-    # whole in the lane `C1co tls os-host`, with 13 passed guarded; a row for each.
+    # whole in the lane `C1co tls os-host`, with 14 passed guarded; a row for each.
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_that_trusts_the_listeners_certificate_opens_a_session_that_carries_a_put_each_way|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_that_trusts_another_certificate_does_not_open|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::the_path_keys_open_the_session_the_base64_keys_open|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_path_that_names_an_empty_file_or_none_refuses_the_open|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_whose_roots_hold_no_certificate_does_not_open|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_that_states_no_name_check_checks_the_listeners_name|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_locators_own_tls_keys_stand_over_the_sessions|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_listen_locators_own_tls_keys_make_its_listener|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_whose_roots_only_its_locator_names_opens_and_checks_the_name|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_of_a_host_name_checks_the_certificate_against_that_name|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::two_dial_locators_of_one_address_each_take_their_own_keys|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::two_dial_locators_that_differ_only_in_their_config_each_take_their_own_keys|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_locators_mutual_tls_keys_present_its_client_certificate|\
-an Mbed TLS build's test, run by lane C1co tls os-host (13 passed guarded)"
-    # The listener's event for a dropped handshake (`tests/tls_handshake_drop_event.rs`, needs
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
+    "wz-capi-pico|files::tls_coop_roundtrip::a_dial_locator_of_long_material_paths_presents_its_client_certificate|\
+an Mbed TLS build's test, run by lane C1co tls os-host (14 passed guarded)"
+    # The `quic/` listen (`tests/system/files/quic_listen_cert.rs`), whose link needs a `host-std`
+    # build: a listening link of the lane C1bm, which reads its features off `pico-listen-links`.
+    "wz-capi-pico|files::quic_listen_cert::z_open_listen_quic_with_cert_config_binds|\
+a host-std build's test, run by lane C1bm quic_listen_cert under transport-link-quic"
+    # The listener's event for a dropped handshake (`tests/system/tls_handshake_drop_event.rs`, needs
     # `tls-mbedtls` and `event-ring`): the same cooperative engine, run by lane C1co tls handshake
     # drop event, with 2 passed guarded.
     "wz-capi-pico|a_client_that_is_not_speaking_tls_is_dropped_and_the_event_log_is_told|\
@@ -393,6 +457,13 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
     # --ignored; the leg of the target runs the test beside it.
     "wz-capi-pico|allocations_after_open_are_counted_per_operation_family|\
 Layer C1nh's measurement of a process's allocations, run by it with --ignored; this table never passes --ignored"
+    # Two group links on one port (`multicast::tests`, needs `group-destinations`): `#[ignore]`
+    # because a group's datagram needs a multicast route, so a leg that listed these two alone
+    # would run none. Layer M runs them in the network it makes, with --ignored.
+    "wz-runtime-posix|multicast::tests::two_group_links_on_one_port_read_their_own_groups_alone|\
+a test that needs a multicast route, run by Layer M with --ignored; this table never passes --ignored"
+    "wz-runtime-posix|multicast::tests::two_group_links_on_one_port_read_unjudged_report_the_hosts_crossing|\
+a test that needs a multicast route, run by Layer M with --ignored; this table never passes --ignored"
 )
 
 if [[ ${#LEGS[@]} -eq 0 ]]; then
@@ -662,11 +733,11 @@ for leg in "${LEGS[@]}"; do
     fi
 done
 
-# Each leg's KEY, the name its weight is kept by in `c1bnl_leg_weights.tsv`, which the weight of
-# its build key a hosted C1bnl shard is planned by sums (`nondefault_legs.py`): the leg's name in the
-# table. A position in the table is no name for a leg, and neither is its feature list: the name
-# stays when the leg's rows change, so a leg keeps its measured weight, and a leg whose name the
-# weights do not have is planned at the median and named, as an unmeasured census member is.
+# Each leg's KEY, the name its time is recorded by, which the weight of its build key a hosted
+# C1bnl shard is planned by sums (`nondefault_legs.py`): the leg's name in the table. A position in
+# the table is no name for a leg, and neither is its feature list: the name stays when the leg's
+# rows change, so a leg keeps its measured time, and a leg no run has timed is planned at the
+# median of its package's.
 LEG_KEYS=()
 leg_keys() {
     LEG_KEYS=("${LEG_NAMES[@]}")
@@ -675,8 +746,8 @@ leg_keys() {
 # A script that sources this one (`nondefault-tests-census.sh`) reads what is above, and runs nothing.
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 
-# The legs' keys, one a line in table order: what a shard plans, and the names
-# `c1bnl_leg_weights.tsv` is written in.
+# The legs' keys, one a line in table order: what a shard plans, and the names their times are
+# recorded by.
 if [[ "${1:-}" == "--list-legs" ]]; then
     leg_keys
     printf '%s\n' "${LEG_KEYS[@]}"
@@ -718,14 +789,27 @@ fi
 # reads it, with the shard each key falls to under `WZ_LEGS_SHARDS`. Its `leg` lines hold the legs'
 # keys in table order, the lines `--list-legs` prints, and the `cargo test` each leg runs, so an old
 # and a new table diff line by line.
+#
+# The times a plan of shards weighs by are the file `WZ_LEGS_SECONDS` names, `<key> <seconds>` lines
+# (`test_sets.py --timed C1bnl`: the layer's record of times and its pending files folded). The record
+# moves with every run that files a time, so this gate reads it only through the file its caller
+# names, as the census does (`WZ_CENSUS_TIMES`): read here from the tree, each filing would move this
+# lane's digest and run the lane again for weights that judge nothing. Unset, every piece weighs one.
+legs_seconds=()
+if [[ -n "${WZ_LEGS_SECONDS:-}" ]]; then
+    if [[ ! -r "$WZ_LEGS_SECONDS" ]]; then
+        echo "nondefault-tests: FAIL -- WZ_LEGS_SECONDS=$WZ_LEGS_SECONDS names no file to read" >&2
+        exit 1
+    fi
+    legs_seconds=(--seconds "$WZ_LEGS_SECONDS")
+fi
 if [[ "${1:-}" == "--plan" ]]; then
     deferred=()
     plan_records="$(mktemp)" || exit 1
     trap 'rm -f -- "$plan_records"' EXIT
     emit_leg_records "$plan_records" 1 || exit 1
     python3 "$here/leg_run.py" plan --records "$plan_records" \
-        --shards "${WZ_LEGS_SHARDS:-1}" --weights "$here/c1bnl_leg_weights.tsv" \
-        --build-weights "$here/c1bnl_build_weights.tsv"
+        --shards "${WZ_LEGS_SHARDS:-1}" "${legs_seconds[@]}"
     exit $?
 fi
 
@@ -748,8 +832,8 @@ esac
 # `scripts/lib/shard_matrix_binding.py` holds the workflow's list to the count.
 #
 # Which legs a shard runs is planned by their measured cost, as the census's members are
-# (`census_shard_plan.py`, heaviest first to the least loaded shard), over the weights of
-# `c1bnl_leg_weights.tsv`, keyed by each leg's key (`leg_keys`). It used to be the legs whose
+# (`census_shard_plan.py`, heaviest first to the least loaded shard), over the times above, keyed
+# by each leg's key (`leg_keys`). It used to be the legs whose
 # position was congruent to the shard, and a position says nothing about cost: run 45051019628
 # read its four shards at 869, 1647, 810 and 995 s of legs, the one with the 543 s `wz-capture`
 # leg and the 227 s `wz-runtime-tokio` one at 99 percent of its 1800 s budget, every leg green.
@@ -778,14 +862,13 @@ resolved="$(mktemp)" || exit 1
 trap 'rm -f -- "$records" "$resolved"' EXIT
 emit_leg_records "$records" "$want_all" || rc=1
 legs_plan=(--records "$records" --shards "$legs_shards" --shard "$legs_shard"
-    --weights "$here/c1bnl_leg_weights.tsv" --build-weights "$here/c1bnl_build_weights.tsv"
-    --resolved "$resolved")
-# ONE LEG (a part of Layer C1bnl, `WZ_LEGS_PART`, which run-ci.sh sets from the part key
-# `runci_plan.py` gives a unit of the lane, `WZ_C1BNL_PART`): the leg whose part `row_table.leg_part` names, run alone because the change moved that
-# leg's inputs (`lane_digest.py` keys the part by its rows and its package's closure).
+    "${legs_seconds[@]}" --resolved "$resolved")
+# ONE BUILD (a part of Layer C1bnl, `WZ_LEGS_PART`, which run-ci.sh sets from the part key
+# `runci_plan.py` gives a unit of the lane, `WZ_C1BNL_PART`): the legs `row_table.legs_by_part` puts in the part, run alone because the
+# change moved their inputs (`lane_digest.py` keys the part by their rows and their package's closure).
 if [[ $want_all -eq 1 && -n "${WZ_LEGS_PART:-}" ]]; then
     if (( legs_shards != 1 )); then
-        echo "nondefault-tests: FAIL -- WZ_LEGS_PART=$WZ_LEGS_PART is one leg and comes with" \
+        echo "nondefault-tests: FAIL -- WZ_LEGS_PART=$WZ_LEGS_PART is one build and comes with" \
              "WZ_LEGS_SHARDS=$legs_shards; a part is never sharded" >&2
         exit 1
     fi
@@ -810,81 +893,26 @@ leg_runs() {
     [[ $want_all -eq 1 || "$2" == "hook" ]] && in_shard "$1"
 }
 
-# ── R2163: PROVISION what a leg's features need, before running any leg ──
-#
-# `runtime-tokio-uring`'s registering tests pin the whole reassembly pool and
-# the kernel charges those pages to RLIMIT_MEMLOCK. That precondition used to
-# live only inside Layer C1br, so this gate -- which names the feature in its
-# wide `wz-runtime-tokio` leg -- ran the same two tests with the limit a stock
-# runner grants. MEASURED, hosted run 33059064203, ONE job: C1br `pass (41s)`,
-# and this gate `1318 passed; 2 failed`, both `uring::tests::`, at
-# `soft=8388608 hard=8388608`. The two lanes disagreed about the same tests on
-# the same machine, and provisioning was the whole difference.
-#
-# ⚠ It runs in THIS shell, unconditionally on whether any leg is selected, and
-# both of those are deliberate. `ulimit` is inherited by children, so a raise in
-# a subshell would raise nothing the cargo runs below can see; and probing even
-# when no uring leg is selected keeps the report the same on every invocation
-# instead of appearing only in the mode that fails.
-#
-# ⛔ NOT a silent skip on failure. The verdict below mirrors Layer C1br's,
-# because it is the same host capability being judged: an errno that is not
-# ENOMEM is a DEFECT and fails everywhere; a genuine absence fails hosted (or
-# under `WZ_URING_REQUIRE=1`) and is reported by name locally.
-uring_legs=()
-leg_idx=-1
-for leg in "${LEGS[@]}"; do
-    leg_idx=$((leg_idx + 1))
-    IFS='|' read -r _p _s _f _r _h <<<"$leg"
-    [[ "${_f//[[:space:]]/}" == *"runtime-tokio-uring"* ]] || continue
-    leg_runs "$leg_idx" "$_s" || continue
-    uring_legs+=("$_p")
-done
-if [[ ${#uring_legs[@]} -gt 0 ]]; then
-    # shellcheck source=scripts/lib/uring-memlock.sh
-    source "$here/uring-memlock.sh"
-    uring_memlock_provision "$repo"
-    uring_rc=$?
-    if (( uring_rc != 0 )); then
-        echo "nondefault-tests: ${uring_legs[*]} names runtime-tokio-uring, whose" >&2
-        echo "  registering tests pin the reassembly pool: $URING_MEMLOCK_WHY" >&2
-        if (( uring_rc == 4 )); then
-            echo "nondefault-tests: FAIL -- that errno is a DEFECT, not provisioning." >&2
-            exit 1
-        fi
-        if [[ "${WZ_URING_REQUIRE:-0}" == "1" || "${GITHUB_ACTIONS:-}" == "true" ]]; then
-            echo "nondefault-tests: FAIL -- WZ_URING_REQUIRE/GITHUB_ACTIONS is set," >&2
-            echo "  so a host that cannot register is a verdict, not a condition." >&2
-            exit 1
-        fi
-        echo "nondefault-tests: the two uring::tests:: registrations will FAIL on" >&2
-        echo "  this host for that reason. Raise RLIMIT_MEMLOCK (ulimit -l, or" >&2
-        echo "  prlimit --memlock) and re-run; the leg is NOT being skipped." >&2
-    else
-        echo "  provisioned for runtime-tokio-uring: $URING_MEMLOCK_WHY"
-    fi
-fi
-
 # The build keys of this shard, each built once in this process's target slot, then their legs.
-# `WZ_LEGS_TIMES_DIR` (relative to the checkout) names where the run writes its time lines as well,
-# one file a shard, which a hosted shard keeps whatever its verdict, so every run can refresh the
-# weight tables.
-times=()
-if [[ -n "${WZ_LEGS_TIMES_DIR:-}" ]]; then
-    times_dir="$WZ_LEGS_TIMES_DIR"
-    [[ "$times_dir" == /* ]] || times_dir="$repo/$times_dir"
-    times=(--times "$times_dir/shard-$legs_shard-of-$legs_shards.log")
+# `WZ_LEGS_NAMES_DIR` (relative to the checkout) names where the run writes the tests each leg lists,
+# one file a shard, which the census of the tests no leg runs joins to what the crates hold (`nondefault-tests-census.sh`).
+names=()
+if [[ -n "${WZ_LEGS_NAMES_DIR:-}" ]]; then
+    names_dir="$WZ_LEGS_NAMES_DIR"
+    [[ "$names_dir" == /* ]] || names_dir="$repo/$names_dir"
+    names=(--names "$names_dir/shard-$legs_shard-of-$legs_shards.names")
 fi
 # The record of times is of the hosted machines alone: their shards are what the weights balance, and
 # a row a machine of the fleet for each leg would hold it to no use.
+tier=()
 if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
     # shellcheck source=scripts/lib/host-tier.sh
     source "$here/host-tier.sh"
-    times+=(--timed-tier "$(wz_host_tier)")
+    tier=(--timed-tier "$(wz_host_tier)")
 fi
 python3 "$here/leg_run.py" run "${legs_plan[@]}" --repo "$repo" \
     --target "${CARGO_TARGET_DIR:-$WZ_ARTIFACTS/target}" \
-    --slots "$WZ_ARTIFACTS/target/nondefault-legs" "${times[@]}" || rc=1
+    --slots "$WZ_ARTIFACTS/target/nondefault-legs" "${tier[@]}" "${names[@]}" || rc=1
 
 # An omission must never read as coverage. Whatever this invocation did NOT run
 # is named here, with the reader pointed at where it does run -- the "print the

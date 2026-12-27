@@ -200,6 +200,13 @@ impl wz_capi_coop::arena::ArenaMemory for RegionHead {
         NonNull::new(origin.wrapping_add(offset))
     }
 
+    // The region is the program's again once the session and every entity of it are dropped.
+    wz_capi_coop::goes_back_at_the_drop! {
+        fn goes_back_at_the_drop(&self) -> bool {
+            true
+        }
+    }
+
     unsafe fn release(&self, _base: NonNull<u8>, _layout: Layout) {
         self.held.store(0, Ordering::Release);
         self.tag.fetch_and(!ARENA, Ordering::AcqRel);
@@ -236,11 +243,9 @@ unsafe impl Sync for SessionRegion {}
 impl SessionRegion {
     /// The memory the open's arena is reserved from, the region taken for that open: `None`
     /// while another open or a session holds it.
-    pub(crate) fn claim(
-        self,
-    ) -> Option<(&'static dyn wz_capi_coop::arena::ArenaMemory, RegionClaim)> {
+    pub(crate) fn claim(self) -> Option<(wz_capi_coop::arena::AnyMemory, RegionClaim)> {
         let claim = self.head.claim(self.origin, self.len)?;
-        Some((self.head, claim))
+        Some((wz_capi_coop::arena::AnyMemory::of(self.head), claim))
     }
 }
 

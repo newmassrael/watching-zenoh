@@ -216,7 +216,7 @@ pub fn check(files: &Files, published: &str) -> (bool, Vec<String>) {
 /// The corpus's shell files that read as text.
 pub fn scan_files(corpus: &Corpus) -> Files {
     let mut files = Files::new();
-    for (rel, entry) in corpus.entries() {
+    for (rel, entry) in corpus.entries_in(&["**/*.sh"]) {
         if !entry.is_blob() || !rel.ends_with(".sh") {
             continue;
         }

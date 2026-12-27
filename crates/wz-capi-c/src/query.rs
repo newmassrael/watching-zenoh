@@ -354,11 +354,7 @@ fn flush_one(
                         .map(wz_session_core::sample::EncodingHint::view),
                 )
                 .with_timestamp(timestamp.as_ref())
-                .with_source_info(
-                    source_info
-                        .as_ref()
-                        .map(wz_session_core::sample::SourceInfo::view),
-                )
+                .with_source_info(source_info.as_ref())
                 .with_attachment(attachment.as_deref())
                 .with_qos(express_over(express));
             #[cfg(all(
@@ -367,11 +363,14 @@ fn flush_one(
             ))]
             let meta = meta.with_shared(shared.as_ref());
             admitted_at_the_abi(
-                out.send(wz_session_core::query_sink::AnswerParts::keyed_meta(
-                    &keyexpr,
-                    payload.bytes(),
-                    meta,
-                )),
+                out.send(
+                    wz_session_core::query_sink::AnswerParts::keyed_meta(
+                        &keyexpr,
+                        payload.bytes(),
+                        meta,
+                    )
+                    .of_program(),
+                ),
             )
         }
         // The SAME `ReplyMeta` seam, minus the payload and the encoding — so a
@@ -384,18 +383,17 @@ fn flush_one(
             source_info,
             express,
         } => admitted_at_the_abi(
-            out.send(wz_session_core::query_sink::AnswerParts::keyed_del_meta(
-                &keyexpr,
-                ReplyMeta::new()
-                    .with_timestamp(timestamp.as_ref())
-                    .with_source_info(
-                        source_info
-                            .as_ref()
-                            .map(wz_session_core::sample::SourceInfo::view),
-                    )
-                    .with_attachment(attachment.as_deref())
-                    .with_qos(express_over(express)),
-            )),
+            out.send(
+                wz_session_core::query_sink::AnswerParts::keyed_del_meta(
+                    &keyexpr,
+                    ReplyMeta::new()
+                        .with_timestamp(timestamp.as_ref())
+                        .with_source_info(source_info.as_ref())
+                        .with_attachment(attachment.as_deref())
+                        .with_qos(express_over(express)),
+                )
+                .of_program(),
+            ),
         ),
         // R311y568 — the ERROR arm. A separate seam method rather than a
         // `ReplyMeta` variant because the wire body differs in KIND, not in
@@ -421,7 +419,7 @@ fn flush_one(
     }
 }
 
-/// The core responder's verdict on a reply this ABI already ADMITTED.
+/// The core responder's verdict on the KEY of a reply this ABI already ADMITTED.
 ///
 /// `z_query_reply` / `z_query_reply_del` apply [`reply_keyexpr_is_covered`]
 /// before a reply is ever queued, and return the refusal to the C program
@@ -430,10 +428,14 @@ fn flush_one(
 /// reading ([`parameters_has_anyke`] delegates to it), so a refusal here means
 /// the two gates disagree. That is a wz defect with no C caller left to tell,
 /// so a debug build stops on it rather than dropping the reply unseen.
+///
+/// Every other refusal is of a reply its link did not carry, which the C program is not told
+/// either way: zenoh's reply answers `Ok` whatever its send came to (`zenoh/src/api/queryable.rs` @
+/// `self.inner.primitives.send_response(&mut response);`), and zenoh-c's answers what that says.
 fn admitted_at_the_abi(staged: Result<(), wz_session_core::query_sink::ReplyError>) {
-    debug_assert_eq!(
+    debug_assert_ne!(
         staged,
-        Ok(()),
+        Err(wz_session_core::query_sink::ReplyError::KeyExprNotMatch),
         "the core reply gate refused a reply z_query_reply had admitted"
     );
 }
@@ -999,18 +1001,15 @@ pub(crate) unsafe fn declare_queryable_on(
     links: Result<LinkRestriction, ZResult>,
 ) -> ZResult {
     guarded(|| {
-        if queryable.is_null() || callback.is_null() {
-            return Z_ENULL;
-        }
-        // The gravestone contract, written before any fallible work.
-        unsafe { *queryable = z_owned_queryable_t::null_value() };
-
         // Consume the moved closure FIRST, so every early return below frees the
         // caller's context exactly as upstream does.
         // SAFETY: the caller's contract.
-        let owned = unsafe { &mut (*callback)._this };
-        let cclosure = CQueryClosure::new(owned.context, owned.call, owned.drop);
-        *owned = z_owned_closure_query_t::null_value();
+        let taken = unsafe { CQueryClosure::take(callback) };
+        let (Some(cclosure), false) = (taken, queryable.is_null()) else {
+            return Z_ENULL;
+        };
+        // The gravestone contract, written before any fallible work.
+        unsafe { *queryable = z_owned_queryable_t::null_value() };
         // A refusal returns with the closure adopted above, which is dropped with the frame.
         let links = match links {
             Ok(links) => links,
@@ -2093,6 +2092,10 @@ mod tests {
             &mut self,
             parts: wz_session_core::query_sink::AnswerParts<'_>,
         ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            assert!(
+                parts.wants_stamp(),
+                "a program's bare answer is the node's to stamp"
+            );
             // The ABI's answers are keyed; a QoS is what each was sent at.
             if parts.key.is_some() {
                 self.seen.push(parts.qos);

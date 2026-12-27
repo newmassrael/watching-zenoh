@@ -1,0 +1,8 @@
+title = "the values an open reads are rows of one table"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.11"
+status = "withdrawn"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+reason = "of the 948 instructions read_open_in and assemble_read run in a second session's prepare at 65c63f53d6f, about 40 look a value up; the rest carry answers and refusals, which a table does not shorten"

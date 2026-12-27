@@ -35,7 +35,9 @@
 #     until a `hello-reply` that refuses nothing, no other message is sent;
 #   * a codec skips a field it does not know, so an upper tester of an older version would answer
 #     `ok` to a request without having done what its new parameter asks: `version` goes up with
-#     any change to what a message carries, one more optional parameter of a primitive included;
+#     any change to what a message carries, one more optional parameter of a primitive included,
+#     but not with one more PICS answer of a `hello-reply`: the lower tester reads that one, and
+#     no case needs it to be there;
 #   * every `command`, `reset` and `run-procedure` carries a sequence number: 1 for the first
 #     after the `hello-reply`, then one more than the last, a `reset` taking a number as a
 #     command does and the numbering going on after it;
@@ -63,7 +65,7 @@
 
 format = "wz-conformance-tmp"
 format_version = 2
-version = 4
+version = 5
 encoding = "cbor"
 stream_length_prefix = "u32-be"
 
@@ -114,6 +116,8 @@ fields = [
     { name = "handle", type = "uint", optional = true },
     { name = "detail", type = "text", optional = true },
     { name = "answer", type = "bytes", optional = true },
+    { name = "timestamp-time", type = "uint", optional = true },
+    { name = "timestamp-id", type = "bytes", optional = true },
 ]
 
 [[message]]

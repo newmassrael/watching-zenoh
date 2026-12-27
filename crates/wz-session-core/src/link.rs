@@ -497,6 +497,16 @@ impl LinkKind {
         Self::RELIABLE.holds(*self)
     }
 
+    /// Whether the link `scheme` names delivers reliably where its locator states no class: the
+    /// answer of the kind whose locators carry no metadata of their own. No scheme no link is named
+    /// by does.
+    pub fn scheme_is_reliable(scheme: &str) -> bool {
+        Self::ALL.iter().any(|kind| {
+            let facts = kind.facts();
+            facts.reliable && facts.metadata.is_empty() && facts.scheme == scheme
+        })
+    }
+
     /// R311y473 — the DIALABLE LOCATOR for this protocol at `address`: the string
     /// a foreign peer has to be able to parse and connect to.
     ///
@@ -947,6 +957,13 @@ pub struct TxPipeline {
     /// taking nothing of the frame before it ends, as the peer of a session whose blocking message
     /// found no room for that long is let go of.
     pub write_wait_us: u64,
+    /// How long such a link waits before its stream took a byte of the frame, in microseconds, and
+    /// never longer than `write_wait_us`: within what the lease leaves
+    /// (`crate::lease::lease_left_us`), as a blocking send's wait for room. The frame is let go then
+    /// and its link stands. Once a byte of it went the end of the wait is the end of the link, and
+    /// the lease is no reason to end it sooner: a peer that reads again finds that byte, which
+    /// counts its lease anew.
+    pub begin_wait_us: u64,
 }
 
 impl TxPipeline {
@@ -956,6 +973,7 @@ impl TxPipeline {
         allocation: QueueAllocation::Lazy,
         close_wait_us: DEFAULT_KEEP_ALIVE_US,
         write_wait_us: crate::session_init_params::WAIT_BEFORE_CLOSE_US,
+        begin_wait_us: crate::session_init_params::WAIT_BEFORE_CLOSE_US,
     };
 }
 
@@ -1470,8 +1488,9 @@ pub trait BoxedLinkDriver {
     /// puts sent before it would reach the peer ahead of data that still names what it retracts.
     ///
     /// A link that serves its priorities in strict order says so here, by holding the Control
-    /// lane back until the frames queued before this call have left; keepalives and everything
-    /// queued later are unaffected. The default is the driver whose hand-over order is its wire
+    /// lane back until the frames queued before this call have left. What is queued after that
+    /// message leaves after it, whatever its priority: a put must not pass the declaration it is
+    /// sent on. Keepalives are unaffected. A driver that WRAPS another must forward this. The default is the driver whose hand-over order is its wire
     /// order, where there is nothing to hold.
     fn tx_fence(&self) {}
 
@@ -1888,10 +1907,11 @@ pub trait BoxedLinkDriver {
     /// whose storage has no room for it once what it holds is written as far as its wire takes it
     /// writes none: a wire that takes nothing is the unresponsive link upstream writes no Close on
     /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @
-    /// `// Do not enqueue a Close frame on an unresponsive pipeline:`). Storage of one record
-    /// (`tx_ring::RING_RECORDS`) has no room behind any frame its wire took part of: where the
-    /// build's sessions tell their end (`close-tells-peers` of the engine), the link's close writes
-    /// the Close once that frame is written, if the wire takes the frame before the close gives up.
+    /// `// Do not enqueue a Close frame on an unresponsive pipeline:`). Storage
+    /// whose every record (`tx_ring::RING_RECORDS`) holds a frame its wire has yet to take has no
+    /// room behind them: where the build's sessions tell their end (`close-tells-peers` of the
+    /// engine), the link's close writes the Close once those frames are written, if the wire takes
+    /// them before the close gives up.
     /// Upstream's Close leaves behind every batch staged before it, the more urgent conduits' too:
     /// its transmit pipeline pulls the most urgent conduit that holds a batch first, and the Close
     /// waits in the least urgent
@@ -2769,7 +2789,10 @@ impl LinkSubject {
 /// A trait of its own because the fixed-memory profile has no pointer to share behind: its
 /// bundle holds its kernel and its link as its own fields, so it does not implement this, and a
 /// constructor that would ask it to share does not compile for it.
-pub trait ShareValues: SessionRuntime {
+///
+/// Its kernels own the settings of their session, as such a kernel may outlive every other part of
+/// it.
+pub trait ShareValues: SessionRuntime<Settings: crate::session_settings::SettingsOwned> {
     /// Wrap `value` in the profile's [`Shared`](SessionRuntime::Shared) pointer, or
     /// [`HeapRefused`] with `value` let go of when the heap has no room for the pointer's cell.
     fn share<U>(value: U) -> Result<Self::Shared<U>, HeapRefused>;
@@ -2967,6 +2990,11 @@ pub trait SessionRuntime: Runtime + Sized {
     /// one; everything else is the owning profile's business.
     type IterationWork: Default;
 
+    /// How a link's kernel holds the policies and the limits of its session
+    /// ([`crate::session_settings`]): the values of its own where a link may outlive the rest of its
+    /// session, the session's one place where each link lies in its session's memory.
+    type Settings: crate::session_settings::SettingsHold;
+
     /// What the session's kernel keeps of its peer where nothing else of the runtime's does
     /// ([`crate::peer_row::KernelPeer`]): a runtime whose peers' rows keep each peer's gates
     /// ([`crate::peer_row::PeerRow`]) binds `()` and keeps them there alone; one that keeps no
@@ -3117,6 +3145,18 @@ pub trait SessionRuntime: Runtime + Sized {
     /// to ask but [`Self::LINKS_WAIT_FOR_ROOM`]'s wait and keeps a message for no sender, and
     /// compiles neither (`RoomAsk`, a heap profile's alone, so named and not linked).
     const SENDS_END_IN_CALL: bool = false;
+
+    /// Whether one hold of the session's owner covers a send whole, from the write of its message
+    /// to the leaving of its frame, so nothing else reaches the conduit between the two: the
+    /// frame then leaves once the body that wrote it returned, over its caller's frame, and the
+    /// numbers still leave in the order they were taken. A profile whose conduits are held by a
+    /// lock of their own, let go as the write returns, says `false`.
+    const SENDS_UNDER_ONE_HOLD: bool = false;
+
+    /// Whether a link of this profile has a writer of its own to tell of a frame a send left in the
+    /// link's window ([`BoxedLinkDriver::tx_staged`]): a profile whose links are written by the
+    /// session's own calls alone says `false`, and its sends read no window to tell no one.
+    const LINKS_HEAR_STAGED: bool = true;
 
     /// Whether a sender of this profile's hands a key expression's message to go in the frame of
     /// the one made on it (`session_actions::KeyBeside`, a heap profile's alone, so named and not
@@ -3327,6 +3367,17 @@ impl Drop for SlotLease {
         self.home.release(self.slot);
     }
 }
+
+/// The frame a datagram lies in, where its link hands it up as shareable storage
+/// (`rx-shared-bytes`): the walk carries it to every record it lends
+/// ([`crate::driver_loop::InPlaceRecord::frame`]), so a dispatch hands a value or an attachment
+/// on as a range of the frame rather than a copy. `None` for a datagram a link lends as bare
+/// bytes and for a batch inflated into a buffer of its own.
+#[cfg(feature = "rx-shared-bytes")]
+pub type UnitFrame<'u> = Option<&'u RxBytes>;
+/// The frame a datagram lies in: nothing, in a build that shares no frame.
+#[cfg(not(feature = "rx-shared-bytes"))]
+pub type UnitFrame<'u> = core::marker::PhantomData<&'u ()>;
 
 /// An inbound frame's bytes: owned, or a range of storage the link lent.
 ///

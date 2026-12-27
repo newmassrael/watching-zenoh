@@ -54,8 +54,10 @@ use wz_session_core::callbacks::QueryableCallback;
 use super::CoopLinks;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::query::{stage_answer, AnswerOf};
-use wz_session_core::query_sink::{QueryAnswer, QueryRef, ReplyError, ReplyFrom};
+use wz_session_core::query_sink::{QueryAnswer, ReplyError, ReplyFrom, ShownQuery};
 use wz_session_core::reply_acceptance::ReplyKeyExpr;
+#[cfg(feature = "node-clock")]
+use wz_session_core::reply_stage::{ReplyClock, ReplyStamp};
 use wz_session_core::reply_stage::{ReplyParts, StagesReplies};
 
 use crate::calls::CoopCalls;
@@ -103,7 +105,7 @@ pub(super) fn queryable_id<Abi: EngineCallbacks>(
 /// since the call was begun: the one place a query is handed to a queryable's callback.
 pub(super) fn ask<Abi: EngineCallbacks>(
     row: &super::EntityLatched<Abi>,
-    query: &QueryRef<'_>,
+    query: &impl ShownQuery,
     at: QueryRow,
 ) {
     if row.retired() {
@@ -222,12 +224,26 @@ fn leaked_holds(rows: usize) -> PlaneHolds {
     use wz_session_core::bounded::Arena;
     let held = Arena::table_bytes::<FinalHold>(rows).expect("rows the address space holds");
     let arena: &'static mut crate::arena::SessionArena = Box::leak(Box::new(
-        crate::arena::SessionArena::of_bytes(held, &crate::arena::AllocatorMemory)
-            .expect("the host has the memory"),
+        crate::arena::SessionArena::of_bytes(
+            held,
+            crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
+        )
+        .expect("the host has the memory"),
     ));
     // SAFETY: the arena holds the one table, made at its start, once.
     let laid = unsafe { arena.laid(held) };
     FinalHolds::over(laid.table(wz_session_core::bounded::At::START, rows))
+}
+
+/// The session's node clock stamps a reply left bare, where it stamps for the session's role.
+#[cfg(feature = "node-clock")]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> ReplyClock
+    for Session<L, C, Abi>
+{
+    fn next_stamp(&self) -> Option<ReplyStamp> {
+        let stamp = self.node_clock.view().stamp()?;
+        ReplyStamp::new(stamp.time, &stamp.zid)
+    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -312,8 +328,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ([`FinalHolds::raise`]), the reply lets go of the hold itself. One made under a keep alone
     /// is a turn of its own, under the keep its caller holds for the call, as a kept query's owned
     /// copy holds it until the last of its clones is let go of, so it takes no keep and the Final
-    /// cannot leave before it. A closed session answers nothing and refuses nothing;
-    /// [`ReplyError::NoQuery`] for a row no query of the session holds: one whose Final left, or a
+    /// cannot leave before it. A closed session answers nothing: [`ReplyError::NoRoom`], as a link
+    /// that is gone; [`ReplyError::NoQuery`] for a row no query of the session holds: one whose Final left, or a
     /// link generation or request id it never answered; [`ReplyError::NoRoom`] for one the program
     /// makes from inside a call into its own transport ([`super::Shut::InCall`]).
     pub(crate) fn reply_query(
@@ -325,10 +341,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<(), ReplyError> {
         match self.shut() {
             None => {}
-            Some(super::Shut::Closed) => return Ok(()),
-            // Refused, and not held as a reply its link has no room for is: a reply is written into
-            // bytes by the link's own session, which is out on the send this one is made inside of.
-            Some(super::Shut::InCall) => return Err(ReplyError::NoRoom),
+            // Refused in a call of its own too, and not held as a reply its link has no room for is: a
+            // reply is written into bytes by the link's own session, which is out on the send this one
+            // is made inside of.
+            Some(_) => return Err(ReplyError::NoRoom),
         }
         #[cfg(feature = "router")]
         if row.generation == super::router_role::ROUTED_QUERY {
@@ -354,6 +370,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             responder: from.responder,
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: from.ts_stack,
+            #[cfg(feature = "node-clock")]
+            reply_clock: self.reply_clock(),
             ..AnswerOf::new(record.rid, key, record.accept, record.qos)
         };
         let staged = stage_answer(
@@ -377,6 +395,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.answer(row.generation, row.rid, Release::Turn, raised);
         }
         staged
+    }
+
+    /// What stamps a reply of the session that states no timestamp: the session itself, its clock's
+    /// time ([`ReplyClock`]), where its `reply-auto-timestamp` policy stamps such a reply. A build
+    /// whose domain leaves `on` out has none, and links no code that asks the clock.
+    #[cfg(feature = "node-clock")]
+    pub(super) fn reply_clock(&self) -> Option<&dyn ReplyClock> {
+        if !self.stamps_replies.contains(&true) {
+            return None;
+        }
+        Some(self)
     }
 
     /// The replies a query whose selector carries `parameters` accepts, read as the session's API

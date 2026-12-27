@@ -391,7 +391,8 @@ fn with_the_policy_off_a_filter_and_a_listener_count_none_of_the_sessions_own() 
 /// the verdicts' walk. The CONTROL is every log before the subscriber. Turned red by the hand-out
 /// ending a matching listener's call untold on a verdict's walk (`Walk::Verdict` in
 /// `Session::call_pinned`), a pin that stops after the first listener, or one that tells a
-/// listener twice.
+/// listener twice; and, by the walks counted, by one that walks the table again for no listener
+/// owed.
 #[cfg(feature = "key-matching-listener")]
 #[test]
 fn the_one_hand_out_tells_each_owed_listener_its_verdict_once() {
@@ -415,9 +416,15 @@ fn the_one_hand_out_tells_each_owed_listener_its_verdict_once() {
             log
         };
         let heard = |log: &Arc<Mutex<Vec<bool>>>| log.lock().unwrap().clone();
+        let walks = || engine.takes.verdict_pins.load(Ordering::SeqCst);
         let first = listen("demo/l/v");
         let second = listen("demo/l/v");
         let other = listen("demo/l/elsewhere");
+        let (alone, _) = subscribe(&engine, "demo/l/elsewhere", Locality::Any);
+        assert_eq!((walks(), heard(&other)), (1, vec![true]), "one is owed");
+        engine.undeclare_entity(alone);
+        assert_eq!((walks(), heard(&other)), (2, vec![true, false]));
+        other.lock().unwrap().clear();
         assert_eq!(
             (heard(&first), heard(&second), heard(&other)),
             (vec![], vec![], vec![]),
@@ -429,6 +436,11 @@ fn the_one_hand_out_tells_each_owed_listener_its_verdict_once() {
             (vec![true], vec![true], vec![]),
             "each listener on the key is told the match once"
         );
+        assert_eq!(walks(), 4, "a walk for each listener");
+        // Told as it is declared, by a call no walk finds, with no other left owed.
+        let late = listen("demo/l/v");
+        assert_eq!((walks(), heard(&late)), (4, vec![true]));
+        late.lock().unwrap().clear();
         engine.undeclare_entity(id);
         assert_eq!(
             (heard(&first), heard(&second), heard(&other)),
@@ -597,7 +609,7 @@ fn a_listener_no_call_holds_is_let_go_of_at_once_inside_anothers_call() {
 /// `let _matching_listeners = std::mem::take(&mut state.matching_listeners);`): a listener whose
 /// row the close's walk reaches after the subscriber's hears nothing of the subscriber's going.
 /// The CONTROL is the match each listener was told before the close. Turned red by a close that
-/// reads and tells the verdicts as an undeclaration does (`Session::read_matching` in
+/// reads and tells the verdicts as an undeclaration does (`Session::matching_moved` in
 /// `Session::let_go_of_rows`).
 #[cfg(feature = "key-matching-listener")]
 #[test]

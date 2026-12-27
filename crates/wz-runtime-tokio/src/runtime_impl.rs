@@ -245,6 +245,9 @@ impl SessionRuntime for TokioRuntime {
     // binds `Rc` instead (single-task, no atomics → M0+).
     type Shared<U> = Arc<U>;
 
+    // A link's handles outlive the rest of its session, so it owns what it reads of it.
+    type Settings = wz_session_core::session_settings::OwnSettings;
+
     // R2708 (open-debt item 785) — the AP profile's per-iteration work is the
     // session's buffered-subscription drains. The loop awaits them every
     // iteration, which is what makes a slow consumer stop this session reading

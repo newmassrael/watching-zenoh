@@ -109,7 +109,10 @@ hold as the landing's own build holds them. The head is always built as its tree
 - `compare --label L --diff FILE BASE HEAD`: print the verdict of one image from two receipts,
   write the symbols that moved to FILE (`<delta>TAB<kind> <name>`, largest first); exit 0 when
   neither flash nor RAM grew, 1 when one grew, 2 when a receipt cannot be read or the two were
-  built by machines of different fingerprints.
+  built by machines of different fingerprints. An image whose loader-written data grew
+  (`data.rel.ro` and `data`) has a line of the constants and statics that grew it
+  (`written_line`), whatever the image did: a loaded library pays for them page by page, and one
+  whose code shrank more hides them in its delta.
 - `keep --receipts DIR --tree T --image I FILE`: keep FILE, one build's receipt, under the key of
   its fingerprint, and print where.
 - `share OWN JUDGED`: the toolchain's share of one image, from OWN, the base's receipt by its own
@@ -140,9 +143,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import instrumentation  # noqa: E402  (what an image shows of a build that is no product)
 import plan_store  # noqa: E402  (a directory that keeps what was used last, up to a limit)
 
+#: What the selftest reads beside what this module imports (changed_gate_selftests.py): the script it runs, and the
+#: tools the script runs, which it copies. A landing that changes one runs it first.
+ARM_READS = {"--selftest": ("scripts/size-verdict.sh", "scripts/lib/elf_facts.py", "scripts/lib/artifact_root.py",
+                            "scripts/lib/tool_memory.py")}
+
 #: The parts flash and RAM are made of, in the order they are printed.
 FLASH = ("text", "rodata", "data.rel.ro", "data")
 RAM = ("data", "bss")
+#: The parts a loader or a start writes from the file: tables of addresses, and data that starts at a value.
+WRITTEN = ("data.rel.ro", "data")
 PARTS = ("text", "rodata", "data.rel.ro", "data", "bss", "other")
 #: The characteristics of a section of a DLL (PE/COFF) its part is read from.
 PE_UNINITIALIZED, PE_DISCARDABLE = 0x00000080, 0x02000000
@@ -318,6 +328,22 @@ def unlike(base: Receipt, head: Receipt) -> list[str]:
                               else base.fingerprint.get(k) != head.fingerprint.get(k))]
 
 
+def written_line(base: Receipt, head: Receipt) -> str | None:
+    """What grew the data a loader writes, by name, largest first, with the bytes no symbol names; `None` for an
+    image whose such data did not grow."""
+    grew = sum(head.parts[p] - base.parts[p] for p in WRITTEN)
+    if grew <= 0:
+        return None
+    moved = [(d, k[2:]) for d, k in moved_symbols(base, head) if k[:2] in ("d ", "D ")]
+    up = [f"{name} {d:+d}" for d, name in moved if d > 0]
+    if len(up) > SHOWN:
+        up[SHOWN:] = [f"{len(up) - SHOWN} more"]
+    unnamed = grew - sum(d for d, _ in moved)
+    if unnamed > 0:
+        up.append(f"no symbol {unnamed:+d}")
+    return f"  {'':<6} written data {grew:+d}: {', '.join(up)}"
+
+
 def verdict(label: str, base: Receipt, head: Receipt) -> tuple[bool, list[str]]:
     """Whether the image grew, and the lines that say so."""
     def moves(names: tuple[str, ...]) -> str:
@@ -330,6 +356,9 @@ def verdict(label: str, base: Receipt, head: Receipt) -> tuple[bool, list[str]]:
         f"  {'':<6} not judged: other {head.parts['other'] - base.parts['other']:+d}, "
         f"symbols {head.symbol_sum() - base.symbol_sum():+d}",
     ]
+    written = written_line(base, head)
+    if written is not None:
+        lines.append(written)
     return flash > 0 or ram > 0, lines
 
 
@@ -496,6 +525,19 @@ def selftest() -> int:
            and h.ram() - b.ram() == 8)
     grew, b, h = judge({".data.rel.ro": 1040}, {})
     expect("an address table that grew grows flash and not RAM", grew and h.ram() == b.ram())
+    grew, b, h = judge({".text": 3000, ".data.rel.ro": 1096, ".data": 88},
+                       {"d wz::TABLE": 1048, "d wz::NEW": 16, "D wz::CONFIG": 88, "T wz::step": 2900})
+    expect("written data that grew in an image whose flash shrank is named, largest first, with what has no name",
+           h.flash() < b.flash() and written_line(b, h) == "         written data +96: wz::TABLE +48, wz::CONFIG +24, wz::NEW +16, "
+                                              "no symbol +8", (grew, written_line(b, h)))
+    expect("... and the verdict prints it", written_line(b, h) in verdict("x", b, h)[1], verdict("x", b, h)[1])
+    many = {f"d wz::T{i:02}": 8 for i in range(SHOWN + 2)}
+    _, b, h = judge({".data.rel.ro": 1024 + 8 * len(many)}, many)
+    expect("no more names than the line shows", str(written_line(b, h)).endswith(", 2 more"), written_line(b, h))
+    for what, sections in (("held", {}), ("shrank", {".data.rel.ro": 1000}), ("moved between its parts",
+                                                                            {".data.rel.ro": 1000, ".data": 88})):
+        _, b, h = judge(sections, {"d wz::NEW": 8})
+        expect(f"written data that {what} has no line", written_line(b, h) is None, written_line(b, h))
     grew, b, h = judge({".eh_frame": 900, ".rela.dyn": 480}, {})
     expect("unwind and relocation tables are not judged", not grew
            and h.parts["other"] - b.parts["other"] == 628, h.parts)
@@ -737,6 +779,19 @@ print(f"\n{sys.argv[-1]}:     file format elf64-x86-64\n\n\nDisassembly of secti
 '''
 
 
+#: The projection of a verdict of the selftest, in the place of scripts/lib/size_inputs.py, whose own selftest holds
+#: what it leaves out: a commit of the one asked for's tree, its subject the other's after `of-`, kept by a tag.
+_INPUTS = r'''import subprocess, sys
+rev = sys.argv[sys.argv.index("--commit") + 1]
+def git(*words):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *words], capture_output=True, text=True,
+                          check=True).stdout.strip()
+made = git("commit-tree", f"{rev}^{{tree}}", "-m", "of-" + git("log", "-1", "--format=%s", rev))
+git("tag", "-f", f"of-{rev}", made)
+print(made)
+'''
+
+
 def _script_verdict(root: Path, name: str, words: list[str], cc: str = "cc-a", chosen: str | None = "a" * 16,
                     fail: bool = False, asm: str | None = None,
                     noimage: bool = False) -> tuple[int, str, list[str], Path]:
@@ -768,7 +823,7 @@ def _script_verdict(root: Path, name: str, words: list[str], cc: str = "cc-a", c
     script = Path(__file__).resolve().parents[1] / "size-verdict.sh"
     ran = subprocess.run(["bash", str(script), *words], cwd=repo, env=env, capture_output=True, text=True,
                          check=False)
-    log = subprocess.run(["git", "log", "--format=%H %s"], cwd=repo, env=env, capture_output=True, text=True,
+    log = subprocess.run(["git", "log", "--all", "--format=%H %s"], cwd=repo, env=env, capture_output=True, text=True,
                          check=True).stdout.split("\n")
     calls = (bin_dir / "calls").read_text()
     for line in log:
@@ -811,14 +866,15 @@ def selftest_script(expect: Callable[..., None]) -> None:
         for tool in ("size_verdict.py", "elf_facts.py", "instrumentation.py", "tool_memory.py", "plan_store.py",
                      "artifact_root.py"):
             (lib / tool).write_text((Path(__file__).resolve().parent / tool).read_text())
+        (lib / "size_inputs.py").write_text(_INPUTS)
 
         rc, said, calls, store = _script_verdict(root, "plain", ["nostd"])
-        expect("a base and a head are products of HEAD's action, of the commit measured, by the head's "
+        expect("a base and a head are products of HEAD's action, of the projection of the commit measured, by the head's "
                "toolchain file, every one bound to the toolchain bx would choose",
                rc == 0 and "delta -96" in said and calls == [
                    "--explain-toolchain bound=-",
-                   f"--product size-nostd --at B --source measured=A --source toolchain=B bound={ta}",
-                   f"--product size-nostd --at B --source measured=B --source toolchain=B bound={ta}"], (rc, said, calls))
+                   f"--product size-nostd --at B --source measured=of-A --source toolchain=B bound={ta}",
+                   f"--product size-nostd --at B --source measured=of-B --source toolchain=B bound={ta}"], (rc, said, calls))
         kept_base = list((store / git("rev-parse", "HEAD~1^{tree}")).glob(f"nostd.{FORM}.*"))
         expect("... and each receipt is kept under its tree, with the toolchain it was bound to",
                len(kept_base) == 1 and kept_base[0].read_text().startswith(f"HOST -\nTOOLCHAIN {ta}\n"), kept_base)
@@ -837,8 +893,8 @@ def selftest_script(expect: Callable[..., None]) -> None:
                rc == 0 and "delta -96" in said and f"asm base: {base_asm} (2 function(s))" in said
                and all("<wz::put>:" in g and "<wz::get<u8>>:" in g and "put_fini" not in g
                        and "Disassembly" not in g for g in got)
-               and f"measured {git('rev-parse', 'HEAD~1')}" in got[0]
-               and f"measured {git('rev-parse', 'HEAD')}" in got[1]
+               and f"measured {git('rev-parse', 'of-' + git('rev-parse', 'HEAD~1'))}" in got[0]
+               and f"measured {git('rev-parse', 'of-' + git('rev-parse', 'HEAD'))}" in got[1]
                and (root / "asm" / "objdump-calls").read_text() == "-d --no-show-raw-insn -C\n" * 2,
                (rc, said, got))
         rc, said, _, _ = _script_verdict(root, "asmnone", ["nostd"], asm="^wz::put$", noimage=True)
@@ -875,17 +931,17 @@ def selftest_script(expect: Callable[..., None]) -> None:
         expect("when the toolchain moves, the base is built by the head's and its share by its own",
                rc == 0 and "toolchain moves (1.100.0 -> 1.101.0)" in said and "delta +0" in said
                and "toolchain share: flash +0" in said and calls[1:] == [
-                   f"--product size-nostd --at C --source measured=B --source toolchain=C bound={ta}",
-                   f"--product size-nostd --at C --source measured=C --source toolchain=C bound={ta}",
-                   f"--product size-nostd --at C --source measured=B --source toolchain=B bound={ta}"], (rc, said, calls))
+                   f"--product size-nostd --at C --source measured=of-B --source toolchain=C bound={ta}",
+                   f"--product size-nostd --at C --source measured=of-C --source toolchain=C bound={ta}",
+                   f"--product size-nostd --at C --source measured=of-B --source toolchain=B bound={ta}"], (rc, said, calls))
 
         land()
         commit("D", 3904, channel="1.101.0")
         rc, said, calls, _ = _script_verdict(root, "ship", ["ship"])
         expect("the DLL is judged by its sections, its base and its head built by one driver",
                rc == 0 and "delta -96" in said and calls[1:] == [
-                   f"--product size-ship --at D --source measured=C --source toolchain=D bound={ta}",
-                   f"--product size-ship --at D --source measured=D --source toolchain=D bound={ta}"],
+                   f"--product size-ship --at D --source measured=of-C --source toolchain=D bound={ta}",
+                   f"--product size-ship --at D --source measured=of-D --source toolchain=D bound={ta}"],
                (rc, said, calls))
 
         # Red where a head of two merge bases is measured against one of them: either alone counts
@@ -916,8 +972,8 @@ def selftest_script(expect: Callable[..., None]) -> None:
         expect("... and once main is merged into it, the one base is what it is measured against",
                rc == 0 and f"against merge base {git('rev-parse', '--short=10', 'mainline')}" in said
                and calls[1:] == [
-                   f"--product size-nostd --at H3 --source measured=M2 --source toolchain=H3 bound={ta}",
-                   f"--product size-nostd --at H3 --source measured=H3 --source toolchain=H3 bound={ta}"],
+                   f"--product size-nostd --at H3 --source measured=of-M2 --source toolchain=H3 bound={ta}",
+                   f"--product size-nostd --at H3 --source measured=of-H3 --source toolchain=H3 bound={ta}"],
                (rc, said, calls))
 
 

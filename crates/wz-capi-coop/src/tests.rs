@@ -25,8 +25,8 @@ use wz_capi_port::{
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session};
 use wz_runtime_coop::session_drive::{
-    AfterUnit, OnUnit, OpenedLink, SessionDatagramLink, SessionDriveConfig, SessionLinks,
-    SessionRole, SharedPump,
+    AfterUnit, OpenedLink, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole,
+    SharedPump,
 };
 #[cfg(all(feature = "push", feature = "threads"))]
 use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
@@ -138,6 +138,15 @@ pub(crate) fn host_links(local: impl Into<std::net::IpAddr>, dial: host::TcpDial
     )
 ))]
 pub(crate) const SERVER_COMMON_NAME: &str = "router.example";
+
+/// How many Interests the read passed and how many it handed (`DirectSink::passes_interests`), of
+/// one that came to a link that answers none: a build that counts its records hands each.
+#[cfg(wz_initial_final)]
+pub(crate) const PASSED_AND_HANDED: (usize, usize) = if cfg!(feature = "transport-stats") {
+    (0, 1)
+} else {
+    (1, 0)
+};
 
 /// The TLS block of both ends of a test's secure link (`tls/`, `quic/`): the roots of an
 /// authority, and the chain and key of a server it issued for 127.0.0.1, named
@@ -309,6 +318,8 @@ fn own_key(
         retracts: true,
         announced: true,
         gated: true,
+        needs_link: false,
+        owner: core::ptr::null(),
     }
 }
 
@@ -323,6 +334,8 @@ fn filter_key(
         retracts: false,
         announced: false,
         gated: true,
+        needs_link: false,
+        owner: core::ptr::null(),
     }
 }
 
@@ -414,7 +427,7 @@ enum Command {
     DeclareSubscriber(wz_session_core::wire_id::EntityId, &'static str),
     /// Answer Interest `.0` with subscriber `.1` on the key `.2`, stamped with the Interest, as a
     /// router answers one: the stand-in is then a peer that answers the session's Interests.
-    #[cfg(feature = "push")]
+    #[cfg(all(feature = "push", feature = "declare"))]
     AnswerSubscriber(u64, wz_session_core::wire_id::EntityId, &'static str),
     /// Declare queryable `.0` on the key, complete as `.2` says. Declared only: it answers
     /// nothing, which is all a test of what matches needs. Only the builds whose tests watch or
@@ -476,6 +489,19 @@ enum Command {
     /// where [`Command::PushAttached`] is.
     #[cfg(wz_push_runs)]
     PushEach(&'static str, Vec<Said>),
+    /// Push on each key of `.0` in one batch window, so that one frame carries them all, the place
+    /// of each its payload: a key whole where its id is 0, and else the router's id with what follows
+    /// it. Sent where [`Command::PushAttached`] is.
+    #[cfg(wz_push_runs)]
+    PushNamed(Vec<(wz_session_core::wire_id::ExprId, Option<&'static str>)>),
+    /// Two Pushes naming id `.0` of the router's space, the place of each its payload, and behind them
+    /// what each of `.1` says of that id, a key it declares or that it undeclares it, in one batch window,
+    /// so that one frame carries them all. Sent where [`Command::PushAttached`] is.
+    #[cfg(wz_push_runs)]
+    PushThenName(
+        wz_session_core::wire_id::ExprId,
+        &'static [Option<&'static str>],
+    ),
     /// Push `.1` naming id `.0` in the RECEIVER's space, as a zenoh router does for a subscriber it
     /// routes to once the subscriber has declared a key expression to it: the id is one the
     /// session under test declared, and the key is what that declaration says.
@@ -501,6 +527,18 @@ enum Command {
         all(feature = "listen", feature = "interest-answer", feature = "queryable")
     ))]
     DeclareKeyexpr(wz_session_core::wire_id::ExprId, &'static str),
+    /// Declare subscriber `.1` on the key id `.0` of the sender's space names, with no suffix.
+    /// Sent only by the tests of a filter's scope (`tests::filter_scope`), and compiled where they
+    /// are, as the next.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    DeclareSubscriberById(
+        wz_session_core::wire_id::ExprId,
+        wz_session_core::wire_id::EntityId,
+    ),
+    /// In one batch window: undeclare id `.0` of the sender's space, then declare the key `.1`
+    /// under it.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    RebindKeyexpr(wz_session_core::wire_id::ExprId, &'static str),
     /// Push `.1` naming id `.0` of the router's space with no suffix, as a peer that declared the
     /// key by alias does. Sent only by the tests of the receive key plans (`tests::in_place`), and
     /// compiled where they are.
@@ -607,27 +645,42 @@ enum Command {
         &'static str,
         &'static str,
     ),
-    /// Ask a query of request id `.0` naming its key by id `.1` in the sender's space and the
-    /// rest `.2`, which no declaration precedes: an id of the key ids both ends share. Sent only
-    /// by the shared key ids' tests (`tests::shared_key_ids`), and compiled where they are.
+    /// Ask a query of request id `.0` naming its key by id `.1` in the sender's space, declared
+    /// before it or one of the key ids both ends share, and the rest `.2` where one follows. Sent
+    /// by the shared key ids' tests (`tests::shared_key_ids`) and by the direct receive's, and
+    /// compiled where they are.
     #[cfg(all(
         feature = "queryable",
-        feature = "shared-key-ids",
-        feature = "listen",
-        feature = "query",
-        feature = "threads"
+        any(
+            feature = "push",
+            all(
+                feature = "shared-key-ids",
+                feature = "listen",
+                feature = "query",
+                feature = "threads"
+            )
+        )
     ))]
     QueryById(
         wz_session_core::wire_id::RequestId,
         wz_session_core::wire_id::ExprId,
-        &'static str,
+        Option<&'static str>,
+    ),
+    /// Ask a query of request id `.0` naming id `.1` in the RECEIVER's space, as a peer does for a
+    /// key the session under test declared to it. Sent only by the tests of a session that becomes a
+    /// node (`tests::router_role`), and compiled where they are.
+    #[cfg(all(feature = "router", feature = "queryable", feature = "query"))]
+    QueryReceiverAlias(
+        wz_session_core::wire_id::RequestId,
+        wz_session_core::wire_id::ExprId,
     ),
     /// Hold a queryable on the key that answers each query with the payload, on the query's key.
     #[cfg(feature = "query")]
     Answer(&'static str, &'static [u8]),
-    /// [`Command::Answer`] with each reply stamped by the router's clock.
+    /// Hold a queryable on the key `.0` that answers each query, on the query's key, once with each
+    /// payload of `.1`, stamped by the router's clock so many ticks past its first stamp.
     #[cfg(all(feature = "push", feature = "query"))]
-    AnswerStamped(&'static str, &'static [u8]),
+    AnswerStamped(&'static str, &'static [(u64, &'static [u8])]),
     /// Hold a queryable on the key `.0` that answers each query once on each of the keys `.1`,
     /// each with the payload `.2`, as a get on a wildcard is answered by a key of each.
     #[cfg(feature = "query")]
@@ -678,6 +731,14 @@ enum Command {
     /// `z_result_t _z_interest_push_declarations_to_peer(_z_session_t *zn, void *peer) {`).
     #[cfg(feature = "liveliness-get")]
     InitialTokens(&'static [(u64, &'static str)]),
+    /// Tell the encoded link-state list whole, as a node does a new link: one of no entry is what
+    /// a zenoh router tells a peer.
+    #[cfg(all(feature = "open-plan", feature = "gossip", feature = "liveliness"))]
+    TellList(&'static [u8]),
+    /// End the initial declarations, of which it made none: the Final of the initial interest, as
+    /// a zenoh peer that holds nothing tells a peer it meets.
+    #[cfg(all(feature = "open-plan", feature = "gossip", feature = "liveliness"))]
+    EndDeclarations,
     /// Push `.1` on the key as the advanced publisher of identity `(zid 2, eid 7)` would, with
     /// sequence number `.2`.
     #[cfg(all(
@@ -928,6 +989,15 @@ struct Seen {
     /// The id of each subscriber the router was told went, in the order the retractions arrived
     /// (the direct read's tests read it).
     undeclared_subscribers: Vec<u64>,
+    /// The id of each queryable the router was told went, in the order the retractions arrived.
+    #[cfg(all(
+        feature = "router",
+        feature = "interest-answer",
+        feature = "query",
+        feature = "queryable",
+        feature = "local-queryable"
+    ))]
+    undeclared_queryables: Vec<u64>,
     /// Each subscriber's declaration (`true`) and retraction (`false`) the router was told, by
     /// id, in the one order they arrived in.
     subscriber_changes: Vec<(bool, u64)>,
@@ -1050,6 +1120,10 @@ struct Seen {
     /// even where it answers no query, so that a test reads that none came.
     #[cfg(any(feature = "queryable", feature = "request-put-del"))]
     answers: Vec<&'static str>,
+    /// How many declarations the router had heard as each of `answers` arrived
+    /// (`tests::queryable` reads it).
+    #[cfg(all(wz_owes_answers, not(wz_told_at_once)))]
+    declares_before: Vec<usize>,
     /// The request id each of `answers` names, in their order.
     #[cfg(any(feature = "queryable", feature = "request-put-del"))]
     answer_ids: Vec<u32>,
@@ -1402,7 +1476,8 @@ fn first_datagram(
 ) -> bool {
     loop {
         link.service();
-        if link.lend(OnUnit::new(&mut |_: &[u8], _: bool| AfterUnit::Keep)) {
+        if let Some(unit) = link.next_unit() {
+            link.unit_over(unit, AfterUnit::Keep);
             return true;
         }
         loop {
@@ -1469,14 +1544,37 @@ fn push_on_receivers_id(id: wz_session_core::wire_id::ExprId, value: &[u8]) -> N
     // The aliased builder names the SENDER's space; this Push names the receiver's.
     let mut push = wz_session_core::push_build::build_push_aliased(id, None, value)
         .expect("a Push naming an id");
-    push.keyexpr.body = wz_session_core::wire::parts::WireexprOwnedVariant::WireexprNonlocal(
+    push.keyexpr.body = receivers_id(id);
+    NetworkMessage::Push(Box::new(push))
+}
+
+/// The key a message names by id `id` of the RECEIVER's space, with nothing after it.
+#[cfg(feature = "push")]
+fn receivers_id(
+    id: wz_session_core::wire_id::ExprId,
+) -> wz_session_core::wire::parts::WireexprOwnedVariant {
+    wz_session_core::wire::parts::WireexprOwnedVariant::WireexprNonlocal(
         wz_session_core::wire::parts::WireexprNonlocalOwned {
             id,
             suffix_len: Default::default(),
             suffix: Default::default(),
         },
-    );
-    NetworkMessage::Push(Box::new(push))
+    )
+}
+
+/// The query of request id `rid` whose key is id `id` of the RECEIVER's space.
+#[cfg(all(feature = "router", feature = "queryable", feature = "query"))]
+fn query_on_receivers_id(
+    rid: wz_session_core::wire_id::RequestId,
+    id: wz_session_core::wire_id::ExprId,
+) -> NetworkMessage {
+    let mut request = wz_session_core::request_build::build_request_query(
+        rid,
+        wz_session_core::wire_key::WireKey::from_parts(id, None).expect("an id names a key"),
+    )
+    .expect("a query naming an id");
+    request.keyexpr.body = receivers_id(id);
+    NetworkMessage::Request(Box::new(request))
 }
 
 /// The Request of id `rid` on `key` whose body is a Put of `value`, or a Del where there is
@@ -1721,9 +1819,9 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 if let Some((id, rest)) = gone
                                     .wire_expr
                                     .as_option()
-                                    .and_then(wz_session_core::ext_view::ExtEntryView::plain_zbuf)
+                                    .map(wz_session_core::declare_ext_keyexpr::ExtKeyexpr::kept)
                                     .and_then(
-                                        wz_session_core::declare_ext_keyexpr::ext_keyexpr_parts,
+                                        wz_session_core::declare_ext_keyexpr::ExtKeyexpr::parts,
                                     )
                                 {
                                     let rest = Some(rest).filter(|rest| !rest.is_empty());
@@ -1736,6 +1834,18 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 queryable,
                             ) => {
                                 seen.queryables.push(queryable.id);
+                            }
+                            #[cfg(all(
+                                feature = "router",
+                                feature = "interest-answer",
+                                feature = "query",
+                                feature = "queryable",
+                                feature = "local-queryable"
+                            ))]
+                            wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclQueryable(
+                                gone,
+                            ) => {
+                                seen.undeclared_queryables.push(gone.id);
                             }
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclKexpr(gone) => {
                                 seen.undeclared_keyexprs.push(gone.id);
@@ -1872,6 +1982,11 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     }
                     #[cfg(feature = "queryable")]
                     if let Some(response) = record.response() {
+                        #[cfg(all(wz_owes_answers, not(wz_told_at_once)))]
+                        {
+                            let heard = seen.declares;
+                            seen.declares_before.push(heard);
+                        }
                         seen.answers.push("reply");
                         seen.answer_ids.push(response.request_id);
                         seen.responses.push(match &response.body {
@@ -1899,6 +2014,11 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     }
                     #[cfg(any(feature = "queryable", feature = "request-put-del"))]
                     if let Some(response_final) = record.response_final() {
+                        #[cfg(all(wz_owes_answers, not(wz_told_at_once)))]
+                        {
+                            let heard = seen.declares;
+                            seen.declares_before.push(heard);
+                        }
                         seen.answers.push("final");
                         seen.answer_ids.push(response_final.request_id);
                         #[cfg(feature = "queryable")]
@@ -2029,7 +2149,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     wz_session_core::named_key::NamedKey::literal(key).expect("a key"),
                 );
             }
-            #[cfg(feature = "push")]
+            #[cfg(all(feature = "push", feature = "declare"))]
             Command::AnswerSubscriber(interest, id, key) => {
                 use wz_session_core::response_sink::DeclareReplySink;
                 let _ = self
@@ -2223,6 +2343,16 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 let _ = self.actions.send_declare_final_reply(INITIAL_INTEREST_ID);
                 let _ = self.actions.batch_stop();
             }
+            #[cfg(all(feature = "open-plan", feature = "gossip", feature = "liveliness"))]
+            Command::TellList(list) => {
+                let _ = self.actions.send_linkstate_list(list, true);
+            }
+            #[cfg(all(feature = "open-plan", feature = "gossip", feature = "liveliness"))]
+            Command::EndDeclarations => {
+                use wz_session_core::extbound::INITIAL_INTEREST_ID;
+                use wz_session_core::response_sink::DeclareReplySink;
+                let _ = self.actions.send_declare_final_reply(INITIAL_INTEREST_ID);
+            }
             #[cfg(feature = "liveliness")]
             Command::HoldToken(id, key) => {
                 let _ = self
@@ -2297,6 +2427,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 use wz_session_core::sample::{EncodingRef, SourceInfo, TimestampHint};
                 let _ = self.actions.batch_start();
                 for said in each {
+                    let source = said.source.map(|(zid, sn)| SourceInfo::new(zid, 7, sn));
                     let stamp = said
                         .time
                         .map(|time| TimestampHint::new(time, &[self.zid; 4]).unwrap());
@@ -2305,7 +2436,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         encoding: said
                             .encoding
                             .map(|(packed_id, schema)| EncodingRef { packed_id, schema }),
-                        source_info: said.source.map(|(zid, sn)| SourceInfo::new(zid, 7, sn)),
+                        source_info: source.as_ref(),
                         attachment: said.attachment,
                         ..Default::default()
                     };
@@ -2317,6 +2448,50 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             .actions
                             .send_push_del_with_meta_literal(key, true, &meta),
                     };
+                }
+                let _ = self.actions.batch_stop();
+            }
+            #[cfg(wz_push_runs)]
+            Command::PushNamed(keys) => {
+                use wz_session_core::push_build::{build_push_aliased, build_push_literal};
+                let _ = self.actions.batch_start();
+                for ((id, text), place) in keys.into_iter().zip(0u8..) {
+                    let push = match (id, text) {
+                        (0, Some(key)) => build_push_literal(key, &[place]),
+                        _ => build_push_aliased(id, text, &[place]),
+                    }
+                    .expect("a publication");
+                    let _ = self.actions.send_network_message(
+                        NetworkMessage::Push(Box::new(push)),
+                        true,
+                        false,
+                    );
+                }
+                let _ = self.actions.batch_stop();
+            }
+            #[cfg(wz_push_runs)]
+            Command::PushThenName(id, says) => {
+                use wz_session_core_test_support as fx;
+                let _ = self.actions.batch_start();
+                for place in 0..2u8 {
+                    let push = wz_session_core::push_build::build_push_aliased(id, None, &[place])
+                        .expect("a Push naming an id");
+                    let _ = self.actions.send_network_message(
+                        NetworkMessage::Push(Box::new(push)),
+                        true,
+                        false,
+                    );
+                }
+                for said in says {
+                    let declare = match said {
+                        Some(key) => fx::declare(fx::decl_kexpr(id.into(), key)),
+                        None => fx::declare(fx::undecl_kexpr(id.into())),
+                    };
+                    let _ = self.actions.send_network_message(
+                        NetworkMessage::Declare(Box::new(fx::stamped(declare))),
+                        true,
+                        false,
+                    );
                 }
                 let _ = self.actions.batch_stop();
             }
@@ -2407,6 +2582,32 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     true,
                     false,
                 );
+            }
+            #[cfg(all(feature = "push", feature = "listen"))]
+            Command::DeclareSubscriberById(key, id) => {
+                use wz_session_core_test_support as fx;
+                let declare = fx::stamped(fx::declare(fx::decl_subscriber(id.into(), key, None)));
+                let _ = self.actions.send_network_message(
+                    NetworkMessage::Declare(Box::new(declare)),
+                    true,
+                    false,
+                );
+            }
+            #[cfg(all(feature = "push", feature = "listen"))]
+            Command::RebindKeyexpr(id, key) => {
+                use wz_session_core_test_support as fx;
+                let _ = self.actions.batch_start();
+                for declare in [
+                    fx::stamped(fx::declare(fx::undecl_kexpr(id.into()))),
+                    fx::stamped(fx::declare(fx::decl_kexpr(id.into(), key))),
+                ] {
+                    let _ = self.actions.send_network_message(
+                        NetworkMessage::Declare(Box::new(declare)),
+                        true,
+                        false,
+                    );
+                }
+                let _ = self.actions.batch_stop();
             }
             #[cfg(feature = "push")]
             Command::PushAliasThenUndeclare(id, value) => {
@@ -2558,13 +2759,24 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(all(
                 feature = "queryable",
-                feature = "shared-key-ids",
-                feature = "listen",
-                feature = "query",
-                feature = "threads"
+                any(
+                    feature = "push",
+                    all(
+                        feature = "shared-key-ids",
+                        feature = "listen",
+                        feature = "query",
+                        feature = "threads"
+                    )
+                )
             ))]
             Command::QueryById(rid, id, rest) => {
-                let _ = self.actions.send_request_query(rid, id, Some(rest));
+                let _ = self.actions.send_request_query(rid, id, rest);
+            }
+            #[cfg(all(feature = "router", feature = "queryable", feature = "query"))]
+            Command::QueryReceiverAlias(rid, id) => {
+                let _ =
+                    self.actions
+                        .send_network_message(query_on_receivers_id(rid, id), true, false);
             }
             #[cfg(feature = "query")]
             Command::Answer(key, value) => {
@@ -2586,8 +2798,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 self.seen.lock().unwrap().settled = true;
             }
             #[cfg(all(feature = "push", feature = "query"))]
-            Command::AnswerStamped(key, value) => {
-                let stamp = router_stamp(self.zid);
+            Command::AnswerStamped(key, values) => {
+                let first = router_stamp(self.zid);
                 self.observer
                     .borrow_mut()
                     .with_app(|app| {
@@ -2597,12 +2809,16 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             false,
                             BoxedQuerySink::new(
                                 move |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-                                    let _ = out.send(AnswerParts::keyed_stamped(
-                                        query.keyexpr,
-                                        value,
-                                        None,
-                                        (&stamp).into(),
-                                    ));
+                                    for (later, value) in values {
+                                        let mut stamp = first.clone();
+                                        stamp.time += later;
+                                        let _ = out.send(AnswerParts::keyed_stamped(
+                                            query.keyexpr,
+                                            value,
+                                            None,
+                                            (&stamp).into(),
+                                        ));
+                                    }
                                 },
                             ),
                         )
@@ -2683,12 +2899,13 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 feature = "liveliness"
             ))]
             Command::PushSequenced(key, value, sn) => {
+                let source = wz_session_core::sample::SourceInfo::new(
+                    &ADVANCED_PUBLISHER_ZID,
+                    ADVANCED_PUBLISHER_EID,
+                    sn,
+                );
                 let meta = wz_session_core::metadata::PushMetadata {
-                    source_info: Some(wz_session_core::sample::SourceInfo::new(
-                        &ADVANCED_PUBLISHER_ZID,
-                        ADVANCED_PUBLISHER_EID,
-                        sn,
-                    )),
+                    source_info: Some(&source),
                     ..Default::default()
                 };
                 let _ = self
@@ -3053,6 +3270,7 @@ pub(crate) fn facts_of(
     feature = "push",
     any(
         wz_atomic_tx,
+        all(wz_promises, feature = "threads", feature = "model"),
         all(
             feature = "publish-targets",
             feature = "listen",
@@ -3071,6 +3289,7 @@ const SHORT_BATCH: usize =
     feature = "push",
     any(
         wz_atomic_tx,
+        all(wz_promises, feature = "threads", feature = "model"),
         all(
             feature = "publish-targets",
             feature = "listen",
@@ -3132,6 +3351,7 @@ pub(crate) fn client_config() -> Stated {
         namespace: None,
         gossip: None,
         node: None,
+        node_at_south: None,
         transport_mode: None,
         compression: None,
         usrpwd: None,
@@ -3144,6 +3364,7 @@ pub(crate) fn client_config() -> Stated {
         shared_memory: None,
         scout_answer: None,
         sample_judge: None,
+        peer_slots: None,
         stats: None,
     })
 }
@@ -3614,6 +3835,7 @@ fn a_declared_key_goes_on_the_wire_with_its_first_entity_where_the_policy_says()
     for announce in [
         DeclaredKeyAnnounce::AtDeclare,
         DeclaredKeyAnnounce::AtFirstEntity,
+        DeclaredKeyAnnounce::AtFirstMatch,
     ] {
         let router = Router::start(CatchAll::None);
         let engine = open_keyed(&router, announce, DeclaredKeyRetire::AtUndeclare);
@@ -3643,7 +3865,7 @@ fn a_declared_key_goes_on_the_wire_with_its_first_entity_where_the_policy_says()
                 assert_eq!(named, id, "upstream: the put names the declaration");
                 assert_eq!(router.seen(|s| s.keyexprs.clone()), [u64::from(id)]);
             }
-            DeclaredKeyAnnounce::AtFirstEntity => {
+            DeclaredKeyAnnounce::AtFirstEntity | DeclaredKeyAnnounce::AtFirstMatch => {
                 assert_eq!(
                     (named, rest.as_deref()),
                     (0, Some("demo/first")),
@@ -3757,16 +3979,17 @@ fn a_released_key_stays_declared_until_the_close_where_the_policy_says() {
     }
 }
 
-/// What a session receives is read alike under either `declared-key-announce` value: a key the
+/// What a session receives is read alike under every `declared-key-announce` value: a key the
 /// router declares, then a push naming it, reaches the session's subscriber. Turned red by a
 /// policy that reaches the peers' declarations of the session (read in `DeclareKeyexpr`).
 #[test]
 #[cfg(feature = "push")]
-fn a_peers_declared_key_is_read_alike_under_either_announce_value() {
+fn a_peers_declared_key_is_read_alike_under_every_announce_value() {
     use wz_session_core::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
     for announce in [
         DeclaredKeyAnnounce::AtDeclare,
         DeclaredKeyAnnounce::AtFirstEntity,
+        DeclaredKeyAnnounce::AtFirstMatch,
     ] {
         let router = Router::start(CatchAll::None);
         let engine = open_keyed(&router, announce, DeclaredKeyRetire::AtUndeclare);
@@ -3812,6 +4035,7 @@ fn a_get_on_a_held_back_key_names_it_whole() {
     for announce in [
         DeclaredKeyAnnounce::AtDeclare,
         DeclaredKeyAnnounce::AtFirstEntity,
+        DeclaredKeyAnnounce::AtFirstMatch,
     ] {
         let router = Router::start(CatchAll::None);
         let engine = open_keyed(&router, announce, DeclaredKeyRetire::AtUndeclare);
@@ -3835,7 +4059,7 @@ fn a_get_on_a_held_back_key_names_it_whole() {
         let (named, rest) = router.seen(|s| s.request_wire[0].clone());
         match announce {
             DeclaredKeyAnnounce::AtDeclare => assert_eq!(named, id),
-            DeclaredKeyAnnounce::AtFirstEntity => {
+            DeclaredKeyAnnounce::AtFirstEntity | DeclaredKeyAnnounce::AtFirstMatch => {
                 assert_eq!((named, rest.as_deref()), (0, Some("demo/asked")));
             }
         }
@@ -4237,7 +4461,7 @@ fn the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid() {
 
 /// The open builds the session's node clock with the drop its config's ask states: a received Put
 /// whose timestamp is past the clock's bound is dropped under it, and handed on, stamped again,
-/// under upstream's default (the CONTROL). Turned red by `node_clock_of` leaving the ask's drop
+/// under upstream's default (the CONTROL). Turned red by `write_node_clock` leaving the ask's drop
 /// out of the clock it builds.
 #[cfg(all(feature = "timestamping", feature = "stamp-received"))]
 #[test]
@@ -4462,8 +4686,12 @@ fn the_last_write_filters_word_goes_with_it() {
             .id
     };
     let filter = declare();
+    let _ = engine.write_filter_holds_back(filter);
     let (word, stands) = engine.verdict_published(filter);
-    assert!(word.is_some(), "CONTROL: a filter declared has its word");
+    assert!(
+        word.is_some(),
+        "CONTROL: a filter asked for its word has it"
+    );
     assert!(stands, "the verdicts stand at the session's inputs");
     engine.undeclare_write_filter(filter);
     assert_eq!(
@@ -4488,6 +4716,7 @@ fn the_last_write_filters_word_goes_with_it() {
         "a let-go with no filter keeps what the verdicts stand at"
     );
     let again = declare();
+    let _ = engine.write_filter_holds_back(again);
     assert!(
         engine.verdict_published(again).0.is_some(),
         "a filter declared after has its word"
@@ -5015,9 +5244,10 @@ fn a_listener_from_a_filter_counts_what_the_filter_counts() {
 /// A listener declared on a filter that matches already is told so as it is declared, with
 /// nothing else happening after it, as zenoh-pico calls a callback added to a filter whose state
 /// matches (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_add_callback`): no
-/// filter's status changes at that declaration, so the verdict it is owed is its row's alone. The
-/// CONTROL is the first listener, told once as the filter opened. Turned red by a declaration that
-/// hands out only what a change of a filter's status left owed.
+/// filter's status changes at that declaration, so the verdict it is owed is its row's alone, and the
+/// declaration makes the call before it returns. The CONTROL is the first listener, told once as the
+/// filter opened. Turned red by a declaration that hands out only what a change of a filter's status
+/// left owed, or that leaves the call to a read.
 #[test]
 fn a_listener_declared_on_a_matching_filter_is_told_as_it_is_declared() {
     let router = Router::start(CatchAll::None);
@@ -5052,10 +5282,11 @@ fn a_listener_declared_on_a_matching_filter_is_told_as_it_is_declared() {
     engine
         .declare_filter_matching_listener(filter, sink)
         .expect("the filter is declared");
-    until(&engine, "the second listener to be told it matches", || {
-        !second.lock().unwrap().is_empty()
-    });
-    assert_eq!(*second.lock().unwrap(), [true], "told once that it matches");
+    assert_eq!(
+        *second.lock().unwrap(),
+        [true],
+        "told once that it matches, by the declaration itself"
+    );
     assert_eq!(
         *first.lock().unwrap(),
         [true],
@@ -5109,6 +5340,24 @@ fn a_matching_verdict_is_called_by_its_reader_with_no_lock() {
     until(&engine, "the listener to be told", || {
         !seen.lock().unwrap().is_empty()
     });
+    // One declared where the filter matches already is called by its declaration, as free.
+    let first = Arc::new(Mutex::new(Vec::new()));
+    let sink = {
+        let first = first.clone();
+        let session = EngineHold::downgrade(&engine);
+        wz_capi_port::MatchingSink::shared(move |matching| {
+            if let Some(engine) = session.upgrade() {
+                first
+                    .lock()
+                    .unwrap()
+                    .push((matching, engine.session_is_free()));
+            }
+        })
+    };
+    engine
+        .declare_filter_matching_listener(filter, sink)
+        .expect("the filter is declared");
+    assert_eq!(*first.lock().unwrap(), [(true, true)]);
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 1, "one call: {seen:?}");
     let (matching, free) = seen[0];
@@ -6262,12 +6511,18 @@ fn the_peers_are_read_one_at_a_time_and_handed_on_with_the_session_free() {
     );
 }
 
-/// The places of an ABI over the engine in these tests: a table of one place for the session and
-/// one of a place for each publisher the session keeps, lent at the open.
+/// The places of an ABI over the engine in these tests: one place of the session's, and a table of
+/// a place for each publisher the session keeps, lent at the open.
 struct TwoPlaces {
-    lent: [wz_session_core::byte_cells::LentByteCells<core::sync::atomic::AtomicBool>; 2],
+    session: core::ptr::NonNull<[u8]>,
+    lent: wz_session_core::byte_cells::LentByteCells<core::sync::atomic::AtomicBool>,
     counts: [usize; 2],
 }
+
+// SAFETY: the session's place is an address in its arena, which these tests read and never write.
+unsafe impl Send for TwoPlaces {}
+// SAFETY: as `Send`.
+unsafe impl Sync for TwoPlaces {}
 
 /// The rows of [`TwoPlaces`].
 const TWO_PLACES: [wz_capi_port::PlaceRow; 2] = [
@@ -6281,13 +6536,24 @@ const TWO_PLACES: [wz_capi_port::PlaceRow; 2] = [
 impl wz_capi_port::AbiPlaces for TwoPlaces {
     const ROWS: &'static [wz_capi_port::PlaceRow] = &TWO_PLACES;
 
+    type Own = core::ptr::NonNull<[u8]>;
+
+    fn own(
+        laid: &wz_session_core::bounded::Laid,
+        mut at: wz_session_core::bounded::At,
+    ) -> Self::Own {
+        TWO_PLACES[0].place(laid, &mut at, &wz_capi_port::KindRows::NONE)
+    }
+
     fn laid(
+        own: Self::Own,
         laid: &wz_session_core::bounded::Laid,
         mut at: wz_capi_port::PlacesAt,
         rows: &wz_capi_port::KindRows,
     ) -> Self {
         Self {
-            lent: TWO_PLACES.map(|row| row.lend(laid, &mut at, rows)),
+            session: own,
+            lent: TWO_PLACES[1].lend(laid, &mut at, rows),
             counts: TWO_PLACES.map(|row| row.count(rows)),
         }
     }
@@ -6326,20 +6592,20 @@ fn open_over<Abi: wz_capi_port::EngineCallbacks>(
         wz_session_core::policy::SessionPolicy::defaults(),
         crate::OpenKeyIds::none(),
         crate::arena::OpenStorage {
-            memory: &crate::arena::AllocatorMemory,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
             plan: crate::arena::PlanFrom::config(),
         },
     )
     .expect("the session opens")
 }
 
-/// An open over an ABI whose places state rows lends their tables from the session's own arena,
-/// after every other row: a table of one place for the session and one of a place for each
+/// An open over an ABI whose places state rows lays them out in the session's own arena, apart
+/// from every other row: one place for the session, with no record, and a table of a place for each
 /// publisher the session's limit admits, the arena of an open over the port's callbacks, which
-/// keep none, larger by those tables exactly; and the ABI reaches them through the session alone,
-/// a place claimed lying in the arena. Turned red by the ABI's rows left out of
-/// the plan the open reserves by, a row counted by another kind or limit, tables lent from
-/// anywhere else, or a lend whose tables the ABI never receives.
+/// keep none, larger by those exactly; and the ABI reaches them through the session alone, the
+/// session's place and one claimed of the table each lying in the arena, apart. Turned red by the
+/// ABI's rows left out of the plan the open reserves by, a row counted by another kind or limit,
+/// places lent from anywhere else, or a lend whose places the ABI never receives.
 #[test]
 fn an_open_lends_the_abis_places_from_its_arena_and_reaches_them_under_its_lock() {
     use wz_session_core::session_tables::EntityKind;
@@ -6353,32 +6619,35 @@ fn an_open_lends_the_abis_places_from_its_arena_and_reaches_them_under_its_lock(
     assert!(publishers > 0, "the session keeps rows of publishers");
     let place_bytes = {
         use wz_session_core::bounded::Arena;
-        let body = |size, count| Arena::cells_body_bytes(size, count).and_then(Arena::span);
-        // Each table's links and places in the body, and its record in a slot of the head's.
-        body(40, 1)
-            .zip(body(24, publishers))
-            .map(|(session, rows)| 2 * crate::arena::RECORD_SLOT + session + rows)
+        // The session's place in the body; the table's links and places there, and its record in a
+        // slot of the head's.
+        Arena::span(40)
+            .zip(Arena::cells_body_bytes(24, publishers).and_then(Arena::span))
+            .map(|(session, rows)| crate::arena::RECORD_SLOT + session + rows)
     };
     assert_eq!(
         Some(placed.arena_bytes()),
         place_bytes.map(|bytes| without.arena_bytes() + bytes),
-        "the ABI's tables are rows of the arena"
+        "the ABI's places are rows of the arena"
     );
 
-    let counts_and_lent = placed.with_places((), |places, ()| {
-        (places.counts, places.lent.map(|table| table.capacity()))
-    });
+    let counts_and_lent =
+        placed.with_places((), |places, ()| (places.counts, places.lent.capacity()));
     let (counts, lent) = counts_and_lent.expect("no call of the links' is out");
     assert_eq!(counts, [1, publishers]);
-    assert_eq!(lent, [1, publishers]);
+    assert_eq!(lent, publishers);
 
-    // The arena's place for the session, claimed through the session, is a place of its arena.
-    let at = placed.with_places((), |places, ()| {
-        let place = places.lent[0].claim().expect("its one place");
-        place.raw().0.cast_const()
+    let (own, at) = placed.with_places((), |places, ()| {
+        let place = places.lent.claim().expect("a publisher's place");
+        (places.session, place.raw().0.cast_const())
     });
-    let at = at.expect("no call of the links' is out");
+    assert_eq!(own.len(), 40);
+    assert!(placed.arena_holds(own.cast::<u8>().as_ptr().cast_const()));
     assert!(placed.arena_holds(at), "the place lies in the arena");
+    assert!(
+        !(own.addr().get()..own.addr().get() + 40).contains(&at.addr()),
+        "a publisher's place lies on the session's"
+    );
 }
 
 /// The ABI's places are reached under the session's lock: a reach made on the thread that holds it
@@ -6435,7 +6704,12 @@ impl Drop for OrderedPlaces {
 impl wz_capi_port::AbiPlaces for OrderedPlaces {
     const ROWS: &'static [wz_capi_port::PlaceRow] = &[];
 
+    type Own = ();
+
+    fn own(_: &wz_session_core::bounded::Laid, _: wz_session_core::bounded::At) {}
+
     fn laid(
+        (): (),
         _: &wz_session_core::bounded::Laid,
         _: wz_capi_port::PlacesAt,
         _: &wz_capi_port::KindRows,
@@ -6546,7 +6820,12 @@ impl Drop for HoldPlaces {
 impl wz_capi_port::AbiPlaces for HoldPlaces {
     const ROWS: &'static [wz_capi_port::PlaceRow] = &[];
 
+    type Own = ();
+
+    fn own(_: &wz_session_core::bounded::Laid, _: wz_session_core::bounded::At) {}
+
     fn laid(
+        (): (),
         _: &wz_session_core::bounded::Laid,
         _: wz_capi_port::PlacesAt,
         _: &wz_capi_port::KindRows,
@@ -6612,7 +6891,7 @@ fn a_sessions_hold_of_its_time_base_goes_after_every_part_of_its_state() {
         wz_session_core::policy::SessionPolicy::defaults(),
         crate::OpenKeyIds::none(),
         crate::arena::OpenStorage {
-            memory: &crate::arena::AllocatorMemory,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
             plan: crate::arena::PlanFrom::config(),
         },
     )
@@ -6911,7 +7190,7 @@ fn a_derived_zid_is_the_listeners_address_and_ports_then_the_sources_bytes() {
 /// with the reason before anything is dialled.
 #[test]
 fn a_session_that_only_dials_opens_on_the_zid_its_stated_address_heads() {
-    use crate::arena::AllocatorMemory;
+    use crate::arena::{AllocatorMemory, AnyMemory};
     use crate::{OpenError, OpenKeyIds};
     use wz_session_core::policy::{SessionPolicy, ZidDerivation};
     use wz_session_core::zid_derivation::ZidDerivationError;
@@ -6933,7 +7212,7 @@ fn a_session_that_only_dials_opens_on_the_zid_its_stated_address_heads() {
             policy,
             OpenKeyIds::none(),
             crate::arena::OpenStorage {
-                memory: &AllocatorMemory,
+                memory: AnyMemory::of(&AllocatorMemory),
                 plan: crate::arena::PlanFrom::config(),
             },
         )
@@ -7230,7 +7509,7 @@ fn on_use_is_refused_in_a_build_of_the_forms_without_it() {
             policy,
             OpenKeyIds::new(at_open),
             crate::arena::OpenStorage {
-                memory: &crate::arena::AllocatorMemory,
+                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
                 plan: crate::arena::PlanFrom::config(),
             },
         )
@@ -7767,6 +8046,8 @@ mod redial_step;
 mod open_answer;
 // What the program lets go of on a session a step ended, before its close.
 mod ended_session;
+// A session whose open returned before its links, which its steps open.
+mod returning_open;
 // What a session's open writes beside its state, and how the words of its life move.
 mod session_holders;
 // Two closes that wait for their session's threads, asked at once on two threads of the model
@@ -7973,6 +8254,13 @@ mod get_target;
 ))]
 #[cfg(feature = "push")]
 mod link_peer;
+// The session lifecycle queries, in the simulated world of the listener's tests.
+#[cfg(all(
+    feature = "session-close-ingress",
+    feature = "listen",
+    feature = "query"
+))]
+mod session_lifecycle;
 // A session's judge of the samples it receives, in the simulated world of the listener's tests.
 #[cfg(all(
     feature = "sample-verdict",
@@ -8105,7 +8393,7 @@ mod in_place;
     any(feature = "query", all(feature = "advanced", feature = "ticker"))
 ))]
 mod joins_host;
-// The closed key set a session asks its declarations of (`Session::hold_key_set`).
+// The closed key set a session asks its declarations of (`Prepared::hold_key_set`).
 #[cfg(feature = "key-set-closed")]
 mod key_set;
 // A peer's Interest on a face the listener took off its port, asked as zenoh-pico's client asks it.
@@ -8209,14 +8497,33 @@ mod close_ports;
 // What a session's close tells the peer of each of its links.
 mod close_tells;
 // What a session's close writes of what its links hold, and how long it waits for their room.
+// Two sessions of one thread, each a peer of the other: what the close of the first leaves to the
+// reads of the second.
+#[cfg(all(feature = "listen", feature = "push", not(feature = "threads")))]
+mod close_beside;
 #[cfg(feature = "push")]
 mod close_drain;
+#[cfg(all(
+    feature = "listen",
+    feature = "push",
+    feature = "threads",
+    feature = "model"
+))]
+mod close_told;
 // The locators a listening session's ports are reached at.
 #[cfg(feature = "host-locators")]
 mod listen_locators;
 // A port to listen on whose endpoint names its host.
 #[cfg(feature = "listen-host-names")]
 mod listen_names;
+// How long an open that tries again goes on under a schedule's rule and under zenoh-pico's.
+#[cfg(all(
+    feature = "retry-schedule",
+    feature = "link-times",
+    feature = "listen-in-background",
+    feature = "listen-host-names"
+))]
+mod retry_budget;
 // What a listener's read task does on a thread of its own, timed by the wall clock: the quiet read
 // a build whose read steps every face itself enters, under the face's locks or, in the one-lock
 // form, under the session's.
@@ -8311,6 +8618,10 @@ mod open_turn;
 // A read task's step and its callbacks where the session's one lock keeps every value.
 #[cfg(all(feature = "push", wz_one_lock))]
 mod one_lock;
+// The program's calls beside a read that takes the session's lost link apart, on two threads of the
+// model checker's run.
+#[cfg(all(feature = "push", feature = "threads", feature = "model"))]
+mod calls_beside_a_loss;
 // The sends of a read task's session whose faces share the session's send lock.
 #[cfg(wz_send_lock)]
 mod send_lock;
@@ -8397,6 +8708,12 @@ mod let_go;
 mod key_table;
 #[cfg(feature = "push")]
 mod plain_put;
+// A key told the peers as one first declares what it reaches (`at-first-match`).
+#[cfg(feature = "push")]
+mod key_at_first_match;
+// The same told to the links whose peer declared it alone (`write-filter-scope = link`).
+#[cfg(all(feature = "push", feature = "listen", not(wz_told_at_once)))]
+mod key_told_by_link;
 mod program_clock;
 // The Pushes of one publisher a link's read hands as a run.
 #[cfg(wz_push_runs)]
@@ -8506,7 +8823,7 @@ mod reader_room;
 #[cfg(all(feature = "push", feature = "listen", feature = "threads"))]
 mod mutual_room;
 // One program thread's declaration and put reach the wire in its order beside another thread.
-#[cfg(all(feature = "push", feature = "threads"))]
+#[cfg(all(feature = "push", feature = "threads", feature = "model"))]
 mod program_order;
 // A client's rounds of a put and its answer through a router, its read task beside its thread.
 #[cfg(all(feature = "push", feature = "threads"))]
@@ -8589,21 +8906,16 @@ fn the_send_lock_form_is_kept_by_exactly_the_threads_builds_whose_faces_share_on
 /// `push-runs` and whose steps hand a link's records with the session's lock let go of: a build of
 /// one thread, which takes no lock, and one whose read task steps so, whether its faces share one
 /// send place (the send-lock form) or each keep one, a read team's build and one whose faces join a
-/// second link among them, where the session core's walk hands the records it knows by their bytes
-/// (`wz_core_walk_repeats`): a core that counts each record on its way (`transport-stats`,
-/// `rx-shared-bytes`) hands none. Turned red by a script that asks for each face's own send place or
-/// for `threads`, that leaves either of those out, that keeps the runs in a build without the
-/// switch, or that keeps them where the core's walk hands none.
+/// second link among them, whether or not the session core counts each record or shares the frames
+/// they lie in (`transport-stats`, `rx-shared-bytes`). Turned red by a script that asks for each
+/// face's own send place or for `threads`, that leaves either of those out, that keeps the runs in a
+/// build without the switch, or that keeps none where the core counts or shares.
 #[test]
 fn runs_are_handed_by_exactly_the_builds_that_name_them_and_step_faces_beside_the_session() {
     let steps_beside = cfg!(any(not(feature = "threads"), wz_send_lock, wz_face_places));
     assert_eq!(
         cfg!(wz_push_runs),
-        cfg!(all(
-            feature = "push",
-            feature = "push-runs",
-            wz_core_walk_repeats
-        )) && steps_beside
+        cfg!(all(feature = "push", feature = "push-runs")) && steps_beside
     );
 }
 

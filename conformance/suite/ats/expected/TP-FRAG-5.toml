@@ -1,0 +1,33 @@
+format = "wz-conformance-expected"
+format_version = 1
+
+[libraries]
+zenoh-pico = "fail"
+wz-pico = "pass"
+zenoh = "pass"
+wz-zenoh = "pass"
+zenoh-c = "pass"
+wz-zenoh-c = "pass"
+
+[[why]]
+libraries = ["zenoh-pico"]
+text = '''
+zenoh reads the first marker of a Fragment before it judges the Fragment's sequence number, so a
+message whose first Fragment is marked starts whatever is missing before it. zenoh-pico judges the
+number first and drops the Fragment with the message left open: the message it starts is lost whole.
+wz's library follows zenoh, by the default of its policy `fragment-first-after-gap`.
+'''
+sources = [
+    '`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if ext_first.is_some() {`',
+    '`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `if (!consecutive && _z_wbuf_len(dbuf) > 0) {`',
+]
+
+[faults]
+DropsFirstAfterGap = "fail"
+IgnoresMarkers = "fail"
+DropsFragments = "fail"
+GivesNoSample = "fail"
+MakesNoEntity = "inconc"
+LosesObservations = "inconc"
+Silent = "inconc"
+NoUpperTester = "inconc"

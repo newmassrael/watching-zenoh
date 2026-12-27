@@ -45,6 +45,8 @@
 //! control pins that the worker's allocation is seen.
 #![cfg(all(feature = "runtime-zero-copy", feature = "transport-link-udp"))]
 
+use wz_test_panics as _;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::future::Future;

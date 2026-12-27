@@ -856,7 +856,7 @@ and a stream that is told of a pool for its receive takes the pool only once no 
 | a read of another thread meanwhile | finds the seat, or the row's read slot, taken | the same: the turn holds both across the hand |
 | a close made in the callback | ends the walk before the next record, and the link goes once the read has returned | the same |
 
-`a_query_is_called_for_once_the_receive_has_returned` holds the first two,
+`a_query_is_called_for_while_its_datagram_is_held` holds the first two,
 `a_queryables_callback_that_closes_its_session_reads_its_query_until_it_returns` the last. One body in both
 thread forms: the read is the same function in each. A link that keeps no input (lwIP, DTLS), a group and a
 batch inflated to a buffer of its own stay on the hand under the walk, so their bound does not move
@@ -1200,3 +1200,498 @@ tells a change as it is made and keeps no account of what a peer was told, so th
 | S2R-1, tests | 37 | 26 |
 
 No body stands beside the ones it replaces, and nothing is held at run time that was not.
+
+### 9.13 S2R-2: a declared entity's row lies in one place
+
+Below every declaration stand the send and what it tells, so what `declare_row` holds is under the peak of session 1's
+declarations. At `30eff23f9d0` that chain is 3,544 B in the scene that watches declarations **M**, `declare_row` 544 of it
+and `tell_made` 608 **M**, against the 2,840 session 1 is to stay under. What lay there more than once, as the api image's
+instructions and the measuring lane's table of an earlier tip place it **M**:
+
+| value | bytes | how often it lay in `declare_row` |
+| --- | ---: | --- |
+| the row a refused declaration takes back | 88, 80 with one thread | four times: the answer of `undo`, two on its way, the place it is let go from |
+| what the tables' step answers | 40 | twice |
+| what the declaration asks (`RowAsk`) | 48 | twice, once with the step's closure |
+
+So `undo` writes the row to its caller's place, the tables' `declare` is lent the ask, and the step's answer is read where
+it lies. `undeclare_row_as` and the end of a set of rows are handed the row the same way. `tell_made` holds one whole
+`Change` (104 B): a key waits as its `KeyMessage` (24 B) while the change of the entity it is for is read, and a key whose
+entity is told nothing or goes apart is read again and told alone.
+
+| frame, the api image | before | after |
+| --- | ---: | ---: |
+| `declare_row` | 584 | 328 **M** |
+| `undeclare_row_as` | 536 | 264 **M** |
+
+The frames in the one-thread library, `tell_made`'s among them, and the peak of the scene are the measuring lane's to read.
+None of the three images has `tell_made`.
+
+**The images** over main `6f0bd337c4b` **M**: nostd -496, pdef -412, api -928, RAM 0.
+
+| | lines added, comments among them | deleted |
+| --- | ---: | ---: |
+| S2R-2, product | 102 | 75 |
+| S2R-2, tests | 23 | 7 |
+
+Nothing stands beside what it replaces. What the chain has yet to give is in the next steps: the admission's frame is still
+under the send (S2R-3), an Interest is made twice on its way (S2R-4) and the options read stay under the declaration (S2R-5).
+
+### 9.14 S2Q-16: a reply is handed once its read has returned
+
+A get's callback ran at the bottom of the walk that read its reply. In the one-thread library at `7b92df0fe0d` a reply
+peaks at 3,960 B on the main thread and the end of a request's replies at 3,528 **M**, against 3,528, 3,256 and 3,000 for
+the scenes of session 1. Five frames of the reply's chain, 1,920 B, and as many of the end's, 1,376, hold only how the bytes
+were read: `take_held`, the link's `receive`, the call of a unit, `walk_behind_front` and `lend_view` of the record **M**.
+
+A Query has been left in the row's room and handed after the take since S2Q-9 and S2Q-14. A Response and a ResponseFinal
+are now left there too, as what they say (`ReplyAsk`, and the end's own view, which borrows the frame alone), the view they
+were read by let go of. What the body of a reply says is the one value a Push's delivery reads too (`LentBody`), which
+borrowed the view for three of its fields and borrows the frame alone now; the frames of a Push do not move by it. Three
+replies are still handed under their read, for what they say does not outlive it: a Put sent as slices, a Response that
+carries a timestamp stack, and a reply a group's member keys by its literal text.
+
+The room grew by 8 bytes a link on 64 bits, for the kinds it holds had no spare value left to be told apart by; a build
+compared the two asks alone and did not see it. S2Q-18a's base takes it back, and the build now compares the whole of what
+is left with a Query, its record and whether it was kept. An open writes no page more.
+
+| frame, the api image **M** | before | after |
+| --- | ---: | ---: |
+| `lend_view` of a Response | 712 | 664 |
+| `lend_view` of a Request | 744 | 728 |
+| `lend_view` of a ResponseFinal | 152 | 200 |
+| `AskPlace::leave` and `ReplyAsk::read_said` under it, returned before any callback | none | 88, 208 |
+| `hand_asked`, over a reply's callback now too | 584 | 472 |
+| `hand_reply` | 696 | 872 |
+
+A reply's callback stands over `hand_asked` where it did not, and `hand_reply` is 176 larger, for the reply it reads off
+its place is a value of its own there. With both added, a reply on the main thread comes to about 2,690 and the end to about
+2,620 **E**: the frames taken off are the one-thread library's and those added the api image's, so the sums are the measuring
+lane's to read. A reply that names its source peaks in its read, not under its callback, and this step takes 48 of it: its
+3,744 is S2R-8's.
+
+What it costs: a datagram whose reply and end arrive in one batch is taken once more, for the walk ends at the record it
+left. That is about 260 instructions **E**, and is not measured.
+
+**The images** over main `1ad0159f047` **M**: nostd -32, pdef +1,328, api +1,216, RAM 0. The api image by symbol:
+
+| | bytes |
+| --- | ---: |
+| `AskPlace::leave`, each kind written where it lies | +1,076 |
+| `ReplyAsk::lent`, the reply under its key | +833 |
+| `ReplyAsk::read_said`, the body and the chains | +540 |
+| `hand_asked`, the hand of a reply and of an end | +478 |
+| `hand_query` and `walk_lent` | +217 |
+| `PublicationBody::lent`, a body's parts off its view | +122 |
+| `hand_reply` | -933 |
+| `lend_view` of a Request, a Response, a ResponseFinal and a Push | -1,001 |
+| `decode_responder_ext_body` and `hand_lent_push_held` | -157 |
+
+No old body stands beside these: the one reader of a reply (`ReplyAsk`) serves the registry's lent path, the hand past the
+read and the reply whose key is too long for the room. What is left over is the record written to its place and read back
+from it, which a call under the read did not do. S2R-8 is to pay it: a Response read straight into its `ReplyAsk` needs
+neither the view `read_response` fills, 2,042 B **M** of code, nor the second pass of `read_said`. That is a design and
+its bytes are not worked out.
+
+| | lines added, comments among them | deleted |
+| --- | ---: | ---: |
+| S2Q-16, product | 703 | 399 |
+| S2Q-16, tests | 336 | 37 |
+
+### 9.15 S2Q-18a: the place of a stream stays held between two records left in it
+
+S2Q-16 ended a take at each record it left, and each take held the stream's place, read one batch and let go of the place
+again. In the one-thread library a stream of 16 queries, whose replies and ends lie as 32 whole batches in one place, took
+2 takes before it and 32 after, and 212,331 instructions against 193,453 **M**.
+
+The place now stays the link's while another batch lies whole behind the record left there and the walk reads on: the next
+take goes on at `spent`, with no hold and no let go between. It is let go of behind the last whole batch, where the walk ends
+before the link's input did, and where the link is dropped. A link closed meanwhile is read out once the place is let go of.
+The frames a callback stands over are the ones it stood over.
+
+Where the place starts is 8 bytes more of the link's receive half. The buffer's length became a word of 32 bits, what lies
+behind the last batch one byte, and the flag of a batch left there went, so the half is as large as it was on 64 and on 32
+bits, and 8 smaller on 64 where no stream holds places, by the fields' sizes **E**.
+
+| 16 queries, instructions **M** | `1ad0159f047` | before | after | the reference |
+| --- | ---: | ---: | ---: | ---: |
+| query-stream, one thread | 193,453 | 213,035 | 206,344 | 251,643 |
+| stream-query-policy, one thread | 191,045 | 210,591 | 203,900 | 207,291 |
+| stream-querier-policy, one thread | 191,413 | 211,151 | 204,460 | 207,291 |
+| stream-reply-error, one thread | 183,933 | 203,531 | 196,840 | 190,593 |
+| stream-reply-error, threads | 191,551 | 211,453 | 204,762 | 220,913 |
+
+The step gives back 6,691 of the 19,598 lost, 9,455 having been expected of it, and stream-reply-error with one thread still
+loses by 6,247. A take of its own for each record costs what is left on this side: the receive 4,174, `take_held` 1,854 and
+the walk 1,776, against 1,851, 56 and 94. The hand of a record left is the rest. The next step is to take 6,247 of them.
+
+**The images** over `7056f5263f6` **M**: nostd +48, pdef -36, api -36, RAM 0. The nostd holds no place and pays 48 for the
+packed state of its receive.
+
+| | lines added, comments among them | deleted |
+| --- | ---: | ---: |
+| S2Q-18a, with its tests | 249 | 108 |
+
+### 9.16 S2Q-17: a reply is handed from where it was read, each kind under its own frame
+
+What a reply says was written to its place, read back into a record of its own, and that record copied once more before the
+get's callback was called over it. `hand_reply` now completes the record where `ReplyAsk::lent` made it and hands that one.
+A library that lends alone keeps no owned projection, so a reply it could not lend is left with its id and no view, and the
+second reader of a Response's view is not built.
+
+A reply and the end of a request's replies were handed under the frame a Request is handed under, for one body handed the
+three. `hand_asked` now only tells an answer from a Request and goes on to a body for each. With the answer's body called
+from the Request's, a reply's callback stood over 1,648 bytes in place of 1,600 **M**; the two had to stand apart.
+
+| frame, the api image **M** | before | after |
+| --- | ---: | ---: |
+| `hand_asked` | 672 | 8 |
+| a Request's hand | in `hand_asked` | 656 |
+| an answer's hand | in `hand_asked` | 192 |
+| `hand_reply` | 928 | 800 |
+| under a reply's callback, of these | 1,600 | 992 |
+| under a query's callback, of these | 672 | 656 |
+| `ReplyAsk::lent` and `ReplyAsk::read_said`, returned before the callback | 240, 216 | within `hand_reply` and `leave` |
+
+**The images** over main `00b358ab6ac` **M**: nostd +16, pdef -636, api -604, RAM 0. The nostd's 16 are
+`hand_lent_push_held`, whose body's parts are written into a place it lends; they are S2Q-19's to pay with S2Q-18a's 48. The
+two hands apart cost 48 of the api image, which was -652 without them. The instructions are not measured.
+
+Of S2Q-16's 1,328 bytes the pdef has 656 left to pay after this step and S2Q-18a's 36.
+
+| | lines added, comments among them | deleted |
+| --- | ---: | ---: |
+| S2Q-17, with its tests | 218 | 90 |
+
+### 9.17 S2Q-19: a reply passes through as few bodies as before it was left
+
+S2Q-16 took the frames of a read off a reply's callback and paid in code: a reply passes through four bodies more, and three
+that served a whole place run once for each record. The cells of a stream's queries lose by the lines of code they fetch,
+and the lines of data did not grow. Other landings lie between the two commits; these bodies are the step's. Code lines a run of 16 queries misses, the mean of twenty link orders **M**:
+
+| | stream-query-to, one thread | | stream-query-policy, threads | |
+| --- | ---: | ---: | ---: | ---: |
+| | `1ad0159f047` | `29c6441c7ad` | `1ad0159f047` | `29c6441c7ad` |
+| `hand_asked` | 0 | 62 | 0 | 104 |
+| `ReplyAsk::lent` | 0 | 88 | 0 | 125 |
+| `ReplyAsk::read_said` | 0 | 63 | 0 | 64 |
+| `AskPlace::leave` | 0 | 43 | 0 | 48 |
+| `take_held` and `walk_read` | 16 | 40 | 17 | 67 |
+| `receive_placed` and `let_go_lent` | 29 | 56 | 46 | 73 |
+| `hand_reply` | 117 | 82 | 185 | 143 |
+| `decode_responder_ext_body` | 23 | 0 | 20 | 0 |
+| all code lines | 5,986 | 6,616 | 7,565 | 8,656 |
+| all lines | 6,119 | 6,753 | 7,754 | 8,808 |
+| the reference, all lines | | 6,625 | | 8,293 |
+
+RXS's step 5d-1 reads on in the unit a record was left in, which is `take_held`, `walk_read` and `receive_placed`. S2Q-17
+took `ReplyAsk::lent` and `read_said` as bodies of their own. What stays is that a reply is written to a place by one body
+and read from it by another.
+
+**The design.** The walk is to stop at a Response with its bytes unread: it leaves where the record begins and what the walk
+judged of its header. The hand reads the record there, once, by a body that returns before the callback, straight into the
+record the callback is handed, and tells the walk where the next one begins. `ReplyAsk`, `AskPlace::leave`'s arm of it and
+`Asked::Viewed` go. The bodies a reply passes through are then the walk, the read and `hand_reply`. The read's frame is
+beside the callback's chain and not under it, so the 992 bytes above are kept.
+
+- Target: code lines under 5,986 and 7,565, and stream-reply-error with one thread under 190,017 instructions.
+- To be settled before it is built: where a Response that does not parse ends its link, for its walk will have returned.
+- To be measured first, with 5d-1 and S2Q-17 both on main: the stack and the lines of the three cells.
+
+### 9.18 S2A-1: a query is answered under the frames it needs
+
+The callback of a query stood over the room of a key that has to be composed, over a second record of the query and over a
+record of what the program was lent that held each part twice.
+
+| what lay under the callback | why it lay there | after |
+| --- | --- | --- |
+| the 264-byte room of a composed key in `request` | a key by an id with a suffix, or one of the session's own space, is composed; a literal key or a declared id lies whole and needs none | `request_composed` holds it, and only a key that must be composed goes there |
+| the 168-byte record of the query in `run_peer_queryable` | it was filled, then shown | each callback is shown the query by `PeerQuery::shown`, which returns before the call |
+| `QueryMarshal`'s views beside what keeps them | the call of a program and a query it keeps were one record of both | each part is held once, and what a kept query needs is taken when it is kept |
+
+A marshal cannot leave the callback's side: the program reads it during the call, and a place of its own in the query's row
+would grow the session.
+
+| frame, the api image **M** | before | after |
+| --- | ---: | ---: |
+| `run_peer_queryable` | 672 | 320 |
+| a Request's hand | 656 | 176, and 288 in `request_in` |
+| `request_composed`, for a composed key alone | in `request_in` | 272 |
+| `write_at` | 96 | 80 |
+| `write_for_call`, `ask_library` | in `run_peer_queryable` | 240, 192, beside the callback |
+| `send_reply`, `reply_query`, `call_pinned`, `dispatch` | 592, 432, 400, 400 | the same |
+
+Under a query's callback 544 bytes less. The session's peak was read as 4,968 at S2Q-17 and is to come under 3,096, so
+`send_reply`, `reply_query`, `dispatch` and `call_pinned` are next.
+
+**The images** over `f1819ba6b45` **M**: nostd -48, pdef +144, api -32, RAM 0. The nostd's 48 pay S2Q-17's 16 and 32 of
+S2Q-18a's 48. The pdef's 144 are the bodies that now stand apart; S2R-8 is to pay them, by the read of a Response it
+deletes.
+
+### 9.19 S2G-1: a get asks the session itself only where a queryable stands
+
+A get that allows the session's own queryables owed a leg of the session's own whether or not one stood. A session that
+only asks took a Final's row, held the engine again, walked a table with no row, settled the leg and let it go, for each get.
+
+| body, sixteen gets of stream-reply-error at `dbbe7bbae9b` **M** | instructions | code lines |
+| --- | ---: | ---: |
+| `hand_own_get` | 2,816 | 20 |
+| its closure | 1,920 | 9 |
+| `pin_walk` | 992 | 8 |
+| `settle_leg`, the third of three calls | 1,072 | none, the peer's leg runs it |
+
+The issue reads whether the table has a row under the hold that takes the get, so a queryable declared meanwhile is asked
+or not as before: by the order of the two holds. No body goes, as a session with a queryable runs each of them. zenoh asks
+its own queryables by the same rule, those that match, and zenoh-pico makes the calls and hands the Final whether or not one
+stands.
+
+### 9.20 S2W-1: a get's request leaves by one pass
+
+One question of a session with one link, of the build where each face has a send place of its own
+(`wz_request_places`), read at dbbe7bbae9b as instructions a question **M**: `own_after_take` 60,
+its pass 143, the lend's call inside it 105, `GetSend::send_to` 41 and the call inside that 66, 415
+in five bodies on 40 lines. Each was entered once a question and lent the face at one of two places,
+so no body could hold the next.
+
+| body | before | after |
+|---|---|---|
+| `own_after_take` | a body of its own, its pass inlined and its later passes a second copy | held in the issue |
+| the pass | twice in the image: the first pass in `own_after_take`, the later ones behind their callback | `request_pass`, one body, which the first pass and the later ones call |
+| the lend | `lend_actions` for a wait and `try_lend_actions` for a try, the send behind each | `lend_actions_where`, told whether it waits: the send lies in the pass |
+| the set walked | copied from the take's before the first face | the take's own, a copy only of the faces found held |
+| `GetSend::send_to` | a call | held in the leg, its one caller in this build |
+
+What a pass does is unchanged: the faces whose place is free first, a wait for the last alone, a
+link of another generation than the take's passed over, the order of the lines, the later passes'
+waits. The register keeps the images; the instructions and the lines are the measuring lane's to
+read. The ways a send asks for room and names its chain (`RoomAsk`, the sender's name) are still set
+on the link and set back: S2W-2 passes them as values, with the dispatch's own reads.
+
+### 9.21 S2W-6: an asking session runs fewer lines of code
+
+Sixteen questions asked at once (`stream-query-to`, the threaded profile at 81988fb4501, link order
+one) touch 1,147 lines of code of the asking session, and the first cache of code holds 512, so its
+64 sets are all over their eight places: moving a body does not help, and a line no longer run does.
+A step here is stated in lines run.
+
+| body | lines run **M** | what goes | after **E** |
+|---|---:|---|---:|
+| `issue_order` | 91, of 3,756 bytes run: 41 of each line's 64 | the refusals, the querier's filter row, the rule's links and the rounds past the first are told cold, so they lie past what a plain get runs | 65 |
+| `issue_order`, the pending gets | the table's rows walked at every question: 17 steps and 9.5 rows a question, in 2 lines | a table of fewer rows than the kind's bound has room for it, and is not walked | 0 |
+| `RequestWriter::write_wire` | 23, of 891 bytes run | the envelope's list of three made and taken apart; the value, the source and the attachment of a Query are a body of their own | 16 |
+
+The querier's own row is still read where a querier asks, in a body past the rest. The count of a
+kind's gets is made as before once the table holds as many rows as the kind's bound.
+
+### 9.22 S2V-1: an operation's own message is one of a closed list
+
+The write that carries an operation's own message to a face took it as a `&dyn SendTo`, so the
+library kept a table of five calls (64 bytes of data with its header, relocated as it is loaded) for
+each type handed so: the reply of an answer, the end of an answer's turn and the judge of the
+keep-alives a turn beside the read sends. The three are 192 bytes of the library's data, which is
+64 bytes over the line it must be under (1,824 for 1,760).
+
+| what | before | after |
+|---|---|---|
+| the message | a `&dyn SendTo`: two words, each call through the table | `&OwnMsg`: one word, the kind read and its body called by name |
+| the reply, the end of a turn | a closure each, and `replay::Answer` around it for a group, a type each | `AnswerReply` and `AnswerEnd`, records with a body for a link and one for a group |
+| a leg's outcome | `Noted`, a message around the message, handed by its own table | the entries' write answers it |
+| tables a build that writes plans keeps | 64 for each of the reply, the end, the lease, the paced windows, the keep-alive and `Noted` | none |
+
+A build that writes no plan tells its faces through `Legs`, which carries a message with those of
+the declarations: there the list is handed as one `&dyn SendTo`, so one table stands where each
+kind had its own. A get's request is on the list only where the take that decides it tells the faces
+(`Through`); elsewhere it is written after its take and is none of these.
+
+### 9.23 S2R-11: a get's end finds its row once
+
+A get's last Final ended it on its row, and the same hold then looked for that row again: a walk of
+the table from its first row for the claim's number, a look-up of the handle the walk found, and one
+more by the retirement. The walk passes every get that stands before the ended one.
+
+| what | before | after |
+|---|---|---|
+| a claim of one get | its number, which a walk of the table finds the row by | its number and the get's handle |
+| the row of a get taken out | found by the walk, by `kept_pending_get` and by `retire_marked` | found once, read, marked and retired through that one entry |
+| the mark of a retirement | a `&mut dyn FnMut` | the taker's own closure |
+| the faces up, read again | the second half of the one walk of `faces_reached` | `read_faces_up`, run after a change of a link alone |
+
+A claim of more than one get (a sweep of deadlines, a face lost) walks as before. The handle of the
+get that ended last is one word of the tables beside the claim's word. A get that left between its
+end and its take is found by no one: the handle's generation is not its slot's any more.
+
+### 9.24 S2W-8: the faces a get is asked of are kept once
+
+A get written after its take kept the faces it was asked of six times: the set the take read, a set
+owed built from it one place at a time, a copy of that, and three planes of notes, one of which was
+a bit set for each link that took the request. The issue then folded the planes back into the set.
+Where every link takes the request the six say one thing.
+
+| what | before | after |
+|---|---|---|
+| a leg whose link took it | a bit set in `Took` | nothing: `LegNote::Lost` is noted of a link that did not |
+| the legs owed | a walk of the take's faces, a bit set for each | the words of the take's set, taken whole |
+| a key named by a declaration | asked of each face in that walk, a bit set for each face not told it | asked once (`names_everywhere`), as a put asks it, and named one way on every link |
+| the fold after the write | made of every get | made where a face was noted |
+
+A leg may be left with nothing told of it: a face with no room when the wait was given up, or one of
+a session closed while the request waited. It is noted lost before the try that may be its last. A
+build that sends the request under its take, or under the session's send lock, notes every face
+lost before the first is asked, and each link that takes the request clears its own.
+
+A key some face was not told the declaration of goes whole to every face, as a put's does: the
+other faces are sent the longer name until that face's replay has told it. The column of faces a
+get named its key whole to, and the flag of the face it went to next, are gone.
+
+### 9.25 S2W-9: a get's row is written once
+
+The row of a get written after its take was begun owing nothing, and found again by its handle in
+the same hold to be told which faces owe it a Final. The faces are now read before the row is
+reserved, which nothing of the row is needed for, and the row is begun owing them.
+
+| what | before | after |
+|---|---|---|
+| the faces a get is asked of | read after its row is begun | read before its row is reserved |
+| the legs it owes | `SessionTables::owe_legs`, a second look-up of the row | an argument of `GetSlot::fill` |
+| the deadline told to the ledger | an `Option` made of `u64::MAX` | the deadline itself |
+
+A get refused for want of a row, or begun under a token that is cancelling, has read its faces by
+then and is written to none of them: the write after the take asks whether the get stands. A build
+that sends under its take still owes each leg as its link takes it, by `owe_legs`.
+
+### 9.26 S2K-2: a replay's end is sent over no frame of its walk
+
+The deepest call of an open in the one-thread profile (the `keys` scene) is a new link's first turn
+of its replay, down to the socket: 3,576 bytes at da8726c649a against 3,256 at 567ddbfba4d, the
+reference 3,096 (measured on the target's own scenes). The two chains have the same 20 frames and
+differ in one, `tell_owing`: 336 bytes before the walk of a face's debts was brought into it, 656
+after. What that chain sends is the `DeclareFinal` behind the walk, over the walk's own locals.
+
+| the call under | before | after |
+|---|---|---|
+| a replay's `DeclareFinal`, a frame's end, a refusal's answer | `tell_owing` with the walk's change, its key and the offer in it (656 B) | `tell_owing` and `settle_owed`, which hold what the walk came to: a record of nine facts |
+| a replay's turn from a look | `look` with what the look under the lock came to, the gets it ended among it (400 B) | `look` with what the turn's answer is read by; `look_told` returned |
+
+A change of the walk itself is written over one frame more than before, `tell_owing`'s own, which
+keeps no local but the record. Target: `tell_owing` and `settle_owed` together at most 336 bytes
+and `look` at most 240, which puts the open at 3,096 or under (estimated; the frames are the
+measuring lane's to read). The receive path stands at 3,192 behind it and is not this step's.
+
+### 9.27 S2K-3: a handshake's first send is made over no frame of a replay
+
+With the replay's end off its walk the open stands at 3,480 bytes in the one-thread profile (measured
+at 9d21e0ae7d4), 384 over the reference. The deepest send is now the `InitSyn` of a handshake, 23
+frames, and four of them are the looks: `Session::look` 400, `look_told` 96, `look_held` 304 and
+the life's `SessionState::look` 352. The first holds the turn of a replay, which that send is not in.
+
+| what lies over a handshake's first send | before | after |
+|---|---|---|
+| the turn of a replay: the hold it takes, the legs it writes through | in `Session::look` where a build writes no plan, whose `replay_face` was laid out in it | `replay_face`, a call of its own in every build |
+| what the look tells once nothing is held | `look_told`, a frame between the two looks | the end of `look_held` |
+| a dial's begin, a dial given up, a handshake's end, a link's loss | laid out in the life's look | a call each |
+
+What the look tells runs over `look` and `look_held`, 496 bytes before for the two frames it ran
+over. A replay's turn runs over `look` and `replay_face`, about the 400 of before. Target: the four
+frames together at most 700 bytes for 1,152, which puts the open at 3,030 or under (estimated; the
+frames, and the instructions of an open, are the measuring lane's to read).
+
+
+### 9.28 S2R-8: an answer is left by the read of its kind
+
+A reply left for its hand was written three times: the room was given a record with no ask, the ask
+was laid over it with a body of nothing, and the body was read over that. The one body that left a
+record chose its kind again from the record each read had just named.
+
+| what is left | before | after |
+|---|---|---|
+| a reply | `Asked::Viewed`, then `ReplyAsk` with an empty body, then the body | `ReplyAsk` once, its body's place unwritten, then the body in it |
+| what the reply says beside its body: the node that answered, its QoS | read with the body, through the place | read with the id and the key |
+| the end of a request's replies | `Asked::Viewed`, then `Asked::End` | `Asked::End` |
+| the choice of the kind | made in `AskPlace::leave`, one body of every kind, out of line | made by the read that calls it: an answer's is laid out in its arm, a Request's is `leave_request` |
+
+An ask says whether its body was read (`said`), and hands no body before. `PublicationBody::lent`
+answers the body where it wrote it, for a reply and for a publication alike. The library's asking
+loop leaves an answer over fewer lines of code: `leave` was 12 lines of them (measured), of which 3
+stay in the arms (estimated).
+
+### 9.29 S2K-4: a change is sent over the parts of its own kind alone
+
+The look above a handshake stood at 400 bytes after 9.27: the turn of a replay was not what filled
+it. Where one thread reads, what a look tells a group was laid out in the look of a link, with the
+hold of a send place it takes. The same reading of the declaration's chain, 3,368 bytes of session 1
+where the reference takes 2,840 (measured at 67b87cca43bb), finds two bodies that hold what the send
+under them does not read.
+
+| what lies over the send of an interest | before | after |
+|---|---|---|
+| what a look tells a group | in `Session::look` where one thread reads | `tell_group`, a call in every build |
+| the parts a declaration and its retraction are written from | in `Reach::send` with the interest's | `write_declaration`, a call of its own |
+| the message of a key and its entity in one frame | a second message beside the one it wraps | the one message, its body the two |
+| the key's declaration | made in the sender's frame | made as the frame is written |
+| the key's message handed on | copied at each of five calls | made once and lent |
+
+| frame | before (measured) | target (estimated) |
+|---|---|---|
+| `Session::look` | 400 | 100 |
+| `Reach::send` and what it runs | 384 | 200 |
+| `SessionLinkActions::send_interest` | 352 | 220 |
+
+The write of a pair makes the key's declaration under the send place's hold, where the chain is
+not at its deepest.
+
+### 9.30 S2K-5: a put's decision stands once
+
+The frame of `put_on_faces` is 1,296 bytes in the one-thread profile (measured at 29735ed4ed5), and
+the put's decision, `PutGoes` of 240, stands in it twice. `Fresh::decide` answered the take beside
+the decision, so the decision was made in the pair's place and copied to its own. Now it answers the
+decision alone, and the take is had back by `Fresh::taken`, which gives the `Fresh` up. What the
+module holds is unchanged: only a decision reads the state before the take is had, and nothing
+decides by a take that is had. Target: 1,056 (estimated).
+
+What a request's leg came to is noted by one body out of line, `GetSend::note_leg`, which runs where
+a link did not take the request, its gate answered it, or an earlier leg has a note. The sends of a
+leg and the end of a leg with no link each laid it out. It pays part of what 9.24 and 9.25 left in
+the images: pdef 560 and api 736 bytes (measured at cb00ad95f0a over
+eb8f94d282b).
+
+### 9.31 S2K-6: an answer is stated once on its way down
+
+The deepest chain of the second session is a callback that answers the query it was handed, 4,296
+bytes in the one-thread profile (measured at ab9376f90d0) of which the answer's own bodies above
+the send are `send_reply` 576, `reply_query` 256 and `reply_stated` 352. The parts of the answer
+stood in three of them.
+
+- `reply_query` copied the parts to put the clock's time in them and called `reply_stated`. The
+  stage that writes the answer already asks a clock for a reply left bare (`AnswerOf::reply_clock`),
+  so the session is that clock (`ReplyClock`) and the two bodies are one. A reply the query's key
+  expression refuses now takes no time of the clock. A reply to a query the router handed is stamped
+  where it is handed on, as the router's responder holds no clock of the session.
+- `send_reply` read the timestamp of its options into an owned one and lent that. It lends the
+  options' own, and makes its source info once.
+- `dispatch_beside` made a message of the caller's to change two of its fields. It changes them in
+  the message it was given.
+- `send_declare_entity_in` is written in its caller, `write_declaration`: 9.29 left the chain that
+  tells a declaration 80 bytes deeper (measured, c5310788f09 to ab9376f90d0, less what an unlanded
+  step of the declaration's own accounts for).
+
+Target: the three answering bodies 1,184 to 890 (estimated).
+
+### 9.32 S2K-7: a query's calls are made in the frame its parts lie in
+
+Between the read of a query and its callback stand `request_in` 336 bytes, `call_pinned` 176 and
+`run_peer_queryable` 336 (measured at 065e639af00). `call_pinned` is the hand-out of every kind of
+record, and what it keeps for a query is the loop's own state: the walk is an enum the caller fills
+from what it already holds, the far end's node a second time with it.
+
+- The loop that makes the calls one pin began is one source, `Session::make_calls`, given how a row
+  is told and how the walk is taken up again. `call_pinned` makes a sample's, a token's and a
+  verdict's calls by it, and `call_queryables` a query's, in the frame of `request_in`.
+- `Walk::Query` is gone with its arm in the hand-out and its two places in `request_in`. The pin
+  stays one body (`pin_reach`), of a record's fan and of a query's reach.
+- `run_peer_queryable` is left to the compiler: a build whose queries are its peers' alone has one
+  call of it.
+- The C query object's route is made in the frame that writes the object, which is given back before
+  the callback is called.
+
+The loop is compiled twice where a build has both subscribers and queryables. Target: the three
+frames 848 to about 580 (estimated).

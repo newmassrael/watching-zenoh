@@ -1,0 +1,12 @@
+title = "a program's key is judged in canon form a word at a time, and walked from the first chunk the grammar has a say in"
+design = "docs/size/steps/decl-say.md"
+section = "1"
+status = "branch"
+branch = "drx-say-1225"
+change = "Iec15d64352485ca55ccbf4bb2c736bcb91b5a361"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+estimate = [100, 400]
+deletes = ["the look at each byte of a chunk that holds none of the bytes the grammar names"]
+# Measured with SAY-2 and SAY-3 against one base: nostd +528, pdef +512, api +496, ship +532, RAM +0. `canon_status` +327.

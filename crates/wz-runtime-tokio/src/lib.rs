@@ -18,6 +18,9 @@
 //! and is composed via `session_glue::install_session_actions` for
 //! every native dispatch from `<script>...</script>` action bodies.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // R311cb — TCP/UDP imports are wire-up-gated. cfg-off elides the
 // tokio::net dependency at the driver-construction site (the tokio
 // dep stays unconditional because session_glue.rs uses tokio::time +
@@ -81,9 +84,7 @@ wz_session_core::heap_session_profile!("wz-runtime-tokio";);
 // multicast transport drive loop (`multicast_glue`) is independent of this
 // module (it dispatches into the shared `ApplicationLayerObserver` directly,
 // not through the unicast `SessionLinkActions`).
-/// One line of what a PEER tells its faces, written by the face registry of the C ABI core
-/// (`wz-capi-core`), which has no logger of its own: the same observation as the router's
-/// `route_event!`
+/// One line of what a PEER tells its faces: the same observation as the router's `route_event!`
 /// (target `wz::routing`, a root tracing event where `tracing-spans` is built, a `log` record
 /// elsewhere), so the sender of a declaration reads in the run log of upstream's regions tests
 /// beside the router's lines. A peer keeps no other trace of the declarations it sends, and a
@@ -115,8 +116,7 @@ pub fn route_tracing() -> bool {
     }
 }
 
-/// A data message's timestamp as a `wz::routing` line names it, at the path the C ABI core reads
-/// it by.
+/// A data message's timestamp as a `wz::routing` line names it.
 pub use wz_session_core::sample::TimestampText;
 
 // R311y453 — live NIC-name resolution for the §5.16 `interfaces` subject axis.
@@ -665,28 +665,12 @@ pub use wz_session_core::query_sink;
 #[cfg(feature = "session-close-ingress")]
 pub use wz_session_core::lifecycle_query;
 
-// The grants a node's declaration states, read when the node starts: the heap profile's policy
-// of the lifecycle verbs, from the same rows the fixed profile compiles (decision D16).
+// The grants a node's declaration states, the verifier of the sealed commands it is sent and the
+// seed of its reset table: the plan crate's, at the paths they always had here.
 #[cfg(feature = "session-close-ingress")]
-pub mod node_declaration;
-
-// The verifier of the sealed lifecycle commands a node is sent (decision D17): its zid, ES256 by
-// `ring` and the echo of this start, for every commander its declaration grants a verb to.
-#[cfg(feature = "session-close-ingress")]
-pub mod lifecycle_seal;
-
-/// The seed of a lifecycle node's table of reset generations
-/// ([`lifecycle_query::LifecycleQueries::new`]), drawn from OS-backed entropy: sixteen bytes from
-/// `getrandom`, the source this runtime draws its handshake nonces and signing keys from, so a
-/// peer cannot choose zids that crowd one chain of that table. A sandbox without entropy sees
-/// the typed error rather than a fixed seed.
-#[cfg(feature = "session-close-ingress")]
-pub fn lifecycle_reset_seed_from_os_entropy() -> Result<lifecycle_query::MapSeed, getrandom::Error>
-{
-    let mut bytes = [0u8; 16];
-    getrandom::getrandom(&mut bytes)?;
-    Ok(lifecycle_query::MapSeed::new(bytes))
-}
+pub use wz_open_plan::{
+    lifecycle_seal, lifecycle_seal::lifecycle_reset_seed_from_os_entropy, node_declaration,
+};
 
 /// R311gb-3c — reply-delivery seam (`ReplyKind`, the `ReplyRef` record,
 /// the `ReplySink` DIP trait and the `alloc` `BoxedReplySink`
@@ -1441,15 +1425,6 @@ pub mod session;
 #[cfg(feature = "access-extauth-pubkey")]
 pub mod extauth_pubkey_identity;
 
-// R2567 — the SHARED usrpwd credential store (`UsrPwdStore`), the wz analogue
-// of zenoh's `RwLock<AuthUsrPwd>`. It carries runtime `add_user` / `del_user`
-// and the `user:password` dictionary-file load, both of which need `std` (a
-// lock and a filesystem) and so cannot live in the `no_std` session kernel —
-// which keeps the `CredentialSource` seam and the pure parser instead. Gated
-// on `access-extauth-usrpwd`.
-#[cfg(feature = "access-extauth-usrpwd")]
-pub mod extauth_usrpwd_store;
-
 // R311y205 (transport-multilink IMPL-1) — the AP-side ephemeral-RSA glue for
 // the §5.1 multi-link aggregation feature: the process-wide ephemeral RSA-512
 // keypair (`multilink::multilink_keypair`) + the open / accept
@@ -1601,28 +1576,6 @@ pub mod scouting_responder;
 ))]
 pub mod scouting_autoconnect;
 
-// R3074 -- the gossip plane: how two peers that each hold a link to a third come to dial each
-// other, over the graph crate's single-hop gossip and nothing of the routing mesh around it.
-// Its own feature, and not `routing-peer`, because a host that only wants to be introduced
-// should not carry the data and query plane that feature pulls; the dials it posts are the
-// `routing-accept` module's `DialIntent`s, which the same feature names.
-#[cfg(feature = "routing-gossip")]
-pub mod gossip_plane;
-
-// R2570 — the MULTI-PEER arm of static mode: a static deploy brought up as a
-// whole peer face set rather than as one session. pico dispatches a static
-// deploy on the node's mode and gives a PEER every configured locator (the
-// `_z_add_peers` tail of `_z_open_locators_peer`); wz's entire `scouting-static`
-// runtime surface was the single-session opener, which is pico's CLIENT arm, so
-// a peer-mode deploy naming three locators held one and dropped two.
-//
-// Gated on `scouting-static` (it reads the deploy) AND `routing-peer` (it feeds
-// the mesh face loop, which IS wz's multi-peer transport) — the same pairing
-// `scouting_autoconnect` carries, for the same reason: a build with the first
-// and not the second could resolve a deploy and would have nowhere to hold it.
-#[cfg(all(feature = "scouting-static", feature = "routing-peer"))]
-pub mod scouting_static;
-
 // Round C — multicast transport drive loop (the AP host loop that drives
 // the `wz-session-core` `MulticastDispatcher` over a UDP-multicast link:
 // periodic JOIN beacon, RX classify -> dispatch, lease sweep). Gated on
@@ -1636,15 +1589,6 @@ pub mod multicast_glue;
 // would make rustdoc resolve that inner doc's links from the crate root.
 #[cfg(feature = "transport-multicast")]
 pub mod multicast_pipeline;
-
-// Open-debt item 911 — a multicast group over raw Ethernet, the link zenoh-pico's raweth
-// transport runs on, as a group face drives it. Linux-only, as pico's raweth is.
-#[cfg(all(
-    feature = "transport-link-raweth",
-    feature = "transport-multicast",
-    target_os = "linux"
-))]
-pub mod raweth_group;
 
 // R311di-4 — Reliability moved to wz-session-core::reliability; the
 // re-export keeps every `wz_runtime_tokio::Reliability` external
@@ -2147,14 +2091,6 @@ pub mod unixpipe_pipeline;
 #[cfg(feature = "transport-link-quic")]
 pub mod quic_config;
 
-// What a node that forwards a message holds while it routes it: the chunks of its
-// shared-memory slices. The relay is the router core's, held under this engine's locks as the
-// router's engine (`router_forward::router_engine`), so it is built with that router; the
-// buffers, the reader and the auth segment it is built on are `wz_shm_host`'s, the one
-// shared-memory system of the process both engines use.
-#[cfg(all(feature = "transport-shm", feature = "routing-router-hat"))]
-pub mod shm_relay;
-
 // The session's use of the shared-memory handoff of a link, over this engine's runtime.
 #[cfg(all(test, unix, feature = "session-extshm"))]
 mod shm_link_handoff_tests;
@@ -2334,34 +2270,6 @@ pub mod advanced_subscriber;
 #[cfg(feature = "ext-pubsub-group-membership")]
 pub mod group;
 
-// Round 311vm — the storage-replication DRIVER, digest publisher half
-// (§5.11 storage, replication 6/N): the tokio binding that periodically
-// publishes this storage's replication
-// `wz_storage::storage_replication::Digest` on
-// `@-digest/<zid>/<config-fp>` so peer replicas can detect divergence. It
-// shares the live `storage_service::StorageService` state (the digest
-// reflects the actual stored data), and the spawned publish loop is
-// RAII-bound (dropping the `storage_replication_service::DigestPublisher`
-// aborts it). Gated on `storage-replication` (implies storage-backend).
-#[cfg(feature = "storage-replication")]
-pub mod storage_replication_service;
-
-// Round 311 A8c-2a — the storage-aligner DRIVER, ANSWER half (§5.11 storage,
-// aligner): the tokio binding that declares a `session::Queryable`
-// on this replica's aligner keyexpr (`@zid/<zid>/<config-fp>/aligner`) and
-// answers a peer's
-// `wz_storage::storage_aligner::AlignmentQuery` with
-// the entries it needs to converge. The decode / answer / emit core delegates
-// to the no_std kernel
-// (`wz_storage::storage_state::StorageState::answer_alignment_query`);
-// this module reads the query attachment, locks the shared
-// `storage_service::StorageService` state, and emits each response on the
-// reply seam. The queryable is RAII-bound (dropping the
-// `storage_aligner_service::AlignerService` undeclares it). Gated on
-// `storage-aligner` (implies storage-replication).
-#[cfg(feature = "storage-aligner")]
-pub mod storage_aligner_service;
-
 /// R311y277 — re-export the storage VOLUME registry types (the
 /// [`storage_volume::Volume`] trait + the in-memory [`storage_volume::MemoryVolume`])
 /// so a consumer hosting a [`storage_manager_service::RuntimeStorageManager`] can
@@ -2394,7 +2302,7 @@ pub mod storage_manager_service;
 // `storage_service::StorageService` state and calls the kernel
 // `wz_storage::storage_state::StorageState::collect_garbage`
 // with a wall-clock cutoff. Caller-driven + RAII-bound (dropping the collector
-// aborts the loop), mirroring `storage_replication_service::DigestPublisher`.
+// aborts the loop).
 // Gated on `storage-mgr-garbage-collection` (which pulls the kernel sweep +
 // `storage-backend` for the shared state).
 #[cfg(feature = "storage-mgr-garbage-collection")]
@@ -2415,11 +2323,6 @@ pub mod accept_loop;
 // node is kept, and when the winner is admitted. A pure state machine, tested without a runtime.
 #[cfg(feature = "routing-accept")]
 mod link_collision;
-// A node's links to each remote node while their handshakes run and after: the admission that
-// decides a second link to a held node before it carries anything
-// ([`wz_session_core::link_admission::LinkAdmission`]).
-#[cfg(feature = "routing-accept")]
-pub mod link_registry;
 
 // What an accepting node gives an inbound link before its handshake is complete (upstream's
 // `accept_timeout` and `accept_pending`): plain configuration data the open plan reads

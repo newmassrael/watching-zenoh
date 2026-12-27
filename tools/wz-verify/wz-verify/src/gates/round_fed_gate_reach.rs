@@ -22,7 +22,9 @@
 //! `scripts/wz-verify.sh` line, or when a module so run calls it through `subprocess`, a string
 //! reaching the call's arguments; a mention is not a call, and a lane that runs only its
 //! `--selftest` reaches it. A member neither run nor deferred is a finding, and so is a `DEFERRED`
-//! row whose module left the population or that a lane runs.
+//! row whose module left the population or that a lane runs. A module with no `__main__` block is
+//! no member: nothing can run it, and what it says is judged where a member imports it. It still
+//! carries what feeds it to what imports it, and one that does not parse is a member.
 //!
 //! # Differences from the script
 //! 1. The gate population is the corpus's `scripts/lib/*.py`, where the script globs the
@@ -45,6 +47,7 @@ use wz_corpus::pyre::{self, escape, Re};
 use wz_corpus::{Corpus, SourceFile};
 
 use crate::gate::{prog, Context, Found, Gate, Moved, Origin, Reads, Report};
+use crate::gates::python_selftest_layer_gate::is_main_guard;
 use crate::text::py_str_list;
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
@@ -557,11 +560,15 @@ fn module_name(path: &str) -> Option<&str> {
         .filter(|name| !name.contains('/') && name.ends_with(".py"))
 }
 
+/// Whether a module is run as a program: it has a `__main__` block at its top.
+fn is_program(tree: &Tree) -> bool {
+    tree.body().iter().any(|stmt| is_main_guard(tree, *stmt))
+}
+
 /// Every Python gate directly under `scripts/lib`.
 fn modules(corpus: &Corpus) -> Modules {
     let files: Vec<&SourceFile> = corpus
-        .files()
-        .iter()
+        .files_in(&[format!("{LIB_REL}/*.py")])
         .filter(|file| module_name(file.path()).is_some())
         .collect();
     corpus
@@ -613,6 +620,9 @@ fn reach(corpus: &Corpus) -> Result<Reach, String> {
     subject.push('\n');
     subject.push_str(&closure);
     let (invoked, indirect) = reachable_from(&subject, &sources, &population);
+    let population = (population.into_iter())
+        .filter(|name| sources[name].as_ref().is_none_or(is_program))
+        .collect();
     Ok(Reach {
         population,
         invoked,
@@ -1289,6 +1299,7 @@ impl Gate for RoundFedGateReach {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::change;
 
     #[test]
     fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
@@ -1359,12 +1370,30 @@ mod tests {
     }
 
     #[test]
+    fn round_fed_gate_reach_asks_a_program_to_run_and_no_library() {
+        let main = "\n\nif __name__ == \"__main__\":\n    pass\n";
+        let store = "STORE = \"docs/.atomic/workspace.atomic.json\"\n";
+        let corpus = Corpus::in_memory([
+            ("scripts/run-ci.sh".to_string(), "true\n".to_string()),
+            ("scripts/lib/library.py".to_string(), store.to_string()),
+            (
+                "scripts/lib/program.py".to_string(),
+                format!("import library\n{main}"),
+            ),
+            ("scripts/lib/broken.py".to_string(), "def (\n".to_string()),
+        ]);
+        let reach = reach(&corpus).expect("a tree with a lane");
+        // Red if a library is asked to be run, or no more feeds what imports it.
+        assert_eq!(reach.population, set(&["broken.py", "program.py"]));
+    }
+
+    #[test]
     fn round_fed_gate_reach_reads_a_port_run_as_its_gate() {
         let corpus = Corpus::in_memory([
             ("scripts/run-ci.sh", "bash scripts/wz-verify.sh a --check\n"),
             (
                 "scripts/lib/a.py",
-                "STORE = \"docs/.atomic/workspace.atomic.json\"\n",
+                "STORE = \"docs/.atomic/workspace.atomic.json\"\nif __name__ == \"__main__\":\n    pass\n",
             ),
         ]);
         let report = run(&corpus);
@@ -1382,9 +1411,12 @@ mod tests {
             ("scripts/run-ci.sh", "python3 scripts/lib/a.py\n"),
             (
                 "scripts/lib/a.py",
-                "STORE = \"docs/.atomic/workspace.atomic.json\"\n",
+                "STORE = \"docs/.atomic/workspace.atomic.json\"\nif __name__ == \"__main__\":\n    pass\n",
             ),
-            ("scripts/lib/b.py", "import a\n"),
+            (
+                "scripts/lib/b.py",
+                "import a\nif __name__ == \"__main__\":\n    a.main()\n",
+            ),
         ]);
         let report = run(&corpus);
         assert_eq!(report.code, 1);
@@ -1397,5 +1429,36 @@ mod tests {
         assert!(report
             .stderr
             .contains("DEFERRED names `image_top_report.py`"));
+    }
+
+    #[test]
+    fn change_refuses_a_new_gate_no_lane_runs() {
+        let (fx, first) = change::repository();
+        let fed = change::program("SUBJECT = \"scripts/run-ci.sh\"\n");
+        let second = fx.commit(&[("scripts/lib/fed_gate.py", Some(&fed))], &[]);
+        let report = change::judged(GATE, &fx, &second, &[&first]);
+        assert_eq!(report.code, 1, "{}", report.stdout);
+        let said = change::untimed(&report.stderr);
+        assert_eq!(
+            said[0],
+            "change: round_fed_gate_reach: FAIL -- 1 finding(s) no parent of this change has"
+        );
+        assert!(
+            said[1].starts_with("  - `fed_gate.py` is fed by"),
+            "{said:?}"
+        );
+        let lanes = format!("{}python3 scripts/lib/fed_gate.py --check\n", change::LANES);
+        let third = fx.commit(&[("scripts/run-ci.sh", Some(&lanes))], &[]);
+        let report = change::judged(GATE, &fx, &third, &[&first]);
+        assert_eq!(report.code, 0, "{}", report.stderr);
+        assert_eq!(
+            change::untimed(&report.stdout),
+            ["change: round_fed_gate_reach: OK"]
+        );
+        // Red when an edit of a gate that was there asks the whole reach again.
+        let more = format!("{fed}MORE = 1\n");
+        let fourth = fx.commit(&[("scripts/lib/fed_gate.py", Some(&more))], &[]);
+        let report = change::judged(GATE, &fx, &fourth, &[&third]);
+        assert_eq!(report.stdout, change::NOT_ASKED);
     }
 }

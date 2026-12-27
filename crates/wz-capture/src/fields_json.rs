@@ -414,8 +414,8 @@ pub fn fields_json_since_coordinated(
 /// The price is stated, not hidden: after a trim this memory is the history of the
 /// handle and the whole-document door is the capture it HOLDS, so they can read
 /// differently in the cells [`REVISABLE_ROW_CELLS`] names, and only for a row whose
-/// inputs a trim took (a reference to a declaration that was trimmed, a final whose
-/// request was). A window that ends inside a list leaves the walk where the window
+/// inputs a trim took (a final whose request was trimmed, a reference to an id
+/// whose base another link of the session declared in a row that was). A window that ends inside a list leaves the walk where the window
 /// ended, and the next window goes on from there, so reading a capture window by
 /// window visits each message once. An end-to-end profile rule does not end it
 /// either: a frame's verdict is the payload plane's, judged in capture order over
@@ -721,8 +721,8 @@ impl FieldsMemory {
         if kept(&self.pairing) <= (4 * held + 1024).max(2 * self.pairing_after_forget) {
             return;
         }
-        let first = crate::selection_json::first_held(d);
-        let keep = |row: &crate::payload::RowKey| crate::selection_json::is_held(&first, row);
+        let first = crate::ordered_fold::first_held(d);
+        let keep = |row: &crate::payload::RowKey| crate::ordered_fold::is_held(&first, row);
         for copy in self.pairing.copies_mut() {
             copy.forget_rows(&keep);
             copy.forget_open(&keep);
@@ -1014,8 +1014,8 @@ fn document_since_judged<W: DocOut>(
     // The node census and the pairing below go on ACROSS a front trim: this memory
     // keeps the history of what it has folded, because the rows it writes are a
     // function of that history and a trim must not make every later call cost the
-    // whole capture. See `crate::TrimPolicy`.
-    let grouping = crate::node::SessionGrouping::of(&memory.nodes.nodes_across_trims(d));
+    // whole capture. See `crate::Dissection::goes_on_since`.
+    let grouping = crate::node::SessionGrouping::of(&memory.nodes.nodes(d));
     let origin_ms = d.capture_origin_ms();
     // Which request each `ResponseFinal` row closed, and the binding each keyexpr
     // id had at each packet: the exchange plane's own fold, continued from where
@@ -1027,7 +1027,7 @@ fn document_since_judged<W: DocOut>(
     let begun = memory.pairing_work.restarts;
     let stopped = memory
         .pairing
-        .advance_across_trims(d, &grouping, &mut memory.pairing_work, progress, || {
+        .advance(d, &grouping, &mut memory.pairing_work, progress, || {
             crate::exchange::ExchangeFold::begin(d, &crate::filter::Filter::any(), &grouping)
         })
         .is_none();
@@ -1047,7 +1047,7 @@ fn document_since_judged<W: DocOut>(
     // so a session given to a list that carried none moves no row. A trim of a
     // list's FRONT does not end it here: the rows already written were written
     // from the history this memory holds, and the messages a ceiling took are not
-    // rows that can still be asked for (see `crate::TrimPolicy`).
+    // rows that can still be asked for.
     //
     // A message among them can sort before rows already written, having waited
     // behind a loss: then the rows that follow it, which the pairing's fold names,
@@ -1067,7 +1067,6 @@ fn document_since_judged<W: DocOut>(
                 &grouping,
                 crate::filter::MovingFacts::default(),
                 true,
-                crate::TrimPolicy::Continue,
             )
         })
         .filter(|on| on.new.late.is_none() || pairing_went_on);
@@ -1245,18 +1244,11 @@ fn document_since_judged<W: DocOut>(
     // they joined of each row, when they are still this capture's and every row
     // they have not joined sorts after every row they have; otherwise none.
     let ledger_kept = joins_pieces && (resume || (continues && memory.pieces_ledger_holds(d)));
-    let fold = memory
+    let (fold, spaces) = memory
         .pairing
-        .fold_mut()
+        .fold_and_keys()
         .expect("the walk above left the fold it made or went on with");
     let pairing_table = fold.table();
-    // A document over QUIC streams folds their declarations into the bindings
-    // after each flow, which the fold took in capture order: a copy for it.
-    let mut own_spaces = quic_held.then(|| fold.spaces_mut().clone());
-    let spaces = match own_spaces.as_mut() {
-        Some(own) => own,
-        None => fold.spaces_mut(),
-    };
     let closings: Option<&PairingTable> = Some(&pairing_table);
 
     let mut pieces = memory.pieces.take().filter(|_| ledger_kept);
@@ -1716,6 +1708,17 @@ pub trait RowCoordinates {
         self.held_seq_ranges()
             .map(|ranges| ranges.iter().map(|(first, last)| last - first + 1).sum())
     }
+    /// How many of the rows numbered after `after` and up to `through` the caller
+    /// STILL HOLDS, or `None` for a numbering that cannot say: what a window's
+    /// document says is missing from it. The default counts the ranges'.
+    fn held_rows_between(&self, after: u64, through: u64) -> Option<u64> {
+        self.held_seq_ranges().map(|ranges| {
+            ranges
+                .iter()
+                .map(|&(first, last)| numbers_between(first, last, after, through))
+                .sum()
+        })
+    }
     /// The number the first packet of the container the document is handed
     /// takes in the rows' numbering: `0` for a dissection read from one
     /// container from its first packet, and for a live handle that went on into a
@@ -1725,6 +1728,12 @@ pub trait RowCoordinates {
     fn container_first_packet(&self) -> usize {
         0
     }
+}
+
+/// How many of the numbers `first..=last` come after `after` and up to `through`.
+pub fn numbers_between(first: u64, last: u64, after: u64, through: u64) -> u64 {
+    let from = first.max(after.saturating_add(1));
+    last.min(through).saturating_add(1).saturating_sub(from)
 }
 
 /// The position, in a list whose oldest held message has produced-index
@@ -2655,15 +2664,6 @@ fn document_selected<W: DocOut>(
         if let Some(h) = heads.as_mut() {
             h.note(written, &mut heads_written);
         }
-        // R2460 (open-debt item 705) — the flow's QUIC sub-lists, folded after
-        // its cleartext one and before the next flow, which is where the census
-        // folds them. This document renders no recovered QUIC row (see
-        // `RenderedLists`), so nothing of THIS flow changes; what changes is
-        // that a `DeclKexpr` carried on a QUIC stream now reaches the lists that
-        // come after it, exactly as it always did on the census plane.
-        if let Some(row) = lists.sub.get(i) {
-            crate::node::absorb_datagram_sublists(flow, row, grouping, spaces);
-        }
     }
     // The memory holds the heads this document wrote, and no others: a flow no
     // longer in the document has no head the consumer needs to be told is unchanged.
@@ -2780,23 +2780,12 @@ fn document_selected<W: DocOut>(
 ///
 /// Crate-visible, because the verdict-only document renders exactly
 /// these lists and a second copy of "which lists are rows" is the enumeration
-/// this type exists to keep single. It reads `stream` and `datagram` and folds
-/// nothing, so `sub` stays this document's own.
+/// this type exists to keep single.
 pub(crate) struct RenderedLists {
     /// One index per `d.flows()` row, in order.
     pub(crate) stream: alloc::vec::Vec<usize>,
     /// One index per `d.datagram_flows()` row, in order — its cleartext list.
     pub(crate) datagram: alloc::vec::Vec<usize>,
-    /// R2460 (open-debt item 705) — one ROW per `d.datagram_flows()` entry,
-    /// holding EVERY list that flow contributes in
-    /// `DatagramDissection::frame_lists_with_origin` order.
-    ///
-    /// Not a rendering fact and deliberately so: the lists past the first are
-    /// the ones the header above says this document does not render. They are
-    /// here because a list this document cannot SHOW still mints ids the lists
-    /// after it USE, and folding them is what keeps this document's answer to
-    /// "does this id resolve" the same as the census plane's.
-    sub: alloc::vec::Vec<alloc::vec::Vec<usize>>,
 }
 
 /// THE PLACE OF EVERY ROW in the order the documents write rows: what a
@@ -2858,7 +2847,6 @@ impl RenderedLists {
         Self {
             stream: crate::node::stream_list_indices(d),
             datagram: crate::node::datagram_list_indices(d),
-            sub: crate::node::datagram_flow_list_indices(d),
         }
     }
 }
@@ -3228,7 +3216,7 @@ fn push_stream_flow<W: DocOut>(
             frame,
             seq,
         );
-        spaces.at_packet(*packet);
+        tags.read_keys_at(spaces, *packet, first_produced + position as u64);
         let e2e = E2eSource::of(frame.direction);
         // A row the cursor passes is skipped, unless its text has moved since the
         // consumer was handed it: then it is written again, into the document's
@@ -3381,6 +3369,9 @@ fn push_stream_flow<W: DocOut>(
         w.key("omitted");
         w.uint(omitted as u64);
     };
+    spaces.at_packet(last_packet_of(flow.frames(), |head| {
+        flow.packet_for(head.direction, head.stream_offset)
+    }));
     let spaces: &crate::agg::KeyexprSpaces = spaces;
     let foot = |w: &mut W| {
         push_ended_chains(&flow.frames, spaces, w);
@@ -3523,10 +3514,10 @@ fn push_datagram_flow<W: DocOut>(
         // for an offset to be into, so the field carries the only anchor there
         // is.
         let index = frame.stream_offset;
-        spaces.at_packet(index);
         // The chain identity is the list's own fact, decided when the row was
         // appended, so a datagram the second read disagrees about keeps it.
         let produced = first_produced + position as u64;
+        tags.read_keys_at(spaces, index, produced);
         let session_row = ChainIds::of(
             &flow.frames,
             produced,
@@ -3820,6 +3811,9 @@ fn push_datagram_flow<W: DocOut>(
         w.close_array();
         w.close_map();
     };
+    spaces.at_packet(last_packet_of(flow.frames(), |head| {
+        Some(head.stream_offset)
+    }));
     let spaces: &crate::agg::KeyexprSpaces = spaces;
     let foot = |w: &mut W| {
         push_ended_chains(&flow.frames, spaces, w);
@@ -3849,8 +3843,9 @@ fn push_datagram_flow<W: DocOut>(
 /// ending is known and when a chain's first fragment begins a message.
 ///
 /// The key a message head names is resolved against the tables as they stand
-/// after the flow's last row (or a key a declaration fixed); its id and suffix
-/// are written beside it, as on a `carried` entry.
+/// after the flow's last row (or a key a declaration fixed), which is where
+/// `spaces` stands; its id and suffix are written beside it, as on a `carried`
+/// entry.
 fn push_ended_chains<W: DocOut>(
     list: &crate::messages::MessageList,
     spaces: &crate::agg::KeyexprSpaces,
@@ -3910,7 +3905,7 @@ fn push_ended_chains<W: DocOut>(
                 direction.peer()
             };
             spaces
-                .resolve_parts(space, k.id, k.suffix.as_deref())
+                .resolve_parts(spaces.here(), space, k.id, k.suffix.as_deref())
                 .ok()
                 .or_else(|| spaces.fixed_binding(k.id, k.suffix.as_deref()))
                 .filter(|keyexpr| !keyexpr.is_empty())
@@ -4191,6 +4186,16 @@ fn push_walk<W: DocOut>(row: RowWalk<'_>, walked: WalkedTree, out: &mut W) {
     );
 }
 
+/// The packet the last message of `list` that `packet_of` can place resolves to,
+/// whichever of its rows a document writes.
+fn last_packet_of(
+    list: crate::messages::Messages<'_>,
+    packet_of: impl Fn(&crate::messages::RowHead) -> Option<usize>,
+) -> usize {
+    let mut heads = list.heads_from(0).rev();
+    heads.find_map(|head| packet_of(&head)).unwrap_or(0)
+}
+
 /// The records a walked row's `carried` array has an entry for, in order: the
 /// batched records of a `Frame`, or the row's own message when it is already a
 /// network message (a lowlatency row).
@@ -4431,6 +4436,7 @@ fn judge_unwritten_row(row: RowWalk<'_>) {
     if let Ok(Some(field)) = space.walk(bytes) {
         if walk_agrees(&field.name, framed) {
             for (place, record) in row_records(&field, space).into_iter().enumerate() {
+                let at = at.at_record(place);
                 let keyexpr = crate::payload_decode::subtree_keyexpr_outcome(record, at);
                 let _ = judge_record(
                     record,
@@ -4450,6 +4456,7 @@ fn judge_unwritten_row(row: RowWalk<'_>) {
     {
         let walked = wz_session_core::dissect::dissect_batch(joined, 0);
         for (place, record) in walked.records.iter().enumerate() {
+            let at = at.at_record(place);
             let keyexpr = crate::payload_decode::subtree_keyexpr_outcome(record, at);
             let _ = judge_record(
                 record,
@@ -4633,7 +4640,10 @@ fn push_payload_block<W: DocOut>(
 /// meanings that send a reader to opposite places, and this document could not
 /// tell them apart: the message referenced an id nothing in its session ever
 /// declared (`no_declaration`), or this capture never saw the flow's handshake
-/// so the declaration may be one link over (`no_session`). That split is the
+/// so the declaration may be one link over (`no_session`). (A third since field
+/// revision 106, `declaration_let_go`: the declaration went with a row that is gone,
+/// and what it said is kept no more or cannot be read off one link alone.) That split
+/// is the
 /// acceptance the consumer who filed item 702 derived; the census document has
 /// carried it since R2457 and this is the document a consumer walking MESSAGES
 /// reads.
@@ -4719,6 +4729,7 @@ fn push_carried<W: DocOut>(
     out.key("carried");
     out.open_array();
     let entry = |word: &str,
+                 at: KeyexprAt<'_>,
                  node: &wz_session_core::dissect::Field,
                  is_record: bool,
                  facts: bool,
@@ -4777,6 +4788,7 @@ fn push_carried<W: DocOut>(
         let facts = records.is_empty();
         entry(
             message.name(),
+            at,
             field,
             false,
             facts,
@@ -4790,6 +4802,7 @@ fn push_carried<W: DocOut>(
     }
     for (index, record) in records.into_iter().enumerate() {
         let word = record_word(bytes, record);
+        let at = at.at_record(index);
         let keyexpr = crate::payload_decode::subtree_keyexpr_reference(record, at);
         // Joined HERE, in the order the entries are written, which is the order
         // the pieces were batched in; a frame's verdict is the payload plane's,
@@ -4816,6 +4829,7 @@ fn push_carried<W: DocOut>(
         let answered = closes.filter(|_| word == "Response").map(|c| (c, index));
         entry(
             word,
+            at,
             record,
             true,
             true,
@@ -5717,7 +5731,7 @@ fn batched_records(
 /// keeps its own meaning: where the FRAGMENT stands in the capture, a fact that
 /// remains true and measured.
 ///
-/// Matched exhaustively and by name, on the rule `agg::absorb_frame` states: a
+/// Matched exhaustively and by name, on the rule `agg::declares_in` keeps: a
 /// new `Carried` variant must fail to compile here rather than fall into a
 /// catch-all that reports it as something it is not.
 fn carried_state(carried: &wz_session_core::passive::Carried) -> CarriedState {
@@ -5852,6 +5866,7 @@ fn push_above_transport<W: DocOut>(
         out.open_array();
         for (i, record) in walked.records.iter().enumerate() {
             let word = record_word(joined, record);
+            let at = at.at_record(i);
             out.open_map();
             out.key("message");
             out.text(word);
@@ -8985,6 +9000,16 @@ impl<D> RowTags<'_, D> {
                         .max(from),
                 )
             }
+        }
+    }
+
+    /// Have `spaces` read keys where the row `produced` of this list stands,
+    /// `packet` the one it resolves to. A flow with no list reads by tables of its
+    /// own that nothing was declared in, so where it stands in them is all one.
+    fn read_keys_at(&self, spaces: &mut crate::agg::KeyexprSpaces, packet: usize, produced: u64) {
+        match self.judged_list {
+            Some(list) => spaces.at_row(packet, list, produced),
+            None => spaces.at_packet(packet),
         }
     }
 

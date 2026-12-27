@@ -55,6 +55,8 @@ use crate::bytes::take_payload;
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults, Preset};
+#[cfg(feature = "switch-doors")]
+use crate::result::Z_EUNAVAILABLE;
 use crate::result::{publish_refusal, ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::session_handle;
 use crate::statement::stated_on;
@@ -70,6 +72,8 @@ use crate::statement::stated_on;
     )
 ))]
 use wz_capi_port::SessionApi;
+#[cfg(feature = "switch-doors")]
+use wz_capi_port::{DeclareRefusal, Refusal};
 
 /// zenoh-c's `z_congestion_control_t` — a plain C enum, so `c_int`-sized.
 pub type z_congestion_control_t = std::ffi::c_int;
@@ -517,6 +521,17 @@ impl PublisherState {
         }
     }
 
+    /// The code a write that states a time of its own (`states_time`) is refused with where the
+    /// session's `entity-timestamp-opt-in` is on: zenoh-c declares no publisher to stamp, so none
+    /// of this ABI's is one ([`wz_capi_port::StatementNotHonoured::StampedPut`]). The time the
+    /// session gives a write that states none is not asked about, nor are the advanced publisher's.
+    #[inline(always)]
+    fn admits_time(&self, states_time: bool) -> Result<(), ZResult> {
+        self.engine
+            .admit_stamped_put(|| states_time)
+            .map_err(|refused| publish_refusal(refused.into()))
+    }
+
     /// Publish `payload` with `opts` through the publisher's filter, which names the key as its
     /// row keeps it and holds none of its writes back, stamped off the session's clock where `opts`
     /// carry no time, as a put of the session is (`crate::bytes::publish_outbound`).
@@ -905,6 +920,10 @@ pub(crate) unsafe fn declare_publisher_stated(
     statement: Result<PublishOptions<'static>, ZResult>,
 ) -> ZResult {
     guarded(|| {
+        // What the options state, resolved before anything else is read: it takes the moved
+        // encoding, which every refusal below lets go of.
+        // SAFETY: the caller's contract for `options`.
+        let stated = unsafe { resolve_publisher_options(options) };
         if publisher.is_null() {
             return Z_ENULL;
         }
@@ -940,8 +959,7 @@ pub(crate) unsafe fn declare_publisher_stated(
         // `None`, so no put on this publisher takes the plain way past it. The QoS the
         // configuration gives the key is the publisher's, over what the declaration states, as
         // upstream's declaration takes it.
-        // SAFETY: the caller's contract for `options`.
-        let stated = match unsafe { resolve_publisher_options(options) } {
+        let stated = match stated {
             Ok(stated) => stated,
             Err(refusal) => return refusal,
         };
@@ -981,7 +999,7 @@ pub(crate) unsafe fn declare_publisher_stated(
         } else {
             Asking::Never
         };
-        let Ok((row, loan)) = engine.declare_row(
+        let declared = engine.declare_row(
             ke,
             KeyStated {
                 cut: OwnPrefix::Whole,
@@ -989,6 +1007,8 @@ pub(crate) unsafe fn declare_publisher_stated(
                 retracts: false,
                 announced: false,
                 gated: true,
+                needs_link: false,
+                owner: core::ptr::null(),
             },
             links,
             RowAsk::WriteFilter {
@@ -1001,10 +1021,16 @@ pub(crate) unsafe fn declare_publisher_stated(
                 schema: encoding.and_then(|encoding| encoding.schema),
                 plain,
             },
-        ) else {
+        );
+        let (row, loan) = match declared {
+            Ok(declared) => declared,
+            // A set of links this session does not honour, as a put that states one is answered.
+            #[cfg(feature = "switch-doors")]
+            Err(DeclareRefusal::Key(Refusal::NotHonoured(_)))
+            | Err(DeclareRefusal::Entity(Refusal::NotHonoured(_))) => return Z_EUNAVAILABLE,
             // The session has no entity id left, no room for the row, or is closed: a publisher
             // that cannot ask could never be told it matches.
-            return Z_EGENERIC;
+            Err(_) => return Z_EGENERIC,
         };
         let filter = row.row_id();
         // zenoh's publisher is held back by no filter: each write goes to every link, while the
@@ -1108,6 +1134,9 @@ pub unsafe extern "C" fn z_publisher_put(
         let Some((loan, facts)) = state.row() else {
             return crate::result::Z_ESESSION_CLOSED;
         };
+        if let Err(refused) = state.admits_time(overrides.timestamp.is_some()) {
+            return refused;
+        }
         // The loan names the key a shared-memory put is sent on.
         #[cfg(not(all(
             feature = "zenoh-c-shared-memory",
@@ -1236,6 +1265,9 @@ pub unsafe extern "C" fn z_publisher_delete(
                 }
             }
         };
+        if let Err(refused) = held.admits_time(options.timestamp.is_some()) {
+            return refused;
+        }
         match held.publish(&[], &options) {
             Ok(_) => Z_OK,
             Err(why) => publish_refusal(why),

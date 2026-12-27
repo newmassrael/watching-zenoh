@@ -107,16 +107,6 @@ impl<'k> FilterMatch<'k> {
         self.unless_told
     }
 
-    /// Whether the faces a put reaches by this stand until a hold moves what a kept put stands on
-    /// (`HeldPuts::forget_all`), so the put is kept for them: a peer's subscription on the key of a
-    /// filter and the end of its initial declarations each move it
-    /// (`MatchingRead::written`).
-    #[cfg(feature = "push")]
-    #[inline(always)]
-    pub(super) fn stands_kept(self) -> bool {
-        cfg!(wz_prepared_puts) && self.unless_told
-    }
-
     /// What a filter on `plane` counts on `keyexpr`, whatever the session's scope: a querier's
     /// get the caller asks under `link` (`wz_capi_port::GetOrder::filter`), and the answer of
     /// a filter link by link (`wz_capi_port::SessionApi::write_filter_links`).

@@ -6,7 +6,7 @@
 use std::net::{Ipv4Addr, SocketAddr};
 
 use sce_rust_runtime::test::{Recorded, TraceMessage, TracePayload};
-use wz_conformance_run::{At, Cancel, Outcome, Over, Record, Verdict};
+use wz_conformance_run::{At, Cancel, ComponentEnd, Outcome, Over, Record, Verdict};
 
 use crate::case::{batch, failed, run, verdict, Log, BEGINS_AT, CONFORMS, FRAME};
 
@@ -30,7 +30,12 @@ fn recorded(suite: &str, name: &str, first_output: &[u8], answer: u8) -> Record 
 fn replayed(record: &Record) -> (Outcome, Log) {
     // A replay opens nothing, so the address of its link is not read.
     let nobody = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
-    run(nobody, Over::Recorded(record), &Cancel::default())
+    run(
+        ComponentEnd::Dials,
+        nobody,
+        Over::Recorded(record),
+        &Cancel::default(),
+    )
 }
 
 #[test]
@@ -74,13 +79,27 @@ fn a_record_that_is_not_of_the_run_gives_no_verdict() {
     assert_eq!(*failed(&replayed(&unread).0).0, At::Record);
 }
 
+/// The log is handed before the record is found to be another run's, so its verdict is not the run's.
+#[test]
+fn the_log_of_a_record_that_is_not_of_the_run_tells_a_verdict_the_run_has_not() {
+    let (outcome, log) = replayed(&recorded("suite", "case", &[3], CONFORMS));
+    assert_eq!(*failed(&outcome).0, At::Record);
+    let (last, _) = log.last().expect("the log of the run");
+    assert!(last.contains("\"kind\":\"test-case-ended\""), "{last}");
+}
+
 #[test]
 fn a_cancelled_replay_gives_no_verdict() {
     let record = recorded("suite", "case", &[1], CONFORMS);
     let cancel = Cancel::default();
     cancel.cancel();
     let nobody = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
-    let (outcome, log) = run(nobody, Over::Recorded(&record), &cancel);
+    let (outcome, log) = run(
+        ComponentEnd::Dials,
+        nobody,
+        Over::Recorded(&record),
+        &cancel,
+    );
     assert!(matches!(outcome, Outcome::Cancelled { .. }), "{outcome:?}");
     assert_eq!(log.len(), 1, "the first record alone: {log:?}");
 }

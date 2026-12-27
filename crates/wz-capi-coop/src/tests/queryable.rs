@@ -64,7 +64,7 @@ pub(super) fn reply_own<L: CoopLinks + 'static>(
     engine.reply_query(
         row,
         key,
-        &AnswerParts::keyed(key, payload).into(),
+        &(&AnswerParts::keyed(key, payload)).into(),
         wz_session_core::query_sink::ReplyFrom::default(),
     )
 }
@@ -79,7 +79,7 @@ fn reply_kept(
     engine.reply_query(
         row,
         key,
-        &AnswerParts::keyed(key, payload).into(),
+        &(&AnswerParts::keyed(key, payload)).into(),
         wz_session_core::query_sink::ReplyFrom::default(),
     )
 }
@@ -108,6 +108,90 @@ fn a_query_is_answered_and_its_final_follows_the_reply() {
         });
         assert_eq!(router.seen(|s| s.answers.clone()), vec!["reply", "final"]);
     });
+}
+
+/// A queryable declared while the session has no link is told to each peer that joins it, once and
+/// under its one id, with nothing asked: a peer that joins declares nothing and sends no Interest,
+/// and the world's clock stands still from the declaration to the answer, so no wait stands in for
+/// the telling. The second peer joins once the first is gone, and is told again what the first was;
+/// what it was told of answers it. Turned red by a link that comes up and is told only what is
+/// declared after it, or only what its peer asks for (`tell_owing` in `crate::engine::replay`).
+#[cfg(feature = "listen")]
+#[test]
+fn a_queryable_declared_before_its_peers_join_is_told_to_each_as_it_joins() {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::WhatAmI;
+
+    use super::client_config;
+    use super::sim::SESSION_HOST;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let at = SocketAddr::new(SESSION_HOST, 7447);
+        let listener = sim.open_ip(
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa1),
+                    ..config
+                })
+                .listen(vec![format!("tcp/{at}")]),
+        );
+        declare(&listener, "demo/q/**", |engine, query, row| {
+            reply_own(engine, query, row, b"one").expect("a reply on the query's own key");
+        });
+        let listener = sim.hand(listener);
+        sim.turns_to_rest();
+        let declared_at = sim.clock().now_us();
+        let join = |host: u8, zid: u8| {
+            let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, host));
+            let peer = sim.tcp_stand_in_dialling(host, at, zid, WhatAmI::Peer);
+            sim.turns_until("the peer to join", || listener.faces_up() == 1);
+            sim.turns_to_rest();
+            let told = peer.seen(|seen| seen.queryables.clone());
+            assert_eq!(told.len(), 1, "told once as it joins (seed {seed:#x})");
+            (peer, told)
+        };
+        let (first, told_first) = join(3, 0xc1);
+        first.send(Command::Close);
+        sim.turns_until("the first peer to go", || listener.faces_up() == 0);
+        let (second, told_second) = join(4, 0xc2);
+        assert_eq!(told_second, told_first, "one id for both (seed {seed:#x})");
+        second.send(Command::Query(7, "demo/q/a"));
+        sim.turns_until("the reply and the final", || {
+            second.seen(|seen| seen.answers.len()) >= 2
+        });
+        assert_eq!(second.seen(|seen| seen.answers.clone()), ["reply", "final"]);
+        assert_eq!(sim.clock().now_us(), declared_at, "no time was waited for");
+    });
+}
+
+/// A queryable answers every query of a peer that asks one after another, each its reply and then
+/// its Final, past as many as a row of the session's tables names apart. Turned red by a query
+/// ended unanswered, or answered twice, for one an earlier query's row served.
+#[test]
+fn a_queryable_answers_past_the_last_name_of_a_row() {
+    let sim = Sim::new(1);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    declare(&engine, "demo/q/**", move |engine, query, row| {
+        reply_own(engine, query, row, b"one").expect("a reply on the query's own key");
+    });
+    sim.steps_until(&engine, 0, "the router to see the queryable", || {
+        router.seen(|s| s.declares) >= 1
+    });
+    for at in 0..(u16::MAX as usize) + 4 {
+        router.send(Command::Query(7, "demo/q/a"));
+        sim.reads_until(&engine, "the reply and the final", || {
+            router.seen(|s| s.answers.len()) >= 2 * (at + 1)
+        });
+        assert_eq!(
+            router.seen(|s| s.answers[2 * at..].to_vec()),
+            vec!["reply", "final"],
+            "query {at}"
+        );
+    }
 }
 
 /// A queryable's callback that closes its session ends its query there: the close answers with no
@@ -216,7 +300,7 @@ fn a_query_no_queryable_matches_is_ended_by_its_own_dispatch() {
 /// one, as upstream's dispatch hands each queryable its own (`zenoh/src/api/session.rs` @
 /// `query.eid = eid;`). The queryable asked is the second, so an id counted from the first or
 /// from zero is not it. Turned red by a row its tables do not tell its id before it is written
-/// (`write_listener` in `wz_session_core::session_tables`), or a call that hands its callback
+/// (`write_row` in `wz_session_core::session_tables`), or a call that hands its callback
 /// another id than its row's (`ask` in `engine/query.rs`).
 #[test]
 fn a_query_hands_its_callback_the_id_its_queryable_was_declared_under() {
@@ -1781,6 +1865,113 @@ fn queries_past_a_batch_kept_while_the_link_has_no_room_wait_in_the_stream_and_a
     });
 }
 
+/// A query longer than any the session keeps, read while its link has no room, is not answered with
+/// its Final alone, which would tell its requester that nothing answers: its last fragment stays in
+/// the stream, and it reaches the callback once the link has room, after the queries read before it
+/// and before the one behind it, each with its reply and its Final. CONTROL: with no room the
+/// queries answered are those sent until the link owed, and the one after them is kept. Turned red
+/// by a query refused for its length (`DirectSink::leaves_long_request`), by a read that goes on past
+/// one left (`owed::Debts::leaves_long`), or by one handed before the queries kept.
+#[cfg(all(feature = "grow-with-peers", wz_owes_answers, not(wz_one_lock)))]
+#[test]
+fn a_query_too_long_to_keep_waits_in_the_stream_and_is_answered_in_its_turn() {
+    a_long_query_waits_its_turn(|policy| policy);
+}
+
+/// [`a_long_query_waits_its_turn`] of a session whose links' fragments are rejoined in Routers.
+#[cfg(all(
+    feature = "grow-with-peers",
+    feature = "reassembly-router",
+    wz_owes_answers,
+    not(wz_one_lock)
+))]
+#[test]
+fn a_query_too_long_to_keep_waits_its_turn_where_routers_rejoin_it() {
+    a_long_query_waits_its_turn(super::in_routers);
+}
+
+/// The body of [`a_query_too_long_to_keep_waits_in_the_stream_and_is_answered_in_its_turn`], its
+/// session opened under what `under` makes of its policy.
+#[cfg(all(feature = "grow-with-peers", wz_owes_answers, not(wz_one_lock)))]
+fn a_long_query_waits_its_turn(under: fn(SessionPolicy) -> SessionPolicy) {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let config = sim
+            .config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xf7),
+                ..config
+            })
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]);
+        let policy = under(crate::engine::resolve_policy(&config));
+        let none = crate::OpenKeyIds::none();
+        let engine = sim
+            .open_ip_keyed(super::sim::SESSION_HOST, config, policy, none)
+            .expect("the session opens");
+        let asked: Arc<Mutex<Vec<usize>>> = Arc::default();
+        let lengths = asked.clone();
+        declare(&engine, "demo/long/**", move |engine, query, row| {
+            lengths
+                .lock()
+                .unwrap()
+                .push(query.parameters.map_or(0, <[u8]>::len));
+            let _ = reply_own(engine, query, row, b"one");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        sim.withhold_room(STAND_IN_AT);
+        // The answers the link's own buffers take leave it owing none, so the queries are sent one by
+        // one until it owes.
+        let mut answered = 0;
+        while !engine.owes_answers_room() {
+            assert!(answered < 8192, "a link of no room owes its answers");
+            answered += 1;
+            router.send(Command::Query(answered, "demo/long/a"));
+            sim.turn();
+            sim.steps_until(&engine, 0, "the query to be read", || {
+                sim.waiting_for_the_session() == 0 || engine.owes_answers_room()
+            });
+        }
+        let handed = vec![0; answered as usize];
+        let long = crate::engine::KEPT_REQUEST_BYTES + 1;
+        router.send(Command::Query(answered + 1, "demo/long/a"));
+        router.send(Command::QueryLong(answered + 2, "demo/long/a", long));
+        router.send(Command::Query(answered + 3, "demo/long/a"));
+        sim.steps_until(&engine, 0, "the read to stop at the long query", || {
+            engine.reads_stopped_for_room()
+        });
+        let mut steps = 0;
+        sim.steps_until(&engine, 0, "steps with the read stopped", || {
+            steps += 1;
+            steps > 20
+        });
+        assert_eq!(
+            *asked.lock().unwrap(),
+            handed,
+            "CONTROL: the queries answered before the link owed alone"
+        );
+        assert_eq!(engine.queries_refused(), 0, "none is refused");
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&engine);
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [&handed[..], &[0, long, 0]].concat(),
+            "every query reaches the callback, the long one whole"
+        );
+        assert_eq!(engine.queries_refused(), 0);
+        let answers = router.seen(|s| {
+            let ids = s.answer_ids.iter().copied();
+            s.answers.iter().copied().zip(ids).collect::<Vec<_>>()
+        });
+        let whole = (1..=answered + 3).flat_map(|rid| [("reply", rid), ("final", rid)]);
+        assert_eq!(answers, whole.collect::<Vec<_>>(), "in the order asked");
+        assert_eq!(engine.faces_up(), 1, "the link stays up");
+    });
+}
+
 /// While every query row is held by a query the callback keeps and the link to the router takes
 /// no bytes, a query that finds no row is refused, its Final waiting in its face's place, and the
 /// read stops until that Final is sent: the queries after it stay in the stream, none refused, no
@@ -2422,6 +2613,10 @@ fn two_sessions_that_stop_each_others_read_are_ended_by_their_spent_wait_for_roo
                 base.with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
                     zid: config_zid(id),
+                    // The batch what the test sends is sized by, so each of its messages leaves
+                    // in one frame: a chain of fragments waits for room in its send, and no read
+                    // stops for what is not owed.
+                    batch_size: BATCH as u16,
                     tx_queue: TxQueueConf {
                         wait_before_close_us: WAIT_MS * 1000,
                         expiry_keeps_session: false,
@@ -2554,6 +2749,221 @@ fn a_reply_past_the_replies_held_for_a_link_with_no_room_is_refused_and_counted(
     });
 }
 
+/// The replies a callback makes on the thread that reads its session's links, while the link to the
+/// router takes no bytes and is owed a declaration it had no room for, are held for the link as any
+/// reply it has no room for is, and one past those held is refused to the callback: once the link
+/// takes bytes again the router hears the declaration, then every reply answered `Ok`, then the
+/// query's Final. The CONTROLs are the declaration owed as the callback runs, and the reply past
+/// those held. Turned red by a write that lets a reply go, answered `Ok`, because the declaration
+/// goes first (`Session::write_leg_on`), or by a held reply or a Final sent ahead of the
+/// declaration (`Session::send_owed_at`).
+#[cfg(all(wz_owes_answers, not(wz_told_at_once)))]
+#[test]
+fn a_reply_made_while_its_link_is_owed_a_declaration_is_held_behind_it() {
+    use wz_session_core::session_init_params::TxQueueConf;
+    /// More replies than a link's batch and the replies held take together.
+    const REPLIES_AT_MOST: usize = 1000;
+    /// More declarations than a link of one frame takes while its stream takes nothing.
+    const DECLARATIONS_AT_MOST: usize = 8;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xe3),
+                    tx_queue: TxQueueConf {
+                        sizes: [1; wz_session_core::qos::Priority::NUM],
+                        ..config.tx_queue
+                    },
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
+        let made: Arc<Mutex<Vec<Result<(), ReplyError>>>> = Arc::default();
+        let owed: Arc<Mutex<Option<bool>>> = Arc::default();
+        let (into, owing) = (made.clone(), owed.clone());
+        declare(&engine, "demo/behind/**", move |engine, query, row| {
+            *owing.lock().unwrap() = Some(engine.told_owes(0));
+            let mut made = into.lock().unwrap();
+            for _ in 0..REPLIES_AT_MOST {
+                let answer = reply_own(engine, query, row, &[0x5a; 512]);
+                let refused = answer.is_err();
+                made.push(answer);
+                if refused {
+                    break;
+                }
+            }
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        let before = router.seen(|s| s.declares);
+        sim.withhold_room(STAND_IN_AT);
+        let mut declared = 0;
+        while !engine.told_owes(0) {
+            assert!(
+                declared < DECLARATIONS_AT_MOST,
+                "CONTROL: a declaration the link has no room for (seed {seed:#x})"
+            );
+            declare(&engine, &format!("demo/owed/{declared}"), |_, _, _| {});
+            declared += 1;
+        }
+        router.send(Command::Query(5, "demo/behind/a"));
+        sim.steps_until(&engine, 0, "the callback to run", || {
+            !made.lock().unwrap().is_empty()
+        });
+        assert_eq!(
+            *owed.lock().unwrap(),
+            Some(true),
+            "CONTROL: the link is owed the declaration as the callback runs (seed {seed:#x})"
+        );
+        let made = made.lock().unwrap().clone();
+        let (last, sent) = made.split_last().expect("the callback replied");
+        assert_eq!(
+            *last,
+            Err(ReplyError::NoRoom),
+            "a reply past those held (seed {seed:#x})"
+        );
+        assert!(
+            !sent.is_empty() && sent.iter().all(Result::is_ok),
+            "each reply before it is held (seed {seed:#x})"
+        );
+        assert_eq!(engine.replies_unheld(), 1, "the refused reply is counted");
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&engine);
+        let mut heard = vec!["reply"; sent.len()];
+        heard.push("final");
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            heard,
+            "every reply answered `Ok` reaches the router, the Final after them (seed {seed:#x})"
+        );
+        assert_eq!(
+            router.seen(|s| s.declares_before.clone()),
+            vec![before + declared; heard.len()],
+            "every answer after the declarations made before it (seed {seed:#x})"
+        );
+    });
+}
+
+/// A reply whose link's place lends it no link, though the take it was decided in found the link up,
+/// is refused to its caller: nothing of it was sent or held. The CONTROL is the reply before it,
+/// which the link takes. Turned red by a reply answered `Ok` whatever became of its write
+/// (`AnswerReply::told` of a reply no write reached).
+#[cfg(feature = "queryable")]
+#[cfg(not(all(wz_send_lock, wz_in_place)))]
+#[test]
+fn a_reply_no_link_was_lent_to_is_refused_to_its_caller() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
+        let made: Arc<Mutex<Vec<Result<(), ReplyError>>>> = Arc::default();
+        let into = made.clone();
+        declare(&engine, "demo/unlent/**", move |engine, query, row| {
+            let sent = reply_own(engine, query, row, b"lent");
+            engine.let_go_of_the_parts_at(0);
+            let unlent = reply_own(engine, query, row, b"unlent");
+            into.lock().unwrap().extend([sent, unlent]);
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        router.send(Command::Query(5, "demo/unlent/a"));
+        sim.steps_until(&engine, 0, "the callback to run", || {
+            !made.lock().unwrap().is_empty()
+        });
+        assert_eq!(
+            *made.lock().unwrap(),
+            [Ok(()), Err(ReplyError::NoRoom)],
+            "CONTROL: the reply the link was lent to, and the one none was"
+        );
+    });
+}
+
+/// A reply its face's debt of declarations stands ahead of is written after that debt, by the walk
+/// that writes it (`Replays::tell_owed_faces`), and refused to its caller where that walk was lent no
+/// link. The CONTROL is the reply before it, kept for the link, and the debt that stands as both are
+/// made. Turned red as [`a_reply_no_link_was_lent_to_is_refused_to_its_caller`] is.
+#[cfg(all(feature = "push", wz_send_lock, wz_owes_answers))]
+#[test]
+fn a_reply_behind_what_its_face_is_owed_is_refused_where_no_link_was_lent_to_it() {
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::session_init_params::TxQueueConf;
+    /// Puts past what a link whose lanes hold one batch each takes of them.
+    const PUTS: usize = 16;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    tx_queue: TxQueueConf {
+                        expiry_keeps_session: true,
+                        batching: false,
+                        sizes: [1; wz_session_core::qos::Priority::NUM],
+                        ..config.tx_queue
+                    },
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
+        let made: Arc<Mutex<Vec<Result<(), ReplyError>>>> = Arc::default();
+        let into = made.clone();
+        // Filled and owed inside the callback, so no step of the session falls between the debt and
+        // the replies.
+        declare(&engine, "demo/behind/**", move |engine, query, row| {
+            let droppable = PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Drop);
+            for _ in 0..PUTS {
+                let _ = engine.publish_on_wire_all(
+                    "demo/fill",
+                    &WireKey::literal(),
+                    &[0x6b; 1024],
+                    &droppable,
+                );
+            }
+            engine
+                .declare_entity_on_wire(
+                    "demo/owed",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        wz_capi_port::SubscriberSink::shared(
+                            |_: &wz_session_core::sink::SampleRef<'_>| {},
+                        ),
+                    ),
+                )
+                .expect("a session with ids left declares");
+            let kept = reply_own(engine, query, row, b"kept");
+            assert!(engine.told_owes(0), "CONTROL: the face is owed");
+            engine.let_go_of_the_parts_at(0);
+            let unlent = reply_own(engine, query, row, b"unlent");
+            into.lock().unwrap().extend([kept, unlent]);
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        sim.withhold_room(STAND_IN_AT);
+        router.send(Command::Query(5, "demo/behind/a"));
+        sim.steps_until(&engine, 0, "the callback to run", || {
+            !made.lock().unwrap().is_empty()
+        });
+        assert_eq!(
+            *made.lock().unwrap(),
+            [Ok(()), Err(ReplyError::NoRoom)],
+            "CONTROL: the reply kept for the link, and the one no link was lent to"
+        );
+    });
+}
+
 /// The policies of a session of `config`, with `unwritable-reply` at `value`.
 fn answering_unwritable(config: &CoopConfig, value: UnwritableReply) -> SessionPolicy {
     let mut policy = crate::engine::resolve_policy(config);
@@ -2608,7 +3018,7 @@ fn an_unwritable_reply_held_for_a_link_with_no_room_reaches_the_router_as_its_er
                 let answer = engine.reply_query(
                     row,
                     key,
-                    &answer.into(),
+                    &(&answer).into(),
                     wz_session_core::query_sink::ReplyFrom::default(),
                 );
                 let refused = answer.is_err();
@@ -2699,7 +3109,7 @@ fn an_unwritable_reply_made_behind_held_replies_is_refused_under_refuse() {
                     let answer = engine.reply_query(
                         row,
                         key,
-                        &answer.into(),
+                        &(&answer).into(),
                         wz_session_core::query_sink::ReplyFrom::default(),
                     );
                     made.push(answer);
@@ -2810,7 +3220,7 @@ fn a_kept_query_answered_once_its_link_has_room_sends_every_reply() {
                 .reply_query(
                     held,
                     "demo/k/a",
-                    &AnswerParts::keyed("demo/k/a", b"later").into(),
+                    &(&AnswerParts::keyed("demo/k/a", b"later")).into(),
                     wz_session_core::query_sink::ReplyFrom::default(),
                 )
                 .expect("a reply on a link with room");
@@ -2873,7 +3283,7 @@ fn a_reply_made_outside_the_read_while_its_link_has_no_room_is_kept_where_no_pla
             let answer = engine.reply_query(
                 held,
                 "demo/out/a",
-                &AnswerParts::keyed("demo/out/a", &[0x5a_u8; 512][..]).into(),
+                &(&AnswerParts::keyed("demo/out/a", &[0x5a_u8; 512][..])).into(),
                 wz_session_core::query_sink::ReplyFrom::default(),
             );
             let refused = answer.is_err();
@@ -2962,7 +3372,7 @@ fn an_answer_takes_no_slot_of_the_plans() {
             .reply_query(
                 held,
                 "demo/slot/kept",
-                &AnswerParts::keyed("demo/slot/kept", b"later").into(),
+                &(&AnswerParts::keyed("demo/slot/kept", b"later")).into(),
                 wz_session_core::query_sink::ReplyFrom::default(),
             )
             .expect("a reply on a link with room");
@@ -3036,7 +3446,7 @@ fn a_reply_made_outside_the_read_waits_for_its_links_room_with_nothing_held() {
             let answer = engine.reply_query(
                 held,
                 "demo/wait/a",
-                &AnswerParts::keyed("demo/wait/a", &[0x5a_u8; 512][..]).into(),
+                &(&AnswerParts::keyed("demo/wait/a", &[0x5a_u8; 512][..])).into(),
                 wz_session_core::query_sink::ReplyFrom::default(),
             );
             assert_eq!(
@@ -3062,6 +3472,186 @@ fn a_reply_made_outside_the_read_waits_for_its_links_room_with_nothing_held() {
         );
         assert_eq!(engine.replies_unheld(), 0, "no reply was refused");
     });
+}
+
+/// The three answers a queryable makes to its query.
+#[cfg(all(feature = "std", feature = "push", wz_plans, wz_owes_answers))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AnswerKind {
+    Put,
+    Del,
+    Err,
+}
+
+/// Every answer a queryable makes.
+#[cfg(all(feature = "std", feature = "push", wz_plans, wz_owes_answers))]
+const ANSWER_KINDS: [AnswerKind; 3] = [AnswerKind::Put, AnswerKind::Del, AnswerKind::Err];
+
+/// Answer the kept query `row` names, whose key is `key`, with a `kind` that carries `bytes`.
+#[cfg(all(feature = "std", feature = "push", wz_plans, wz_owes_answers))]
+fn answer_kept(
+    engine: &super::sim::IpEngine,
+    row: QueryRow,
+    key: &str,
+    kind: AnswerKind,
+    bytes: &[u8],
+) -> Result<(), ReplyError> {
+    use wz_session_core::query_sink::{ErrParts, ReplyFrom, ReplyMeta};
+    let from = ReplyFrom::default();
+    match kind {
+        AnswerKind::Put => {
+            let put = AnswerParts::keyed(key, bytes);
+            engine.reply_query(row, key, &(&put).into(), from)
+        }
+        AnswerKind::Del => {
+            let meta = ReplyMeta::new().with_attachment(Some(bytes));
+            let del = AnswerParts::keyed_del_meta(key, meta);
+            engine.reply_query(row, key, &(&del).into(), from)
+        }
+        AnswerKind::Err => {
+            let err = ErrParts::new(None, None, bytes);
+            engine.reply_query(row, key, &(&err).into(), from)
+        }
+    }
+}
+
+/// A session of `sim` whose link to its router waits for room 50 ms, which answers a write its
+/// link lost as `unsent` says, and the query its queryable keeps, `demo/spent/a`.
+#[cfg(all(feature = "std", feature = "push", wz_plans, wz_owes_answers))]
+fn keeping_a_query(
+    sim: &Sim,
+    unsent: wz_session_core::policy::SendWithoutLink,
+) -> (
+    super::sim::StandIn,
+    EngineHold<super::sim::IpEngine>,
+    QueryRow,
+) {
+    use wz_session_core::session_init_params::TxQueueConf;
+    let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+    let config = sim
+        .config()
+        .with(|config| CoopConfig {
+            zid: config_zid(0xfb),
+            tx_queue: TxQueueConf {
+                wait_before_close_us: 50_000,
+                expiry_keeps_session: true,
+                ..config.tx_queue
+            },
+            ..config
+        })
+        .dial(vec![format!("tcp/{STAND_IN_AT}")]);
+    let mut policy = crate::engine::resolve_policy(&config);
+    policy
+        .select_send_without_link(unsent)
+        .expect("the test build's domain holds every value");
+    let engine = sim.open_ip_under(config, policy);
+    let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+    let slot = kept.clone();
+    declare(&engine, "demo/spent/**", move |engine, _query, row| {
+        *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+    });
+    sim.steps_until(&engine, 0, "the router to see the queryable", || {
+        router.seen(|s| s.declares) >= 1
+    });
+    sim.rest(&engine);
+    router.send(Command::Query(15, "demo/spent/a"));
+    sim.steps_until(&engine, 0, "the callback to keep the query", || {
+        kept.lock().unwrap().is_some()
+    });
+    sim.rest(&engine);
+    let row = kept.lock().unwrap().take().expect("the kept query");
+    (router, engine, row)
+}
+
+/// A Put, a Del and an Err made outside the read on a link that takes no byte for the whole of its
+/// wait for room is each refused to the queryable that made it, as the put whose wait is spent is:
+/// it is on no wire and no one keeps it. The session stands, each reply answered `Ok` before the
+/// first refused is heard once the link takes bytes again, no refused one among them, and the
+/// Final after them. CONTROL: the link held a reply before it was full. Turned red by a reply whose
+/// wait was spent answered `Ok` (`SessionLinkActions::reply_went`), or by one that found the
+/// link's room behind a reply its query waits for and was written by no pass
+/// (`AnswerReply::told`).
+#[cfg(all(feature = "std", feature = "push", wz_plans, wz_owes_answers))]
+#[test]
+fn a_reply_whose_wait_for_room_is_spent_is_refused_whatever_its_kind() {
+    use wz_session_core::policy::SendWithoutLink;
+    /// More replies than a link's batch and the replies held take together.
+    const REPLIES_AT_MOST: usize = 1000;
+    for kind in ANSWER_KINDS {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (router, engine, row) = keeping_a_query(&sim, SendWithoutLink::Accept);
+            sim.withhold_room(STAND_IN_AT);
+            let answer = |kind| answer_kept(&engine, row, "demo/spent/a", kind, &[0x5a; 512]);
+            let taken = (0..REPLIES_AT_MOST)
+                .take_while(|_| answer(kind).is_ok())
+                .count();
+            assert!(taken > 0, "CONTROL: the link holds a {kind:?}");
+            for next in ANSWER_KINDS {
+                assert_eq!(
+                    answer(next),
+                    Err(ReplyError::NoRoom),
+                    "a {next:?} after {taken} of {kind:?} (seed {seed:#x})"
+                );
+            }
+            assert!(!SessionDrive::is_closed(&*engine), "the session is kept");
+            sim.give_room(STAND_IN_AT);
+            engine.release_query(row);
+            sim.rest(&engine);
+            let mut heard = vec!["reply"; taken];
+            heard.push("final");
+            assert_eq!(
+                router.seen(|s| s.answers.clone()),
+                heard,
+                "the {kind:?} answered as sent, the Final after them (seed {seed:#x})"
+            );
+        });
+    }
+}
+
+/// A reply whose link is lost while it waits for its room is on no wire, and is refused to the
+/// queryable that made it, as zenoh-pico's is (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `ret = _Z_ERR_TRANSPORT_TX_FAILED;`), whatever `send-without-link` has its session answer of
+/// a put: an ABI whose reply tells its program nothing of its send drops the refusal itself.
+/// CONTROL: the reply waited for room, and the link was lost in that wait. Turned red by a reply
+/// whose link went answered `Ok` (`Session::send_reply`).
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "threads",
+    feature = "publish-targets",
+    feature = "listen",
+    wz_plans,
+    wz_owes_answers
+))]
+#[test]
+fn a_reply_whose_link_is_lost_in_its_wait_is_refused_whatever_its_session_says_of_a_put() {
+    use wz_session_core::policy::SendWithoutLink;
+    const REPLIES_AT_MOST: usize = 1000;
+    for unsent in [SendWithoutLink::Refuse, SendWithoutLink::Accept] {
+        for kind in ANSWER_KINDS {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let (_router, engine, row) = keeping_a_query(&sim, unsent);
+                sim.withhold_room(STAND_IN_AT);
+                let lost = std::rc::Rc::new(std::cell::Cell::new(false));
+                let beside = std::rc::Rc::clone(&lost);
+                sim.beside_withheld_room(move || {
+                    super::sim::end_stream_beside(STAND_IN_AT);
+                    beside.set(true);
+                });
+                let last = (0..REPLIES_AT_MOST)
+                    .map(|_| answer_kept(&engine, row, "demo/spent/a", kind, &[0x5a; 512]))
+                    .find(|_| lost.get());
+                assert_eq!(
+                    last,
+                    Some(Err(ReplyError::NoRoom)),
+                    "a {kind:?} under {unsent:?}, its link lost in its wait (seed {seed:#x})"
+                );
+                engine.release_query(row);
+            });
+        }
+    }
 }
 
 /// A link that takes no bytes for longer than the session's wait for room has what the reader
@@ -3109,8 +3699,16 @@ fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
             let asked: Arc<Mutex<u8>> = Arc::default();
             let count = asked.clone();
             declare(&engine, "demo/late/**", move |engine, query, row| {
-                *count.lock().unwrap() += 1;
-                reply_own(engine, query, row, b"one").expect("a reply held or sent");
+                let mut nth = count.lock().unwrap();
+                *nth += 1;
+                // The policy that closes the session hands it the next query as it closes, where no
+                // link takes a reply.
+                let closing = !keeps && *nth > 1;
+                let answer = reply_own(engine, query, row, b"one");
+                assert!(
+                    answer.is_ok() || closing,
+                    "query {nth} under keeps={keeps}: a reply held or sent, {answer:?}"
+                );
             });
             sim.steps_until(&engine, 0, "the router to see the queryable", || {
                 router.seen(|s| s.declares) >= 1
@@ -3241,7 +3839,7 @@ fn short_of_a_reply_its_wait_let_go_of(seed: u64, keeps_query: bool) {
             let late = engine.reply_query(
                 row,
                 "demo/short/a",
-                &AnswerParts::keyed("demo/short/a", b"late").into(),
+                &(&AnswerParts::keyed("demo/short/a", b"late")).into(),
                 wz_session_core::query_sink::ReplyFrom::default(),
             );
             assert_eq!(late, Err(ReplyError::NoRoom), "a reply after the loss");
@@ -3330,9 +3928,9 @@ fn replies_go_out_as_they_are_made_with_no_count_and_the_payload_bound() {
 
 /// A kept query holds nothing of its session but its id: the session's last handle lets the
 /// engine go with a query still kept, the rows of its held Finals before its arena, a reply to it
-/// once the session is closed answers nothing, and the close leaves the session reached by
-/// nothing. The CONTROL is the session standing while its handle is held. Turned red by a closed
-/// session that still answers a kept query or is still reached, or by a keep that holds the
+/// once the session is closed is refused, and the close leaves the session reached by nothing. The
+/// CONTROL is the session standing while its handle is held. Turned red by a closed session that
+/// answers a kept query, tells its reply as sent or is still reached, or by a keep that holds the
 /// engine, and so its arena, alive.
 #[test]
 fn a_query_kept_past_its_session_holds_none_of_it() {
@@ -3367,10 +3965,14 @@ fn a_query_kept_past_its_session_holds_none_of_it() {
         let refused = engine.reply_query(
             held,
             "demo/p/a",
-            &wz_session_core::query_sink::AnswerParts::keyed("demo/p/a", b"late").into(),
+            &(&wz_session_core::query_sink::AnswerParts::keyed("demo/p/a", b"late")).into(),
             wz_session_core::query_sink::ReplyFrom::default(),
         );
-        assert_eq!(refused, Ok(()), "a closed session refuses nothing");
+        assert_eq!(
+            refused,
+            Err(ReplyError::NoRoom),
+            "a closed session tells of the reply it does not send"
+        );
         assert_eq!(
             EngineHold::holders(&engine),
             1,
@@ -3678,7 +4280,7 @@ fn reply_beside<L: CoopLinks + 'static>(
                 engine.reply_query(
                     row,
                     key,
-                    &AnswerParts::keyed(key, payload).into(),
+                    &(&AnswerParts::keyed(key, payload)).into(),
                     wz_session_core::query_sink::ReplyFrom::default(),
                 )
             })
@@ -3877,7 +4479,7 @@ fn reply_under<L: CoopLinks + 'static>(
     engine.reply_query(
         row,
         query_key,
-        &AnswerParts::keyed(key, payload).into(),
+        &(&AnswerParts::keyed(key, payload)).into(),
         wz_session_core::query_sink::ReplyFrom::default(),
     )
 }
@@ -3987,7 +4589,7 @@ fn a_reply_stamped_by_an_id_that_names_no_clock_is_refused_and_writes_nothing() 
                 made.push(engine.reply_query(
                     row,
                     key,
-                    &parts.into(),
+                    &(&parts).into(),
                     wz_session_core::query_sink::ReplyFrom::default(),
                 ));
             }
@@ -4057,7 +4659,7 @@ fn an_unwritable_reply_is_answered_as_the_sessions_policy_says() {
                     made.push(engine.reply_query(
                         row,
                         key,
-                        &parts.into(),
+                        &(&parts).into(),
                         wz_session_core::query_sink::ReplyFrom::default(),
                     ));
                 }
@@ -4189,7 +4791,7 @@ fn an_err_answer_leaves_as_its_querys_err_in_its_callback_and_by_its_keep() {
                 .reply_query(
                     row,
                     query.keyexpr,
-                    &err.into(),
+                    &(&err).into(),
                     wz_session_core::query_sink::ReplyFrom::default(),
                 )
                 .expect("an Err answer in the callback");
@@ -4208,7 +4810,7 @@ fn an_err_answer_leaves_as_its_querys_err_in_its_callback_and_by_its_keep() {
             .reply_query(
                 held,
                 "demo/err/a",
-                &err.into(),
+                &(&err).into(),
                 wz_session_core::query_sink::ReplyFrom::default(),
             )
             .expect("an Err answer by the keep");

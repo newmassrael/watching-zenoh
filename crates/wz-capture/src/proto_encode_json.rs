@@ -51,6 +51,7 @@
 use alloc::format;
 use alloc::string::{String, ToString};
 
+use wz_session_core::doc_out::hex_onto;
 use wz_session_core::json::escape_into;
 
 use crate::doc_revision::{envelope, PROTO_ENCODE};
@@ -71,14 +72,18 @@ pub fn encode_document(
     match encode_message(root_message, files, root_file, values) {
         Ok(bytes) => {
             let mut out = format!("{{{head},\"ok\":true,\"payload\":\"");
-            for b in &bytes {
-                out.push_str(&format!("{b:02x}"));
-            }
+            hex_onto(&bytes, &mut out);
             out.push_str(&format!("\",\"payload_bytes\":{}}}", bytes.len()));
             out
         }
         Err(e) => refusal(&head, &e),
     }
+}
+
+/// The refusal document of `error`, for a door that hands back no document when it
+/// succeeds: a schema that was read, a message that was planned.
+pub fn refusal_document(error: &EncodeError) -> String {
+    refusal(&envelope(PROTO_ENCODE), error)
 }
 
 fn refusal(head: &str, error: &EncodeError) -> String {

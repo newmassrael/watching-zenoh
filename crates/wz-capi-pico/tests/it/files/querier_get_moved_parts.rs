@@ -34,13 +34,14 @@ use wz_capi_pico::matching::z_matching_status_t;
 use wz_capi_pico::{
     z_bytes_copy_from_buf, z_bytes_copy_from_str, z_bytes_move, z_bytes_to_slice, z_closure_query,
     z_closure_reply, z_config_default, z_config_loan_mut, z_declare_querier, z_declare_queryable,
-    z_encoding_from_str, z_encoding_move, z_encoding_to_string, z_internal_bytes_check,
-    z_internal_encoding_check, z_loaned_bytes_t, z_loaned_query_t, z_loaned_reply_t,
-    z_owned_bytes_t, z_owned_config_t, z_owned_encoding_t, z_owned_querier_t, z_owned_queryable_t,
-    z_owned_slice_t, z_querier_get, z_querier_get_matching_status, z_querier_get_options_default,
-    z_querier_get_options_t, z_querier_loan, z_querier_move, z_query_attachment, z_query_encoding,
-    z_query_payload, z_query_reply, z_session_loan, z_slice_data, z_slice_drop, z_slice_len,
-    z_slice_loan, z_slice_move, z_undeclare_querier, z_view_keyexpr_from_str, z_view_keyexpr_loan,
+    z_encoding_application_octet_stream, z_encoding_equals, z_encoding_from_str, z_encoding_loan,
+    z_encoding_move, z_encoding_to_string, z_internal_bytes_check, z_loaned_bytes_t,
+    z_loaned_query_t, z_loaned_reply_t, z_owned_bytes_t, z_owned_config_t, z_owned_encoding_t,
+    z_owned_querier_t, z_owned_queryable_t, z_owned_slice_t, z_querier_get,
+    z_querier_get_matching_status, z_querier_get_options_default, z_querier_get_options_t,
+    z_querier_loan, z_querier_move, z_query_attachment, z_query_encoding, z_query_payload,
+    z_query_reply, z_session_loan, z_slice_data, z_slice_drop, z_slice_len, z_slice_loan,
+    z_slice_move, z_undeclare_querier, z_view_keyexpr_from_str, z_view_keyexpr_loan,
     z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
 };
 
@@ -267,8 +268,11 @@ fn a_querier_get_sends_what_its_options_move_and_leaves_the_context_to_the_progr
             "the attachment is moved in"
         );
         assert!(
-            !z_internal_encoding_check(&encoding),
-            "the encoding is moved in"
+            z_encoding_equals(
+                z_encoding_loan(&encoding),
+                z_encoding_application_octet_stream()
+            ),
+            "the encoding is moved in: its schema went and its id is left"
         );
 
         // The plain get: nothing moved.

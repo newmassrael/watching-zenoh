@@ -14,16 +14,12 @@
 //! and its peer is no router. `declared` and `literal` are one form for the router, which
 //! declares no key expression: what it sends under `declared` is the literal.
 
-use std::sync::Arc;
-
 use wz_codecs::wireexpr::{WireexprFrom, WireexprOwned, WireexprOwnedVariant, WireexprStorage};
 use wz_session_core::encoded_push::{EncodedPush, PushHead};
 use wz_session_core::interest_build::interest_body_mut;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::policy::KeyWireForm;
-use wz_session_core::shared_key_ids::{
-    reply_key, KeyIds, KeyWire, LinkKeys, ReplyKey, RequestKey, SharedKeyIds,
-};
+use wz_session_core::shared_key_ids::{reply_key, KeyIds, KeyWire, LinkKeys, ReplyKey, RequestKey};
 use wz_session_core::transport_profile::owned::DeclareOwnedVariant;
 use wz_session_core::wireexpr_build::{aliased_wireexpr, MAPPING_FLAG, NAMED_FLAG};
 use wz_session_core::wireexpr_resolve::id_and_suffix;
@@ -33,7 +29,7 @@ use wz_session_core::wireexpr_resolve::id_and_suffix;
 pub(super) struct FaceKeyForm {
     /// The dictionary the link holds: an id the peer sends that its own declarations on the link
     /// do not hold is read in it, whatever the link's key-wire form.
-    ids: Option<SharedKeyIds>,
+    ids: Option<KeyIds>,
     /// Whether a key sent to the face is named by the dictionary: the link's form is `shared`
     /// and the peer did not announce itself a router, which keeps the mappings it was declared
     /// and is sent the declared form (the rule of `wz_session_core::shared_key_ids`).
@@ -47,7 +43,7 @@ impl FaceKeyForm {
         let shared = keys
             .as_ref()
             .is_some_and(|keys| keys.form() == KeyWireForm::Shared);
-        let ids = keys.and_then(|keys| keys.shared_ids().cloned());
+        let ids = keys.and_then(|keys| keys.ids().cloned());
         Self {
             names_by_ids: shared && !peer_is_router && ids.is_some(),
             ids,
@@ -56,12 +52,12 @@ impl FaceKeyForm {
 
     /// The dictionary, when the face's link holds one.
     pub(super) fn ids(&self) -> Option<&KeyIds> {
-        self.ids.as_deref()
+        self.ids.as_ref()
     }
 
     /// The dictionary the keys sent to the face are named by, `None` for a face sent every key
     /// whole.
-    pub(super) fn naming_ids(&self) -> Option<&SharedKeyIds> {
+    pub(super) fn naming_ids(&self) -> Option<&KeyIds> {
         self.ids.as_ref().filter(|_| self.names_by_ids)
     }
 
@@ -107,7 +103,7 @@ impl FaceKeyForm {
 /// once for the fan-out, since the key and the dictionary are the same for each such face.
 pub(super) struct NamedHead {
     /// The dictionary the head was made for.
-    ids: SharedKeyIds,
+    ids: KeyIds,
     /// The head, `None` where the dictionary names the key no cheaper than the literal, which
     /// the encoded Push already carries.
     head: Option<PushHead>,
@@ -115,7 +111,7 @@ pub(super) struct NamedHead {
 
 impl NamedHead {
     /// The head of `encoded`, whose key is `key`, under the dictionary `ids`.
-    pub(super) fn of(ids: &SharedKeyIds, encoded: &EncodedPush, key: &str) -> Self {
+    pub(super) fn of(ids: &KeyIds, encoded: &EncodedPush, key: &str) -> Self {
         let head = match ids.shared_wire(key) {
             KeyWire::Shared { id, suffix } => {
                 aliased_wireexpr::<wz_session_core::wire::WireStorage>(id, suffix, true)
@@ -125,15 +121,15 @@ impl NamedHead {
             KeyWire::Declared | KeyWire::Literal => None,
         };
         Self {
-            ids: Arc::clone(ids),
+            ids: ids.clone(),
             head,
         }
     }
 
     /// The head for a face that names keys by `ids`.
-    pub(super) fn for_ids(&self, ids: &SharedKeyIds) -> HeadFor<'_> {
+    pub(super) fn for_ids(&self, ids: &KeyIds) -> HeadFor<'_> {
         match &self.head {
-            _ if !Arc::ptr_eq(&self.ids, ids) => HeadFor::Foreign,
+            _ if !self.ids.is(ids) => HeadFor::Foreign,
             Some(head) => HeadFor::Named(head),
             None => HeadFor::Literal,
         }

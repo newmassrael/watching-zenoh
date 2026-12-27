@@ -8,13 +8,15 @@
 //! first frame (`Session::assemble`), so nothing is dialled.
 #![cfg(not(feature = "engine-rows"))]
 
+use wz_test_panics as _;
+
 use std::alloc::Layout;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use wz_capi_coop::arena::{
-    admitted_faces, admitted_handshakes, ArenaMemory, HeldPlaces, OpenRegions, OpenStorage,
-    PlanFrom, PlanShape,
+    admitted_faces, admitted_handshakes, AnyMemory, ArenaMemory, HeldPlaces, OpenRegions,
+    OpenStorage, PlanFrom, PlanShape,
 };
 use wz_capi_coop::open_source::{Counted, OpenInput, RowText};
 use wz_capi_coop::{CoopConfig, EngineHold, OpenKeyIds, Session};
@@ -96,6 +98,7 @@ fn config() -> CoopConfig {
         namespace: None,
         gossip: None,
         node: None,
+        node_at_south: None,
         transport_mode: None,
         compression: None,
         usrpwd: None,
@@ -108,6 +111,7 @@ fn config() -> CoopConfig {
         shared_memory: None,
         scout_answer: None,
         sample_judge: None,
+        peer_slots: None,
         stats: None,
     }
 }
@@ -132,7 +136,7 @@ fn assembled(regions: &'static OpenRegions) -> EngineHold<Engine> {
         SessionPolicy::defaults(),
         OpenKeyIds::none(),
         OpenStorage {
-            memory: &Counting,
+            memory: AnyMemory::of(&Counting),
             plan: PlanFrom::Regions { regions, at: 0 },
         },
     )

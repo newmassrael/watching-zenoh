@@ -113,8 +113,8 @@ jobs:
         # R3009 — `libxml2-dev` is gone from this list. The SCE pin of that
         # round removed the XML toolchain from the forge runtime's build
         # script, so `libxml` is no longer in the `crates` workspace that
-        # `--workspace` builds, and this job does not run `xtask`, the one
-        # workspace that still reaches it. `pkg-config` stays, as on every job
+        # `--workspace` builds, and this job does not build SCE's generator,
+        # which alone still reaches it. `pkg-config` stays, as on every job
         # (`ci.yml`'s `ci` job gives the reason). `scripts/lib/apt_package_census.py`
         # reads this file too, in both directions: it reds if a job reaching
         # the probe loses either package, and if a job that does not reach it
@@ -286,6 +286,41 @@ jobs:
           draft: true
           prerelease: ${{ contains(github.event.inputs.tag || github.ref_name, '-mvp') || contains(github.event.inputs.tag || github.ref_name, '-rc') || contains(github.event.inputs.tag || github.ref_name, '-beta') || contains(github.event.inputs.tag || github.ref_name, '-alpha') }}
 
+  # The plans the packages' DLLs are laid out by, each of its build's own run, made by the composite action the
+  # Platform workflow's `pico-windows-plans` job runs. Kept as long as the packages' symbols: a DLL's bytes are
+  # those of the tag's commit and its plan, whose digest its manifest states.
+  pico-windows-plans:
+    name: the plans of the pico library packages (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: the plan of each package's build
+        uses: ./.github/actions/pico-windows-plans
+        with:
+          directory: ${{ runner.temp }}/pico-windows-plans
+          builds: |
+            multi-thread --profile host-peer-ext-admin
+            single-thread --profile host-peer-ext-admin-st
+
+      - name: Upload the plans
+        uses: actions/upload-artifact@v4
+        with:
+          name: pico-windows-plans
+          path: ${{ runner.temp }}/pico-windows-plans/*.json
+          if-no-files-found: error
+          retention-days: 90
+
   # The Windows packages of the pico C ABI library, one matrix row per width and threading arm (the
   # all-doors library of zenoh-pico's multi-threaded arm and of its single-threaded one, each a package
   # of its own: pico_windows_package.py RELEASE_PROFILES), made and tested by the
@@ -295,11 +330,12 @@ jobs:
   # package form (owner, 2026-11-23, docs/c-abi-engine-and-memory.md E7): the split form
   # is built by the Platform lane and is not packaged. `pico_windows_package.py --release` refuses a set that
   # differs. A row whose build or test fails fails the run, and `windows-packages-attach`, which needs
-  # every row, attaches nothing. It runs beside the release job rather than after it, so the release
-  # waits on the longer of the two and not on their sum. No Rust cache, for the reasons the release
-  # job and the Platform job each give.
+  # every row, attaches nothing. It waits for the plans alone and runs beside the release job rather than
+  # after it, so the release waits on the longer of the two and not on their sum. No Rust cache, for the
+  # reasons the release job and the Platform job each give.
   windows-packages:
     name: pico library package ${{ matrix.arch }} ${{ matrix.form }} ${{ matrix.arm }} (windows-latest)
+    needs: pico-windows-plans
     runs-on: windows-latest
     timeout-minutes: 120
     permissions:
@@ -329,6 +365,12 @@ jobs:
           submodules: recursive
           ref: ${{ github.event.inputs.tag || github.ref }}
 
+      - name: Download the plans
+        uses: actions/download-artifact@v4
+        with:
+          name: pico-windows-plans
+          path: ${{ runner.temp }}/pico-windows-plans
+
       - name: build the package and run its regression test
         id: package
         uses: ./.github/actions/pico-windows-package
@@ -336,6 +378,7 @@ jobs:
           arch: ${{ matrix.arch }}
           form: ${{ matrix.form }}
           arm: ${{ matrix.arm }}
+          plan: ${{ runner.temp }}/pico-windows-plans/${{ matrix.arm }}.json
 
       - name: Upload the package
         uses: actions/upload-artifact@v4

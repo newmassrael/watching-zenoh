@@ -164,7 +164,8 @@ fn unsigned_type(max: u64) -> &'static str {
 /// The module parameters of the suite: each PICS value item, then each PIXIT item, in proforma
 /// order. The default is a placeholder the test system replaces with the implementation's answer
 /// and the environment's: a value item's first admitted value, an integer PIXIT item's 0, a text
-/// item's empty text and a choice item's first value.
+/// item's empty text and a choice item's first value. The type of an integer is the smallest that
+/// holds what the item admits.
 pub fn module_parameters(suite: &Suite) -> Result<Vec<ModuleParameter>, Vec<String>> {
     let mut out = Vec::new();
     let mut errors = Vec::new();
@@ -206,7 +207,10 @@ pub fn module_parameters(suite: &Suite) -> Result<Vec<ModuleParameter>, Vec<Stri
     for item in &suite.pixit.items {
         let at = format!("pixit.toml: {}", item.id);
         let typed = match item.answer {
-            PixitKind::Integer => Ok(("uint64".to_string(), "0".to_string())),
+            PixitKind::Integer => {
+                let of = unsigned_type(item.max.unwrap_or(u64::MAX));
+                Ok((of.to_string(), "0".to_string()))
+            }
             PixitKind::Text => item
                 .max_bytes
                 .map(|bound| (format!("string[{bound}]"), String::new()))
@@ -443,6 +447,7 @@ pub fn guard_duration(text: &str) -> Option<Duration> {
 /// The port type documents a system port of a test case may be of.
 const TMP_PORT_FILE: &str = "tmp_port.scxml";
 const WIRE_PORT_FILE: &str = "wire_port.scxml";
+const GROUP_PORT_FILE: &str = "group_port.scxml";
 const AC_PORT_FILE: &str = "ac_port.scxml";
 
 /// What a test case needs of the test system that runs it, as its documents state it.
@@ -524,7 +529,7 @@ fn needs_of(configuration: &str, components: &[&str]) -> Result<CaseNeeds, Strin
             Some(TMP_PORT_FILE) if needs.upper_tester.is_none() => {
                 needs.upper_tester = Some(id.to_string());
             }
-            Some(WIRE_PORT_FILE) => needs.links.push(id.to_string()),
+            Some(WIRE_PORT_FILE | GROUP_PORT_FILE) => needs.links.push(id.to_string()),
             // The adapter of the link holds it, and it asks nothing of the environment.
             Some(AC_PORT_FILE) => controls += 1,
             _ => {
@@ -822,7 +827,7 @@ pub fn check_cases(dir: &Path, structure: &Structure, ats: &AtsFile) -> CaseChec
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::structure::{ASP, CONFIGURATIONS, PURPOSE_FILES, TMP};
+    use crate::structure::{LinkKind, ASP, CONFIGURATIONS, PURPOSE_FILES, TMP};
 
     fn edit(base: &str, from: &str, to: &str) -> String {
         assert!(base.contains(from), "the text holds no {from:?}");
@@ -941,6 +946,12 @@ guard = "60s"
                 imports_of(&format!("ats/cases/{name}.scxml"), "test-configuration").unwrap(),
                 [format!("ats/configurations/{name}_configuration.scxml")]
             );
+            let configuration = format!("ats/configurations/{name}_configuration.scxml");
+            let ports = imports_of(&configuration, "test-port-type").unwrap();
+            let grouped = ports.iter().any(|port| port.ends_with(GROUP_PORT_FILE));
+            let lower = &execution.configuration.lower;
+            let on_group = lower.iter().any(|lt| lt.link == LinkKind::Multicast);
+            assert_eq!(grouped, on_group, "{id}: a group's batches have no length");
         }
         let refused = imports_of("ats/cases/none.scxml", "test-component").unwrap_err();
         assert!(refused.contains("is no document"), "{refused}");
@@ -965,7 +976,7 @@ guard = "60s"
             case_needs("TP-INIT-1").unwrap().parameters,
             ["X_LT_LOCATORS"]
         );
-        let refused = case_needs("TP-KA-1").unwrap_err();
+        let refused = case_needs("TP-KA-9").unwrap_err();
         assert!(refused.contains("holds no test case"), "{refused}");
     }
 
@@ -1182,8 +1193,8 @@ guard = "60s"
         let (_, structure) = committed();
         let check = |text: &str| check_ats(&structure, &AtsFile::parse(text).unwrap());
         refused(
-            &check(&edit(ONE_PURPOSE, r#"["TP-INIT-1"]"#, r#"["TP-INIT-9"]"#)),
-            "realises the purpose TP-INIT-9, which no purpose file states",
+            &check(&edit(ONE_PURPOSE, r#"["TP-INIT-1"]"#, r#"["TP-INIT-0"]"#)),
+            "realises the purpose TP-INIT-0, which no purpose file states",
         );
         refused(
             &check(&edit(
@@ -1277,8 +1288,11 @@ guard = "60s"
         assert_eq!(get("T_FSN_RES").value, "8");
         assert_eq!(get("T_BATCH_UNICAST").ty, "uint16");
         assert_eq!(get("T_BATCH_UNICAST").value, "1");
-        assert_eq!(get("T_LEASE").ty, "uint64", "no max is no upper bound");
-        assert_eq!(get("X_IUT_LEASE").ty, "uint64");
+        assert_eq!(get("T_LEASE").ty, "uint32");
+        assert_eq!(get("X_IUT_LEASE").ty, "uint32");
+        assert_eq!(get("X_TIMER_TOLERANCE_MS").ty, "uint16");
+        assert_eq!(get("T_FRAG_MAX").ty, "uint64", "no max is no upper bound");
+        assert_eq!(get("X_IUT_FRAG_MAX").ty, "uint64");
         assert_eq!(get("X_IUT_LOCATORS").ty, "string[255]");
         assert_eq!(get("X_IUT_LOCATORS").value, "");
         assert_eq!(get("X_TEST_METHOD").ty, "string[11]");

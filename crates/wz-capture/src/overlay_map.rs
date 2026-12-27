@@ -124,7 +124,7 @@ impl<K: Ord + Clone, V: Clone> OverlayMap<K, V> {
     }
 
     /// How many keys the map holds.
-    #[cfg(any(test, all(feature = "dissect", feature = "network-codecs")))]
+    #[cfg(any(test, feature = "network-codecs"))]
     pub(crate) fn len(&self) -> usize {
         let fresh = self
             .delta
@@ -161,7 +161,7 @@ impl<K: Ord + Clone, V: Clone> OverlayMap<K, V> {
     /// Keep the keys `keep` says yes to, in both layers. The shared layer is
     /// written in place when nothing else holds it and copied once when a copy
     /// does, so a reading that is alive still reads what it was given.
-    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+    #[cfg(feature = "network-codecs")]
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) {
         Arc::make_mut(&mut self.base).retain(|k, _| keep(k));
         self.delta.retain(|k, _| keep(k));
@@ -234,7 +234,7 @@ mod tests {
 
     /// `retain` keeps what a single map keeps, in either layer, and a copy taken
     /// before it still reads what it was given.
-    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+    #[cfg(feature = "network-codecs")]
     #[test]
     fn retain_keeps_what_a_single_map_keeps_and_spares_a_copy() {
         let mut overlay: OverlayMap<u32, u32> = OverlayMap::default();
@@ -316,7 +316,7 @@ mod tests {
     }
 
     /// What the writes of the test above left at `key` of a single map.
-    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+    #[cfg(feature = "network-codecs")]
     fn plain_sum(key: u32) -> u32 {
         (0..3000u32).filter(|step| (step * 7919) % 900 == key).sum()
     }

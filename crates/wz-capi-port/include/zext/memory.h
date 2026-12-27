@@ -60,10 +60,10 @@ extern "C" {
  * and by no size class.
  *
  * THE COUNTS. The program states how many of each object it holds at once.
- * The entity counts (gets and liveliness_gets) are per session and are
- * multiplied by sessions; the rest are for all sessions together. A
- * publisher, a querier, a subscriber, a queryable, a liveliness token, a
- * liveliness subscriber, a matching listener, a declaration watch and a
+ * The counts of gets and liveliness_gets are per session and are multiplied
+ * by sessions; the rest are for all sessions together. A publisher, a
+ * querier, a subscriber, a queryable, a liveliness token, a liveliness
+ * subscriber, a matching listener, a declaration watch and a
  * transport and a link events listener take no slot: the handle of one is
  * its session and its row in that session's table (a publisher's and a
  * querier's, its write filter's; a transport or a link events listener's,
@@ -75,14 +75,14 @@ extern "C" {
  * declared key expression take a slot: it is the program's own
  * z_owned_keyexpr_t, its text in its session's key arena and its declaration
  * a row MAX_DECLARED_KEYEXPRS bounds, so keyexprs is accepted with any value
- * and has no effect. A session's pending gets and liveliness gets are bounded
- * by the limits it opens under (MAX_PENDING_QUERIES,
- * MAX_PENDING_LIVELINESS_GETS): a count of
- * one of those left 0 takes its limit's bound, a count above the bound is
- * held to it, and a count left 0 whose limit holds no bound is refused. The
- * other counts are as stated, 0 being none, so a program that reserves its
- * own pools states the configs it opens from and the bytes of the payload
- * arena its payloads take. A count of an object the build has none of is not read.
+ * and has no effect. A session's pending gets, liveliness gets among them,
+ * are bounded by the one limit it opens under (MAX_PENDING_QUERIES), so gets
+ * and liveliness_gets are added up: a sum above the limit's bound is held to
+ * it, either count left 0 takes the bound for the two, and a count left 0
+ * whose limit holds no bound is refused. The other counts are as stated, 0
+ * being none, so a program that reserves its own pools states the configs it
+ * opens from and the bytes of the payload arena its payloads take. A count of
+ * an object the build has none of is not read.
  *
  * Since revision @abi-revision(pooled-cancellation-tokens): the cancellation
  * tokens (z_cancellation_token_new) lie in a pool of their own,
@@ -90,8 +90,7 @@ extern "C" {
  * until its last handle and the last get it was handed to let go. A program
  * whose struct_size ends before cancellation_tokens holds one for each get its
  * sessions hold pending (gets and liveliness_gets as they are read); the
- * build's pools hold HELD_SESSIONS times MAX_PENDING_QUERIES and
- * MAX_PENDING_LIVELINESS_GETS. The pool has no number of
+ * build's pools hold HELD_SESSIONS times MAX_PENDING_QUERIES. The pool has no number of
  * zext_object_pool_get_kind: its size class reports it.
  *
  * THE SIZE. The counts are a sized struct (SIZED STRUCTS, in zext.h): a
@@ -165,7 +164,7 @@ typedef struct zext_object_pool_counts_t {
   size_t encodings;
   /* Read only when struct_size holds them, 0 otherwise (THE SIZE). */
   size_t gets;
-  size_t liveliness_gets;
+  size_t liveliness_gets; /* added to gets (THE COUNTS) */
   size_t matching_listeners; /* as subscribers */
   size_t decl_watches; /* as subscribers */
   size_t transport_events_listeners; /* as subscribers */
@@ -302,16 +301,17 @@ ZEXT_API z_result_t ZEXT_CALL zext_object_pool_release(void);
  * drop closes the channel; once the handle is dropped it keeps nothing.
  *
  * THE RECEIVES null out, then move the oldest element into it: Z_OK. With
- * nothing held, try_recv answers Z_CHANNEL_NODATA at once; recv waits for an
- * element or the close until deadline, an absolute reading of the clock
- * z_clock_now reads, and answers Z_CHANNEL_NODATA once it has passed (to the
- * microsecond); a NULL deadline waits with no bound. An element held when the
- * call begins is taken even past the deadline. A closed channel with nothing
- * held answers Z_CHANNEL_DISCONNECTED. ZEXT_ERR_NULL for a NULL channel or out,
- * or a channel in its null state. recv is in the multi-threaded arm only: in
- * the single-threaded one nothing puts an element in while the program waits.
- * A wait on the thread that would deliver (a session's drive thread, a
- * callback) is answered only by its deadline or another thread's put.
+ * nothing held, try_recv answers Z_CHANNEL_NODATA at once. A closed channel
+ * with nothing held answers Z_CHANNEL_DISCONNECTED. ZEXT_ERR_NULL for a NULL
+ * channel or out, or a channel in its null state.
+ * @arm(multi-threaded)
+ * recv, with nothing held, waits for an element or the close until deadline, an
+ * absolute reading of the clock z_clock_now reads, and answers
+ * Z_CHANNEL_NODATA once it has passed (to the microsecond); a NULL deadline
+ * waits with no bound. An element held when the call begins is taken even past
+ * the deadline. A wait on the thread that would deliver (a session's drive
+ * thread, a callback) is answered only by its deadline or another thread's put.
+ * @arm-end
  *
  * NO HEAP. new_in takes its slots from the payload memory, the callback's
  * copy a slot and an object of the pool, and the receives, get_counts and
@@ -422,8 +422,7 @@ ZEXT_API bool ZEXT_CALL zext_channel_storage_held(const void *storage);
  * drop nulls the handle and drops the elements still held.
  *
  * Requires: the placed-channels capability; a query's channel also
- * Z_FEATURE_QUERYABLE, a reply's Z_FEATURE_QUERY, and recv
- * Z_FEATURE_MULTI_THREAD. */
+ * Z_FEATURE_QUERYABLE, and a reply's Z_FEATURE_QUERY. */
 ZEXT_API z_result_t ZEXT_CALL zext_channel_sample_storage_size(
     const zext_channel_options_t *options, size_t *out);
 ZEXT_API z_result_t ZEXT_CALL zext_channel_sample_new_in(
@@ -618,6 +617,13 @@ ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_release(void);
  * in transport.h), asked for anew by the next open; a session whose config names a region of its own
  * (zext_config_set_session_region) asks for none. zext_config_get_plan, in a
  * build with that capability, answers the block's bytes and alignment.
+ * The drop of a session gives its block back as it returns, so it reads the
+ * peer of each of its stream links to the end of its stream first: the sockets
+ * lie in the block, and one let go of with input unread is reset, which takes
+ * from the peer what it had not read. A peer that does not end its stream is
+ * waited for as the limit LINK_CLOSE_LINGER_US says (10 seconds by default);
+ * one that is another session of the thread that drops this one cannot end it
+ * meanwhile, so the drop takes that long.
  *
  * THE MEMORY is one of two. A region, the len bytes at base, on
  * ZEXT_MEMORY_ALIGN: one block lies in it at a time, and a block it has no
@@ -703,7 +709,9 @@ zext_memory_provide(zext_memory_area_t area, const zext_memory_t *memory);
  * guarantees (OPEN_COMMITTED_ROWS) as they are first used, and committed_bytes
  * counts what is committed now; it rises as the session uses more rows and
  * never falls while the session is open. Every other library commits the whole
- * at the open, and committed_bytes is total_bytes.
+ * at the open, and committed_bytes is total_bytes, but on Windows, where
+ * committed_bytes leaves out the bytes of the session's keys (KEY_ARENA_BYTES)
+ * that no key has reached yet.
  *
  * THE BOUNDS. bounded is false for a row past the address space, and then for
  * the report, whose total_bytes is 0.
@@ -784,8 +792,8 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * surface, in a library built with the advanced capability; the functions
  * that take lent bytes are present only in a build with the
  * advanced-lent-storage capability too, off by default as zenoh-pico has no
- * such function. Their types stand in every build, so every arm's program
- * compiles by one layout.
+ * such function. Their types stand in every build, so every program compiles
+ * by one layout.
  *
  * LENT BYTES. A program lends them in the storage member of the options it
  * hands zext_declare_advanced_publisher or zext_declare_advanced_subscriber.
@@ -996,8 +1004,8 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * their alignment or too few, or link_history with options that ask no
  * history; ZEXT_ERR_UNSUPPORTED for a longer ext with a member this build
  * lacks, a reserved byte of the gate set, or link_history in a build without
- * link-history-gate. The callback is consumed on every path once subscriber
- * and callback are not NULL.
+ * link-history-gate. The callback is consumed on every path, a NULL
+ * subscriber's too.
  * Requires: the advanced-lent-storage capability and
  * Z_FEATURE_ADVANCED_SUBSCRIPTION. */
 ZEXT_API z_result_t ZEXT_CALL zext_declare_advanced_subscriber(
@@ -1041,10 +1049,12 @@ ZEXT_API z_result_t ZEXT_CALL zext_advanced_subscriber_get_losses(
  * its record of the region in the region's first
  * ZEXT_SESSION_REGION_HEAD_BYTES (zero when the program first hands it) and
  * lays the arena after them. The region is the session's from the open until
- * the session and every entity of it are dropped; one open at a time holds
- * it. An open whose arena does not fit is refused with
- * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY before anything is bound or dialled, what it
- * asked recorded: a program sizes its region by an open that asks. */
+ * the session and every entity of it are dropped, and that drop waits for the
+ * peers of its links as one of a provided block does (ZEXT_MEMORY_SESSION
+ * above); one open at a time holds it. An open whose arena does not fit is
+ * refused with ZEXT_ERR_SYSTEM_OUT_OF_MEMORY before anything is bound or
+ * dialled, what it asked recorded: a program sizes its region by an open that
+ * asks. */
 #define ZEXT_SESSION_REGION_ALIGN ((size_t)16)
 #define ZEXT_SESSION_REGION_HEAD_BYTES ((size_t)64)
 
@@ -1091,10 +1101,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_session_region_get_state(
  * nothing. Present only in a build with the scout-storage capability and
  * Z_FEATURE_SCOUTING.
  *
- * zext_scout_storage_size answers, in out, the bytes a scout of config takes
- * under the limits its policies resolve to, as z_open resolves them: Z_OK;
- * ZEXT_ERR_NULL for a NULL config or out; the code z_open answers for a
- * config whose policies or limits the build refuses. out is 0 on each error.
+ * zext_scout_storage_size answers, in out, the bytes a scout of config takes:
+ * Z_OK; ZEXT_ERR_NULL for a NULL config or out, with 0 in out.
  * The config is read, not consumed. Ask the size at run time: the window is
  * the library's, and a later library may lay it out otherwise.
  *

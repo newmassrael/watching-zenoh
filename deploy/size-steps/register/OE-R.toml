@@ -1,0 +1,14 @@
+title = "a link's replay leaves as one frame"
+design = "docs/size/steps/open-engine-driven.md"
+section = "8.4"
+status = "branch"
+branch = "open-replay-frame-1225"
+change = "I2c7ca8a4f93d7fd7dfb3b9cc0cc3de2cf87dd7eb"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# About 1,094 instructions for each declaration after the first that a link's replay tells,
+# estimated of one send. Measured: not yet.
+estimate = [0, 300]
+# At 274fda8388 against its merge base 607d0a48d1, static RAM 0. No byte of any image moves.
+measured = ["nostd=+0", "api=+0", "pdef=+0", "ship=+0"]

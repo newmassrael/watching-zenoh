@@ -52,7 +52,7 @@ The other packages are adjudicated as PROSE and that is a stated limit, not
 an oversight: `libclang-dev` is needed wherever `bindgen` is in a closure a
 job builds, and that is two graphs now. In the `crates` workspace `bindgen` is
 a build dependency of `librocksdb-sys` (the storage engine under
-`wz-runtime-tokio`) and of `lwip-sys`; in the `xtask` workspace it is the
+`wz-runtime-tokio`) and of `lwip-sys`; in SCE's own workspace it is the
 `libxml` crate's. Until the SCE pin of R3009 it was also
 `sce-forge-runtime`'s own build script that reached it, which put it in every
 crate carrying a generated codec; that chain is gone, and the prose rows below
@@ -91,12 +91,12 @@ demand. Today that derivation yields exactly one, `libxml-2.0`, wanted by the
 R3009 — the graph is TWO graphs. The SCE pin that added the chain-membership
 predicate also took `sce-build` out of `sce-forge-runtime`'s build
 dependencies, so `libxml` left the `crates` workspace entirely and survives
-only in `xtask`, the codegen driver, which is a separate cargo workspace. An
+only in the generator `sce-build`, a package of SCE's own workspace. An
 arm that read `Cargo.toml` alone would have found no build script that
 probes anything and reported an EMPTY population, which is how it first read
 the pin; the derivation now reads every workspace this repository builds
-(`GRAPHS`), and a job reaches the probing crate by running `xtask`, not by
-`--workspace`.
+(`GRAPHS`), and a job reaches the probing crate by building the generator
+(`scripts/build-sce.sh`), not by `--workspace`.
 
 THE EXCESS HALF OF THE SAME DERIVATION. `libxml2-dev` used to be on every job
 because every job compiled `libxml`. It is now needed exactly where a job
@@ -192,7 +192,7 @@ for _codec_package in ("libsnappy-dev", "liblz4-dev", "libzstd-dev", "zlib1g-dev
           # Layer C1ef checks wz-runtime-tokio's `rocksdb` feature, so its job restores the engine.
           "each-feature",
           "capi-c-arms", "e2e-demo", "e2e-demo-pico",
-          "e2e-router-scale",
+          "e2e-router-scale", "upper-testers",
           # Layer C1bf clippies every member at its largest feature sets, which turns
           # on wz-runtime-tokio's `rocksdb`, so its job restores the engine.
           "allfeat-clippy"])
@@ -243,14 +243,14 @@ _add("valgrind", "Layers C1st and C1sp build the GNU/Linux C library a package h
 # HANDOFF). SCE has since dropped the build script's toolchain, and the
 # handoff is paid. What still consumes bindgen:
 # `librocksdb-sys` (the storage engine under `wz-runtime-tokio`), `lwip-sys`,
-# and, in the `xtask` workspace only, `libxml`. Measured with
+# and, in SCE's workspace only, `libxml`. Measured with
 # `cargo tree -e normal,build -i bindgen@<version> --workspace --all-features`
-# on each of the two `crates` versions and on `xtask`.
+# on each of the two `crates` versions and on SCE's.
 #
 # Item 861 -- WHO NEEDS IT, measured. The consumers are four crates in the
 # `crates` workspace (`librocksdb-sys`, `lwip-sys`, `zenoh-pico-sys`,
 # `io-uring`), which put 29 of its 66 members above one, plus `libxml` in the
-# `xtask` workspace and in SCE's own, so every job below builds something that
+# generator's part of SCE's workspace, so every job below builds something that
 # reaches a consumer EXCEPT the ones in BINDGEN_FREE (see that arm: one job
 # today, `validate-codegen`, shown by a recording run to compile nothing). The
 # rows are still adjudicated, not derived, because a job's compile set is
@@ -260,7 +260,7 @@ _add(
     "libclang-dev",
     "bindgen, reached through librocksdb-sys (wz-runtime-tokio's storage "
     "engine), lwip-sys, zenoh-pico-sys, io-uring, and the `libxml` crate in "
-    "the xtask workspace and in SCE's. Every job here builds a member above "
+    "SCE's workspace. Every job here builds a member above "
     "one of them; the exception is BINDGEN_FREE (item 861).",
     [
         "ci",
@@ -362,6 +362,7 @@ _add(
         "e2e-demo",
         "e2e-demo-pico",
         "e2e-router-scale",
+        "upper-testers",
         "dissect",
     ],
 )
@@ -444,6 +445,7 @@ _add(
         "e2e-demo",
         "e2e-demo-pico",
         "e2e-router-scale",
+        "upper-testers",
         "dissect",
     ],
 )
@@ -520,6 +522,7 @@ _add(
         "e2e-demo",
         "e2e-demo-pico",
         "e2e-router-scale",
+        "upper-testers",
         "dissect",
     ],
 )
@@ -623,7 +626,7 @@ _add(
      "feature-gates-peel-2",
      "transport-modes", "isolated-crates", "analyzer-docs", "capi-c-arms",
      "e2e-demo",
-     "e2e-demo-pico", "e2e-router-scale", "dissect", "defaults-off", "gate-provenance"],
+     "e2e-demo-pico", "e2e-router-scale", "upper-testers", "dissect", "defaults-off", "gate-provenance"],
 )
 _add(
     "cmake",
@@ -665,7 +668,7 @@ _add(
 # the other ten were getting the binary from the runner image.
 #
 # R3009 -- the probe left the `crates` workspace with the SCE pin, so the
-# derived reason now covers one job (`validate-codegen`, which builds `xtask`).
+# derived reason now covers the jobs that build the generator (`libxml2-dev`'s row).
 # The row still lists every job and that is deliberate: the tool is kept on all
 # of them as R311y865 decided, because two scripts and pico's TLS cmake arm read
 # `.pc` files with it and none of that is visible to a text census (see
@@ -673,7 +676,7 @@ _add(
 _add(
     "pkg-config",
     "the tool libxml's build script probes libxml-2.0 through (the SHORTFALL "
-    "arm derives that as the jobs that run `xtask`), and, on every job, the "
+    "arm derives that as the jobs that build the generator), and, on every job, the "
     "tool `install-mbedtls.sh` / `build-zenoh-pico-cli.sh` and pico's Mbed TLS "
     "cmake arm read `.pc` files with. Not derivable as excess; kept per "
     "R311y865.",
@@ -759,6 +762,7 @@ _add(
         "e2e-demo",
         "e2e-demo-pico",
         "e2e-router-scale",
+        "upper-testers",
         "dissect",
     ],
 )
@@ -807,23 +811,17 @@ _add("pkg-config", "kept on every job per R311y865 (see the row above); pico's M
 # R3009 -- this row used to list every job in the file, because every job
 # compiled that crate through the forge runtime's build script. The SCE pin of
 # that round dropped the XML toolchain from that build script, so `libxml` is in
-# the `xtask` workspace only, and the row names the one job that RUNS `xtask`
-# (Layer B2 builds it for the regen-diff gate). It is one job because that is
-# what the derivation finds, not because the list was cut: the SHORTFALL arm
+# the generator `sce-build` only, and the row names the jobs that build it. They
+# are what the derivation finds: the SHORTFALL arm
 # demands the package wherever a job reaches the probe and the EXCESS arm reds
 # wherever a job installs it without reaching it, so this row is checked from
-# both sides and a second job joins it the day it starts running `xtask`.
+# both sides and a job joins it the day it starts building the generator.
 _add(
     "libxml2-dev",
     "libxml's build script probes pkg-config for `libxml-2.0`, and `libxml` is "
-    "reached only through `sce-build`, which only the `xtask` codegen driver "
-    "depends on. DERIVED by the SHORTFALL and EXCESS arms.",
-    # R3016 -- Layer B2 moved to `codegen-verify`, and with it the `xtask` build
-    # this row exists for: the one job is now that one.
-    # 2026-11-14 -- `gate-provenance` builds a member of the `xtask` workspace
-    # too (the SHORTFALL arm found it once that job's packages moved into their
-    # own list), so it joins the row by the rule above.
-    ["codegen-verify", "gate-provenance"],
+    "reached only through `sce-build`, the generator that "
+    "`scripts/build-sce.sh` builds. DERIVED by the SHORTFALL and EXCESS arms.",
+    ["codegen-verify", "cross-mcu", "formal-models", "gate-provenance"],
 )
 _add(
     "protobuf-compiler",
@@ -1013,14 +1011,14 @@ CMAKE_INVOCATION = re.compile(
 #   * a script that offers `--list-members` is run with it, and the members it
 #     prints (minus any it marks `excluded`) are what it reaches. That is how a
 #     FILTERED enumeration is told apart from a full one:
-#     `nondefault-features-gate.sh` reads the same metadata and keeps 20 crates,
-#     neither of the two cmake consumers among them.
+#     `nondefault-members.sh` reads the same metadata and keeps the crates with a
+#     feature their default build leaves off.
 #   * any other reached text that lists `cargo metadata --no-deps` packages
 #     reaches EVERY member, which is what an unfiltered listing is.
 # A script that cannot answer is a FAIL (RuntimeError), not an empty set.
 LIST_MEMBERS_FLAG = "--list-members"
 # OFFERING the flag is parsing it. `nondefault-tests-gate.sh` CALLS
-# `nondefault-features-gate.sh --list-members`, and running the caller with the
+# `nondefault-members.sh --list-members`, and running the caller with the
 # flag would do whatever its own argument handling does with a stranger.
 OFFERS_LIST_MEMBERS = re.compile(r'==\s*"--list-members"')
 METADATA_LISTING = re.compile(r"cargo metadata[^\n]*--no-deps")
@@ -1125,11 +1123,14 @@ def code_only(text: str) -> str:
 # its selftest hands its own reader (`"cargo run --manifest-path
 # xtask/Cargo.toml -- regen"`). Reading those as calls joined every job that runs a
 # gate quoting `scripts/land.sh` in its prose to the landing queue's programs, and
-# through them to the `xtask` codegen build, so the shortfall arm demanded
-# `libxml2-dev` of jobs that build nothing of `xtask`. So a Python file is read
+# through them to the generator's build, so the shortfall arm demanded
+# `libxml2-dev` of jobs that build nothing of it. So a Python file is read
 # as the text it RUNS (`python_run_text`): its code, each string of one word as it
 # is written (an argument list's item, `"scripts/land.sh"`, `"wz-capi-c"`), and of
-# a string of several words only the commands it opens (`command_segments`).
+# a string of several words only the commands it opens (`command_segments`). A table
+# of paths the file only looks others up in runs none of them (`_compared_tables`):
+# `size_inputs.LEFT_OUT` names the scripts no image is built from, and each of them
+# was read as run by whatever job reads an image's inputs.
 SCRIPT_PATH = re.compile(r"scripts/([A-Za-z0-9_./-]+\.(?:sh|py))")
 _COMMAND_START = re.compile(r"(?:^|&&|\|\||[;|(\x60]|\$\()[ \t]*", re.M)
 # The programs whose calls this census reads (cargo, cmake, a script and what
@@ -1157,11 +1158,47 @@ def command_segments(text: str) -> list[str]:
     return got
 
 
+@functools.lru_cache(maxsize=None)
+def _constants_named_elsewhere() -> frozenset[str]:
+    """The constants a Python file below scripts/ reads of another: `module.NAME`, or a name an import takes."""
+    named: set[str] = set()
+    for path in sorted((ROOT / "scripts").rglob("*.py")):
+        text = code_only(path.read_text(encoding="utf-8", errors="replace"))
+        named.update(re.findall(r"\w\.([A-Z_][A-Z0-9_]*)\b", text))
+        for taken in re.findall(r"^[ \t]*from[ \t]+\S+[ \t]+import[ \t]+(\([^)]*\)|[^\n]*)", text, re.M):
+            named.update(re.findall(r"\w+", taken))
+    return frozenset(named)
+
+
+def _compared_tables(tree: ast.Module) -> list[ast.expr]:
+    """The literal tables of strings a module gives a constant's name and does nothing with but ask whether another
+    text is in one, or begins or ends with one. A name another file reads is none: what is done with it is not seen
+    here, and a table taken for run only keeps a package."""
+    tables: dict[str, list[ast.expr]] = {}
+    for node in tree.body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                and isinstance(node.value, (ast.Tuple, ast.List, ast.Set)) and node.value.elts
+                and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in node.value.elts)):
+            tables.setdefault(node.targets[0].id, []).append(node.value)
+    asked: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Compare):
+            asked.update(id(of) for op, of in zip(node.ops, node.comparators) if isinstance(op, (ast.In, ast.NotIn)))
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and node.func.attr in ("startswith", "endswith") and len(node.args) == 1):
+            asked.add(id(node.args[0]))
+    used = {node.id for node in ast.walk(tree)
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and id(node) not in asked}
+    looked_up = {node.id for node in ast.walk(tree) if id(node) in asked and isinstance(node, ast.Name)}
+    return [table for name, given in tables.items()
+            if name in looked_up and name not in used and name not in _constants_named_elsewhere() for table in given]
+
+
 def python_run_text(source: str) -> str:
     """What the Python file `source` runs, as text the arms read; see above.
 
-    Comments, bare string statements and every string inside a selftest's
-    function are blanked; a string of several words keeps only its commands, in
+    Comments, bare string statements, every string of a table only looked up in
+    (`_compared_tables`) and every string inside a selftest's function are blanked; a string of several words keeps only its commands, in
     the quotes it had. A file that does not parse is read as a shell file is,
     which can only keep a package.
     """
@@ -1194,6 +1231,7 @@ def python_run_text(source: str) -> str:
             visit(child, fixtures)
 
     visit(tree, False)
+    blank.update(id(entry) for table in _compared_tables(tree) for entry in table.elts)
     # (row, start col, end row, end col, replacement), in characters
     edits: list[tuple[int, int, int, int, str]] = []
     for node in strings:
@@ -1230,6 +1268,18 @@ def followed_scripts(name: str, source: str) -> list[str]:
     """The scripts the followed file `name` runs."""
     return SCRIPT_PATH.findall(run_text(name, source))
 
+@functools.lru_cache(maxsize=None)
+def script_run(rel: str) -> tuple[str, tuple[str, ...]] | None:
+    """What `scripts/<rel>` runs, as text, and the scripts that text names; None for no file.
+    Kept for the process: nearly every job of every workflow reaches the same scripts."""
+    path = ROOT / "scripts" / rel
+    if not path.is_file():
+        return None
+    body = run_text(rel, path.read_text())
+    return body, tuple(SCRIPT_PATH.findall(body))
+
+
+@functools.lru_cache(maxsize=None)
 def with_helpers(fn: str) -> str:
     """A layer's body plus every `run-ci.sh` helper it calls, transitively.
 
@@ -1339,13 +1389,13 @@ def job_reachable_text(path: Path | None = None) -> dict[str, str]:
             if rel in seen:
                 continue
             seen.add(rel)
-            path = ROOT / "scripts" / rel
-            if not path.is_file():
+            ran = script_run(rel)
+            if ran is None:
                 continue
-            body = run_text(rel, path.read_text())
+            body, named = ran
             parts.append(body)
             parts.append(resolved_members(body, rel))
-            pending.extend(SCRIPT_PATH.findall(body))
+            pending.extend(named)
         out[j] = "\n".join(parts)
     return out
 
@@ -1417,9 +1467,9 @@ PKG_CONFIG_TOOL = "pkg-config"
 
 #
 # R3009 -- EVERY workspace this repository builds, not only `crates`. The
-# codegen driver `xtask` is a workspace of its own (its `sce-build` dependency
-# links libxml2, and keeping it out of `crates` is what lets a plain build of
-# the wz stack need no libxml2), so a derivation that read `Cargo.toml`
+# generator `sce-build` is a package of SCE's workspace (it links libxml2, and
+# keeping it out of `crates` is what lets a plain build of the wz stack need no
+# libxml2), so a derivation that read `Cargo.toml`
 # alone saw the SCE pin remove the one probing crate from its graph and then
 # saw nothing at all. `cargo_workspaces` is where the list is written.
 GRAPHS = cargo_workspaces.MANIFESTS
@@ -1435,6 +1485,7 @@ def _metadata(graph: str = "crates") -> dict:
     return cargo_workspaces.metadata(graph)
 
 
+@functools.lru_cache(maxsize=None)
 def probed_by_graph() -> dict[str, dict[str, set[str]]]:
     """workspace -> pkg-config module -> the crates whose build scripts ask for it.
 
@@ -1724,9 +1775,9 @@ DERIVED_NATIVE: frozenset[str] = frozenset(MODULE_APT.values())
 
 
 # How a job reaches a workspace that is not `crates`: by cargo-building it by
-# manifest path. A bare mention is NOT reach -- the gates this census runs
-# quote `xtask` in their own docstrings, so a substring test made the job that
-# hosts them look like it ran the codegen driver, which is a false "needed" and
+# manifest path, or through the one script that builds it. A bare mention is NOT
+# reach -- the gates this census runs quote `xtask` in their own docstrings, so a
+# substring test made the job that hosts them look like it ran the codegen driver, which is a false "needed" and
 # would have hidden the excess it exists to find. The `crates` workspace keeps
 # the member-name test below because `--workspace` and `-p <member>` have no
 # single invocation shape.
@@ -1735,6 +1786,14 @@ GRAPH_INVOCATION: dict[str, re.Pattern[str]] = {
         r"cargo\s+(?:run|build|test|check|clippy)\b[^\n]*"
         r"--manifest-path\s+xtask/Cargo\.toml"
     ),
+    # Only `scripts/build-sce.sh` builds a package of SCE's workspace, and
+    # `sce_codegen_ensure` and `sce_codegen_take` are the doors that run it. A CALL begins its line: the
+    # library that defines the doors is sourced by lanes that never ask for the
+    # generator, and its definitions, its own call of the script and one door's
+    # call of the other, whose label is a variable, do not.
+    "sce": re.compile(
+        r"^\s*(?:(?:-\s+)?run:\s*)?"
+        r"(?:sce_codegen_(?:ensure\s+\"[A-Za-z]|take\s+[a-z])|bash\s+scripts/build-sce\.sh\b)", re.M),
 }
 
 
@@ -1753,6 +1812,7 @@ def _builds_member(text: str, graph: str, members: set[str]) -> bool:
     return any(m in text for m in members)
 
 
+@functools.lru_cache(maxsize=None)
 def native_need() -> dict[tuple[str, str], dict[str, str]]:
     """(workflow, job) -> {package -> the evidence that the job needs it}.
 
@@ -1761,7 +1821,12 @@ def native_need() -> dict[tuple[str, str], dict[str, str]]:
     job needs none of them. Derived from the resolved graphs and from what the
     job runs, never from a list of jobs.
     """
-    probed_graphs = probed_by_graph()
+    probes = [
+        (graph, module, crates, pkg, members_reaching(crates, graph))
+        for graph, modules in sorted(probed_by_graph().items())
+        for module, crates in sorted(modules.items())
+        if (pkg := MODULE_APT.get(module)) is not None
+    ]
     workflows = sorted(WORKFLOWS.glob("*.yml"))
     need: dict[tuple[str, str], dict[str, str]] = {}
     for wf in workflows:
@@ -1769,16 +1834,11 @@ def native_need() -> dict[tuple[str, str], dict[str, str]]:
         for job in sorted(linux_jobs(wf)):
             text = reach.get(job, "")
             row: dict[str, str] = {}
-            for graph, modules in sorted(probed_graphs.items()):
-                for module, crates in sorted(modules.items()):
-                    pkg = MODULE_APT.get(module)
-                    if pkg is None:
-                        continue
-                    members = members_reaching(crates, graph)
-                    if _builds_member(text, graph, members):
-                        why = f"builds a member of `{graph}` reaching {'/'.join(sorted(crates))}"
-                        row.setdefault(pkg, why)
-                        row.setdefault(PKG_CONFIG_TOOL, f"the tool the `{module}` probe runs ({why})")
+            for graph, module, crates, pkg, members in probes:
+                if _builds_member(text, graph, members):
+                    why = f"builds a member of `{graph}` reaching {'/'.join(sorted(crates))}"
+                    row.setdefault(pkg, why)
+                    row.setdefault(PKG_CONFIG_TOOL, f"the tool the `{module}` probe runs ({why})")
             need[(wf.name, job)] = row
     return need
 
@@ -1870,7 +1930,7 @@ def excess() -> list[str]:
 # workspace run it (`librocksdb-sys`, `lwip-sys`, `zenoh-pico-sys`, `io-uring`),
 # which puts 29 of its 66 members -- the `wz` facade, `wz-runtime-tokio` and
 # `wz-integration-tests` among them -- above a consumer, besides `libxml` in the
-# `xtask` workspace and in SCE's own. So the item's premise, "only two jobs
+# generator's part of SCE's workspace. So the item's premise, "only two jobs
 # consume bindgen", did not survive measuring: nearly every job builds a member
 # that reaches one, and the packages stayed on 19 of 20 jobs because they are
 # needed there.
@@ -1893,7 +1953,7 @@ def excess() -> list[str]:
 # what can be checked statically: the SET of layers it runs (a lane added to the
 # job re-opens the question by name, not by count), no compiling `cargo` line in
 # the job's own steps, in those layers' shell bodies or in the shell scripts they
-# call, and no `build-sce.sh` / `xtask` reach. What the static half cannot see is
+# call, and no `build-sce.sh` reach. What the static half cannot see is
 # a PYTHON gate that spawns a compile; that is the limit, and the measure mode is
 # what a reader re-runs when a layer's gates change.
 #
@@ -1911,9 +1971,7 @@ COMPILE_VERB = re.compile(
 )
 
 # What reaches a bindgen consumer without naming a crate.
-SCE_OR_XTASK_REACH = re.compile(
-    r"build-sce\.sh|sce_codegen_ensure|--manifest-path\s+xtask/Cargo\.toml"
-)
+SCE_REACH = re.compile(r"build-sce\.sh|sce_codegen_(?:ensure|take)")
 
 
 class BindgenFree(NamedTuple):
@@ -2034,10 +2092,10 @@ def bindgen_free_findings(
                         f"measured to compile nothing; re-measure, then drop the "
                         f"row or exempt the script with a reason."
                     )
-                if SCE_OR_XTASK_REACH.search(line):
+                if SCE_REACH.search(line):
                     findings.append(
                         f"{origin} of BINDGEN_FREE job `{job}` reaches the SCE "
-                        f"codegen build or `xtask`, whose `libxml` is a bindgen "
+                        f"codegen build, whose `libxml` is a bindgen "
                         f"consumer: `{line.strip()[:110]}`."
                     )
     return findings
@@ -2184,6 +2242,8 @@ def measure_bindgen_free(job: str) -> int:
 
 def selftest() -> int:
     """Drive `bindgen_free_findings` and `COMPILE_VERB` over fixtures, both ways."""
+    from unittest import mock
+
     failures: list[str] = []
 
     def expect(label: str, got: list[str], needle: str | None) -> None:
@@ -2291,6 +2351,20 @@ def selftest() -> int:
     got = sorted(followed_scripts("lib/x.py", py))
     if got != ["argv.sh", "built.sh", "chained.sh", "lib/cmd.py"]:
         failures.append(f"a Python file's calls read as {got!r}")
+    # Red if a path is followed for being compared with, or if one is lost that is handed on: run, or read by another file.
+    table = 'SKIPPED_HERE = ("scripts/a.sh",\n                "scripts/b.sh")\n'
+    for said, use, want in (
+            ("only looked up in", "def f(p):\n    return p not in SKIPPED_HERE and not p.startswith(SKIPPED_HERE)\n", []),
+            ("run too", "def f(p):\n    return p in SKIPPED_HERE or subprocess.run(SKIPPED_HERE)\n", ["a.sh", "b.sh"]),
+            ("looked up in by nothing", "", ["a.sh", "b.sh"])):
+        got = sorted(followed_scripts("lib/x.py", table + use))
+        if got != want:
+            failures.append(f"a table {said} reads as {got!r}")
+    with mock.patch.dict(globals(), _constants_named_elsewhere=lambda: frozenset({"SKIPPED_HERE"})):
+        if followed_scripts("lib/x.py", table + "def f(p):\n    return p in SKIPPED_HERE\n") != ["a.sh", "b.sh"]:
+            failures.append("a table whose name another file reads is not followed")
+    if "HOSTED_WORKFLOWS" not in _constants_named_elsewhere():
+        failures.append("the constants one file reads of another are not found")
     if followed_scripts("lib/broken.py", "def (:\n  run scripts/kept.sh\n") != ["kept.sh"]:
         failures.append("a Python file that does not parse was not read whole")
     if followed_scripts("x.sh", "# scripts/no.sh\necho scripts/yes.sh\n") != ["yes.sh"]:
@@ -2309,9 +2383,23 @@ def selftest() -> int:
     )
     if GRAPH_INVOCATION["xtask"].search(ran):
         failures.append(f"a selftest's fixture read as an xtask build: {ran!r}")
+    # A lane that sources the library defining the door is not one that asks for the generator.
+    for text, builds in [
+        ('    sce_codegen_ensure "Layer B"\n', True),
+        ("        run: bash scripts/build-sce.sh\n", True),
+        ("sce_codegen_take regen-codegen || exit 1\n", True),
+        ("sce_codegen_ensure() {\n", False),
+        ("sce_codegen_take() {\n", False),
+        ('    sce_codegen_ensure "$label" || {\n', False),
+        ("    if ! (set -o pipefail; bash scripts/build-sce.sh 2>&1); then\n", False),
+        ('    echo "  run: bash scripts/build-sce.sh" >&2\n', False),
+    ]:
+        if _builds_member(text, "sce", {"sce-build"}) is not builds:
+            failures.append(f"a build of the generator is read as {not builds} from {text!r}")
     if any(m in ran for m in ("wz-said", "wz-noted", "wz-echo")) or not all(
             m in ran for m in ("wz-argv", "wz-cmd")):
         failures.append(f"a Python file's members read as {ran!r}")
+    failures += _selftest_reach()
     failures += _selftest_recorder()
     if failures:
         for f in failures:
@@ -2323,6 +2411,40 @@ def selftest() -> int:
           "the measurement's cargo lets only an exempt script compile; a Python file "
           "reaches the scripts it runs, not those its prose names")
     return 0
+
+
+def _selftest_reach() -> list[str]:
+    """Two jobs that run one script each hold what it and what it names run, and it is read once."""
+    import tempfile
+    from unittest import mock
+
+    read: list[str] = []
+
+    def reads(name: str, source: str) -> str:
+        read.append(name)
+        return run_text_was(name, source)
+
+    run_text_was = run_text
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "scripts" / "lib").mkdir(parents=True)
+        (root / "scripts" / "one.sh").write_text("bash scripts/lib/two.sh\nbash scripts/gone.sh\n")
+        (root / "scripts" / "lib" / "two.sh").write_text("echo two-ran\n")
+        workflow = root / "w.yml"
+        workflow.write_text("jobs:\n  a:\n    - run: bash scripts/one.sh\n  b:\n    - run: bash scripts/one.sh\n"
+                            "  c:\n    - run: echo alone\n")
+        script_run.cache_clear()
+        try:
+            with mock.patch.dict(globals(), ROOT=root, run_text=reads):
+                got = job_reachable_text(workflow)
+        finally:
+            script_run.cache_clear()
+    failures = []
+    if [j for j, text in sorted(got.items()) if "two-ran" in text] != ["a", "b"]:
+        failures.append(f"the jobs that reach a script through another read as {got!r}")
+    if sorted(read) != ["lib/two.sh", "one.sh"]:
+        failures.append(f"the scripts two jobs reach were read as {read!r}, wanted each once")
+    return failures
 
 
 def _selftest_recorder() -> list[str]:

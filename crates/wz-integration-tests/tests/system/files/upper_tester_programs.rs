@@ -12,7 +12,7 @@ use wz_conformance_suite::upper::UpperTesterFile;
 /// Every upper tester of the suite's file is built, and what is printed of it names a program.
 // wz-proves: none -- grades the build of the suite's upper testers: no wz node runs
 #[test]
-#[ignore = "builds every upper tester, above upstream's libraries too; run by run-ci Layer C1cc"]
+#[ignore = "builds every upper tester, above upstream's libraries too; run by run-ci Layer C1ut"]
 fn one_call_builds_every_upper_tester_and_says_where_it_is() {
     let file = UpperTesterFile::committed().expect("the suite's file of the upper testers");
     let mut out = Vec::new();

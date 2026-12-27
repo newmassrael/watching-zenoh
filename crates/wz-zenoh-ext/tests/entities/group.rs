@@ -25,9 +25,13 @@ use std::{sync::Arc, time::Duration};
 
 use futures::executor::block_on;
 use wz_host_test_support::seeds::each_seed;
+use wz_session_core::{
+    group_membership::{encode_member, encode_net_event, GroupNetEvent, Member as Record},
+    group_view::{event_keyexpr, member_keyexpr},
+};
 use zenoh::{
     test_support::{Node, World},
-    Session,
+    Session, Wait,
 };
 use zenoh_ext::group::{Group, GroupEvent, Member};
 
@@ -163,5 +167,42 @@ fn a_member_or_a_group_named_by_a_wildcard_is_refused_in_upstreams_words() {
         let control =
             block_on(Group::join(session, "lab/group/ids", member)).expect("CONTROL: joins");
         assert_eq!(control.local_member_id(), "lab/member");
+    });
+}
+
+/// A member heard of by its beacon alone is asked for its record, and every answer to that one key
+/// reaches the view, not the newest of them. The CONTROL is the member alone in its view before the
+/// beacon. Turned red by a question that lets its answers be consolidated: the view stays at two.
+#[test]
+fn every_answer_to_a_question_for_a_member_reaches_the_view() {
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let [first, second] = pair(&world);
+        let group = "lab/group/answers";
+        let a = joined(&first, group, "a");
+        let key = member_keyexpr(group, "ghost");
+        let answered = key.clone();
+        let _records = second
+            .declare_queryable(key)
+            .callback(move |query| {
+                for mid in ["m1", "m2"] {
+                    let record = Record::new(mid).lease(LEASE);
+                    query
+                        .reply(answered.as_str(), encode_member(&record))
+                        .wait()
+                        .expect("a record is answered");
+                }
+            })
+            .wait()
+            .expect("a queryable is declared");
+        world.turns_to_rest();
+        assert_eq!(ids(&a), ["a"], "CONTROL: a member alone");
+        let beacon = encode_net_event(&GroupNetEvent::KeepAlive("ghost".into()));
+        second
+            .put(event_keyexpr(group), beacon)
+            .wait()
+            .expect("the beacon is sent");
+        turns_until_size(&world, &a, 3);
+        assert_eq!(ids(&a), ["a", "m1", "m2"]);
     });
 }

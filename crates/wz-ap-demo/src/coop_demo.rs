@@ -17,11 +17,15 @@
 //! What the arguments ask that this run does not carry is refused by its flag before the session
 //! opens ([`CoopRun::refused`]); each refusal is a debt of docs/design/tokio-engine-exit.md, T9.
 
+use std::any::Any;
 use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wz::ext::declaration_watch::{DeclarationEvent, DeclarationKind, DeclarationWatch};
+use wz::runtime_tokio::declaration_aggregation::DeclarationAggregation;
+#[cfg(feature = "zenoh-config")]
+use wz::runtime_tokio::region_partition::SouthPartition;
 use wz::zenoh_family::zenoh;
 use zenoh::internal::runtime::ZRuntime;
 use zenoh::session::ZenohId;
@@ -30,6 +34,8 @@ use zenoh::{Config, Session, Wait};
 use crate::advanced_lines::{self, SubscriberAsked};
 #[cfg(feature = "advanced")]
 use crate::args::AdvancedPublishSpec;
+#[cfg(feature = "group")]
+use crate::args::GroupJoinSpec;
 use crate::args::{
     DeclareEmitSpec, LivelinessGetSpec, NodeTimestamping, PublisherSpec, PushOperation,
     QueryEmitSpec, QueryRoleSpec, QueryableReply, QueryableSpec, RemoteLogSpec, ReplyConsumerSpec,
@@ -110,22 +116,14 @@ impl CoopRun {
     /// either a door of the tokio session the zenoh API has no counterpart of, or one the
     /// cooperative engine does not run yet.
     pub(crate) fn refused(&self) -> Vec<&'static str> {
-        let mut refused = role_refused(&self.role);
-        if let Some(publisher) = &self.publisher {
-            refused.extend(publisher_refused(publisher));
+        let mut refused = self
+            .publisher
+            .as_ref()
+            .map(publisher_refused)
+            .unwrap_or_default();
+        if !tuning_is_carried(&self.tuning) {
+            refused.push(TUNING_NOT_CARRIED);
         }
-        let mut refuse = |asked: bool, flag: &'static str| {
-            if asked {
-                refused.push(flag);
-            }
-        };
-        let declare = &self.declare;
-        refuse(
-            !declare.aggregation.is_empty(),
-            "--aggregation-subscribers/--aggregation-publishers",
-        );
-        refuse(declare.group_join.is_some(), "--group-join");
-        refuse(!tuning_is_carried(&self.tuning), TUNING_NOT_CARRIED);
         refused
     }
 }
@@ -139,27 +137,6 @@ fn publisher_refused(publisher: &PublisherSpec) -> Vec<&'static str> {
     }
     if publisher.batch {
         refused.push("--batch");
-    }
-    refused
-}
-
-/// The flags of `role` the run does not carry, in the order the run reads them: the region
-/// partition of the tokio run.
-fn role_refused(role: &Role) -> Vec<&'static str> {
-    let mut refused = Vec::new();
-    let mut refuse = |asked: bool, flag: &'static str| {
-        if asked {
-            refused.push(flag);
-        }
-    };
-    if let Role::Initiator {
-        south_partition, ..
-    } = role
-    {
-        refuse(
-            *south_partition != wz::runtime_tokio::region_partition::SouthPartition::Auto,
-            "--gateway-south",
-        );
     }
     refused
 }
@@ -302,43 +279,25 @@ pub(crate) struct ConnectPhase {
     pub(crate) timeout: Option<wz::runtime_tokio::startup_phase::PhaseBudget>,
 }
 
+/// The value of a `retry` key that states the schedule `retry`.
+pub(crate) fn retry_json(retry: wz::runtime_tokio::retry_period::RetryPolicy) -> String {
+    format!(
+        "{{ period_init_ms: {}, period_max_ms: {}, period_increase_factor: {:?} }}",
+        retry.period_init_ms, retry.period_max_ms, retry.period_increase_factor
+    )
+}
+
 impl ConnectPhase {
     pub(crate) fn members(&self) -> Vec<(&'static str, String)> {
         let mut members = Vec::new();
         if let Some(retry) = self.retry {
-            members.push((
-                "connect/retry",
-                format!(
-                    "{{ period_init_ms: {}, period_max_ms: {}, period_increase_factor: {:?} }}",
-                    retry.period_init_ms, retry.period_max_ms, retry.period_increase_factor
-                ),
-            ));
+            members.push(("connect/retry", retry_json(retry)));
         }
         if let Some(timeout) = self.timeout {
             members.push(("connect/timeout_ms", timeout.as_ms().to_string()));
         }
         members
     }
-}
-
-/// Whether `features`, as `zenoh::FEATURES` lists them, run the sessions on the cooperative
-/// engine: it is on and the tokio one is not, the one form in which the zenoh crate opens on it
-/// (its `build.rs`, `select_engine`).
-fn runs_the_cooperative_engine(features: &str) -> bool {
-    let on = |feature: &str| features.split_whitespace().any(|word| word == feature);
-    on("zenoh/engine-coop") && !on("zenoh/engine-tokio")
-}
-
-/// Why a run asked of the cooperative engine is refused by this build: its zenoh crate runs the
-/// tokio engine, which another feature turned on beside the cooperative one.
-pub(crate) fn tokio_engine_refusal() -> Option<String> {
-    (!runs_the_cooperative_engine(zenoh::FEATURES)).then(|| {
-        format!(
-            "this build runs the zenoh API on the tokio engine (zenoh::FEATURES ={}); \
-             the cooperative run refuses it",
-            zenoh::FEATURES
-        )
-    })
 }
 
 /// The endpoints a session of the run opens with: the one it listens on, or those it dials.
@@ -388,14 +347,25 @@ impl<'a> DialTransport<'a> {
         if let Some(namespace) = self.namespace {
             members.push(("namespace", json_text(namespace)));
         }
-        members.push(("transport/unicast/qos/enabled", self.qos.to_string()));
-        members.push(("transport/unicast/lowlatency", self.lowlatency.to_string()));
-        members.push((
-            "transport/unicast/compression/enabled",
-            self.compression.to_string(),
-        ));
+        members.extend(mode_members(self.qos, self.lowlatency, self.compression));
         members
     }
+}
+
+/// The members that state the transport modes and the compression a handshake offers.
+pub(crate) fn mode_members(
+    qos: bool,
+    lowlatency: bool,
+    compression: bool,
+) -> [(&'static str, String); 3] {
+    [
+        ("transport/unicast/qos/enabled", qos.to_string()),
+        ("transport/unicast/lowlatency", lowlatency.to_string()),
+        (
+            "transport/unicast/compression/enabled",
+            compression.to_string(),
+        ),
+    ]
 }
 
 /// The certificate material the arguments name, as upstream's one `transport/link/tls` block
@@ -490,6 +460,46 @@ impl<'a> LinkMaterial<'a> {
     }
 }
 
+/// The certificate material the arguments of a mesh node name, as the members of the one block
+/// ([`LinkMaterial`]): a node listens and dials, so it holds both halves, and `--tls-mtls` asks the
+/// clients of its listeners for a certificate, verified against `--tls-ca` (upstream's
+/// `enable_mtls` with `root_ca_certificate`). Refused where a flag and its QUIC twin name two files,
+/// and for `--tls-mtls` with no root to verify against.
+pub(crate) fn mesh_material(args: &[String]) -> io::Result<Vec<(&'static str, String)>> {
+    let named = |flag: &str| crate::args::parse_pair(args, flag);
+    let (tls_ca, quic_ca) = (named("--tls-ca"), named("--quic-ca"));
+    let (tls_cert, quic_cert) = (named("--tls-cert"), named("--quic-cert"));
+    let (tls_key, quic_key) = (named("--tls-key"), named("--quic-key"));
+    let (cert, key) = (named("--tls-connect-cert"), named("--tls-connect-key"));
+    let material = LinkMaterial {
+        root_ca_certificate: one_of(
+            ("--tls-ca", tls_ca.as_deref()),
+            ("--quic-ca", quic_ca.as_deref()),
+        )?,
+        listen_certificate: one_of(
+            ("--tls-cert", tls_cert.as_deref()),
+            ("--quic-cert", quic_cert.as_deref()),
+        )?,
+        listen_private_key: one_of(
+            ("--tls-key", tls_key.as_deref()),
+            ("--quic-key", quic_key.as_deref()),
+        )?,
+        connect_certificate: cert.as_deref(),
+        connect_private_key: key.as_deref(),
+    };
+    let mut members = material.members();
+    if args.iter().any(|arg| arg == "--tls-mtls") {
+        if material.root_ca_certificate.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "--tls-mtls requires --tls-ca, the root a client's certificate is verified against",
+            ));
+        }
+        members.push(("transport/link/tls/enable_mtls", "true".to_owned()));
+    }
+    Ok(members)
+}
+
 /// The file a TLS flag and its QUIC twin name together: either one, or both naming the same file.
 fn one_of<'a>(
     tls: (&'static str, Option<&'a str>),
@@ -541,8 +551,9 @@ pub(crate) fn json_list(texts: &[&str]) -> String {
 }
 
 /// What a run's role asks of its session beside its endpoints: what a dialler asks of its
-/// transport, the certificate material named, whether the session offers shared memory, and the
-/// socket it answers Scouts on and the node it looks up.
+/// transport, the certificate material named, whether the session offers shared memory, the
+/// socket it answers Scouts on and the node it looks up, how a dialler keeps its south apart, and
+/// the aggregates its entities are declared under.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct RoleAsks<'a> {
     dial: Option<DialTransport<'a>>,
@@ -550,6 +561,11 @@ struct RoleAsks<'a> {
     shared_memory: bool,
     answers: Option<&'a ScoutSocketArgs>,
     lookup: Option<&'a Lookup>,
+    /// The partition `--gateway-south` stated. A build without `zenoh-config` has no reader of
+    /// it and refuses the flag.
+    #[cfg(feature = "zenoh-config")]
+    south: Option<&'a SouthPartition>,
+    aggregation: Option<&'a DeclarationAggregation>,
 }
 
 impl<'a> RoleAsks<'a> {
@@ -567,6 +583,9 @@ impl<'a> RoleAsks<'a> {
             shared_memory: *shm,
             answers,
             lookup,
+            #[cfg(feature = "zenoh-config")]
+            south: south_of(role),
+            aggregation: None,
         })
     }
 
@@ -581,8 +600,53 @@ impl<'a> RoleAsks<'a> {
             self.shared_memory.to_string(),
         ));
         members.extend(scouting_members(self.answers, self.lookup));
+        #[cfg(feature = "zenoh-config")]
+        if let Some(south) = self.south {
+            members.push(south_member(south));
+        }
+        if let Some(aggregation) = self.aggregation {
+            members.extend(aggregation_members(aggregation));
+        }
         members
     }
+}
+
+/// The member that states `south`: the `gateway` block, which upstream's configuration reads
+/// whole, having no key below it.
+#[cfg(feature = "zenoh-config")]
+pub(crate) fn south_member(south: &SouthPartition) -> (&'static str, String) {
+    let south = wz::runtime_tokio::zenoh_config::gateway_south_json(south);
+    ("gateway", format!("{{ south: {south} }}"))
+}
+
+/// The partition of a dialler that states one; the preset `auto`, the key's default, is stated by
+/// nobody.
+#[cfg(feature = "zenoh-config")]
+fn south_of(role: &Role) -> Option<&SouthPartition> {
+    match role {
+        Role::Initiator {
+            south_partition, ..
+        } if *south_partition != SouthPartition::Auto => Some(south_partition),
+        _ => None,
+    }
+}
+
+/// The members of the configuration that state `aggregation`: the list of each side that names a
+/// key.
+pub(crate) fn aggregation_members(
+    aggregation: &DeclarationAggregation,
+) -> Vec<(&'static str, String)> {
+    [
+        ("aggregation/subscribers", aggregation.subscribers()),
+        ("aggregation/publishers", aggregation.publishers()),
+    ]
+    .into_iter()
+    .filter(|(_, keys)| !keys.is_empty())
+    .map(|(member, keys)| {
+        let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+        (member, json_list(&keys))
+    })
+    .collect()
 }
 
 /// The scouting a session of the run states. It looks for nobody but where `lookup` says, being
@@ -608,6 +672,13 @@ fn scouting_members(
             members.push(("zext/policies/lookup-after-loss", json_text("on")));
         }
     }
+    members.extend(scout_socket_members(socket));
+    members
+}
+
+/// The members that state the group, the interface and the hop limit `socket` names.
+pub(crate) fn scout_socket_members(socket: &ScoutSocketArgs) -> Vec<(&'static str, String)> {
+    let mut members = Vec::new();
     if let Some(address) = socket.address {
         members.push((
             "scouting/multicast/address",
@@ -735,11 +806,129 @@ async fn reached(session: &Session) -> bool {
     true
 }
 
+/// The locators `session`'s ports got.
+pub(crate) fn locators_of(session: &Session) -> Vec<String> {
+    let locators = session.info().locators().wait();
+    locators.iter().map(ToString::to_string).collect()
+}
+
+/// Run `declare`, then hand `say` the `lines` that name where `session` listens. The open takes dials
+/// already, and who waits for those lines dials and asks at once: said any earlier, a message of
+/// theirs could reach the session before what it is meant for.
+pub(crate) fn declared_then_listening<T>(
+    session: &Session,
+    declare: impl FnOnce() -> io::Result<T>,
+    lines: impl FnOnce(&[String]) -> Vec<String>,
+    say: impl Fn(&str),
+) -> io::Result<T> {
+    let declared = declare()?;
+    for line in lines(&locators_of(session)) {
+        say(&line);
+    }
+    Ok(declared)
+}
+
+/// What the run declares before it says where it listens.
+struct Standing {
+    /// The entities, held until the run ends.
+    _held: Vec<Box<dyn Any + Send>>,
+    /// The tasks that act on them, ended with the run.
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+/// Declare on `session` the entities the arguments ask for; what the run publishes and asks starts
+/// after them.
+fn declare_entities(
+    session: &Arc<Session>,
+    key: Option<&str>,
+    queryable: Option<QueryableSpec>,
+    declare: &DeclareEmitSpec,
+    publisher: Option<&PublisherSpec>,
+    remote_log: &RemoteLogSpec,
+) -> io::Result<Standing> {
+    // The observers before the session's own entities, as the tokio run installs its own before it
+    // declares anything.
+    let mut held: Vec<Box<dyn Any + Send>> =
+        vec![Box::new(declare_observers(session, remote_log)?)];
+    let mut tasks = Vec::new();
+    if let Some(filter) = key {
+        held.push(Box::new(declare_subscriber(session, filter)?));
+    }
+    if let Some(spec) = queryable {
+        held.push(Box::new(declare_queryable(session, spec)?));
+    }
+    if let Some(keyexpr) = declare.token_keyexpr.as_deref() {
+        held.push(Box::new(declare_token(session, keyexpr)));
+    }
+    let mut late_trigger = None;
+    if let Some(filter) = &declare.liveliness_subscriber_on_sample {
+        if !declare.liveliness_subscriber_keyexpr.is_empty() {
+            let (trigger, triggered) = tokio::sync::oneshot::channel();
+            tasks.push(ZRuntime::Application.spawn(late_liveliness(
+                session.clone(),
+                filter.clone(),
+                triggered,
+            )));
+            late_trigger = Some(LateTrigger::new(filter.clone(), trigger));
+        }
+    }
+    for (slot, filter) in declare.liveliness_subscriber_keyexpr.iter().enumerate() {
+        held.push(Box::new(declare_liveliness_subscriber(
+            session,
+            filter,
+            declare.liveliness_subscriber_history,
+            slot.to_string(),
+            // The first subscriber alone arms the late one: the flag names one more subscriber.
+            late_trigger.take(),
+        )?));
+    }
+    if let Some(spec) = publisher.filter(|spec| spec.matching_log || spec.matching_poll) {
+        let matching = declare_matching_publisher(session, &spec.keyexpr, spec.matching_log)?;
+        if spec.matching_poll {
+            let watched = matching.0.clone();
+            tasks.push(ZRuntime::Application.spawn(poll_matching(session.clone(), watched)));
+        }
+        held.push(Box::new(matching));
+    }
+    if let Some(keyexpr) = declare.querier_matching_log_keyexpr.as_deref() {
+        held.push(Box::new(declare_matching_querier(
+            session,
+            keyexpr,
+            &PLAIN_QUERIER,
+        )?));
+        if declare.querier_matching_all_complete {
+            held.push(Box::new(declare_matching_querier(
+                session,
+                keyexpr,
+                &ALL_COMPLETE_QUERIER,
+            )?));
+        }
+    }
+    if let Some(filter) = declare.advanced_subscriber_keyexpr.as_deref() {
+        let asked = SubscriberAsked {
+            history_max: declare.advanced_history_max,
+            history_max_age: declare.advanced_history_max_age,
+            recovery: declare.advanced_recovery,
+            recovery_heartbeat: declare.advanced_recovery_heartbeat,
+            recovery_periodic_ms: declare.advanced_recovery_periodic_ms,
+        };
+        // Declared before anything is published, as the tokio run declares it before its session
+        // is driven: the history it asks for goes out with the declaration.
+        #[cfg(feature = "advanced")]
+        match declare_advanced_subscriber(session, filter, &asked, log_line) {
+            Ok(advanced) => held.push(Box::new(advanced)),
+            Err(e) => log::warn!(
+                "wz-ap-demo: ADVANCED SUBSCRIBER declare rejected for keyexpr='{filter}': {e}"
+            ),
+        }
+        #[cfg(not(feature = "advanced"))]
+        log::warn!("{}", advanced_lines::subscriber_inert(filter, &asked));
+    }
+    Ok(Standing { _held: held, tasks })
+}
+
 /// Run the single session `run` asks, as the tokio run does on its own engine.
 pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
-    if let Some(why) = tokio_engine_refusal() {
-        return Err(io::Error::new(io::ErrorKind::Unsupported, why));
-    }
     let refused = run.refused();
     if !refused.is_empty() {
         return Err(io::Error::new(
@@ -772,7 +961,10 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
     };
     let config = config_of(
         endpoints,
-        RoleAsks::of(&role, scout_listen.as_ref(), lookup.as_ref())?,
+        RoleAsks {
+            aggregation: Some(&declare.aggregation),
+            ..RoleAsks::of(&role, scout_listen.as_ref(), lookup.as_ref())?
+        },
         admin.as_ref(),
         connect,
         &zid,
@@ -784,18 +976,6 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
         "wz-ap-demo: OPENED SESSION zid={} on the cooperative engine ({endpoints:?})",
         session.zid()
     );
-    if let Endpoints::Listen(listen) = endpoints {
-        let locators: Vec<String> = session
-            .info()
-            .locators()
-            .wait()
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        for line in listening_lines(&locators, listen) {
-            log::info!("{line}");
-        }
-    }
 
     #[cfg(feature = "switchboard")]
     let machine = {
@@ -810,114 +990,31 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
         (attached, engine)
     };
 
-    // Declared before the session's own entities, as the tokio run installs its observers before
-    // it declares anything.
-    let _observers = declare_observers(&session, &remote_log)?;
-    let _subscriber = match &key {
-        Some(filter) => Some(declare_subscriber(&session, filter)?),
-        None => None,
-    };
     let QueryRoleSpec {
         queryable,
         query,
         liveliness_get: liveliness_get_spec,
         ..
     } = query_role;
-    let _queryable = match queryable {
-        Some(spec) => Some(declare_queryable(&session, spec)?),
-        None => None,
-    };
-    let _token = declare
-        .token_keyexpr
-        .as_deref()
-        .and_then(|keyexpr| declare_token(&session, keyexpr));
-    let (mut late_trigger, late_liveliness) = match &declare.liveliness_subscriber_on_sample {
-        Some(filter) if !declare.liveliness_subscriber_keyexpr.is_empty() => {
-            let (trigger, triggered) = tokio::sync::oneshot::channel();
-            let late = ZRuntime::Application.spawn(late_liveliness(
-                session.clone(),
-                filter.clone(),
-                triggered,
-            ));
-            (Some(LateTrigger::new(filter.clone(), trigger)), Some(late))
-        }
-        _ => (None, None),
-    };
-    let _liveliness = declare
-        .liveliness_subscriber_keyexpr
-        .iter()
-        .enumerate()
-        .map(|(slot, filter)| {
-            // Only the first subscriber arms the late one: the flag names one more subscriber.
-            let late = if slot == 0 { late_trigger.take() } else { None };
-            declare_liveliness_subscriber(
+    let standing = declared_then_listening(
+        &session,
+        || {
+            declare_entities(
                 &session,
-                filter,
-                declare.liveliness_subscriber_history,
-                slot.to_string(),
-                late,
+                key.as_deref(),
+                queryable,
+                &declare,
+                publisher.as_ref(),
+                &remote_log,
             )
-        })
-        .collect::<io::Result<Vec<_>>>()?;
-    let matching =
-        match &publisher {
-            Some(spec) if spec.matching_log || spec.matching_poll => Some(
-                declare_matching_publisher(&session, &spec.keyexpr, spec.matching_log)?,
-            ),
-            _ => None,
-        };
-    let matching_polling = match (&matching, &publisher) {
-        (Some((watched, _)), Some(spec)) if spec.matching_poll => {
-            Some(ZRuntime::Application.spawn(poll_matching(session.clone(), watched.clone())))
-        }
-        _ => None,
-    };
-    let _queriers = match declare.querier_matching_log_keyexpr.as_deref() {
-        Some(keyexpr) => {
-            let mut queriers = vec![declare_matching_querier(&session, keyexpr, &PLAIN_QUERIER)?];
-            if declare.querier_matching_all_complete {
-                queriers.push(declare_matching_querier(
-                    &session,
-                    keyexpr,
-                    &ALL_COMPLETE_QUERIER,
-                )?);
-            }
-            queriers
-        }
-        None => Vec::new(),
-    };
-    let advanced_asked = SubscriberAsked {
-        history_max: declare.advanced_history_max,
-        history_max_age: declare.advanced_history_max_age,
-        recovery: declare.advanced_recovery,
-        recovery_heartbeat: declare.advanced_recovery_heartbeat,
-        recovery_periodic_ms: declare.advanced_recovery_periodic_ms,
-    };
-    // Declared before anything is published, as the tokio run declares it before its session is
-    // driven: the history it asks for goes out with the declaration.
-    #[cfg(feature = "advanced")]
-    let _advanced_subscriber = declare
-        .advanced_subscriber_keyexpr
-        .as_deref()
-        .and_then(|filter| {
-            match declare_advanced_subscriber(&session, filter, &advanced_asked, log_line) {
-                Ok(held) => Some(held),
-                Err(e) => {
-                    log::warn!(
-                        "wz-ap-demo: ADVANCED SUBSCRIBER declare rejected for \
-                         keyexpr='{filter}': {e}"
-                    );
-                    None
-                }
-            }
-        });
-    #[cfg(not(feature = "advanced"))]
-    if let Some(filter) = declare.advanced_subscriber_keyexpr.as_deref() {
-        log::warn!(
-            "{}",
-            advanced_lines::subscriber_inert(filter, &advanced_asked)
-        );
-    }
+        },
+        |locators| match endpoints {
+            Endpoints::Listen(listen) => listening_lines(locators, listen),
+            Endpoints::Connect(_) => Vec::new(),
+        },
+        log_line,
+    )?;
+
     let publishing = publisher
         .map(|spec| ZRuntime::Application.spawn(publish(session.clone(), spec, reconnect)));
     let asking =
@@ -932,6 +1029,17 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
     let advanced_publishing: Option<tokio::task::JoinHandle<()>> = {
         if let Some(spec) = &declare.advanced_publish {
             log::warn!("{}", advanced_lines::publisher_inert(spec));
+        }
+        None
+    };
+    #[cfg(feature = "group")]
+    let group_joining = declare
+        .group_join
+        .map(|spec| ZRuntime::Application.spawn(join_group(session.clone(), spec)));
+    #[cfg(not(feature = "group"))]
+    let group_joining: Option<tokio::task::JoinHandle<()>> = {
+        if let Some(spec) = &declare.group_join {
+            log::warn!("{}", crate::group_join::inert(spec));
         }
         None
     };
@@ -982,17 +1090,18 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
             }
         }
     }
-    // The advanced publisher goes with its task, before the session it is declared on closes.
+    // The advanced publisher and the group's member go with their tasks, before the session they are
+    // declared on closes.
     for task in [
         publishing,
         asking,
         asking_liveliness,
         advanced_publishing,
-        matching_polling,
-        late_liveliness,
+        group_joining,
     ]
     .into_iter()
     .flatten()
+    .chain(standing.tasks)
     {
         task.abort();
     }
@@ -1468,6 +1577,20 @@ async fn publish(session: Arc<Session>, spec: PublisherSpec, long_lived: bool) {
     }
 }
 
+/// Join the group of `spec` once the session reaches a node, and hold the membership until the run
+/// ends ([`crate::group_join`]).
+#[cfg(feature = "group")]
+async fn join_group(session: Arc<Session>, spec: GroupJoinSpec) {
+    if !reached(&session).await {
+        log::warn!(
+            "wz-ap-demo: group_join gave up waiting for the session to reach a node after {}ms",
+            REACH_TIMEOUT.as_millis()
+        );
+        return;
+    }
+    crate::group_join::group_join(session.as_ref(), &spec, crate::group_join::logged).await;
+}
+
 /// The advanced subscriber `--advanced-subscribe` asks, by zenoh-ext over the session, with the
 /// history the tokio run always asks for and the recovery trigger `asked` names, and the
 /// listener of its misses; the listener is let go before the subscriber. Its lines go to `say`.
@@ -1579,8 +1702,7 @@ fn declare_advanced_publisher(
 }
 
 /// A line of the run's log.
-#[cfg(feature = "advanced")]
-fn log_line(line: &str) {
+pub(crate) fn log_line(line: &str) {
     log::info!("{line}");
 }
 
@@ -1672,12 +1794,6 @@ fn query_attachment(pairs: Option<&[(String, String)]>) -> Option<Vec<u8>> {
 /// Ask what `spec` asks once the session reaches a node, logging the replies and their end as
 /// `answers` says.
 async fn ask(session: Arc<Session>, spec: QueryEmitSpec, answers: ReplyConsumerSpec) {
-    let QueryEmitSpec {
-        keyexpr,
-        parameters,
-        attachment,
-        after_ms,
-    } = spec;
     if !reached(&session).await {
         log::warn!(
             "wz-ap-demo: query_task gave up waiting for the session to reach a node after {}ms",
@@ -1685,10 +1801,26 @@ async fn ask(session: Arc<Session>, spec: QueryEmitSpec, answers: ReplyConsumerS
         );
         return;
     }
-    if let Some(ms) = after_ms {
+    if let Some(ms) = spec.after_ms {
         tokio::time::sleep(Duration::from_millis(ms)).await;
         log::info!("wz-ap-demo: query_task hold elapsed after {ms}ms");
     }
+    emit_query(&session, spec, &answers, log_line);
+}
+
+/// Emit the get of `spec`. A line for each reply goes to `say` where `answers` asks for them.
+fn emit_query(
+    session: &Session,
+    spec: QueryEmitSpec,
+    answers: &ReplyConsumerSpec,
+    say: impl Fn(&str) + Send + Sync + 'static,
+) {
+    let QueryEmitSpec {
+        keyexpr,
+        parameters,
+        attachment,
+        after_ms: _,
+    } = spec;
     let selector = match &parameters {
         Some(parameters) => format!("{keyexpr}?{parameters}"),
         None => keyexpr.clone(),
@@ -1700,10 +1832,15 @@ async fn ask(session: Arc<Session>, spec: QueryEmitSpec, answers: ReplyConsumerS
     );
     let replies = answers.on_query_reply;
     let attachment_pairs = attachment.as_ref().map_or(0, Vec::len);
-    let asked = session
+    let get = session
         .get(selector.as_str())
-        .attachment(query_attachment(attachment.as_deref()))
-        .timeout(Duration::from_millis(u64::from(answers.query_timeout_ms)))
+        .attachment(query_attachment(attachment.as_deref()));
+    // 0 is the session's own timeout here, and to the zenoh API it is a get already out of time.
+    let get = match answers.query_timeout_ms {
+        0 => get,
+        ms => get.timeout(Duration::from_millis(u64::from(ms))),
+    };
+    let asked = get
         .callback(move |reply: zenoh::query::Reply| {
             // The callback holds the log of the end, so the end is logged when it is let go.
             let _ = &final_log;
@@ -1711,15 +1848,15 @@ async fn ask(session: Arc<Session>, spec: QueryEmitSpec, answers: ReplyConsumerS
                 return;
             }
             match reply.result() {
-                Ok(sample) => log::info!(
+                Ok(sample) => say(&format!(
                     "wz-ap-demo: REPLY RECEIVED keyexpr='{}' body=Put payload={:?}",
                     sample.key_expr(),
                     String::from_utf8_lossy(&sample.payload().to_bytes()),
-                ),
-                Err(error) => log::info!(
+                )),
+                Err(error) => say(&format!(
                     "wz-ap-demo: REPLY RECEIVED body=Err payload={:?}",
                     String::from_utf8_lossy(&error.payload().to_bytes()),
-                ),
+                )),
             }
         })
         .wait();
@@ -1777,42 +1914,6 @@ mod tests {
             ),
             None
         );
-    }
-
-    /// Only a build whose features turn the cooperative engine on and the tokio one off runs on
-    /// it. Turned red by a check that reads `engine-coop` alone, which would let a build whose
-    /// features also turn the tokio engine on run there while it says it runs here.
-    #[test]
-    fn only_the_cooperative_engine_alone_is_read_as_running() {
-        assert!(runs_the_cooperative_engine(" zenoh/engine-coop"));
-        assert!(runs_the_cooperative_engine(
-            " zenoh/transport_tcp zenoh/engine-coop"
-        ));
-        assert!(!runs_the_cooperative_engine(
-            " zenoh/engine-tokio zenoh/engine-coop"
-        ));
-        assert!(!runs_the_cooperative_engine(
-            " zenoh/engine-tokio zenoh/default"
-        ));
-        assert!(!runs_the_cooperative_engine(""));
-        assert!(!runs_the_cooperative_engine(" zenoh/engine-coop-extra"));
-    }
-
-    /// The test build of `engine-coop` is one whose features run on it, but where
-    /// `preset-ap-full` asks the zenoh crate for its default engine too (`wz/api-compat-rust`):
-    /// that build runs the tokio one, and the cooperative run is refused there by its reason.
-    /// Turned red by a build of the preset that opens on the cooperative engine, one without it
-    /// that does not, or a refusal given where the run is not refused.
-    #[test]
-    fn this_build_runs_the_cooperative_engine_unless_the_full_preset_asks_for_tokio() {
-        let tokio_asked = cfg!(not(coop_sessions));
-        assert_eq!(
-            runs_the_cooperative_engine(zenoh::FEATURES),
-            !tokio_asked,
-            "{}",
-            zenoh::FEATURES
-        );
-        assert_eq!(tokio_engine_refusal().is_some(), tokio_asked);
     }
 
     fn words(words: &[&str]) -> Vec<String> {
@@ -2031,13 +2132,79 @@ mod tests {
         }
     }
 
-    /// A dialler's namespace, compression and transport modes are carried, not refused. Turned
-    /// red by a refusal of `--namespace`, `--qos`, `--lowlatency` or `--compression` left in
-    /// `role_refused`.
+    /// The partition a dialler states reaches `gateway/south` as the reader of the key reads it
+    /// back, and one that states none keeps upstream's block. Turned red by the flag not read
+    /// into `RoleAsks`, or written under another key.
+    #[cfg(feature = "zenoh-config")]
     #[test]
-    fn a_diallers_namespace_modes_and_compression_are_carried() {
-        assert!(role_refused(&dialler(Some("ns"), true, false, true)).is_empty());
-        assert!(role_refused(&dialler(None, false, true, false)).is_empty());
+    fn a_diallers_partition_reaches_the_configuration() {
+        let connect = ["tcp/127.0.0.1:7447".to_owned()];
+        let south = |role: &Role| {
+            let config = config_of(
+                Endpoints::Connect(&connect),
+                RoleAsks::of(role, None, None).expect("asks"),
+                None,
+                ConnectPhase::default(),
+                &[0x12],
+                &TransportTuning::default(),
+                None,
+            )
+            .expect("configures");
+            let gateway = wz::runtime_tokio::json5::parse(&read(&config, "gateway"));
+            let gateway = gateway.expect("a JSON value");
+            wz::runtime_tokio::zenoh_config::gateway_south_of(gateway.get("south").expect("a key"))
+                .expect("a partition")
+        };
+        assert_eq!(
+            south(&dialler(None, false, false, false)),
+            SouthPartition::Auto
+        );
+
+        let kept =
+            wz::runtime_tokio::json5::parse(r#"[{ filters: [{ region_names: ["cell"] }] }]"#);
+        let kept = wz::runtime_tokio::zenoh_config::gateway_south_of(&kept.expect("JSON5"))
+            .expect("a partition");
+        let mut parted = dialler(None, false, false, false);
+        if let Role::Initiator {
+            south_partition, ..
+        } = &mut parted
+        {
+            south_partition.clone_from(&kept);
+        }
+        assert_eq!(south(&parted), kept);
+    }
+
+    /// The aggregates of each side reach the list of that side, and a side that names none keeps
+    /// upstream's. Turned red by a side dropped, or written under the other's key.
+    #[test]
+    fn the_aggregates_of_each_side_reach_its_own_list() {
+        let lists = |subscribers: &[&str], publishers: &[&str]| {
+            let texts = |keys: &[&str]| keys.iter().map(|k| (*k).to_owned()).collect();
+            let aggregation = DeclarationAggregation::new(texts(subscribers), texts(publishers))
+                .expect("key expressions");
+            let config = config_of(
+                Endpoints::Listen("tcp/127.0.0.1:7447"),
+                RoleAsks {
+                    aggregation: Some(&aggregation),
+                    ..RoleAsks::default()
+                },
+                None,
+                ConnectPhase::default(),
+                &[0x13],
+                &TransportTuning::default(),
+                None,
+            )
+            .expect("configures");
+            [
+                read(&config, "aggregation/subscribers"),
+                read(&config, "aggregation/publishers"),
+            ]
+        };
+        assert_eq!(lists(&["demo/a/**"], &[]), [r#"["demo/a/**"]"#, "[]"]);
+        assert_eq!(
+            lists(&[], &["demo/b/**", "demo/c"]),
+            ["[]", r#"["demo/b/**","demo/c"]"#]
+        );
     }
 
     /// A listener that answers what its dialler offers, `shm` its `--shm`.
@@ -2052,11 +2219,11 @@ mod tests {
         }
     }
 
-    /// `--shm` is carried on either role, not refused, and states
+    /// `--shm` is carried on either role and states
     /// `transport/shared_memory/enabled`; without it the key is stated off, as the tokio run
     /// neither offers nor answers shared memory then, where upstream's default would. Turned red
-    /// by `--shm` left in `role_refused`, by the flag not read into `RoleAsks`, or by the key
-    /// left to upstream's default when the flag is not given.
+    /// by the flag not read into `RoleAsks`, or by the key left to upstream's default when the
+    /// flag is not given.
     #[test]
     fn shared_memory_is_carried_on_either_role_and_stated_either_way() {
         let mut dialling = dialler(None, false, false, false);
@@ -2068,7 +2235,6 @@ mod tests {
             (listener_with(true), Endpoints::Listen("tcp/127.0.0.1:7447")),
             (dialling, Endpoints::Connect(&connect)),
         ] {
-            assert!(role_refused(&role).is_empty());
             let asks = RoleAsks::of(&role, None, None).expect("asks");
             assert!(asks.shared_memory);
             let config = config_of(
@@ -2392,13 +2558,11 @@ mod tests {
     }
 
     /// A listener's certificate and key, named by its TLS flags or by its QUIC ones, are the
-    /// block's listener half, and no flag of the material is refused any more. Turned red by a
-    /// QUIC flag dropped, by a key written as the certificate, or by a material flag left in
-    /// `role_refused`.
+    /// block's listener half. Turned red by a QUIC flag dropped, or by a key written as the
+    /// certificate.
     #[test]
     fn a_listeners_material_is_the_blocks_listener_half() {
         let tls = listener((Some("c.pem"), Some("k.pem")), (None, None));
-        assert!(role_refused(&tls).is_empty());
         let material = LinkMaterial::of(&tls).expect("one of each");
         assert_eq!(material.listen_certificate, Some("c.pem"));
         assert_eq!(material.listen_private_key, Some("k.pem"));
@@ -2466,7 +2630,6 @@ mod tests {
                 tls_connect.key = Some("me.key".to_owned());
             }
         }
-        assert!(role_refused(&dial).is_empty());
         let material = LinkMaterial::of(&dial).expect("one of each");
         assert_eq!(material.root_ca_certificate, Some("root.pem"));
         assert_eq!(material.connect_certificate, Some("me.pem"));
@@ -2757,12 +2920,9 @@ mod tests {
     }
 
     /// What two sessions of a run do once they reached each other, asked in a simulated world: no
-    /// socket and no clock of the host's. A build of the full preset runs the tokio engine, and
-    /// has no world.
-    #[cfg(coop_sessions)]
+    /// socket and no clock of the host's.
     mod met {
         use super::*;
-        #[cfg(feature = "advanced")]
         use std::cell::RefCell;
         use wz_runtime_tokio_test_support::seeds::each_seed;
         use zenoh::test_support::{Node, World};
@@ -2897,6 +3057,201 @@ mod tests {
                 ];
                 expected.extend((2..5).map(sample));
                 assert_eq!(*heard.lock().expect("no line was half said"), expected);
+            });
+        }
+
+        /// A run that joined a group prints the join with the view of its one member, and the view
+        /// a member that joins after it makes, its leader the greater of the two ids; one whose
+        /// group is no plain key prints the refusal and joins none. Turned red by a join on
+        /// another key, a change that is not printed, or a leader that is not the view's.
+        #[cfg(feature = "group")]
+        #[test]
+        fn a_member_that_joins_is_in_the_view_the_run_prints() {
+            let asks = |group: &str, member_id: &str| GroupJoinSpec {
+                group: group.to_owned(),
+                member_id: member_id.to_owned(),
+                lease_secs: None,
+            };
+            let time = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .start_paused(true)
+                .build()
+                .expect("a runtime of this thread");
+            each_seed(|seed| {
+                let world = World::seeded(seed);
+                let [listener, dialler] = listener_and_dialler(&world);
+                let [first, second, refused] = [(); 3].map(|()| RefCell::new(Vec::new()));
+                let says = |said: &RefCell<Vec<String>>, line: &str| {
+                    said.borrow_mut().push(line.to_owned());
+                };
+                time.block_on(async {
+                    let (first_ask, second_ask) = (asks("demo/g", "a"), asks("demo/g", "b"));
+                    let turned = async {
+                        while first.borrow().len() < 2 || second.borrow().is_empty() {
+                            world.turns_to_rest();
+                            tokio::task::yield_now().await;
+                        }
+                    };
+                    let joins_after = async {
+                        while first.borrow().is_empty() {
+                            tokio::task::yield_now().await;
+                        }
+                        crate::group_join::group_join(&*dialler, &second_ask, |_, line| {
+                            says(&second, line);
+                        })
+                        .await;
+                    };
+                    tokio::select! {
+                        () = crate::group_join::group_join(&*listener, &first_ask, |_, line| {
+                            says(&first, line);
+                        }) => panic!("the first membership ended"),
+                        () = joins_after => panic!("the second membership ended"),
+                        () = turned => {}
+                    }
+                    crate::group_join::group_join(
+                        &*listener,
+                        &asks("demo/*", "a"),
+                        |level, line| {
+                            assert_eq!(level, log::Level::Warn);
+                            says(&refused, line);
+                        },
+                    )
+                    .await;
+                });
+                assert_eq!(
+                    *first.borrow(),
+                    [
+                        "wz-ap-demo: JOINED GROUP group='demo/g' member_id='a' \
+                         lease_secs=None view_size=1",
+                        "wz-ap-demo: GROUP VIEW event=Join mid='b' size=2 leader='b' \
+                         members=[a,b]",
+                    ]
+                );
+                assert_eq!(
+                    second.borrow()[0],
+                    "wz-ap-demo: JOINED GROUP group='demo/g' member_id='b' lease_secs=None \
+                     view_size=1"
+                );
+                let refused = refused.borrow();
+                assert_eq!(refused.len(), 1);
+                assert!(
+                    refused[0].starts_with(
+                        "wz-ap-demo: GROUP JOIN rejected group='demo/*' member_id='a': "
+                    ),
+                    "{}",
+                    refused[0]
+                );
+            });
+        }
+
+        /// The queryable that answers `hi` to any key under `demo/`.
+        fn answers_hi() -> QueryableSpec {
+            QueryableSpec {
+                keyexpr: "demo/**".to_owned(),
+                reply: QueryableReply::Ok {
+                    text: "hi".to_owned(),
+                    keyexprs: Vec::new(),
+                },
+                complete: false,
+            }
+        }
+
+        /// The lines of the replies `dialler`'s get of `demo/test`, asked with
+        /// `query_timeout_ms`, is given as the world turns.
+        fn asked_by(dialler: &Node, query_timeout_ms: u32) -> Arc<std::sync::Mutex<Vec<String>>> {
+            let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let hears = Arc::clone(&heard);
+            let asked = QueryEmitSpec {
+                keyexpr: "demo/test".to_owned(),
+                parameters: None,
+                attachment: None,
+                after_ms: None,
+            };
+            let answers = ReplyConsumerSpec {
+                on_query_reply: true,
+                on_query_final: false,
+                query_timeout_ms,
+                sweep_cadence_ms: 100,
+            };
+            emit_query(dialler, asked, &answers, move |line| {
+                hears
+                    .lock()
+                    .expect("no line was half said")
+                    .push(line.to_owned());
+            });
+            heard
+        }
+
+        /// A get asked without `--query-timeout-ms` waits the session's own timeout: its queryable
+        /// holds the query while the world rests, which is longer than a get of 500 ms waits, and
+        /// the answer given then still reaches the get. Turned red by the absent flag's 0 handed to
+        /// the session as the get's timeout. The CONTROL is the get of 500 ms, which ends unanswered.
+        #[test]
+        fn a_get_without_a_stated_timeout_waits_for_its_answer() {
+            use std::sync::Mutex;
+
+            let answer = "wz-ap-demo: REPLY RECEIVED keyexpr='demo/test' body=Put payload=\"hi\"";
+            let ended = "wz-ap-demo: REPLY RECEIVED body=Err payload=\"Timeout\"";
+            for (query_timeout_ms, told) in [(0, answer), (2_000, answer), (500, ended)] {
+                each_seed(|seed| {
+                    let world = World::seeded(seed);
+                    let [listener, dialler] = listener_and_dialler(&world);
+                    let held = Arc::new(Mutex::new(None));
+                    let holds = Arc::clone(&held);
+                    let _queryable = listener
+                        .declare_queryable("demo/**")
+                        .callback(move |query| {
+                            *holds.lock().expect("one query") = Some(query);
+                        })
+                        .wait()
+                        .expect("declares");
+                    world.turns_to_rest();
+                    let heard = asked_by(&dialler, query_timeout_ms);
+                    world.turns_to_rest();
+                    let query: zenoh::query::Query = held
+                        .lock()
+                        .expect("one query")
+                        .take()
+                        .expect("the query reached its queryable");
+                    query
+                        .reply(query.key_expr().clone(), "hi")
+                        .wait()
+                        .expect("replies");
+                    drop(query);
+                    world.turns_to_rest();
+                    let heard = heard.lock().expect("no line was half said");
+                    assert_eq!(*heard, [told], "{query_timeout_ms} ms");
+                });
+            }
+        }
+
+        /// A client that dials and asks as soon as a listener says where it listens is answered by
+        /// the queryable the listener declares. Turned red by the line said before the
+        /// declarations.
+        #[test]
+        fn who_asks_as_a_listener_says_where_it_listens_is_answered() {
+            each_seed(|seed| {
+                let world = World::seeded(seed);
+                let locator = World::locator(0);
+                let listener = opened(&world, Endpoints::Listen(&locator), 0x31);
+                let heard = RefCell::new(Vec::new());
+                let _queryable = declared_then_listening(
+                    &listener,
+                    || declare_queryable(&listener, answers_hi()),
+                    |locators| listening_lines(locators, &locator),
+                    |line| {
+                        assert!(line.starts_with("wz accept: listening on "), "{line}");
+                        let connect = [locator.clone()];
+                        let dialler = opened(&world, Endpoints::Connect(&connect), 0x32);
+                        let answers = asked_by(&dialler, 0);
+                        world.turns_to_rest();
+                        let answers = answers.lock().expect("no line was half said").clone();
+                        heard.borrow_mut().push(answers);
+                    },
+                )
+                .expect("declares");
+                let put = "wz-ap-demo: REPLY RECEIVED keyexpr='demo/test' body=Put payload=\"hi\"";
+                assert_eq!(heard.into_inner(), [[put]]);
             });
         }
 

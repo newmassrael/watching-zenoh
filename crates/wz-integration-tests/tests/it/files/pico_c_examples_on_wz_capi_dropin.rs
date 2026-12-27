@@ -47,19 +47,20 @@
 //! real body, which is why this file names its examples explicitly instead of
 //! sweeping a glob: a glob would have counted six vacuous passes.
 //!
-//! **Census at R311y534: 32 of 32 upstream examples LINK, and 32 of 32 are
-//! DRIVEN.** The stub set is EMPTY — the six that were stubs were not short of
-//! wz exports, they were short of the CMake flags their `#if` demanded, and each
-//! flag was turned on once someone re-read the exclusion instead of the count:
+//! **All 32 upstream examples LINK, and all but the latency pair are DRIVEN**: a
+//! play of that pair is decided by a race of its own (legs 12 and 27). The stub set
+//! is EMPTY — the six that were stubs were not short of wz exports, they were short
+//! of the CMake flags their `#if` demanded, and each flag was turned on once someone
+//! re-read the exclusion instead of the count:
 //! `Z_FEATURE_ADVANCED_{PUBLICATION,SUBSCRIPTION}` for the advanced pair, a
 //! second `Z_FEATURE_MULTI_THREAD=0` header arm for the `_st` pair, and
 //! `Z_FEATURE_LINK_TLS` plus a pinned Mbed TLS for the `_tls` pair. The
 //! configuration gate at the end of this file is what keeps that set empty: it
 //! runs each program and reds if any of them takes its stub branch again.
 //!
-//! Not every DRIVEN program is a leg SUBJECT. `z_ping`, `z_get_lat`,
-//! `z_pub_thr`, `z_get_attachment` and the foreign `z_sub_tls` / `z_pub_tls`
-//! appear as this file's own counterparties as well, which is a different role:
+//! Not every DRIVEN program is a leg SUBJECT. `z_ping`, `z_pub_thr`,
+//! `z_get_attachment` and the foreign `z_sub_tls` / `z_pub_tls` appear as this
+//! file's own counterparties as well, which is a different role:
 //! a subject is compiled against wz's cdylib, a counterparty is upstream's own
 //! binary.
 //!
@@ -97,24 +98,15 @@ use std::time::Duration;
 
 use wz_integration_tests::bounded::{BoundedChild as _, BoundedOutput as _, BoundedStatus as _};
 use wz_integration_tests::common::{
-    compile_pico_example_against_wz_capi, compile_pico_example_against_wz_capi_in,
-    devices_holding_group, graceful_terminate, read_captured, run_query_until_answered,
-    spawn_zenohd_multicast_scouting_on_any_interface, spawn_zenohd_tcp_tls,
-    spawn_zenohd_tls_dialer, wait_for_capture_alive, wait_for_exit, wait_for_substring,
-    wait_for_tcp_accept_alive, wz_capi_pico_beyond_preset, zenoh_pico_cli_binary,
-    zenoh_pico_include_dirs, zenoh_pico_include_dirs_single_threaded, zenoh_pico_library_dir,
-    zenohd_binary, ChildGuard, NetnsPair, PicoHeaderArm, PortReservation, QueryAttempts,
+    ask_once, compile_pico_example_against_wz_capi, compile_pico_example_against_wz_capi_in,
+    graceful_terminate, read_captured, spawn_zenohd_multicast_scouting_on_any_interface,
+    spawn_zenohd_tcp_tls, spawn_zenohd_tls_dialer, wait_for_capture_alive, wait_for_exit,
+    wait_for_substring, wait_for_tcp_accept_alive, wz_capi_pico_beyond_preset,
+    zenoh_pico_cli_binary, zenoh_pico_include_dirs, zenoh_pico_include_dirs_single_threaded,
+    zenoh_pico_library_dir, zenohd_binary, ChildGuard, NetnsPair, PicoHeaderArm, PortReservation,
 };
 
-/// How many one-shot queries the declaration-propagation window may eat.
-///
-/// R2311 (open-debt item 645) — every query leg in this file is gated on
-/// `wait_for_tcp_accept_alive`, which fires when the queryable's socket
-/// accepts: that is inside `z_open` and BEFORE `z_declare_queryable`. A query
-/// that lands in the gap is finalized against an empty route, the one-shot
-/// prints its final notification with no reply and exits successfully, and the
-/// leg reads a lost race as a drop-in that did not answer.
-const GET_ATTEMPTS: usize = 6;
+use super::router_events::until_queryable;
 
 /// How long a compiled drop-in gets to bind its listener. Generous relative to
 /// the sub-100 ms observed path: the gate is a TCP connect, so a slow bind
@@ -199,10 +191,9 @@ fn dropin_binary_single_threaded(example: &str, dir: &std::path::Path) -> std::p
 
 /// How long a bounded foreign / drop-in invocation gets to EXIT.
 ///
-/// The legs below drive programs that wait on their counterparty — `z_ping` and
-/// `z_get_lat` block until their round-trip count completes, `z_get_liveliness`
-/// until its snapshot terminates — so a plain `Command::status()` on any of
-/// them is an UNBOUNDED wait. Measured the hard way: one suite run sat on a
+/// The legs below drive programs that wait on their counterparty — `z_ping` blocks
+/// until its round-trip count completes, `z_get_liveliness` until its snapshot
+/// terminates — so a plain `Command::status()` on either is an UNBOUNDED wait. Measured the hard way: one suite run sat on a
 /// hung snapshot for 25 minutes with no output, because a `status()` that never
 /// returns produces neither a failure nor a diagnostic. Every such call is now
 /// spawned and bounded.
@@ -643,12 +634,12 @@ fn pico_zqueryable_source_on_wz_capi_answers_real_pico_zget() {
     drop(reservation);
 
     // A one-shot `z_get`: it prints its replies and the final notification, then
-    // exits — which is what flushes its capture. Retried as a whole (R2311,
-    // open-debt item 645) because the accept barrier above is not a
-    // declaration barrier.
-    let (mut get_child, mut get_reader, _) = run_query_until_answered(
-        "real zenoh-pico z_get against the z_queryable.c drop-in",
-        QueryAttempts::UpTo(GET_ATTEMPTS),
+    // exits — which is what flushes its capture. The drop-in's socket accepts inside
+    // `z_open`, before `z_declare_queryable`, so its session is asked first whether it
+    // holds the queryable.
+    until_queryable(&endpoint, selector, &mut [&mut qable]);
+    let (mut get_child, mut get_reader, _) = ask_once(
+        "the queryable's own session told a client of it",
         reply,
         EXCHANGE_TIMEOUT,
         || {
@@ -671,8 +662,8 @@ fn pico_zqueryable_source_on_wz_capi_answers_real_pico_zget() {
     .unwrap_or_else(|captured| {
         panic!(
             "the REAL zenoh-pico z_get never decoded the reply that upstream's \
-             z_queryable.c produced while running on wz's C-ABI, in {GET_ATTEMPTS} \
-             attempts.\nexpected substring: {reply}\n\
+             z_queryable.c produced while running on wz's C-ABI.\n\
+             expected substring: {reply}\n\
              --- REAL pico z_get stdout ---\n{captured}"
         )
     });
@@ -1306,12 +1297,10 @@ fn pico_zget_source_on_wz_capi_queries_real_pico_zqueryable() {
     drop(reservation);
 
     // `z_get.c` is a one-shot: it waits on its condvar for the final
-    // notification, then exits — which is what flushes its capture. Retried as
-    // a whole (R2311, open-debt item 645) because the accept barrier above is
-    // not a declaration barrier.
-    let (mut get_child, mut get_reader, _) = run_query_until_answered(
-        "upstream z_get.c on wz's C ABI against the REAL pico queryable",
-        QueryAttempts::UpTo(GET_ATTEMPTS),
+    // notification, then exits — which is what flushes its capture.
+    until_queryable(&endpoint, selector, &mut [&mut qbl]);
+    let (mut get_child, mut get_reader, _) = ask_once(
+        "the queryable's own session told a client of it",
         "Queryable from Pico!",
         EXCHANGE_TIMEOUT,
         || {
@@ -1334,7 +1323,7 @@ fn pico_zget_source_on_wz_capi_queries_real_pico_zqueryable() {
     .unwrap_or_else(|captured| {
         panic!(
             "upstream z_get.c on wz never decoded the REAL pico queryable's reply \
-             payload in {GET_ATTEMPTS} attempts.\n--- z_get.c (on wz) stdout ---\n{captured}"
+             payload.\n--- z_get.c (on wz) stdout ---\n{captured}"
         )
     });
     if let GetEnd::Exited(get) = finish_get_example(
@@ -2061,197 +2050,33 @@ fn pico_zpubthr_source_on_wz_capi_batches_to_a_real_pico_zsub() {
     graceful_terminate(publisher.child_mut(), Duration::from_secs(5));
 }
 
-/// Run upstream's `z_get_lat.c` until a start of it exits, restarting a start that
-/// never gets going.
+/// LEGS 12 and 27 — upstream's latency pair, `z_get_lat.c` and `z_queryable_lat.c`, links against
+/// wz, and no play of it is judged.
 ///
-/// THE PROGRAM LOSES A START-UP RACE BY CONSTRUCTION, on zenoh-pico and on wz
-/// alike (wz reproduces pico's write filter on purpose). It declares its querier
-/// one millisecond after `z_open` and calls `z_querier_get` in a loop that spins,
-/// in user space and for ever, on the reply it counts. A querier whose write
-/// filter is still closed sends nothing and says success (pico `z_querier_get` @
-/// `src/api/api.c`; wz `z_querier_get` @ `wz-capi-pico/src/querier.rs`), and the
-/// filter opens only once the peer's queryable declaration has been processed by
-/// the session's READ side. Under load that declaration is processed after the
-/// first query, the one query the program counts is never sent, and nothing the
-/// peer does afterwards helps. A restart is the only thing that does, so a start
-/// that has not exited within `attempt_timeout` is killed and made again, and only
-/// `attempts` starts in a row stalling is a failure. A start that EXITS is final,
-/// whatever its status: a program that ran and failed is not the race.
+/// A play is decided by a race of the querier's own program and by no library: it sends its one
+/// counted get a millisecond after its open, waits for no declaration of the queryable's, and spins
+/// for ever on that get's reply. The race is read line by line, and the same verdict given, in
+/// `PROGRAM_RACES` of `scripts/lib/pico_upstream_programs.py`. What a play that went well showed is
+/// held by tests that no thread's turn decides:
 ///
-/// `spawn` makes one start and returns it with the capture it writes to. The
-/// result is the exit status, the capture and the number of the start that
-/// exited; `Err` carries the last start's capture.
-fn run_get_lat_with_restarts(
-    attempts: usize,
-    attempt_timeout: Duration,
-    mut spawn: impl FnMut() -> (std::process::Child, std::fs::File),
-) -> Result<(std::process::ExitStatus, String, usize), String> {
-    assert!(attempts >= 1, "a budget of zero starts runs nothing");
-    for attempt in 1..=attempts {
-        let (mut child, mut capture) = spawn();
-        match wait_for_exit(&mut child, attempt_timeout) {
-            Ok(status) => return Ok((status, read_captured(&mut capture), attempt)),
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait_bounded();
-                if attempt == attempts {
-                    return Err(read_captured(&mut capture));
-                }
-                eprintln!(
-                    "z_get_lat start {attempt}/{attempts} did not exit within \
-                     {attempt_timeout:?} (the start-up race above); restarting"
-                );
-            }
-        }
-    }
-    unreachable!("a budget of zero starts is refused by the callers' constants")
-}
-
-/// LEG 12 (`wz->pico`, QUERIER) — upstream's `z_get_lat.c`, running on wz,
-/// round-trips through a REAL zenoh-pico queryable.
-///
-/// ## Why this program and not a hand-written querier exercise
-///
-/// `z_get_lat.c` is the canonical querier client, and it uses the family the way
-/// a real program does rather than the way a test author would: it declares ONCE
-/// and gets many times, passes `NULL` options and `NULL` parameters (so the
-/// defaults are the thing under test), and — decisively — it BLOCKS on each
-/// reply before issuing the next. Its `load_loop` spins until the reply counter
-/// increments, so a querier that issued nothing, issued to the wrong keyexpr, or
-/// dropped the reply does not fail an assertion; it hangs, and the leg times out.
-///
-/// That makes the program's own EXIT the witness. Its keyexpr is hard-coded
-/// `"lat"`, so the foreign counterparty is a real pico `z_queryable` on that
-/// key, and the leg additionally reads that queryable's own log — a program that
-/// somehow satisfied its reply counter without the foreign process seeing a
-/// query would fail the cross-check.
-///
-/// The printed body is `ping_nb` microsecond figures, one per round trip, so the
-/// line count is the round-trip count: five requested, five printed, five
-/// answered by a process wz does not own.
-// wz-proves: api-compat-pico wz->pico partial
+/// - a querier's gets are answered across the two libraries by
+///   `pico_zquerier_source_on_wz_capi_gets_a_reply_from_real_pico_zqueryable` and
+///   `pico_zqueryable_source_on_wz_capi_answers_real_pico_zget`;
+/// - gets asked one after another are each answered, by `a_queryable_answers_past_the_last_name_of_a_row`;
+/// - an open holds what its peer declared behind its answer, by
+///   `an_open_reads_what_its_peer_declared_behind_its_answer`;
+/// - a queryable declared before its peer came is told to it with nothing asked, by
+///   `a_queryable_declared_before_its_peers_join_is_told_to_each_as_it_joins`, the last three of
+///   `wz-capi-coop`.
+// wz-proves: none -- both programs link against wz's cdylib; neither is run
 #[test]
-#[ignore = "spawns the real zenoh-pico z_queryable CLI and a cc-compiled \
-            binary; run by run-ci Layer E"]
-fn pico_zgetlat_source_on_wz_capi_round_trips_through_real_pico_zqueryable() {
-    let dir = tempfile::tempdir().expect("tempdir for the compiled drop-in");
-    let dropin = dropin_binary("z_get_lat", dir.path());
-    let z_queryable = zenoh_pico_cli_binary("z_queryable");
-
-    let reservation = PortReservation::pick();
-    let port = reservation.port();
-    let endpoint = format!("tcp/127.0.0.1:{port}");
-    // Hard-coded in the upstream program; the foreign queryable must match it.
-    let key = "lat";
-    let rounds = 5usize;
-
-    let mut qable_out = tempfile::tempfile().expect("queryable stdout capture");
-    let qable_writer = qable_out.try_clone().expect("dup queryable stdout handle");
-    let mut qable = ChildGuard::wrap(
-        "real zenoh-pico z_queryable (listening peer)",
-        Command::new("stdbuf")
-            .args(["-oL", "-eL"])
-            .arg(&z_queryable)
-            .args(["-l", &endpoint, "-m", "peer", "-k", key])
-            .stdout(Stdio::from(qable_writer))
-            .stderr(Stdio::from(
-                qable_out.try_clone().expect("dup stderr handle"),
-            ))
-            .spawn()
-            .expect("spawn the real zenoh-pico z_queryable as a listener"),
-    );
-    if let Err(why) = wait_for_tcp_accept_alive(qable.child_mut(), port, LISTEN_TIMEOUT) {
-        panic!(
-            "the real pico z_queryable never accepted on {endpoint} — {why}; \
-             capture so far:\n{}",
-            read_captured(&mut qable_out)
-        );
+#[ignore = "compiles two of zenoh-pico's C programs against wz's cdylib; run by run-ci Layer E"]
+fn pico_latency_pair_sources_link_against_wz_capi_and_no_play_of_them_is_judged() {
+    let dir = tempfile::tempdir().expect("tempdir for the compiled drop-ins");
+    for example in ["z_get_lat", "z_queryable_lat"] {
+        let dropin = dropin_binary(example, dir.path());
+        assert!(dropin.is_file(), "{example}.c left no program");
     }
-    drop(reservation);
-
-    // The program can lose its own start-up race (see
-    // `run_get_lat_with_restarts`), which on wz's side leaves it spinning on a
-    // reply to a query its closed write filter never sent. The restart budget
-    // is generous because the counterparty here, `z_queryable`, does not expire.
-    let (lat, printed, start) = run_get_lat_with_restarts(5, Duration::from_secs(8), || {
-        let lat_out = tempfile::tempfile().expect("z_get_lat stdout capture");
-        let lat_writer = lat_out.try_clone().expect("dup z_get_lat stdout handle");
-        let child = Command::new("stdbuf")
-            .args(["-oL", "-eL"])
-            .arg(&dropin)
-            .args([
-                "-e",
-                &endpoint,
-                "-m",
-                "client",
-                "-n",
-                &rounds.to_string(),
-                "-w",
-                "200",
-            ])
-            .stdout(Stdio::from(lat_writer))
-            .stderr(Stdio::from(lat_out.try_clone().expect("dup stderr handle")))
-            .spawn()
-            .expect("spawn the compiled z_get_lat drop-in");
-        (child, lat_out)
-    })
-    .unwrap_or_else(|last| {
-        panic!(
-            "z_get_lat.c on wz did not exit in any of 5 starts of 8s — a querier \
-             that never delivered a reply BLOCKS in its load_loop.\n\
-             --- the last start's stdout+stderr ---\n{last}\n\
-             --- REAL pico z_queryable stdout ---\n{}",
-            read_captured(&mut qable_out)
-        )
-    });
-    assert!(
-        lat.success(),
-        "z_get_lat.c on wz exited {lat:?} (start {start} of 5) — a non-zero exit \
-         means the querier plane did not round-trip.\n--- its stdout+stderr ---\n\
-         {printed}\n--- REAL pico z_queryable stdout ---\n{}",
-        read_captured(&mut qable_out)
-    );
-
-    // The body is one microsecond figure per completed round trip.
-    let measurements: Vec<&str> = printed
-        .lines()
-        .filter(|line| !line.trim().is_empty() && line.trim().parse::<u64>().is_ok())
-        .collect();
-    assert_eq!(
-        measurements.len(),
-        rounds,
-        "z_get_lat printed {} measurements, expected {rounds} — each line is \
-         one COMPLETED round trip through the foreign queryable.\n\
-         --- z_get_lat (on wz) stdout ---\n{printed}",
-        measurements.len()
-    );
-    assert!(
-        !printed.contains("Tx failed"),
-        "z_querier_get reported a transmit failure.\n--- stdout+stderr ---\n{printed}"
-    );
-
-    // Cross-check against the counterparty: the foreign process must have SEEN
-    // the queries. Without this, a build whose reply counter advanced for some
-    // other reason would satisfy every assertion above.
-    let foreign = wait_for_substring(
-        &mut qable_out,
-        "[Queryable handler] Received Query",
-        EXCHANGE_TIMEOUT,
-    )
-    .unwrap_or_else(|captured| {
-        panic!(
-            "z_get_lat completed its round trips but the REAL pico queryable \
-             never logged a query, so the replies did not come from it.\n\
-             --- REAL pico z_queryable stdout ---\n{captured}"
-        )
-    });
-    assert!(
-        foreign.contains(key),
-        "the foreign queryable logged queries but not on {key}.\n\
-         --- REAL pico z_queryable stdout ---\n{foreign}"
-    );
-
-    graceful_terminate(qable.child_mut(), Duration::from_secs(5));
 }
 
 /// LEG 13 (`wz->pico`, ATTACHMENT PLANE) — upstream's `z_pub_attachment.c`,
@@ -2720,96 +2545,16 @@ fn hello_lines_for_port(printed: &str, port: u16) -> impl Iterator<Item = &str> 
         .filter(move |l| l.starts_with("Hello {") && l.contains("tcp/") && l.contains(&needle))
 }
 
-/// The devices on which the kernel would deliver a Scout, sent to the scouting
-/// group, to a router on this host, or `None` where the host has no such table.
-///
-/// Open-debt item 873. The number of Hellos a router sends one scout is the number
-/// of that scout's asks that reach it, and an ask reaches it only over a device the
-/// kernel holds the group on. Two scouts run one after the other (the oracle's, then
-/// wz's) are therefore comparable by count only while that set stays what it was; it
-/// does not on a host where other processes start routers on another interface or
-/// where a container's virtual interface comes and goes. The leg used to assert the
-/// equality without ever measuring the premise, and a lab run read 5 against the
-/// oracle's 6 once.
-///
-/// The set also holds the host's interface ADDRESSES (`<device>=<address>`). A scout asks once
-/// per address of a multicast interface, and a device that keeps its group membership while an
-/// address comes and goes (a link given an address for a while on a shared lab host) changes the
-/// number of asks without changing the devices: the lab run that read wz 5 against the oracle's 6
-/// with the devices unchanged had one address more at the oracle's window.
-fn scouting_devices() -> Option<BTreeSet<String>> {
-    let mut world = devices_holding_group(wz_integration_tests::common::ZENOH_MULTICAST_GROUP)?;
-    if let Some(addresses) = wz_integration_tests::common::host_addresses() {
-        world.extend(addresses);
-    }
-    Some(world)
-}
-
-/// The set a window can be compared under: the same at both of its ends.
-fn steady(
-    start: &Option<BTreeSet<String>>,
-    end: &Option<BTreeSet<String>>,
-) -> Option<BTreeSet<String>> {
-    match (start, end) {
-        (Some(a), Some(b)) if a == b => Some(a.clone()),
-        _ => None,
-    }
-}
-
-/// Compare the Hellos the oracle's scout and wz's scout got from the router on
-/// `port`, under what the host did while they ran.
-///
-/// `oracle` and `wz` are the device sets read at each window's two ends:
-/// before the oracle, between the two scouts, after wz's. When the set was one and
-/// the same at all three, both scouts asked into the same world and the counts are
-/// EQUAL: that is the claim of this leg, and a failure here is a Hello lost or an ask
-/// not made, with the set printed beside it. When it moved, the counts answer
-/// different questions and what holds is the bound: each scout was answered, and
-/// never more often than the widest set carried asks.
-fn assert_hello_counts_agree(
-    port: u16,
-    oracle_hits: usize,
-    wz_hits: usize,
-    oracle: (&Option<BTreeSet<String>>, &Option<BTreeSet<String>>),
-    wz: (&Option<BTreeSet<String>>, &Option<BTreeSet<String>>),
-    evidence: &str,
-) {
-    let oracle_world = steady(oracle.0, oracle.1);
-    let wz_world = steady(wz.0, wz.1);
-    if let (Some(a), Some(b)) = (&oracle_world, &wz_world) {
-        if a == b {
-            assert_eq!(
-                wz_hits, oracle_hits,
-                "wz reported the router on port {port} {wz_hits} time(s) and the REAL zenoh-pico \
-                 {oracle_hits} time(s), and the devices that deliver a Scout were the same \
-                 throughout ({a:?}), so the two scouts asked into one world and one of them lost \
-                 an answer or an ask.\n{evidence}"
-            );
-            return;
-        }
-    }
-    let widest = [oracle.0, oracle.1, wz.0, wz.1]
-        .into_iter()
-        .filter_map(|set| set.as_ref().map(BTreeSet::len))
-        .max();
-    eprintln!(
-        "the devices that deliver a Scout moved while the two scouts ran ({:?} -> {:?} -> {:?}), \
-         so their Hello counts ({oracle_hits} and {wz_hits}) are bounded, not compared",
-        oracle.0, oracle.1, wz.1
+/// The Hellos the oracle's scout and wz's scout got from the router on `port`, which are EQUAL in
+/// number: a scout asks once per address of a multicast interface, and both ask in one network
+/// stack, whose devices and addresses nothing else changes. A failure here is a Hello lost or an
+/// ask not made.
+fn assert_hello_counts_agree(port: u16, oracle_hits: usize, wz_hits: usize, evidence: &str) {
+    assert_eq!(
+        wz_hits, oracle_hits,
+        "wz reported the router on port {port} {wz_hits} time(s) and the REAL zenoh-pico \
+         {oracle_hits} time(s): one of the two scouts lost an answer or an ask.\n{evidence}"
     );
-    for (who, hits) in [("the REAL zenoh-pico", oracle_hits), ("wz", wz_hits)] {
-        assert!(
-            hits >= 1,
-            "{who} was not answered by the router on port {port}.\n{evidence}"
-        );
-        if let Some(widest) = widest {
-            assert!(
-                hits <= widest,
-                "{who} was answered {hits} time(s) by the router on port {port}, more than the {widest} \
-                 device(s) that delivered a Scout.\n{evidence}"
-            );
-        }
-    }
 }
 
 /// LEG 15 (`wz vs pico`, ORACLE) — upstream's `z_scout.c`, compiled twice
@@ -2912,10 +2657,6 @@ fn pico_zscout_source_on_wz_capi_matches_the_real_pico_against_a_zenohd() {
     let (mut zenohd, port) =
         spawn_zenohd_multicast_scouting_on_any_interface("zenohd (multicast-scouting router)");
 
-    // The devices that deliver a Scout, read at the three moments that bound the two
-    // scouts (see `assert_hello_counts_agree`): the router has joined the group.
-    let devices_before = scouting_devices();
-
     // The ORACLE first, so a failure to provision multicast at all reads as the
     // REAL library finding nothing — never as a wz defect.
     let oracle_out = Command::new("stdbuf")
@@ -2924,7 +2665,6 @@ fn pico_zscout_source_on_wz_capi_matches_the_real_pico_against_a_zenohd() {
         .output_bounded()
         .expect("run upstream z_scout linked to the REAL zenoh-pico");
     let oracle_printed = String::from_utf8_lossy(&oracle_out.stdout).into_owned();
-    let devices_between = scouting_devices();
 
     let wz_out = Command::new("stdbuf")
         .args(["-oL", "-eL"])
@@ -2932,7 +2672,6 @@ fn pico_zscout_source_on_wz_capi_matches_the_real_pico_against_a_zenohd() {
         .output_bounded()
         .expect("run upstream z_scout linked to wz's C-ABI cdylib");
     let wz_printed = String::from_utf8_lossy(&wz_out.stdout).into_owned();
-    let devices_after = scouting_devices();
 
     let _ = zenohd.child_mut().kill();
     let _ = zenohd.child_mut().wait_bounded();
@@ -2993,16 +2732,10 @@ fn pico_zscout_source_on_wz_capi_matches_the_real_pico_against_a_zenohd() {
         "the REAL zenoh-pico reported the peer {oracle_hits} time(s), so the \
          comparison below would be vacuous.\n--- oracle stdout ---\n{oracle_printed}"
     );
-    // Item 873 — "same zenohd, same window, same interfaces" was a premise nothing
-    // measured: the two scouts run one after the other and the interfaces a Scout
-    // is delivered over are the host's to change. The comparison is made under the
-    // host's own record of them, and printed beside any disagreement.
     assert_hello_counts_agree(
         port,
         oracle_hits,
         wz_hits,
-        (&devices_before, &devices_between),
-        (&devices_between, &devices_after),
         &format!(
             "--- z_scout.c on wz stdout ---\n{wz_printed}\n--- oracle stdout ---\n{oracle_printed}"
         ),
@@ -3073,17 +2806,12 @@ fn pico_zscout_source_on_wz_capi_reports_every_zenohd_on_the_group() {
         spawn_zenohd_multicast_scouting_on_any_interface("zenohd B (multicast-scouting router)");
     assert_ne!(port_a, port_b, "the two routers must be distinguishable");
 
-    // The devices that deliver a Scout, at the three moments that bound the two
-    // scouts: see `assert_hello_counts_agree`, and item 873.
-    let devices_before = scouting_devices();
-
     let oracle_out = Command::new("stdbuf")
         .args(["-oL", "-eL"])
         .arg(&oracle)
         .output_bounded()
         .expect("run upstream z_scout linked to the REAL zenoh-pico");
     let oracle_printed = String::from_utf8_lossy(&oracle_out.stdout).into_owned();
-    let devices_between = scouting_devices();
 
     let wz_out = Command::new("stdbuf")
         .args(["-oL", "-eL"])
@@ -3091,7 +2819,6 @@ fn pico_zscout_source_on_wz_capi_reports_every_zenohd_on_the_group() {
         .output_bounded()
         .expect("run upstream z_scout linked to wz's C-ABI cdylib");
     let wz_printed = String::from_utf8_lossy(&wz_out.stdout).into_owned();
-    let devices_after = scouting_devices();
 
     let _ = router_a.child_mut().kill();
     let _ = router_a.child_mut().wait_bounded();
@@ -3148,14 +2875,10 @@ fn pico_zscout_source_on_wz_capi_reports_every_zenohd_on_the_group() {
              {oracle_hits} time(s), so the comparison below would be \
              vacuous.\n--- oracle stdout ---\n{oracle_printed}"
         );
-        // Item 873 — compared under the host's own record of the devices that deliver
-        // a Scout, not under the premise "same interfaces" that nothing measured.
         assert_hello_counts_agree(
             port,
             oracle_hits,
             hits,
-            (&devices_before, &devices_between),
-            (&devices_between, &devices_after),
             &format!(
                 "--- z_scout.c on wz stdout ---\n{wz_printed}\n--- oracle stdout ---\n{oracle_printed}"
             ),
@@ -3206,19 +2929,14 @@ fn pico_zscout_legs_hold_in_a_namespace_with_no_default_route_against_a_zenohd()
         routes.is_empty(),
         "the namespace must have no default route for this leg to say what it says: {routes}"
     );
-    // Each leg starts routers and runs two scouts against them, each child bounded on its
-    // own; the leg's bound is a stall bound over the whole of that.
-    netns.rerun_tests_inside(
-        &[
-            wz_integration_tests::libtest_name!(
-                pico_zscout_source_on_wz_capi_matches_the_real_pico_against_a_zenohd
-            ),
-            wz_integration_tests::libtest_name!(
-                pico_zscout_source_on_wz_capi_reports_every_zenohd_on_the_group
-            ),
-        ],
-        Duration::from_secs(600),
-    );
+    netns.rerun_tests_inside(&[
+        wz_integration_tests::libtest_name!(
+            pico_zscout_source_on_wz_capi_matches_the_real_pico_against_a_zenohd
+        ),
+        wz_integration_tests::libtest_name!(
+            pico_zscout_source_on_wz_capi_reports_every_zenohd_on_the_group
+        ),
+    ]);
 }
 
 /// LEG 16 (`pico->wz`) — upstream's `z_sub_channel.c`, running on wz, receives
@@ -3379,11 +3097,9 @@ fn pico_zqueryablechannel_source_on_wz_capi_answers_real_pico_zget_after_the_dis
     }
     drop(reservation);
 
-    // Retried as a whole (R2311, open-debt item 645) because the accept barrier
-    // above is not a declaration barrier.
-    let (mut get_child, mut get_reader, _) = run_query_until_answered(
-        "real zenoh-pico z_get against the z_queryable_channel.c drop-in",
-        QueryAttempts::UpTo(GET_ATTEMPTS),
+    until_queryable(&endpoint, key, &mut [&mut qbl]);
+    let (mut get_child, mut get_reader, _) = ask_once(
+        "the queryable's own session told a client of it",
         value,
         EXCHANGE_TIMEOUT,
         || {
@@ -3406,7 +3122,7 @@ fn pico_zqueryablechannel_source_on_wz_capi_answers_real_pico_zget_after_the_dis
     .unwrap_or_else(|captured| {
         panic!(
             "the REAL zenoh-pico z_get never reported the reply that upstream's \
-             z_queryable_channel.c produced ON wz, in {GET_ATTEMPTS} attempts. The \
+             z_queryable_channel.c produced ON wz. The \
              reply is issued from the application thread AFTER the dispatch \
              returned, so a ResponseFinal emitted at dispatch time would close the \
              querier before it arrived — which is exactly this shape.\n\
@@ -3887,12 +3603,10 @@ fn pico_zquerier_source_on_wz_capi_gets_a_reply_from_real_pico_zqueryable() {
     }
     drop(reservation);
 
-    // `-n 1`: one query, then exit — which is what flushes the capture. Retried
-    // as a whole (R2311, open-debt item 645) because the accept barrier above
-    // is not a declaration barrier.
-    let (get_child, mut get_reader, _) = run_query_until_answered(
-        "upstream z_querier.c on wz's C-ABI against the REAL pico queryable",
-        QueryAttempts::UpTo(GET_ATTEMPTS),
+    // `-n 1`: one query, then exit — which is what flushes the capture.
+    until_queryable(&endpoint, key, &mut [&mut qbl]);
+    let (get_child, mut get_reader, _) = ask_once(
+        "the queryable's own session told a client of it",
         value,
         EXCHANGE_TIMEOUT,
         || {
@@ -3916,7 +3630,7 @@ fn pico_zquerier_source_on_wz_capi_gets_a_reply_from_real_pico_zqueryable() {
     .unwrap_or_else(|captured| {
         panic!(
             "upstream z_querier.c on wz's C-ABI never reported the reply the REAL \
-             zenoh-pico z_queryable sent, in {GET_ATTEMPTS} attempts.\n\
+             zenoh-pico z_queryable sent.\n\
              expected substring: {value}\n\
              --- z_querier.c (on wz) stdout+stderr ---\n{captured}\n\
              --- real pico z_queryable stdout+stderr ---\n{}",
@@ -4336,143 +4050,6 @@ fn pico_zqueryableattachment_source_on_wz_capi_is_read_by_real_pico_zgetattachme
         "the drop-in answered but never reported the querier's OWN attachment, so \
          the inbound attachment ext was lost.\n--- z_queryable_attachment.c (on wz) \
          stdout+stderr ---\n{responder}"
-    );
-
-    graceful_terminate(qbl.child_mut(), Duration::from_secs(5));
-}
-
-/// LEG 27 (`wz->pico`) — upstream's `z_queryable_lat.c`, running on wz, answers
-/// the REAL zenoh-pico `z_get_lat`, and the FOREIGN process prints the
-/// round-trip times.
-///
-/// The latency pair is the only place a REPLY travels the full request/response
-/// path under back-to-back load rather than once: `z_get_lat` issues its
-/// queries through a QUERIER and waits for each reply before sending the next,
-/// so a single dropped or mis-correlated response stalls it to a timeout
-/// instead of merely skewing a number.
-// wz-proves: api-compat-pico wz->pico partial
-#[test]
-#[ignore = "spawns the real zenoh-pico z_get_lat CLI and a cc-compiled binary; \
-            run by run-ci Layer E"]
-fn pico_zqueryablelat_source_on_wz_capi_answers_real_pico_zgetlat() {
-    let dir = tempfile::tempdir().expect("tempdir for the compiled drop-in");
-    let dropin = dropin_binary("z_queryable_lat", dir.path());
-    let z_get_lat = zenoh_pico_cli_binary("z_get_lat");
-
-    let reservation = PortReservation::pick();
-    let port = reservation.port();
-    let endpoint = format!("tcp/127.0.0.1:{port}");
-
-    // Both sides default to the `lat` keyexpr, so neither is passed one.
-    let mut qbl_out = tempfile::tempfile().expect("queryable_lat drop-in capture");
-    let writer = qbl_out.try_clone().expect("dup queryable_lat handle");
-    let err = qbl_out
-        .try_clone()
-        .expect("dup queryable_lat stderr handle");
-    let mut qbl = ChildGuard::wrap(
-        "z_queryable_lat.c on wz-capi-pico",
-        Command::new("stdbuf")
-            .args(["-oL", "-eL"])
-            .arg(&dropin)
-            .args(["-l", &endpoint, "-m", "peer"])
-            .stdout(Stdio::from(writer))
-            .stderr(Stdio::from(err))
-            .spawn()
-            .expect("spawn the compiled z_queryable_lat drop-in"),
-    );
-
-    if let Err(why) = wait_for_tcp_accept_alive(qbl.child_mut(), port, LISTEN_TIMEOUT) {
-        panic!(
-            "the z_queryable_lat.c drop-in never accepted on {endpoint} — {why}; \
-             capture so far:\n{}",
-            read_captured(&mut qbl_out)
-        );
-    }
-    drop(reservation);
-
-    // `-n 5` round trips after a short warmup; each prints one line.
-    //
-    // THE FOREIGN PROGRAM CAN START BADLY, so it is given a few starts. upstream's
-    // `z_get_lat.c` declares its querier one millisecond after `z_open` and then
-    // calls `z_querier_get` in a loop that spins, in user space and for ever, on
-    // the reply it counts. zenoh-pico drops a querier's query LOCALLY, and
-    // returns success, while its write filter is closed (`z_querier_get` @
-    // `src/api/api.c`), and the filter opens only once the library has processed
-    // the peer's queryable declaration, which its READ THREAD does. The program
-    // calls `z_querier_get` about a millisecond after it declared the querier, so
-    // the peer's declaration has to be processed inside that millisecond, either
-    // sent unsolicited right after the handshake (then the filter opens the
-    // moment it is created) or in answer to the querier's own Interest. A peer on
-    // a machine that is not starved does that; one that is does not (measured on
-    // a machine limited to two CPUs running thirty of these at once, strace of
-    // five starts in a row that all stalled: the handshake ended, the program sent
-    // its Interest 1.3 ms later, and the peer's declarations, both the unsolicited
-    // one and the answer to that Interest, arrived five to six milliseconds
-    // after it, by which time the first query had been dropped), and then the one
-    // query that is counted is never sent and the program waits for it for ever.
-    // Nothing the peer does afterwards helps, and a zenoh-pico peer would be
-    // dropped the same way: the program is racy by construction.
-    //
-    // What this test pins is that wz answers a querier's latency loop, and the
-    // peer's side of that start-up is answered (the queryable's declaration
-    // stamped with the querier's interest id, see
-    // `queryable_interest_reply_tests` in wz-session-core): a start that never
-    // gets going is killed after `LAT_ATTEMPT_TIMEOUT`, and only
-    // `LAT_ATTEMPTS` of them in a row failing is a failure. A program that ran
-    // and exited non-zero, or printed fewer round trips, fails at once.
-    //
-    // THE STARTS HAVE TO FIT IN THE LISTENER'S LIFE. upstream's
-    // `z_queryable_lat.c` stops by itself `TEST_RUN_TIME_S` (20) seconds after it
-    // starts, so a start made after that finds no listener and says "Unable to
-    // open session!". A healthy run takes well under a second with the short
-    // warmup used here, so ten starts of a second and a half (fifteen in all)
-    // leave the listener alive for the last of them, and a start that stalls costs
-    // little before the next one.
-    const LAT_ATTEMPTS: usize = 10;
-    const LAT_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(1500);
-    let (lat, foreign, attempts) =
-        run_get_lat_with_restarts(LAT_ATTEMPTS, LAT_ATTEMPT_TIMEOUT, || {
-            let lat_out = tempfile::tempfile().expect("foreign z_get_lat capture");
-            let lat_writer = lat_out.try_clone().expect("dup foreign get_lat handle");
-            let child = Command::new("stdbuf")
-                .args(["-oL", "-eL"])
-                .arg(&z_get_lat)
-                .args(["-e", &endpoint, "-m", "client", "-n", "5", "-w", "100"])
-                .stdout(Stdio::from(lat_writer))
-                .stderr(Stdio::from(lat_out.try_clone().expect("dup stderr handle")))
-                .spawn()
-                .expect("spawn the real zenoh-pico z_get_lat");
-            (child, lat_out)
-        })
-        .unwrap_or_else(|last| {
-            panic!(
-                "real pico z_get_lat did not exit in any of {LAT_ATTEMPTS} starts of \
-                 {LAT_ATTEMPT_TIMEOUT:?} — a queryable that never replied stalls it, \
-                 and so does a start that loses the race above {LAT_ATTEMPTS} times \
-                 running.\n--- the last start's output ---\n{last}\n\
-                 --- z_queryable_lat.c (on wz) stdout+stderr ---\n{}",
-                read_captured(&mut qbl_out)
-            )
-        });
-    let responder = read_captured(&mut qbl_out);
-    assert!(
-        lat.success(),
-        "real zenoh-pico z_get_lat exited {lat:?} (start {attempts} of {LAT_ATTEMPTS}) — a \
-         queryable that never replied stalls it.\n--- its stdout+stderr ---\n{foreign}\n\
-         --- z_queryable_lat.c (on wz) stdout+stderr ---\n{responder}"
-    );
-    // One line per completed round trip. Fewer than the five asked for means a
-    // reply was lost or mis-correlated.
-    let round_trips = foreign
-        .lines()
-        .filter(|line| line.trim().parse::<u64>().is_ok())
-        .count();
-    assert_eq!(
-        round_trips, 5,
-        "the REAL zenoh-pico z_get_lat completed {round_trips} of 5 round trips \
-         against upstream's z_queryable_lat.c running ON wz.\n\
-         --- REAL pico z_get_lat stdout ---\n{foreign}\n\
-         --- z_queryable_lat.c (on wz) stdout+stderr ---\n{responder}"
     );
 
     graceful_terminate(qbl.child_mut(), Duration::from_secs(5));
@@ -5649,14 +5226,14 @@ fn pico_zpong_source_on_wz_capi_echoes_for_the_real_pico_zping() {
 /// foreign implementation: it parses the CMake-generated `config.h` and runs
 /// upstream's examples linked against WZ's cdylib. Every answer comes from wz.
 /// The claim survived because A4 asked what the FILE reaches, and this file
-/// spawns a real pico CLI in its other 36 legs — so a self-witnessing test sat
+/// spawns a real pico CLI in its driven legs — so a self-witnessing test sat
 /// inside a foreign-classed file and counted as foreign proof. A4-8 is the
 /// invariant that now asks per TEST.
 ///
-/// What it actually is: the POSITIVE CONTROL for those 36 legs. If the header
+/// What it actually is: the POSITIVE CONTROL for those legs. If the header
 /// arms were mis-configured every one of them would run a stub `main` and pass
 /// on a `printf`. That is worth gating and is not a parity claim.
-// wz-proves: none -- positive control for this file's 36 drop-in legs (asserts the header arms and that no program took a feature-gated stub branch); reaches no foreign implementation
+// wz-proves: none -- positive control for this file's driven drop-in legs (asserts the header arms and that no program took a feature-gated stub branch); reaches no foreign implementation
 #[test]
 #[ignore = "reads the CMake-generated pico config and runs the drop-in binaries; \
             run by run-ci Layer E"]

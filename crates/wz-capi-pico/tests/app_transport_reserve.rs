@@ -18,6 +18,8 @@
 
 #![cfg(all(feature = "app-transport", feature = "peer"))]
 
+use wz_test_panics as _;
+
 use std::ffi::{c_char, c_void, CStr};
 
 use wz_capi_pico::app_transport::{

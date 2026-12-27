@@ -133,7 +133,7 @@ use crate::fields_json::{
     judged_by, PlaneReadings, RenderedLists, RowCoordinates, RowJudgement, RowVerdict,
 };
 use crate::list_moves::ListMoves;
-use crate::ordered_fold::OrderedFold;
+use crate::ordered_fold::{first_held, is_held, OrderedFold};
 use crate::payload::RowKey;
 
 /// Who says the word of a row, by the row's key: the judgement one walk made
@@ -778,6 +778,12 @@ impl SelectionFold {
 }
 
 impl OrderedFold for SelectionFold {
+    fn fixed_key_ids(&self) -> Vec<(u64, &str)> {
+        self.planes
+            .as_ref()
+            .map_or_else(Vec::new, |planes| planes.payloads.fixed_key_ids())
+    }
+
     fn relist(&mut self, moves: &ListMoves) {
         let Self {
             judged: _,
@@ -845,12 +851,9 @@ impl OrderedFold for SelectionFold {
 
     fn feed(
         &mut self,
-        flow: &crate::link::FlowKey,
-        list: usize,
-        packet: usize,
         frame: &crate::messages::Row<'_>,
-        message: Option<&[u8]>,
-        grouping: &crate::node::SessionGrouping,
+        ctx: crate::node::ListContext<'_>,
+        keys: &mut crate::agg::KeyexprSpaces,
     ) {
         let Some(SelectionPlanes {
             filter,
@@ -864,28 +867,17 @@ impl OrderedFold for SelectionFold {
         };
         // The census planes are handed the bytes exactly where their own walk
         // hands them, so each reads what it reads in one walk.
-        let census_bytes = message.filter(|_| payloads.wants_message(frame));
+        let message = ctx.message();
+        let census = ctx.holding(message.filter(|_| payloads.wants_message(frame)));
         // Its verdicts are what is asked of the payload plane, so the payloads the
         // selector picks are held against no encoding.
-        payloads.feed_selecting(
-            flow,
-            list,
-            packet,
-            frame,
-            census_bytes,
-            grouping,
-            Some(&mut |_| {}),
-        );
-        exchanges.feed(flow, list, packet, frame, census_bytes, grouping);
-        let ctx = grouping
-            .context(list)
-            .placed(*flow, Some(packet), frame.produced())
-            .holding(message);
+        payloads.feed_selecting(frame, census, keys, Some(&mut |_| {}));
+        exchanges.feed(frame, census, keys);
         rows.take(
             filter,
             ctx,
             *origin,
-            list,
+            ctx.list(),
             frame,
             message,
             exchanges.table_so_far(),
@@ -926,15 +918,6 @@ fn said_of(said: &Said, coordinates: &dyn RowCoordinates, key: &RowKey) -> Optio
     coordinates
         .row_seq(list, produced as u64)
         .and_then(|seq| said.get(seq))
-}
-
-/// Whether the list of `key` still holds its row, by the produced-index of each
-/// list's oldest row ([`first_held`]).
-pub(crate) fn is_held(first: &[u64], key: &RowKey) -> bool {
-    let (list, _, produced) = key.parts();
-    first
-        .get(list)
-        .is_some_and(|first| produced as u64 >= *first)
 }
 
 /// The word of a row read of a [`SelectionFold`]'s planes: `unjudged` for every
@@ -1354,13 +1337,6 @@ fn body_let_go(d: &crate::Dissection, key: &RowKey) -> bool {
         .is_some_and(|frame| frame.body.is_let_go())
 }
 
-/// The produced-index of the oldest row each list holds, by the list's place.
-pub(crate) fn first_held(d: &crate::Dissection) -> Vec<u64> {
-    d.message_lists_with_origin()
-        .map(|(_, _, frames)| frames.produced() - frames.len() as u64)
-        .collect()
-}
-
 /// The selector's verdict over the rows issued AFTER a cursor, and the rows
 /// BEFORE it whose word has changed since the last time it was asked.
 ///
@@ -1483,7 +1459,7 @@ pub fn selection_since_json_coordinated(
     // The grouping goes on across front trims, as the field document's does: a
     // node whose handshake a ceiling has taken is still the node its messages
     // were judged against.
-    let grouping = crate::node::SessionGrouping::of(&memory.nodes.nodes_across_trims(d));
+    let grouping = crate::node::SessionGrouping::of(&memory.nodes.nodes(d));
     // A `flow` term compares the caller's list ids and a `row` term the
     // places of the rows, so the selector is read against them first, as
     // `judged_by` reads it. A `row` term read against places that have moved
@@ -1507,7 +1483,7 @@ pub fn selection_since_json_coordinated(
         || memory.reads_judged != judged.is_some()
         || memory.keep_to_what_is_held(d)
     {
-        memory.fold = crate::ordered_fold::Resumable::default();
+        memory.fold.begin_again();
         memory.asked = Some(numbered.clone());
         memory.declared = text.map(String::from);
         memory.reads_judged = judged.is_some();
@@ -1521,7 +1497,7 @@ pub fn selection_since_json_coordinated(
     let restarts = memory.work.fold.restarts;
     memory
         .fold
-        .advance_across_trims(d, &grouping, &mut memory.work.fold, None, || {
+        .advance(d, &grouping, &mut memory.work.fold, None, || {
             SelectionFold::begin(d, &numbered, &grouping, map, judged)
         })
         .expect("a walk nobody can stop runs to its end");

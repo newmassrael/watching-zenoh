@@ -30,7 +30,7 @@ use crate::peer_tables::PeerTables;
 pub struct FaceRow<P: Storage = crate::bounded::Profile, R = ()> {
     /// What the face's peer wrote and is owed.
     pub peer: PeerTables<P>,
-    /// How the face reads its peer's Responses: its key gate and shared memory.
+    /// How the face reads its peer's Responses: the receive side of shared memory.
     pub replies: R,
     /// The face's link was lost and the tokens its peer declared are still to be retracted to the
     /// liveliness subscribers: they stay in `peer` until each `Delete` is taken, or until the
@@ -125,15 +125,6 @@ impl<P: Storage, R> FaceRow<P, R> {
     /// the API the session was opened through, held by the face from its link on.
     pub fn read_reply_keys_in(&mut self, dialect: crate::reply_acceptance::ReplyKeyDialect) {
         self.peer.queries.set_reply_keys(dialect);
-    }
-
-    /// Read in the face's tables the key ids every node of the deployment shares: an id the peer
-    /// never declared, and that no declaration of this session holds, is read on every plane. The
-    /// dictionary is the session's, so each link the face is opened over installs the same one
-    /// again.
-    #[cfg(feature = "shared-key-ids")]
-    pub fn read_shared_key_ids(&mut self, ids: crate::shared_key_ids::SharedKeyIds) {
-        self.peer.subscribers.set_shared_key_ids(ids);
     }
 
     /// Read in the face's tables an id of the build's key table no declaration names as `event`

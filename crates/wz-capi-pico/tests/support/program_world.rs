@@ -13,32 +13,23 @@
 #![allow(dead_code)]
 
 use std::cell::RefCell;
-use std::ffi::c_void;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use wz_capi_pico::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
 use wz_capi_pico::session_step::{zext_session_step, zext_session_step_report_t};
-use wz_capi_pico::time_base::{
-    zext_config_set_time_base, zext_owned_time_base_t, zext_time_base_advanced,
-    zext_time_base_drop, zext_time_base_loan, zext_time_base_move, zext_time_base_new,
-    zext_time_base_t,
-};
 use wz_capi_pico::{
     z_close, z_config_loan_mut, z_config_move, z_internal_session_check, z_loaned_session_t,
     z_moved_config_t, z_open, z_open_options_t, z_owned_config_t, z_owned_session_t,
     z_session_drop, z_session_loan, z_session_loan_mut, z_session_move, ZResult, Z_OK,
 };
 
+#[path = "program_time.rs"]
+pub(crate) mod program_time;
+use program_time::ProgramTime;
+
 /// The program's time a turn moves on: a step of a program's cycle.
 pub(crate) const TURN_MS: u64 = 5;
 /// The most turns a wait takes: 41 s of the program's time, past every deadline a session keeps.
 pub(crate) const TURNS: usize = 8_192;
-
-/// The program's time in nanoseconds, which the time base reads.
-unsafe extern "C" fn now_ns(context: *mut c_void) -> u64 {
-    // SAFETY: the world's time, leaked so it outlives every session that read it.
-    unsafe { &*context.cast_const().cast::<AtomicU64>() }.load(Ordering::SeqCst)
-}
 
 /// A session of the world, its handle at a place that stays while the world steps it, however
 /// the test moves the `Node`.
@@ -66,41 +57,17 @@ impl core::ops::DerefMut for Node {
     }
 }
 
-/// The program's time, its time base and the sessions the turns step.
+/// The program's time and the sessions the turns step.
 pub(crate) struct World {
-    now: &'static AtomicU64,
-    time_base: zext_owned_time_base_t,
+    time: ProgramTime,
     stepped: RefCell<Vec<usize>>,
 }
 
 impl World {
     /// A world whose time starts at one second and stands until a turn moves it.
     pub(crate) fn new() -> Self {
-        let now: &'static AtomicU64 = Box::leak(Box::new(AtomicU64::new(1_000_000_000)));
-        // SAFETY: a zeroed owned time base is the gravestone, which the door overwrites.
-        let mut time_base: zext_owned_time_base_t = unsafe { core::mem::zeroed() };
-        let calls = zext_time_base_t {
-            struct_size: core::mem::size_of::<zext_time_base_t>(),
-            context: core::ptr::from_ref(now).cast_mut().cast(),
-            now_ns: Some(now_ns),
-            drop: None,
-        };
-        // SAFETY: a place of this frame, and the calls, which the time base copies.
-        assert_eq!(
-            unsafe {
-                zext_time_base_new(
-                    &mut time_base,
-                    Box::leak(Box::new(
-                        wz_capi_pico::time_base::zext_time_base_storage_t::new(),
-                    )),
-                    &calls,
-                )
-            },
-            Z_OK
-        );
         Self {
-            now,
-            time_base,
+            time: ProgramTime::new(),
             stepped: RefCell::new(Vec::new()),
         }
     }
@@ -141,14 +108,11 @@ impl World {
         config: &mut z_owned_config_t,
         open: impl FnOnce(*mut z_owned_session_t, *mut z_moved_config_t) -> ZResult,
     ) -> Result<Node, ZResult> {
-        // SAFETY: as the caller promises; the time base is the world's own, live.
+        self.time.rule(config);
+        // SAFETY: as the caller promises.
         unsafe {
             let loaned = z_config_loan_mut(config);
             assert_eq!(zext_config_set_drive(loaned, ZEXT_DRIVE_APPLICATION), Z_OK);
-            assert_eq!(
-                zext_config_set_time_base(loaned, zext_time_base_loan(&self.time_base)),
-                Z_OK
-            );
             let mut node = Node(Box::new(core::mem::zeroed()));
             match open(&mut *node.0, z_config_move(config)) {
                 Z_OK => {
@@ -231,10 +195,7 @@ impl World {
 
     /// Move the program's time on by `ms` and tell the time base, stepping nothing.
     pub(crate) fn advance_ms(&self, ms: u64) {
-        self.now.fetch_add(ms * 1_000_000, Ordering::SeqCst);
-        // SAFETY: the world's own time base, live.
-        let told = unsafe { zext_time_base_advanced(zext_time_base_loan(&self.time_base)) };
-        assert_eq!(told, Z_OK);
+        self.time.advance_ms(ms);
     }
 
     /// Turn the world until `done` holds; past [`TURNS`] turns the run stalled.
@@ -273,7 +234,7 @@ impl World {
 
     /// The program's time, in milliseconds.
     pub(crate) fn now_ms(&self) -> u64 {
-        self.now.load(Ordering::SeqCst) / 1_000_000
+        self.time.now_ms()
     }
 
     /// Turn the world for `ms` of the program's time.
@@ -281,13 +242,5 @@ impl World {
         for _ in 0..ms.div_ceil(TURN_MS) {
             self.turn();
         }
-    }
-}
-
-impl Drop for World {
-    fn drop(&mut self) {
-        // SAFETY: the world's reference to its time base, let go of once; a session still open
-        // holds its own.
-        unsafe { zext_time_base_drop(zext_time_base_move(&mut self.time_base)) };
     }
 }

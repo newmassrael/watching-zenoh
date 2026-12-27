@@ -34,21 +34,23 @@ use wz_session_core::query::pinned::{PinnedQuery, QueryRoom};
 use wz_session_core::session_tables::PinnedSubscribers;
 
 use super::direct::{ReadRecords, RecordActions, RecordsLent};
-use super::pinned::{QueryFrom, Walk};
+use super::pinned::QueryFrom;
 
 /// What the walk of a peer's query reads of the face it came from, beside the session's tables:
 /// the face and its generation (the records' fields), and the calls that answer through the face's
 /// kind (a link's actions; a group's records answer nothing under the session's lock). The records
 /// are the read's one type (`direct::ReadRecords`), so the walk is one body for every kind of face.
 impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
-    /// The walk of the query `rid` owes its Final, of `qos`, and lets go of it.
+    /// The walk of the query `rid`, whose row is in `plane`, the session's, owes its Final, of
+    /// `qos`, and lets go of it.
     pub(super) fn owe_query_final(
         &self,
+        plane: &super::QueryPlane<Abi>,
         rid: wz_session_core::wire_id::RequestId,
         qos: wz_session_core::sample::QosLevel,
     ) {
         let left = super::direct::keep_final(
-            self.plane,
+            plane,
             self.generation,
             self.face.at(),
             rid,
@@ -84,6 +86,29 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
                 self.face.at(),
                 qos,
             )));
+    }
+}
+
+/// A peer's query as each queryable it reaches is shown it, with the node at the far end of its
+/// face's link.
+struct PeerQuery<'a, 'q> {
+    query: &'a PinnedQuery<'q>,
+    #[cfg_attr(not(feature = "link-peer"), allow(dead_code))]
+    from: &'a QueryFrom,
+}
+
+impl wz_session_core::query_sink::ShownQuery for PeerQuery<'_, '_> {
+    // Out of line: an ABI's callback may show the record to its program and to its library, each in
+    // a frame of its own, and both are made by this one body.
+    #[inline(never)]
+    fn shown(&self) -> wz_session_core::query_sink::QueryRef<'_> {
+        #[cfg_attr(not(feature = "link-peer"), allow(unused_mut))]
+        let mut record = self.query.record();
+        #[cfg(feature = "link-peer")]
+        {
+            record.link_peer = self.from.link_peer;
+        }
+        record
     }
 }
 
@@ -142,7 +167,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         rid: wz_session_core::wire_id::RequestId,
         qos: wz_session_core::sample::QosLevel,
     ) {
-        self.records.owe_query_final(rid, qos);
+        self.records.owe_query_final(&self.engine.plane, rid, qos);
     }
 
     fn close(&mut self, rid: wz_session_core::wire_id::RequestId) {
@@ -157,8 +182,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.engine
             .plane
             .with_holds(|holds| holds.forget(generation, rid));
-        self.records
-            .owe_query_final(rid, wz_session_core::sample::QosLevel::DEFAULT);
+        self.records.owe_query_final(
+            &self.engine.plane,
+            rid,
+            wz_session_core::sample::QosLevel::DEFAULT,
+        );
     }
 
     /// The Request is answered with its Final alone: no callback runs for it, and its requester is
@@ -191,6 +219,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         records: &ReadRecords<'_, L, C, Abi>,
         record: &InPlaceRecord<'_, '_>,
     ) {
+        #[cfg(test)]
+        self.takes
+            .projected_queries
+            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         if let Some(request) = wz_session_core::query::pinned::project_request(record) {
             self.hand_owned_query(held, records, &request);
         }
@@ -211,6 +243,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (mut room, mut asked) = (QueryRoom::default(), None);
         let mut hand = held.0.hand();
         let mut arriving = Arriving::of(self, records);
+        #[cfg(feature = "session-close-ingress")]
+        hand.ask_as(records.face, records.answer.proven_peer());
         let mut pinned =
             hand.pin_owned_query(records.face, request, &mut room, &mut asked, &mut arriving);
         let Some(query) = &mut pinned else {
@@ -233,23 +267,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`FinalHolds::calling`, `FinalHolds::raise`): it is let go of here, so no later call nor
     /// another query's reply waits behind it, and a reply made after this end lets go of its own.
     /// The caller ends the call.
-    // Out of line: what the callback's replies are built from lies in this frame through the call,
-    // and the hand-out every sample, token and query shares (`Self::call_pinned`) keeps no room
-    // for it under a subscriber's callback.
-    #[inline(never)]
-    pub(super) fn run_peer_queryable(
+    // Left to the compiler: written into the one hand-out of a build whose queries are its peers'
+    // alone, where what the callback shows its program lies beside the query it is read off, and one
+    // body where the session's own gets reach its queryables too.
+    fn run_peer_queryable(
         &self,
         entity: &super::EntityLatched<Abi>,
         query: &PinnedQuery<'_>,
         from: &QueryFrom,
     ) {
-        #[cfg_attr(not(feature = "link-peer"), allow(unused_mut))]
-        let mut record = query.record();
-        // Written into the one record, so this frame, which lies under the callback, holds no other.
-        #[cfg(feature = "link-peer")]
-        {
-            record.link_peer = from.link_peer;
-        }
         let rid = query.rid();
         // Only a build whose replies may wait for their Final raises the hold a call marks.
         const MARKS: bool = cfg!(feature = "query-replies-with-final");
@@ -257,7 +283,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.plane
                 .with_holds(|holds| holds.calling(from.generation, rid));
         }
-        self.ask_queryable(entity, &record, from.generation);
+        let row = wz_capi_port::QueryRow {
+            generation: from.generation,
+            rid,
+        };
+        self.ask_queryable(
+            entity,
+            &PeerQuery { query, from },
+            row,
+            #[cfg(feature = "link-history-gate")]
+            from.generation,
+        );
         if MARKS
             && self
                 .plane
@@ -267,11 +303,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Make the calls one pin began in `calls` on the queryables `query` reaches, in the table's order
+    /// and with no lock held, each shown the query and `from`, where it came from
+    /// ([`Self::run_peer_queryable`]); a pin that did not reach the table's end (`whole`) is taken up
+    /// again where it stopped. A queryable is handed the query whether or not the session closed
+    /// meanwhile, and an undeclared one nothing.
+    #[inline(always)]
+    fn call_queryables(
+        &self,
+        calls: &mut PinnedSubscribers<CoopRows<Abi>>,
+        whole: bool,
+        query: &mut PinnedQuery<'_>,
+        from: &QueryFrom,
+    ) {
+        self.make_calls(
+            calls,
+            whole,
+            false,
+            query,
+            |entity, query| {
+                self.run_peer_queryable(entity, query, from);
+                #[cfg(test)]
+                self.takes
+                    .pinned_queries
+                    .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            },
+            |held, query, calls| self.pin_query(held, query, calls),
+        );
+    }
+
     /// Hand `query`, read under `held` for the face `records` reads, to each queryable it
     /// reaches, one call at a time with the session let go of: every row it reaches is pinned in
-    /// the one hold that read it, a call begun on each (`Self::pin_walk`), and the calls are made
-    /// after the lock in the table's order, by the one hand-out every sample and token takes
-    /// (`Self::call_pinned`). Each callback's replies are held in the face's open frame
+    /// the one hold that read it, a call begun on each (`Self::pin_query`), and the calls are made
+    /// after the lock in the table's order, in this frame, by the loop that makes every sample's and
+    /// token's (`Self::make_calls`). Each callback's replies are held in the face's open frame
     /// (`run_peer_queryable`), and the query's Final by its arrival, which this dispatch lets go of
     /// once the calls returned. Then the query owes its Final, sent at once unless a callback keeps
     /// the query, and what was held leaves with it. Nothing of the hand-out reads the face the query
@@ -295,9 +360,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`Arriving::arrive_asked`).
         let (rid, qos) = (query.rid(), query.qos());
         let generation = from.generation;
-        let mut walk = Walk::Query(query, from);
         let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
-        let whole = self.pin_walk(&mut held, &mut walk, &mut calls);
+        let whole = self.pin_query(&mut held, query, &mut calls);
         // The callbacks' replies wait in the face's open frame and leave in one send once the last
         // of them returned (`query-replies-with-final`). No window is open meanwhile: what else is
         // sent, on this thread or another, goes at once. In the one-lock form the face's link is
@@ -308,7 +372,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(held);
         #[cfg(not(wz_one_lock))]
         let replies = records.hold_answers();
-        self.call_pinned(&mut calls, whole, &mut walk, false);
+        self.call_queryables(&mut calls, whole, query, &from);
         // The held replies are written on the link, so they leave as every send of an answer does,
         // under the face's send place, which the read holds none of: another thread's reply may
         // write the same frame. They leave before the Final is owed: until then the query's row
@@ -319,7 +383,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A session closed by a callback sends nothing more. The query's row lies under the plane's
         // own lock and the Final's send asks the session again.
         if !self.is_closed() {
-            records.owe_query_final(rid, qos);
+            records.owe_query_final(&self.plane, rid, qos);
         }
     }
 
@@ -366,17 +430,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Some(false);
         }
         let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
-        let mut walk = get.as_mut().map(|get| {
-            let from = QueryFrom {
-                generation: query::LOCAL_QUERY,
-                #[cfg(feature = "link-peer")]
-                link_peer: None,
-            };
-            Walk::Query(get, from)
-        });
-        let whole = walk
+        let from = QueryFrom {
+            generation: query::LOCAL_QUERY,
+            #[cfg(feature = "link-peer")]
+            link_peer: None,
+        };
+        let whole = get
             .as_mut()
-            .is_none_or(|walk| self.pin_walk(&mut held, walk, &mut calls));
+            .is_none_or(|get| self.pin_query(&mut held, get, &mut calls));
         // The session's own leg is the last the issue asks, so its Final owed now may end the get,
         // which the delivery after the issue hands out.
         let end = |core: &mut EngineState<L, C, Abi>| {
@@ -387,11 +448,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.note_ended_gets(core, ended);
             }
         };
-        match walk {
-            Some(mut walk) if !whole || !calls.is_empty() => {
+        match &mut get {
+            Some(get) if !whole || !calls.is_empty() => {
                 drop(held);
                 self.answering(query::LOCAL_QUERY, rid, accept, qos);
-                self.call_pinned(&mut calls, whole, &mut walk, false);
+                self.call_queryables(&mut calls, whole, get, &from);
                 // A callback may have closed the session, whose close then ends the get.
                 let _ = self.live_or_unreleased(end);
                 // What waits for this answer runs behind the end of the get, handed out here.

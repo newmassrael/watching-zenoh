@@ -303,7 +303,7 @@ mod resident {
 
     use super::super::{config_zid, host_links, Engine, LOOPBACK};
     use super::{host_plan, listener_config, pico_preset_limits};
-    use crate::arena::{ArenaMemory, ArenaPlan};
+    use crate::arena::{AnyMemory, ArenaMemory, ArenaPlan};
     use crate::{CoopConfig, OpenKeyIds};
 
     /// The system's fresh pages, said zero or not as `zeroed` states, keeping where the block
@@ -391,7 +391,7 @@ mod resident {
             policy,
             OpenKeyIds::none(),
             crate::arena::OpenStorage {
-                memory,
+                memory: AnyMemory::of(memory),
                 plan: crate::arena::PlanFrom::config(),
             },
         )
@@ -542,7 +542,7 @@ mod resident {
                 policy,
                 OpenKeyIds::none(),
                 crate::arena::OpenStorage {
-                    memory: &RECORDING_ROWS,
+                    memory: AnyMemory::of(&RECORDING_ROWS),
                     plan: crate::arena::PlanFrom::config(),
                 },
             )
@@ -624,6 +624,7 @@ mod resident {
         use super::super::super::LOOPBACK;
         use super::super::super::{client_config, config_zid, host_links, open_with, Engine};
         use super::{host_plan, listening_under, pico_preset_limits, print_resident, Recorded};
+        use crate::arena::AnyMemory;
         use crate::{CoopConfig, OpenKeyIds};
 
         /// Fresh pages said zero, kept apart from the other records' so this one reads the
@@ -643,10 +644,10 @@ mod resident {
         const KEY: &str = "demo/arena/first-use";
 
         /// The first subscriber a dialling session declares, told to its peer, touches no page of
-        /// the session's state the open did not write: what the state keeps of a row told lies
-        /// beside the words every declaration writes. The CONTROL is the state's words, of which
-        /// the declaration leaves more than the open did. Turned red by a told column of another
-        /// table laid before the entities' (`ToldRows`), whose rows none declared.
+        /// the session's state the open did not write: what a face was told of a row lies in the
+        /// row's slot, and the state keeps the rows' places alone, among its words. The CONTROL is
+        /// the state's words, of which the declaration leaves more than the open did. Turned red by
+        /// a told set of a row kept among the state's fields (`ToldRows`) and not in the row's slot.
         #[test]
         fn a_first_subscriber_told_touches_no_page_of_the_state_of_its_own() {
             use super::{words_of, written_pages};
@@ -676,7 +677,7 @@ mod resident {
                 policy,
                 OpenKeyIds::none(),
                 crate::arena::OpenStorage {
-                    memory: &DIALS,
+                    memory: AnyMemory::of(&DIALS),
                     plan: crate::arena::PlanFrom::config(),
                 },
             )
@@ -769,7 +770,7 @@ mod resident {
                     policy,
                     OpenKeyIds::none(),
                     crate::arena::OpenStorage {
-                        memory: &RECORDING_USE,
+                        memory: AnyMemory::of(&RECORDING_USE),
                         plan: crate::arena::PlanFrom::config(),
                     },
                 )
@@ -906,7 +907,7 @@ mod resident {
                 policy,
                 OpenKeyIds::none(),
                 crate::arena::OpenStorage {
-                    memory,
+                    memory: AnyMemory::of(memory),
                     plan: crate::arena::PlanFrom::config(),
                 },
             )

@@ -21,6 +21,9 @@
 //! table of them with each id, and `built_feature_bits!`, the word of the instruments the crate
 //! that expands it was built with. The names are the id in upper case with `_` for `-`.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};

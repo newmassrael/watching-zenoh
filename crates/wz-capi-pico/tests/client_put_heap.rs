@@ -20,6 +20,8 @@
 #![cfg(feature = "link-tcp")]
 #![cfg(all(target_os = "linux", target_env = "gnu", not(wz_sanitized)))]
 
+use wz_test_panics as _;
+
 use std::backtrace::Backtrace;
 use std::cell::Cell;
 use std::ffi::{c_int, c_void, CStr, CString};

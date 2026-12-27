@@ -50,10 +50,12 @@ wz_build_package() {
 }
 
 # wz_fixture_features: the features a test asks a package fixture for (`WZ_FIXTURE_FEATURES`, a
-# comma list), each once and sorted, so one set has one spelling and one directory.
+# comma list), each once and sorted, so one set has one spelling and one directory. None asked for is
+# the package's defaults.
 wz_fixture_features() {
     local -a words=()
-    IFS=',' read -r -a words <<<"${WZ_FIXTURE_FEATURES// /}"
+    local asked="${WZ_FIXTURE_FEATURES:-}"
+    IFS=',' read -r -a words <<<"${asked// /}"
     [[ ${#words[@]} -gt 0 ]] || return 0
     printf '%s\n' "${words[@]}" | sed '/^$/d' | LC_ALL=C sort -u | paste -sd, -
 }

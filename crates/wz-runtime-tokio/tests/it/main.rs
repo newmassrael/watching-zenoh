@@ -9,4 +9,6 @@
 //! files that must be their own process (a global allocator, a test table in the manifest) stay
 //! in `tests/`. See `scripts/lib/merge_tests.py`.
 
+use wz_test_panics as _;
+
 mod files;

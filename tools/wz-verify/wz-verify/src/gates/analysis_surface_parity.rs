@@ -768,6 +768,51 @@ pub const ONLY_CAPI: &[OneSided] = &[
         scope: &[],
     },
     OneSided {
+        name: "a .proto schema read once, for many messages",
+        handle: "wz_dissect_proto_schema_open",
+        reason: concat!(
+            "DELIBERATE, for the reason the `wz_dissect_proto_encode` row above gives: the ",
+            "command line sends nothing, so it builds no message. ",
+            "This door reads the schema once ",
+            "for a program that builds many.",
+        ),
+        scope: &[],
+    },
+    OneSided {
+        name: "the release of a read .proto schema",
+        handle: "wz_dissect_proto_schema_close",
+        reason: "DELIBERATE: it releases what the row above hands out.",
+        scope: &[],
+    },
+    OneSided {
+        name: "a protobuf message planned around bytes the caller lends",
+        handle: "wz_dissect_proto_plan_make",
+        reason: concat!(
+            "DELIBERATE, for the reason the `wz_dissect_proto_encode` row above gives: the ",
+            "command line sends nothing, so it builds no message. ",
+            "This door judges the ",
+            "values of one message and takes its large fields as pointers.",
+        ),
+        scope: &[],
+    },
+    OneSided {
+        name: "the release of a planned protobuf message",
+        handle: "wz_dissect_proto_plan_close",
+        reason: "DELIBERATE: it releases what the row above hands out.",
+        scope: &[],
+    },
+    OneSided {
+        name: "a planned protobuf message written into the caller's buffer",
+        handle: "wz_dissect_proto_plan_write",
+        reason: concat!(
+            "DELIBERATE, for the reason the `wz_dissect_proto_encode` row above gives: the ",
+            "command line sends nothing, so it builds no message. ",
+            "This door writes what the ",
+            "plan rows above made.",
+        ),
+        scope: &[],
+    },
+    OneSided {
         name: "a protected frame built under a described profile",
         handle: "wz_dissect_e2e_wrap",
         reason: concat!(

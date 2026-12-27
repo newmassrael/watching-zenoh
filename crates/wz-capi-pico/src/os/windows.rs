@@ -24,8 +24,7 @@ use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerf
 use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows_sys::Win32::System::Threading::Sleep;
 use windows_sys::Win32::System::Time::{
-    FileTimeToSystemTime, GetTimeZoneInformation, SystemTimeToTzSpecificLocalTime,
-    TIME_ZONE_ID_INVALID, TIME_ZONE_INFORMATION,
+    FileTimeToSystemTime, GetTimeZoneInformation, TIME_ZONE_ID_INVALID, TIME_ZONE_INFORMATION,
 };
 
 use super::{arith, Unit};
@@ -222,19 +221,12 @@ pub fn wall_elapsed(time: &WallTime, unit: Unit) -> c_ulong {
     }
 }
 
-/// Render `time` as LOCAL time in `buf` as `%Y-%m-%dT%H:%M:%SZ`, and say whether it
-/// fit.
-///
-/// pico calls `localtime` and `strftime`. The C runtime's zone rules and Win32's are
-/// the same host database, so this converts through `SystemTimeToTzSpecificLocalTime`
-/// and writes the digits itself, which keeps the one format string pico has and drops
-/// the runtime's non-reentrant `localtime`. (The trailing `Z` on a LOCAL time is
-/// upstream's; reproducing it is fidelity, not endorsement.) `false` means the caller
-/// must NUL-terminate.
+/// Render `time` in `buf` as `%Y-%m-%dT%H:%M:%SZ`, in UTC, which its `Z` says, and say
+/// whether it fit. `false` means the caller must NUL-terminate.
 ///
 /// # Safety
 /// `buf` must point at `buflen` writable bytes.
-pub unsafe fn wall_render_local(time: &WallTime, buf: *mut c_char, buflen: usize) -> bool {
+pub unsafe fn wall_render_utc(time: &WallTime, buf: *mut c_char, buflen: usize) -> bool {
     let Some(ticks) = arith::filetime_of_unix_secs(time.time) else {
         return false;
     };
@@ -246,17 +238,13 @@ pub unsafe fn wall_render_local(time: &WallTime, buf: *mut c_char, buflen: usize
     if FileTimeToSystemTime(&filetime, &mut utc) == 0 {
         return false;
     }
-    let mut local: SYSTEMTIME = core::mem::zeroed();
-    if SystemTimeToTzSpecificLocalTime(core::ptr::null(), &utc, &mut local) == 0 {
-        return false;
-    }
     let Some(text) = arith::format_iso(
-        local.wYear,
-        local.wMonth,
-        local.wDay,
-        local.wHour,
-        local.wMinute,
-        local.wSecond,
+        utc.wYear,
+        utc.wMonth,
+        utc.wDay,
+        utc.wHour,
+        utc.wMinute,
+        utc.wSecond,
     ) else {
         return false;
     };

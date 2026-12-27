@@ -1069,8 +1069,7 @@ impl Drop for SourceJobs {
 /// (thin glue over [`run_period`])
 /// and the R2621 retention sweep (thin glue over
 /// [`State::reclaim_expired_sources`]). Dropping it aborts the loop, so an
-/// undeclared subscriber stops re-asking and stops sweeping at once (the
-/// [`crate::storage_replication_service::DigestPublisher`] teardown shape).
+/// undeclared subscriber stops re-asking and stops sweeping at once.
 ///
 /// R2817 — ONE type for both, as upstream holds both in one
 /// (`zenoh-ext/src/advanced_subscriber.rs` @ `_gc_task: AbortOnDropHandle<()>,`
@@ -2703,7 +2702,7 @@ mod tests {
         let delivered = Arc::new(Mutex::new(Vec::<(u32, u8)>::new()));
         let d = Arc::clone(&delivered);
         let _sub = AdvancedSubscriber::declare(&session, "demo/data", move |sample: Sample| {
-            let eid = sample.source_info.as_ref().map(|s| s.eid).unwrap_or(0);
+            let eid = sample.source_info.as_ref().map(|s| s.eid()).unwrap_or(0);
             d.lock().unwrap().push((eid, sample.payload[0]));
         })
         .expect("advanced subscriber declares");

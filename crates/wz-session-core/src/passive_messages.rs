@@ -7,20 +7,16 @@
 //!
 //! It was `wz-capture::messages` until R311y752, one layer above everything it
 //! is made of: a [`MessageList`] is a list of [`crate::passive::PassiveFrame`],
-//! [`Discarded`] carries one, and every arm of
-//! [`DroppedFrameCensus::absorb`] matches a [`crate::inbound::InboundFrame`].
+//! and [`DroppedFrameCensus`] counts them by the kinds of
+//! [`crate::inbound::InboundFrame`].
 //! Not one line of it named a capture type — the pcap reading, the flow table
 //! and the TLS half were never involved — so a consumer that wanted to census
 //! decoded messages had to take the capture crate to name the type they come
 //! in.
 //!
-//! The three types moved TOGETHER, and that is the load-bearing part rather
-//! than a tidiness: R311y746 (carry N11) closed the discard obligation by
-//! putting the receipt's private `take` and the census that consumes it behind
-//! ONE privacy boundary. Moving [`MessageList`] alone would have left
-//! `discard_oldest` producing a receipt whose only legal consumer was in
-//! another crate, which is that boundary deleted. A move that has to keep an
-//! invariant intact is a move of everything the invariant spans.
+//! The list and the census moved TOGETHER, and that is the load-bearing part rather
+//! than a tidiness: the census's buckets are private to this module, and
+//! [`MessageList::discard_oldest`] is what moves them.
 //!
 //! Cross-crate references in these docs are PROSE, not intra-doc links: the
 //! census planes are in `wz-capture`, which depends on this crate and not the
@@ -61,14 +57,13 @@
 //!   `ChunkLog`), and a list whose units can be read again from their bytes keeps
 //!   them as index entries and decodes a row when it is read (see `Store`).
 //!
-//! # The discard receipt
+//! # A discard is a count
 //!
-//! [`MessageList::discard_oldest`] returns a `#[must_use]` [`Discarded`] that
-//! panics if dropped without being consumed. A bound that drops a message and
-//! does not say so is the defect `DissectionDrops` exists to prevent, and this
-//! workspace has fixed instances of it four times by hand (R311y612, y649,
-//! y650, y656) before R311y713 ended the same shape for flow exits by making it
-//! a type. This is that ending, applied to the other list.
+//! [`MessageList::discard_oldest`] is handed the [`DroppedFrameCensus`] it counts
+//! into, and nothing else moves one: a bound that drops a message and does not say
+//! so is the defect `DissectionDrops` exists to prevent, and there is no call that
+//! does the one without the other. [`MessageList::release_while`] is for messages
+//! that are no loss. Both are one body, [`MessageList::let_go_rows`].
 
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
@@ -78,7 +73,7 @@ use alloc::vec::Vec;
 use crate::byte_log::{LentBytes, LogPlace, UnitLog, MASK_KEY_LEN};
 use crate::chunk_log::{ChunkLog, Iter};
 use crate::column_log::{ColumnLog, Kind};
-use crate::inbound::InboundFrame;
+use crate::inbound::{FrameKind, InboundFrame};
 #[cfg(feature = "dissect")]
 use crate::passive::BATCH_HEADER_COMPRESSION;
 use crate::passive::{
@@ -145,10 +140,10 @@ pub struct MessageList {
     /// This counter is untouched by removal, so `produced - len` is the
     /// produced-index of the OLDEST message still here. A consumer compares its
     /// own watermark against that number and learns, exactly, how many messages
-    /// were discarded out from under it — which is the same obligation
-    /// [`Discarded`] states for the census, one consumer over: a bound that
-    /// takes something away from a reader and does not say so reports a floor
-    /// as a total.
+    /// were discarded out from under it — which is what
+    /// [`DroppedFrameCensus`] says of the capture, one consumer over: a bound
+    /// that takes something away from a reader and does not say so reports a
+    /// floor as a total.
     ///
     /// It also tells a list APART from its successor. A flow evicted and then
     /// reopened under the same 5-tuple gets a fresh list whose `produced` is
@@ -201,10 +196,21 @@ pub struct MessageList {
     whole_bodies: SortedChunks<u64, WholeBody>,
     /// What [`Self::whole_units`] and [`Self::whole_bodies`] hold of bodies.
     whole_body_bytes: usize,
+    /// What the declarations of the frames of a list with no index hold
+    /// ([`PassiveFrame::declared_heap`]); an index counts its own.
+    declared_in_log: usize,
     /// The earliest instant among the rows held, kept as rows are appended and
     /// discarded, so [`Self::oldest_observed_ns`] reads no row but the one that
     /// carries it.
     oldest: crate::oldest_instant::OldestInstant,
+}
+
+/// Take the oldest of the rows kept as frames, whose declarations `declared`
+/// counts.
+fn pop_held(log: &mut ChunkLog<PassiveFrame>, declared: &mut usize) -> Option<PassiveFrame> {
+    let frame = log.pop_front()?;
+    *declared = declared.saturating_sub(frame.declared_heap());
+    Some(frame)
 }
 
 /// The instant of the row at produced-index `produced` among `rows`, whose
@@ -939,11 +945,9 @@ impl ChainRows {
         Some((produced, row))
     }
 
-    /// Let go of every row at or before `produced`.
-    fn release_through(&mut self, produced: u64) {
-        while self.log.column(0, 0).is_some_and(|p| p <= produced) {
-            let _ = self.log.pop_front();
-        }
+    /// Let go of every row before `end`.
+    fn release_before(&mut self, end: u64) {
+        self.log.release(self.place_of(end));
     }
 
     fn allocated_bytes(&self) -> usize {
@@ -1103,16 +1107,19 @@ impl EndedChains {
         self.pushed.saturating_sub(self.log.len() as u64)
     }
 
-    /// Let go of every chain whose rows are all at or before `rows_end - 1`.
-    fn release_through(&mut self, rows_end: u64) {
-        while self.log.column(0, 0).is_some_and(|end| end <= rows_end) {
-            #[cfg(feature = "dissect")]
-            {
-                let number = self.first_number();
-                let _ = self.suffixes.remove(&number);
-            }
-            let _ = self.log.pop_front();
+    /// Let go of every chain whose rows are all before `end`.
+    fn release_before(&mut self, end: u64) {
+        let gone = self
+            .log
+            .partition_point_by_column(0, |rows_end| rows_end <= end);
+        #[cfg(feature = "dissect")]
+        {
+            let first = self.first_number();
+            let _ = self
+                .suffixes
+                .remove_range(&first..&first.saturating_add(gone as u64));
         }
+        self.log.release(gone);
     }
 
     /// What the chain `chain_id` had staged when the row just below `rows_end`
@@ -1217,6 +1224,7 @@ impl MessageList {
             whole_units: alloc::collections::BTreeMap::new(),
             whole_bodies: SortedChunks::new(),
             whole_body_bytes: 0,
+            declared_in_log: 0,
             oldest: crate::oldest_instant::OldestInstant::new(),
         }
     }
@@ -1371,7 +1379,10 @@ impl MessageList {
             self.whole_body_bytes = self.whole_body_bytes.saturating_add(bytes);
         }
         match &mut self.rows {
-            Store::Held(log) => log.push_back(frame),
+            Store::Held(log) => {
+                self.declared_in_log = self.declared_in_log.saturating_add(frame.declared_heap());
+                log.push_back(frame);
+            }
             Store::Indexed(index) => index.push_held(self.produced, frame),
         }
         let produced = self.produced;
@@ -1626,6 +1637,7 @@ impl MessageList {
             Store::Indexed(index) => index,
             Store::Held(log) => {
                 let mut index = Box::<Index>::default();
+                self.declared_in_log = 0;
                 let first_produced = self.produced.saturating_sub(held);
                 for (k, frame) in log.into_iter().enumerate() {
                     index.push_held(first_produced.saturating_add(k as u64), frame);
@@ -1647,76 +1659,193 @@ impl MessageList {
         self.produced
     }
 
-    /// R311y723 — drop the OLDEST message, and hand back a receipt for it.
+    /// Discard the `rows` oldest messages for a bound, counting each into `census`,
+    /// and say how many went: fewer where the list holds fewer, because a bound
+    /// that cannot be met must not take the capture down with it.
     ///
-    /// The only removal this type offers, and it is deliberately not `remove`:
-    /// a bound on a live tap discards the oldest and nothing else, so an index
-    /// parameter would be an invitation to write a second policy. See
-    /// [`Discarded`] for why the return value cannot be ignored.
-    ///
-    /// `source` is where the list reads the bytes of a message it keeps as an
-    /// index entry (see [`Self::read`]): the receipt carries the decoded
-    /// message, so one kept that way is read again to be handed over.
-    ///
-    /// `None` for an empty list rather than a panic: a bound that cannot be met
-    /// must not take the capture down with it, which is the rule the flow caps
-    /// already follow.
-    #[must_use = "a discarded message must be accounted for -- see `Discarded`"]
-    pub fn discard_oldest(&mut self, source: &dyn UnitBytes) -> Option<Discarded> {
-        let first_produced = self.first_produced();
-        self.detach_chains(
-            first_produced..first_produced.saturating_add(1),
-            false,
-            source,
-        );
-        let frame = match &mut self.rows {
-            Store::Held(log) => Ok(log.pop_front()?),
-            Store::Indexed(index) => index.pop_front(first_produced, source)?,
+    /// Only the oldest go: a place would be an invitation to write a second policy.
+    /// `declared` is handed what [`Self::release_while`] hands it, and a message
+    /// costs what it costs there, whether the rows go together or one at a time.
+    pub fn discard_oldest(
+        &mut self,
+        source: &dyn UnitBytes,
+        rows: usize,
+        census: &mut DroppedFrameCensus,
+        mut declared: impl FnMut(u64, &RowHead, Result<&PassiveFrame, &ReadAgainRefused>),
+    ) -> u64 {
+        let mut left = rows;
+        let goes = |_: &RowHead| {
+            let more = left > 0;
+            left = left.saturating_sub(1);
+            more
         };
-        self.oldest.release_through(first_produced);
-        // The one moment the message is still in hand: fold what a chain's
-        // identity needs of it, so the count does not depend on how much of the
-        // front a ceiling has taken. See the field's doc. A row its source let
-        // go of before it was read again has nothing to fold.
+        self.let_go_rows(source, goes, |going| {
+            census.count(going);
+            if let Some(read) = going.declaration() {
+                declared(going.produced, going.head, read);
+            }
+        })
+    }
+
+    /// Let go of the messages at the front that `goes` says go of their heads, up
+    /// to the first it does not, and say how many went: what a holder does with
+    /// the messages of bytes it holds no more, which is no loss and no census counts.
+    ///
+    /// `declared` is handed each of them that carried a declaration, in order: its
+    /// produced-index, its head and the message, or the refusal of one that could
+    /// not be read again. No other row is decoded but a fragment, which the chains
+    /// after it are numbered by, and a unit is read again once however many of its
+    /// rows go: letting go costs what the rows left behind them and not what they
+    /// carried.
+    pub fn release_while(
+        &mut self,
+        source: &dyn UnitBytes,
+        goes: impl FnMut(&RowHead) -> bool,
+        mut declared: impl FnMut(u64, &RowHead, Result<&PassiveFrame, &ReadAgainRefused>),
+    ) -> u64 {
+        self.let_go_rows(source, goes, |going| {
+            if let Some(read) = going.declaration() {
+                declared(going.produced, going.head, read);
+            }
+        })
+    }
+
+    /// Take the rows at the front that `goes` says go out of the list, telling
+    /// `left` of each before they do.
+    fn let_go_rows(
+        &mut self,
+        source: &dyn UnitBytes,
+        mut goes: impl FnMut(&RowHead) -> bool,
+        mut left: impl FnMut(&Going<'_>),
+    ) -> u64 {
+        let first = self.first_produced();
+        #[cfg(feature = "reassembly")]
+        let chains = &mut self.chain_prefix;
+        let mut leave = |going: &Going<'_>| {
+            #[cfg(feature = "reassembly")]
+            if let Some(Ok(frame)) = going.read {
+                let _ = chains.observe(frame);
+            }
+            left(going);
+        };
+        let mut end = first;
+        match &mut self.rows {
+            Store::Held(log) => {
+                for frame in log.iter_from(0) {
+                    let head = RowHead::of(frame);
+                    if !goes(&head) {
+                        break;
+                    }
+                    leave(&Going::held(end, &head, frame));
+                    end = end.saturating_add(1);
+                }
+            }
+            Store::Indexed(index) => {
+                let mut leavings = index.leavings.take();
+                let rows = &*index;
+                for (position, row) in rows.entries.iter_from(0).enumerate() {
+                    match row.entry() {
+                        Entry::Held => {
+                            let Some(frame) = rows.held(position, first) else {
+                                break;
+                            };
+                            let head = RowHead::of(frame);
+                            if !goes(&head) {
+                                break;
+                            }
+                            leave(&Going::held(end, &head, frame));
+                        }
+                        Entry::Unit(row) => {
+                            let head = rows.unit_head(&row);
+                            if !goes(&head) {
+                                break;
+                            }
+                            let read = if row.leaves() {
+                                let unit = row.unit_key(end);
+                                leavings = leavings.filter(|kept| kept.unit == unit);
+                                leavings
+                                    .get_or_insert_with(|| {
+                                        rows.leavings_of(row, position, first, source)
+                                    })
+                                    .take(end)
+                                    .transpose()
+                            } else {
+                                None
+                            };
+                            leave(&Going {
+                                produced: end,
+                                head: &head,
+                                read: read
+                                    .as_ref()
+                                    .map(|read| read.as_ref().map_err(|refused| *refused)),
+                                declares: row.flags & DECLARES != 0,
+                            });
+                        }
+                    }
+                    end = end.saturating_add(1);
+                }
+                // What the unit the cut is in still leaves is not read again for the
+                // rows of it that go later.
+                let next = rows.entry(end.saturating_sub(first) as usize);
+                index.leavings = leavings.filter(|kept| match next {
+                    Some(Entry::Unit(row)) => row.unit_key(end) == kept.unit && !kept.is_spent(),
+                    _ => false,
+                });
+            }
+        }
+        let gone = end.saturating_sub(first);
+        if gone == 0 {
+            return 0;
+        }
+        self.detach_chains(first..end, false, source);
+        match &mut self.rows {
+            Store::Held(log) => {
+                for _ in first..end {
+                    let _ = pop_held(log, &mut self.declared_in_log);
+                }
+            }
+            Store::Indexed(index) => index.release(first, gone as usize),
+        }
+        self.forget_before(end);
+        gone
+    }
+
+    /// Let go of what the list keeps beside its rows of those before `end`, which
+    /// are gone.
+    fn forget_before(&mut self, end: u64) {
+        self.oldest.release_through(end.saturating_sub(1));
         #[cfg(feature = "reassembly")]
         {
-            if let Ok(frame) = &frame {
-                let _ = self.chain_prefix.observe(frame);
-            }
             // The prefix fold is kept for the identities; the chains it sees end
             // were kept by the list's own fold when they ended.
             self.chain_prefix.ended.clear();
+            // A row no longer held has no fact to be read, and an ended chain
+            // whose every row is gone goes with its last row.
+            self.chains.rows.release_before(end);
+            self.chains.ended.release_before(end);
         }
-        // A row no longer held has no fact to be read.
-        #[cfg(feature = "reassembly")]
-        self.chains.rows.release_through(first_produced);
-        // An ended chain whose every row is gone goes with its last row.
-        #[cfg(feature = "reassembly")]
-        self.chains
-            .ended
-            .release_through(first_produced.saturating_add(1));
         // A unit kept whole is let go with its last row.
         while let Some((&first, &(rows, _))) = self.whole_units.first_key_value() {
-            if first.saturating_add(rows) > first_produced.saturating_add(1) {
+            if first.saturating_add(rows) > end {
                 break;
             }
             if let Some((_, (_, bytes))) = self.whole_units.pop_first() {
                 self.whole_body_bytes = self.whole_body_bytes.saturating_sub(bytes.len());
             }
         }
-        if let Some(body) = self.whole_bodies.remove(&first_produced) {
-            self.whole_body_bytes = self.whole_body_bytes.saturating_sub(body.bytes);
-            let next = first_produced.saturating_add(1);
-            if self.whole_unit(next).is_some() {
-                self.note_whole_unit(next, body.packet);
+        let gone = self.whole_bodies.iter().take_while(|(row, _)| *row < end);
+        let (went, packet) = gone.fold((0usize, None), |(went, _), (_, body)| {
+            (went.saturating_add(body.bytes), Some(body.packet))
+        });
+        if let Some(packet) = packet {
+            self.whole_bodies.remove_range(&0..&end);
+            self.whole_body_bytes = self.whole_body_bytes.saturating_sub(went);
+            // The last of them is of the unit the cut is in, whose first row held
+            // names its bytes from here on.
+            if self.whole_unit(end).is_some() {
+                self.note_whole_unit(end, packet);
             }
         }
-        Some(Discarded {
-            // `produced` deliberately does NOT move here. It counts what was
-            // ever appended, and a trim is the one event a consumer's watermark
-            // has to be able to see across.
-            frame: Some(frame),
-        })
     }
 
     /// Messages held now: what was appended less what a bound discarded.
@@ -1886,19 +2015,21 @@ impl MessageList {
             let Store::Indexed(index) = &mut self.rows else {
                 return;
             };
-            for row in rows {
-                // A message held as a copy goes with the body of its last piece.
-                if let_go {
+            // A message held as a copy goes with the body of its last piece.
+            if let_go {
+                for row in rows.clone() {
                     index.detach(row, first_produced, true, source);
                 }
-                let completing = self
-                    .chains
-                    .rows
-                    .get(row)
-                    .and_then(|chain| index.joins.completes.get(&chain.chain_id?).copied());
-                // The completing row's own message goes with it.
-                if let Some(completing) = completing.filter(|&last| let_go || last != row) {
-                    index.detach(completing, first_produced, let_go, source);
+            }
+            let chains = &self.chains.rows;
+            let pieces = (chains.place_of(rows.start)..).map_while(|at| chains.at(at));
+            for (_, piece) in pieces.take_while(|(row, _)| *row < rows.end) {
+                let completing = piece
+                    .chain_id
+                    .and_then(|chain| index.joins.completes.get(&chain).copied());
+                // The message of a completing row that goes too goes with it.
+                if let Some(last) = completing.filter(|last| let_go || *last >= rows.end) {
+                    index.detach(last, first_produced, let_go, source);
                 }
             }
         }
@@ -1914,6 +2045,17 @@ impl MessageList {
             Store::Indexed(index) => index.bodies,
         };
         indexed.saturating_add(self.whole_body_bytes)
+    }
+
+    /// Bytes the list itself holds of its messages beside their bodies, which only
+    /// the rows' own discard gives back: what is left of a unit cut of its bodies,
+    /// the declarations of the rows it keeps as decoded frames, and what the oldest
+    /// unit was read again for while its rows go.
+    pub fn rest_bytes(&self) -> usize {
+        match &self.rows {
+            Store::Held(_) => self.declared_in_log,
+            Store::Indexed(index) => index.rest_bytes(),
+        }
     }
 
     /// The packet the oldest body the list holds came in, `None` when it holds
@@ -2088,6 +2230,9 @@ struct Completed {
 enum Reading {
     /// All of it.
     Whole,
+    /// All of it but a joined message that carries no declaration, which is left
+    /// empty: a row on its way out leaves nothing else behind.
+    Declarations,
     /// All of it but the end of the payload it ends in
     /// ([`Messages::by_front`]).
     #[cfg(feature = "dissect")]
@@ -2339,7 +2484,7 @@ struct Index {
     /// The units whose entries are logged ([`LOGGED`]): a copy of each one's
     /// bytes, in the order they were logged, or its place in the container the
     /// list's holder lends. A unit's copy goes when a discard takes the unit's
-    /// last row ([`Self::pop_front`]).
+    /// last row ([`Self::release`]).
     log: UnitLog,
     /// The frames of the rows kept whole, by produced-index. Few: a list keeps
     /// a row whole only where it cannot read it again.
@@ -2359,6 +2504,11 @@ struct Index {
     /// Bytes of the bodies the index holds and has not let go of: the units
     /// logged by copy, [`Self::kept`] and [`Joins::own`].
     bodies: usize,
+    /// Bytes [`Self::skeletons`] hold.
+    skeleton_bytes: usize,
+    /// Bytes the declarations of [`Self::held`] hold
+    /// ([`PassiveFrame::declared_heap`]).
+    declared_bytes: usize,
     /// How each joined message is read.
     #[cfg(feature = "reassembly")]
     joins: Joins,
@@ -2385,6 +2535,9 @@ struct Index {
     cut: Vec<MessageFacts>,
     /// The resynchronisation the cut unit's first row carried.
     cut_resync: Option<StreamResync>,
+    /// What the rows still held of the unit the cut is in leave when they go, where
+    /// a row of it that went was read again for what it left.
+    leavings: Option<Leavings>,
     /// Where each unit whose end is not its bytes' ends on the wire
     /// ([`PassiveFrame::wire_end`] of its records), by [`UnitRow::end_key`]: a
     /// unit a layer below framed (a WebSocket message) or decrypted (a TLS
@@ -2500,7 +2653,10 @@ impl Index {
                 self.skeletons.allocated_bytes(),
                 bytes_of(self.skeletons.values().map(Skeleton::allocated_bytes)),
             ]),
-            whole_rows: self.held.allocated_bytes(),
+            whole_rows: self
+                .held
+                .allocated_bytes()
+                .saturating_add(self.declared_bytes),
             sparse: bytes_of([
                 self.sparse.allocated_bytes(),
                 fates,
@@ -2511,8 +2667,11 @@ impl Index {
             joined,
             // The list's, which owns the chain facts and adds them.
             chains: 0,
-            small: crate::heap_account::vec_bytes(&self.contexts)
-                .saturating_add(crate::heap_account::vec_bytes(&self.cut)),
+            small: bytes_of([
+                crate::heap_account::vec_bytes(&self.contexts),
+                crate::heap_account::vec_bytes(&self.cut),
+                self.leavings.as_ref().map_or(0, Leavings::allocated_bytes),
+            ]),
         }
     }
 }
@@ -2563,6 +2722,7 @@ impl MessageList {
         let held = match &self.rows {
             Store::Held(frames) => ListMemory {
                 rows: frames.allocated_bytes(),
+                whole_rows: self.declared_in_log,
                 ..ListMemory::default()
             },
             Store::Indexed(index) => index.memory(),
@@ -2668,6 +2828,9 @@ const NO_HANDSHAKE: u16 = 1 << 9;
 /// the end of its bytes: a WebSocket message's last frame, the TLS record that
 /// carried a unit's last plaintext byte.
 const WIRE_END: u16 = 1 << 10;
+/// The row's message carried a declaration ([`PassiveFrame::declares`]): what a
+/// row on its way out is read again for.
+const DECLARES: u16 = 1 << 15;
 
 /// Where the unit of the rows [`Index::push_unit`] is handed lies.
 #[derive(Debug, Clone, Copy)]
@@ -2809,6 +2972,8 @@ struct Joins {
     own: SortedChunks<u64, Kept>,
     /// The messages whose bodies were let go.
     skeletons: SortedChunks<u64, Skeleton>,
+    /// Bytes [`Self::skeletons`] hold.
+    skeleton_bytes: usize,
 }
 
 #[cfg(feature = "reassembly")]
@@ -2832,10 +2997,26 @@ impl Joins {
             let completing = self.completes.remove(&completed.chain_id);
             debug_assert_eq!(completing, Some(row), "a chain completes in one row");
         }
-        match (self.own.remove(&row), self.skeletons.remove(&row)) {
-            (Some(own), _) => own.bytes.len(),
-            // A message cut of its bodies has none: they were counted as they went.
-            (None, _) => 0,
+        // A message cut of its bodies has none: they were counted as they went.
+        if let Some(cut) = self.skeletons.remove(&row) {
+            self.skeleton_bytes = self.skeleton_bytes.saturating_sub(cut.allocated_bytes());
+        }
+        self.own.remove(&row).map_or(0, |own| own.bytes.len())
+    }
+
+    /// [`Self::forget`] of every row before `end`.
+    fn forget_before(&mut self, end: u64) -> usize {
+        let mut went: usize = 0;
+        loop {
+            let first = [
+                self.pieces.iter().next().map(|(row, _)| *row),
+                self.own.iter().next().map(|(row, _)| *row),
+                self.skeletons.iter().next().map(|(row, _)| *row),
+            ];
+            let Some(row) = first.into_iter().flatten().min().filter(|row| *row < end) else {
+                return went;
+            };
+            went = went.saturating_add(self.forget(row));
         }
     }
 
@@ -2959,8 +3140,8 @@ impl UnitRows {
         }
     }
 
-    fn pop_front(&mut self) -> Option<UnitRow> {
-        self.log.pop_front().map(UnitRow::from_columns)
+    fn release(&mut self, rows: usize) {
+        self.log.release(rows);
     }
 
     fn iter_from(&self, from: usize) -> impl Iterator<Item = UnitRow> + '_ {
@@ -3116,6 +3297,9 @@ impl UnitRow {
         if fate.is_some() {
             flags |= FRAGMENT;
         }
+        if frame.declares() {
+            flags |= DECLARES;
+        }
         let mut sparse = Sparse {
             resync: frame.resync,
             ..Sparse::default()
@@ -3176,6 +3360,12 @@ impl UnitRow {
     /// Whether the unit's bytes are a copy in the unit log.
     fn copied(&self) -> bool {
         self.logged() && !self.kept() && matches!(LogPlace::of(self.locator), LogPlace::Kept(_))
+    }
+
+    /// Whether the row leaves something behind when it goes: what it declared, or
+    /// its place in a chain.
+    fn leaves(&self) -> bool {
+        self.flags & (DECLARES | FRAGMENT) != 0
     }
 
     /// The key of the row's unit in [`Index::kept`] and [`Index::skeletons`], for
@@ -3303,6 +3493,85 @@ impl ReadJoined {
     }
 }
 
+/// A row on its way out of a list.
+struct Going<'a> {
+    produced: u64,
+    head: &'a RowHead,
+    /// The message, or why it could not be read again; `None` for one that was not
+    /// asked for, because it leaves nothing behind.
+    read: Option<Result<&'a PassiveFrame, &'a ReadAgainRefused>>,
+    /// Whether it carried a declaration.
+    declares: bool,
+}
+
+impl<'a> Going<'a> {
+    /// A row kept as its decoded frame.
+    fn held(produced: u64, head: &'a RowHead, frame: &'a PassiveFrame) -> Self {
+        Self {
+            produced,
+            head,
+            read: Some(Ok(frame)),
+            declares: frame.declares(),
+        }
+    }
+
+    /// The message as read again, of a row that carried a declaration.
+    fn declaration(&self) -> Option<Result<&'a PassiveFrame, &'a ReadAgainRefused>> {
+        self.read.filter(|_| self.declares)
+    }
+}
+
+/// What the rows of one unit leave behind when they go ([`UnitRow::leaves`]), as
+/// the unit was read again for the first of them. The rows after it are handed
+/// theirs from here, so letting go of a unit's rows one at a time reads it once.
+#[derive(Debug)]
+struct Leavings {
+    /// [`UnitRow::unit_key`] of the unit's rows.
+    unit: u64,
+    /// The messages of those rows that have not gone, by produced-index, or why the
+    /// unit could not be read again.
+    rows: Result<VecDeque<(u64, PassiveFrame)>, ReadAgainRefused>,
+    /// Heap bytes the frames of `rows` hold.
+    heap: usize,
+}
+
+impl Leavings {
+    /// Heap bytes of one frame.
+    fn heap_of(frame: &PassiveFrame) -> usize {
+        frame.body_heap().saturating_add(frame.declared_heap())
+    }
+
+    /// Take the message of the row at `produced`; those of the rows before it, which
+    /// are gone, go with it.
+    fn take(&mut self, produced: u64) -> Result<Option<PassiveFrame>, &ReadAgainRefused> {
+        let rows = self.rows.as_mut().map_err(|refused| &*refused)?;
+        while rows.front().is_some_and(|(row, _)| *row <= produced) {
+            let Some((row, frame)) = rows.pop_front() else {
+                break;
+            };
+            self.heap = self.heap.saturating_sub(Self::heap_of(&frame));
+            if row == produced {
+                return Ok(Some(frame));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether every one of them was taken.
+    fn is_spent(&self) -> bool {
+        self.rows.as_ref().is_ok_and(VecDeque::is_empty)
+    }
+
+    /// What it holds on the heap.
+    fn allocated_bytes(&self) -> usize {
+        let slots = self
+            .rows
+            .as_ref()
+            .map_or(0, crate::heap_account::vec_deque_bytes);
+        slots.saturating_add(self.heap)
+    }
+}
+
 /// One framing unit an [`Index`] read again, and where its rows stand.
 struct ReadAgain {
     /// The list position of the unit's first row still held.
@@ -3334,7 +3603,25 @@ impl Index {
     /// Append a row kept whole; `produced` is its produced-index.
     fn push_held(&mut self, produced: u64, frame: PassiveFrame) {
         self.entries.push_held();
+        self.hold(produced, frame);
+    }
+
+    /// Keep the frame of the row at `produced`.
+    fn hold(&mut self, produced: u64, frame: PassiveFrame) {
+        self.declared_bytes = self.declared_bytes.saturating_add(frame.declared_heap());
         self.held.insert(produced, frame);
+    }
+
+    /// See [`MessageList::rest_bytes`].
+    fn rest_bytes(&self) -> usize {
+        let units = bytes_of([
+            self.skeleton_bytes,
+            self.declared_bytes,
+            self.leavings.as_ref().map_or(0, Leavings::allocated_bytes),
+        ]);
+        #[cfg(feature = "reassembly")]
+        let units = units.saturating_add(self.joins.skeleton_bytes);
+        units
     }
 
     /// Append the rows of one unit, lying where `locus` says, as entries;
@@ -3465,7 +3752,7 @@ impl Index {
         reading: Reading,
     ) -> Result<(Vec<u8>, u64), ReadAgainRefused> {
         let (first, head) = match reading {
-            Reading::Whole => (usize::MAX, 0),
+            Reading::Whole | Reading::Declarations => (usize::MAX, 0),
             #[cfg(feature = "dissect")]
             Reading::Front(reach) => (reach.first(), reach.head),
         };
@@ -3601,9 +3888,9 @@ impl Index {
             return None;
         }
         let (at, kind) = last;
-        let stands = match kind {
-            InboundFrame::KIND_FRAME | InboundFrame::KIND_FRAGMENT => Stands::Transport,
-            InboundFrame::KIND_NETWORK => Stands::Network,
+        let stands = match FrameKind::of_code(kind) {
+            Some(FrameKind::Frame | FrameKind::Fragment) => Stands::Transport,
+            Some(FrameKind::Network) => Stands::Network,
             _ => return None,
         };
         let first = reach.first();
@@ -3637,9 +3924,10 @@ impl Index {
         if let_go {
             let mut bodies = Vec::new();
             bodies_of_batch(&joined, 0, &mut bodies);
-            self.joins
-                .skeletons
-                .insert(row, Skeleton::cut(&joined, bodies, None));
+            let cut = Skeleton::cut(&joined, bodies, None);
+            let joins = &mut self.joins;
+            joins.skeleton_bytes = joins.skeleton_bytes.saturating_add(cut.allocated_bytes());
+            joins.skeletons.insert(row, cut);
         } else {
             let packet = match self.entry_at(row, first_produced) {
                 Some(Entry::Unit(at)) => at.packet(),
@@ -3748,6 +4036,9 @@ impl Index {
             return LetGoBodies::one(u64::from(row.wire_len));
         };
         if let Some(skeleton) = skeleton {
+            self.skeleton_bytes = self
+                .skeleton_bytes
+                .saturating_add(skeleton.allocated_bytes());
             self.skeletons.insert(unit, skeleton);
             let again = self
                 .entry(position)
@@ -3804,7 +4095,7 @@ impl Index {
                 self.fates.remove(&key);
                 self.bodies = self.bodies.saturating_sub(self.joins.forget(key));
             }
-            self.held.insert(key, frame);
+            self.hold(key, frame);
         }
         if row.flags & WIRE_END != 0 {
             self.wire_ends.remove(&row.end_key());
@@ -3852,7 +4143,11 @@ impl Index {
     /// Stop holding the bytes of the unit at `unit`, `row` one of its rows, whatever holds
     /// them: a copy, what stays of the unit without its bodies, or the unit log.
     fn release_unit_bytes(&mut self, row: Option<&UnitRow>, unit: u64) {
-        let went = match (self.kept.remove(&unit), self.skeletons.remove(&unit)) {
+        let cut = self.skeletons.remove(&unit);
+        if let Some(cut) = &cut {
+            self.skeleton_bytes = self.skeleton_bytes.saturating_sub(cut.allocated_bytes());
+        }
+        let went = match (self.kept.remove(&unit), cut) {
             (Some(kept), _) => kept.bytes.len(),
             // A unit cut of its bodies has none: they were counted as they went.
             (None, Some(_)) => 0,
@@ -4113,6 +4408,11 @@ impl Index {
                 .then(|| self.fates.get(&member_produced))
                 .flatten()
             {
+                Some(FateClass::Joined)
+                    if reading == Reading::Declarations && member.flags & DECLARES == 0 =>
+                {
+                    Some(FragmentFate::Joined(Vec::new()))
+                }
                 Some(FateClass::Joined) => {
                     let mut read =
                         self.read_joined(member_produced, first_produced, source, reading)?;
@@ -4380,68 +4680,120 @@ impl Index {
         head
     }
 
-    /// Release the oldest row and hand back its frame: refused where
-    /// [`Self::read_unit`] says, the row released all the same. A row that was
-    /// the last its unit had held releases the unit's logged bytes with it.
-    fn pop_front(
-        &mut self,
+    /// Read again the unit of `row`, the entry at `position`, for what its rows from
+    /// that one on leave when they go.
+    fn leavings_of(
+        &self,
+        row: UnitRow,
+        position: usize,
         first_produced: u64,
         source: &dyn UnitBytes,
-    ) -> Option<Result<PassiveFrame, ReadAgainRefused>> {
-        match self.entry(0)? {
-            Entry::Held => {
-                let _ = self.entries.pop_front();
-                // A cut unit whose rows were kept whole since needs no facts.
-                self.cut.clear();
-                self.cut_resync = None;
-                self.held.remove(&first_produced).map(Ok)
-            }
-            Entry::Unit(row) => {
-                let frame = self
-                    .read_unit(row, 0, first_produced, source, Reading::Whole)
-                    .map(|mut unit| unit.take(0));
-                let _ = self.entries.pop_front();
-                #[cfg(feature = "reassembly")]
-                {
-                    let went = self.joins.forget(first_produced);
-                    self.bodies = self.bodies.saturating_sub(went);
+    ) -> Leavings {
+        let produced = |at: usize| first_produced.saturating_add(at as u64);
+        let unit = row.unit_key(produced(position));
+        let mut heap = 0usize;
+        let rows = self
+            .read_unit(row, position, first_produced, source, Reading::Declarations)
+            .map(|mut read| {
+                let of_unit = self.entries.iter_from(position).zip(position..);
+                let of_unit = of_unit.map_while(|(member, at)| match member.entry() {
+                    Entry::Unit(member) if member.unit_key(produced(at)) == unit => {
+                        Some((member, at))
+                    }
+                    _ => None,
+                });
+                let mut rows = VecDeque::new();
+                for (_, at) in of_unit.filter(|(member, _)| member.leaves()) {
+                    if let Some(frame) = read.take(at) {
+                        heap = heap.saturating_add(Leavings::heap_of(&frame));
+                        rows.push_back((produced(at), frame));
+                    }
                 }
-                let sparse = self.sparse.remove(&first_produced);
+                rows
+            });
+        Leavings { unit, rows, heap }
+    }
+
+    /// Release the `rows` oldest rows, `first_produced` the oldest of them, and
+    /// all that is kept for them. A unit whose last row goes releases its bytes; one
+    /// the cut falls in stays readable, so what reading it again needs of its rows
+    /// that go is kept ([`Self::cut`]).
+    fn release(&mut self, first_produced: u64, rows: usize) {
+        let end = first_produced.saturating_add(rows as u64);
+        // The unit with rows on both sides of the cut, by its key.
+        let cut = match (
+            rows.checked_sub(1).map(|last| self.entry(last)),
+            self.entry(rows),
+        ) {
+            (Some(Some(Entry::Unit(last))), Some(Entry::Unit(next)))
+                if Some(next.batch_index) == last.batch_index.checked_add(1) =>
+            {
+                Some(next.unit_key(end))
+            }
+            _ => None,
+        };
+        // A unit an earlier cut fell in goes on being read by the facts kept then.
+        if cut.is_none_or(|unit| unit >= first_produced) {
+            self.cut.clear();
+            self.cut_resync = cut
+                .and_then(|unit| self.sparse.get(&unit))
+                .and_then(|sparse| sparse.resync);
+        }
+        let mut unit = None;
+        let mut logged = None;
+        for (row, produced) in self.entries.iter_from(0).zip(first_produced..end) {
+            let Entry::Unit(row) = row.entry() else {
+                continue;
+            };
+            let key = row.unit_key(produced);
+            if cut == Some(key) {
+                let sparse = self.sparse.get(&produced);
                 #[cfg(feature = "reassembly")]
-                let fate = self
-                    .fates
-                    .remove(&first_produced)
-                    .map(|fate| fate.with(Vec::new()));
+                let fate = self.fates.get(&produced).map(|fate| fate.with(Vec::new()));
                 #[cfg(not(feature = "reassembly"))]
                 let fate: Option<Fate> = None;
-                // The rest of the unit is still held: keep what reading it again
-                // needs of the row going. Otherwise the cut, if any, ends here.
-                let continues = matches!(
-                    self.entry(0),
-                    Some(Entry::Unit(next)) if Some(next.batch_index) == row.batch_index.checked_add(1)
-                );
-                if continues {
-                    if self.cut.is_empty() {
-                        self.cut_resync = sparse.as_ref().and_then(|s| s.resync);
-                    }
-                    self.cut.push(row.facts(sparse.as_ref(), fate));
-                } else {
-                    self.cut.clear();
-                    self.cut_resync = None;
-                    // The unit's last row: nothing reads its bytes any more, and
-                    // every unit logged before it went before it.
-                    let unit = row.unit_key(first_produced);
-                    self.release_unit_bytes(Some(&row), unit);
-                    if row.flags & WIRE_END != 0 {
-                        self.wire_ends.remove(&row.end_key());
-                    }
-                    if row.in_frames() {
-                        self.spans.remove(&row.end_key());
-                    }
+                self.cut.push(row.facts(sparse, fate));
+            } else if unit != Some(key) {
+                unit = Some(key);
+                if row.copied() {
+                    self.bodies = self.bodies.saturating_sub(row.wire_len as usize);
+                    logged = Some(row);
                 }
-                frame.transpose()
+                if row.flags & WIRE_END != 0 {
+                    self.wire_ends.remove(&row.end_key());
+                }
+                if row.in_frames() {
+                    self.spans.remove(&row.end_key());
+                }
             }
         }
+        // Every unit logged before the last of them went before it.
+        if let Some(last) = logged {
+            self.log
+                .release_through(LogPlace::of(last.locator), last.wire_len as usize);
+        }
+        self.entries.release(rows);
+        let held = self.held.iter().take_while(|(row, _)| *row < end);
+        let declared = bytes_of(held.map(|(_, frame)| frame.declared_heap()));
+        self.declared_bytes = self.declared_bytes.saturating_sub(declared);
+        self.held.remove_range(&0..&end);
+        self.sparse.remove_range(&0..&end);
+        #[cfg(feature = "reassembly")]
+        {
+            self.fates.remove_range(&0..&end);
+            let went = self.joins.forget_before(end);
+            self.bodies = self.bodies.saturating_sub(went);
+        }
+        // Those two are kept by the unit, whose first row can have gone long ago.
+        let units = cut.unwrap_or(end);
+        let kept = self.kept.iter().take_while(|(unit, _)| *unit < units);
+        let kept = bytes_of(kept.map(|(_, kept)| kept.bytes.len()));
+        self.bodies = self.bodies.saturating_sub(kept);
+        self.kept.remove_range(&0..&units);
+        let cut = self.skeletons.iter().take_while(|(unit, _)| *unit < units);
+        let cut = bytes_of(cut.map(|(_, cut)| cut.allocated_bytes()));
+        self.skeleton_bytes = self.skeleton_bytes.saturating_sub(cut);
+        self.skeletons.remove_range(&0..&units);
     }
 }
 
@@ -5098,58 +5450,6 @@ impl DoubleEndedIterator for Heads<'_> {
 
 impl ExactSizeIterator for Heads<'_> {}
 
-/// R311y723 — one message a bound removed, and the obligation to account for it.
-///
-/// # Why this is a type and not a comment
-///
-/// The rule is that a dissection which drops something to stay inside its
-/// budget must SAY SO. Written as prose it was missed four times (R311y612,
-/// y649, y650, y656 each fixed one instance and restated the rule), and
-/// R311y713 ended the same shape for flow exits by making the obligation a
-/// `#[must_use]` type that panics when dropped unconsumed. This is that, for
-/// the message lists.
-///
-/// R311y746 (debt-carry-N11) — the receipt is consumable ONLY by
-/// [`DroppedFrameCensus::absorb`], which is why that type lives in this module.
-///
-/// R311y723 left `take` public, and the obligation it discharged was only
-/// "somebody holds this frame" — a caller could take the frame and drop it, and
-/// the census would read a floor as a total while every guard here stayed
-/// silent. That is the same silence one step later, which is what the register
-/// carried as N11.
-///
-/// So the frame no longer has a public exit. `take` is private to this module
-/// and its single caller is the census, exactly as R311y713's `exit::Exiting`
-/// is constructible only by a flow table and consumable only by `ExitCarry`
-/// (named in prose rather than linked: that module is private, and a public doc
-/// linking into it is what `rustdoc::private_intra_doc_links` reds on). The
-/// counters and the receipt share one privacy boundary, so "removed" and
-/// "counted" cannot come apart.
-#[must_use = "the discarded message must be counted"]
-#[derive(Debug)]
-pub struct Discarded {
-    /// `Some` until taken. The destructor reads exactly this: an untaken
-    /// receipt still holds its frame, which is what makes the obligation
-    /// observable without a second flag to keep in step. The frame is the
-    /// refusal instead where the list could not read the row again.
-    frame: Option<Result<PassiveFrame, ReadAgainRefused>>,
-}
-
-impl Discarded {
-    /// Take the discarded message, discharging the obligation to account for
-    /// it: `None` for a receipt already spent, which counts nothing again.
-    ///
-    /// PRIVATE to this module (R311y746): the census below is the only caller,
-    /// so there is no way to get the frame out without the count moving.
-    fn take(mut self) -> Option<Result<PassiveFrame, ReadAgainRefused>> {
-        // Emptying the option IS the discharge: `self` drops at the end of this
-        // call and its destructor then sees a receipt with nothing left to
-        // account for. No second flag, and no `mem::forget` -- a receipt that
-        // skipped its own destructor could not assert anything.
-        self.frame.take()
-    }
-}
-
 /// R311y713 (§B10) — what the transport messages a BOUND discarded had said.
 ///
 /// `DissectionDrops::frames` (`wz-capture`) counts them and nothing named them, so a
@@ -5162,11 +5462,9 @@ impl Discarded {
 /// because it is a different message space (`ScoutingFrame`) and folding the
 /// two would produce a total that belongs to neither.
 ///
-/// R311y746 (debt-carry-N11) — LIVES HERE, beside [`Discarded`], and its
-/// buckets are PRIVATE. Both directions are closed by that one move: a receipt
-/// cannot reach a frame except through [`Self::absorb`], and a bucket cannot be
-/// moved except by a receipt. It sat in `lib.rs` with public fields and a
-/// private `add`, which closed neither.
+/// LIVES HERE, beside [`MessageList`], and its buckets are PRIVATE:
+/// [`MessageList::discard_oldest`] is the one thing that moves them, so a message
+/// cannot go for a bound and not be counted.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DroppedFrameCensus {
     init: usize,
@@ -5184,65 +5482,28 @@ pub struct DroppedFrameCensus {
 }
 
 impl DroppedFrameCensus {
-    /// R311y746 — retire one discarded message: the receipt goes in, the count
-    /// comes out, and there is no other door onto either.
-    pub fn absorb(&mut self, receipt: Discarded) {
-        let Some(read) = receipt.take() else {
-            return;
-        };
-        let count = match &read {
-            Err(_) => &mut self.unread,
-            Ok(f) => self.bucket(f),
+    /// Count a message a bound discarded, by the kind its row says it is
+    /// ([`RowHead::kind`]), which needs none of its bytes. Every kind has its arm and
+    /// there is none for the rest, so a kind without a count does not compile. A
+    /// message this build does not decode was read as unknown, so the accessors are
+    /// ungated: a reader of this census need not know which features the binary
+    /// carries.
+    fn count(&mut self, going: &Going<'_>) {
+        let count = match (going.read, FrameKind::of_code(going.head.kind)) {
+            (Some(Err(_)), _) => &mut self.unread,
+            (_, None) => &mut self.undecodable,
+            (_, Some(FrameKind::Init)) => &mut self.init,
+            (_, Some(FrameKind::Open)) => &mut self.open,
+            (_, Some(FrameKind::Close)) => &mut self.close,
+            (_, Some(FrameKind::KeepAlive)) => &mut self.keep_alive,
+            (_, Some(FrameKind::Frame)) => &mut self.frame,
+            (_, Some(FrameKind::Fragment)) => &mut self.fragment,
+            (_, Some(FrameKind::Join)) => &mut self.join,
+            (_, Some(FrameKind::Oam)) => &mut self.oam,
+            (_, Some(FrameKind::Network)) => &mut self.network,
+            (_, Some(FrameKind::Unknown)) => &mut self.unknown,
         };
         *count = count.saturating_add(1);
-    }
-
-    /// The bucket a discarded message read back as `f` counts in.
-    fn bucket(&mut self, f: &PassiveFrame) -> &mut usize {
-        match &f.frame {
-            Ok(crate::inbound::InboundFrame::Init { .. }) => &mut self.init,
-            Ok(crate::inbound::InboundFrame::Open { .. }) => &mut self.open,
-            Ok(crate::inbound::InboundFrame::Close { .. }) => &mut self.close,
-            // R311y752 — GATED ON THE VARIANT'S OWN FEATURE, exactly as
-            // `Fragment` below has been since R311y655, and newly necessary
-            // rather than newly correct: in `wz-capture` this module was always
-            // compiled with a dependency that turned `codec-keep-alive` and
-            // `codec-join` on, so the arms could name variants unconditionally.
-            // Here the profile is whatever the consumer chose, and a build
-            // without the feature decodes the MID as `Unknown` and counts it
-            // there -- the honest reading, and the accessor stays ungated so a
-            // reader of this census never has to know which features the binary
-            // carries.
-            #[cfg(feature = "codec-keep-alive")]
-            Ok(crate::inbound::InboundFrame::KeepAlive { .. }) => &mut self.keep_alive,
-            Ok(crate::inbound::InboundFrame::Frame { .. }) => &mut self.frame,
-            Ok(crate::inbound::InboundFrame::Network { .. }) => &mut self.network,
-            // The VARIANT is gated on `reassembly`, and the ACCESSOR below is
-            // not: a reader of this census must not have to know which features
-            // this binary carries (R311y655). Without the feature a `0x06`
-            // decodes as `Unknown { mid: 6 }` and is counted there, which is the
-            // honest reading -- this build did not recognise it as a fragment.
-            #[cfg(feature = "reassembly")]
-            Ok(crate::inbound::InboundFrame::Fragment { .. }) => &mut self.fragment,
-            #[cfg(feature = "codec-join")]
-            Ok(crate::inbound::InboundFrame::Join { .. }) => &mut self.join,
-            // UNGATED, alone among these arms, because the variant is: transport
-            // OAM needs no generated body codec, so no feature can take it away
-            // and no build counts it as `unknown`.
-            Ok(crate::inbound::InboundFrame::Oam { .. }) => &mut self.oam,
-            // An observer's read keeps a JOIN and an OAM whole; a participant's read that is
-            // counted here is still one of the two.
-            #[cfg(feature = "alloc")]
-            Ok(crate::inbound::InboundFrame::Refused { mid })
-                if *mid == wz_codecs::wire_const::T_MID_JOIN =>
-            {
-                &mut self.join
-            }
-            #[cfg(feature = "alloc")]
-            Ok(crate::inbound::InboundFrame::Refused { .. }) => &mut self.oam,
-            Ok(crate::inbound::InboundFrame::Unknown { .. }) => &mut self.unknown,
-            Err(_) => &mut self.undecodable,
-        }
     }
 
     /// Session establishment, both halves.
@@ -5310,8 +5571,9 @@ impl DroppedFrameCensus {
         self.undecodable
     }
 
-    /// Messages the list kept as index entries and could not read again when a
-    /// bound discarded them: their source had let their bytes go first.
+    /// Messages that had to be read again when a bound discarded them, for what they
+    /// declared or for the chain they are a piece of, and could not be: their source
+    /// had let their bytes go first.
     pub fn unread(&self) -> usize {
         self.unread
     }
@@ -5334,17 +5596,6 @@ impl DroppedFrameCensus {
             self.undecodable,
             self.unread,
         ])
-    }
-}
-
-impl Drop for Discarded {
-    fn drop(&mut self) {
-        debug_assert!(
-            self.frame.is_none(),
-            "R311y723: a message was discarded and never accounted for. Take it \
-             with `Discarded::take` and fold it into the drop census -- a bound \
-             that discards silently reports a floor as a total."
-        );
     }
 }
 
@@ -5472,39 +5723,40 @@ mod tests {
         out.remove(0)
     }
 
-    /// THE OBLIGATION, as a type: a discarded message that nobody takes panics
-    /// at the moment it is dropped, in a build with debug assertions (a release
-    /// build counts nothing it was not handed, and does not stop).
-    ///
-    /// This is the assertion that separates this type from a comment. Four
-    /// rounds fixed one instance each of "a bound discarded and did not say
-    /// so"; the fifth made it impossible.
-    #[test]
-    #[cfg(debug_assertions)]
-    #[should_panic(expected = "never accounted for")]
-    fn a_discarded_message_nobody_accounts_for_panics() {
-        let mut list = MessageList::new();
-        list.push(frame());
-        let _ = list.discard_oldest(&NoBytes);
+    /// Discard the oldest message of `list` into `census`: whether there was one.
+    fn discard(
+        list: &mut MessageList,
+        source: &dyn UnitBytes,
+        census: &mut DroppedFrameCensus,
+    ) -> bool {
+        list.discard_oldest(source, 1, census, |_, _, _| {}) == 1
     }
 
-    /// R311y746 (debt-carry-N11) — AND THE DISCHARGE IS THE COUNT ITSELF.
-    ///
-    /// R311y723's discharge was `take`, which handed the frame to the caller
-    /// and trusted it to census the frame afterwards — so a caller could take
-    /// and drop, leaving every guard here quiet while the census read a floor
-    /// as a total. `absorb` is the only door now, and it is the census's, so
-    /// "removed from the list" and "counted" are one act rather than two.
+    /// Removed from the list and counted are one act: the census a discard is handed
+    /// says as many went as the list lost, whether or not the list held as many as
+    /// were asked for.
     #[cfg(feature = "codec-keep-alive")]
     #[test]
-    fn absorbing_the_receipt_discharges_the_obligation() {
+    fn a_discard_counts_what_it_takes() {
         let mut list = MessageList::new();
-        list.push(frame());
+        list.append([frame(), frame(), frame()]);
         let mut census = DroppedFrameCensus::default();
-        census.absorb(list.discard_oldest(&NoBytes).expect("a message to discard"));
-        assert!(list.is_empty(), "the list no longer holds it");
-        assert_eq!(census.total(), 1, "and the census does");
-        assert_eq!(census.keep_alive(), 1, "in the bucket the message names");
+        assert_eq!(
+            list.discard_oldest(&NoBytes, 0, &mut census, |_, _, _| {}),
+            0
+        );
+        assert_eq!((list.len(), census.total()), (3, 0));
+        assert_eq!(
+            list.discard_oldest(&NoBytes, 2, &mut census, |_, _, _| {}),
+            2
+        );
+        assert_eq!((list.len(), census.keep_alive(), census.total()), (1, 2, 2));
+        assert_eq!(
+            list.discard_oldest(&NoBytes, 5, &mut census, |_, _, _| {}),
+            1
+        );
+        assert!(list.is_empty(), "the list no longer holds them");
+        assert_eq!((census.keep_alive(), census.total()), (3, 3));
     }
 
     /// R2102 (open-debt item 524) — THE PRODUCED TOTAL SURVIVES A TRIM, which
@@ -5531,7 +5783,10 @@ mod tests {
         assert_eq!(list.len(), 3, "and all three are still held");
 
         let mut census = DroppedFrameCensus::default();
-        census.absorb(list.discard_oldest(&NoBytes).expect("a message to discard"));
+        assert!(
+            discard(&mut list, &NoBytes, &mut census),
+            "a message to discard"
+        );
         assert_eq!(list.len(), 2, "the trim took one");
         assert_eq!(
             list.produced(),
@@ -5573,7 +5828,10 @@ mod tests {
         }
         let mut census = DroppedFrameCensus::default();
         for _ in 0..3 {
-            census.absorb(list.discard_oldest(&NoBytes).expect("a message to discard"));
+            assert!(
+                discard(&mut list, &NoBytes, &mut census),
+                "a message to discard"
+            );
         }
         assert_eq!(
             (
@@ -5593,12 +5851,16 @@ mod tests {
         );
     }
 
-    /// An empty list answers `None` rather than panicking — a bound that cannot
+    /// An empty list answers that none went rather than panicking — a bound that cannot
     /// be met must not take the capture down with it.
     #[test]
     fn discarding_from_an_empty_list_is_answered_not_panicked() {
         let mut list = MessageList::new();
-        assert!(list.discard_oldest(&NoBytes).is_none());
+        assert!(!discard(
+            &mut list,
+            &NoBytes,
+            &mut DroppedFrameCensus::default()
+        ));
     }
 
     /// The row API reads and rewrites in place and has no way to grow or
@@ -5635,12 +5897,10 @@ mod tests {
         }
         // Enough cycles to carry the head past the end of the buffer several
         // times over, which is the state `remove(0)` could never produce.
-        // Every receipt is absorbed: the type's own destructor refuses a
-        // discard nobody accounted for, which is how this test first failed.
         for _ in 0..64 {
-            census.absorb(
-                list.discard_oldest(&NoBytes)
-                    .expect("the list is not empty"),
+            assert!(
+                discard(&mut list, &NoBytes, &mut census),
+                "the list is not empty"
             );
             list.push(frame());
         }
@@ -5779,16 +6039,14 @@ mod tests {
         // new first is a partial one.
         let trimmed = CHUNK_ITEMS + 300;
         for _ in 0..trimmed {
-            census.absorb(list.discard_oldest(&NoBytes).expect("held"));
+            assert!(discard(&mut list, &NoBytes, &mut census), "held");
         }
         check(&list, trimmed..grown);
         let regrown = grown + 2 * CHUNK_ITEMS;
         list.append((grown..regrown).map(numbered));
         check(&list, trimmed..regrown);
         // And down to nothing, which must leave a list that grows again.
-        while let Some(gone) = list.discard_oldest(&NoBytes) {
-            census.absorb(gone);
-        }
+        while discard(&mut list, &NoBytes, &mut census) {}
         check(&list, 0..0);
         list.push(numbered(5));
         check(&list, 5..6);
@@ -6164,8 +6422,8 @@ mod tests {
             let mut census = DroppedFrameCensus::default();
             let mut kept_whole = whole;
             while !framed.is_empty() {
-                census.absorb(framed.discard_oldest(&released).expect("a row"));
-                census.absorb(kept_whole.discard_oldest(&NoBytes).expect("a row"));
+                assert!(discard(&mut framed, &released, &mut census), "a row");
+                assert!(discard(&mut kept_whole, &NoBytes, &mut census), "a row");
                 assert_reads_as_whole(&framed, &kept_whole, &released);
             }
             let Store::Indexed(index) = &framed.rows else {
@@ -6238,8 +6496,8 @@ mod tests {
 
             let mut census = DroppedFrameCensus::default();
             while !list.is_empty() {
-                census.absorb(list.discard_oldest(&source).expect("a row"));
-                census.absorb(whole.discard_oldest(&NoBytes).expect("a row"));
+                assert!(discard(&mut list, &source, &mut census), "a row");
+                assert!(discard(&mut whole, &NoBytes, &mut census), "a row");
                 assert_reads_as_whole(&list, &whole, &source);
             }
             assert!(
@@ -6279,17 +6537,15 @@ mod tests {
         // Most of the 350,000 rows, and an odd count, so the front is left inside
         // a unit of several rows.
         for _ in 0..300_001 {
-            census.absorb(logged.discard_oldest(&NoBytes).expect("a row"));
-            census.absorb(whole.discard_oldest(&NoBytes).expect("a row"));
+            assert!(discard(&mut logged, &NoBytes, &mut census), "a row");
+            assert!(discard(&mut whole, &NoBytes, &mut census), "a row");
         }
         assert!(
             logged_allocation(&logged) < before / 2,
             "the discarded units' bytes went"
         );
         assert_reads_as_whole(&logged, &whole, &NoBytes);
-        while let Some(receipt) = logged.discard_oldest(&NoBytes) {
-            census.absorb(receipt);
-        }
+        while discard(&mut logged, &NoBytes, &mut census) {}
         assert_eq!(logged_allocation(&logged), 0, "an empty list logs nothing");
     }
 
@@ -6306,11 +6562,56 @@ mod tests {
             let (mut logged, mut whole) = logged_and_whole(&units, handshake, None);
             let mut census = DroppedFrameCensus::default();
             while !logged.is_empty() {
-                census.absorb(logged.discard_oldest(&NoBytes).expect("a row"));
-                census.absorb(whole.discard_oldest(&NoBytes).expect("a row"));
+                assert!(discard(&mut logged, &NoBytes, &mut census), "a row");
+                assert!(discard(&mut whole, &NoBytes, &mut census), "a row");
                 assert_reads_as_whole(&logged, &whole, &NoBytes);
             }
             assert_eq!(logged_allocation(&logged), 0, "an empty list logs nothing");
+        }
+    }
+
+    /// Rows kept as decoded frames, alone and among entries, and the ends a layer
+    /// below gave units go with the rows let go of together as with rows discarded
+    /// one by one.
+    #[test]
+    fn whole_rows_and_ends_go_with_the_rows_let_go_of_together() {
+        let units = datagrams(95);
+        let end = |k: usize| (k % 5 != 4).then_some(10_000 + 7 * k);
+        let refused = |k: usize| k % 7 < 2;
+        let read = || logged_and_whole_ending(&units, LinkHandshake::Present, None, end, refused);
+        for step in [1, 2, 3, 7, 50] {
+            let ((mut logged, mut whole), (mut single, _)) = (read(), read());
+            let mut census = DroppedFrameCensus::default();
+            while !logged.is_empty() {
+                let rows = step.min(logged.len() as u64);
+                for list in [&mut logged, &mut whole] {
+                    let mut left = step;
+                    let went = list.release_while(
+                        &NoBytes,
+                        |_| {
+                            left = left.wrapping_sub(1);
+                            left < step
+                        },
+                        |_, _, _| panic!("nothing was declared"),
+                    );
+                    assert_eq!(went, rows, "by {step}");
+                }
+                for _ in 0..rows {
+                    assert!(discard(&mut single, &NoBytes, &mut census), "a row");
+                }
+                assert_reads_as_whole(&logged, &whole, &NoBytes);
+                assert_eq!(logged.body_bytes(), single.body_bytes(), "by {step}");
+                assert!(logged_allocation(&logged) <= logged_allocation(&single));
+                assert_eq!(logged.oldest_observed_ns(), single.oldest_observed_ns());
+                let (Store::Indexed(logged), Store::Indexed(single)) = (&logged.rows, &single.rows)
+                else {
+                    panic!("entries");
+                };
+                assert_eq!(logged.wire_ends.len(), single.wire_ends.len(), "by {step}");
+                assert_eq!(logged.held.len(), single.held.len(), "by {step}");
+            }
+            assert_eq!(logged.body_bytes() + whole.body_bytes(), 0, "by {step}");
+            assert!(logged.whole_units.is_empty() && logged.whole_bodies.is_empty());
         }
     }
 
@@ -6337,8 +6638,8 @@ mod tests {
         let mut census = DroppedFrameCensus::default();
         assert_reads_as_whole(&logged, &whole, &NoBytes);
         while !logged.is_empty() {
-            census.absorb(logged.discard_oldest(&NoBytes).expect("a row"));
-            census.absorb(whole.discard_oldest(&NoBytes).expect("a row"));
+            assert!(discard(&mut logged, &NoBytes, &mut census), "a row");
+            assert!(discard(&mut whole, &NoBytes, &mut census), "a row");
             assert_reads_as_whole(&logged, &whole, &NoBytes);
         }
         let Store::Indexed(index) = &logged.rows else {
@@ -6451,8 +6752,8 @@ mod tests {
         );
         let mut census = DroppedFrameCensus::default();
         while !indexed.is_empty() {
-            census.absorb(indexed.discard_oldest(&source).expect("a row"));
-            census.absorb(whole.discard_oldest(&NoBytes).expect("a row"));
+            assert!(discard(&mut indexed, &source, &mut census), "a row");
+            assert!(discard(&mut whole, &NoBytes, &mut census), "a row");
             assert_reads_as_whole(&indexed, &whole, &source);
         }
         let Store::Indexed(index) = &indexed.rows else {
@@ -6484,6 +6785,18 @@ mod tests {
             out.extend(number(len as u64));
             out.extend((0..len).map(|k| ((k * 31 + seed * 7) % 251) as u8));
             out
+        }
+
+        /// A declaration of the subscriber `id`.
+        fn declare(id: u64) -> Vec<u8> {
+            crate::lent_control::LentDeclaration::Subscriber {
+                id,
+                mapping_id: 0,
+                suffix: Some("demo/declared"),
+            }
+            .written_as(crate::policy::DeclareQosExt::Stamped)
+            .to_vec()
+            .expect("a declaration")
         }
 
         fn frame_of(sn: u64, records: &[Vec<u8>]) -> Vec<u8> {
@@ -6715,7 +7028,7 @@ mod tests {
                         if let_go {
                             let _ = list.let_go_oldest_body(&Gone(0));
                         } else {
-                            census.absorb(list.discard_oldest(&Gone(0)).expect("a row"));
+                            assert!(discard(&mut list, &Gone(0), &mut census), "a row");
                         }
                     }
                 }
@@ -6831,7 +7144,7 @@ mod tests {
                     }
                     let mut census = DroppedFrameCensus::default();
                     for gone in 1..=kept.len() {
-                        census.absorb(list.discard_oldest(&Gone(0)).expect("a row"));
+                        assert!(discard(&mut list, &Gone(0), &mut census), "a row");
                         assert_rows(&list, &kept[gone..], &Gone(0));
                     }
                     assert_eq!(census.total(), kept.len());
@@ -6844,6 +7157,263 @@ mod tests {
             }
         }
 
+        /// [`units`], and among them the ones letting go turns on: declarations
+        /// alone, beside a body and in a message in pieces, the last piece and a
+        /// declaration behind other messages of their units.
+        fn declaring_units(door: Door) -> Vec<Vec<u8>> {
+            let alive = |unit: Vec<u8>| [alloc::vec![0x04, 0x04], unit].concat();
+            let long = [declare(3), put(2_000, 4)].concat();
+            let mut units = units(1, door);
+            units.extend([
+                frame_of(20, &[declare(1), put(400, 7)]),
+                alive(frame_of(21, &[declare(2)])),
+                fragment(22, true, &long[..900]),
+                alive(fragment(23, true, &long[900..1_800])),
+                alive(fragment(24, false, &long[1_800..])),
+                alive(frame_of(25, &[put(100, 8)])),
+            ]);
+            units
+        }
+
+        /// What `list` keeps of its rows, for two lists that let go of them in
+        /// different ways.
+        fn kept_beside(list: &MessageList) -> alloc::string::String {
+            let index = index(list);
+            let units = (
+                &index.kept,
+                &index.skeletons,
+                &index.wire_ends,
+                &index.spans,
+            );
+            let rows = (&index.sparse, &index.fates, &index.held, &index.joins);
+            let cut = (&index.cut, &index.cut_resync, &index.leavings);
+            let bytes = (list.body_bytes(), list.rest_bytes());
+            let ended: Vec<EndedChain> = list.ended_chains().collect();
+            let chains = (list.chain_prefix(), ended);
+            alloc::format!("{units:?} {rows:?} {cut:?} {bytes:?} {chains:?}")
+        }
+
+        /// Rows let go of together leave the list what the same rows discarded one
+        /// by one leave it, wherever the cuts fall in a unit or in a chain and
+        /// whatever became of the bodies before, and hand out the same declarations.
+        #[test]
+        fn rows_let_go_of_together_leave_what_they_leave_one_by_one() {
+            for door in [Door::Logged, Door::Streamed] {
+                let units = declaring_units(door);
+                let (_, kept) = read(&units, door);
+                for bodies in [0, 4, units.len()] {
+                    for first in 1..=kept.len() {
+                        for then in [1, 5] {
+                            let what = alloc::format!("{door:?} {bodies}: {first}, {then}");
+                            let (mut together, _) = read(&units, door);
+                            let (mut single, _) = read(&units, door);
+                            for list in [&mut together, &mut single] {
+                                for _ in 0..bodies {
+                                    let _ = list.let_go_oldest_body(&Gone(0));
+                                }
+                            }
+                            let mut census = DroppedFrameCensus::default();
+                            let mut gone = 0;
+                            for rows in [first, then] {
+                                let rows = rows.min(kept.len() - gone);
+                                let mut said = Vec::new();
+                                let mut asked = 0;
+                                let went = together.release_while(
+                                    &Gone(0),
+                                    |head| {
+                                        assert_eq!(*head, RowHead::of(&kept[gone + asked]));
+                                        asked += 1;
+                                        asked <= rows
+                                    },
+                                    |produced, head, read| {
+                                        let read = read.expect("reads again");
+                                        said.push((produced, *head, alloc::format!("{read:?}")));
+                                    },
+                                );
+                                assert_eq!(went, rows as u64, "{what}");
+                                let mut expected = Vec::new();
+                                for _ in 0..rows {
+                                    let one = single.discard_oldest(
+                                        &Gone(0),
+                                        1,
+                                        &mut census,
+                                        |produced, head, read| {
+                                            let read = read.expect("reads again");
+                                            expected.push((
+                                                produced,
+                                                *head,
+                                                alloc::format!("{read:?}"),
+                                            ));
+                                        },
+                                    );
+                                    assert_eq!(one, 1, "{what}");
+                                }
+                                if bodies == 0 {
+                                    let sent = kept.iter().enumerate().skip(gone).take(rows);
+                                    let sent = sent.filter(|(_, row)| row.declares());
+                                    let sent = sent.map(|(k, row)| {
+                                        (k as u64, RowHead::of(row), alloc::format!("{row:?}"))
+                                    });
+                                    assert_eq!(expected, sent.collect::<Vec<_>>(), "{what}");
+                                }
+                                assert_eq!(said, expected, "{what}");
+                                gone += rows;
+                                assert_eq!(census.total(), gone, "{what}");
+                                assert_eq!(kept_beside(&together), kept_beside(&single), "{what}");
+                                // One release can give back a list of chunks a second
+                                // one halfway leaves twice as long.
+                                assert!(logged_allocation(&together) <= logged_allocation(&single));
+                                assert_rows(&together, &kept[gone..], &Gone(0));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        /// A stream that counts the units read from it.
+        struct Counted {
+            stream: TwoStreams,
+            reads: core::cell::Cell<usize>,
+        }
+
+        impl UnitBytes for Counted {
+            fn stream_bytes(
+                &self,
+                direction: Direction,
+                from: usize,
+                to: usize,
+            ) -> Option<Cow<'_, [u8]>> {
+                self.reads.set(self.reads.get() + 1);
+                self.stream.stream_bytes(direction, from, to)
+            }
+        }
+
+        /// `units` in a list that reads them from a stream, and the stream.
+        fn read_in_place(units: &[Vec<u8>]) -> (MessageList, Counted) {
+            let mut list = MessageList::new();
+            let mut session = crate::passive::PassiveSession::new();
+            let framed = units.iter().map(|unit| {
+                let len = (unit.len() as u16).to_le_bytes();
+                [&len[..], unit].concat()
+            });
+            let stream: Vec<u8> = framed.collect::<Vec<_>>().concat();
+            session.push(Direction::A, &stream);
+            let source = Counted {
+                stream: TwoStreams([stream, Vec::new()]),
+                reads: core::cell::Cell::new(0),
+            };
+            while let Ok(unit) = session.next_unit_with(Direction::A, &|_| None) {
+                list.push_unit(unit, &source);
+            }
+            source.reads.set(0);
+            (list, source)
+        }
+
+        /// Letting go of rows reads a unit again for a declaration in it or for a
+        /// piece of a message, once whatever the number of its rows, and reads no
+        /// other: not the pieces of a message that declared nothing, and not one
+        /// row of a capture of bodies. A list that discards its rows one at a time
+        /// reads as many, and counts what it keeps of a unit for the rows after.
+        #[test]
+        fn letting_go_reads_a_unit_for_what_it_leaves_and_once() {
+            let alive = |unit: Vec<u8>| [alloc::vec![0x04; 5], unit].concat();
+            let bodies = |sn: u64| alive(frame_of(sn, &[put(300, 1)]));
+            let declaration = |sn: u64| alive(frame_of(sn, &[declare(sn), declare(sn + 1)]));
+            let several = |sn: u64| {
+                let one = |k: u64| alive(frame_of(3 * sn + k, &[declare(k)]));
+                [one(0), one(1), one(2)].concat()
+            };
+            let long = put(3_000, 2);
+            let piece = |sn: u64, at: usize| fragment(sn, at < 2, &long[at * 1_000..][..1_000]);
+            let units = |of: &dyn Fn(u64) -> Vec<u8>| (0..90).map(of).collect::<Vec<_>>();
+            for (name, units, expected, declared) in [
+                ("bodies", units(&bodies), 0, 0),
+                ("declarations", units(&declaration), 90, 90),
+                ("several to a unit", units(&several), 90, 270),
+                ("pieces", units(&|sn| piece(sn, sn as usize % 3)), 90, 0),
+            ] {
+                let (mut list, source) = read_in_place(&units);
+                let rows = list.len() as u64;
+                let mut said = 0;
+                let went = list.release_while(
+                    &source,
+                    |_| true,
+                    |_, _, read| {
+                        assert!(read.is_ok(), "{name}");
+                        said += 1;
+                    },
+                );
+                assert_eq!(went, rows, "{name}");
+                assert_eq!(source.reads.get(), expected, "{name}: {rows} rows");
+                assert_eq!(said, declared, "{name}");
+                assert!(list.is_empty(), "{name}");
+                // The first piece of a message still held is read for the message
+                // too, which is held as a copy from then on.
+                if name == "pieces" {
+                    continue;
+                }
+                let (mut list, source) = read_in_place(&units);
+                let (mut said, mut most) = (0, 0);
+                let mut census = DroppedFrameCensus::default();
+                while !list.is_empty() {
+                    let one = list.discard_oldest(&source, 1, &mut census, |_, _, read| {
+                        assert!(read.is_ok(), "{name}");
+                        said += 1;
+                    });
+                    assert_eq!(one, 1, "{name}");
+                    let kept = index(&list).leavings.as_ref().map_or(0, |kept| {
+                        let rows = kept.rows.as_ref().expect("read again");
+                        let heap = rows.iter().map(|(_, row)| Leavings::heap_of(row));
+                        crate::heap_account::vec_deque_bytes(rows) + heap.sum::<usize>()
+                    });
+                    assert_eq!(list.rest_bytes(), kept, "{name}");
+                    assert!(list.memory().small >= kept, "{name}");
+                    most = most.max(kept);
+                }
+                assert_eq!(source.reads.get(), expected, "{name}: one at a time");
+                assert_eq!((said, census.total()), (declared, rows as usize), "{name}");
+                assert_eq!(most > 0, name == "several to a unit", "{name}: {most}");
+                assert_eq!(list.rest_bytes(), 0, "{name}");
+            }
+        }
+
+        /// A row that cannot be read again and declared something says so; one that
+        /// declared nothing has nothing to say, and goes like any other.
+        #[test]
+        fn only_a_declaration_that_cannot_be_read_again_is_said_to_be_unread() {
+            let units = [
+                frame_of(0, &[put(300, 1)]),
+                [alloc::vec![0x04], frame_of(1, &[declare(1)])].concat(),
+                fragment(2, true, &put(900, 2)[..500]),
+                frame_of(3, &[declare(2), put(300, 3)]),
+            ];
+            let (mut list, _) = read_in_place(&units);
+            let mut unread = Vec::new();
+            let went = list.release_while(
+                &Gone(0),
+                |_| true,
+                |produced, _, read| {
+                    assert!(matches!(read, Err(ReadAgainRefused::StreamGone { .. })));
+                    unread.push(produced);
+                },
+            );
+            assert_eq!((went, unread), (5, alloc::vec![2, 4]));
+            assert!(list.is_empty());
+
+            // A bound that takes them counts by its kind each it had no need to read.
+            let (mut list, _) = read_in_place(&units);
+            let mut census = DroppedFrameCensus::default();
+            let mut unread = Vec::new();
+            let went = list.discard_oldest(&Gone(0), 9, &mut census, |produced, _, read| {
+                assert!(read.is_err());
+                unread.push(produced);
+            });
+            assert_eq!((went, unread), (5, alloc::vec![2, 4]));
+            assert_eq!((census.frame(), census.keep_alive()), (1, 1));
+            assert_eq!((census.unread(), census.total()), (3, 5));
+        }
+
         /// A discard takes the first piece of a message still held: the message is
         /// held as a copy from then on, counted, and goes like another body.
         #[test]
@@ -6851,9 +7421,9 @@ mod tests {
             let units = units(1, Door::Logged);
             let (mut list, kept) = read(&units, Door::Logged);
             let mut census = DroppedFrameCensus::default();
-            census.absorb(list.discard_oldest(&Gone(0)).expect("the frame"));
+            assert!(discard(&mut list, &Gone(0), &mut census), "the frame");
             let before = list.body_bytes();
-            census.absorb(list.discard_oldest(&Gone(0)).expect("the first piece"));
+            assert!(discard(&mut list, &Gone(0), &mut census), "the first piece");
             let message = put(3_000, 1).len();
             let piece = units[1].len();
             assert_eq!(list.body_bytes(), before - piece + message);
@@ -6928,6 +7498,66 @@ mod tests {
                 let carried_nothing = matches!(read.frame, Ok(InboundFrame::KeepAlive { .. }));
                 assert_eq!(row.body.is_let_go(), !carried_nothing, "row {k}");
                 assert_eq!(row.body_heap(), 0, "row {k}");
+            }
+        }
+
+        /// What the list says it holds beside bodies is what its structures hold,
+        /// at every step of the bodies going and then of the rows, and it is none
+        /// once they are gone.
+        #[test]
+        fn what_stays_of_a_row_is_counted_until_the_row_goes() {
+            let recount = |list: &MessageList| match &list.rows {
+                Store::Held(log) => {
+                    let held = log.iter_from(0).map(PassiveFrame::declared_heap);
+                    held.sum::<usize>()
+                }
+                Store::Indexed(index) => {
+                    let cut = |cut: &SortedChunks<u64, Skeleton>| {
+                        cut.values().map(Skeleton::allocated_bytes).sum::<usize>()
+                    };
+                    let held = index.held.values().map(PassiveFrame::declared_heap);
+                    cut(&index.skeletons) + cut(&index.joins.skeletons) + held.sum::<usize>()
+                }
+            };
+            for refused in [false, true] {
+                let mut session = crate::passive::PassiveSession::new();
+                let mut list = MessageList::new();
+                let mut sent = units(2, Door::Logged);
+                sent.insert(0, frame_of(90, &[declare(1), put(400, 7), declare(2)]));
+                sent.push(frame_of(91, &[declare(3)]));
+                for (packet, unit) in sent.iter().enumerate() {
+                    let present = LinkHandshake::Present;
+                    let mut read = session
+                        .next_datagram_unit_on(Direction::A, unit, packet, present)
+                        .expect("a unit");
+                    if refused {
+                        refuse(&mut read.frames);
+                    }
+                    list.push_datagram(read, unit, None, present);
+                    assert_eq!(list.rest_bytes(), recount(&list), "refused {refused}");
+                }
+                while list.oldest_body().is_some() {
+                    let _ = list.let_go_oldest_body(&NoBytes);
+                    assert_eq!(list.rest_bytes(), recount(&list), "refused {refused}");
+                }
+                assert_eq!(list.body_bytes(), 0);
+                let declared = |k: usize| {
+                    let row = list.read(&NoBytes).get(k).expect("a row");
+                    match &row.carried {
+                        Carried::Batch(batch) => {
+                            let names = batch.messages.iter().map(|message| message.name());
+                            names.filter(|name| *name == "Declare").count()
+                        }
+                        _ => 0,
+                    }
+                };
+                assert_eq!(declared(0), 2, "refused {refused}");
+                assert_eq!(declared(list.len() - 1), 1, "refused {refused}");
+                assert!(list.rest_bytes() > 0, "refused {refused}");
+                while discard(&mut list, &NoBytes, &mut DroppedFrameCensus::default()) {
+                    assert_eq!(list.rest_bytes(), recount(&list), "refused {refused}");
+                }
+                assert_eq!(list.rest_bytes(), 0, "refused {refused}");
             }
         }
 
@@ -7027,11 +7657,14 @@ mod tests {
             expected.len() - 2_999,
             "the iterator reaches the end"
         );
-        let mut released = 0;
-        while rows.pop_front().is_some() {
-            released += 1;
-        }
-        assert_eq!(released, expected.len());
+        rows.release(2_999);
+        assert_eq!(rows.len(), expected.len() - 2_999);
+        assert_eq!(
+            rows.get(0).expect("a row").columns(),
+            expected[2_999].columns()
+        );
+        rows.release(expected.len());
+        assert_eq!(rows.len(), 0);
     }
 
     /// EVERY ROUTER OUTCOME SURVIVES THE CODE A CHAIN ROW KEEPS IT AS, and no two
@@ -7150,10 +7783,10 @@ mod tests {
         }
         assert!(rows.get(1).is_none(), "a row the fold did not move");
         assert!(rows.get(11).is_none(), "a row past the last");
-        rows.release_through(4);
+        rows.release_before(5);
         assert!(rows.get(4).is_none());
         assert!(rows.get(5).is_some());
-        rows.release_through(10);
+        rows.release_before(11);
         assert!(rows.get(10).is_none());
     }
 
@@ -7279,10 +7912,10 @@ mod tests {
         );
         assert_eq!(ended.held_at_abort(4, 2), None, "an expiry is no abort");
         assert_eq!(ended.held_at_abort(4, 0), None, "chain 0 ended below 1");
-        ended.release_through(1);
+        ended.release_before(1);
         assert_eq!(ended.iter().count(), 3);
         assert!(ended.suffixes.is_empty(), "a chain's suffix goes with it");
-        ended.release_through(7);
+        ended.release_before(7);
         assert_eq!(ended.iter().count(), 0);
     }
 
@@ -7328,7 +7961,7 @@ mod tests {
             timed(&mut row, *at);
             list.push(row);
             if k % 3 == 2 {
-                census.absorb(list.discard_oldest(&NoBytes).expect("a row"));
+                assert!(discard(&mut list, &NoBytes, &mut census), "a row");
             }
             assert_eq!(
                 list.oldest_observed_ns(),
@@ -7337,7 +7970,7 @@ mod tests {
             );
         }
         while !list.is_empty() {
-            census.absorb(list.discard_oldest(&NoBytes).expect("a row"));
+            assert!(discard(&mut list, &NoBytes, &mut census), "a row");
             assert_eq!(list.oldest_observed_ns(), walked_oldest(&list, &NoBytes));
         }
         assert_eq!(list.oldest_observed_ns(), None, "nothing held again");
@@ -7363,7 +7996,7 @@ mod tests {
             }
             list.push_datagram(read, unit, None, LinkHandshake::Present);
             if packet % 2 == 1 {
-                census.absorb(list.discard_oldest(&NoBytes).expect("a row"));
+                assert!(discard(&mut list, &NoBytes, &mut census), "a row");
             }
             assert_eq!(
                 list.oldest_observed_ns(),
@@ -7376,7 +8009,7 @@ mod tests {
             "the units became entries, or this read nothing but whole rows"
         );
         while !list.is_empty() {
-            census.absorb(list.discard_oldest(&NoBytes).expect("a row"));
+            assert!(discard(&mut list, &NoBytes, &mut census), "a row");
             assert_eq!(list.oldest_observed_ns(), walked_oldest(&list, &NoBytes));
         }
     }

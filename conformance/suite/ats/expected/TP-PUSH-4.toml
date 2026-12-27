@@ -1,0 +1,33 @@
+format = "wz-conformance-expected"
+format_version = 1
+
+[libraries]
+zenoh-pico = "inconc"
+wz-pico = "pass"
+zenoh = "pass"
+wz-zenoh = "pass"
+zenoh-c = "pass"
+wz-zenoh-c = "pass"
+
+[[why]]
+libraries = ["zenoh-pico"]
+text = '''
+The build of zenoh-pico the suite judges is its default one, which has no unstable API and so no
+advanced publisher. A build with it stamps a Put and a Del anew and leaves the user's timestamp out.
+'''
+sources = [
+    '`vendor/zenoh-pico/src/api/advanced_publisher.c` @ `opt.put_options.timestamp = &timestamp;`',
+    '`vendor/zenoh-pico/src/api/advanced_publisher.c` @ `opt.delete_options.timestamp = &timestamp;`',
+]
+
+[faults]
+NamesWhole = "pass"
+SendsNothing = "fail"
+StampsNothing = "fail"
+StampsOnlyPuts = "fail"
+StampsOwnTime = "fail"
+GivesNoSample = "inconc"
+MakesNoEntity = "inconc"
+LosesObservations = "inconc"
+Silent = "inconc"
+NoUpperTester = "inconc"

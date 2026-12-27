@@ -28,7 +28,11 @@ use wz_session_core::wire_id::ExprId;
 
 use super::entity_tables::{lowered, open_under};
 use super::sim::{each_seed, Sim, SimEngine};
+#[cfg(feature = "liveliness")]
+use super::sim::{DialPlan, Dials};
 use super::CatchAll;
+#[cfg(feature = "liveliness")]
+use super::Command;
 
 /// The engine's key arena, which the cooperative engine always keeps.
 fn keys(engine: &SimEngine) -> &dyn SessionKeys {
@@ -1143,6 +1147,8 @@ fn a_tokens_and_a_liveliness_subscribers_requests_declare_their_whole_keys() {
                 retracts,
                 announced: false,
                 gated: true,
+                needs_link: false,
+                owner: core::ptr::null(),
             };
             engine.declare_row(keyexpr, key, EntityLinks::ANY, RowAsk::Listener(&mut order))
         };
@@ -1171,6 +1177,85 @@ fn a_tokens_and_a_liveliness_subscribers_requests_declare_their_whole_keys() {
     });
 }
 
+/// A declaration takes the session once, whether its link stands or was lost: what refuses it for
+/// want of one, the key's declaration, the row and the loan's owner are read and written under
+/// the one take. One that states no need of a link is kept past the loss, one that does is
+/// refused, nothing declared.
+///
+/// # Control
+///
+/// A question of the lost links asked before the take, or an owner written after it, reds the
+/// count.
+#[cfg(feature = "liveliness")]
+#[test]
+fn a_declaration_takes_the_session_once_and_reads_its_links_under_it() {
+    use wz_capi_port::PeerLists;
+    use wz_session_core::session_tables::own_key::KeyStated;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let dials = Dials::new();
+        let engine = sim.open_dialling(
+            sim.config().with(|config| crate::CoopConfig {
+                redial_ms: core::num::NonZeroU64::new(1_000),
+                ..config
+            }),
+            &dials,
+        );
+        let owner = core::ptr::from_ref(&engine).cast::<()>();
+        let declare = |keyexpr, needs_link| {
+            let key = KeyStated {
+                cut: OwnPrefix::Whole,
+                held: None,
+                retracts: true,
+                announced: true,
+                gated: true,
+                needs_link,
+                owner,
+            };
+            let before = engine.takes.core.load(Ordering::SeqCst);
+            let token = RowAsk::Listener(&mut Some(ListenerAsk::token(())));
+            let made = engine.declare_row(keyexpr, key, EntityLinks::ANY, token);
+            let took = engine.takes.core.load(Ordering::SeqCst) - before;
+            assert_eq!(took, 1, "{keyexpr}: one take");
+            made.map(|(row, loan)| {
+                // SAFETY: the loan lies in the row, which stands until it is undeclared below.
+                assert_eq!(
+                    unsafe { loan.as_ref()[3] },
+                    owner.addr(),
+                    "{keyexpr}: its owner"
+                );
+                row
+            })
+        };
+        let up = declare("demo/up", true).expect("its link stands");
+        dials.plan(DialPlan::HeldThenRefused(0));
+        router.send(Command::Close);
+        drop(router);
+        sim.reads_until(&engine, "the link to be lost", || {
+            engine.peer_identities().is_empty()
+        });
+        let kept = declare("demo/kept", false).expect("a declaration that needs no link");
+        assert_eq!(
+            declare("demo/lost", true).err(),
+            Some(DeclareRefusal::Unlinked)
+        );
+        let texts: Vec<String> = engine
+            .keyexpr_declarations()
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect();
+        assert_eq!(
+            texts,
+            ["demo/up", "demo/kept"],
+            "nothing of the refused one"
+        );
+        engine.undeclare_entity(up);
+        engine.undeclare_entity(kept);
+    });
+}
+
 /// A queryable's request declares its key's non-wild prefix and announces the queryable on it;
 /// the row holds it until the queryable goes.
 ///
@@ -1195,6 +1280,8 @@ fn a_queryables_request_declares_its_non_wild_prefix() {
             retracts: true,
             announced: false,
             gated: true,
+            needs_link: false,
+            owner: core::ptr::null(),
         };
         let sink = QueryableSink::shared(
             |_query: &QueryRef<'_>,

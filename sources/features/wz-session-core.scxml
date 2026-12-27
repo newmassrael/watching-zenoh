@@ -203,6 +203,7 @@
   <sce:feature name="query-target" requires="query-get"/>
   <sce:feature name="query-timeout" requires="query-get"/>
   <sce:feature name="query-value"/>
+  <sce:feature name="quic-tuning-keys"/>
   <sce:feature name="reassembly" requires="codec-frame"/>
   <sce:feature name="replay-cache"/>
   <sce:feature name="reply-egress-gate" requires="alloc"/>
@@ -247,7 +248,6 @@
   <sce:feature name="session-unicast-accept" requires="rx-control rx-push rx-response"/>
   <sce:feature name="session-unicast-open"/>
   <sce:feature name="sha256-compact"/>
-  <sce:feature name="shared-application-half" requires="alloc link-sets"/>
   <sce:feature name="shared-key-ids" requires="key-wire-forms"/>
   <sce:feature name="sourced-tokens" requires="alloc"/>
   <sce:feature name="south-subregions" requires="alloc handshake-regions"/>
@@ -258,7 +258,9 @@
   <sce:feature name="switchboard" requires="codec-push"/>
   <sce:feature name="tcp-mss-batch"/>
   <sce:feature name="test-doors"/>
+  <sce:feature name="told-group-faces"/>
   <sce:feature name="told-link-facts"/>
+  <sce:feature name="told-rows"/>
   <sce:feature name="transfer-endpoint"/>
   <sce:feature name="transport-batching"/>
   <sce:feature name="transport-closed-whole" requires="face-departures"/>

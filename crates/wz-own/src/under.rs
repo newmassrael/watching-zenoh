@@ -62,6 +62,13 @@ pub trait RetiresFirst {
     /// again. Nothing it runs takes a count of this value: a reach is refused at no holder, and a
     /// take by the count's pointer would hold a value about to go.
     fn retire_children(&self);
+
+    /// Whether the value stands on past its last holder, asked once its children are retired: what
+    /// it still has under way ends it then, dropping it as its last holder would have, and nothing
+    /// takes a count of it meanwhile. The provided form ends with its last holder.
+    fn stands_on(&self) -> bool {
+        false
+    }
 }
 
 // SAFETY: an `Under` hands out `&T` alone, so it is sent and shared where `&T` is: where `T` is

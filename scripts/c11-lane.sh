@@ -46,9 +46,13 @@
 #      header-only unit (a codec, an algorithm, a schema, a pool) is its header alone,
 #      as its own translation unit, with D3's flags and every inline function kept
 #      (-fkeep-inline-functions -fkeep-static-functions): without them it compiles to
-#      nothing and nothing is judged.
-#   3. FREESTANDING. A unit's object may leave undefined only the four memory
-#      functions every C environment supplies (SCE ADR 0110 D1), what libgcc of the
+#      nothing and nothing is judged. The engine every machine of a program runs on (SCE
+#      ADR 0224) is SCE's own source: each unit of it is compiled once, with D3's flags,
+#      into one archive, as that gate does.
+#   3. FREESTANDING. A unit's object is linked with the engine's archive, from which the
+#      linker takes the units the object's tables and doors name, as a deployment's does.
+#      What it then holds, those units of the engine among it, may leave undefined only the
+#      four memory functions every C environment supplies (SCE ADR 0110 D1), what libgcc of the
 #      same multilib defines, and the seams: the functions SCE's runtime headers
 #      declare for a core to call and a deployment to define (D2), read as the SCE
 #      gate links them, from SCE's MCU board (backends/c/mcu/seams.c): what that file
@@ -64,7 +68,9 @@
 #      a row of its own, so a runtime header that grows moves one row, and a unit that
 #      starts to include one moves by what it calls and not by the header. A machine's
 #      figure is its whole object: it is compiled with no function kept, so what it holds
-#      of the runtime is what an image that links it pays.
+#      of the runtime is what an image that links it pays, but for the engine, which an
+#      image holds once however many machines it links: that is one row, the units of it
+#      the machines link between them.
 #   5. VECTORS. A document's <sce:test-vector> rows are emitted as <unit>_test.h. Each
 #      is compiled with the host's cc and run; every row must hold, and the number of
 #      rows the sidecar runs must be the number the document states, so a sidecar that
@@ -122,8 +128,9 @@ REV="$(sed -n 's/^ARM_GNU_TOOLCHAIN_REV="\(.*\)"$/\1/p' "$INSTALLER")"
 TOOLCHAIN="${ARM_GNU_TOOLCHAIN_ROOT:-$HOME/.local/share/arm-gnu-toolchain/$REV}"
 GCC="$TOOLCHAIN/bin/arm-none-eabi-gcc"
 NM="$TOOLCHAIN/bin/arm-none-eabi-nm"
+AR="$TOOLCHAIN/bin/arm-none-eabi-ar"
 SIZE="$TOOLCHAIN/bin/arm-none-eabi-size"
-[[ -x "$GCC" && -x "$NM" && -x "$SIZE" ]] \
+[[ -x "$GCC" && -x "$NM" && -x "$AR" && -x "$SIZE" ]] \
     || cannot_run "Arm GNU Toolchain $REV is not installed at $TOOLCHAIN; run: bash scripts/install-arm-gnu-toolchain.sh"
 GCC_VERSION="$("$GCC" --version | sed -n '1p')"
 [[ "$GCC_VERSION" == *"Arm GNU Toolchain $REV"* ]] \
@@ -156,7 +163,7 @@ RUNTIME_ROOTS=("$SCE/backends/c/runtime/include" "$SCE/backends/c/forge-runtime/
 INCLUDES=(-I "${RUNTIME_ROOTS[0]}" -I "${RUNTIME_ROOTS[1]}" -I "$GEN")
 
 rm -rf "$OUT"
-mkdir -p "$GEN" "$CHARTS_GEN" "$OBJ" "$HOST" "$OUT/refused" "$OUT/control"
+mkdir -p "$GEN" "$CHARTS_GEN" "$OBJ" "$HOST" "$OUT/refused" "$OUT/control" "$OUT/engine"
 
 FAILURES=()
 MEASURED=()
@@ -189,12 +196,6 @@ for path in sys.argv[1:]:
             seen.add(src)
 print("\n".join(sorted(seen)))
 PY
-}
-
-# The words of the generator's first error, without the file and position it names,
-# which move with the tree's layout and say nothing of the fault.
-generator_error() {
-    sed -n 's|^[^ :]*\(:[0-9][0-9]*\)*: \(.*[Ee]rror: .*\)$|\2|p' "$1" | sed -n '1p'
 }
 
 # The statecharts among the documents given, one per line: the documents whose root states
@@ -255,6 +256,8 @@ chart_features() {
 import os
 import sys
 import xml.etree.ElementTree as ET
+sys.path.insert(0, "scripts/lib")
+from sce_feature_model import condition_names
 SCE = "{http://sce.dev/ext}"
 models, read = set(), set()
 for path in sys.argv[1:]:
@@ -264,7 +267,8 @@ for path in sys.argv[1:]:
         continue
     models.update(os.path.normpath(os.path.join(os.path.dirname(path), src)) for src in imported)
     for node in root.iter():
-        read.update((node.get(SCE + "requires") or "").split())
+        if node.get(SCE + "requires") is not None:
+            read.update(condition_names(node.get(SCE + "requires")))
 if not models:
     sys.exit(0)
 if len(models) > 1:
@@ -376,7 +380,7 @@ for doc in "${SOURCES[@]}"; do
             fail "the generation of $doc could not be judged (sce_codegen_spawn returned $rc)"
             ;;
         *)
-            got="$(generator_error "$alone.stderr")"
+            got="$(python3 scripts/lib/first_error.py --generator "$alone.stderr")"
             if [[ "$got" == "${REFUSED_WORDS[$doc]}" ]]; then
                 GENERATION_REFUSED=$((GENERATION_REFUSED + 1))
             else
@@ -503,6 +507,25 @@ for sym in "${SEAMS[@]}"; do
     ALLOWED["$sym"]=1
 done
 
+# ── the engine of every machine ─────────────────────────────────────────────────
+# SCE ADR 0224: one archive for a program, a unit for each feature a document may use. Its
+# row in the budget has the name SCE's build gives the library.
+ENGINE_ROW="sce_c_engine"
+ENGINE_ARCHIVE="$OUT/engine/lib$ENGINE_ROW.a"
+ENGINE_OBJECTS=()
+for source in "$SCE"/backends/c/runtime/engine/*.c; do
+    [[ -e "$source" ]] || fail "vendor/sce holds no unit of the engine a machine runs on (backends/c/runtime/engine)"
+    object="$OUT/engine/$(basename "$source" .c).o"
+    "$GCC" "${D3_FLAGS[@]}" "${PATH_FLAGS[@]}" "${INCLUDES[@]}" -c "$source" -o "$object" >"$object.log" 2>&1 \
+        || { cat "$object.log" >&2; fail "the engine's $(basename "$source") does not compile with D3's flags"; }
+    ENGINE_OBJECTS+=("$object")
+done
+"$AR" rcs "$ENGINE_ARCHIVE" "${ENGINE_OBJECTS[@]}" || fail "the engine's archive could not be written"
+# The units of the engine a link took, as its map names the archive's members, one a line.
+engine_units() {
+    sed -n "s/.*lib$ENGINE_ROW\.a(\([^)]*\)\.o).*/\1/p" "$1" | LC_ALL=C sort -u
+}
+
 # ── the budget ──────────────────────────────────────────────────────────────────
 TOLERANCE="$(sed -n 's/^# tolerance: \([0-9][0-9]*\)$/\1/p' "$BUDGET")"
 MEASURED_WITH="$(sed -n 's/^# measured-with: \(.*\)$/\1/p' "$BUDGET")"
@@ -513,16 +536,10 @@ while IFS=$'\t' read -r unit text rodata data bss; do
     WANT["$unit"]="$text $rodata $data $bss"
 done < "$BUDGET"
 
-# The first error a compile log names: the header it is in and its words, without the
-# path and position, which move with the generator's layout and say nothing of the fault.
-first_error() {
-    sed -n 's|^\(.*/\)\{0,1\}\([^/:]*\.[ch]\):[0-9]*:[0-9]*: error: \(.*\)$|\2\t\3|p' "$1" | sed -n '1p'
-}
-
 # ── the weighing ────────────────────────────────────────────────────────────────
-# The bytes of the object $1: ".text .rodata .data .bss".
+# The bytes of the objects given: ".text .rodata .data .bss".
 weigh() {
-    "$SIZE" -A -d "$1" |
+    "$SIZE" -A -d "$@" |
         awk '$1 ~ /^\.text/ { t += $2 } $1 ~ /^\.rodata/ { r += $2 }
              $1 ~ /^\.data/ { d += $2 } $1 ~ /^\.bss/ { b += $2 }
              END { printf "%d %d %d %d\n", t, r, d, b }'
@@ -644,6 +661,7 @@ hold_row() {
     printf '| Unit | .text | .rodata | .data | .bss | verdict |\n|---|---|---|---|---|---|\n'
 } > "$REPORT"
 
+declare -A ENGINE_LINKED=()
 for unit in "${UNITS[@]}"; do
     obj="$OBJ/$unit.o"
     log="$OBJ/$unit.log"
@@ -661,7 +679,7 @@ for unit in "${UNITS[@]}"; do
 
     # ── 2. a unit that does not compile ──
     if (( rc != 0 )); then
-        got="$(first_error "$log")"
+        got="$(python3 scripts/lib/first_error.py --c "$log")"
         if [[ -n "$declared_where" ]]; then
             want="$declared_where"$'\t'"${REFUSED_WORDS[$unit]}"
             if [[ "$got" == "$want" ]]; then
@@ -683,15 +701,29 @@ for unit in "${UNITS[@]}"; do
     COMPILED=$((COMPILED + 1))
 
     # ── 3. freestanding ──
+    # A partial link: what the unit and the engine's units it names leave to an image stays
+    # undefined in it, and nothing else of the archive is taken.
+    linked="$OBJ/$unit.linked.o"
+    if ! "$GCC" "${TARGET_FLAGS[@]}" -nostdlib -r -Wl,-Map="$OBJ/$unit.map" -o "$linked" "$obj" "$ENGINE_ARCHIVE" >>"$log" 2>&1; then
+        sed -n '1,20p' "$log" >&2
+        FAILURES+=("$unit: does not link with the engine")
+        printf '| %s | | | | | does not link |\n' "$unit" >> "$REPORT"
+        continue
+    fi
+    mapfile -t engine < <(engine_units "$OBJ/$unit.map")
+    for name in "${engine[@]}"; do
+        ENGINE_LINKED["$name"]=1
+    done
     hosted=()
     while read -r sym; do
         [[ -z "${ALLOWED[$sym]+x}" ]] && hosted+=("$sym")
-    done < <("$NM" -u "$obj" | awk '{ print $NF }' | LC_ALL=C sort -u)
+    done < <("$NM" -u "$linked" | awk '{ print $NF }' | LC_ALL=C sort -u)
     calls=""
+    (( ${#engine[@]} == 0 )) || calls="; the engine's ${engine[*]}"
     if (( ${#hosted[@]} > 0 )); then
         if [[ "$declared_where" == undefined && "${hosted[*]}" == "${REFUSED_WORDS[$unit]}" ]]; then
             CALLS_AS_DECLARED=$((CALLS_AS_DECLARED + 1))
-            calls="; calls ${hosted[*]} as declared"
+            calls+="; calls ${hosted[*]} as declared"
         elif [[ "$declared_where" == undefined ]]; then
             FAILURES+=("$unit: calls other hosted symbols than $REFUSALS declares: got '${hosted[*]}', declared '${REFUSED_WORDS[$unit]}'")
         else
@@ -710,6 +742,15 @@ for unit in "${UNITS[@]}"; do
     hold_row "$unit" "$figures" "$calls"
 done
 
+# The engine, once for them all: the units of it the machines link between them.
+declare -A IS_ENGINE_ROW=()
+if (( ${#ENGINE_LINKED[@]} > 0 )); then
+    mapfile -t engine < <(printf '%s\n' "${!ENGINE_LINKED[@]}" | LC_ALL=C sort)
+    objects=("${engine[@]/#/$OUT/engine/}")
+    IS_ENGINE_ROW["$ENGINE_ROW"]=1
+    hold_row "$ENGINE_ROW" "$(weigh "${objects[@]/%/.o}")" "; ${#engine[@]} of its ${#ENGINE_OBJECTS[@]} units: ${engine[*]}"
+fi
+
 # Each header of the runtime, its own share. Weighing one may reach another, which the
 # units reached through it, so the set is whole before the first.
 mapfile -t HEADER_ROWS < <(printf '%s\n' "${!RUNTIME_HEADERS[@]}" | LC_ALL=C sort)
@@ -725,10 +766,11 @@ for header in "${HEADER_ROWS[@]}"; do
 done
 
 # A budget row or a refusal whose unit the set no longer has names nothing, and nor does a
-# row of a runtime header no unit reaches. Membership is read from the set, not from a pipe into `grep -q`: under pipefail a grep that stops at its
+# row of a runtime header no unit reaches, or the engine's where no unit links it.
+# Membership is read from the set, not from a pipe into `grep -q`: under pipefail a grep that stops at its
 # first match leaves the writer a SIGPIPE and the pipe reads as "absent".
 for unit in "${!WANT[@]}"; do
-    [[ -n "${IS_UNIT[$unit]+x}" || -n "${IS_HEADER_ROW[$unit]+x}" ]] \
+    [[ -n "${IS_UNIT[$unit]+x}" || -n "${IS_HEADER_ROW[$unit]+x}" || -n "${IS_ENGINE_ROW[$unit]+x}" ]] \
         || FAILURES+=("$BUDGET holds a row for '$unit', which the set does not generate or include")
 done
 for unit in "${!REFUSED_WHERE[@]}"; do
@@ -811,4 +853,4 @@ if (( ! RECORD )); then
         fail "a unit's cost on the target is outside its budget; re-record with --record if the change is meant"
     fi
 fi
-echo "Bc: $COMPILED unit(s) compiled with no C library and weighed, $CALLS_AS_DECLARED calling what is declared, $REFUSED_AS_DECLARED refused as declared, $GENERATION_REFUSED document(s) refused by the generator as declared, $VECTOR_ROWS document vector(s) of $VECTOR_UNITS document(s) held, ${#HEADER_ROWS[@]} runtime header(s) weighed apart"
+echo "Bc: $COMPILED unit(s) compiled with no C library and weighed, $CALLS_AS_DECLARED calling what is declared, $REFUSED_AS_DECLARED refused as declared, $GENERATION_REFUSED document(s) refused by the generator as declared, $VECTOR_ROWS document vector(s) of $VECTOR_UNITS document(s) held, ${#HEADER_ROWS[@]} runtime header(s) weighed apart, ${#ENGINE_LINKED[@]} of the engine's ${#ENGINE_OBJECTS[@]} unit(s) linked"

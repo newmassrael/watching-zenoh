@@ -85,6 +85,8 @@ use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
 
 #[cfg(feature = "storage-profile")]
 use super::remote::DeclKind;
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+use super::remote::DeclareCame;
 use super::remote::{RemoteDeclPeer, RemoteTokens};
 use crate::bounded::{BoundedVec, KeyMaker, KeyUnkept, Profile, SeqsGrow, Storage};
 
@@ -98,12 +100,14 @@ const TOKEN: DeclKind = DeclKind::Token;
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 const BEFORE_EVERY_ROW: crate::wire_id::EntityId = 0;
 use crate::caps;
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+use crate::declare_ext_keyexpr::ExtKeyexpr;
 #[cfg(feature = "storage-profile")]
 use crate::id_map::IdRead;
 // Both fan paths ask INTERSECTION and never import `keyexpr_matches`: a token
 // keyexpr may itself be a pattern, and reading it as a literal key would hide a
 // token declared on `demo/*` from a subscriber on `demo/a`.
-use crate::keyexpr_match::keyexpr_intersects;
+use crate::keyexpr_match::{keyexpr_intersects, AskedKey};
 use crate::link_restriction::{FaceLink, RowLinks};
 #[cfg(feature = "alloc")]
 use crate::network_message::NetworkMessage;
@@ -183,32 +187,6 @@ pub trait LocalLivelinessSubscribers {
         let _ = interest_id;
         RowLinks::ANY
     }
-
-    /// Hand `deliver` each row a peer token's news on `keyexpr` from `from` is told to, the
-    /// news changing its key's holders as `holding` says: how many. Subscribers that hear one
-    /// peer's table are told every one, as [`Self::fire_matching`] hands the rows the news's face
-    /// reaches; a half several faces share counts each key's holders by the link of their face and
-    /// tells a row a key's `Put` at its first holder among the faces the row admits and its
-    /// `Delete` at the last, since a token on a key is present while any face holds one.
-    fn fire_news<D>(&mut self, keyexpr: &str, holding: Holding, from: NewsFrom, deliver: D) -> usize
-    where
-        D: FnMut(Self::RowId, RowAccess<'_, Self::Sink>),
-        Self: Sized,
-    {
-        let _ = holding;
-        let face = from.face;
-        let admits = move |links: RowLinks| links.admits(face);
-        self.fire_matching(keyexpr, from.historical, admits, deliver)
-    }
-
-    /// The id a row is told a peer token's news under ([`Self::fire_news`]), the token being
-    /// `token_id` on the link of its face: that id where the rows hear one peer's table. A half
-    /// several faces share tells a key and not a token, so its every `Put` and `Delete` carries
-    /// `0`, the id its history replay names a key by, and a subscriber that pairs a `Delete`
-    /// with the `Put` it was told finds the one whichever face's token made it.
-    fn token_id_told(&self, token_id: u64) -> u64 {
-        token_id
-    }
 }
 
 /// A table lent exclusively is told as the table, its own news rule kept: what a set of tables
@@ -247,31 +225,6 @@ impl<L: LocalLivelinessSubscribers> LocalLivelinessSubscribers for &mut L {
     fn links_of(&self, interest_id: u64) -> RowLinks {
         (**self).links_of(interest_id)
     }
-
-    fn fire_news<D>(&mut self, keyexpr: &str, holding: Holding, from: NewsFrom, deliver: D) -> usize
-    where
-        D: FnMut(Self::RowId, RowAccess<'_, Self::Sink>),
-    {
-        (**self).fire_news(keyexpr, holding, from, deliver)
-    }
-
-    fn token_id_told(&self, token_id: u64) -> u64 {
-        (**self).token_id_told(token_id)
-    }
-}
-
-/// What a peer token's news does to the holders of its key: the faces' peers that hold a token on
-/// it, which a half several faces share counts ([`LocalLivelinessSubscribers::fire_news`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Holding {
-    /// A peer's table bound a token on the key: its `Put`.
-    Gained,
-    /// A peer's table let go of a token it held on the key, retracted or lost with its link: its
-    /// `Delete`.
-    Lost,
-    /// A retraction of a token no table held, told under the key it carries: its `Delete`, which
-    /// changes no holder.
-    Unheld,
 }
 
 /// Where a peer token's news comes from, as a row judges whether it is told: whether it answers a
@@ -292,16 +245,6 @@ impl NewsFrom {
         historical: false,
         face: FaceLink::UNNAMED,
     };
-}
-
-impl Holding {
-    /// The sample a row is told of the news.
-    pub fn kind(self) -> LivelinessSampleKind {
-        match self {
-            Self::Gained => LivelinessSampleKind::Put,
-            Self::Lost | Self::Unheld => LivelinessSampleKind::Delete,
-        }
-    }
 }
 
 /// How a liveliness subscriber's row is told a sample through the context `X` the fan is handed:
@@ -357,30 +300,32 @@ impl<X, Id> LivelinessDelivered<X, Id> for core::convert::Infallible {
 /// table is borrowed past the lock.
 #[cfg(feature = "storage-profile")]
 pub struct TokenNews {
-    /// What the news does to the holders of its key, which names the sample's kind too.
-    holding: Holding,
+    kind: LivelinessSampleKind,
     token_id: u64,
     historical: bool,
     /// Of the static policy whatever the build's profile: the news is written for each token a
     /// peer declares or retracts after the open, which takes no heap.
     key: KeyexprRow,
-    /// The link of the face the token came over, which a row of a half several faces share hears
+    /// The link of the face the token came over, which a row of a table several faces share hears
     /// it through only when its links admit it ([`RowLinks::admits`]).
     link: FaceLink,
     /// The last entity id the session handed out as the token was read ([`Self::read_after`]).
     given: crate::wire_id::EntityId,
+    /// Whether a row stands to hear it ([`Self::heard`]).
+    heard: bool,
 }
 
 #[cfg(feature = "storage-profile")]
 impl Default for TokenNews {
     fn default() -> Self {
         Self {
-            holding: Holding::Gained,
+            kind: LivelinessSampleKind::Put,
             token_id: 0,
             historical: false,
             key: KeyexprRow::new_static(),
             link: FaceLink::UNNAMED,
             given: 0,
+            heard: true,
         }
     }
 }
@@ -390,7 +335,7 @@ impl TokenNews {
     /// The sample each row the token reaches is handed.
     pub fn sample(&self) -> LivelinessSample<'_> {
         LivelinessSample {
-            kind: self.holding.kind(),
+            kind: self.kind,
             keyexpr: self.key.as_str(),
             token_id: self.token_id,
         }
@@ -404,10 +349,11 @@ impl TokenNews {
         self.given = given;
     }
 
-    /// What the news does to the holders of its key: a token bound, let go of, or retracted
-    /// though no table held it, which a half several faces share counts apart.
-    pub fn holding(&self) -> Holding {
-        self.holding
+    /// Whether a liveliness subscriber stands to hear the token, said under the hold the token is
+    /// taken in, before it is: with none the token is bound or let go of and leaves no news. Unsaid,
+    /// one does.
+    pub fn heard(&mut self, heard: bool) {
+        self.heard = heard;
     }
 
     /// Whether the token answers a CURRENT interest, which only the rows that asked for history
@@ -430,12 +376,49 @@ impl TokenNews {
         self.link
     }
 
+    /// Hold the token `body` declares, which the rows of its peer refused, over the face of `link`:
+    /// whether it names a key. It is no news, as its retraction names no row and its going cannot be
+    /// told, so a caller tells it to nothing that counts the tokens present.
+    #[cfg(feature = "codec-declare")]
+    #[cold]
+    pub fn hold_refused<PS: Storage, OS: Storage>(
+        &mut self,
+        body: &DeclareVariant<'_>,
+        peer_keyexpr_table: MappingSpaces<'_, PS, OS>,
+        historical: bool,
+        link: FaceLink,
+        composed: KeyexprOut<'_>,
+    ) -> bool {
+        let DeclareVariant::CodecZenohDeclToken(decl) = body else {
+            return false;
+        };
+        match resolve_wireexpr_viewed(&decl.keyexpr.body, peer_keyexpr_table, composed) {
+            Ok(Some(key)) => self.write(LivelinessSampleKind::Put, key, decl.id, historical, link),
+            _ => false,
+        }
+    }
+
     /// Hold the news of the token `token_id` on `keyexpr`, which came over the face of `link`:
-    /// whether the key fits, which a key the peer's table held or a resolver composed in a buffer
-    /// of the same bound always does.
+    /// whether a row stands to hear it ([`Self::heard`]) and the key fits, which a key the peer's
+    /// table held or a resolver composed in a buffer of the same bound always does.
+    #[inline]
     fn write(
         &mut self,
-        holding: Holding,
+        kind: LivelinessSampleKind,
+        keyexpr: &str,
+        token_id: u64,
+        historical: bool,
+        link: FaceLink,
+    ) -> bool {
+        self.heard && self.hold(kind, keyexpr, token_id, historical, link)
+    }
+
+    /// [`Self::write`] of a token a row stands to hear.
+    // Out of line: each reading of a token carried this copy past the question that skips it.
+    #[inline(never)]
+    fn hold(
+        &mut self,
+        kind: LivelinessSampleKind,
         keyexpr: &str,
         token_id: u64,
         historical: bool,
@@ -445,7 +428,7 @@ impl TokenNews {
         if self.key.push_str(keyexpr).is_err() {
             return false;
         }
-        self.holding = holding;
+        self.kind = kind;
         self.token_id = token_id;
         self.historical = historical;
         self.link = link;
@@ -484,43 +467,12 @@ where
     })
 }
 
-/// `tell_reached` of a peer token's news that changes its key's holders as `holding` says, told
-/// to the rows the subscribers say it is (`LocalLivelinessSubscribers::fire_news`): how many.
-#[cfg(feature = "storage-profile")]
-fn tell_holding<L: LocalLivelinessSubscribers, X>(
-    subs: &mut L,
-    cx: &mut X,
-    holding: Holding,
-    keyexpr: &str,
-    held: Option<&crate::key_arena::KeyRef>,
-    token_id: u64,
-    from: NewsFrom,
-) -> usize
-where
-    L::Sink: LivelinessDelivered<X, L::RowId>,
-{
-    let kind = holding.kind();
-    let token_id = subs.token_id_told(token_id);
-    subs.fire_news(keyexpr, holding, from, |id, row| {
-        L::Sink::tell_held(
-            cx,
-            id,
-            row,
-            LivelinessSample {
-                kind,
-                keyexpr,
-                token_id,
-            },
-            held,
-        )
-    })
-}
-
-/// What a token's reading hands what it found to (`RemoteTokens::read_token_view`): what the token
-/// does to its key's holders, the key it is told under, the key of the session's key arena its row
+/// What a token's reading hands what it found to (`RemoteTokens::read_token_view`): whether
+/// the token came or went, the key it is told under, the key of the session's key arena its row
 /// keeps where the policy keeps one there, and its id; whether the token was told.
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-type TokenTold<'t> = dyn FnMut(Holding, &str, Option<&crate::key_arena::KeyRef>, u64) -> bool + 't;
+type TokenTold<'t> =
+    dyn FnMut(LivelinessSampleKind, &str, Option<&crate::key_arena::KeyRef>, u64) -> bool + 't;
 
 /// Per-subscriber slot. Private to this module; consumers interact
 /// through [`LivelinessSubscriberRegistry::register`] /
@@ -555,7 +507,7 @@ struct LivelinessSubscriberSlot<C: LivelinessSampleSink, P: Storage = Profile> {
     /// responder never sends — that was the pre-R311xx bug).
     history_complete: bool,
     /// The links the subscriber is told a peer's token through: zero-sized, and every link,
-    /// without `shared-application-half`.
+    /// without `link-sets`.
     links: RowLinks,
 }
 
@@ -699,8 +651,8 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
     /// `dispatch_declare_view_historical` for a caller that hands the token to the
     /// liveliness subscribers itself, one row at a time with the tables let go of: the token is
     /// bound or unbound as there, and what the rows are to be told of it written into `news`.
-    /// Whether there is any: none for a declaration of no token, a repeat, a refusal, and a
-    /// retraction that names no key.
+    /// Whether there is any ([`DeclareCame::moved`]): none for a declaration of no token, a repeat,
+    /// a refusal, which is said beside it, and a retraction that names no key.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub fn take_token_view<'a, PS: Storage, OS: Storage>(
         &mut self,
@@ -709,7 +661,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
         historical: bool,
         composed: KeyexprOut<'_>,
         news: &mut TokenNews,
-    ) -> bool {
+    ) -> DeclareCame {
         let (table, lent) = self.lent_parts();
         table.take_token_view(lent, body, peer_keyexpr_table, historical, composed, news)
     }
@@ -1010,34 +962,6 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberRegistry<C, P> {
         crate::table_view::TableView::new(self.peer.kind(), &self.keys)
     }
 
-    /// The two halves apart: the application's `LivelinessSubscriberTable<C, P>` and the peer's `RemoteTokens<P>`, for a caller
-    /// that hands the second to a method of the first, as a session whose application half is
-    /// shared with other faces must.
-    pub fn split_mut(
-        &mut self,
-    ) -> (
-        &mut LivelinessSubscriberTable<C, P>,
-        crate::table_view::TableViewMut<'_, RemoteTokens<P>>,
-    ) {
-        (
-            &mut self.table,
-            crate::table_view::TableViewMut::new(self.peer.kind_mut(), &self.keys),
-        )
-    }
-
-    /// The two halves apart, to read ([`Self::split_mut`]).
-    pub fn split(
-        &self,
-    ) -> (
-        &LivelinessSubscriberTable<C, P>,
-        crate::table_view::TableView<'_, RemoteTokens<P>>,
-    ) {
-        (
-            &self.table,
-            crate::table_view::TableView::new(self.peer.kind(), &self.keys),
-        )
-    }
-
     /// [`RemoteTokens::limit_to`] for this registry's peer.
     #[cfg(feature = "storage-profile")]
     pub fn limit_peer_to(&mut self, quota: crate::limits::MaxRemoteDeclsHeld) {
@@ -1320,7 +1244,7 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
     }
 
     /// [`Self::register_unreplayed`] of a subscriber told a peer's token only through the links
-    /// `links` admits: what a half several faces share keeps for a subscriber restricted to some
+    /// `links` admits: what a table several faces share keeps for a subscriber restricted to some
     /// links.
     pub fn register_unreplayed_linked(
         &mut self,
@@ -1616,7 +1540,7 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
         let (peer, keys) = peer.parts();
         peer.next_known_token(
             keys,
-            self.pattern_of(interest_id)?,
+            &AskedKey::new(self.pattern_of(interest_id)?),
             crate::wire_id::EntityId::MAX,
             after,
         )
@@ -1800,7 +1724,7 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
     /// `caps::MAX_REMOTE_DECLS` rows.
     pub fn next_known_token(
         self,
-        pattern: &str,
+        pattern: &AskedKey<'_>,
         given: crate::wire_id::EntityId,
         after: Option<u64>,
     ) -> Option<(u64, &'v str)> {
@@ -1996,7 +1920,7 @@ impl<P: Storage> RemoteTokens<P> {
             body,
             peer_keyexpr_table,
             BEFORE_EVERY_ROW,
-            &mut |holding, key, held, id| tell_holding(subs, cx, holding, key, held, id, from) > 0,
+            &mut |kind, key, held, id| tell_reached(subs, cx, kind, key, held, id, from) > 0,
         );
     }
 
@@ -2036,16 +1960,17 @@ impl<P: Storage> RemoteTokens<P> {
             peer_keyexpr_table.into(),
             BEFORE_EVERY_ROW,
             (&mut composed).into(),
-            &mut |holding, key, held, id| tell_holding(subs, cx, holding, key, held, id, from) > 0,
+            &mut |kind, key, held, id| tell_reached(subs, cx, kind, key, held, id, from) > 0,
         );
     }
 
     /// The token rule a token's bind (`RemoteDeclPeer::bind`, which keeps the row of an id held)
     /// is asked under: the id a token a peer declared under `id` on `resolved` is held under,
-    /// `None` for a repeat of a token declared by its keyexpr, which is silent, and for one past
-    /// the last id one can be held under, refused and counted, which the rows then miss.
+    /// or what its declaration came to: nothing for a repeat of a token declared by its keyexpr,
+    /// which is silent, and refused for one past the last id one can be held under, counted, which
+    /// the rows then miss.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    fn bound_as(&mut self, keys: &P::Keys, id: u64, resolved: &str) -> Option<u64> {
+    fn bound_as(&mut self, keys: &P::Keys, id: u64, resolved: &str) -> Result<u64, DeclareCame> {
         // A token declared by its keyexpr (id `0`) is not one id repeated but a token for each
         // keyexpr: it is held under an id of its own, found again by the keyexpr. Without
         // `sourced-tokens` it is held under `0`, as zenoh-pico keeps a token by the id it came by.
@@ -2054,31 +1979,31 @@ impl<P: Storage> RemoteTokens<P> {
         #[cfg(feature = "sourced-tokens")]
         let id = if id == 0 {
             if self.sourced_id(keys, resolved).is_some() {
-                return None;
+                return Err(DeclareCame::NOTHING);
             }
             // No id left past the ones held: refused and counted as a full table refuses, and
             // not held under an id another token has.
             let Some(next) = self.next_sourced_id(keys) else {
                 self.0.count_refused(keys, TOKEN);
                 self.0.miss(TOKEN);
-                return None;
+                return Err(DeclareCame::REFUSED);
             };
             next
         } else {
             id
         };
-        Some(id)
+        Ok(id)
     }
 
     /// The id a peer's retraction of `id` names and the row it unbinds, whichever form carried it
-    /// (`exts` is its extension chain, `peer_keyexpr_table` the spaces it resolves against): the
+    /// (`named` is the key its extension names, `peer_keyexpr_table` the spaces it resolves in): the
     /// row's own text, taken out of the table, or `None` for an id the table never held.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    fn unbind_undeclared<'k, E: crate::ext_view::ExtEntryView, PS: Storage, OS: Storage>(
+    fn unbind_undeclared<'k, PS: Storage, OS: Storage>(
         &mut self,
         keys: &P::Keys,
         id: u64,
-        exts: Option<&'k [E]>,
+        named: Option<ExtKeyexpr<'k>>,
         peer_keyexpr_table: MappingSpaces<'k, PS, OS>,
         composed: KeyexprOut<'k>,
     ) -> (u64, Option<crate::id_map::KeyText<P>>) {
@@ -2087,7 +2012,7 @@ impl<P: Storage> RemoteTokens<P> {
         #[cfg(feature = "sourced-tokens")]
         let id = if id == 0 {
             match crate::declare_ext_keyexpr::resolve_ext_keyexpr_in(
-                exts,
+                named,
                 peer_keyexpr_table,
                 composed,
             ) {
@@ -2100,20 +2025,20 @@ impl<P: Storage> RemoteTokens<P> {
         // Read only to find a token declared by its keyexpr, which a build without
         // `sourced-tokens` holds under the id it came by.
         #[cfg(not(feature = "sourced-tokens"))]
-        let _ = (exts, peer_keyexpr_table, composed);
+        let _ = (named, peer_keyexpr_table, composed);
         (id, self.0.unbind(keys, TOKEN, id).map(|row| row.keyexpr))
     }
 
     /// The keyexpr a retraction is told under: the text `removed`, the row it unbound, held, or,
-    /// for an id the table never held, the one the retraction carries (`exts` against
+    /// for an id the table never held, the one the retraction carries (`named` against
     /// `peer_keyexpr_table`), composed in `composed`, where the build tells such a retraction
     /// (`unheld-token-retraction`). `None` when it carries none either, or the build tells none.
     /// `KeyText` is a `String` on the growable backing and a bounded buffer on the fixed one, so
     /// both are read as a `&str` and neither allocates here.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    fn retracted_key<'r, E: crate::ext_view::ExtEntryView, PS: Storage, OS: Storage>(
+    fn retracted_key<'r, PS: Storage, OS: Storage>(
         removed: Option<&'r crate::id_map::KeyText<P>>,
-        exts: Option<&'r [E]>,
+        named: Option<ExtKeyexpr<'r>>,
         peer_keyexpr_table: MappingSpaces<'r, PS, OS>,
         composed: KeyexprOut<'r>,
     ) -> Option<&'r str> {
@@ -2150,7 +2075,7 @@ impl<P: Storage> RemoteTokens<P> {
             // is what a PEER reaches with an id the table never held, and a
             // peer must not be able to make the registry build a `String`.
             None => crate::declare_ext_keyexpr::resolve_ext_keyexpr_in(
-                exts,
+                named,
                 peer_keyexpr_table,
                 composed,
             )
@@ -2162,8 +2087,8 @@ impl<P: Storage> RemoteTokens<P> {
     /// [`Self::dispatch_declare_view_historical`] for a caller that hands the token to the
     /// liveliness subscribers itself, one row at a time with the tables let go of: the token is
     /// bound or unbound as there, and what the rows are to be told of it written into `news`.
-    /// Whether there is any: none for a declaration of no token, a repeat, a refusal, and a
-    /// retraction that names no key.
+    /// Whether there is any ([`DeclareCame::moved`]): none for a declaration of no token, a repeat,
+    /// a refusal, which is said beside it, and a retraction that names no key.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub(crate) fn take_token_view<'a, PS: Storage, OS: Storage>(
         &mut self,
@@ -2173,7 +2098,7 @@ impl<P: Storage> RemoteTokens<P> {
         historical: bool,
         composed: KeyexprOut<'_>,
         news: &mut TokenNews,
-    ) -> bool {
+    ) -> DeclareCame {
         let (keys, link) = lent.parts();
         self.read_token_view(
             keys,
@@ -2211,13 +2136,15 @@ impl<P: Storage> RemoteTokens<P> {
 
     /// The one reading of a token's declaration or retraction lent where its frame lies: the
     /// token bound or unbound, and what its key's holders and the rows are told of it handed to
-    /// `told` (`Self::told_declared`, `Self::told_undeclared`), whose answer it returns; `false`
-    /// for a declaration of no token. The subscribers told at once and the news a caller hands
+    /// `told` (`Self::told_declared`, `Self::told_undeclared`), whose answer it returns as what the
+    /// Declare came to, beside whether the rows refused the token; nothing for a declaration of no
+    /// token. The subscribers told at once and the news a caller hands
     /// out later are both read here. A key the declaration's frame does not hold whole is composed
     /// in `composed`, the caller's.
-    // Out of line: the fan to the subscribers and the news both read a token through it.
+    // Written into each caller: a build hands its tokens out by the fan or by the news, so it holds
+    // one body, whose `told` is then no call through a table.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    #[inline(never)]
+    #[inline(always)]
     fn read_token_view<PS: Storage, OS: Storage>(
         &mut self,
         keys: &P::Keys,
@@ -2226,7 +2153,7 @@ impl<P: Storage> RemoteTokens<P> {
         given: crate::wire_id::EntityId,
         composed: KeyexprOut<'_>,
         told: &mut TokenTold<'_>,
-    ) -> bool {
+    ) -> DeclareCame {
         match body {
             DeclareVariant::CodecZenohDeclToken(decl) => {
                 let resolved = self.0.resolved(
@@ -2238,16 +2165,17 @@ impl<P: Storage> RemoteTokens<P> {
             }
             DeclareVariant::CodecZenohUndeclToken(undecl) => {
                 // The key the undeclaration names is the entry its view kept.
-                self.told_undeclared(
+                let told = self.told_undeclared(
                     keys,
                     undecl.id,
-                    undecl.wire_expr.as_option().map(core::slice::from_ref),
+                    undecl.wire_expr.as_option().map(ExtKeyexpr::kept),
                     peer_keyexpr_table,
                     composed,
                     told,
-                )
+                );
+                DeclareCame::moving(told)
             }
-            _ => false,
+            _ => DeclareCame::NOTHING,
         }
     }
 
@@ -2276,11 +2204,12 @@ impl<P: Storage> RemoteTokens<P> {
                     ),
                 );
                 self.told_declared(keys, decl.id, resolved, given, told)
+                    .moved()
             }
             DeclareOwnedVariant::CodecZenohUndeclToken(undecl) => self.told_undeclared(
                 keys,
                 undecl.id,
-                crate::held_list::HeldList::entries(&undecl.extensions),
+                ExtKeyexpr::of_chain(crate::held_list::HeldList::entries(&undecl.extensions)),
                 peer_keyexpr_table,
                 (&mut KeyexprBuf::new()).into(),
                 told,
@@ -2290,76 +2219,75 @@ impl<P: Storage> RemoteTokens<P> {
     }
 
     /// Bind the token declared under `id` on `resolved`, the key its wire expression resolved
-    /// to, none when it did not, after `given`, the last entity id handed out, which its row keeps,
-    /// and hand `told` its gain of the key: `told`'s answer, and `false` for a repeat or a miss,
-    /// which tell nothing. Generic in no space of the frame, so
-    /// every reading of a token binds it by one body.
+    /// to, or what its declaration came to when it did not (`RemoteDeclPeer::resolved`), after
+    /// `given`, the last entity id handed out, which its row keeps, and hand `told` its gain of the
+    /// key: `told`'s answer, nothing for a repeat or a miss, which tell nothing, and refused for one
+    /// the rows refused. Generic in no space of the frame, so every reading of a token binds it by
+    /// one body.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     fn told_declared(
         &mut self,
         keys: &P::Keys,
         id: u64,
-        resolved: Option<&str>,
+        resolved: Result<&str, DeclareCame>,
         given: crate::wire_id::EntityId,
         told: &mut TokenTold<'_>,
-    ) -> bool {
+    ) -> DeclareCame {
         // S9a — a token the table has no room for, or none under the quota its creator stated
         // (or whose keyexpr is longer than a row's text, or whose key finds no room), is REFUSED
         // and counted, and is not announced to the subscribers: what they are told is what the
         // table holds, so a later `UndeclToken` can name it. The rows then miss it
         // (`RemoteDeclPeer::misses`), as they miss a token whose key did not resolve, marked here
         // once for every way; a repeat, which binds nothing either, refuses nothing.
-        let Some(resolved) = resolved else {
-            self.0.miss(TOKEN);
-            return false;
+        let resolved = match resolved {
+            Ok(resolved) => resolved,
+            Err(came) => {
+                self.0.miss(TOKEN);
+                return came;
+            }
         };
-        let Some(id) = self.bound_as(keys, id, resolved) else {
-            return false;
+        let id = match self.bound_as(keys, id, resolved) {
+            Ok(id) => id,
+            Err(came) => return came,
         };
         let said = crate::declare::remote::RowSaid::token(given);
         let Some(bound) = self.0.bind(keys, TOKEN, id, resolved, said) else {
             self.0.miss(TOKEN);
-            return false;
+            return DeclareCame::REFUSED;
         };
         // The first declaration of an id wins and a repeat is silent: firing again would tell an
         // application that counts presence that the same token appeared twice, and the bind kept
         // the row the retraction will name.
         if bound.held {
-            return false;
+            return DeclareCame::NOTHING;
         }
         // The row now holds the key, which a context that keeps the sample may hold too.
         let held = bound
             .row
             .and_then(|row| crate::bounded::KeyBacking::held(&row.keyexpr));
-        told(Holding::Gained, resolved, held, id)
+        DeclareCame::moving(told(LivelinessSampleKind::Put, resolved, held, id))
     }
 
     /// Unbind the token a retraction of `id` names and hand `told` its `Delete`, under the
     /// keyexpr the table held for the id or, for an id it never held, the one the retraction
-    /// carries (`exts` against `peer_keyexpr_table`): `told`'s answer, and `false` when it
-    /// names no key. A retraction of a token no table held changes no holder of its key
-    /// ([`Holding::Unheld`]).
+    /// carries (`named` against `peer_keyexpr_table`): `told`'s answer, and `false` when it
+    /// names no key.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    fn told_undeclared<'k, E: crate::ext_view::ExtEntryView, PS: Storage, OS: Storage>(
+    fn told_undeclared<'k, PS: Storage, OS: Storage>(
         &mut self,
         keys: &P::Keys,
         id: u64,
-        exts: Option<&'k [E]>,
+        named: Option<ExtKeyexpr<'k>>,
         peer_keyexpr_table: MappingSpaces<'k, PS, OS>,
         mut composed: KeyexprOut<'_>,
         told: &mut TokenTold<'_>,
     ) -> bool {
         let (id, removed) =
-            self.unbind_undeclared(keys, id, exts, peer_keyexpr_table, composed.lent());
-        let holding = if removed.is_some() {
-            Holding::Lost
-        } else {
-            Holding::Unheld
-        };
-        Self::retracted_key(removed.as_ref(), exts, peer_keyexpr_table, composed).is_some_and(
+            self.unbind_undeclared(keys, id, named, peer_keyexpr_table, composed.lent());
+        Self::retracted_key(removed.as_ref(), named, peer_keyexpr_table, composed).is_some_and(
             |key| {
                 told(
-                    holding,
+                    LivelinessSampleKind::Delete,
                     key,
                     removed.as_ref().and_then(crate::bounded::KeyBacking::held),
                     id,
@@ -2380,7 +2308,13 @@ impl<P: Storage> RemoteTokens<P> {
     ) -> bool {
         let (keys, link) = lent.parts();
         while let Some((id, keyexpr)) = self.unbind_lowest(keys) {
-            if news.write(Holding::Lost, keyexpr.as_ref(), id, false, link) {
+            if news.write(
+                LivelinessSampleKind::Delete,
+                keyexpr.as_ref(),
+                id,
+                false,
+                link,
+            ) {
                 return true;
             }
         }
@@ -2428,10 +2362,10 @@ impl<P: Storage> RemoteTokens<P> {
                 // A link loss is a LIVE event — the peer's tokens are going
                 // away NOW — so it reaches every matching slot regardless of
                 // its history flag, exactly as the live `UndeclToken` fan does.
-                tell_holding(
+                tell_reached(
                     subs,
                     cx,
-                    Holding::Lost,
+                    LivelinessSampleKind::Delete,
                     keyexpr.as_ref(),
                     crate::bounded::KeyBacking::held(&keyexpr),
                     id,
@@ -2533,7 +2467,8 @@ impl<P: Storage> RemoteTokens<P> {
         let mut replayed = 0usize;
         let mut after: Option<u64> = None;
         while let Some((token_id, keyexpr)) = subs.pattern_of(interest_id).and_then(|pattern| {
-            self.next_known_token(keys, pattern, crate::wire_id::EntityId::MAX, after)
+            let pattern = AskedKey::new(pattern);
+            self.next_known_token(keys, &pattern, crate::wire_id::EntityId::MAX, after)
         }) {
             let Some((id, row)) = subs.row_of(interest_id) else {
                 break;
@@ -2564,7 +2499,7 @@ impl<P: Storage> RemoteTokens<P> {
     pub(crate) fn next_known_token<'a>(
         &'a self,
         keys: &'a P::Keys,
-        pattern: &str,
+        pattern: &AskedKey<'_>,
         given: crate::wire_id::EntityId,
         after: Option<u64>,
     ) -> Option<(u64, &'a str)> {
@@ -2591,7 +2526,7 @@ impl<P: Storage> RemoteTokens<P> {
                     continue;
                 }
                 let keyexpr = row.keyexpr.as_ref();
-                if keyexpr_intersects(pattern, keyexpr) {
+                if pattern.meets(keyexpr) {
                     next = Some((token_id, keyexpr));
                 }
             }
@@ -2955,7 +2890,7 @@ mod tests {
     #[test]
     fn a_taken_tokens_key_is_composed_in_the_callers_room() {
         use wz_codecs::lent::{DeclToken, Declare, DeclareVariant as LentVariant};
-        let mut peers = crate::peer_tables::PeerTables::<crate::bounded::Static>::new_static();
+        let mut peers = crate::peer_tables::PeerTables::<crate::bounded::Static>::boxed_static();
         let mut aliases: HashMap<u64, String> = HashMap::new();
         aliases.insert(3, "liveliness/base".to_string());
         let mut room = KeyexprRow::new_static();
@@ -2988,15 +2923,104 @@ mod tests {
             .expect("it decodes");
             let mut news = TokenNews::default();
             let mut tokens = peers.views_mut().remote.into_tokens();
-            assert!(tokens.take_token_view(
+            let came = tokens.take_token_view(
                 &declare.body,
                 &aliases,
                 false,
                 (&mut room).into(),
                 &mut news,
-            ));
+            );
+            assert_eq!(came, DeclareCame::MOVED, "token {id}");
             assert_eq!(room.as_str(), composed, "token {id}");
             assert_eq!(news.sample().keyexpr, key, "token {id}");
+        }
+    }
+
+    /// A token taken for a caller that tells it later is said to be refused where the rows counted
+    /// it, and for no other that leaves no news: not for a repeat, nor for one whose key does not
+    /// resolve. With none to hear it the same tokens are bound and refused, and none leaves news.
+    /// The CONTROL is the rows' own count, read about each. Turned red by a refusal answered as no
+    /// news alone (`RemoteTokens::told_declared`), by a miss answered as one, or by news written
+    /// for none (`TokenNews::heard`).
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_taken_token_is_said_refused_where_the_rows_counted_it() {
+        use crate::limit_binding::Quota;
+        use wz_codecs::lent::{DeclToken, Declare, DeclareVariant as LentVariant};
+        let mut limits = crate::limits::SessionLimits::defaults();
+        if limits.select_max_remote_decls(Quota::at_most(1)).is_err() {
+            // A build whose domain is one value states no lower quota.
+            return;
+        }
+        for heard in [true, false] {
+            let mut peers =
+                crate::peer_tables::PeerTables::<crate::bounded::Static>::boxed_static();
+            let aliases: HashMap<u64, String> = HashMap::new();
+            let mut room = KeyexprRow::new_static();
+            peers
+                .views_mut()
+                .remote
+                .into_tokens()
+                .limit_to(limits.max_remote_decls_held());
+            for (step, (id, base, came, counted)) in [
+                (
+                    1,
+                    0,
+                    if heard {
+                        DeclareCame::MOVED
+                    } else {
+                        DeclareCame::NOTHING
+                    },
+                    0,
+                ),
+                (1, 0, DeclareCame::NOTHING, 0),
+                (2, 9, DeclareCame::NOTHING, 0),
+                (3, 0, DeclareCame::REFUSED, 1),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let suffix = "liveliness/token";
+                let wire = Declare {
+                    body: LentVariant::CodecZenohDeclToken(DeclToken {
+                        id,
+                        keyexpr: Wireexpr {
+                            body: WireexprVariant::WireexprLocal(WireexprLocal {
+                                id: base,
+                                suffix_len: Some(suffix.len() as u64).into(),
+                                suffix: Some(
+                                    sce_forge_runtime::codec::Text::try_from(suffix)
+                                        .expect("a key's text"),
+                                )
+                                .into(),
+                            }),
+                        },
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }
+                .encode_to_vec();
+                let declare = wz_codecs::declare::DeclareView::decode(
+                    &mut sce_forge_runtime::codec::SceCursor::new(&wire),
+                )
+                .expect("it decodes");
+                let mut tokens = peers.views_mut().remote.into_tokens();
+                let mut news = TokenNews::default();
+                news.heard(heard);
+                let answer = tokens.take_token_view(
+                    &declare.body,
+                    &aliases,
+                    false,
+                    (&mut room).into(),
+                    &mut news,
+                );
+                assert_eq!(answer, came, "heard {heard}, step {step}");
+                assert_eq!(
+                    tokens.shared().refusals(),
+                    counted,
+                    "CONTROL: heard {heard}, step {step}"
+                );
+            }
         }
     }
     use wz_session_core_test_support::*;
@@ -3945,7 +3969,7 @@ mod tests {
         assert!(take(peer, 7, "t/a", since - 1));
         assert!(take(peer, 9, "t/b", since));
         assert!(!take(peer, 7, "t/a", since), "a repeat");
-        let read = |key: &str, given| peer.next_known_token(&keys, key, given, None);
+        let read = |key, given| peer.next_known_token(&keys, &AskedKey::new(key), given, None);
         assert_eq!(read("t/a", since - 1), Some((7, "t/a")));
         assert_eq!(read("t/a", since - 2), None);
         assert_eq!(read("t/b", since - 1), None);
@@ -3956,28 +3980,44 @@ mod tests {
         );
     }
 
-    /// A token's news says what it does to the holders of its key, as the subscribers told at once
-    /// are told it: a declaration gains it, a retraction of a token the table held and a lost
-    /// link's token let go of it, and a retraction of an id the table never held, told under the
-    /// key it carries, changes no holder. The CONTROL is the sample's kind, `Put` for the gain and
-    /// `Delete` for the other three. Turned red by the reading's choice of holding swapped for a
-    /// retraction (`told_undeclared`), or a lost link's token written as anything but let go of
-    /// (`take_lost`).
+    /// A walk asked with a key whose facts are read already finds a token on that key and reads neither
+    /// text again. CONTROL: the same key asked with none is read once. Turned red by the walk asking
+    /// with the key's text alone (`RemoteTokens::next_known_token`).
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_walk_asked_with_a_keys_facts_reads_no_key() {
+        use crate::keyexpr_match::{keys_read, KeyFacts};
+        let keys = crate::bounded::InlineKeys;
+        let mut decls: RemoteDeclPeer = RemoteDeclPeer::default();
+        let peer: &mut RemoteTokens = decls.kind_mut();
+        assert!(peer.take_token(
+            crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
+            &DeclareOwnedVariant::CodecZenohDeclToken(decl_token(7, 0, Some("t/a"))),
+            &HashMap::new(),
+            false,
+            &mut TokenNews::default(),
+        ));
+        let read = |key| peer.next_known_token(&keys, &key, crate::wire_id::EntityId::MAX, None);
+        let known = AskedKey::known("t/a", KeyFacts::of("t/a"));
+        let start = keys_read();
+        assert_eq!(read(known), Some((7, "t/a")));
+        assert_eq!(keys_read(), start);
+        assert_eq!(read(AskedKey::new("t/a")), Some((7, "t/a")));
+        assert_eq!(keys_read(), start + 1, "CONTROL");
+    }
+
+    /// A token's news is a `Put` for a declaration, and a `Delete` for a retraction of a token the
+    /// table held, for one of an id it never held, told under the key it carries, and for a lost
+    /// link's token. Turned red by the kind `told_undeclared` or `take_lost` writes.
     #[cfg(all(feature = "storage-profile", feature = "unheld-token-retraction"))]
     #[test]
-    fn a_tokens_news_tells_a_retraction_no_table_held_apart_from_one_it_held() {
+    fn a_tokens_news_is_a_put_as_it_comes_and_a_delete_however_it_goes() {
         let keys = crate::bounded::InlineKeys;
 
         let mut decls: RemoteDeclPeer = RemoteDeclPeer::default();
         let peer: &mut RemoteTokens = decls.kind_mut();
         let mut news = TokenNews::default();
-        let told = |news: &TokenNews| {
-            (
-                news.holding(),
-                news.sample().kind,
-                news.sample().keyexpr.to_string(),
-            )
-        };
+        let told = |news: &TokenNews| (news.sample().kind, news.sample().keyexpr.to_string());
         let declare = |id: u64, key: &str| {
             DeclareOwnedVariant::CodecZenohDeclToken(decl_token(id, 0, Some(key)))
         };
@@ -3990,12 +4030,8 @@ mod tests {
         ));
         assert_eq!(
             told(&news),
-            (
-                Holding::Gained,
-                LivelinessSampleKind::Put,
-                "t/a".to_string()
-            ),
-            "CONTROL: a declaration gains its key"
+            (LivelinessSampleKind::Put, "t/a".to_string()),
+            "a declaration"
         );
         assert!(peer.take_token(
             crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
@@ -4006,11 +4042,7 @@ mod tests {
         ));
         assert_eq!(
             told(&news),
-            (
-                Holding::Lost,
-                LivelinessSampleKind::Delete,
-                "t/a".to_string()
-            )
+            (LivelinessSampleKind::Delete, "t/a".to_string())
         );
         let unheld = fx::stamped(fx::declare(fx::undecl_token_naming(0, 0, "t/b"))).body;
         assert!(peer.take_token(
@@ -4022,12 +4054,8 @@ mod tests {
         ));
         assert_eq!(
             told(&news),
-            (
-                Holding::Unheld,
-                LivelinessSampleKind::Delete,
-                "t/b".to_string()
-            ),
-            "a retraction of a token no table held changes no holder"
+            (LivelinessSampleKind::Delete, "t/b".to_string()),
+            "a retraction of a token no table held"
         );
         assert!(peer.take_token(
             crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
@@ -4042,11 +4070,7 @@ mod tests {
         ));
         assert_eq!(
             told(&news),
-            (
-                Holding::Lost,
-                LivelinessSampleKind::Delete,
-                "t/c".to_string()
-            )
+            (LivelinessSampleKind::Delete, "t/c".to_string())
         );
         assert!(
             !peer.take_lost(
@@ -4065,7 +4089,13 @@ mod tests {
     fn a_token_news_holds_its_key_to_the_bound_on_every_profile() {
         let mut news = TokenNews::default();
         let at_bound = "k".repeat(caps::MAX_KEYEXPR_BYTES);
-        assert!(news.write(Holding::Gained, &at_bound, 3, false, FaceLink::UNNAMED));
+        assert!(news.write(
+            LivelinessSampleKind::Put,
+            &at_bound,
+            3,
+            false,
+            FaceLink::UNNAMED
+        ));
         let sample = news.sample();
         assert_eq!(
             (sample.kind, sample.keyexpr, sample.token_id),
@@ -4073,7 +4103,13 @@ mod tests {
         );
         let past = "k".repeat(caps::MAX_KEYEXPR_BYTES + 1);
         assert!(
-            !news.write(Holding::Lost, &past, 4, false, FaceLink::UNNAMED),
+            !news.write(
+                LivelinessSampleKind::Delete,
+                &past,
+                4,
+                false,
+                FaceLink::UNNAMED
+            ),
             "a key past the bound was held"
         );
     }
@@ -4789,7 +4825,7 @@ mod tests {
     /// `fire_matching` (the far and unnamed faces tell the restricted row), or on the face the set
     /// lends the token view (`SetLent`) read as `FaceLink::UNNAMED` by
     /// `dispatch_declare_historical` (the near face tells it no `Put`).
-    #[cfg(feature = "shared-application-half")]
+    #[cfg(feature = "link-sets")]
     #[test]
     fn a_restricted_subscriber_hears_a_peers_token_only_through_a_face_its_links_name() {
         let keys = crate::bounded::InlineKeys;

@@ -27,14 +27,16 @@ matches:
 - each member is keyed by its path relative to the seed's directory, a standard document by its
   sce:std/ name, and the digest is sha256 over (length as u64 LE, key, sha256 of the raw bytes) in
   std::path::Path order (sce-build/src/forge/drift.rs InputClosure, generator_witness.rs
-  hash_btreemap);
+  hash_btreemap). A file made of several documents (the bodies the codecs of a set share) states each
+  in a source: line, all keyed from the deepest directory that holds them, and a deployment's file
+  folds its deploy input beside them, which its own first line names;
 - the seed is the document the header's From: line names; a header without one (forge kinds) is
-  matched against every tracked document of the header's source: name, and passes when one of
-  them gives its digest.
+  matched against every directory from which the source: lines name tracked documents, and passes
+  when one of them gives its digest.
 
 A form the rule reads that this gate does not model (xi:include, sce:use, a child document an
 invoke starts by its file, sce:candidates, sce:migration, a host handle, an import of a link, a
-recorded origin, several seeds, a symbolic link) is refused as unjudged rather than guessed: teach
+recorded origin, a symbolic link) is refused as unjudged rather than guessed: teach
 the gate the form from SCE's own reader when a document first uses it. A closure that reaches the
 standard library when the pinned SCE checkout's objects are absent is reported and not judged.
 
@@ -50,8 +52,8 @@ command that writes it, and refuses nothing. One that cannot be judged is refuse
 
 - That the generated text is what SCE would write: only that its header still describes its
   inputs. A template or generator change at a pin move is Layer B2's to see.
-- The digest's options wz does not pass (a deploy.yaml, limits, a platform class, an include
-  path, an input root): a file generated with one is reported stale.
+- The digest's options wz does not pass (limits, a platform class, an include path, an input
+  root): a file generated with one is reported stale.
 
     python3 scripts/lib/out_source_hash_gate.py --check          HEAD
     python3 scripts/lib/out_source_hash_gate.py --check : --owed the index (the pre-commit hook)
@@ -66,11 +68,13 @@ import hashlib
 import io
 import os
 import posixpath
+import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from collections import deque
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -89,6 +93,11 @@ STDLIB_DIR = "stdlib/"
 OUT = "out/"
 #: How far into a generated file the From: line is looked for.
 FROM_LINES = 120
+#: The key a closure folds a deploy input under, whatever its path (drift.rs, read_deploy).
+DEPLOY_KEY = "deploy.yaml"
+#: The line by which a deployment's file names its deploy input
+#: (tools/codegen/templates/forge/rust/deployment.rs.jinja2).
+DEPLOYMENT = re.compile(r"// SCE Forge: Auto-generated deployment `\w+` from (\S+)")
 
 
 class Unjudged(Exception):
@@ -394,9 +403,9 @@ def _load(tree, document: str) -> bytes | None:
     return _std_read(tree, document) if document.startswith(STD) else tree.read(posixpath.normpath(document))
 
 
-def files_read(tree, seed: str) -> list[str]:
-    """Every document the generation of seed reads, the seed first, each once."""
-    pending: deque[str] = deque([seed])
+def files_read(tree, seeds: list[str]) -> list[str]:
+    """Every document the generation of seeds reads, the seeds first, each once."""
+    pending: deque[str] = deque(seeds)
     walked: set[str] = set()
     found: list[str] = []
     while pending:
@@ -420,18 +429,25 @@ def files_read(tree, seed: str) -> list[str]:
     return found
 
 
-def closure(tree, seed: str) -> tuple[str, list[str]]:
-    """The source-hash of a file generated from seed alone, and the members it folds."""
-    seed = posixpath.normpath(seed)
-    content = tree.read(seed)
-    if content is None:
-        raise Unjudged(f"{seed} is not in the tree")
-    if b"<?sce-origin" in content:
-        raise Unjudged(f"{seed} records the document it came from, which this gate does not follow")
-    anchor = _parent(seed) or "."
+def closure(tree, seeds: list[str], anchor: str, deploy: str | None = None) -> tuple[str, list[str]]:
+    """The source-hash of a file generated from the documents 'seeds', keyed from the directory
+    'anchor', and from the deploy input 'deploy' where it has one, and the members it folds."""
+    seeds = [posixpath.normpath(seed) for seed in seeds]
+    for seed in seeds:
+        content = tree.read(seed)
+        if content is None:
+            raise Unjudged(f"{seed} is not in the tree")
+        if b"<?sce-origin" in content:
+            raise Unjudged(f"{seed} records the document it came from, which this gate does not follow")
     entries: dict[str, bytes] = {}
     members: list[str] = []
-    for member in files_read(tree, seed):
+    if deploy is not None:
+        data = tree.read(posixpath.normpath(deploy))
+        if data is None:
+            raise Unjudged(f"{deploy}, the deploy input it names, is not in the tree")
+        entries[DEPLOY_KEY] = hashlib.sha256(data).digest()
+        members.append(deploy)
+    for member in files_read(tree, seeds):
         if member.startswith(STD):
             data = _std_read(tree, member)
             key = _identity(member)
@@ -440,7 +456,7 @@ def closure(tree, seed: str) -> tuple[str, list[str]]:
         else:
             real = posixpath.normpath(member)
             data = tree.read(real)
-            key = posixpath.relpath(real, anchor)
+            key = posixpath.relpath(real, anchor or ".")
             if data is None or key in entries:
                 continue
             member = real
@@ -452,8 +468,17 @@ def closure(tree, seed: str) -> tuple[str, list[str]]:
 # ── the header ─────────────────────────────────────────────────────────────
 
 
-def header_of(text: str) -> tuple[str, list[str], str | None] | None:
-    """(source-hash, sources, From path) of a file that opens with SCE's banner, else None."""
+class Header(NamedTuple):
+    """What a generated file says of what it is made of."""
+
+    digest: str
+    sources: list[str]      # the documents, keyed from the deepest directory that holds them all
+    origin: str | None      # the document's path, where the file is of one kind that states it
+    deploy: str | None      # the deploy input of a deployment's file, which no source line names
+
+
+def header_of(text: str) -> Header | None:
+    """The header of a file that opens with SCE's banner, else None."""
     lines = text.split("\n")
     prefix = next((p for p in ("// ", "# ") if lines and lines[0] == p + BANNER), None)
     if prefix is None:
@@ -473,14 +498,41 @@ def header_of(text: str) -> tuple[str, list[str], str | None] | None:
         else:
             break
     origin = None
-    for line in lines[:FROM_LINES]:
-        if line.startswith(prefix + "From: "):
+    deploy = None
+    # The lines after the header's own, one of which each source has.
+    for line in lines[:FROM_LINES + len(sources)]:
+        if origin is None and line.startswith(prefix + "From: "):
             origin = line[len(prefix) + len("From: "):].strip()
-            break
-    return digest, sources, origin
+        made = DEPLOYMENT.fullmatch(line)
+        if deploy is None and made is not None:
+            deploy = made.group(1)
+    return Header(digest, sources, origin, deploy)
+
+
+def by_name(paths: list[str]) -> dict[str, list[str]]:
+    """The files of 'paths' by the name each has in its directory."""
+    named: dict[str, list[str]] = {}
+    for path in paths:
+        named.setdefault(posixpath.basename(path), []).append(path)
+    return named
+
+
+def anchors(named: dict[str, list[str]], sources: list[str]) -> list[str]:
+    """The directories from which every one of 'sources' names a file of 'named'."""
+    def held(path: str) -> bool:
+        return path in named.get(posixpath.basename(path), [])
+
+    first = sources[0]
+    found = [path[:-len(first)].rstrip("/") for path in named.get(posixpath.basename(first), [])
+             if path == first or path.endswith("/" + first)]
+    return [at for at in found if all(held(posixpath.join(at, source)) for source in sources)]
 
 
 # ── the verdict ────────────────────────────────────────────────────────────
+
+
+def _named(sources: list[str]) -> str:
+    return sources[0] if len(sources) == 1 else f"{sources[0]} and the {len(sources) - 1} beside it"
 
 
 def judge(tree) -> tuple[list[str], list[str], list[str], int]:
@@ -488,9 +540,10 @@ def judge(tree) -> tuple[list[str], list[str], list[str], int]:
     stale: list[str] = []
     unjudged: list[str] = []
     stale_files: list[str] = []
-    documents: dict[str, list[str]] | None = None
     checked = 0
-    for path in tree.paths():
+    paths = tree.paths()
+    tracked = by_name(paths)
+    for path in paths:
         if not path.startswith(OUT):
             continue
         data = tree.read(path)
@@ -498,23 +551,20 @@ def judge(tree) -> tuple[list[str], list[str], list[str], int]:
         if header is None:
             continue
         checked += 1
-        digest, sources, origin = header
+        digest, sources, origin, deploy = header
         try:
-            if len(sources) != 1 or not digest:
-                raise Unjudged(f"its header names {len(sources)} sources; one is modelled")
-            if origin is not None:
-                seeds = [origin]
+            if not sources or not digest:
+                raise Unjudged(f"its header names {len(sources)} sources and "
+                               f"{'a' if digest else 'no'} source-hash")
+            if origin is not None and len(sources) == 1:
+                seeds = [(origin, [origin], _parent(posixpath.normpath(origin)))]
             else:
-                if documents is None:
-                    documents = {}
-                    for doc in tree.paths():
-                        documents.setdefault(posixpath.basename(doc), []).append(doc)
-                seeds = documents.get(sources[0], [])
-                if not seeds:
-                    seeds = [p for p in tree.submodule_paths() if posixpath.basename(p) == sources[0]]
-                if not seeds:
-                    raise Unjudged(f"no tracked document is named {sources[0]}")
-            results = [(seed, *closure(tree, seed)) for seed in seeds]
+                held = anchors(tracked, sources) or anchors(by_name(tree.submodule_paths()), sources)
+                if not held:
+                    raise Unjudged(f"no directory of the tree holds {_named(sources)}")
+                seeds = [(posixpath.join(at, _named(sources)), [posixpath.join(at, s) for s in sources], at)
+                         for at in held]
+            results = [(said, *closure(tree, of, at, deploy)) for said, of, at in seeds]
         except Unjudged as e:
             unjudged.append(f"{path}: not judged: {e}")
             continue
@@ -546,13 +596,13 @@ def run_check(tree, owed: bool = False) -> int:
     if stale_files and owed and not unjudged:
         print(f"{PROG}: {len(stale_files)} of {checked} generated files are written again by the landing: "
               f"{', '.join(stale_files)}", file=sys.stderr)
-        print("  bx --action regen-codegen writes them here now, and says whether the generator takes the documents",
+        print("  bx --actions -- regen-codegen writes them here now, and says whether the generator takes the documents",
               file=sys.stderr)
         return 0
     if stale_files and not owed:
         print(f"{PROG}: FAIL: regen needed for {len(stale_files)} of {checked} generated files: "
               f"{', '.join(stale_files)}", file=sys.stderr)
-        print("  run scripts/regen-codegen.sh (bx --action regen-codegen) and stage out/**",
+        print("  run scripts/regen-codegen.sh (bx --actions -- regen-codegen) and stage out/**",
               file=sys.stderr)
         return 1
     if unjudged:
@@ -566,8 +616,9 @@ def run_check(tree, owed: bool = False) -> int:
 # ── self-test ──────────────────────────────────────────────────────────────
 
 
-def _header(digest: str, source: str, origin: str | None) -> bytes:
-    text = f"// {BANNER}\n// source-hash: {digest}\n// source: {source}\n\n"
+def _header(digest: str, source: str | list[str], origin: str | None) -> bytes:
+    named = "".join(f"// source: {one}\n" for one in ([source] if isinstance(source, str) else source))
+    text = f"// {BANNER}\n// source-hash: {digest}\n{named}\n"
     if origin:
         text += f"// From: {origin}\n"
     return (text + "pub fn x() {}\n").encode()
@@ -600,7 +651,7 @@ def selftest() -> int:
            sorted(["a.x", "a/b"], key=path_order) == ["a/b", "a.x"])
 
     sources = {"sources/session/m.scxml": _CHART, "sources/features/m.scxml": _MODEL}
-    fresh, members = closure(MemTree(sources), "sources/session/m.scxml")
+    fresh, members = closure(MemTree(sources), ["sources/session/m.scxml"], "sources/session")
     expected = fold({"m.scxml": hashlib.sha256(_CHART).digest(),
                      "../features/m.scxml": hashlib.sha256(_MODEL).digest()})
     expect("an imported feature model is in the closure", fresh == expected, (fresh, members))
@@ -637,6 +688,30 @@ def selftest() -> int:
     stale, _, files, _ = judge(MemTree(named))
     expect("and is stale when none does, naming every candidate",
            files == ["out/c/k.rs"] and len(stale) == 2, stale)
+
+    # A file of a set: every document of it in the header, keyed from the directory that holds them all.
+    pair = {"s/a.scxml": algo, "s/n/b.scxml": twin}
+    keys = {"a.scxml": hashlib.sha256(algo).digest(), "n/b.scxml": hashlib.sha256(twin).digest()}
+    shared = {"out/c/shared.rs": _header(fold(keys), ["a.scxml", "n/b.scxml"], None)}
+    stale, unjudged, _, checked = judge(MemTree({**pair, **shared}))
+    expect("a file made of several documents passes by all of them",
+           not stale and not unjudged and checked == 1, (stale, unjudged, checked))
+    stale, _, files, _ = judge(MemTree({**pair, "s/n/b.scxml": algo, **shared}))
+    expect("and is stale when one that is not the first moves", files == ["out/c/shared.rs"], stale)
+    stale, unjudged, files, _ = judge(MemTree({"s/a.scxml": algo, **shared}))
+    expect("and is not judged where one of them is gone", not files and len(unjudged) == 1, (stale, unjudged))
+
+    # A deployment's: the deploy input is folded under one key and no source line names it.
+    store = b"codecs: {}\n"
+    keys["deploy.yaml"] = hashlib.sha256(store).digest()
+    said = b"// SCE Forge: Auto-generated deployment `Node` from deploy/node.yaml\n"
+    node = {"out/c/node.rs": _header(fold(keys), ["a.scxml", "n/b.scxml"], None) + said}
+    stale, unjudged, _, _ = judge(MemTree({**pair, "deploy/node.yaml": store, **node}))
+    expect("a deployment's file is judged with its deploy input", not stale and not unjudged, (stale, unjudged))
+    stale, _, files, _ = judge(MemTree({**pair, "deploy/node.yaml": b"codecs: {a: 1}\n", **node}))
+    expect("and is stale when only that moves", files == ["out/c/node.rs"], stale)
+    stale, unjudged, files, _ = judge(MemTree({**pair, **node}))
+    expect("and is not judged where it is gone", not files and len(unjudged) == 1, (stale, unjudged))
 
     put = b'<scxml xmlns:sce="http://sce.dev/ext" sce:kind="enum" name="put_outcome"/>'
     taker = (b'<scxml xmlns:sce="http://sce.dev/ext" sce:kind="algorithm" name="t">'
@@ -677,7 +752,7 @@ def selftest() -> int:
     held = (b'<scxml xmlns:sce="http://sce.dev/ext" sce:kind="queue" name="q">'
             b'<sce:element-type>e</sce:element-type></scxml>')
     element = b'<scxml xmlns:sce="http://sce.dev/ext" sce:kind="codec" name="e"/>'
-    got, members = closure(MemTree({"s/q.scxml": held, "s/e.scxml": element}), "s/q.scxml")
+    got, members = closure(MemTree({"s/q.scxml": held, "s/e.scxml": element}), ["s/q.scxml"], "s")
     expect("an element type is read beside its holder", members == ["s/q.scxml", "s/e.scxml"], members)
 
     included = (b'<scxml xmlns="http://www.w3.org/2005/07/scxml" xmlns:xi="http://www.w3.org/2001/XInclude">'

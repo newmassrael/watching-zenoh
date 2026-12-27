@@ -408,8 +408,10 @@ same seconds, so that what the session does by the clock (its keep-alives, its l
 runs whose difference is the cell; an operation that starts a slot or more late stretches its run and breaks
 that. `opprofile` reports such a run and keeps its figure, `opcount` runs it again and takes no late run
 (NOT-MEASURED after `PICO_CMP_OPPROF_TRIES`). The windows, the get's relay and the declarations are judged by
-events already. What is left to the clock is the time before each run's instant, which a busy machine lengthens
-and the session's clock work fills; that is what the tolerance below leaves room for.
+events already, and so is how far the session's own read task came: an open is closed once that task waits, and
+the declarations `declare-recv` is told reach it in one write while it does (`pico-compare.sh`, THE READER AT
+REST). What is left to the clock is the time before each run's instant, which a busy machine lengthens and the
+session's clock work fills; that is what the tolerance below leaves room for.
 
 With `PICO_CMP_TRANSPORT=multicast` the pair joins a group, and the operations are the put, the get and
 `declare-recv`: what a member pays for one query it answers and for one declaration it is told with its
@@ -529,7 +531,10 @@ time, so how often it waited is how long its process lived and how the host sche
 thirds of the tolerance: one arm's 200-get run had waited 300 times and the other's 274. So the figure held is the
 instructions of an operation outside the wait, which `scripts/lib/opcount_waits.py` reads from the same callgrind
 files (`waits.tsv`), and what is taken out is kept beside it: `none/wait`, the instructions of one wait, is a cell like
-the others, and each row's `waits`, how many an operation made, is read and judged by nothing. Read again so, the
+the others, and each row's `waits`, how many an operation made, is read and judged by nothing. The functions the
+figure is made of, by their own instructions, are left beside it (`functions.tsv`), an open is cut in its call, its close and what the read
+task did beside them (`parts.tsv`), and what is judged after a landing
+prints the largest moves of a cell that rose. Read again so, the
 files of that pair and of a third run of the same source on another machine are
 
 | cell | line, B and W, and the other machine | outside the waits | apart |
@@ -882,7 +887,9 @@ refused against the other width's table, since every kernel entry of a 32-bit pr
 
 **A run.** On Linux, in a checkout of the commit the package was built from: `windows-plan` derives arm P's
 switches from this tree's declaration, feature table and pinned pico, and refuses a package whose commit differs
-from the tree in any of them. Arm W is zenoh-pico's preset, as on Linux, so the package is the
+from the tree in any of them. Each package's DLL is laid out by the plan of its own build, as arm W is on Linux
+(docs/design/rss-parity.md section 7.7): `--build` is given it (`--plan`), and a run on the fleet takes the two that
+`bx --command pico-windows-plans` made of the same tree. Arm W is zenoh-pico's preset, as on Linux, so the package is the
 `package-windows-preset` artifact of that commit's Platform run (`pico_windows_package.py --build OUT --preset
 zenoh-pico --arch x64`: x64, the single library without `std`, the library's one form,
 `docs/c-abi-engine-and-memory.md` E7, of configs/zenoh-pico_defconfig alone). Its manifest states `preset`
@@ -991,14 +998,13 @@ what its run leaves, and the files that are its instrument. `pico-ir`, the count
 landing by itself (below); `pico-linux` measures each landing beside main before it in one run (arm B, the build
 before, from the check set `perf-pair`), the step read as W over B, in a measured lane's run (section 3) whose
 undecided cells have no rows.
-`mcu` reads the MCU speed matrix (docs/mcu-speed-matrix.md) by its gate's readings, `ap` the whole AP superiority
-matrix by its gate's, and `rust-engines` the cells of the engine swaps
-(deploy/engine_swap_perf.json) as their runs print them, the cooperative engine's cost over the tokio engine's
-(the zenoh-c client and peer swap's were read by the engine pair `parity c-engines`, and the router swap's by
-the engine form of the AP matrix's router pair, until each swap moved them);
-`rust-stock` the same fan-in of large samples as wz's cost over upstream's zenoh in one run; `c` the parity run of the
+`mcu` reads the MCU speed matrix (docs/mcu-speed-matrix.md) by its gate's readings, and `ap` the whole AP
+superiority matrix by its gate's; `rust-stock` reads the fan-in of large samples as wz's cost over upstream's
+zenoh in one run; `c` the parity run of the
 zenoh-c family (docs/upstream-parity.md section 5b), each build of the zenoh-c ABI that stands in zenoh-c's place
-as its cost over upstream zenoh-c, the fan-in cells of the engine pair among them.
+as its cost over upstream zenoh-c, its fan-in cells of 8 B among them. No board reads the engine swaps
+(deploy/engine_swap_perf.json): the builds of each have moved, and its cells not won still name an owner,
+which `--check` holds (`OWNED_TABLES`).
 `pico-windows-x64` and `pico-windows-x86` read the run of section 6's command of their width, W over P of a
 measured lane's cells, from the perf.json it brought back. A run that measured arm X (only where the environment
 names one; the Windows runner does not run it) also has W over X as rows of their own, each named by the digest

@@ -178,8 +178,8 @@ pub fn solo_pages(corpus: &Corpus) -> Scan {
     };
     let prefix = format!("{CRATE}/");
     let mut paths: Vec<&String> = corpus
-        .entries()
-        .keys()
+        .entries_in(&[format!("{prefix}**/*.rs")])
+        .map(|(path, _)| path)
         .filter(|p| p.starts_with(&prefix) && p.ends_with(".rs"))
         .filter(|p| !p.split('/').any(|part| part == "target"))
         .collect();

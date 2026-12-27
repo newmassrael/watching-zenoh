@@ -484,6 +484,18 @@ The audited lane's pass is not reused until its declaration is repaired. A flaky
 way with its declaration whole, so its key is marked flaky too, and a unit with a red on record is
 run again every night and not by the draw (`docs/design/flake-zero.md`, 5.3).
 
+A run finds a missing input only when that input moved between the two runs. So a night also traces
+some of the lane steps it runs anyway (the plan's output `traced`; `lane_verdicts.py`, "The lanes a
+night traces"): each runs under strace in its own step (`traced_lane.py`), and every tracked file it
+opened that its key does not hold is a red of the step, naming the file (`lane_input_closure.py`). It
+adds no run of a lane. At most `AUDIT_SHARE` of the steps that run are traced, those whose key moved
+first; one with a red on record never is, nor one whose job has no room for its last recorded time
+three times over, so the first nights, which hold no times yet, trace nothing. A unit that could not be
+measured keeps its own verdict and is named with the reason in the job's summary. Two such reasons
+stand: a lane that calls sudo, which the tracer refuses it, and Layer C1st, which runs strace itself.
+A lane on a warm cache opens no source of a crate it finds built, so a clean trace does not prove a
+key whole.
+
 **Running.** The owner asked on 2026-12-09 that the nights run only what they need, so the plan
 moved from observing after the run to the head of each run. Measured on a workstation that day: a
 plan with an empty plan store 63 to 166 s, and 8 s with a warm one. The warm store is 513 MB, which
@@ -520,7 +532,7 @@ after the narrowing lands, on a hosted runner (a time on a loaded workstation or
 not one): its plan job's `the plan took N s` and `seconds by phase` against 75 s (ci.yml's plan at
 38ed7c45b7), and the job-minutes of the lane steps that run reused. The narrowing stays when the
 plan's increase is less than the lane time reuse saved; otherwise one commit takes back the reach
-keys (`_reached_code` and its Rust port) and keeps the tools key and the printed-path reading.
+keys (`_reached_code`) and keeps the tools key and the printed-path reading.
 
 **What it costs and what it bounds.** The plan job is one runner for the time `lane_digest` takes
 over the run's lanes, ahead of the run's jobs; the soft-job budget of the push chain carries it. A
@@ -567,7 +579,7 @@ is the plan (its outputs) or an artifact a job reads:
 | every planned one | every job | (the plan) | `jobs`, `reuse`, `matrices` | implicit `success()`: a plan red skipped all | runs when the plan job did not pass |
 | ci.yml | cross-mcu | interop | the zenohd oracle artifact (Layer Qa) | `!cancelled()` | the same, by the guard |
 | ci.yml | zephyr-admin | interop | the zenohd oracle artifact (Layer Qza) | `!cancelled()` | the same, by the guard |
-| nightly.yml | nondefault-census-join | nondefault | every census shard's units | `always()` | the same, and the guard |
+| nightly.yml | nondefault-census-join | nondefault, nondefault-legs | every census shard's units, and the names each leg listed | `always()` | the same, and the guard |
 | nightly.yml | reduced-docs-settle | reduced-docs | every shard's findings | `always()` | the same, and the guard |
 | platform.yml | pico-size-recorded | pico-size-libraries | every part's texts at its width | (a job of 2026-12-24) | `!cancelled()`, by the guard |
 | platform.yml | pico-size-join | pico-size-libraries, pico-size-recorded | every part's texts at its width | (a job of 2026-12-24) | `!cancelled()`, by the guard |
@@ -579,12 +591,12 @@ of the producer's artifact fails before it judges anything, and the reading of t
 that red as no verdict, not as a finding of the consumer's own.
 
 **The guards.** Each job of a planned workflow carries `!cancelled() && (needs.plan.result !=
-'success' || contains(fromJSON(needs.plan.outputs.jobs), '<job>'))`, then its cadence: the plan
-names it, or the plan job did not pass, and `!cancelled()` is the status function that keeps a red
+'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), '<job>'))`,
+then its cadence: the plan names it, or no plan was written, or the plan job did not pass, and `!cancelled()` is the status function that keeps a red
 need from skipping it. A lane step's guard reads the plan's `reuse` only from a plan job that
 passed (`needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'`). A planner that did
 not plan (it exits non-zero) has the outputs it may have written emptied by the plan step, so the
-plan job's outputs fall back to every job and every row, and the step keeps a plan of schema
+guards run every job and each matrix falls back to every row, and the step keeps a plan of schema
 `wz-hosted-lane-plan-unmade/1` with the run's event and inputs; the upload of the plan runs
 whenever the run goes on (`!cancelled()`). A plan not made, by a planner that exited non-zero or
 one that failed and said so (`failed`), runs every job and reuses nothing, so the plan job's last

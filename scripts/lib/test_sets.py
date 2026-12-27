@@ -78,6 +78,16 @@ test` a shell script or a workflow runs and refuses one that is not the command 
 least one. A build of the tests (`--no-run`) and a listing (`-- --list`) run no test and are not
 read; nor is a `cargo test` a quoted message or a step's name only mentions.
 
+## A test run by hand (`--run`)
+
+What the scripts may not write, a person types: a filter of one name in a form that has no such test
+runs none and exits 0. `--run -- cargo test -p <package> ... <filter>` gives the command to the same
+door (`_runci_guarded_test`), so it passes only when what it lists ran and passed, and holds it to more
+than a leg is: each filter given must select a test, not the filters together. Of one that selects none it
+says where the tests so named stand, the predicates they are compiled under and a command that builds
+them (`standing`): the plain build of the package, else a leg of the table with the fewest features, else
+the features the test's own predicates name.
+
 ## A hosted run's tests (`--harvest`)
 
 Hosted CI runs every lane on each push to main and each layer prints its block there as it does in
@@ -149,6 +159,13 @@ only an item macro's words could make cannot be read: it is said (`UNREAD`) and 
 one whose `fn` went where such a macro could still make it. Not read: a doctest, a test a `cfg` or
 a manifest turns off, a name a macro pastes together. Those the lanes still judge.
 
+A row's reason often says which test holds the promise now: a package, by its name or its directory,
+and the test's path as a run prints it, or a module of its tests (`wz-capi-coop
+tests::group::a_member_joins`, `_HOLDER`). The row stands for that promise only while the test does,
+so the same judge asks it (`unheld_by_change`): of each reason the change writes, that the tree holds
+the test it names; and of a test or a module the change takes away, that no reason names it. A
+test named otherwise ("its twin", a bare name) is not read. That a leg runs the test is not asked here.
+
 ## Timings
 
 A lane that times its pieces prints `test-sets timed: <layer> <tier> <key> <stamp> <seconds>`
@@ -169,7 +186,7 @@ The census of Layer C1cn runs as one hosted job a shard, each dealt its units by
 `deploy/test-sets/shards/C1cn.txt` holds the count, `"hosted-ubuntu22" = "<jobs>"`, and
 the landing queue writes it again (`COUNT_RUN`, the action `census-shards` of bx.toml) after the records
 are filed, in the same landing. The count
-is the least whose heaviest job, dealt as the jobs deal the units the legs and the record name,
+is the least whose heaviest job, dealt as the jobs deal the units of the crates the legs and the record name,
 fits what a job holds (`CENSUS_BUDGET`); a unit no run has timed is planned at the largest of its
 kind, so a record that some units never reached does not give a count that leaves them unreached
 again. A count in force is kept while it lies between the least that fits the budget and the
@@ -193,6 +210,7 @@ Usage:
     test_sets.py --timed LAYER --tier TIER [--same-tier]
     test_sets.py --census-shards [--write | --list [--rev REV]]
     test_sets.py --bootstrap LAYER [--plan]
+    test_sets.py --run -- cargo test -p PACKAGE [CARGO WORDS] FILTER...
     test_sets.py --check [--tree :]
     test_sets.py --check --range BASE..HEAD
     test_sets.py --selftest
@@ -214,15 +232,15 @@ import shlex
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import row_table  # noqa: E402
-from test_legs import (CLOSED, RAN, SEP, binaries, binary_key, escape, leg_argv,  # noqa: E402
-                       listed, package_of, ran_lines, row_key, rows_digest)
+from test_legs import (CLOSED, RAN, SEP, _without_filters, binaries, binary_key, escape, leg_argv,  # noqa: E402
+                       listed, package_of, ran_lines, read_legs, row_key, rows_digest)
 import census_shard_plan  # noqa: E402  (the deal a census job plans its units by)
 import runci_sandbox  # noqa: E402
 
@@ -1145,31 +1163,21 @@ _SHARD_LIST = re.compile(r"^\s+shard:\s*(.*?)\s*$")
 def census_units(legs_text: str, weights_text: str, timed_rows: dict[str, str]
                  ) -> tuple[list[tuple[str, str, list[str]]], dict[str, int]]:
     """The census's units and the weights a census job deals them by, as nondefault-tests-census.sh
-    lists them (`census_units`) and weighs them (`census_weights`): a population a crate and a unit
-    each set of one crate's legs that name one feature set, named by its first leg's index; each
-    key's time on CENSUS_TIER, rounded up, before the crate rows. The crates are those the legs, the
-    record's populations and the crate rows name: the members are cargo's to say, and the one way a
-    member is missed here is a crate with a non-default feature that none of the three names yet."""
-    legs = row_table.legs(row_table.parse(legs_text))
+    lists them (`census_units`) and weighs them (`census_weights`): a population a crate, each at
+    its time on CENSUS_TIER, rounded up, before the crate rows. The times of the legs, which the
+    record holds from when the census listed them itself, are read by none of the two. The crates are
+    those the legs, the record's populations and the crate rows name: the members are cargo's to say,
+    and the one way a member is missed here is a crate with a non-default feature that none of the
+    three names yet."""
     crate_rows = census_shard_plan.read_weights(weights_text)
-    seconds = {key: math.ceil(value) for key, value in
-               weights(RECORD_DIR, CENSUS_LAYER, CENSUS_TIER, by_tier=tiers_of(timed_rows)).items()}
-    rows = dict(seconds)
-    for name, row in crate_rows.items():
-        rows.setdefault(name, row)
     population = census_shard_plan.POPULATION
-    crates = ({leg.package for leg in legs}
-              | {key[:-len(population)] for key in seconds if key.endswith(population)}
+    seconds = {key: math.ceil(value) for key, value in
+               weights(RECORD_DIR, CENSUS_LAYER, CENSUS_TIER, by_tier=tiers_of(timed_rows)).items()
+               if key.endswith(population)}
+    crates = ({leg.package for leg in row_table.legs(row_table.parse(legs_text))}
+              | {key[:-len(population)] for key in seconds}
               | {name for name in crate_rows if ":" not in name})
-    units: list[tuple[str, str, list[str]]] = [(f"pop-{crate}", crate, [f"{crate}{population}"])
-                                               for crate in sorted(crates)]
-    group: dict[tuple[str, str], int] = {}
-    for index, leg in enumerate(legs):
-        at = group.setdefault((leg.package, ",".join(leg.tokens)), len(units))
-        if at == len(units):
-            units.append((f"legs-{leg.package}-{index}", leg.package, []))
-        units[at][2].append(leg.name)
-    return units, rows
+    return [(f"pop-{crate}", crate, [f"{crate}{population}"]) for crate in sorted(crates)], {**crate_rows, **seconds}
 
 
 def census_count(units: list[tuple[str, str, list[str]]], rows: dict[str, int],
@@ -2030,6 +2038,13 @@ def recorded_rows(tree: _Tree, patterns: list[str]) -> set[tuple[str, str]]:
     return out
 
 
+def moved_files(was: TestPlaces, now: TestPlaces, changed: list[str]) -> set[str]:
+    """The files whose tests a change of `changed` may move: a `mod` with a path that went or came moves
+    those of a file the change does not touch."""
+    return set(changed) | {target for places in (was, now) for path in changed
+                           for target, _ in places.named_files(path)}
+
+
 def dropped(before: _Tree, after: _Tree, changed: list[str]) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
     """The recorded tests a change of the Rust files `changed` takes away with no row of removed.toml,
     each as (layer, name): those whose `fn` went, and those only a macro could make, of which it
@@ -2038,10 +2053,7 @@ def dropped(before: _Tree, after: _Tree, changed: list[str]) -> tuple[list[tuple
     if not changed:
         return [], []
     was, now = TestPlaces(before), TestPlaces(after)
-    files = set(changed)
-    # A `mod` with a path that went or came moves the tests of a file the change does not touch.
-    for places in (was, now):
-        files |= {target for path in changed for target, _ in places.named_files(path)}
+    files = moved_files(was, now, changed)
     held, holds = held_by(was, files), held_by(now, files)
     lost = held.tests - holds.tests
     if lost:
@@ -2060,16 +2072,94 @@ def dropped(before: _Tree, after: _Tree, changed: list[str]) -> tuple[list[tuple
     return [row for row in owed if row not in unread], unread
 
 
-def dropped_at(root: pathlib.Path, base: str, head: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
-    """`dropped` of the change from the commit `base` to the commit `head`, or to the index (":")."""
+#: A test, or a module of tests, a reason names: its package's name or directory, and its path in it.
+_HOLDER = re.compile(r"\b(wz(?:-[a-z0-9]+)+|zenoh)(?:'s)? ((?:\w+::)+\w+)")
+
+
+def reasons(tree: _Tree) -> dict[str, str]:
+    """The rows of the tree's removed.toml."""
+    text = tree.texts([REMOVED_FILE]).get(REMOVED_FILE)
+    return {} if text is None else {row.key: row.value for row in row_table.parse(text).rows}
+
+
+def held_names(places: TestPlaces, holder: tuple[str, str]) -> tuple[list[str], set[str]]:
+    """The names a run could print for `holder` (a package, by name or directory, and a path), one a target of
+    the package, and the files that stand under the path; nothing for a package the tree has not."""
+    package, path = holder
+    pkg = next((p for p in places.by_root if package in (p.name, posixpath.basename(p.root))), None)
+    if pkg is None:
+        return [], set()
+    files = places.files_of.get(pkg.name, [])
+    targets = {key.partition("|")[2] for key in _all_keys(pkg, files)}
+    return ([f"{pkg.name}|{target}|{path}" for target in sorted(targets) if target.endswith(".rs")],
+            {f"{pkg.root}/{rel}" for rel in files
+             if rel.endswith(".rs") and f"{'::'.join(file_modules(rel))}::".startswith(f"{path}::")})
+
+
+def unheld(places: TestPlaces, asked: Iterable[tuple[str, str]]) -> set[tuple[str, str]]:
+    """Those of the holders `asked` that name no test of the tree and no module above one."""
+    names = {holder: held_names(places, holder) for holder in asked}
+    given = {name for run, _ in names.values() for name in run}
+    if not given:
+        return set(names)
+    # A name may be a module's: its own file is on the way to a test in it, and those under it hold some.
+    under = set().union(*(files for _, files in names.values()))
+    there = held_by(places, under | places.could_hold(given | {f"{name}::_" for name in given}))
+    stand = with_modules(there.tests)
+    return {holder for holder, (run, _) in names.items() if not any(n in stand or there.makes(n) for n in run)}
+
+
+def with_modules(tests: Iterable[str]) -> set[str]:
+    """The names of `tests` and of each module above one."""
+    out: set[str] = set()
+    for test in tests:
+        while test and test not in out:
+            out.add(test)
+            test = test.rpartition("::")[0]
+    return out
+
+
+def unheld_by_change(before: _Tree, after: _Tree, changed: list[str]) -> list[tuple[str, str, str]]:
+    """(the row's key, package, path) of each holder a reason of `after` names that no test there is: of
+    the reasons the change writes, and of the others where it takes a test of that path away."""
+    said, now = reasons(before), reasons(after)
+    named = {key: set(_HOLDER.findall(why)) for key, why in now.items()}
+    ask = {holder for key, holders in named.items() if said.get(key) != now[key] for holder in holders}
+    stands = TestPlaces(after)
+    if changed:
+        was = TestPlaces(before)
+        files = moved_files(was, stands, changed)
+        went = with_modules(held_by(was, files).tests - held_by(stands, files).tests)
+        if went:
+            ask |= {holder for holder in set().union(*named.values()) if went & set(held_names(was, holder)[0])}
+    lost = unheld(stands, ask) if ask else set()
+    return sorted((key, *holder) for key, holders in named.items() for holder in holders & lost)
+
+
+def changed_sources(root: pathlib.Path, base: str, head: str) -> list[str]:
+    """The Rust files the change from `base` to `head`, a commit or the index (":"), moves."""
     ends = ["--cached", base] if head == ":" else [base, head]
     listed = subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", *ends, "--", RUST_SOURCES],
                             cwd=root, check=True, stdout=subprocess.PIPE).stdout.decode("utf-8", "replace")
-    return dropped(_Tree(root, base), _Tree(root, head), [p for p in listed.split("\0") if p])
+    return [p for p in listed.split("\0") if p]
+
+
+def unheld_at(root: pathlib.Path, base: str, head: str) -> list[tuple[str, str, str]]:
+    """`unheld_by_change` of the change `dropped_at` reads."""
+    return unheld_by_change(_Tree(root, base), _Tree(root, head), changed_sources(root, base, head))
+
+
+def dropped_at(root: pathlib.Path, base: str, head: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """`dropped` of the change from the commit `base` to the commit `head`, or to the index (":")."""
+    return dropped(_Tree(root, base), _Tree(root, head), changed_sources(root, base, head))
 
 
 def check_range(root: pathlib.Path, base: str, head: str) -> int:
     refused, unread = dropped_at(root, base, head)
+    unheld_rows = unheld_at(root, base, head)
+    for key, package, path in unheld_rows:
+        print(f"test-sets: FAIL the row {key!r} says {package} {path} holds what went, and the tree has no such "
+              "test: name the one that holds it, by the path a run prints")
     for layer, name in unread:
         print(f"test-sets: UNREAD {layer}{SEP}{name}: only a macro's words name it, so whether the test went "
               "is not read; where it did, give it a removed row")
@@ -2079,8 +2169,10 @@ def check_range(root: pathlib.Path, base: str, head: str) -> int:
         print(f"test-sets: a test that goes is said by whoever takes it away, in the same change: in {REMOVED_FILE},")
         for layer, name in refused:
             print(f'"{escape(layer)}{SEP}{name}" = "<why it went>"')
+    if refused or unheld_rows:
         return 1
-    print(f"test-sets: PASS -- every recorded test whose fn {base}..{head} takes away has its removed row"
+    print(f"test-sets: PASS -- every recorded test whose fn {base}..{head} takes away has its removed row, "
+          "and the tests the rows it moves name are in the tree"
           + (f"; {len(unread)} a macro may have made not read" if unread else ""))
     return 0
 
@@ -2182,6 +2274,197 @@ def bootstrap(layer: str, plan: bool = False) -> int:
         print(f"test-sets: pending {path.relative_to(ROOT)} ({len(rows)} name(s))")
     print(f"test-sets: {layer}: {len(legs)} leg label(s) listed, {len(said)} left to the first run")
     return 0
+
+
+# ---------------------------------------------------------------------------
+# --run
+# ---------------------------------------------------------------------------
+
+#: The layer a run by hand is judged in; no layer of run-ci.sh has the name.
+HAND = "hand"
+_DOOR = ('source "$1" || exit 2; shift; rc=0; _runci_guarded_test "$@" || rc=$?; '
+         'echo "$_RUNCI_GUARDED_LISTED" >"$_RUNCI_TEST_SETS/listed"; exit "$rc"')
+#: How many tests a filter that selects none is answered with.
+STANDING_SHOWN = 5
+
+
+class HandRun(NamedTuple):
+    """What the door said of a command: its status, how many tests it listed (None where nothing was judged: it
+    did not build), and the paths of those that ran."""
+    rc: int
+    listed: int | None
+    ran: frozenset[str]
+
+
+class Standing(NamedTuple):
+    """Where a test stands: its name as a run prints it, its line, the predicates it is compiled under, and a
+    command that builds it, None where none is known."""
+    name: str
+    at: str
+    under: tuple[str, ...]
+    command: str | None
+
+
+def filters_of(argv: list[str]) -> tuple[list[str], bool]:
+    """The test-name filters of a cargo command, and whether they are whole names (`--exact`)."""
+    kept, taken, n = _without_filters(argv), [], 0
+    for word in argv:
+        if n < len(kept) and kept[n] == word:
+            n += 1
+        else:
+            taken.append(word)
+    return [w for w in taken if w != "--exact"], "--exact" in taken
+
+
+def selects(word: str, test: str, exact: bool) -> bool:
+    return test == word if exact else word in test
+
+
+def from_crates(argv: list[str], here: Path) -> list[str]:
+    """`argv` with the path of its manifest, given from `here`, said from crates/, where the door runs it."""
+    out: list[str] = []
+    for word in argv:
+        named, eq, value = word.partition("=")
+        if out and out[-1] == "--manifest-path" and "--" not in out:
+            word = os.path.relpath(here / word, ROOT / "crates")
+        elif named == "--manifest-path" and eq and "--" not in out:
+            word = f"{named}={os.path.relpath(here / value, ROOT / 'crates')}"
+        out.append(word)
+    return out
+
+
+def through_the_door(argv: list[str], said: int | None = None) -> HandRun:
+    with tempfile.TemporaryDirectory(prefix="wz-hand-run-") as work:
+        env = {**os.environ, "_RUNCI_TEST_LAYER": HAND, "_RUNCI_TEST_SETS": work}
+        done = subprocess.run(["bash", "-c", _DOOR, "bash", str(ROOT / "scripts/lib/guarded-test.sh"), "run", *argv],
+                              env=env, check=False, stdout=said, stderr=said)
+        judged = read_legs(Path(work) / HAND)
+        if not judged:
+            return HandRun(done.returncode, None, frozenset())
+        count = int((Path(work) / "listed").read_text(encoding="utf-8"))
+        return HandRun(done.returncode, count, frozenset(n.split("|", 2)[2] for names in judged.values() for n in names))
+
+
+def named_tests(root: pathlib.Path, word: str, exact: bool) -> list[tuple[str, str, int, int]]:
+    """(name, file, offset and line of its `fn`) of each test a filter names, in every package of the workspace. A
+    name a macro makes is not read."""
+    import crossimpl_corpus  # noqa: PLC0415 -- the one Rust blanker
+
+    said = next((part for part in reversed(word.split("::")) if part), "")
+    if not said:
+        return []
+    tree = _Tree(root, None)
+    places = TestPlaces(tree)
+    packages = {p.name for p in places.by_root}
+    files = {path for path, _ in tree.grep([said], [RUST_SOURCES])}
+    files |= {path for path in tree.listed("crates") if path.endswith(".rs") and said in path}
+    found: dict[tuple[str, str, int], tuple[str, str, int, int]] = {}
+    for path in sorted(files):
+        # Each place is there by the package's name and by the binary's, the library's file before a main's.
+        of = [(key, modules) for key, modules in sorted(places.of(path))
+              if key.partition("|")[0] in packages and not key.endswith("|bin")]
+        code = crossimpl_corpus.strip_code(tree.texts([path]).get(path, ""))
+        marked = _marked_tests(code)
+        at = _scopes_at(code, marked)
+        for k, (name, _) in sorted(marked.items()):
+            for key, modules in of:
+                test = "::".join([*modules, *_modules_in(at[k]), name])
+                if selects(word, test, exact):
+                    found.setdefault((key.partition("|")[0], path, k),
+                                     (f"{key}|{test}", path, k, code.count("\n", 0, k) + 1))
+    return list(found.values())
+
+
+def standing(root: pathlib.Path, word: str, exact: bool, package: str) -> tuple[list[Standing], int]:
+    """The tests a filter names, those of `package` alone where it has any, up to `STANDING_SHOWN` of them, and how
+    many there are."""
+    import lane_graph  # noqa: PLC0415 -- the planner's, which no other mode loads
+    import leg_forms  # noqa: PLC0415 -- as above
+    import platform_surface_matrix as surface  # noqa: PLC0415 -- as above
+    from git_tree import WorkTree  # noqa: PLC0415 -- as above
+
+    tests = named_tests(root, word, exact)
+    tests = [t for t in tests if t[0].startswith(f"{package}|")] or tests
+    if not tests:
+        return [], 0
+    tree = WorkTree(root)
+    spaces, sources = lane_graph.workspaces(tree), leg_forms.Sources(tree)
+    legs = row_table.legs(row_table.parse(tree.text(row_table.LEGS_TABLE) or ""))
+    out: list[Standing] = []
+    with tempfile.TemporaryDirectory(prefix="wz-hand-run-") as work:
+        host = next(x[6:] for x in leg_forms.rustc("-vV").splitlines() if x.startswith("host: "))
+        cfgs = frozenset(leg_forms.rustc("--print", "cfg").split("\n")) - {""}
+        scripts = leg_forms.Scripts(tree, sources, Path(work), cfgs, host)
+        for name, path, at, line in tests[:STANDING_SHOWN]:
+            of = name.partition("|")[0]
+            home = next(iter(lane_graph.resolve(spaces, of)), None)
+            trees: list[frozenset[tuple]] = []
+            command = None
+            if home is not None and len(spaces[home[0]].packages[home[1]].dirs) == 1:
+                space, key = spaces[home[0]], home[1]
+                d = space.packages[key].dirs[0]
+                own = surface.context_at(sources.source(path).sites, at)
+                needs = target_needs(lane_graph.read_toml(tree.text(f"{d}/Cargo.toml") or ""), name.split("|")[1])
+                trees = [frozenset((*ctx, *own, *needs)) for p, _, ctx in sources.placed(d) if p == path]
+                asked = [leg_forms.Condition(d, True, t) for t in trees]
+                tokens = sorted({leg.tokens for leg in legs if leg.package.rpartition(":")[2] == of and leg.tokens},
+                                key=lambda t: (len(t), t))
+                tokens += [tuple(sorted({a[2] for a in atoms if a[:2] == ("kv", "feature")}))
+                           for atoms in ([a for tree in t for a in leg_forms.atoms(tree)] for t in trees)]
+                reader = leg_forms.Reader(tree, space, scripts)
+                form = next((f for f in (leg_forms.Form(home[0], key, of, t) for t in ((), *tokens))
+                             if reader.answers(f, key, asked)[0]), None)
+                command = None if form is None else hand_command(form, [word, *(["--", "--exact"] if exact else [])])
+            under = tuple(sorted({surface.render(t) for some in trees for t in some if t != ("id", "test")}))
+            out.append(Standing(name, f"{path}:{line}", under, command))
+    return out, len(tests)
+
+
+def target_needs(manifest: Mapping[str, Any], target: str) -> list[tuple]:
+    """The features a manifest asks for before it builds a test target, as predicates."""
+    return [("kv", "feature", f) for t in manifest.get("test", [])
+            if target in (t.get("path"), f"tests/{t.get('name')}.rs", f"tests/{t.get('name')}/main.rs")
+            for f in t.get("required-features", [])]
+
+
+def hand_command(form, filters: list[str]) -> str:
+    """The run by hand of some filters in a form (`leg_forms.Form`)."""
+    manifest = f"{form.root}/Cargo.toml" if form.root else "Cargo.toml"
+    return shlex.join(["python3", "scripts/lib/test_sets.py", "--run", "--", *(["env", *form.env] if form.env else []),
+                       "cargo", "test", "--manifest-path", manifest, "-p", form.package,
+                       *([] if form.default else ["--no-default-features"]),
+                       *(["--features", ",".join(form.features)] if form.features else []), *filters])
+
+
+def run_by_hand(argv: list[str], here: Path, door: Callable[[list[str]], HandRun] = through_the_door,
+                stands: Callable[..., tuple[list[Standing], int]] = standing) -> int:
+    """Runs a test command typed by a person through the door of the legs; 0 when it passed there and every filter
+    of it selected a test."""
+    package = package_of(argv)
+    cargo = next((n for n, w in enumerate(argv) if w == "cargo"), len(argv))
+    if package is None or argv[cargo + 1:cargo + 2] != ["test"]:
+        print("test-sets: --run takes -- cargo test -p <package> [cargo's words] <filter>...", file=sys.stderr)
+        return 2
+    words, exact = filters_of(argv)
+    ran = door(from_crates(argv, here))
+    if ran.listed is None:
+        return ran.rc or 1
+    # Of a red run only the tests that ran are known: a filter is judged where every listed one did, or none was.
+    none = words if ran.listed == 0 else [] if ran.rc else \
+        [w for w in words if not any(selects(w, test, exact) for test in ran.ran)]
+    for word in none:
+        print(f"test-sets: NONE RAN: {word!r} selects no test of {package} in this form")
+        found, count = stands(ROOT, word, exact, package)
+        for test in found:
+            print(f"  {test.name} ({test.at}) is compiled under {' and '.join(test.under) or 'no cfg'}"
+                  + ("" if test.command else ", which no form of the table of legs holds"))
+        if count > len(found):
+            print(f"  and {count - len(found)} more")
+        for command in dict.fromkeys(test.command for test in found if test.command):
+            print(f"  run: {command}")
+        if not found:
+            print("  no file of the workspace writes a test so named (one a macro makes is not read)")
+    return 1 if none else ran.rc
 
 
 # ---------------------------------------------------------------------------
@@ -2979,20 +3262,18 @@ def selftest() -> int:
         ("wz-a:x:::00000002", "wz-a|hook|x::|"), ("wz-a:x:::00000002 f1", ""),
         ("wz-b:*:00000004", "wz-b|hook||"), ("wz-b:*:00000004 g", "")))))
     at = "2026-12-08T10:00:00Z "
-    census_times = {f"{CENSUS_TIER}/wz-a:population": at + "600", f"{CENSUS_TIER}/wz-a:*:00000001": at + "500",
-                    f"{CENSUS_TIER}/wz-a:*:00000003": at + "500", f"{CENSUS_TIER}/wz-b:*:00000004": at + "100.2"}
+    census_times = {f"{CENSUS_TIER}/wz-a:population": at + "600", f"{CENSUS_TIER}/wz-d:population": at + "1000",
+                    f"{CENSUS_TIER}/wz-e:population": at + "499.2", f"{CENSUS_TIER}/wz-a:*:00000001": at + "1700"}
     units, rows = census_units(legs_text, "wz-c 30\n", census_times)
+    # Red if a leg is a unit again, which C1bnl builds and names, or its old time moves the plan.
     expect("the census's units are a population a crate the legs, the record or the crate rows name, "
-           "and a unit each feature set of a crate's legs, named by its first leg",
-           units == [("pop-wz-a", "wz-a", ["wz-a:population"]), ("pop-wz-b", "wz-b", ["wz-b:population"]),
-                     ("pop-wz-c", "wz-c", ["wz-c:population"]),
-                     ("legs-wz-a-0", "wz-a", ["wz-a:*:00000001", "wz-a:x:::00000002"]),
-                     ("legs-wz-a-1", "wz-a", ["wz-a:*:00000003"]), ("legs-wz-b-3", "wz-b", ["wz-b:*:00000004"])]
-           and rows == {"wz-a:population": 600, "wz-a:*:00000001": 500, "wz-a:*:00000003": 500,
-                        "wz-b:*:00000004": 101, "wz-c": 30}, (units, rows))
-    # 600 for each population (the one measured is the largest of its kind), 1000 for legs-wz-a-0
-    # (its unmeasured leg takes wz-a's largest), 500 and 101: four jobs load one past 1050 s, and
-    # five hold the 1000 s unit alone, which no more jobs can lighten.
+           "and no leg",
+           units == [(f"pop-wz-{crate}", f"wz-{crate}", [f"wz-{crate}:population"]) for crate in "abcde"]
+           and rows == {"wz-a:population": 600, "wz-d:population": 1000, "wz-e:population": 500, "wz-c": 30},
+           (units, rows))
+    # 1000 for each population no run measured, wz-b's and wz-c's, the largest of its kind, and for
+    # wz-d's, 600 and 500: four jobs load one with 1100 s, past the 1050 s, and five hold a 1000 s
+    # unit alone, which no more jobs can lighten.
     counted = [census_count(units, rows, held) for held in (None, 4, 5, 9)]
     expect("the census's count is the least whose heaviest job fits the budget, and a count past the "
            "least that fits the tighter share gives way to it",
@@ -3427,6 +3708,45 @@ def selftest() -> int:
     got = change(helper=tests_of("other"))
     expect("a helper directory's test is a module of the target that names it",
            got == ([("C1f", "wz-runtime-tokio|tests/other.rs|support::tests::helps")], []), got)
+    # A reason that names the test that holds the promise now. Red if a name no run prints is taken, if the
+    # test it names may go in silence, or if a change is asked for a row it did not write and did not break.
+    def names(why: str) -> str:
+        return row_table.render(row_table.Table(REMOVED_HEADER, (row_table.Row(f"C1f{SEP}x|src/lib.rs|y", why),)))
+
+    def broken(was: dict[str, str], **to: str | None) -> list[tuple[str, str]]:
+        """What the reasons name in vain after the change that writes each file of `to` over `was`."""
+        given = {files_at[k]: v for k, v in to.items()}
+        after = {k: v for k, v in {**stood, **was, **given}.items() if v is not None}
+        rows = unheld_by_change(Texts({**stood, **was}), Texts(after), [p for p in given if p.endswith(".rs")])
+        return [(package, path) for _, package, path in rows]
+
+    tokio = "wz-runtime-tokio"
+    got = [broken({}, removed=names(f"held by {why}")) for why in (
+        f"{tokio} a::tests::one", f"{tokio} a::tests", f"{tokio}'s a::tests::two and wz-capi-c option_defaults::tests")]
+    expect("a reason names a test or a module of the tree", got == [[], [], []], got)
+    got = broken({}, removed=names(f"held by {tokio} a::one and {tokio} a::tests::two and wz-none a::tests::one"))
+    expect("a name without its inline module, or of a package the tree has not, is refused, and the one beside it is not",
+           got == [("wz-none", "a::tests::one"), (tokio, "a::one")], got)
+    got = broken({}, removed=names("held by its twin, one, and by a_bare_name"))
+    expect("a reason that names no path is not read", got == [], got)
+    by_dir = {"Cargo.toml": '[workspace]\nmembers = [\n    "crates/wz-z",\n]\n', "crates/wz-z/src/lib.rs": tests_of("in_z"),
+              "crates/wz-z/src/deep/links/tests.rs": fns("in_deep"), "crates/wz-z/Cargo.toml": '[package]\nname = "zenoh"\n'}
+    got = [broken(by_dir, removed=names(f"held by {package} {path}")) for package, path in (
+        ("wz-z", "tests::in_z"), ("zenoh", "tests::in_z"), ("wz-z", "tests::in_y"))]
+    expect("a package is named by its directory or its name", got == [[], [], [("wz-z", "tests::in_y")]], got)
+    got = [broken(by_dir, removed=names(f"held by wz-z {path}")) for path in ("deep::links", "deep::link")]
+    expect("a module is held by the tests of a file under it", got == [[], [("wz-z", "deep::link")]], got)
+    said = {REMOVED_FILE: names(f"held by {tokio} a::tests::one")}
+    got = broken(said, a=tests_of("two"))
+    expect("a test a standing reason names does not go in silence", got == [(tokio, "a::tests::one")], got)
+    got = broken(said, a=tests_of("two"), removed=names(f"held by {tokio} a::tests::two"))
+    expect("CONTROL: it goes with the reason named anew", got == [], got)
+    got = broken({REMOVED_FILE: names(f"held by {tokio} a::tests")}, a="")
+    expect("nor does a module of tests one names", got == [(tokio, "a::tests")], got)
+    got = broken(said, a=tests_of("one"))
+    expect("a test no reason names goes with none asked", got == [], got)
+    got = broken({REMOVED_FILE: names(f"held by {tokio} a::never")}, a=tests_of("one"))
+    expect("a reason that stood broken is not asked of a change that did not break it", got == [], got)
     # Red if git is asked for another tree than the one named: the parent, the index or a commit.
     with tempfile.TemporaryDirectory() as scratch:
         root = pathlib.Path(scratch)
@@ -3471,6 +3791,94 @@ def selftest() -> int:
         lost_there = sorted(r for r in rows_there if r[1] not in there.tests and not there.makes(r[1]))
         expect("the real files hold what the records say ran of them", bool(rows_there) and not lost_there, lost_there)
     expect("a change of no Rust file is not asked", dropped(Texts(stood), Texts({}), []) == ([], []))
+
+    # -- a run by hand
+    typed = ["cargo", "test", "--manifest-path", "Cargo.toml", "-p", "app", "--test", "it", "one", "--", "two", "--skip", "x"]
+    expect("a command's filters are its words that are no option and no option's value",
+           filters_of(typed) == (["one", "two"], False) and filters_of([*typed, "--exact"]) == (["one", "two"], True),
+           filters_of(typed))
+    expect("a manifest is named from where it was typed",
+           from_crates(["cargo", "test", "--manifest-path", "Cargo.toml", "--", "--manifest-path=x"], ROOT)
+           == ["cargo", "test", "--manifest-path", "../Cargo.toml", "--", "--manifest-path=x"]
+           and from_crates(["--manifest-path=conformance/Cargo.toml"], ROOT) == ["--manifest-path=../conformance/Cargo.toml"])
+
+    def by_hand(run: HandRun, *typed_words: str, found: tuple[Standing, ...] = ()) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = run_by_hand(list(typed_words), ROOT, lambda _argv: run, lambda *_: (list(found), len(found)))
+        return rc, out.getvalue()
+
+    call = ("cargo", "test", "-p", "app", "gone", "a::kept")
+    kept = frozenset({"m::a::kept"})
+    got = by_hand(HandRun(1, 0, frozenset()), *call[:5],
+                  found=(Standing("app|src/lib.rs|m::gone", "crates/app/src/m.rs:3", ('feature = "deep"',), "COMMAND"),))
+    expect("a filter that selects no test is red, and says where the test is and what runs it",
+           got[0] == 1 and all(w in got[1] for w in ("'gone'", "crates/app/src/m.rs:3", 'feature = "deep"', "COMMAND")), got)
+    got = by_hand(HandRun(0, 1, kept), *call)
+    expect("a filter that selects none is red beside one that passed, and it alone is named",
+           got[0] == 1 and "'gone'" in got[1] and "kept" not in got[1], got)
+    expect("CONTROL: every filter selected and passed is green", by_hand(HandRun(0, 1, kept), *call[:4], "kept") == (0, ""))
+    expect("a whole name is not a part of one", by_hand(HandRun(0, 1, kept), *call[:4], "kept", "--", "--exact")[0] == 1)
+    expect("a red run says nothing of its filters: which tests it listed is not known",
+           by_hand(HandRun(1, 2, kept), *call) == (1, ""))
+    expect("a run that was never judged keeps its status", by_hand(HandRun(101, None, frozenset()), *call) == (101, ""))
+    expect("only a cargo test of one package is taken",
+           [by_hand(HandRun(0, 1, kept), *words)[0] for words in (("cargo", "test", "kept"), ("cargo", "build", "-p", "app"),
+                                                                ("cargo", "test", "-p", "a", "-p", "b"))] == [2, 2, 2])
+
+    # A cargo that holds one test, which a filter of its name selects.
+    with tempfile.TemporaryDirectory() as scratch:
+        fake = pathlib.Path(scratch) / "cargo"
+        fake.write_text('#!/bin/sh\necho "     Running unittests src/lib.rs (target/debug/deps/app-0123456789abcdef)" >&2\n'
+                        'list=no took=no broken=no\nfor w in "$@"; do\n'
+                        '  case "$w" in --list) list=yes ;; kept) took=yes ;; broken) broken=yes ;; esac\ndone\n'
+                        '[ "$broken" = no ] || exit 101\n'
+                        'if [ "$list" = yes ]; then [ "$took" = no ] || echo "m::kept: test"; exit 0; fi\n'
+                        'n=0; [ "$took" = no ] || { n=1; echo "test m::kept ... ok"; }\n'
+                        'echo "test result: ok. $n passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"\n', encoding="utf-8")
+        fake.chmod(0o755)
+        path = os.environ["PATH"]
+        os.environ["PATH"] = f"{scratch}{os.pathsep}{path}"
+        try:
+            went = [through_the_door(["cargo", "test", "-p", "app", word], subprocess.DEVNULL) for word in ("kept", "gone", "broken")]
+        finally:
+            os.environ["PATH"] = path
+    expect("the door says what ran, that a filter selected none, and that nothing was judged",
+           went == [HandRun(0, 1, frozenset({"m::kept"})), HandRun(1, 0, frozenset()), HandRun(1, None, frozenset())], went)
+
+    # Where a test stands and what builds it, over a workspace of one package.
+    from git_tree import Fixture  # noqa: PLC0415 -- the fixture's alone
+
+    manifest = ('[package]\nname = "app"\nversion = "0.0.0"\nedition = "2021"\n[features]\ndefault = []\nwide = ["deep"]\n'
+                'deep = []\nalone = []\nnever = []\nasked = []\n[[test]]\nname = "it"\nrequired-features = ["asked"]\n')
+    table = row_table.legs_text(["app|lane|wide|deep::", "app|lane|alone,wide|"])
+    saved = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith("GIT_")}
+    try:
+        with Fixture() as fx:
+            fx.commit({"Cargo.toml": '[workspace]\nmembers = [\n    "crates/app",\n]\n',
+                       "Cargo.lock": 'version = 4\n\n[[package]]\nname = "app"\nversion = "0.0.0"\n',
+                       "crates/app/Cargo.toml": manifest, row_table.LEGS_TABLE: table,
+                       "crates/app/tests/it.rs": "#[test]\nfn whole() {}\n",
+                       "crates/app/src/lib.rs": '#[cfg(feature = "deep")]\nmod deep;\n' + tests_of("plain"),
+                       "crates/app/src/deep.rs": tests_of("held").replace("    #[test]", '    #[cfg(feature = "never")]\n    #[test]\n'
+                                                                          "    fn off() {}\n    #[test]", 1)})
+            stands = {word: standing(fx.root, word, False, "app")[0] for word in ("plain", "held", "off", "whole", "nowhere")}
+            many = standing(fx.root, "tests::", False, "other")
+    finally:
+        os.environ.update(saved)
+    base = "python3 scripts/lib/test_sets.py --run -- cargo test --manifest-path Cargo.toml -p app "
+    expect("a test the package's plain build holds is run by it",
+           stands["plain"] == [Standing("app|src/lib.rs|tests::plain", "crates/app/src/lib.rs:6", (), base + "plain")],
+           stands["plain"])
+    expect("a test under a feature its module is under is run by the leg with the fewest features that turns it on",
+           stands["held"] == [Standing("app|src/lib.rs|deep::tests::held", "crates/app/src/deep.rs:7", ('feature = "deep"',),
+                                       base + "--features wide held")], stands["held"])
+    expect("one no leg builds is run by the features its predicates name",
+           [t.command for t in stands["off"]] == [base + "--features deep,never off"], stands["off"])
+    expect("a target's required features are predicates of its tests",
+           [t.command for t in stands["whole"]] == [base + "--features asked whole"], stands["whole"])
+    expect("a name no file writes stands nowhere", stands["nowhere"] == [], stands["nowhere"])
+    expect("the tests of another package are named where the one asked has none", many[1] == 3, many)
     print(f"  test-sets selftest: {ok}/{ok + bad} arm(s) pass")
     return 1 if bad else 0
 
@@ -3530,7 +3938,15 @@ def main(argv: list[str]) -> int:
                         "its removed row; HEAD of ':' is the index")
     p.add_argument("--log", type=pathlib.Path, action="append", default=[])
     p.add_argument("--pending", type=pathlib.Path)
-    args = p.parse_args(argv)
+    mode.add_argument("--run", action="store_true",
+                      help="run the `cargo test` after -- as a leg is run, each filter held to select a test")
+    end = argv.index("--") if "--" in argv else len(argv)
+    args = p.parse_args(argv[:end])
+    command = argv[end + 1:]
+    if bool(command) != args.run:
+        p.error("--run, and no other mode, takes a command after --")
+    if args.run:
+        return run_by_hand(command, Path.cwd())
     if args.selftest:
         return selftest()
     if args.pend:

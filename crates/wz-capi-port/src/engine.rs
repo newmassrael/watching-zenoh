@@ -690,8 +690,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// delivery of the engine is in flight, and otherwise where the last one in flight returns,
     /// with no lock of the engine held. `false`, running nothing, from an engine that keeps no
     /// such list, the provided answer: one whose callbacks run on threads of a runtime and are
-    /// each held by a count that the last call to end lets go of (`wz-capi-core`'s registry and its
-    /// router node), where what a callback reaches is held by that count and its caller lets go by
+    /// each held by a count that the last call to end lets go of, where what a callback reaches is held by that count and its caller lets go by
     /// it. The cooperative engine, whose session owns the memory its callbacks reach, keeps the list.
     ///
     /// # Safety
@@ -1005,6 +1004,14 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         false
     }
 
+    /// Whether a machine the engine holds as a column, refused a get for want of a row
+    /// ([`Refusal::TableFull`]), is told once there is one, or that none came by the refused get's
+    /// own deadline ([`crate::column::Entry::GetRoom`]): what the machine may wait for before it
+    /// asks again. The provided answer is no, for an engine without columns or that tells nothing.
+    fn tells_get_room(&self) -> bool {
+        false
+    }
+
     /// End every get asked for `owner` (`QueryAsk::owner`) that is still in flight, as
     /// a cancellation of each does: no reply of it is handed after, and each ends once, its
     /// callback let go of with the tag it kept. With `wait`, returns only once no call of them
@@ -1053,7 +1060,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// [`ReplyError::NoQuery`] when no callback of the query runs on the calling thread and no
     /// keep of it is held, which is the provided answer, of an engine that answers no query by its
     /// row. A closed session, and a query whose link has since been lost, send nothing and refuse
-    /// nothing.
+    /// the answer with [`ReplyError::NoRoom`], so an answer no one takes is told to its program.
     fn reply_query(
         &self,
         row: QueryRow,
@@ -1427,13 +1434,12 @@ pub struct TokenState {
 }
 
 impl TokenState {
-    /// Count the link of `slot`, `None` for one no slot names, as one whose peer was told the
-    /// token.
-    pub fn note_told(&mut self, slot: Option<LinkSlot>) {
-        match slot {
-            Some(slot) => self.told |= 1u64 << slot.get(),
-            None => self.told_unnamed = true,
-        }
+    /// Count the link whose slot's bit is `bit`, `0` for one no slot names, as one whose peer was
+    /// told the token.
+    #[inline]
+    pub fn note_told(&mut self, bit: u64) {
+        self.told |= bit;
+        self.told_unnamed |= bit == 0;
     }
 }
 
@@ -1568,15 +1574,15 @@ mod filter_links_tests {
     }
 
     /// A link told a token is its slot's bit, and one no slot names the flag alone. Turned red by
-    /// a bit at the wrong place, or an unnamed link counted in a slot.
+    /// a slot's bit that sets the flag, or an unnamed link counted in a slot.
     #[test]
     fn a_told_link_is_its_slots_bit_and_an_unnamed_one_the_flag() {
         let mut state = TokenState::default();
-        state.note_told(LinkSlot::new(1));
-        state.note_told(LinkSlot::new(32));
+        state.note_told(1 << 1);
+        state.note_told(1 << 32);
         assert_eq!(state.told, (1 << 1) | (1 << 32));
         assert!(!state.told_unnamed);
-        state.note_told(None);
+        state.note_told(0);
         assert!(state.told_unnamed);
         assert_eq!(
             state.told,

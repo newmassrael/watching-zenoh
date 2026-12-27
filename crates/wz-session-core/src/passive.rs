@@ -2019,6 +2019,16 @@ impl Body {
     }
 }
 
+/// Whether `message` is a declaration: a record with no body, which the rows after
+/// it are read by.
+fn declares(message: &crate::network_message::NetworkMessage) -> bool {
+    match message {
+        #[cfg(feature = "codec-declare")]
+        crate::network_message::NetworkMessage::Declare(_) => true,
+        _ => false,
+    }
+}
+
 impl PassiveFrame {
     /// Whether a payload of `len` bytes this row carries was let go: its bytes
     /// are then a stand-in and not what was sent. A payload too short to be
@@ -2089,11 +2099,14 @@ impl PassiveFrame {
             Ok(InboundFrame::Fragment { payload, .. }) => payload.len(),
             _ => 0,
         };
+        // A declaration is no part of a body: it stays ([`Self::declared_heap`]).
         let records = |batch: &BatchParse| {
             batch
-                .spans
+                .messages
                 .iter()
-                .fold(batch.unparsed_bytes, |sum, (_, len)| {
+                .zip(&batch.spans)
+                .filter(|(message, _)| !declares(message))
+                .fold(batch.unparsed_bytes, |sum, (_, (_, len))| {
                     sum.saturating_add(*len)
                 })
         };
@@ -2110,14 +2123,71 @@ impl PassiveFrame {
             .saturating_add(self.decompressed.as_ref().map_or(0, Vec::len))
     }
 
-    /// Let go of what the message carried, records and all: the end of a row
-    /// whose unit cannot be read again without its bodies. Says how many bytes
-    /// of content went, `0` for a message that carried none.
+    /// The records the message carried, `None` for one that carried none that were
+    /// read.
+    fn batch(&self) -> Option<&BatchParse> {
+        match &self.carried {
+            Carried::Batch(batch) => Some(batch),
+            #[cfg(feature = "reassembly")]
+            Carried::Reassembled { batch, .. } => Some(batch),
+            _ => None,
+        }
+    }
+
+    /// Whether the message carried a declaration.
+    pub(crate) fn declares(&self) -> bool {
+        self.batch()
+            .is_some_and(|batch| batch.messages.iter().any(declares))
+    }
+
+    /// Heap bytes the frame holds of the declarations it carried, which stay when
+    /// its body goes ([`Self::let_go_of_body`]): each one decoded, and the bytes it
+    /// was read from for the text it owns.
+    pub(crate) fn declared_heap(&self) -> usize {
+        let Some(batch) = self.batch() else {
+            return 0;
+        };
+        let records = batch.messages.iter().zip(&batch.spans);
+        records
+            .filter(|(message, _)| declares(message))
+            .fold(0, |sum, (message, span)| {
+                let boxed = match message {
+                    #[cfg(feature = "codec-declare")]
+                    crate::network_message::NetworkMessage::Declare(declare) => {
+                        core::mem::size_of_val(&**declare)
+                    }
+                    _ => 0,
+                };
+                [
+                    core::mem::size_of_val(message),
+                    boxed,
+                    core::mem::size_of_val(span),
+                    span.1,
+                ]
+                .into_iter()
+                .fold(sum, usize::saturating_add)
+            })
+    }
+
+    /// Let go of what the message carried, records and all but its
+    /// declarations: the end of a row whose unit cannot be read again without its
+    /// bodies. A declaration has no body, and what the rows after it are read by
+    /// is what it said: without it an id would go on under the key it had. Says how
+    /// many bytes of content went, `0` for a message that carried none.
     pub(crate) fn let_go_of_body(&mut self) -> u64 {
-        fn emptied() -> BatchParse {
+        fn declarations_of(batch: &mut BatchParse) -> BatchParse {
+            let messages = core::mem::take(&mut batch.messages);
+            let spans = core::mem::take(&mut batch.spans);
+            let (mut messages, mut spans): (Vec<_>, Vec<_>) = messages
+                .into_iter()
+                .zip(spans)
+                .filter(|(message, _)| declares(message))
+                .unzip();
+            messages.shrink_to_fit();
+            spans.shrink_to_fit();
             BatchParse {
-                messages: Vec::new(),
-                spans: Vec::new(),
+                messages,
+                spans,
                 halt: None,
                 unparsed_bytes: 0,
                 next_message_at: None,
@@ -2140,13 +2210,13 @@ impl PassiveFrame {
         };
         let content = match &mut self.carried {
             Carried::Batch(batch) => {
-                *batch = emptied();
+                *batch = declarations_of(batch);
                 content
             }
             // The joined message, whose last piece the frame above held.
             #[cfg(feature = "reassembly")]
             Carried::Reassembled { batch, joined, .. } => {
-                *batch = emptied();
+                *batch = declarations_of(batch);
                 core::mem::take(joined).len()
             }
             _ => content,
@@ -6690,10 +6760,9 @@ mod tests {
         let mut list = crate::passive_messages::MessageList::new();
         list.push(s.next_frame(Direction::A).expect("network body"));
         let mut census = crate::passive_messages::DroppedFrameCensus::default();
-        census.absorb(
-            list.discard_oldest(&crate::passive_messages::NoBytes)
-                .expect("one body held"),
-        );
+        let source = crate::passive_messages::NoBytes;
+        let went = list.discard_oldest(&source, 1, &mut census, |_, _, _| {});
+        assert_eq!(went, 1, "one body held");
         assert_eq!(census.total(), 1);
         assert_eq!(census.network(), 1);
         assert_eq!(census.frame(), 0);

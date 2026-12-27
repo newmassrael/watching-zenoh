@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 """R<landing> (no register item) -- the line a text of a TOML document stands on:
-`wz_config.read_decl_toml` gives the values of a descriptor and not where they were written, and a
+`decl_toml.read_decl_toml` gives the values of a descriptor and not where they were written, and a
 refusal of one names its line."""
 
 from __future__ import annotations

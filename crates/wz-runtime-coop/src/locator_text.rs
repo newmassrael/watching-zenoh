@@ -53,6 +53,8 @@ use wz_session_core::endpoint::{read_endpoint, EndpointView, Scheme};
 use wz_session_core::locator::{QuicCarriage, QuicStreams};
 #[cfg(feature = "endpoint-metadata")]
 use wz_session_core::locator_grammar::pairs;
+#[cfg(feature = "quic")]
+use wz_session_core::locator_grammar::QUIC_TUNING_KEYS;
 use wz_session_core::locator_grammar::{
     config_extent, read_extent, read_link_config, LinkConfigRead, LinkConfigRow, LinkKey, LinkKeys,
     PairRule, UnknownKey, BATCH_KEYS, SOCKET_PLACE_KEYS, TLS_MATERIAL_KEYS, TLS_PSK_KEYS,
@@ -484,7 +486,7 @@ enum Reading<'a> {
 /// each reader carried the comparison of the scheme of its own.
 #[inline(never)]
 fn reading(endpoint: &str, opens: bool) -> Reading<'_> {
-    let view = read_endpoint(endpoint);
+    let mut view = read_endpoint(endpoint);
     let link = match view.scheme {
         Scheme::Udp => NamedLink::Ip(LinkProto::Udp),
         Scheme::Tcp => NamedLink::Ip(LinkProto::Tcp),
@@ -517,10 +519,14 @@ fn reading(endpoint: &str, opens: bool) -> Reading<'_> {
         Scheme::QuicDatagram => return quic_reading(view, true, opens),
         _ => return Reading::Read(Err(DialRefused::Unsupported)),
     };
-    match parts_view(view, link, opens) {
-        Ok((view, row)) => Reading::Ip(link, view, row),
-        Err(refused) => Reading::Read(Err(refused)),
+    // Neither rule reads or refuses anything of a text that ends with its address, as most do.
+    let mut row = LinkConfigRow::default();
+    if view.tail {
+        if let Err(refused) = take_parts(&mut view, &mut row, link, opens) {
+            return Reading::Read(Err(refused));
+        }
     }
+    Reading::Ip(link, view, row)
 }
 
 /// What the link `endpoint` names reads of its `#config` span, as the one reading of the text
@@ -537,33 +543,34 @@ pub fn link_config(endpoint: &str) -> Result<LinkConfigRow, DialRefused> {
     }
 }
 
-/// The view of an IP scheme's text with the parts this build reads taken off it, and the values
-/// its link reads of the text: its `?metadata` span, read on every scheme ([`metadata_part`]),
+/// Take off the view of an IP scheme's text the parts this build reads, into the `row` of the
+/// values its link reads of it: its `?metadata` span, read on every scheme ([`metadata_part`]),
 /// and a `#config` span of the keys its link takes ([`link_keys`]), read in one walk
 /// (`wz_session_core::locator_grammar::read_link_config`). A text is read when one of its parts
 /// holds something and its config part, where it holds something, is one this build reads, so the
 /// two compose; a text whose config part no reader here takes is left to the IP reader, which
 /// refuses it, before any value of it is judged. A value a reader refuses is
 /// [`DialRefused::BadAddress`], the text naming no link.
-fn parts_view(
-    view: EndpointView<'_>,
+fn take_parts(
+    view: &mut EndpointView<'_>,
+    row: &mut LinkConfigRow,
     link: NamedLink,
     opens: bool,
-) -> Result<(EndpointView<'_>, LinkConfigRow), DialRefused> {
+) -> Result<(), DialRefused> {
     // A `dtls/` link's config is its pre-shared key, the host's, which it takes off before the
     // engine reads the text: a text that still holds one is left to the IP reader to refuse.
     #[cfg(feature = "dtls")]
     if matches!(link, NamedLink::Dtls) && !view.config.is_empty() {
-        return Ok((view, LinkConfigRow::default()));
+        return Ok(());
     }
     let read = read_link_config(view.config, link_keys(link, opens), PairRule::OF_THE_BUILD);
     if PairRule::OF_THE_BUILD.unknown == UnknownKey::Stop {
-        return read_by_stop(view, link, read, opens);
+        return read_by_stop(view, row, link, read, opens);
     }
     let metadata = cfg!(feature = "endpoint-metadata") && !view.metadata.is_empty();
     let config = !view.config.is_empty();
     if !(metadata || config) || (config && (read.left || read.malformed)) {
-        return Ok((view, LinkConfigRow::default()));
+        return Ok(());
     }
     #[cfg(feature = "endpoint-metadata")]
     if metadata {
@@ -573,16 +580,12 @@ fn parts_view(
         return Err(DialRefused::BadAddress);
     }
     // A metadata span no reader of this build takes is left beside a config part one does.
-    Ok((
-        EndpointView {
-            tail: !metadata && !view.metadata.is_empty(),
-            ..view
-        },
-        read.row,
-    ))
+    view.tail = !metadata && !view.metadata.is_empty();
+    *row = read.row;
+    Ok(())
 }
 
-/// [`parts_view`] under zenoh-pico's rule ([`UnknownKey::Stop`]): the `#config` span read as
+/// [`take_parts`] under zenoh-pico's rule ([`UnknownKey::Stop`]): the `#config` span read as
 /// pico's parser reads it, up to the first key its link does not know
 /// (`vendor/zenoh-pico/src/protocol/config.c` @ `if (found == false) {`), so nothing is left for
 /// the IP reader to refuse; the `?metadata` span by its form alone, as pico reads it, in a build
@@ -591,12 +594,13 @@ fn parts_view(
 /// refuses name no link ([`DialRefused::BadAddress`]); an interface on a `udp/` link is read where
 /// the text is a link's to open (`opens`), whose socket the stack binds by it, and is
 /// [`DialRefused::Unsupported`] on an address read alone, as nothing binds a socket for it.
-fn read_by_stop<'a>(
-    view: EndpointView<'a>,
+fn read_by_stop(
+    view: &mut EndpointView<'_>,
+    row: &mut LinkConfigRow,
     link: NamedLink,
     read: LinkConfigRead<'_>,
     opens: bool,
-) -> Result<(EndpointView<'a>, LinkConfigRow), DialRefused> {
+) -> Result<(), DialRefused> {
     if read.malformed || metadata_malformed(view.metadata) {
         return Err(DialRefused::BadAddress);
     }
@@ -612,13 +616,9 @@ fn read_by_stop<'a>(
     if !opens && (read.words.get(LinkKey::Iface).is_some() || states_a_place(&read)) {
         return Err(DialRefused::Unsupported);
     }
-    Ok((
-        EndpointView {
-            tail: false,
-            ..view
-        },
-        read.row,
-    ))
+    view.tail = false;
+    *row = read.row;
+    Ok(())
 }
 
 /// Whether `read` holds a `dscp` its links refuse as no mark, in a build that marks a link's packets
@@ -982,7 +982,7 @@ fn quic_reading(view: EndpointView<'_>, datagrams: bool, opens: bool) -> Reading
 }
 
 /// The socket address an IP scheme's endpoint names, read for a stack that opens IPv6 links when
-/// `IPV6` is true. A part of the text its reading left (`parts_view`), a `#config` part no link
+/// `IPV6` is true. A part of the text its reading left (`take_parts`), a `#config` part no link
 /// here reads or an empty `?` or `#`, is refused as one no link here honours. A port of 0 is taken only where `any_port` says the stack chooses one. Out of
 /// line, one body for each family set a stack reads, called by every reader of an address.
 #[inline(never)]
@@ -1077,19 +1077,15 @@ fn quic_carriage(
         .map_err(|_| DialRefused::BadAddress)
 }
 
-/// The keys of a `#config` span this build reads on a `quic/` text: with `link-settings`
-/// the batch of the endpoint's links and whether they batch at all, which the open judged and the
-/// link's statement reads (`LinkSettings::read_endpoint_config`), as on every other link here, and
-/// of a link to open those that place its socket ([`place_keys`]).
-/// No other key: the link's TLS material reaches the dial apart from the text.
+/// The keys of a `#config` span this build reads on a `quic/` text: those its link's statement
+/// reads, as on every other link here ([`statement_keys`]), those the host reads its connections'
+/// datagrams by ([`QUIC_TUNING_KEYS`]), and of a link to open those that place its socket
+/// ([`place_keys`]). No other key: the link's TLS material reaches the dial apart from the text.
 #[cfg(feature = "quic")]
 fn quic_keys(opens: bool) -> LinkKeys {
-    let batches = if cfg!(feature = "link-settings") {
-        BATCH_KEYS
-    } else {
-        LinkKeys::NONE
-    };
-    batches.and(place_keys(opens))
+    statement_keys()
+        .and(QUIC_TUNING_KEYS)
+        .and(place_keys(opens))
 }
 
 /// The carriage of a link of QUIC datagrams, in a build that carries one.
@@ -2847,6 +2843,31 @@ mod tests {
         ] {
             std::assert_eq!(parse_locator(text), Err(DialRefused::Unsupported), "{text}");
         }
+    }
+
+    /// A `quic/` text whose config sizes its connections' datagrams, or states the waits between
+    /// its dials where the build keeps a link's own, is read as the same text without it, those keys
+    /// being the host's and the link's statement's, whatever their value; a build that keeps no
+    /// link's waits refuses them. Turned red by either left out of `quic_keys`.
+    #[cfg(feature = "quic")]
+    #[test]
+    fn a_quic_text_takes_the_keys_its_host_and_its_statement_read() {
+        const BARE: &str = "quic/127.0.0.1:7447";
+        for key in [
+            "initial_mtu",
+            "mtu_discovery_interval_secs",
+            "segmentation_offload",
+        ] {
+            let stated = std::format!("{BARE}#{key}=x");
+            std::assert_eq!(parse_locator(&stated), parse_locator(BARE), "{stated}");
+        }
+        std::assert!(parse_locator(BARE).is_ok(), "CONTROL");
+        let waits = std::format!("{BARE}#initial_mtu=1400;retry_period_init_ms=10");
+        std::assert_eq!(
+            parse_locator(&waits).is_ok(),
+            cfg!(feature = "link-times"),
+            "{waits}"
+        );
     }
 
     /// A `dtls/` locator is read at a socket address, writes back a text that reads to it again,

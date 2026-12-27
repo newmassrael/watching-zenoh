@@ -18,8 +18,8 @@
 
 use crate::locality::z_locality_t;
 use crate::result::{
-    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_ENTITY_UNKNOWN, Z_ERR_NULL,
-    Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
+    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_ENTITY_UNKNOWN, Z_ERR_SESSION_CLOSED,
+    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use crate::sized::{Out, SizedOut};
 use wz_capi_port::{ChangeRefusal, EntitySettings, SessionApi, SettingsChange};
@@ -175,7 +175,7 @@ unsafe fn get_settings(
 ) -> ZResult {
     // SAFETY: the caller's.
     let Some(handle) = (unsafe { crate::entity_handle::entity_of(loaned) }) else {
-        return Z_ERR_NULL;
+        return crate::abi::vacant_code(loaned, Z_ERR_ENTITY_UNKNOWN);
     };
     // SAFETY: the caller's.
     let out = match unsafe { Out::of(out) } {
@@ -208,7 +208,7 @@ unsafe fn set_settings(
 ) -> ZResult {
     // SAFETY: the caller's.
     let Some(handle) = (unsafe { crate::entity_handle::entity_of(loaned) }) else {
-        return Z_ERR_NULL;
+        return crate::abi::vacant_code(loaned, Z_ERR_ENTITY_UNKNOWN);
     };
     // SAFETY: the caller's.
     let settings = match unsafe { crate::sized_in::read_in(settings) } {
@@ -309,6 +309,7 @@ pub unsafe extern "C" fn zext_queryable_set_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::result::Z_ERR_NULL;
 
     /// A struct of this build's size, `stated` naming `stated`, every other member zero.
     fn stating(stated: u32) -> zext_entity_settings_t {
@@ -518,6 +519,42 @@ mod tests {
                 zext_queryable_set_settings(core::ptr::null(), &settings),
                 Z_ERR_NULL
             );
+        }
+        assert_eq!(out, stating(0), "nothing written");
+    }
+
+    /// The loan of an entity its undeclaration left vacant is an entity whose declaration no
+    /// longer stands, not a null argument. Turned red by a vacant block answered as a null one.
+    #[test]
+    fn an_undeclared_entity_is_unknown() {
+        let mut out = stating(0);
+        let settings = stating(ZEXT_ENTITY_SETTINGS_ORIGIN);
+        // SAFETY: a block of zero bits is what an undeclaration leaves; the structs are this
+        // frame's.
+        unsafe {
+            let subscriber: crate::z_owned_subscriber_t = core::mem::zeroed();
+            let subscriber = crate::z_subscriber_loan(&subscriber);
+            assert_eq!(
+                zext_subscriber_get_settings(subscriber, &mut out),
+                Z_ERR_ENTITY_UNKNOWN
+            );
+            assert_eq!(
+                zext_subscriber_set_settings(subscriber, &settings),
+                Z_ERR_ENTITY_UNKNOWN
+            );
+            #[cfg(feature = "queryable")]
+            {
+                let queryable: crate::z_owned_queryable_t = core::mem::zeroed();
+                let queryable = crate::z_queryable_loan(&queryable);
+                assert_eq!(
+                    zext_queryable_get_settings(queryable, &mut out),
+                    Z_ERR_ENTITY_UNKNOWN
+                );
+                assert_eq!(
+                    zext_queryable_set_settings(queryable, &settings),
+                    Z_ERR_ENTITY_UNKNOWN
+                );
+            }
         }
         assert_eq!(out, stating(0), "nothing written");
     }

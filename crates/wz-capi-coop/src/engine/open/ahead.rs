@@ -22,7 +22,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(past) => Some(AheadRows {
                 past,
                 #[cfg(wz_rows_late)]
-                late: region::rows_wait::<L, C, Abi>(region::rows_kept(limits)),
+                late: region::rows_wait::<L, C, Abi>(limits),
             }),
             None => None,
         };
@@ -83,9 +83,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // its fields lie in it and are not null; no reference to what is not written is made.
             unsafe {
                 let core = Self::state_place(engine).as_ptr();
+                // The session's own place of its limits; in a build whose holds keep them, the
+                // engine's hold, which is the value and no more.
+                let limits = SettingsRoom::limits_place(NonNull::new_unchecked(addr_of_mut!(
+                    (*engine.as_ptr()).settings
+                )))
+                .unwrap_or(NonNull::new_unchecked(addr_of_mut!((*core).engine.limits)).cast());
                 Some(OpenAhead {
                     room,
-                    limits: NonNull::new_unchecked(addr_of_mut!((*core).engine.limits)),
+                    limits,
                     config: NonNull::new_unchecked(addr_of_mut!((*core).engine.config)),
                     block,
                 })
@@ -144,7 +150,7 @@ mod tests {
             limits,
             config,
             ..
-        } = taken_ahead::<()>(&client_config(), &PAGES);
+        } = taken_ahead::<()>(&client_config(), crate::arena::AnyMemory::of(&PAGES));
         assert!(limits.as_ptr().is_aligned());
         assert!(config.as_ptr().is_aligned());
         let (one, other, of) = (span(limits), span(config), PAGES.block());

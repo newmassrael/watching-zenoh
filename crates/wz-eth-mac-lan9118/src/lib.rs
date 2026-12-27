@@ -33,6 +33,9 @@
 #![deny(missing_docs)]
 
 #[cfg(test)]
+use wz_test_panics as _;
+
+#[cfg(test)]
 extern crate alloc;
 #[cfg(test)]
 extern crate std;

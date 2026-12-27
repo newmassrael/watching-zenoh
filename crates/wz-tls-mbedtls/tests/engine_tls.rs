@@ -13,6 +13,8 @@
 //! pinned link (decision D1) carries a session whose zid is its key's zid.
 #![cfg(all(feature = "vendored", feature = "host-lock"))]
 
+use wz_test_panics as _;
+
 mod common;
 
 use std::ops::Deref;
@@ -23,7 +25,7 @@ use rcgen::ExtendedKeyUsagePurpose;
 
 use common::{library, Authority, End};
 use wz_capi_coop::arena::{
-    admitted_faces, admitted_handshakes, AllocatorMemory, OpenStorage, PlanFrom,
+    admitted_faces, admitted_handshakes, AllocatorMemory, AnyMemory, OpenStorage, PlanFrom,
 };
 use wz_capi_coop::open_source::{Counted, OpenInput, RowText};
 use wz_capi_coop::EngineHold;
@@ -108,6 +110,7 @@ fn base_config() -> CoopConfig {
         namespace: None,
         gossip: None,
         node: None,
+        node_at_south: None,
         transport_mode: None,
         compression: None,
         usrpwd: None,
@@ -120,6 +123,7 @@ fn base_config() -> CoopConfig {
         shared_memory: None,
         scout_answer: None,
         sample_judge: None,
+        peer_slots: None,
         stats: None,
     }
 }
@@ -153,7 +157,7 @@ fn open(
         SessionPolicy::defaults(),
         OpenKeyIds::none(),
         OpenStorage {
-            memory: &AllocatorMemory,
+            memory: AnyMemory::of(&AllocatorMemory),
             plan: PlanFrom::config(),
         },
     )

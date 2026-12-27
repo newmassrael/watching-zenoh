@@ -107,7 +107,7 @@ pub struct zc_moved_closure_log_t {
     pub(crate) _this: zc_owned_closure_log_t,
 }
 
-crate::abi::owned_type!(closure zc_owned_closure_log_t, zc_moved_closure_log_t);
+crate::abi::owned_type!(closure zc_owned_closure_log_t, zc_moved_closure_log_t, zc_closure_log_callback_t);
 
 const _: () = {
     assert!(std::mem::size_of::<zc_owned_closure_log_t>() == 24);
@@ -265,12 +265,9 @@ pub unsafe extern "C" fn zc_init_log_with_callback(
 ) {
     #[cfg(feature = "os-host")]
     guard_val((), || {
-        if callback.is_null() {
-            return;
-        }
         // SAFETY: the caller's contract; the slot is left a gravestone, the closure the library's.
-        let owned = unsafe {
-            std::mem::replace(&mut (*callback)._this, zc_owned_closure_log_t::null_value())
+        let Some(owned) = (unsafe { crate::abi::take(callback) }) else {
+            return;
         };
         if let Err(refused) = handed::to_closure(min_severity, owned) {
             let mut moved = zc_moved_closure_log_t { _this: refused };

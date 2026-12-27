@@ -24,6 +24,8 @@
 //! The counter is per thread, and everything this reads runs on the calling
 //! thread.
 
+use wz_test_panics as _;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::ffi::{c_char, CStr};

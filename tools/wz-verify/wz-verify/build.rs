@@ -92,6 +92,7 @@ fn digests(manifest: &Path) -> (BTreeMap<String, (String, usize)>, String) {
 fn main() {
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("set by cargo"));
     let dir = manifest.join("src").join("gates");
+    println!("cargo:rerun-if-changed={}", dir.display());
     let mut gates: Vec<(String, PathBuf)> = std::fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
         .map(|entry| entry.expect("a directory entry").path())

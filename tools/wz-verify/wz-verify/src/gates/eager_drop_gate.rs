@@ -48,6 +48,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use serde::{Deserialize, Serialize};
 use syn::visit::{self, Visit};
 
 use crate::gate::{Context, Gate, Origin, Reads, Report};
@@ -92,7 +93,7 @@ const MIN_CALLS: usize = 4000;
 const MIN_HOLDERS: usize = 750;
 
 /// A segment of the scope a node lies in: an inline module, or the body of a function.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Seg {
     Mod(String),
     Fn(String),
@@ -106,8 +107,7 @@ struct Site<'s> {
 }
 
 /// A source file: its path, the crate its module tree belongs to (`Crates`) and its module in that
-/// tree. Its syntax is read twice, once for what it declares and once for its calls, and held
-/// for neither: the workspace's syntax at once is gigabytes.
+/// tree.
 struct Unit {
     path: String,
     group: String,
@@ -120,8 +120,36 @@ enum Parsed {
     Block(syn::Block),
 }
 
+/// What one file gives, read by itself: what it declares, and each eager call with what its argument
+/// names. A type is known to be a holder only once every file is read.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Items {
+    defs: Vec<Def>,
+    impls: Vec<Impl>,
+    uses: Vec<Use>,
+    calls: usize,
+    eager: Vec<Eager>,
+}
+
+/// An eager call whose argument may build a holder.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Eager {
+    scope: Vec<Seg>,
+    /// The scope of the `impl` around it and the type that names.
+    own: Option<(Vec<Seg>, Vec<String>)>,
+    line: usize,
+    method: String,
+    /// Each path a value of the argument is written by, and whether it is called.
+    names: BTreeSet<(Vec<String>, bool)>,
+    /// Whether an unsafe block is in it.
+    raw: bool,
+}
+
 /// A type the sources declare.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct Def {
+    /// The file it is in, which no file knows of itself.
+    #[serde(skip)]
     unit: usize,
     scope: Vec<Seg>,
     name: String,
@@ -130,7 +158,9 @@ struct Def {
 }
 
 /// What an `impl` block says, of a type it names.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct Impl {
+    #[serde(skip)]
     unit: usize,
     scope: Vec<Seg>,
     self_ty: Vec<String>,
@@ -140,7 +170,9 @@ struct Impl {
 }
 
 /// A `use` of a file: the name it binds (None for a glob) and the path.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct Use {
+    #[serde(skip)]
     unit: usize,
     scope: Vec<Seg>,
     alias: Option<String>,
@@ -372,19 +404,20 @@ fn owned_paths(ty: &syn::Type, out: &mut Vec<Vec<String>>) {
     Paths(out).visit_type(ty);
 }
 
-/// The first pass: what each unit declares, and where.
-struct Collect<'i> {
-    unit: usize,
+/// The walk of one file.
+struct Walk {
     scope: Vec<Seg>,
-    defs: &'i mut Vec<Def>,
-    impls: &'i mut Vec<Impl>,
-    uses: &'i mut Vec<Use>,
+    /// The `impl` blocks around the node: their scope and the type they name.
+    own: Vec<(Vec<Seg>, Vec<String>)>,
+    /// Whether the text writes an eager call at all.
+    asks: bool,
+    items: Items,
 }
 
-impl Collect<'_> {
+impl Walk {
     fn def(&mut self, ident: &syn::Ident, variants: BTreeSet<String>) {
-        self.defs.push(Def {
-            unit: self.unit,
+        self.items.defs.push(Def {
+            unit: 0,
             scope: self.scope.clone(),
             name: ident.to_string(),
             line: ident.span().start().line,
@@ -393,7 +426,7 @@ impl Collect<'_> {
     }
 }
 
-impl<'ast> Visit<'ast> for Collect<'_> {
+impl<'ast> Visit<'ast> for Walk {
     fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
         self.scope.push(Seg::Mod(node.ident.to_string()));
         visit::visit_item_mod(self, node);
@@ -435,7 +468,8 @@ impl<'ast> Visit<'ast> for Collect<'_> {
     }
 
     fn visit_item_impl(&mut self, node: &'ast syn::ItemImpl) {
-        if let Some(path) = type_path(&node.self_ty) {
+        let named = type_path(&node.self_ty).map(idents);
+        if let Some(self_ty) = &named {
             let drop = node.trait_.as_ref().is_some_and(|(bang, trait_, _)| {
                 bang.is_none() && trait_.segments.last().is_some_and(|s| s.ident == "Drop")
             });
@@ -453,28 +487,56 @@ impl<'ast> Visit<'ast> for Collect<'_> {
                     _ => None,
                 })
                 .collect();
-            self.impls.push(Impl {
-                unit: self.unit,
+            self.items.impls.push(Impl {
+                unit: 0,
                 scope: self.scope.clone(),
-                self_ty: idents(path),
+                self_ty: self_ty.clone(),
                 drop,
                 fns,
             });
+            self.own.push((self.scope.clone(), self_ty.clone()));
         }
         visit::visit_item_impl(self, node);
+        if named.is_some() {
+            self.own.pop();
+        }
     }
 
     fn visit_item_use(&mut self, node: &'ast syn::ItemUse) {
         let mut found = Vec::new();
         use_paths(&node.tree, &mut Vec::new(), &mut found);
         for (alias, path) in found {
-            self.uses.push(Use {
-                unit: self.unit,
+            self.items.uses.push(Use {
+                unit: 0,
                 scope: self.scope.clone(),
                 alias,
                 path,
             });
         }
+    }
+
+    fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
+        let method = node.method.to_string();
+        let arg = EAGER
+            .iter()
+            .find(|(name, _)| self.asks && *name == method)
+            .and_then(|(_, at)| node.args.iter().nth(*at));
+        if let Some(arg) = arg {
+            self.items.calls += 1;
+            let mut builds = Builds::default();
+            builds.visit_expr(arg);
+            if builds.raw || !builds.names.is_empty() {
+                self.items.eager.push(Eager {
+                    scope: self.scope.clone(),
+                    own: self.own.last().cloned(),
+                    line: node.method.span().start().line,
+                    method,
+                    names: builds.names,
+                    raw: builds.raw,
+                });
+            }
+        }
+        visit::visit_expr_method_call(self, node);
     }
 }
 
@@ -753,124 +815,56 @@ impl Index {
         });
         returns_own.then_some(ty)
     }
-}
 
-/// The second pass: each eager call, and what its argument builds.
-struct Sites<'i> {
-    index: &'i Index,
-    unit: usize,
-    scope: Vec<Seg>,
-    /// The `impl` blocks around the node: their scope and the type they name.
-    own: Vec<(Vec<Seg>, Vec<String>)>,
-    calls: usize,
-    found: Vec<Finding>,
-}
-
-impl<'ast> Visit<'ast> for Sites<'_> {
-    fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
-        self.scope.push(Seg::Mod(node.ident.to_string()));
-        visit::visit_item_mod(self, node);
-        self.scope.pop();
-    }
-
-    fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
-        self.scope.push(Seg::Fn(node.sig.ident.to_string()));
-        visit::visit_item_fn(self, node);
-        self.scope.pop();
-    }
-
-    fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
-        self.scope.push(Seg::Fn(node.sig.ident.to_string()));
-        visit::visit_impl_item_fn(self, node);
-        self.scope.pop();
-    }
-
-    fn visit_trait_item_fn(&mut self, node: &'ast syn::TraitItemFn) {
-        self.scope.push(Seg::Fn(node.sig.ident.to_string()));
-        visit::visit_trait_item_fn(self, node);
-        self.scope.pop();
-    }
-
-    fn visit_item_impl(&mut self, node: &'ast syn::ItemImpl) {
-        let named = type_path(&node.self_ty).map(idents);
-        if let Some(ty) = &named {
-            self.own.push((self.scope.clone(), ty.clone()));
-        }
-        visit::visit_item_impl(self, node);
-        if named.is_some() {
-            self.own.pop();
-        }
-    }
-
-    fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
-        let method = node.method.to_string();
-        if let Some(arg) = EAGER
+    /// A finding for each holder `call` of the file `unit` builds, and one for an unsafe block.
+    fn findings(&self, unit: usize, call: &Eager) -> Vec<Finding> {
+        let site = Site {
+            unit,
+            scope: &call.scope,
+        };
+        let own = call
+            .own
+            .as_ref()
+            .map(|(scope, ty)| (Site { unit, scope }, ty.as_slice()));
+        let holders = call
+            .names
             .iter()
-            .find(|(name, _)| *name == method)
-            .and_then(|(_, at)| node.args.iter().nth(*at))
-        {
-            self.calls += 1;
-            let own = self.own.last();
-            let mut builds = Builds {
-                index: self.index,
-                site: Site {
-                    unit: self.unit,
-                    scope: &self.scope,
-                },
-                own: own.map(|(scope, ty)| {
-                    (
-                        Site {
-                            unit: self.unit,
-                            scope,
-                        },
-                        ty.as_slice(),
-                    )
-                }),
-                found: BTreeSet::new(),
-            };
-            builds.visit_expr(arg);
-            let line = node.method.span().start().line;
-            for built in builds.found {
-                let builds = built.map(|def| {
-                    let d = &self.index.defs[def];
-                    (
-                        d.name.clone(),
-                        self.index.units[d.unit].path.clone(),
-                        d.line,
-                    )
-                });
-                self.found.push(Finding {
-                    path: self.index.units[self.unit].path.clone(),
-                    line,
-                    method: method.clone(),
-                    builds,
-                });
-            }
-        }
-        visit::visit_expr_method_call(self, node);
+            .filter_map(|(path, called)| self.built(site, path, own, *called))
+            .filter(|def| self.needs_drop(*def))
+            .map(|def| {
+                let def = &self.defs[def];
+                let at = self.units[def.unit].path.clone();
+                Some((def.name.clone(), at, def.line))
+            });
+        call.raw
+            .then_some(None)
+            .into_iter()
+            .chain(holders)
+            .map(|builds| Finding {
+                path: self.units[unit].path.clone(),
+                line: call.line,
+                method: call.method.clone(),
+                builds,
+            })
+            .collect()
     }
 }
 
-/// What an argument builds of a type that needs a drop, outside the closures in it: each type,
-/// and None for an unsafe block.
-struct Builds<'i, 's> {
-    index: &'i Index,
-    site: Site<'s>,
-    own: Option<(Site<'s>, &'s [String])>,
-    found: BTreeSet<Option<usize>>,
+/// What an argument may build, outside the closures in it: each path a value is written by, and
+/// whether an unsafe block is among them.
+#[derive(Default)]
+struct Builds {
+    names: BTreeSet<(Vec<String>, bool)>,
+    raw: bool,
 }
 
-impl Builds<'_, '_> {
+impl Builds {
     fn note(&mut self, path: &syn::Path, call: bool) {
-        if let Some(def) = self.index.built(self.site, &idents(path), self.own, call) {
-            if self.index.needs_drop(def) {
-                self.found.insert(Some(def));
-            }
-        }
+        self.names.insert((idents(path), call));
     }
 }
 
-impl<'ast> Visit<'ast> for Builds<'_, '_> {
+impl<'ast> Visit<'ast> for Builds {
     // What a closure or an async block builds is built only when it runs.
     fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
     fn visit_expr_async(&mut self, _: &'ast syn::ExprAsync) {}
@@ -878,7 +872,7 @@ impl<'ast> Visit<'ast> for Builds<'_, '_> {
     fn visit_item(&mut self, _: &'ast syn::Item) {}
 
     fn visit_expr_unsafe(&mut self, _: &'ast syn::ExprUnsafe) {
-        self.found.insert(None);
+        self.raw = true;
     }
 
     fn visit_expr_struct(&mut self, node: &'ast syn::ExprStruct) {
@@ -921,107 +915,98 @@ fn parse(text: &str) -> Result<Parsed, String> {
     }
 }
 
-/// Every eager call of `sources` (each path and text) whose argument builds a holder, the crates
-/// read from `manifests` (each manifest's directory and text).
-pub fn scan(sources: &[(String, String)], manifests: &[(String, String)]) -> Scan {
+impl Items {
+    /// What a file of `text` gives; the error says where the grammar does not read it.
+    fn of(text: &str) -> Result<Items, String> {
+        let mut walk = Walk {
+            scope: Vec::new(),
+            own: Vec::new(),
+            asks: EAGER
+                .iter()
+                .any(|(name, _)| text.contains(&format!(".{name}("))),
+            items: Items::default(),
+        };
+        let parsed = parse(text).map(|syntax| match &syntax {
+            Parsed::File(file) => walk.visit_file(file),
+            Parsed::Block(block) => walk.visit_block(block),
+        });
+        // The spans of a syntax that is gone are held by the thread until it is told.
+        proc_macro2::extra::invalidate_current_thread_spans();
+        parsed.map(|()| walk.items)
+    }
+}
+
+/// Every eager call of `sources` (each path and what its file gives) whose argument builds a holder,
+/// the crates read from `manifests` (each manifest's directory and text).
+pub fn scan(sources: Vec<(String, Result<Items, String>)>, manifests: &[(String, String)]) -> Scan {
     let crates = Crates::of(manifests);
     let all: BTreeSet<String> = sources.iter().map(|(path, _)| path.clone()).collect();
     let mut found = Scan::default();
-    let (mut units, mut read) = (Vec::new(), Vec::new());
+    let (mut units, mut calls) = (Vec::new(), Vec::new());
     let (mut defs, mut impls, mut uses) = (Vec::new(), Vec::new(), Vec::new());
-    for (path, text) in sources {
-        let parsed = parse(text);
-        match &parsed {
-            Ok(syntax) => {
-                let mut collect = Collect {
-                    unit: units.len(),
-                    scope: Vec::new(),
-                    defs: &mut defs,
-                    impls: &mut impls,
-                    uses: &mut uses,
-                };
-                match syntax {
-                    Parsed::File(file) => collect.visit_file(file),
-                    Parsed::Block(block) => collect.visit_block(block),
-                }
-                let (group, module) = crates.place(path, &all);
-                units.push(Unit {
-                    path: path.clone(),
-                    group,
-                    module,
-                });
-                read.push(text);
+    for (path, items) in sources {
+        let items = match items {
+            Ok(items) => items,
+            Err(why) => {
+                found.unread.push(format!("{path}: {why}"));
+                continue;
             }
-            Err(why) => found.unread.push(format!("{path}: {why}")),
-        }
-        drop(parsed);
-        proc_macro2::extra::invalidate_current_thread_spans();
+        };
+        let unit = units.len();
+        defs.extend(items.defs.into_iter().map(|def| Def { unit, ..def }));
+        impls.extend(items.impls.into_iter().map(|imp| Impl { unit, ..imp }));
+        uses.extend(items.uses.into_iter().map(|one| Use { unit, ..one }));
+        found.calls += items.calls;
+        calls.push(items.eager);
+        let (group, module) = crates.place(&path, &all);
+        units.push(Unit {
+            path,
+            group,
+            module,
+        });
     }
     found.files = units.len();
     let index = Index::new(units, crates, defs, impls, uses);
     found.holders = (0..index.defs.len())
         .filter(|def| index.needs_drop(*def))
         .count();
-    for (unit, text) in read.into_iter().enumerate() {
-        if !EAGER
-            .iter()
-            .any(|(name, _)| text.contains(&format!(".{name}(")))
-        {
-            continue;
+    for (unit, eager) in calls.iter().enumerate() {
+        for call in eager {
+            found.findings.extend(index.findings(unit, call));
         }
-        let Ok(syntax) = parse(text) else { continue };
-        let mut sites = Sites {
-            index: &index,
-            unit,
-            scope: Vec::new(),
-            own: Vec::new(),
-            calls: 0,
-            found: Vec::new(),
-        };
-        match &syntax {
-            Parsed::File(file) => sites.visit_file(file),
-            Parsed::Block(block) => sites.visit_block(block),
-        }
-        found.calls += sites.calls;
-        found.findings.extend(sites.found);
-        drop(syntax);
-        proc_macro2::extra::invalidate_current_thread_spans();
     }
     found.findings.sort();
     found.findings.dedup();
     found
 }
 
-/// The manifests and Rust sources of the tree under `SOURCES`.
-type Tree = (Vec<(String, String)>, Vec<(String, String)>);
+/// What each Rust source of the tree under `SOURCES` gives, and its manifests.
+type Tree = (Vec<(String, Result<Items, String>)>, Vec<(String, String)>);
 
 /// The sources and manifests of the tree, under `SOURCES`.
 fn read_tree(cx: &Context) -> Result<Tree, String> {
     let corpus = cx.corpus().map_err(|e| e.to_string())?;
     let (mut sources, mut manifests) = (Vec::new(), Vec::new());
     for dir in SOURCES {
-        for path in corpus.under(dir) {
-            let is_manifest = path.ends_with("/Cargo.toml");
-            if !path.ends_with(".rs") && !is_manifest {
+        let named = [format!("{dir}/**/*.rs"), format!("{dir}/**/Cargo.toml")];
+        for (path, _) in corpus.entries_in(&named) {
+            if path.ends_with(".rs") {
+                sources.push(path.clone());
                 continue;
             }
             let text = corpus
-                .text(&path)
+                .text(path)
                 .map_err(|e| format!("{path}: {e}"))?
-                .ok_or_else(|| format!("{path}: not a file of the tree"))?
-                .to_string();
-            if is_manifest {
-                let dir = path
-                    .strip_suffix("/Cargo.toml")
-                    .unwrap_or(&path)
-                    .to_string();
-                manifests.push((dir, text));
-            } else {
-                sources.push((path, text));
-            }
+                .ok_or_else(|| format!("{path}: not a file of the tree"))?;
+            let dir = path.strip_suffix("/Cargo.toml").unwrap_or(path);
+            manifests.push((dir.to_string(), text.to_string()));
         }
     }
-    Ok((sources, manifests))
+    let given = cx.of_files(GATE.name(), &sources, |file| {
+        let text = file.text().map_err(|e| e.to_string())?;
+        Items::of(text)
+    })?;
+    Ok((sources.into_iter().zip(given).collect(), manifests))
 }
 
 /// The gate.
@@ -1052,7 +1037,7 @@ impl Gate for EagerDrop {
             Ok(read) => read,
             Err(message) => return Report::refused(format!("eager-drop FAIL: {message}")),
         };
-        let found = scan(&sources, &manifests);
+        let found = scan(sources, &manifests);
         let mut report = Report::default();
         report.out(format!(
             "eager-drop: {} file(s), {} eager call(s), {} type(s) whose drop gives back what they hold",
@@ -1253,7 +1238,8 @@ fn selftest_failures() -> Vec<String> {
             None => sources.push((path.to_string(), text.to_string())),
         }
     }
-    let found = scan(&sources, &manifests);
+    let read = |(path, text): &(String, String)| (path.clone(), Items::of(text));
+    let found = scan(sources.iter().map(read).collect(), &manifests);
     let got: BTreeSet<(String, usize, String)> = found
         .findings
         .iter()
@@ -1295,20 +1281,12 @@ fn selftest_failures() -> Vec<String> {
     }
     // Red when a file that is not one of items is not read as the statements an include! takes,
     // or one of neither is passed over.
-    let fragment = scan(
-        &[(
-            "crates/a/src/part.rs".to_string(),
-            "let x = 1;\nx + 1".to_string(),
-        )],
-        &[],
-    );
+    let alone = |text: &str| scan(vec![("crates/a/src/part.rs".into(), Items::of(text))], &[]);
+    let fragment = alone("let x = 1;\nx + 1");
     if !fragment.unread.is_empty() || fragment.files != 1 {
         failures.push("selftest FAIL: a file of statements is not read".to_string());
     }
-    let broken = scan(
-        &[("crates/a/src/bad.rs".to_string(), "fn (".to_string())],
-        &[],
-    );
+    let broken = alone("fn (");
     if broken.unread.len() != 1 {
         failures.push("selftest FAIL: a file the grammar refuses is not said unread".to_string());
     }
@@ -1344,4 +1322,37 @@ fn selftest_failures() -> Vec<String> {
         }
     }
     failures
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eager_drop_gate_finds_what_its_fixture_says() {
+        assert_eq!(selftest_failures(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn eager_drop_gate_reads_back_what_a_file_gives_as_it_was_kept() {
+        let unsafe_too = "fn f(c: bool) { let _ = c.then_some(unsafe { made() }); }\n";
+        for (path, text) in FIXTURE.iter().chain([&("f.rs", unsafe_too)]) {
+            if !path.ends_with(".rs") {
+                continue;
+            }
+            let given = Items::of(text);
+            assert!(given.is_ok(), "{path}");
+            // Red when a part of it is not kept, or is read back as another.
+            let kept = serde_json::to_string(&given).unwrap();
+            let told: Result<Items, String> = serde_json::from_str(&kept).unwrap();
+            assert_eq!(told, given, "{path}");
+        }
+        let refused = Items::of("fn (");
+        let kept = serde_json::to_string(&refused).unwrap();
+        // Red when a file the grammar refuses is told as one that gives nothing.
+        assert!(serde_json::from_str::<Result<Items, String>>(&kept)
+            .unwrap()
+            .is_err());
+        assert!(refused.is_err());
+    }
 }

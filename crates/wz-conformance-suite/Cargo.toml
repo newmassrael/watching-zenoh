@@ -37,8 +37,12 @@ sha2 = "0.10"
 toml = "0.9.6"
 
 [dev-dependencies]
+# The words SCE's TTCN-3 export reserves, asked of the export. The package is named by itself and
+# not by the crate of it that holds them, which SCE may move. A build of the suite links none of it.
+sce-build = { path = "../../vendor/sce/sce-build", default-features = false }
 # The files of the checkout the tests read at run time, each named by its tree path.
 wz-codegen-build = { path = "../wz-codegen-build" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

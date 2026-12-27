@@ -1,0 +1,16 @@
+title = "a record on another key is compared with the Push kept once less, and a stretch ends at another body's header"
+design = "docs/size/steps/turn-work.md"
+section = "9.9"
+status = "branch"
+branch = "st-rx3-17-1226"
+change = "I1226e84f5d675ed181921ecbf9732637d6dd0746"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "st-rx"
+# For the six cells of keys in turn the default form of one thread loses by 297 to 681 instructions a turn. No image named here names push-runs.
+estimate = [0, 0]
+deletes = [
+    "FrameRepeat::turned, the second reading of a record's header in a stretch, and the length of the front it was told by",
+    "the compare of a Push's extensions where it has none",
+]
+after = ["ST-RX3-15b"]

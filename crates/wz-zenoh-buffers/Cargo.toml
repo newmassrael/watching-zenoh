@@ -51,6 +51,7 @@ zenoh-collections = { path = "../wz-zenoh-collections", default-features = false
 
 [dev-dependencies]
 rand = { version = "0.8.5", default-features = false, features = ["std", "std_rng"] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

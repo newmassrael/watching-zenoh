@@ -603,7 +603,7 @@ impl<E: FanCanceller> ReachEngine<E> {
     /// engine's row: nothing of the engine is kept standing, and a link that ends past the
     /// session's close reaches nothing.
     pub(crate) fn canceller(self) -> Canceller {
-        Canceller::Engine {
+        Canceller {
             at: self.at,
             ends: Self::fan_ended,
         }
@@ -681,23 +681,28 @@ impl RowClaim {
         ROWS_TAKEN_HERE.with(core::cell::Cell::get)
     }
 
+    /// The reach of the engine the row is filled with ([`Self::fill`]), which reaches nothing until
+    /// then: no other open moves the row's generation while it is claimed.
+    pub(crate) fn reach<E>(&self) -> ReachEngine<E> {
+        ReachEngine::named(EngineAt {
+            row: self.row.at(),
+            generation: generation(self.row.mark()),
+        })
+    }
+
     /// Put `engine` in the row and answer the reach of it there.
     ///
     /// # Safety
     /// `engine` is what `Shared::as_ptr` answers of a holder of a `Shared<E>`, and its place
     /// stands until [`ReachEngine::clear`] is called on the reach answered.
     pub(crate) unsafe fn fill<E: Send + Sync>(self, engine: NonNull<E>) -> ReachEngine<E> {
-        let row = self.row;
+        let (row, reach) = (self.row, self.reach());
         core::mem::forget(self);
         ROWS_LOCK.with(|locked| {
-            let mark = row.mark() & !CLAIMED;
-            row.set_mark(mark);
+            row.set_mark(row.mark() & !CLAIMED);
             row.engine.set(locked, Some(engine.cast::<()>()));
-            ReachEngine::named(EngineAt {
-                row: row.at(),
-                generation: generation(mark),
-            })
-        })
+        });
+        reach
     }
 }
 
@@ -756,6 +761,25 @@ mod tests {
         drop(reached);
         assert_eq!(Shared::holders(&held), 1, "given back with the reach");
         reach.clear();
+    }
+
+    /// The reach a claim answers is the one its row is filled with: it reaches nothing until the row
+    /// is filled, and the engine put there from then on. Turned red by a claim that names another
+    /// generation than the row takes.
+    #[test]
+    fn a_claims_reach_is_the_engine_its_row_is_filled_with() {
+        static TABLE: EngineRows<1, false> = EngineRows::new();
+        let held = engine();
+        let claim = TABLE.claim().expect("the one row");
+        let ahead: ReachEngine<u32> = claim.reach();
+        assert!(ahead.reach().is_none(), "nothing in the row yet");
+        // SAFETY: cleared below, before its engine goes.
+        let filled = unsafe { claim.fill(Shared::as_ptr(&held)) };
+        let reached = ahead.reach().expect("the engine put in the row");
+        assert!(Shared::ptr_eq(&reached, &held));
+        drop(reached);
+        filled.clear();
+        assert!(ahead.reach().is_none(), "and gone with it");
     }
 
     /// On the fixed policy the table's rows are the one bound: with every row holding an open

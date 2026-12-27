@@ -64,8 +64,8 @@ pub struct zext_session_memory_t {
     pub enforced: bool,
     pub reserved: [u8; 6],
     /// The bytes of `total_bytes` the session has committed: all of them but the rows of its tables
-    /// past the count its open guaranteed that it has not reached yet (`commit-rows`). 0 when
-    /// `bounded` is false.
+    /// past the count its open guaranteed that it has not reached yet (`commit-rows`), and on Windows
+    /// the bytes of its keys that no key has reached. 0 when `bounded` is false.
     pub committed_bytes: usize,
 }
 

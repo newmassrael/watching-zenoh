@@ -13,7 +13,7 @@ use core::marker::PhantomData;
 use core::ops::Deref;
 use core::ptr::{self, NonNull};
 
-use wz_own::{CountLayout, Owed, RetiresFirst};
+use wz_own::{CountLayout, Owed, RetiresFirst, ONE_THREAD_LETS_GO};
 
 /// A count of the holders of something, and what the last of them does when it lets go: the
 /// ownership kernel's (`wz_own::DynCount`), taken and given back only by the holders below.
@@ -248,6 +248,18 @@ impl<T> Shared<T> {
         unsafe { claim.written() }
     }
 
+    /// Count the holder promised of this value ([`SharedClaim::promise`]) from here on, in place of
+    /// this one, which goes: the value is written.
+    ///
+    /// # Safety
+    /// `this` is what [`SharedClaim::written`] answered of the claim the promise was made of, and is
+    /// handed here once, with no other holder taken of it.
+    pub unsafe fn keep_promise(this: Self) {
+        let value = this.0.into_raw();
+        // SAFETY: the caller's: the count was held back by the promise and begins once, here.
+        unsafe { HeldAt::<T>::count(value).as_ref().begin() };
+    }
+
     /// The count this value is held by: what a holder that keeps only a pointer to it takes a
     /// count of ([`KeptHold::another_of`]) and gives one back by ([`KeptHold::of`]).
     pub fn kept(this: &Self) -> NonNull<Kept> {
@@ -368,9 +380,26 @@ impl<T: RetiresFirst> Shared<T> {
         let value = unsafe { kept.cast::<u8>().add(Self::VALUE_AT) }.cast::<T>();
         // SAFETY: the value is whole; with no holder left nothing reaches it but its children's
         // `Under`s, which read it shared too, so no unique reference to it stands while they read.
-        unsafe { value.as_ref() }.retire_children();
+        let parent = unsafe { value.as_ref() };
+        parent.retire_children();
+        if parent.stands_on() {
+            return;
+        }
         // SAFETY: the caller's, as `Self::last_placed`'s; no child is left to read the value.
         unsafe { end_placed(kept, Self::VALUE_AT, Self::DROP) }
+    }
+
+    /// End the value at `value`, which stood on past its last holder ([`RetiresFirst::stands_on`]):
+    /// it is dropped where it lies and the count of the memory it held is given back, as its last
+    /// holder would have.
+    ///
+    /// # Safety
+    /// `value` is what [`Self::as_ptr`] answered of a holder of a value
+    /// [`SharedClaim::placed_retiring_first`] wrote, whose last holder let go and left it standing;
+    /// nothing reads it any more, and it is ended once.
+    pub unsafe fn end_stood(value: NonNull<T>) {
+        // SAFETY: the caller's: the value lies in a `Held<T>` which no holder is left of.
+        unsafe { end_placed(Self::held_of(value).cast(), Self::VALUE_AT, Self::DROP) }
     }
 }
 
@@ -478,6 +507,26 @@ impl<T> SharedClaim<T> {
         // value's last holder may run on any thread, which `Owed` allows only where `T` is sent.
         Shared(unsafe { Owed::from_raw(value) })
     }
+
+    /// The first holder of the value this claim is of, handed out before the value is written: for
+    /// an owner whose own place is written with the claim's and whose value is made later. The value
+    /// has no holder until [`Shared::keep_promise`], so a holder taken while one is left
+    /// ([`Shared::retain_live`], [`SharedWeak::upgrade`]) is refused until then.
+    ///
+    /// # Safety
+    /// Called once, of a claim of a place in counted memory, whose weak holders hold that memory and
+    /// may be taken of the holder at once. The holder is not cloned, dropped or read through until
+    /// the holder [`Self::written`] answers of this claim is handed to [`Shared::keep_promise`];
+    /// only the address it names ([`Shared::as_ptr`]) is read.
+    pub unsafe fn promise(&self) -> Shared<T> {
+        let value = self.value();
+        // SAFETY: the claim's head is written and its count is as it was made, of the holder made
+        // here, which the caller keeps from any use until the count begins.
+        unsafe { HeldAt::<T>::count(value).as_ref().hold_back() };
+        // SAFETY: the one count the head is of is this holder's; `Self::written`'s holder is taken
+        // back by `Shared::keep_promise` and gives none back.
+        Shared(unsafe { Owed::from_raw(value) })
+    }
 }
 
 impl<T: RetiresFirst> SharedClaim<T> {
@@ -570,6 +619,29 @@ impl<T> SharedWeak<T> {
         // SAFETY: the value's place stands while this holds the count `WeakAt` names: the
         // memory it is placed in, or the value itself.
         unsafe { Shared::retain_live(self.0.at()) }
+    }
+
+    /// What `read` reads of the value while a holder of it is left; `None` once its last holder let
+    /// go. No count is taken for it in a build of one thread, where nothing but `read` runs while it
+    /// reads ([`ONE_THREAD_LETS_GO`]); elsewhere the value is held for as long, as another thread may
+    /// let go of its last holder at any time.
+    ///
+    /// # Safety
+    /// `read` lets go of no holder of the value, and runs nothing that may: no call of the program's.
+    #[inline(always)]
+    pub unsafe fn read<R>(&self, read: impl FnOnce(&T) -> R) -> Option<R> {
+        if !ONE_THREAD_LETS_GO {
+            return self.upgrade().map(|held| read(&held));
+        }
+        let value = self.0.at();
+        // SAFETY: the value's place stands while this holds the count `WeakAt` names, its count of
+        // holders with it.
+        if unsafe { HeldAt::<T>::count(value).as_ref() }.holders() == 0 {
+            return None;
+        }
+        // SAFETY: a holder is left, on the one thread there is, which lets go of none while it
+        // reads (the caller's), so the value stands whole for the read.
+        Some(read(unsafe { value.as_ref() }))
     }
 
     /// Where the value lies, whether or not it is still held.
@@ -903,6 +975,39 @@ mod tests {
         assert_eq!(drops.get(), 1, "dropped once, by the last");
     }
 
+    /// A holder promised before its value is made is the value's one holder once it is: no holder is
+    /// taken of the value before, by its place or by a weak holder, and the promised one drops it.
+    /// Turned red by a promise that leaves the claim's count standing (`SharedClaim::promise`), or a
+    /// kept promise that counts both holders (the value is never dropped).
+    #[test]
+    fn a_promised_holder_is_the_one_holder_of_its_value_once_it_is_made() {
+        let drops = Cell::new(0);
+        let mut room = MaybeUninit::<[u64; 16]>::uninit();
+        let (memory, hold) = memory_of(given_back_unseen);
+        // SAFETY: as in `a_placed_value_keeps_its_memory_until_its_last_holder`.
+        let claim =
+            unsafe { SharedClaim::<Counted<'_>>::placed(NonNull::from(&mut room).cast(), &hold) };
+        // SAFETY: promised once, and the holder is used below only once the promise is kept.
+        let promised = unsafe { claim.promise() };
+        let weak = Shared::downgrade(&promised);
+        assert!(weak.upgrade().is_none(), "nothing to hold yet");
+        // SAFETY: the room stands for the whole test, and the value's head lies in it.
+        assert!(unsafe { Shared::retain_live(Shared::as_ptr(&promised)) }.is_none());
+        // SAFETY: the claim's place, written whole once.
+        unsafe { claim.value().as_ptr().write(Counted(&drops)) };
+        // SAFETY: written whole just above, and the promise made of the claim is kept once.
+        unsafe { Shared::keep_promise(claim.written()) };
+        assert_eq!(Shared::holders(&promised), 1, "the promised one alone");
+        drop(weak.upgrade().expect("CONTROL: a holder is left"));
+        assert_eq!(drops.get(), 0);
+        drop(promised);
+        assert_eq!(drops.get(), 1, "dropped once, by the promised holder");
+        assert!(weak.upgrade().is_none());
+        drop((weak, hold));
+        // SAFETY: the count gave its place up; the box is taken back once, here.
+        drop(unsafe { Box::from_raw(memory.as_ptr()) });
+    }
+
     /// Counted in `NOTED_DROPS` when dropped, whatever bytes it lies in: it has none.
     struct Noted;
 
@@ -1126,6 +1231,53 @@ mod tests {
         drop(unsafe { Box::from_raw(memory.as_ptr()) });
     }
 
+    /// A value of its last holder's that says it stands on is left where it lies once its children
+    /// retired, its memory held and no reach of it taken, and is dropped once by the end asked of it
+    /// (`Shared::end_stood`), which gives the memory back. Turned red by a last run that drops the
+    /// value whatever it says, or by an end that keeps the count of the memory.
+    #[test]
+    fn a_value_that_stands_on_past_its_last_holder_is_ended_once_where_it_lies() {
+        struct Stands<'a>(&'a RefCell<Vec<&'static str>>);
+        impl RetiresFirst for Stands<'_> {
+            fn retire_children(&self) {
+                self.0.borrow_mut().push("retired");
+            }
+
+            fn stands_on(&self) -> bool {
+                true
+            }
+        }
+        impl Drop for Stands<'_> {
+            fn drop(&mut self) {
+                self.0.borrow_mut().push("dropped");
+            }
+        }
+
+        let ends = RefCell::new(Vec::new());
+        let mut room = MaybeUninit::<[u64; 16]>::uninit();
+        assert!(Shared::<Stands<'_>>::layout().size() <= core::mem::size_of_val(&room));
+        let (memory, hold) = memory_of(given_back_unseen);
+        // SAFETY: as in `a_placed_value_keeps_its_memory_until_its_last_holder`.
+        let held = unsafe {
+            Shared::placed_retiring_first(NonNull::from(&mut room).cast(), Stands(&ends), &hold)
+        };
+        let at = Shared::as_ptr(&held);
+        drop(held);
+        assert_eq!(*ends.borrow(), ["retired"], "left where it lies");
+        // SAFETY: the memory's count stands: the test's own hold of it is dropped last.
+        let holders = || unsafe { memory.as_ref() }.holders();
+        assert_eq!(holders(), 2, "its memory is held");
+        // SAFETY: the value's place stands, as above.
+        assert!(unsafe { Shared::retain_live(at) }.is_none(), "no reach");
+        // SAFETY: the value stood on past its last holder, and is ended once, here.
+        unsafe { Shared::end_stood(at) };
+        assert_eq!(*ends.borrow(), ["retired", "dropped"]);
+        assert_eq!(holders(), 1, "its memory given back");
+        drop(hold);
+        // SAFETY: the count gave its place up; the box is taken back once, here.
+        drop(unsafe { Box::from_raw(memory.as_ptr()) });
+    }
+
     /// A value claimed in a field of its owner to retire its children first, the engine's way into
     /// its image, retires them as one placed whole does. Turned red by `in_place_retiring_first`
     /// claiming the place with the plain last run (the child is dropped after the parent).
@@ -1317,8 +1469,13 @@ mod tests {
         let held = weak.upgrade().expect("a holder is left");
         assert!(Shared::ptr_eq(&held, &value));
         drop(held);
+        // SAFETY: the read lets go of no holder.
+        let drops_read = || unsafe { weak.read(|counted| counted.0.get()) };
+        assert_eq!(drops_read(), Some(0), "read while a holder is left");
+        assert_eq!(Shared::holders(&value), 1, "a read leaves no count behind");
         drop(value);
         assert_eq!(drops.get(), 1, "the last holder dropped the value");
+        assert_eq!(drops_read(), None, "a dropped value is not read again");
         assert!(
             weak.upgrade().is_none(),
             "a dropped value is not held again"

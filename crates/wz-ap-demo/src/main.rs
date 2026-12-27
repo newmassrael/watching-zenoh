@@ -84,6 +84,9 @@
 //   consumes it directly; see that module's doc for the full
 //   read/write-split rationale.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::env;
 use std::process::ExitCode;
 
@@ -106,6 +109,7 @@ mod coop_mesh;
 #[cfg(feature = "engine-coop")]
 mod coop_storage_host;
 mod flags;
+mod group_join;
 mod runner;
 mod sessions;
 mod sessions_access;
@@ -634,6 +638,46 @@ fn demo_main() -> ExitCode {
                 return ExitCode::from(2);
             }
         };
+        let material = match crate::coop_demo::mesh_material(rest) {
+            Ok(material) => material,
+            Err(e) => {
+                eprintln!("wz-ap-demo: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let lifecycle = match crate::coop_mesh::MeshLifecycle::from_args(rest) {
+            Ok(lifecycle) => lifecycle,
+            Err(message) => {
+                eprintln!("wz-ap-demo: {message}");
+                return ExitCode::from(2);
+            }
+        };
+        let app = match crate::coop_mesh::MeshAppAsks::from_args(rest) {
+            Ok(app) => app,
+            Err(message) => {
+                eprintln!("wz-ap-demo: {message}");
+                return ExitCode::from(2);
+            }
+        };
+        let asked = match crate::coop_mesh::asked_members(
+            rest,
+            &crate::coop_mesh::NodeAsks {
+                aggregation: &aggregation,
+                #[cfg(feature = "zenoh-config")]
+                south: &south_partition,
+                metadata: metadata.as_ref(),
+                connect_exit,
+                listen_timeout,
+                listen_exit,
+                listen_retry,
+            },
+        ) {
+            Ok(asked) => asked,
+            Err(message) => {
+                eprintln!("wz-ap-demo: {message}");
+                return ExitCode::from(2);
+            }
+        };
         return run_coop_mesh_mode(crate::coop_mesh::CoopMesh {
             listen: crate::args::split_endpoint_list(listen),
             connect: parse_pair(rest, "--connect")
@@ -642,16 +686,16 @@ fn demo_main() -> ExitCode {
             as_client: *as_client,
             zid,
             linkstate,
-            publish: parse_pair(rest, "--publish"),
-            subscribe: parse_pair(rest, "--subscribe"),
-            unsubscribe_after_data: rest.iter().any(|a| a == "--unsubscribe-after-data"),
+            app,
             tuning,
             timestamping,
             connect_phase: crate::coop_demo::ConnectPhase {
                 retry: connect_retry,
                 timeout: connect_timeout,
             },
-            uncarried: crate::coop_mesh::uncarried_flags(rest),
+            material,
+            lifecycle,
+            asked,
         });
     }
     if let Some((peer_listen, as_client)) = mesh_arm {

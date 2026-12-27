@@ -6,6 +6,8 @@
 //! The probe is written for the compilers that build the kernel, GCC and Clang.
 #![cfg(not(windows))]
 
+use wz_test_panics as _;
+
 #[path = "../tick_rate.rs"]
 mod tick_rate;
 

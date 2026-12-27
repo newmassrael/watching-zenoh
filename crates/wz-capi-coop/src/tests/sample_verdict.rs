@@ -146,6 +146,12 @@ fn every_subscriber_of_a_sample_reads_the_one_verdict() {
         );
         assert_eq!(judge.asked.load(Ordering::Relaxed), 2, "judged once each");
         assert_eq!(*plain.lock().unwrap(), vec![None], "a key no judge judges");
+        #[cfg(wz_push_runs)]
+        assert_eq!(
+            listener.takes.repeats.load(Ordering::SeqCst),
+            2,
+            "CONTROL: each Push after the first was known by its bytes, and judged"
+        );
     });
 }
 

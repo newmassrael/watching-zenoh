@@ -11,9 +11,7 @@
 
 use crate::query_mode::{ConsolidationMode, QueryTarget};
 use crate::reply_stage::EncodingParts;
-#[cfg(feature = "alloc")]
-use crate::sample::SourceInfo;
-use crate::sample::{QosLevel, SourceRef};
+use crate::sample::{QosLevel, SourceInfo};
 use crate::wire_key::WireKey;
 use sce_forge_runtime::codec::CodecError;
 
@@ -42,7 +40,7 @@ pub struct QueryParts<'a> {
     /// the zero encoding is no value.
     pub value: Option<(EncodingParts<'a>, &'a [u8])>,
     /// The source the query names.
-    pub source_info: Option<SourceRef<'a>>,
+    pub source_info: Option<&'a SourceInfo>,
     /// The attachment.
     pub attachment: &'a [u8],
     /// The timestamp stack the query starts.
@@ -244,7 +242,7 @@ impl<'a> QueryParts<'a> {
                 .value
                 .as_ref()
                 .map(|(encoding, payload)| (EncodingParts::of(encoding), payload.as_slice())),
-            source_info: meta.source_info.as_ref().map(SourceInfo::view),
+            source_info: meta.source_info.as_ref(),
             attachment: meta.attachment.as_deref().unwrap_or(&[]),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: meta.ts_stack.as_ref(),
@@ -252,43 +250,14 @@ impl<'a> QueryParts<'a> {
     }
 
     /// The parameters as they are sent, in one piece: those stated, followed by the flag when
-    /// [`Self::anyke`] asks for it; none when that is nothing.
-    fn sent_parameters(&self) -> Option<alloc::vec::Vec<u8>> {
-        let suffix = if self.anyke {
-            crate::selector_params::anyke_suffix(self.parameters)
-        } else {
-            &[]
-        };
-        let mut sent =
-            alloc::vec::Vec::with_capacity(self.parameters.len().saturating_add(suffix.len()));
-        sent.extend_from_slice(self.parameters);
-        sent.extend_from_slice(suffix);
-        (!sent.is_empty()).then_some(sent)
-    }
-
-    /// The same query as owned metadata: what the owned builder
-    /// (`request_build::build_request_query_with_meta`) is handed.
-    pub fn metadata(&self) -> crate::metadata::QueryMetadata {
-        crate::metadata::QueryMetadata {
-            target: self.target,
-            consolidation: self.consolidation,
-            attachment: (!self.attachment.is_empty()).then(|| self.attachment.to_vec()),
-            parameters: self.sent_parameters(),
-            source_info: self.source_info.map(SourceRef::to_info),
-            value: self.value.map(|(encoding, payload)| {
-                (
-                    crate::sample::EncodingHint {
-                        packed_id: encoding.packed_id,
-                        schema: encoding.schema.map(<[u8]>::to_vec),
-                    },
-                    payload.to_vec(),
-                )
-            }),
-            timeout_ms: self.timeout_ms,
-            qos: Some(self.qos),
-            #[cfg(feature = "pubsub-ts-stack")]
-            ts_stack: self.ts_stack.cloned(),
+    /// [`Self::anyke`] asks for it; none when that is nothing. Only the two together are copied.
+    pub fn sent_parameters(&self) -> Option<alloc::borrow::Cow<'a, [u8]>> {
+        use alloc::borrow::Cow;
+        if !self.anyke {
+            return (!self.parameters.is_empty()).then_some(Cow::Borrowed(self.parameters));
         }
+        let suffix = crate::selector_params::anyke_suffix(self.parameters);
+        Some(Cow::Owned([self.parameters, suffix].concat()))
     }
 }
 
@@ -317,7 +286,7 @@ pub struct CarriedQuery<'a> {
     /// encoding is none, as zenoh-pico's `.body` predicate reads it.
     pub value: Option<(EncodingParts<'a>, &'a [u8])>,
     /// The source the query names.
-    pub source_info: Option<SourceRef<'a>>,
+    pub source_info: Option<&'a SourceInfo>,
     /// The attachment; none when it is empty.
     pub attachment: Option<&'a [u8]>,
 }
@@ -325,8 +294,7 @@ pub struct CarriedQuery<'a> {
 impl<'a> QueryParts<'a> {
     /// What the Query body carries of this query. `LengthOutOfRange` for what the wire cannot
     /// carry, as the owned builder refuses it: parameters, a value or an attachment past the
-    /// `u32` length upstream reads each with, a schema past the codec's 255 bytes, and a source
-    /// info whose id is not 1 to 16 bytes, the lengths the wire's nibble writes.
+    /// `u32` length upstream reads each with, and a schema past the codec's 255 bytes.
     pub fn carried(&self) -> Result<CarriedQuery<'a>, CodecError> {
         let carried = self.slots();
         let past_u32 = |len: usize| u32::try_from(len).is_err();
@@ -339,10 +307,7 @@ impl<'a> QueryParts<'a> {
                     .is_some_and(|schema| schema.len() > SCHEMA_MAX_LEN)
         }) || carried
             .attachment
-            .is_some_and(|attachment| past_u32(attachment.len()))
-            || carried
-                .source_info
-                .is_some_and(|info| !(1..=16).contains(&info.zid.len()));
+            .is_some_and(|attachment| past_u32(attachment.len()));
         if refused {
             return Err(CodecError::LengthOutOfRange);
         }
@@ -420,12 +385,7 @@ impl GetParts<'_> {
         {
             return Err(sce_forge_runtime::codec::CodecError::LengthOutOfRange);
         }
-        crate::request_build::build_request_query_with_meta(
-            self.rid,
-            self.key,
-            &self.query.metadata(),
-            form,
-        )
+        crate::request_build::build_request_query_of(self.rid, self.key, self.query, form)
     }
 }
 
@@ -462,6 +422,19 @@ mod tests {
         assert_eq!(QueryAsk::PLAIN.owner, None, "a plain query has no owner");
     }
 
+    /// A querier is a place named so or a filter, and a place alone is none; a place and the
+    /// querier it stands for are two owners. Turned red by a name that counts a place's gets a
+    /// querier's, or one that folds the two.
+    #[test]
+    fn a_querier_is_a_place_named_so_or_a_filter() {
+        let place = 7u32;
+        assert!(GetsOwner::of_querier(&place).is_querier());
+        assert!(GetsOwner::of_filter(7).is_querier());
+        assert!(!GetsOwner::of_place(&place).is_querier());
+        assert_ne!(GetsOwner::of_querier(&place), GetsOwner::of_place(&place));
+        assert_eq!(GetsOwner::of_querier(&place), GetsOwner::of_querier(&place));
+    }
+
     /// Metadata read into parts and back is the metadata it was, slot for slot, apart from an
     /// unstated QoS, which the parts state as the default the wire leaves out.
     #[test]
@@ -486,26 +459,38 @@ mod tests {
         };
         let parts = QueryParts::of_metadata(&meta);
         assert_eq!(parts.qos, QosLevel::DEFAULT, "no QoS stated is the default");
-        let back = parts.metadata();
-        assert_eq!(back.target, meta.target);
-        assert_eq!(back.consolidation, meta.consolidation);
-        assert_eq!(back.attachment, meta.attachment);
-        assert_eq!(back.parameters, meta.parameters);
-        assert_eq!(back.source_info, meta.source_info);
-        assert_eq!(back.value, meta.value);
-        assert_eq!(back.timeout_ms, meta.timeout_ms);
-        assert_eq!(back.qos, Some(QosLevel::DEFAULT));
+        assert_eq!(parts.target, meta.target);
+        assert_eq!(parts.consolidation, meta.consolidation);
+        assert_eq!(Some(parts.attachment), meta.attachment.as_deref());
+        assert_eq!(
+            parts.sent_parameters().as_deref(),
+            meta.parameters.as_deref()
+        );
+        assert_eq!(parts.source_info, meta.source_info.as_ref());
+        let value = parts
+            .value
+            .map(|(encoding, payload)| (encoding.to_hint(), payload.to_vec()));
+        assert_eq!(value, meta.value);
+        assert_eq!(parts.timeout_ms, meta.timeout_ms);
     }
 
     /// Empty parameters and an empty attachment are none on the way back: the wire has no empty
     /// one to carry.
     #[test]
     fn empty_slices_read_back_as_none() {
-        let back = QueryParts::PLAIN.metadata();
-        assert_eq!(back.parameters, None);
-        assert_eq!(back.attachment, None);
-        assert_eq!(back.value, None);
-        assert_eq!(back.source_info, None);
+        let stated = QueryMetadata {
+            attachment: Some(alloc::vec![]),
+            parameters: Some(alloc::vec![]),
+            ..QueryMetadata::default()
+        };
+        let parts = QueryParts::of_metadata(&stated);
+        assert_eq!(parts, QueryParts::PLAIN);
+        assert_eq!(parts.sent_parameters(), None);
+        let flagged = QueryParts {
+            anyke: true,
+            ..QueryParts::PLAIN
+        };
+        assert_eq!(flagged.sent_parameters().as_deref(), Some(&b"_anyke"[..]));
     }
 
     /// What a Query carries of each slot, in a build that composes it: an empty slot and a value of
@@ -544,7 +529,7 @@ mod tests {
         let full = QueryParts {
             parameters: b"a=1",
             value: Some((zero, b"v")),
-            source_info: Some(info.view()),
+            source_info: Some(&info),
             attachment: b"att",
             ..QueryParts::PLAIN
         };
@@ -562,10 +547,7 @@ mod tests {
             VALUE_RIDES.then_some((no_schema, &b"v"[..])),
             "the low bit stated with no schema is not written"
         );
-        assert_eq!(
-            carried.source_info,
-            SOURCE_INFO_RIDES.then_some(info.view())
-        );
+        assert_eq!(carried.source_info, SOURCE_INFO_RIDES.then_some(&info));
         assert_eq!(carried.attachment, ATTACHMENT_RIDES.then_some(&b"att"[..]));
         let schema = QueryParts {
             value: Some((
@@ -588,19 +570,10 @@ mod tests {
     }
 
     /// What the wire cannot carry is refused, in a build that composes the slot, and only there:
-    /// a source info naming no id and a schema past 255 bytes; a schema of 255 bytes is carried.
+    /// a schema past 255 bytes; a schema of 255 bytes is carried.
     /// Turned red by a bound off by one, or by a refusal of a slot the build leaves out.
     #[test]
     fn carried_refuses_what_the_wire_cannot_carry() {
-        let nobody = SourceInfo::default();
-        let unnamed = QueryParts {
-            source_info: Some(nobody.view()),
-            ..QueryParts::PLAIN
-        };
-        assert_eq!(
-            unnamed.carried().err(),
-            SOURCE_INFO_RIDES.then_some(CodecError::LengthOutOfRange)
-        );
         let schema = [b's'; SCHEMA_MAX_LEN + 1];
         let with_schema = |len: usize| QueryParts {
             value: Some((

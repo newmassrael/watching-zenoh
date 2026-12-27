@@ -25,8 +25,9 @@
 # ## What it does
 #
 #   1. refuses a call that does not name the commit it submits (`--commit <sha>`), one whose
-#      commit is not the folder's HEAD, and a dirty tree (the item is a commit, and the change
-#      would not be in it). What is submitted is what HEAD is when this runs, and a caller whose
+#      commit is not the HEAD of a folder on a branch, a dirty tree (the item is a commit, and the change
+#      would not be in it), and a folder another call of this script has, which is the call's until it ends
+#      (`hold_folder`). A folder on no branch is moved to the commit named, by this call and not before it. What is submitted is what HEAD is when this runs, and a caller whose
 #      checkout failed before it stands on another commit and cannot see it from here: on
 #      2026-12-11 a script in that state submitted the commit of an item already in the queue four
 #      times, each with another lane's round on it. The name is the sha the caller made, kept when
@@ -39,7 +40,8 @@
 #      (`scripts/lib/land_preflight.py --check`; its words name the paths, the other side's
 #      commits on them and how to land the item). The program is the one of main's tip, taken out of
 #      the commit fetched, and never the folder's: a branch that left main before a repair of it would be
-#      judged by the program without the repair. What is judged is the merge, so an item that changes the
+#      judged by the program without the repair. It is kept in the clone's git directory (`wz-land-doors`)
+#      by the tree of main's scripts, for the calls that meet the same ones. What is judged is the merge, so an item that changes the
 #      program is asked its selftest there (gate `arms`). One that cannot be taken out or run is said, and
 #      nothing is submitted. It refuses too an item that changes nothing,
 #      beside round descriptors, that `origin/main` and the open items do not hold already, and
@@ -49,8 +51,8 @@
 #      integrator would make, in a checkout of it: every gate of the hook but one that says there why
 #      it cannot be asked here (gate 0m makes the item's own merges again, some seconds for each whose
 #      generated files are derived, once in this clone),
-#      and one that changes what the generator of out/** reads where no run of the generator took
-#      it: the integrator derives out/**, so an item carries its sources alone;
+#      and says of one that changes what the generator of out/** reads that the integrator derives it in the item's
+#      turn. A gate whose binary is kept nowhere is named and holds nothing (land_preflight.py): none is made for this call;
 #   3. when append-round arguments follow `--`, writes them as a round descriptor
 #      (`docs/rounds/pending/`, `round_descriptor.py write`, before step 2, which refuses what the
 #      descriptor alone decides: its keys, empty prose, an impact id holding a comma or
@@ -85,11 +87,11 @@
 # apart from this call (`scripts/lib/queue_forms.py`): items that merge without a conflict may not
 # compile together, and the integrator would say so only when the item's turn comes. A red takes no
 # item out of the queue. A wait for the item it is charged to ends with it, once, in 5; `--status` shows
-# what is known of every item. Most items land before their verdict: `queue_forms.py --watch` waits for
+# what is known of every open item. Most items land before their verdict: `queue_forms.py --watch` waits for
 # a red of any of them, landed or not, for who hands it to the lane it is of.
 #
 # The forms of main itself are compiled by bx after each landing (`[land] after` of bx.toml). What is red
-# there is printed here and in `--status`, with the items that may have broken it, and a main that got no
+# there is printed here and in `--status`, as one table with a line for each cause, and a main that got no
 # answer is printed as red (`scripts/lib/postsubmit_forms.py --show`).
 #
 # It never pushes `main`, and it passes nothing that turns a hook off.
@@ -157,6 +159,7 @@ if [[ -z "$bx_bin" && -x "$HOME/.local/bin/bx" ]]; then
     bx_bin="$HOME/.local/bin/bx"
 fi
 
+given=("$@")
 status=0
 wait_item=""
 commit_arg=""
@@ -217,8 +220,8 @@ if [[ -z "$bx_bin" ]]; then
     echo "land: no bx on PATH or at ~/.local/bin/bx; the landing queue is reached through it" >&2
     exit 2
 fi
-# queue_judge: queue_forms.py in the worktree the judge of the queue's tip runs in (`queue_forms.COPIES`), which wrote
-# what is known and which no session moves to another commit; this tree's before it made that worktree.
+# queue_judge: queue_forms.py in the worktree the judge of the queue's tip runs in (`queue_forms.COPY`), which wrote
+# what a wait reads and which no session moves to another commit; this tree's before it made that worktree.
 queue_judge() {
     local copy
     copy="$(git rev-parse --path-format=absolute --git-common-dir)/../.claude/worktrees/queue-forms"
@@ -229,9 +232,10 @@ say_main_forms() {
     python3 -I -B scripts/lib/postsubmit_forms.py --show
 }
 if [[ $status -eq 1 ]]; then
-    "$bx_bin" --land-queue
+    # bx says each red unit of main in a line of its own and names every unit and item of a turn; the table after it
+    # holds the reds by cause.
+    "$bx_bin" --land-queue | sed -E -e '/^  red after a landing: /d' -e 's/^(.{300}).+$/\1 .../'
     status_rc=0
-    python3 -I -B "$(queue_judge)" --show || status_rc=$?
     say_main_forms || status_rc=$?
     exit "$status_rc"
 fi
@@ -269,6 +273,36 @@ steps_took() {
     echo "land: took $((steps_us / 1000000)).$((steps_us / 100000 % 10)) s ($steps_said)"
 }
 
+# started <pid>: when a process started, in the machine's ticks; `-` where it runs no more or the machine keeps no such record.
+started() {
+    local stat
+    if stat="$(cat "/proc/$1/stat" 2>/dev/null)"; then
+        # The program's name before it may hold blanks and brackets.
+        cut -d' ' -f20 <<<"${stat##*) }"
+    else
+        echo -
+    fi
+}
+# hold_folder <what>: take this folder for this call, until it ends however it ends; 1 where another call has it, which is
+# named. A submission reads the folder for as long as a gate's binary takes to make, and one that moved it to another
+# commit had the first end 35 minutes on, asking for files that were gone (2026-12-27). Kept as the process and not
+# as a lock of a file: what this call starts outlives it and would hold such a lock on.
+folder_file="$(git rev-parse --absolute-git-dir)/wz-land-folder"
+hold_folder() {
+    local fd pid="" began="" what="" rc=0
+    exec {fd}<>"$folder_file"
+    flock "$fd"
+    read -r pid began what <&"$fd" || true
+    if [[ -n "$pid" && "$pid" != "$$" && "$(started "$pid")" == "$began" ]] && kill -0 "$pid" 2>/dev/null; then
+        echo "land: this folder ($repo_root) is held by $what (process $pid) until that ends; land from another folder, or call this again then" >&2
+        rc=1
+    else
+        printf '%s %s %s\n' "$$" "$(started "$$")" "$1" >"$folder_file"
+    fi
+    exec {fd}>&-
+    return "$rc"
+}
+
 # settle <commit> <tip>: move this branch onto main's tip <tip> once the item of <commit> landed
 # (the header); the status is waiting's: 0 moved or not this branch's to move, 4 not moved.
 settle() {
@@ -290,6 +324,10 @@ settle() {
             return 0
         fi
     done <"$submitted_file"
+    if ! hold_folder "the wait for the landed ${commit:0:12}"; then
+        echo "land: the item landed; the branch was not moved" >&2
+        return 4
+    fi
     if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
         echo "land: the item landed; the tree has uncommitted changes, so the branch was not moved" >&2
         echo "      (\`git rebase $tip\` once they are committed takes up from there)" >&2
@@ -404,6 +442,21 @@ if [[ -z "$named" || "$named" != "$commit_arg"* ]]; then
     echo "land: not submitted: --commit $commit_arg is no commit of this clone; this folder ($here) is at $(a_commit "$head")" >&2
     exit 1
 fi
+hold_folder "the submission of ${named:0:12}" || exit 1
+head="$(git rev-parse HEAD)"
+if [[ "$named" != "$head" ]] && ! git symbolic-ref -q HEAD >/dev/null; then
+    # A folder on no branch is moved here, under the hold: moved by the caller, before this call can refuse, it goes from
+    # under the call that has it. The rest is the commit's own script, as where the folder stood on it.
+    if [[ -n "$(git status --porcelain --untracked-files=no --ignore-submodules=all)" ]]; then
+        echo "land: the tree has uncommitted changes, so it was not moved to $(a_commit "$named"); commit or set them aside first" >&2
+        exit 2
+    fi
+    git switch -q --detach "$named" >&2 || exit 1
+    if [[ -f .gitmodules ]]; then
+        "${bx_bin%/*}/bx-wt" submodules . >&2 || echo "land: the submodules were not brought to this commit's (above)" >&2
+    fi
+    exec bash scripts/land.sh "${given[@]}"
+fi
 if [[ "$named" != "$head" ]]; then
     {
         echo "land: not submitted: the commit named is not this folder's"
@@ -419,6 +472,14 @@ if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
     exit 2
 fi
 
+# on_the_named: whether the folder is on the commit named still. `hold_folder` keeps another call of this script from moving it,
+# and git by hand moves it all the same: what was read since is then no word on the item.
+on_the_named() {
+    [[ "$(git rev-parse HEAD)" != "$named" ]] || return 0
+    echo "land: not submitted: this folder ($repo_root) moved to $(a_commit HEAD) while this ran; the commit named is $(a_commit "$named")" >&2
+    return 1
+}
+
 # Into FETCH_HEAD alone: origin/main is every worktree's, and two fetches that move it race.
 step_rc=0
 step_begin
@@ -433,6 +494,7 @@ main_tip="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
 # it, read from a copy, so a call that ends early leaves nothing staged. A validation that fails
 # records nothing, and the hook runs its own and says why.
 door=""
+door_made=""
 descriptor=""
 validating=""
 validated_index=""
@@ -442,7 +504,7 @@ left=()
 ahead=()
 # shellcheck disable=SC2317,SC2329 # called by the trap
 descriptor_undone() {
-    [[ -z "$door" ]] || rm -rf -- "$door"
+    [[ -z "$door_made" ]] || rm -rf -- "$door_made"
     # The validator reads the file, and a pass it records has to be of a tree that held it.
     [[ -z "$validating" ]] || wait "$validating" || true
     [[ -z "$validated_index" ]] || rm -f -- "$validated_index"
@@ -460,21 +522,51 @@ descriptor_undone() {
 }
 trap descriptor_undone EXIT
 
-# main's preflight, with the scripts it imports beside it (step 2 of the header). Called with nothing it says
-# its usage and ends in 2, which it cannot where a module of it is missing or does not parse; and python keeps
-# what it compiled for the calls after, which read it from here.
+# main's preflight, with the scripts it imports beside it (step 2 of the header), kept in the clone under the
+# name of the tree it was taken of: most submissions meet a main whose scripts an earlier one took out. Called with
+# nothing it says its usage and ends in 2, which it cannot where a module of it is missing or does not parse, and one
+# that did not is not kept; and python keeps what it compiled for the calls after, which read it from here.
+#
+# A call holds the lock of the door it reads for as long as it does, and one nobody took for DOOR_KEPT_MIN is
+# removed under the same lock: never from under a reader. The name is taken again where it went between the two.
+DOOR_KEPT_MIN=60
+door_held=""
+hold_door() {
+    [[ -d "$door" ]] || return 1
+    exec {door_held}<"$door" || return 1
+    flock -s "$door_held" || return 2
+    if [[ "$door" -ef "/dev/fd/$door_held" ]]; then
+        touch -c -- "$door"
+        return 0
+    fi
+    exec {door_held}<&-
+    return 1
+}
+make_door() {
+    local rc=0
+    mkdir -p -- "$doors" && door_made="$(mktemp -d "$doors/making.XXXXXX")" || return 1
+    git archive --format=tar "$main_tip" -- scripts | tar -x -C "$door_made" || return 1
+    said="$(python3 -I "$door_made/scripts/lib/land_preflight.py" 2>&1)" || rc=$?
+    [[ $rc -eq 2 && "$said" == "usage: "* ]] || return $((rc == 0 ? 1 : rc))
+    # Another call may have made it meanwhile, of the same tree: that one is as good.
+    mv -T -- "$door_made" "$door" 2>/dev/null || { [[ -d "$door" ]] && rm -rf -- "$door_made"; }
+}
+doors="$(git rev-parse --path-format=absolute --git-common-dir)/wz-land-doors"
+said=""
 step_rc=0
 step_begin
-door="$(mktemp -d "$(git rev-parse --absolute-git-dir)/wz-land-door.XXXXXX")" \
-    && git archive --format=tar "$main_tip" -- scripts | tar -x -C "$door" || step_rc=$?
-if [[ $step_rc -eq 0 ]]; then
-    said="$(python3 -I "$door/scripts/lib/land_preflight.py" 2>&1)" || step_rc=$?
-    if [[ $step_rc -eq 2 && "$said" == "usage: "* ]]; then
-        step_rc=0
-    elif [[ $step_rc -eq 0 ]]; then
-        step_rc=1
-    fi
-fi
+door="$doors/$(git rev-parse --verify -q "$main_tip:scripts")" || step_rc=$?
+while [[ $step_rc -eq 0 ]]; do
+    held_rc=0
+    hold_door || held_rc=$?
+    case "$held_rc" in
+    0) break ;;
+    1) make_door || step_rc=$? ;;
+    *) step_rc=$held_rc ;;
+    esac
+done
+# Another call's sweep may take one of them first.
+find "$doors" -mindepth 1 -maxdepth 1 -mmin "+$DOOR_KEPT_MIN" -exec flock -n {} rm -rf -- {} \; 2>/dev/null || true
 step_end door "$step_rc"
 if [[ $step_rc -ne 0 ]]; then
     steps_took
@@ -526,6 +618,7 @@ WZ_VERIFY_AS_OF=origin/main bash scripts/file-round.sh --check || step_rc=$?
 step_end round "$step_rc"
 if [[ $step_rc -ne 0 ]]; then
     steps_took
+    on_the_named || exit 1
     echo "land: not submitted: the integrator would not file a round of this item (the lines above say why); a refused derive ends the turn of every item judged with it" >&2
     exit 1
 fi
@@ -585,12 +678,7 @@ case "$preflight_rc" in
     ;;
 esac
 
-# Another process of this folder can move HEAD under this one; what is submitted is what was named
-# and judged.
-if [[ "$(git rev-parse HEAD)" != "$named" ]]; then
-    echo "land: not submitted: this folder ($repo_root) moved to $(a_commit HEAD) while this ran; the commit named is $(a_commit "$named")" >&2
-    exit 1
-fi
+on_the_named || exit 1
 submitted="$named"
 if [[ -n "$descriptor" ]]; then
     staged=1
@@ -624,6 +712,7 @@ rc=0
 said=""
 step_begin
 said="$("$bx_bin" --land "$submitted" --submit ${after_args[@]+"${after_args[@]}"})" || rc=$?
+exec {door_held}<&-
 step_end submit "$rc"
 steps_took
 if [[ $rc -ne 0 ]]; then

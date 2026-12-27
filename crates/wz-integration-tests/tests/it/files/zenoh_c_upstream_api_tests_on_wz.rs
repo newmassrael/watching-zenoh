@@ -11,8 +11,10 @@
 //! targets exist: `z_api_shm_test` only where the header carries `Z_FEATURE_SHARED_MEMORY` and
 //! `Z_FEATURE_UNSTABLE_API`, and the three programs of the unstable API (`advanced_pub_sub`,
 //! `pub_cache_query_sub`, `cancellation_token`) only where it carries the latter; on a header
-//! without them CMake does not build the target, and neither does this. The programs open their
-//! own sessions over loopback TCP with scouting off, so no router is needed.
+//! without them CMake does not build the target, and neither does this. No router is needed: the
+//! `z_api_*` and `z_leak_*` programs open their own sessions in one process, and the two processes
+//! of each `z_int_*` program but `z_int_helpers_test` find each other by scouting, so those run in
+//! a network whose loopback carries multicast.
 //!
 //! The control (`WZ_ZENOHC_API_ORACLE=1`) links the real `libzenohc` instead of wz's library: it
 //! says whether a red is wz's or the program's. Run it first when a leg reds.
@@ -35,6 +37,7 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
     compile_zenoh_c_upstream_test, wz_capi_c_cdylib, zenoh_c_oracle, zenoh_c_shared_library,
@@ -182,7 +185,9 @@ const UNSTABLE: Needs = Needs(&["Z_FEATURE_UNSTABLE_API"]);
 const SHM: Needs = Needs(&["Z_FEATURE_SHARED_MEMORY", "Z_FEATURE_UNSTABLE_API"]);
 const ALWAYS: Needs = Needs(&[]);
 
-/// One `#[test]` per upstream program. `capi_c` is in every name so that the sweep of Layer E,
+/// One `#[test]` per upstream program that needs no network of its own; the two processes of the
+/// other `z_int_*` programs find each other by scouting, and each of those is a test below that
+/// enters a network whose loopback carries multicast. `capi_c` is in every name so that the sweep of Layer E,
 /// which `--skip`s it, leaves the file to Layer C1cc, which provisions the oracle.
 macro_rules! upstream_tests {
     ($( $kind:ident $fn_name:ident => $prog:literal, $needs:expr ; )+) => {$(
@@ -214,12 +219,96 @@ upstream_tests! {
     plain upstreams_cancellation_token_test_passes_on_wz_capi_c => "z_api_cancellation_token_test", UNSTABLE;
     plain upstreams_shm_test_passes_on_wz_capi_c => "z_api_shm_test", SHM;
     plain upstreams_int_helpers_test_passes_on_wz_capi_c => "z_int_helpers_test", ALWAYS;
-    plain upstreams_int_pub_sub_test_passes_on_wz_capi_c => "z_int_pub_sub_test", ALWAYS;
-    plain upstreams_int_pub_sub_attachment_test_passes_on_wz_capi_c => "z_int_pub_sub_attachment_test", ALWAYS;
-    plain upstreams_int_queryable_test_passes_on_wz_capi_c => "z_int_queryable_test", ALWAYS;
-    plain upstreams_int_queryable_attachment_test_passes_on_wz_capi_c => "z_int_queryable_attachment_test", ALWAYS;
-    plain upstreams_int_advanced_pub_sub_test_passes_on_wz_capi_c => "z_int_advanced_pub_sub_test", UNSTABLE;
-    plain upstreams_int_pub_cache_query_sub_test_passes_on_wz_capi_c => "z_int_pub_cache_query_sub_test", UNSTABLE;
     leak upstreams_leak_pub_sub_test_passes_on_wz_capi_c => "z_leak_pub_sub_test", ALWAYS;
     leak upstreams_leak_queryable_get_test_passes_on_wz_capi_c => "z_leak_queryable_get_test", ALWAYS;
+}
+
+// wz-proves: none -- upstream's own self-asserting test against wz; nothing foreign is needed
+#[test]
+#[ignore = "builds one of upstream's zenoh-c tests and runs it against wz; run by run-ci Layer C1cc"]
+fn upstreams_int_pub_sub_test_passes_on_wz_capi_c() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(upstreams_int_pub_sub_test_passes_on_wz_capi_c),
+        &["zenoh-c"],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    run_upstream_test("z_int_pub_sub_test", ALWAYS, false);
+}
+
+// wz-proves: none -- upstream's own self-asserting test against wz; nothing foreign is needed
+#[test]
+#[ignore = "builds one of upstream's zenoh-c tests and runs it against wz; run by run-ci Layer C1cc"]
+fn upstreams_int_pub_sub_attachment_test_passes_on_wz_capi_c() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(upstreams_int_pub_sub_attachment_test_passes_on_wz_capi_c),
+        &["zenoh-c"],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    run_upstream_test("z_int_pub_sub_attachment_test", ALWAYS, false);
+}
+
+// wz-proves: none -- upstream's own self-asserting test against wz; nothing foreign is needed
+#[test]
+#[ignore = "builds one of upstream's zenoh-c tests and runs it against wz; run by run-ci Layer C1cc"]
+fn upstreams_int_queryable_test_passes_on_wz_capi_c() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(upstreams_int_queryable_test_passes_on_wz_capi_c),
+        &["zenoh-c"],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    run_upstream_test("z_int_queryable_test", ALWAYS, false);
+}
+
+// wz-proves: none -- upstream's own self-asserting test against wz; nothing foreign is needed
+#[test]
+#[ignore = "builds one of upstream's zenoh-c tests and runs it against wz; run by run-ci Layer C1cc"]
+fn upstreams_int_queryable_attachment_test_passes_on_wz_capi_c() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(upstreams_int_queryable_attachment_test_passes_on_wz_capi_c),
+        &["zenoh-c"],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    run_upstream_test("z_int_queryable_attachment_test", ALWAYS, false);
+}
+
+// wz-proves: none -- upstream's own self-asserting test against wz; nothing foreign is needed
+#[test]
+#[ignore = "builds one of upstream's zenoh-c tests and runs it against wz; run by run-ci Layer C1cc"]
+fn upstreams_int_advanced_pub_sub_test_passes_on_wz_capi_c() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(upstreams_int_advanced_pub_sub_test_passes_on_wz_capi_c),
+        &["zenoh-c"],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    run_upstream_test("z_int_advanced_pub_sub_test", UNSTABLE, false);
+}
+
+// wz-proves: none -- upstream's own self-asserting test against wz; nothing foreign is needed
+#[test]
+#[ignore = "builds one of upstream's zenoh-c tests and runs it against wz; run by run-ci Layer C1cc"]
+fn upstreams_int_pub_cache_query_sub_test_passes_on_wz_capi_c() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(upstreams_int_pub_cache_query_sub_test_passes_on_wz_capi_c),
+        &["zenoh-c"],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    run_upstream_test("z_int_pub_cache_query_sub_test", UNSTABLE, false);
 }

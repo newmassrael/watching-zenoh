@@ -1,0 +1,13 @@
+title = "a put's plan names its key as the links it goes to do"
+design = "docs/design/put-link-choice.md"
+section = "12.8"
+status = "branch"
+branch = "filtered-put-1225"
+change = "I8e735d9fcffe4d1879e810158cf61924a4db4c14"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1220"
+after = ["LC-K8"]
+# Images MEASURED at 4ab71116b5a over main 11ab118b5ea, LC-K9 and LC-K10 together: nostd -804, api -416, pdef -432,
+# ship -456, RAM 0 in each.
+deletes = ["the head a filter's row kept beside its plain way", "the plan's own naming of a key by the build's key table (Session::keep_plan)"]

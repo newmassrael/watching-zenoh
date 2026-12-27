@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: a6557c7bf4a1448d91311ea4d861246be9fd3f5a779481a85b87d7cd9eff0f01
+// source-hash: 490f02bfa8cc06c553c21f295a83b820593ed2cc560ce5f43f1bef940795b472
 // source: clock_quality.scxml
 
 
@@ -1441,10 +1441,6 @@ compile_error!("feature `session-unicast-accept` requires `rx-control`, which th
 compile_error!("feature `session-unicast-accept` requires `rx-push`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-unicast-accept", not(feature = "rx-response")))]
 compile_error!("feature `session-unicast-accept` requires `rx-response`, which this build leaves out (feature model `wz-session-core`)");
-#[cfg(all(feature = "shared-application-half", not(feature = "alloc")))]
-compile_error!("feature `shared-application-half` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
-#[cfg(all(feature = "shared-application-half", not(feature = "link-sets")))]
-compile_error!("feature `shared-application-half` requires `link-sets`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "shared-key-ids", not(feature = "key-wire-forms")))]
 compile_error!("feature `shared-key-ids` requires `key-wire-forms`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "sourced-tokens", not(feature = "alloc")))]

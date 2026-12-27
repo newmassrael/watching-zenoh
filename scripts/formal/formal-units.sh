@@ -20,10 +20,7 @@ cd "$repo_root"
 
 # shellcheck source=scripts/lib/sce-codegen-oracle.sh
 source scripts/lib/sce-codegen-oracle.sh
-sce_codegen_ensure "formal-units" || {
-    echo "formal-units: the sce-codegen of the pinned revision is not available" >&2
-    exit 1
-}
+sce_codegen_take formal-units || exit 1
 bin="$(sce_codegen_binary "$WZ_SCE_DIR")"
 
 python3 scripts/lib/formal_units.py product --bin "$bin" --out "$out"

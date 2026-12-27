@@ -7,21 +7,21 @@
 
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use sce_rust_runtime::test::Trace;
-use wz_conformance_lt::pixit::{IUT_LOCATORS, LT_LOCATORS};
+use wz_conformance_lt::pixit::{GROUP_INTERFACE, GROUP_LOCATOR, IUT_LOCATORS, LT_LOCATORS};
 use wz_conformance_run::{
-    cases, prepare, At, Cancel, Direction, Outcome, Over, Pixit, Record, Selected, Tap, TappedLink,
-    Verdict,
+    cases, prepare, At, Cancel, ComponentEnd, Direction, LogRecord, Outcome, Over, Pixit, Record,
+    Selected, Tap, TappedLink, Verdict,
 };
 use wz_conformance_suite::{answer, AnswerFile, Catalogue, Statement, Suite};
 use wz_host_test_support::refusing_port;
 use wz_host_test_support::stall::until;
 
-use crate::case::{batch, failed, run, verdict, Log, BEGINS_AT, CONFORMS};
+use crate::case::{batch, failed, run, run_telling, verdict, Log, BEGINS_AT, CONFORMS};
 
 /// A listener on a port of the kernel's choice that is asked for its dials, and its address.
 fn listening() -> (TcpListener, SocketAddr) {
@@ -42,10 +42,14 @@ impl Run {
         tap: Option<Arc<dyn Tap>>,
         cancel: &Cancel,
     ) -> Self {
+        let over = Over::Live { upper, tap };
+        Self::over(ComponentEnd::Dials, implementation, over, cancel)
+    }
+
+    /// The case started `over` what is given, its lower tester at `end` of the test link.
+    fn over(end: ComponentEnd, address: SocketAddr, over: Over<'static>, cancel: &Cancel) -> Self {
         let cancel = cancel.clone();
-        Self(thread::spawn(move || {
-            run(implementation, Over::Live { upper, tap }, &cancel)
-        }))
+        Self(thread::spawn(move || run(end, address, over, &cancel)))
     }
 
     /// The connection the run dials `listener` for.
@@ -85,6 +89,11 @@ fn rest(mut stream: TcpStream) -> Vec<u8> {
     let mut rest = Vec::new();
     stream.read_to_end(&mut rest).expect("the stream is closed");
     rest
+}
+
+/// A live run whose upper tester is at `upper`, with no tap.
+fn live(upper: SocketAddr) -> Over<'static> {
+    Over::Live { upper, tap: None }
 }
 
 /// The answer of the upper tester to the greeting.
@@ -129,7 +138,12 @@ fn a_live_run_is_judged_and_its_record_replays_the_verdict_and_the_log() {
         assert_eq!(*error, None);
 
         let read = Record::parse(&record.text()).expect("the record's text");
-        let (again, again_log) = run(upper, Over::Recorded(&read), &Cancel::default());
+        let (again, again_log) = run(
+            ComponentEnd::Dials,
+            upper,
+            Over::Recorded(&read),
+            &Cancel::default(),
+        );
         assert_eq!(again, outcome, "the record gives the same end");
         let lines = |log: &Log| -> Vec<String> {
             let lines = log[1..].iter();
@@ -207,6 +221,30 @@ fn a_test_link_that_cannot_be_opened_ends_the_run_as_the_test_system_s_failure()
     assert!(log.last().unwrap().0.contains("message-sent"), "{log:?}");
 }
 
+/// The case sends on a link the implementation never dialled: nothing left, so the run says
+/// nothing of the implementation. Turned red by a send that is lost and judged as one that was
+/// answered by nothing.
+#[test]
+fn a_send_on_a_link_nobody_dialled_is_the_test_system_s_failure() {
+    let (upper, at_upper) = listening();
+    let anywhere = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let run = Run::over(
+        ComponentEnd::Accepts,
+        anywhere,
+        live(at_upper),
+        &Cancel::default(),
+    );
+    let mut channel = run.greeted(&upper);
+    channel.write_all(&ANSWER).expect("the answer");
+    let (outcome, _) = run.ended();
+    let (at, why) = failed(&outcome);
+    assert_eq!(*at, At::Suite);
+    assert!(
+        why.contains("a send before the implementation dialled"),
+        "{why}"
+    );
+}
+
 #[test]
 fn an_upper_tester_that_leaves_before_the_case_ends_is_the_test_system_s_failure() {
     let (_implementation, at_implementation) = listening();
@@ -269,6 +307,58 @@ fn a_cancel_from_another_thread_ends_a_run_that_waits_and_closes_its_channel() {
     }
 }
 
+/// The run is cancelled only after the line was read, and a run that had ended would be judged.
+#[test]
+fn a_line_of_the_log_is_handed_while_the_run_goes_on() {
+    let (upper, at_upper) = listening();
+    let (_implementation, at_implementation) = listening();
+    let (cancel, over) = (Cancel::default(), live(at_upper));
+    let (cancels, (tell, told)) = (cancel.clone(), mpsc::channel());
+    let run = Run(thread::spawn(move || {
+        let outcome = run_telling(
+            ComponentEnd::Dials,
+            at_implementation,
+            over,
+            &cancels,
+            &mut |record| tell.send(record.json.to_string()).expect("the test reads"),
+        );
+        (outcome, Log::new())
+    }));
+    let _channel = run.greeted(&upper);
+    until("the line of the greeting", || {
+        let sent = told.try_iter().any(|line| line.contains("message-sent"));
+        sent.then_some(())
+    });
+    cancel.cancel();
+    assert!(matches!(run.ended().0, Outcome::Cancelled { .. }));
+}
+
+/// The upper tester answers nothing, so the run would go on.
+#[test]
+fn a_log_that_panics_ends_the_run_and_its_panic_reaches_the_caller() {
+    let (upper, at_upper) = listening();
+    let (_implementation, at_implementation) = listening();
+    let over = live(at_upper);
+    let run = Run(thread::spawn(move || {
+        let _expected = wz_test_panics::expected();
+        let log = &mut |record: LogRecord<'_>| {
+            assert!(!record.json.contains("message-sent"), "a full disk");
+        };
+        let end = ComponentEnd::Dials;
+        let cancel = Cancel::default();
+        (
+            run_telling(end, at_implementation, over, &cancel, log),
+            Log::new(),
+        )
+    }));
+    let channel = run.accepted(&upper);
+    until("the end of the run", || run.0.is_finished());
+    let panicked = run.0.join().expect_err("the panic of the log");
+    let said = panicked.downcast_ref::<&str>().expect("its message");
+    assert_eq!(*said, "a full disk");
+    assert_eq!(rest(channel), [0, 0, 0, 1, 1], "the greeting, then the end");
+}
+
 /// The address of every test link is held by the test: a case that listened there would be refused,
 /// and the first dial taken there is the one the test makes.
 #[test]
@@ -281,9 +371,17 @@ fn listing_and_preparing_every_case_opens_nothing() {
     )
     .unwrap();
     let (listener, address) = listening();
-    let pixit: Pixit = [LT_LOCATORS, IUT_LOCATORS]
-        .map(|item| (item.to_string(), format!("tcp/{address}")))
-        .into();
+    let link = format!("tcp/{address}");
+    let group = format!("udp/224.0.0.224:{}#iface=lo", address.port());
+    let pixit: Pixit = [
+        (LT_LOCATORS, link.as_str()),
+        (IUT_LOCATORS, link.as_str()),
+        (GROUP_LOCATOR, group.as_str()),
+        (GROUP_INTERFACE, "127.0.0.1"),
+        ("X-TIMER-TOLERANCE-MS", "500"),
+    ]
+    .map(|(item, answer)| (item.to_string(), answer.to_string()))
+    .into();
     let listed = cases(&pics).unwrap();
     assert!(!listed.is_empty());
     for case in listed.iter().filter(|case| case.selected == Selected::Yes) {

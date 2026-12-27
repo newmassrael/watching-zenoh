@@ -50,6 +50,9 @@
 //! the same tables by `proto_descriptor`; a build that
 //! takes only those leaves `proto-text` off and links no tokenizer, parser or linker.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 #[cfg(feature = "alloc")]
 extern crate alloc;
 

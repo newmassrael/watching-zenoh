@@ -55,6 +55,10 @@
 //! bare put a take sent to every group of a session
 //! whose put goes to its groups alone is sent so too, as the cfg `wz_prepared_group_puts` reads it:
 //! in the same two forms.
+//! A put whose links may all be lost between the take that decides it and its last leg is made
+//! again where they were and none took it, as the cfg `wz_puts_let_go` reads it: every form whose
+//! put may pass its faces more than once. Where it writes each face once, under the send lock, the
+//! write that finds no link says what the put comes to, as the cfg `wz_lane_finds_lost` reads it.
 //! A hold of every face's send place kept across the program's calls (`transmit-hold`) is built,
 //! as the cfg `wz_transmit_hold` reads it, where those places are locks a read task beside the
 //! program's calls waits on: a `threads` build with the face's locks.
@@ -88,6 +92,10 @@
 //! `DEP_WZ_CAPI_COOP_ENGINE_ROWS`. A feature of the dependent cannot say it, since Cargo unifies
 //! this crate's features across the graph and any crate in it can turn the table on.
 //!
+//! And, for the same reason, of whether a session is stepped by a read task (`threads`) or by the
+//! program, as the key `threads` (`DEP_WZ_CAPI_COOP_THREADS`): a library that is the drop-in for
+//! one of the two arms builds over an engine of that arm alone.
+//!
 //! It also states whether the session core answers a peer's Interest, as the cfg
 //! `wz_interest_answer` the engine's half of that answer reads. This crate's `interest-answer`
 //! asks the core for it, but Cargo unifies the core's features across the graph, so another crate
@@ -101,7 +109,8 @@
 //! And of whether a face that comes up is ended with the `DeclareFinal` of the initial interest,
 //! as the cfg `wz_initial_final`: a build that answers Interests sends it (the core's answer to a
 //! link, or the engine's own to a group's member, `group`), and so does one that listens, as
-//! zenoh-pico's peer ends its push to a new peer with it.
+//! zenoh-pico's peer ends its push to a new peer with it. A build without the Declare (`declare`)
+//! has no Final to send.
 //! Whether the core keeps a peer's Interest to answer what is declared later (`interest-future`)
 //! is stated the same way, as the cfg `wz_interest_future`, from
 //! `DEP_WZ_SESSION_CORE_INTEREST_FUTURE`: the engine reconciles a face's kept Interests with what
@@ -145,9 +154,7 @@
 #[path = "src/dep_statements.rs"]
 mod dep_statements;
 
-use dep_statements::{
-    Refusal, INTEREST_ANSWER, INTEREST_FUTURE, LINK_OWES, STATEMENTS, WALK_REPEATS,
-};
+use dep_statements::{Refusal, INTEREST_ANSWER, INTEREST_FUTURE, LINK_OWES, STATEMENTS};
 
 /// The environment word that withholds the face's locks a host's target would give ([`withheld`]).
 const VALUE_LOCKS: &str = "WZ_COOP_VALUE_LOCKS";
@@ -209,6 +216,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_place_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_place_carries)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_lock)");
+    println!("cargo:rustc-check-cfg=cfg(wz_close_waits_place)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_joins)");
     println!("cargo:rustc-check-cfg=cfg(wz_joins_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_places)");
@@ -260,6 +268,9 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_told_at_once)");
     println!("cargo:rustc-check-cfg=cfg(wz_one_link)");
     println!("cargo:rustc-check-cfg=cfg(wz_in_place)");
+    println!("cargo:rustc-check-cfg=cfg(wz_puts_let_go)");
+    println!("cargo:rustc-check-cfg=cfg(wz_lane_finds_lost)");
+    println!("cargo:rustc-check-cfg=cfg(wz_reads_out_beside)");
     println!("cargo:rustc-check-cfg=cfg(wz_runtime_link_owes)");
     println!("cargo:rustc-check-cfg=cfg(wz_links_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
@@ -267,6 +278,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
     println!("cargo:rustc-check-cfg=cfg(wz_owners)");
     println!("cargo:rustc-check-cfg=cfg(wz_pushes_apart)");
+    println!("cargo:rustc-check-cfg=cfg(wz_names_kept)");
     println!("cargo:rustc-check-cfg=cfg(wz_push_runs)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_spans)");
     println!("cargo:rustc-check-cfg=cfg(wz_owed_let_go)");
@@ -331,16 +343,18 @@ fn main() {
     if set("CARGO_FEATURE_HOST_PAGES") && (set("CARGO_CFG_UNIX") || set("CARGO_CFG_WINDOWS")) {
         println!("cargo:rustc-cfg=wz_open_ahead");
     }
-    // Whether a session keeps the rows its open reserved its arena by, for its report of its memory
-    // (`memory-rows`).
+    // Whether a session keeps what the plan of its arena is read again from, for its report of its
+    // memory (`memory-rows`).
     println!("cargo:rustc-check-cfg=cfg(wz_rows_held)");
     if set("CARGO_FEATURE_MEMORY_ROWS") {
         println!("cargo:rustc-cfg=wz_rows_held");
     }
-    // Whether a session commits the rows past its tables' guaranteed counts as they are first used
-    // (`commit-rows`).
+    // Whether a session commits its block in parts: the far blocks of its keys as a key first lies
+    // there, on Windows, which charges a page to the system's commit limit as it is committed and not
+    // as it is written; and with `commit-rows`, on every host, the rows past its tables' guaranteed
+    // counts too, as they are first used.
     println!("cargo:rustc-check-cfg=cfg(wz_rows_late)");
-    if set("CARGO_FEATURE_COMMIT_ROWS") {
+    if set("CARGO_FEATURE_COMMIT_ROWS") || set("CARGO_CFG_WINDOWS") {
         println!("cargo:rustc-cfg=wz_rows_late");
     }
     // Whether the queue of a program's link may lie apart from its row: on a target whose system
@@ -408,6 +422,12 @@ fn main() {
     if send_lock {
         println!("cargo:rustc-cfg=wz_send_lock");
     }
+    // A close tells the links their end under the session's send lock where the faces share one, so
+    // it finds no place held. Where each place is taken with no lock of the session's before it, a
+    // send may hold one past the tell, and the close waits for that send before the link goes.
+    if threads && !one_lock && !send_lock {
+        println!("cargo:rustc-cfg=wz_close_waits_place");
+    }
     // A face's sends write on the links that joined it under the face's own place, which another
     // thread's send holds as it waits for nothing of the joined row's: such a link goes under that
     // place. In the one-lock form the session's lock holds both.
@@ -451,19 +471,17 @@ fn main() {
     // (`src/engine/push/repeats.rs`), in a build that names `push-runs`, where a step hands a link's
     // records with nothing of the session held: a read task's beside the program's calls, but under
     // the one lock, and every step of a build of one thread. How a send holds its face
-    // (`face_places`, `send_lock`) is nothing to a run. Only where the session core's
-    // walk hands the records it knows by their bytes (`DEP_WZ_SESSION_CORE_WALK_REPEATS`): one that
-    // counts each record on its way hands none, and a run would never be kept.
-    println!("cargo:rerun-if-env-changed={WALK_REPEATS}");
+    // (`face_places`, `send_lock`) is nothing to a run.
     let steps_free = !threads || face_places || send_lock;
-    let walk_repeats = std::env::var(WALK_REPEATS).is_ok_and(|hands| hands == "1");
-    if pushes && set("CARGO_FEATURE_PUSH_RUNS") && steps_free && walk_repeats {
+    let push_runs = pushes && set("CARGO_FEATURE_PUSH_RUNS") && steps_free;
+    if push_runs {
         println!("cargo:rustc-cfg=wz_push_runs");
     }
     // A bare put sent as the last take of its filter's kept it, with nothing of the session taken but
     // the place it is sent under: each face's own, or the session's send lock, which a thread
     // holds beside the session's lock as zenoh-pico's transmit lock.
-    if pushes && (face_places || send_lock) {
+    let prepared_puts = pushes && (face_places || send_lock);
+    if prepared_puts {
         println!("cargo:rustc-cfg=wz_prepared_puts");
         // Such a put may name the nodes it goes to and ask what became of it on each link, both
         // read off what each face tells with no lock: its node, which a face tells in a build that
@@ -528,6 +546,13 @@ fn main() {
     if one_link {
         println!("cargo:rustc-cfg=wz_one_link");
     }
+    // The peer of a link a session closes may be a session of the same thread, which reads and ends
+    // its stream only as the program steps it: the close leaves its links to the other sessions'
+    // reads (`wz_runtime_coop::reading_out`). Only a session that listens takes another of its
+    // program's as a peer over a stream.
+    if !threads && set("CARGO_FEATURE_LISTEN") {
+        println!("cargo:rustc-cfg=wz_reads_out_beside");
+    }
     // Every send ends in the call that makes it, the read's own among them: one that may not be
     // dropped waits there for its link's room, as zenoh-pico's send waits in its socket's write
     // (`docs/design/reader-stops-for-room.md`, section 7). Not where `reader-never-waits` is
@@ -536,6 +561,20 @@ fn main() {
     let in_place = !never_waits && !one_lock;
     if in_place {
         println!("cargo:rustc-cfg=wz_in_place");
+    }
+    // A put lets go of what keeps its links between the take that decides it and the last of its
+    // legs, so every one of them may be lost to it there: it waits for its links' room with nothing
+    // held, pauses between the passes of its admission retry, or asks its faces for promises before
+    // it sends to any. The dial role's one face is decided again on each pass.
+    let retries = set("CARGO_FEATURE_ADMISSION_RETRY") && set("CARGO_FEATURE_LISTEN");
+    let many_legs = !in_place || retries || promises;
+    if pushes && !dial_alone && !one_link && many_legs {
+        println!("cargo:rustc-cfg=wz_puts_let_go");
+    }
+    // Where that take is followed by one write to each face, under the send lock, and by nothing
+    // else, the write that finds no link is what learns the link lost.
+    if pushes && send_lock && !many_legs {
+        println!("cargo:rustc-cfg=wz_lane_finds_lost");
     }
     // The links wait for their own room (`SessionRuntime::LINKS_WAIT_FOR_ROOM`).
     if one_link || in_place {
@@ -651,9 +690,10 @@ fn main() {
     if set("CARGO_FEATURE_TX_HELD_WAIT") && !one_link {
         println!("cargo:rustc-cfg=wz_held_waits");
     }
-    // A try of the session's lock that waits for nothing (`Session::try_lock`): a put's take
-    // where another send may hold the session and no send lock is tried before it.
-    if pushes && !send_lock && !one_link {
+    // A try of the session's lock that waits for nothing (`Session::try_lock`): a droppable put's
+    // take where another send may hold the session and no send lock is tried before it, and in
+    // every build the one its filter is judged under (`Session::way_judged_first`).
+    if pushes {
         println!("cargo:rustc-cfg=wz_session_tries");
     }
     // The program's own writes, a put and a get: each names a key of the program's (`sent_wire`)
@@ -680,11 +720,13 @@ fn main() {
     }
     // The session's state taken for a send under its lock (`Session::live_to_send`): a put's where
     // another send may hold the session, each send of a form that sends under that lock
-    // (`Session::live_on_link`), and the transport's counters, read under the same hold.
+    // (`Session::live_on_link`), and what the groups and the registry of the session's transports
+    // counted, read under the same hold.
     if (pushes && !one_link)
         || one_send_place
         || (face_places && !plans)
-        || set("CARGO_FEATURE_TRANSPORT_STATS")
+        || (set("CARGO_FEATURE_TRANSPORT_STATS")
+            && (set("CARGO_FEATURE_GROUP") || set("CARGO_FEATURE_ADMIN_SPACE")))
     {
         println!("cargo:rustc-cfg=wz_live_sends");
     }
@@ -711,8 +753,7 @@ fn main() {
     let walks_up_wires = !(face_places || send_lock)
         || set("CARGO_FEATURE_LEASE_BESIDE_READ")
         || set("CARGO_FEATURE_KEY_WIRE_FORMS")
-        || set("CARGO_FEATURE_STATIC_KEY_IDS")
-        || set("CARGO_FEATURE_TRANSPORT_STATS");
+        || set("CARGO_FEATURE_STATIC_KEY_IDS");
     if walks_up_wires {
         println!("cargo:rustc-cfg=wz_walks_up_wires");
     }
@@ -774,14 +815,6 @@ fn main() {
     if face_set_lends {
         println!("cargo:rustc-cfg=wz_face_set_lends");
     }
-    // A read of a face's set in place (`FaceSets::set`): a get's legs where they are kept by face
-    // (`get-legs-by-face`; a count of Finals reads no face) and the synced event. A Push reads its
-    // peer's class and link in the lend that finds its face.
-    if (queries && set("CARGO_FEATURE_GET_LEGS_BY_FACE"))
-        || set("CARGO_FEATURE_DECLARATIONS_SYNCED_EVENT")
-    {
-        println!("cargo:rustc-cfg=wz_face_set_reads");
-    }
     // What is handed to the program's subscribers past a walk's pin: a sample, and a token's
     // news (`liveliness`), which stop at the session's close.
     // A sample handed to the subscribers a fan reaches (`Walk::Sample`): a Push's, and a sample a
@@ -795,8 +828,8 @@ fn main() {
         println!("cargo:rustc-cfg=wz_hands_news");
     }
     // A pinned walk that hands a record to each call it makes (`Walk`): a sample, a token's news
-    // or its history, and a query.
-    if hands_news || set("CARGO_FEATURE_QUERYABLE") {
+    // or its history.
+    if hands_news {
         println!("cargo:rustc-cfg=wz_walks_records");
     }
     // Reads from several threads lead and follow each other on the reader's seat where the read
@@ -821,29 +854,54 @@ fn main() {
             println!("cargo:rustc-cfg=wz_owners");
             owners = true;
         }
-        // A read team's threads hand a link's Pushes with nothing of the session held, over the
-        // subscribers' rows the tables publish (`src/engine/push/published.rs`): the team steps faces
-        // side by side on every message, where a lock taken for each Push makes a convoy. A
-        // program's read beside one read task meets the session's lock seldom, and its build
-        // keeps the one hand of a Push under the lock and no second copy of the lend.
-        if set("CARGO_FEATURE_READ_TEAM") && set("CARGO_FEATURE_PUSH") {
+        // A read team's threads hand the Pushes they know by their bytes with nothing of the session
+        // held, over the subscribers' rows the tables publish (`src/engine/push/published.rs`): the
+        // team steps faces side by side on every message, where a lock taken for each Push makes a
+        // convoy. A program's read beside one read task meets the session's lock seldom.
+        if set("CARGO_FEATURE_READ_TEAM") && push_runs {
             println!("cargo:rustc-cfg=wz_pushes_apart");
             pushes_apart = true;
         }
     }
+    // A link's read keeps the keys its peer's ids name, each with the row it reached: with their texts
+    // where a team's threads would meet on the session's lock for them, and else, in a build whose peers
+    // name keys by a list every node holds, by where each lies, those its peer declared with them
+    // (`src/engine/push/repeats.rs`).
+    let listed = set("CARGO_FEATURE_STATIC_KEY_IDS") || set("CARGO_FEATURE_SHARED_KEY_IDS");
+    let names_placed = push_runs && listed && !pushes_apart;
+    if pushes_apart || names_placed {
+        println!("cargo:rustc-cfg=wz_names_kept");
+    }
+    // A read of a face's set in place (`FaceSets::set`): a get's legs where they are kept by face
+    // (`get-legs-by-face`; a count of Finals reads no face), the synced event, and the text of a name
+    // kept by where it lies.
+    if (queries && set("CARGO_FEATURE_GET_LEGS_BY_FACE"))
+        || set("CARGO_FEATURE_DECLARATIONS_SYNCED_EVENT")
+        || names_placed
+    {
+        println!("cargo:rustc-cfg=wz_face_set_reads");
+    }
     // The tables of the engine's own whose rows no open writes (`src/engine/table_rows.rs`): the
-    // answers owed, the periodic jobs, the queries waited for, the lists published, the plans and the
-    // marks of the faces' owners.
+    // answers owed, the periodic jobs, the queries waited for, the lists published, the plans, the
+    // marks of the faces' owners and the slots of the prepared puts.
     // Their rows lie apart from the fields the open writes where the session's block is the system's
     // pages and an arena is reserved in it, which leaves them no page of a session that uses none.
     println!("cargo:rustc-check-cfg=cfg(wz_engine_tables)");
     println!("cargo:rustc-check-cfg=cfg(wz_rows_apart)");
-    let engine_tables = plans
+    // Those of them that are tables of rows, made of `UnmadeRows`: the marks and the slots are not.
+    println!("cargo:rustc-check-cfg=cfg(wz_row_tables)");
+    let row_tables = plans
         || pushes_apart
         || owes_answers
-        || owners
         || set("CARGO_FEATURE_TICKER")
         || set("CARGO_FEATURE_REPLAY_CACHE");
+    if row_tables {
+        println!("cargo:rustc-cfg=wz_row_tables");
+    }
+    let engine_tables = row_tables
+        || owners
+        // Only where their rows lie apart: elsewhere the puts hold their slots themselves.
+        || (prepared_puts && set("CARGO_FEATURE_HOST_PAGES"));
     if engine_tables {
         println!("cargo:rustc-cfg=wz_engine_tables");
         if set("CARGO_FEATURE_HOST_PAGES") {
@@ -854,14 +912,23 @@ fn main() {
         "cargo:engine_rows={}",
         u8::from(set("CARGO_FEATURE_ENGINE_ROWS"))
     );
+    println!("cargo:threads={}", u8::from(set("CARGO_FEATURE_THREADS")));
     println!("cargo:rustc-check-cfg=cfg(wz_interest_answer)");
     println!("cargo:rerun-if-env-changed={INTEREST_ANSWER}");
     let interest_answer = std::env::var(INTEREST_ANSWER).is_ok_and(|answers| answers == "1");
     if interest_answer {
         println!("cargo:rustc-cfg=wz_interest_answer");
     }
+    // A verdict of the dispatch counts what the peers of the other faces declared: where the build
+    // reads a Declare and holds a face beside the dial role's.
+    println!("cargo:rustc-check-cfg=cfg(wz_counts_others)");
+    if set("CARGO_FEATURE_DECLARE") && (set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP")) {
+        println!("cargo:rustc-cfg=wz_counts_others");
+    }
     println!("cargo:rustc-check-cfg=cfg(wz_initial_final)");
-    if interest_answer || set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP") {
+    if set("CARGO_FEATURE_DECLARE")
+        && (interest_answer || set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP"))
+    {
         println!("cargo:rustc-cfg=wz_initial_final");
     }
     // Each change of the declarations is sent as it is made, to each face whose link is up, and

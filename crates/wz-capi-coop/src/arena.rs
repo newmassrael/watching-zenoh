@@ -16,10 +16,9 @@
 //!   the lists of the watchers of what a peer declares, two for each plane that has them
 //!   (`MAX_DECL_OBSERVERS` rows each), one row of their spans;
 //! - the legs of the session's gets, one relation the faces share, a share of it
-//!   (`MAX_PENDING_QUERIES`, and with `liveliness-get` `MAX_PENDING_LIVELINESS_GETS`) for each
-//!   face the session may hold at once, and with `local-queryable` or `liveliness-to-self` with `liveliness-get` one for
-//!   those pending on the session itself, which no face holds, and with
-//!   `query` a row for the end of each get those tables hold, waiting for its delivery;
+//!   (`MAX_PENDING_QUERIES`) for each face the session may hold at once, and with `local-queryable`
+//!   or `liveliness-to-self` with `liveliness-get` one for those pending on the session itself,
+//!   which no face holds, and with `query` a row for the end of each get those tables hold, waiting for its delivery;
 //! - one table of what a face's peer is owed for each face the session may hold at once, taken
 //!   when the face comes and given back when it goes ([`FacePeers`]): the `Final`s owed to its
 //!   queries (`MAX_PENDING_FINALS`, none in a build without `queryable`). Its reply stage is
@@ -29,7 +28,9 @@
 //!   queryables and tokens and the repeats of them (`SESSION_MAX_REMOTE_DECLS`) and, with
 //!   `interest-answer`, its subscriber interests (`SESSION_MAX_INBOUND_SUB_INTERESTS`), each the
 //!   fewer of the session's value of its limit and what the faces could hold at the bound of each
-//!   peer (`MAX_PEER_KEYEXPR_ALIASES`, `MAX_REMOTE_DECLS`, `MAX_INBOUND_SUB_INTERESTS`), each row
+//!   peer (`MAX_PEER_KEYEXPR_ALIASES`, `MAX_REMOTE_DECLS`, `MAX_INBOUND_SUB_INTERESTS`), the
+//!   declarations with [`OWN_ROWS`] kept of a kind for each face and the rest shared
+//!   (`decl_rows`), each row
 //!   the place of its key in the key arena below. A face holds the rows its peer wrote and not the
 //!   most it could, as zenoh-pico takes each from its heap as it comes; a session of one face is
 //!   the same pools with one face's tables in them. One span more names where each kind's rows
@@ -55,7 +56,7 @@
 //!   binds no port and holds none;
 //! - the buffers the links of the session stage the chains of their fragmented messages in, one
 //!   table for the session of every chain its links and groups claim at once, as each claimant
-//!   declares (`chains_claimed`): a link's own buffers one for each reliability, a Router its slots
+//!   declares (`chains_claimed`): a link's own buffers one for each of its channels, a Router its slots
 //!   and the rejoined message the read hands out where its chain lay (`SESSION_CHAIN_BUFFERS` of
 //!   `wz_runtime_coop::reassembly_rx`). A link that rejoins in its own buffers so finds one at
 //!   each message's first fragment, however many of the session's faces rejoin at once, as
@@ -145,7 +146,6 @@ use wz_runtime_coop::link_storage::PipelineBuffers;
 use wz_runtime_coop::reassembly_rx::HeapChains;
 #[cfg(not(feature = "grow-with-peers"))]
 use wz_runtime_coop::reassembly_rx::LentChainTable;
-use wz_runtime_coop::reassembly_rx::LENT_CHAINS;
 #[cfg(feature = "udp-listen")]
 use wz_runtime_coop::udp_link::{LentPorts, PortPeerRow, PortRows, QueuedDatagram};
 use wz_runtime_coop::RuntimePlace;
@@ -154,8 +154,8 @@ use wz_session_core::bounded::{CellsAt, Laid};
 #[cfg(feature = "grow-with-peers")]
 use wz_session_core::byte_cells::HeapByteCells;
 use wz_session_core::byte_cells::LentByteCells;
+use wz_session_core::sn::PEER_CHANNELS;
 
-#[cfg(feature = "commit-rows")]
 use wz_heap::late_commit::CommitDoor;
 use wz_runtime_coop::kept::KeptHold;
 #[cfg(feature = "app-transport")]
@@ -163,7 +163,7 @@ use wz_runtime_coop::session_drive::LentRows;
 #[cfg(wz_queues_parted)]
 use wz_session_core::app_link_table::FurtherQueues;
 #[cfg(feature = "app-transport")]
-use wz_session_core::app_link_table::LinkQueueMemory;
+use wz_session_core::app_link_table::{AnyQueueMemory, LinkQueueMemory};
 #[cfg(feature = "app-transport")]
 use wz_session_core::app_link_table::{LentQueues, QueueRows};
 #[cfg(wz_links_lent)]
@@ -178,7 +178,7 @@ use wz_session_core::link::UDP_LINK_MTU;
 use wz_session_core::peer_tables::{PeerPoolRows, PeerRows, KEEPS_INTEREST_ROWS, SHARES_ROWS};
 use wz_session_core::policy::HeldPublishDrop;
 use wz_session_core::policy_binding::PolicyValue;
-use wz_session_core::row_pool::MAX_POOL_ROWS;
+use wz_session_core::row_pool::{MAX_POOL_ROWS, OWN_ROWS};
 use wz_session_core::session_tables::TableRows;
 
 #[cfg(wz_gossip_rows)]
@@ -192,7 +192,11 @@ macro_rules! tried {
     ($result:expr) => {
         match $result {
             Ok(value) => value,
-            Err(refused) => return Err(refused),
+            Err(refused) => {
+                // Behind the body: an open that is admitted takes no branch past a refusal.
+                core::hint::cold_path();
+                return Err(refused);
+            }
         }
     };
 }
@@ -269,7 +273,6 @@ laid_limits! {
     max_matching_listeners: Quota,
     max_peer_keyexpr_aliases: Quota,
     max_pending_finals: Quota,
-    max_pending_liveliness_gets: Quota,
     max_pending_queries: Quota,
     max_pending_replies: Quota,
     max_publishers: Quota,
@@ -520,6 +523,7 @@ pub enum ArenaPart {
     LinkBufferRoom,
     GossipNodes,
     GossipFaces,
+    GossipHeard,
     GossipOwed,
     LinkCells,
     /// The records of the ABI's tables of places ([`ArenaPlan::holding_places`]), one for each
@@ -611,6 +615,7 @@ impl ArenaPart {
             | Self::KeptRequests
             | Self::GossipNodes
             | Self::GossipFaces
+            | Self::GossipHeard
             | Self::GossipOwed
             | Self::PeerAliasPool
             | Self::PeerDeclarationPools
@@ -651,8 +656,8 @@ impl ArenaPart {
             | Self::LinkPortDatagramSlots
             | Self::ReassemblyBuffers
             | Self::HandedLegPlaces
-            | Self::LinkCells
-            | Self::AbiPlaces(_) => true,
+            | Self::LinkCells => true,
+            Self::AbiPlaces(per) => per.in_a_table(),
             #[cfg(feature = "lookup-walk")]
             Self::Lookup => true,
             _ => false,
@@ -697,6 +702,7 @@ impl ArenaPart {
             Self::LinkBufferRoom => (c"places beside link buffers", c""),
             Self::GossipNodes => (c"gossip nodes", c"MAX_GOSSIP_NODES + 1"),
             Self::GossipFaces => (c"gossip faces", c"MAX_FACES + 1"),
+            Self::GossipHeard => (c"gossip heard", c"HEARD"),
             Self::GossipOwed => (c"gossip owed", c"MAX_GOSSIP_NODES + 1, MAX_GOSSIP_LOCATORS"),
             Self::LinkCells => (c"link cells", LINK_BASIS),
             Self::AbiPlaceRecords => (c"ABI place records", c""),
@@ -798,7 +804,6 @@ const fn kind_bound(kind: EntityKind) -> usize {
         EntityKind::LivelinessSubscriber => caps::MAX_LIVELINESS_SUBSCRIPTIONS,
         EntityKind::Querier => caps::MAX_QUERIERS,
         EntityKind::PendingGet => caps::MAX_PENDING_QUERIES,
-        EntityKind::PendingLivelinessGet => caps::MAX_PENDING_LIVELINESS_GETS,
         EntityKind::MatchingListener => caps::MAX_MATCHING_LISTENERS,
         EntityKind::DeclWatch => caps::MAX_DECL_WATCHES,
         EntityKind::TransportEventsListener => caps::MAX_TRANSPORT_EVENTS_LISTENERS,
@@ -819,7 +824,6 @@ pub(crate) const fn build_keeps(kind: EntityKind) -> bool {
         EntityKind::Queryable => cfg!(feature = "queryable"),
         EntityKind::Token | EntityKind::LivelinessSubscriber => cfg!(feature = "liveliness"),
         EntityKind::PendingGet => cfg!(feature = "query"),
-        EntityKind::PendingLivelinessGet => cfg!(feature = "liveliness-get"),
         EntityKind::DeclWatch => cfg!(any(
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
@@ -1003,7 +1007,6 @@ const fn kind_limit(kind: EntityKind) -> ArenaLimit {
         EntityKind::LivelinessSubscriber => ArenaLimit::MaxLivelinessSubscriptions,
         EntityKind::Querier => ArenaLimit::MaxQueriers,
         EntityKind::PendingGet => ArenaLimit::MaxPendingQueries,
-        EntityKind::PendingLivelinessGet => ArenaLimit::MaxPendingLivelinessGets,
         EntityKind::MatchingListener => ArenaLimit::MaxMatchingListeners,
         EntityKind::DeclWatch => ArenaLimit::MaxDeclWatches,
         EntityKind::TransportEventsListener => ArenaLimit::MaxTransportEventsListeners,
@@ -1038,7 +1041,7 @@ impl Default for HeldPlaces {
 pub struct OpenStorage<S: ?Sized + 'static = OpenRegions> {
     /// The memory the session's one block is reserved from: its arena, after the region where the
     /// build fixes the session's shape.
-    pub memory: &'static dyn ArenaMemory,
+    pub memory: AnyMemory,
     /// Where the rows of the session's tables, and those of the places held after them, come
     /// from.
     pub plan: PlanFrom<S>,
@@ -1250,6 +1253,7 @@ impl LaidFrom {
 
 /// What an open reserves its arena and lends its tables by, laid out or named before the open's
 /// frame is entered.
+#[derive(Clone, Copy)]
 pub(crate) struct LaidOpen<'p> {
     /// The rows of the arena.
     pub(crate) plan: &'p OpenRows,
@@ -1257,7 +1261,39 @@ pub(crate) struct LaidOpen<'p> {
     pub(crate) handles: usize,
     /// What the session's limits count of its own declarations.
     pub(crate) counts: LentCounts<'p>,
+    /// What the plan is read again from.
+    #[cfg(wz_rows_held)]
+    pub(crate) from: PlanAgain<&'p LaidConfig>,
 }
+
+/// What the plan of an open session is read again from: the report of its memory asks the rows its
+/// open reserved by (`Session::memory_rows`), which the session keeps no copy of.
+#[cfg(wz_rows_held)]
+#[derive(Clone, Copy)]
+pub(crate) enum PlanAgain<F> {
+    /// The plan of a region of the build's, where the region keeps it.
+    Region(&'static OpenRows),
+    /// What the open laid its rows out from, which lays out the same ones again.
+    Config(F),
+}
+
+#[cfg(wz_rows_held)]
+impl<F: Copy> PlanAgain<&F> {
+    /// This, as the session keeps it past the open.
+    pub(crate) fn kept(self) -> PlanAgain<F> {
+        match self {
+            Self::Region(plan) => PlanAgain::Region(plan),
+            Self::Config(from) => PlanAgain::Config(*from),
+        }
+    }
+}
+
+/// What an open that walks its config lays its rows out from; nothing in a build whose every open is
+/// by a region.
+#[cfg(all(wz_rows_held, any(feature = "runtime-plan", test)))]
+pub(crate) type LaidConfig = LaidFrom;
+#[cfg(all(wz_rows_held, not(any(feature = "runtime-plan", test))))]
+pub(crate) type LaidConfig = core::convert::Infallible;
 
 impl ShapeRegion {
     /// The region of a session of `shape` under `limits`, the places `holds` names laid out before and
@@ -1302,6 +1338,8 @@ impl ShapeRegion {
             plan: self.plan(),
             handles: self.handles(),
             counts: LentCounts::BUILD,
+            #[cfg(wz_rows_held)]
+            from: PlanAgain::Region(self.plan()),
         }
     }
 
@@ -1540,7 +1578,6 @@ pub enum ArenaLimit {
     HandedLegBytes,
     MaxDeclObservers,
     MaxPendingQueries,
-    MaxPendingLivelinessGets,
     MaxPendingReplies,
     MaxPendingFinals,
     AdvancedCacheBytes,
@@ -1615,7 +1652,6 @@ limit_names! {
     HandedLegBytes => "HANDED_LEG_BYTES",
     MaxDeclObservers => "MAX_DECL_OBSERVERS",
     MaxPendingQueries => "MAX_PENDING_QUERIES",
-    MaxPendingLivelinessGets => "MAX_PENDING_LIVELINESS_GETS",
     MaxPendingReplies => "MAX_PENDING_REPLIES",
     MaxPendingFinals => "MAX_PENDING_FINALS",
     AdvancedCacheBytes => "ADVANCED_CACHE_BYTES",
@@ -1784,6 +1820,7 @@ const fn pools_of(pools: &PeerPoolRows<Count>) -> PeerPoolRows {
     PeerPoolRows {
         aliases: pools.aliases.get(),
         remote_decls: pools.remote_decls.get(),
+        shared_decls: pools.shared_decls.get(),
         interests: pools.interests.get(),
     }
 }
@@ -1811,7 +1848,7 @@ pub struct TransportRows {
     reassembly_bytes: Count,
     /// How many such buffers, the table the session's open lays out: every chain its links and
     /// groups claim at once ([`chains_claimed`]), so a link that rejoins in its own buffers finds
-    /// one for each reliability at every message's first fragment.
+    /// one for each channel its peer sends on at every message's first fragment.
     reassembly_chains: Count,
     /// How many of them a session whose faces rejoin in Routers lends: its `REASSEMBLY_CHAINS`,
     /// up to the table ([`Self::lent_chains`]).
@@ -2039,7 +2076,7 @@ impl TransportRows {
     /// across the peers, so a session whose peers all fragment at once rejoins a message of each.
     /// `REASSEMBLY_CHAINS` bounds the buffers an open lends. Refused where the allocator has no
     /// room for the table's count, the one thing taken now.
-    /// A link that rejoins in its own buffers holds one for each reliability whatever the count, so
+    /// A link that rejoins in its own buffers holds one for each channel whatever the count, so
     /// only a session whose faces rejoin in Routers (`routers`) holds each to it.
     #[cfg(feature = "grow-with-peers")]
     pub(crate) fn growing_chains(
@@ -2050,10 +2087,10 @@ impl TransportRows {
         let each = if routers {
             face_chains(self.reassembly_chains.get())
         } else {
-            LENT_CHAINS
+            PEER_CHANNELS
         };
         #[cfg(not(feature = "reassembly-router"))]
-        let each = LENT_CHAINS;
+        let each = PEER_CHANNELS;
         HeapChains::try_growing(usize::MAX, each).ok_or(ArenaRefused::NoMemory {
             bytes: HeapByteCells::<LinkCellFlag>::COUNT_BYTES,
         })
@@ -2275,6 +2312,7 @@ impl SessionRows {
         peer_pools: PeerPoolRows {
             aliases: Count::NONE,
             remote_decls: Count::NONE,
+            shared_decls: Count::NONE,
             interests: Count::NONE,
         },
         #[cfg(wz_owes_answers)]
@@ -2454,7 +2492,7 @@ impl ProgramLinks {
     pub(crate) fn lent(
         &self,
         laid: &Laid,
-        #[cfg(wz_queues_parted)] apart: Option<&'static dyn LinkQueueMemory>,
+        #[cfg(wz_queues_parted)] apart: Option<AnyQueueMemory>,
     ) -> Option<LentQueues> {
         let links = self.links()?;
         #[cfg(wz_queues_parted)]
@@ -2839,12 +2877,6 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
     #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
     pub fn rows(&self) -> impl Iterator<Item = ArenaRow> + '_ {
         self.rows.in_place(self.len as usize)
-    }
-
-    /// The list the plan keeps of its rows, and how many of them it laid out.
-    #[cfg(wz_rows_held)]
-    pub(crate) const fn listed(&self) -> (&ListedRows<ROWS>, usize) {
-        (&self.rows, self.len as usize)
     }
 
     /// The bytes the arena reserves: the head's and the body's, each the sum of its rows' spans,
@@ -3232,6 +3264,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         self.laid.session.peer_pools = PeerPoolRows {
             aliases: self.held(pools.aliases),
             remote_decls: self.held(pools.remote_decls),
+            shared_decls: self.held(pools.shared_decls),
             interests: self.held(pools.interests),
         };
         // Each kind one area: a pool every face shares (`pool_rows`); none in a build whose faces
@@ -3241,7 +3274,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             let aliases = self.sized(pools.alias_bytes());
             let at = self.put(ArenaPart::PeerAliasPool, 1, aliases);
             // The bytes of the pools whose slots lie beside one another past their own rows' are
-            // the declarations', whose pools are three of the four.
+            // the declarations'.
             let whole = self.sized(pools.laid_bytes(ROWS_BESIDE));
             let apart = self.sized(pools.laid_bytes(false));
             let declarations = self
@@ -3304,6 +3337,11 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 ArenaPart::GossipFaces,
                 faces,
                 core::mem::size_of::<gossip_rows::FaceRowOf>(),
+            );
+            self.put(
+                ArenaPart::GossipHeard,
+                wz_router_core::heard_again::HEARD,
+                core::mem::size_of::<wz_router_core::heard_again::HeardCell>(),
             );
             self.put(ArenaPart::GossipOwed, gossip_rows::OWED_BYTES, 1);
         }
@@ -3515,9 +3553,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         }
     }
 
-    /// Lay out the ABI's places, `rows` ([`wz_capi_port::AbiPlaces::ROWS`]), counted by `kinds` ([`CountedRows::kinds`]): for each row a table of a place of its layout
-    /// for the session, of one for each row the session keeps of its kind, or of one for the bytes the session gives its advanced
-    /// caches. A row of no bytes, of a kind the session keeps no row of, or for the caches of a
+    /// Lay out the ABI's places, `rows` ([`wz_capi_port::AbiPlaces::ROWS`]), counted by `kinds`
+    /// ([`CountedRows::kinds`]): for each row one place of its layout for the session, one for the
+    /// bytes the session gives its advanced caches, or a table of a place for each row the session
+    /// keeps of its kind. A row of no bytes, of a kind the session keeps no row of, or for the caches of a
     /// session that gives them no byte takes none. Refused as past the address space for more rows
     /// than an ABI states at most ([`MOST_PLACE_ROWS`]), or for a row that asks for more alignment
     /// than a span of the arena starts on ([`ARENA_ALIGN`]), or as the plan keeps it otherwise. The
@@ -3553,14 +3592,14 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             if row.layout.align() > ARENA_ALIGN {
                 return Err(ArenaRefused::TooLarge);
             }
-            if row.count(kinds) != 0 {
+            if row.per.in_a_table() && row.count(kinds) != 0 {
                 tables = tables.saturating_add(1);
             }
         }
         if tables != 0 {
             self.put(ArenaPart::AbiPlaceRecords, tables, RECORD_SLOT);
-            self.lay_places_run(rows, kinds, true);
         }
+        self.lay_places_run(rows, kinds, true);
         Ok(())
     }
 
@@ -3575,15 +3614,21 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         self.lay_places_run(rows, kinds, false);
     }
 
-    /// Lay out the tables of the `rows` the open writes, or of the others, one after another
-    /// ([`wz_capi_port::PlacesAt`]).
+    /// Lay out the `rows` the open writes, or the others, one after another: a table for a row an
+    /// entity's kind counts, and a place with neither record nor links for one of the session's own
+    /// ([`PlacesPer::in_a_table`]).
     const fn lay_places_run(&mut self, rows: &[PlaceRow], kinds: &KindRows, opened: bool) {
         let mut rest = rows;
         while let Some((row, after)) = rest.split_first() {
             rest = after;
             let count = row.count(kinds);
             if count != 0 && row.per.with_the_open() == opened {
-                self.put_table(ArenaPart::AbiPlaces(row.per), count, row.bytes(kinds));
+                let (part, bytes) = (ArenaPart::AbiPlaces(row.per), row.bytes(kinds));
+                if row.per.in_a_table() {
+                    self.put_table(part, count, bytes);
+                } else {
+                    self.put(part, count, bytes);
+                }
             }
         }
     }
@@ -4005,7 +4050,7 @@ const fn reassembly_chains_limit(limits: LaidLimits<'_>) -> (ArenaLimit, Quota, 
 
 /// The chain buffers of a session whose links and groups claim `claimed` at once
 /// ([`chains_claimed`]), `None` past the address space. The table is every claim, so a link that
-/// rejoins in its own buffers takes one for each reliability at a message's first fragment and
+/// rejoins in its own buffers takes one for each channel at a message's first fragment and
 /// never finds the table empty, as zenoh-pico allocates a peer's buffer at that fragment and fails
 /// only where the allocator does (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
 /// `*dbuf = _z_wbuf_make(Z_FRAG_MAX_SIZE, false);`); the faces of a session read at once each
@@ -4447,20 +4492,12 @@ impl EntityRows {
             ArenaLimit::MaxMatchingListeners,
             limits.max_matching_listeners(),
         ));
-        // As many as the session's table of pending gets holds rows of each: a get the
-        // ABI holds pending takes one row of it, so no more are pending at once.
+        // As many as the session's table of pending gets holds rows: a get the ABI holds
+        // pending, a query or a liveliness snapshot, takes one row of it.
         let pending_gets = if build_keeps(EntityKind::PendingGet) {
             tried!(lent::<{ caps::MAX_PENDING_QUERIES }>(
                 ArenaLimit::MaxPendingQueries,
                 limits.max_pending_queries(),
-            ))
-        } else {
-            0
-        };
-        let pending_liveliness_gets = if build_keeps(EntityKind::PendingLivelinessGet) {
-            tried!(lent::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
-                ArenaLimit::MaxPendingLivelinessGets,
-                limits.max_pending_liveliness_gets(),
             ))
         } else {
             0
@@ -4514,7 +4551,6 @@ impl EntityRows {
                 liveliness_subscribers,
                 queriers,
                 pending_gets,
-                pending_liveliness_gets,
                 matching_listeners,
                 decl_watches,
                 transport_events_listeners,
@@ -4531,7 +4567,7 @@ impl EntityRows {
     /// back: those of the kinds moved onto it, none of the others.
     const fn table_rows(&self, held_replies: usize) -> TableRows {
         // Each get the ABI holds pending, a query's or a liveliness snapshot's, is a row of the
-        // tables' gets, each kind held to its own count there, and the replies the gets hold back
+        // tables' gets, and the replies the gets hold back
         // rows of the tables' held replies.
         TableRows {
             keyexprs: self.keyexprs,
@@ -4544,8 +4580,7 @@ impl EntityRows {
             queriers: self.of_kind(EntityKind::Querier),
             matching_listeners: self.of_kind(EntityKind::MatchingListener),
             key_listeners: self.key_listeners(),
-            pending_queries: self.of_kind(EntityKind::PendingGet),
-            pending_snapshots: self.of_kind(EntityKind::PendingLivelinessGet),
+            pending_gets: self.of_kind(EntityKind::PendingGet),
             held_replies,
         }
     }
@@ -4589,6 +4624,17 @@ const fn pool_rows(
         ALIAS_LIMITS.face,
         limits.max_peer_keyexpr_aliases(),
     ));
+    let (remote_decls, shared_decls) = tried!(decl_rows(
+        faces,
+        tried!(limit_rows::<{ caps::MAX_REMOTE_DECLS }>(
+            DECL_LIMITS.face,
+            limits.max_remote_decls()
+        )),
+        tried!(limit_rows::<{ caps::SESSION_MAX_REMOTE_DECLS }>(
+            DECL_LIMITS.session,
+            limits.session_max_remote_decls(),
+        )),
+    ));
     Ok(PeerPoolRows {
         aliases: tried!(rows_within(
             faces_aliases(faces, groups, face_aliases.1),
@@ -4599,17 +4645,8 @@ const fn pool_rows(
                 limits.session_max_peer_keyexpr_aliases(),
             )),
         )),
-        remote_decls: tried!(kind_rows(
-            faces,
-            tried!(limit_rows::<{ caps::MAX_REMOTE_DECLS }>(
-                DECL_LIMITS.face,
-                limits.max_remote_decls()
-            )),
-            tried!(limit_rows::<{ caps::SESSION_MAX_REMOTE_DECLS }>(
-                DECL_LIMITS.session,
-                limits.session_max_remote_decls(),
-            )),
-        )),
+        remote_decls,
+        shared_decls,
         interests: tried!(kind_rows(
             faces,
             tried!(limit_rows::<{ caps::MAX_INBOUND_SUB_INTERESTS }>(
@@ -4696,6 +4733,54 @@ pub(crate) const fn kind_rows(
     rows_within(face.1.saturating_mul(faces), faces, face, session)
 }
 
+/// How many faces' bounds of one kind the faces of a session share at most past the rows kept for
+/// each: a session of many faces reserves no more past the kept rows than one of a few, and one
+/// that raises a face's bound raises what its faces share with it.
+const SHARED_DECL_FACES: usize = 4;
+
+/// The rows of what the peers of a session of `faces` faces declare: those kept of each kind,
+/// [`OWN_ROWS`] a face or the bound of one where that is less, and those any face takes past them,
+/// first come first served. A face alone may then hold its bound of a kind, and the faces of a
+/// session of any number [`SHARED_DECL_FACES`] such bounds past what each was kept, which no other
+/// takes; no kind holds more than the session's limit, nor the pool more rows than it names.
+/// Refused as [`kind_rows`] is, and past the rows the one pool of the three kinds holds.
+pub(crate) const fn decl_rows(
+    faces: usize,
+    face: (ArenaLimit, usize),
+    session: (ArenaLimit, usize),
+) -> Result<(usize, usize), ArenaRefused> {
+    let own = if face.1 < OWN_ROWS { face.1 } else { OWN_ROWS };
+    let kept = tried!(kind_rows(faces, (face.0, own), session));
+    let every_kind = PeerPoolRows {
+        remote_decls: kept,
+        ..NO_POOL_ROWS
+    }
+    .decl_rows();
+    tried!(rows_within(
+        every_kind,
+        faces,
+        face,
+        (session.0, usize::MAX)
+    ));
+    let past = face.1.saturating_sub(own).saturating_mul(faces);
+    let bounds = face.1.saturating_mul(SHARED_DECL_FACES);
+    let under_session = session.1.saturating_sub(kept);
+    let in_pool = MAX_POOL_ROWS.saturating_sub(every_kind);
+    Ok((
+        kept,
+        fewer(fewer(past, bounds), fewer(under_session, in_pool)),
+    ))
+}
+
+/// The fewer of two counts of rows.
+const fn fewer(one: usize, other: usize) -> usize {
+    if one < other {
+        one
+    } else {
+        other
+    }
+}
+
 /// [`kind_rows`] of `faces` faces that hold `all` rows together at most.
 const fn rows_within(
     all: usize,
@@ -4757,15 +4842,15 @@ const fn faces_admitted(limits: LaidLimits<'_>) -> Result<usize, ArenaRefused> {
 pub(crate) const TAKES_FACES: bool = cfg!(any(feature = "listen", feature = "group"));
 
 /// The most chains one face's stage holds open at once over a table that lends `pool` buffers:
-/// the pool, up to the chains a stage holds at once (`LENT_CHAINS`, a link's own buffers one for
-/// each reliability), so one face never holds the whole of a pool larger than that. A Routers'
-/// pool is one more than those by default, for the rejoined message a face's read keeps out of the
+/// the pool, up to the chains of a link's own buffers (`PEER_CHANNELS`) or of a Router's slots, which
+/// its staging bounds them at, so one face never holds the whole of a pool larger than that. A
+/// Routers' pool is one more than its slots by default, for the rejoined message a face's read keeps out of the
 /// pool while it reads it where it lies (`SESSION_CHAIN_BUFFERS` of
 /// `wz_runtime_coop::reassembly_rx`); a pool a session lowers bounds the chains themselves, so a
 /// session that states one rejoins one chain at a time.
 #[cfg(any(not(feature = "grow-with-peers"), feature = "reassembly-router"))]
 const fn face_chains(pool: usize) -> usize {
-    least(pool, LENT_CHAINS)
+    least(pool, PEER_CHANNELS)
 }
 
 /// The inbound links in their handshake at once that `limits` admit: the session's
@@ -4861,6 +4946,10 @@ pub(crate) const FACE_SLOT_WORDS: usize = MAX_FACE_SETS.div_ceil(u64::BITS as us
 /// Every place has its bit.
 const _: () = assert!(MAX_FACE_SETS <= FACE_SLOT_WORDS * u64::BITS as usize);
 
+/// And its bit in each row of the session's tables, where they keep what each face was told.
+#[cfg(not(wz_told_at_once))]
+const _: () = assert!(MAX_FACE_SETS <= wz_session_core::session_tables::told::ROW_FACES);
+
 /// The faces a droppable publish that found the session held was dropped on.
 #[cfg(wz_face_sets)]
 pub(crate) type DroppedOn = wz_session_core::handed::FaceSlots<FACE_SLOT_WORDS>;
@@ -4926,7 +5015,8 @@ pub fn ports_of(config: &CoopConfig) -> usize {
 }
 
 /// The rows a session's gossip is lent where it is held in rows (`wz_gossip_rows`): its node rows,
-/// its face rows and the bytes of the span it owes in. All zero for a session that does not
+/// its face rows and the bytes of the span it owes in, beside the ring of what it heard, which is of
+/// one size ([`wz_router_core::heard_again::HEARD`]). All zero for a session that does not
 /// gossip.
 #[cfg(wz_gossip_rows)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -5489,6 +5579,7 @@ const NO_PEER_ROWS: PeerRows = PeerRows { finals: 0 };
 const NO_POOL_ROWS: PeerPoolRows = PeerPoolRows {
     aliases: 0,
     remote_decls: 0,
+    shared_decls: 0,
     interests: 0,
 };
 
@@ -5510,12 +5601,11 @@ pub trait ArenaMemory: Sync {
     }
 
     /// [`Self::reserve`] for an owner that commits a part of the block only as it uses it
-    /// (`commit-rows`): the block and the door its pages are committed by, none of them committed
-    /// yet, or no door where the memory gives its blocks whole, as every memory does that says
+    /// (`build.rs`, `wz_rows_late`): the block and the door its pages are committed by, none of them
+    /// committed yet, or no door where the memory gives its blocks whole, as every memory does that says
     /// nothing here. A memory that hands a door out says its blocks zero
     /// ([`Self::reserves_zeroed`]), as its pages are once they are committed. Given back by
     /// [`Self::release`], whatever was committed.
-    #[cfg(feature = "commit-rows")]
     fn reserve_late(&self, layout: Layout) -> Option<(NonNull<u8>, Option<CommitDoor>)> {
         self.reserve(layout).map(|block| (block, None))
     }
@@ -5538,8 +5628,18 @@ pub trait ArenaMemory: Sync {
     /// every queue out in the arena, where a memory laid out when the build is compiled holds them.
     /// Asked on a target whose system gives pages at run time alone, as no other has such a memory.
     #[cfg(feature = "app-transport")]
-    fn link_queues(&self) -> Option<&'static dyn LinkQueueMemory> {
+    fn link_queues(&self) -> Option<AnyQueueMemory> {
         None
+    }
+
+    /// Whether a program uses its session's block again as the session's last holder lets go of it,
+    /// told of the release by nothing else or promised it then: such a holder waits for the peers
+    /// of a closed session's links, where any other leaves the session to the reads of the program's
+    /// other sessions (`wz_runtime_coop::reading_out`). `false` unless the memory says so, by
+    /// [`goes_back_at_the_drop!`](crate::goes_back_at_the_drop).
+    #[cfg(wz_reads_out_beside)]
+    fn goes_back_at_the_drop(&self) -> bool {
+        false
     }
 
     /// Give back what [`Self::reserve`] gave.
@@ -5548,6 +5648,216 @@ pub trait ArenaMemory: Sync {
     /// `base` is what [`Self::reserve`] gave for `layout`, it is given back once, and nothing
     /// uses it after.
     unsafe fn release(&self, base: NonNull<u8>, layout: Layout);
+}
+
+/// An [`ArenaMemory`] of any type, as a value: the memory's place, which its program keeps for
+/// good, and the one function that answers what is asked of it. What a `&'static dyn ArenaMemory`
+/// is, but for the table of the type's calls, which a library loaded at any address holds one of
+/// for each type and the loader writes: this one is made where the memory is named, by code.
+#[derive(Clone, Copy)]
+pub struct AnyMemory {
+    /// The memory ([`Self::of`]).
+    at: NonNull<()>,
+    /// [`Self::answer`] of the memory's type.
+    answer: Answer,
+}
+
+/// [`AnyMemory::answer`]: the memory, the ask's own place, and a size and an alignment. The size and
+/// the alignment of a block, with no place, reserve it, and with one give back the block that lies
+/// there. An alignment of zero, which no block has, asks what the size numbers of the memory itself
+/// ([`MemoryFact`]). Each is passed in a register where the platform has that many, so an ask writes
+/// no record of itself.
+type Answer = unsafe fn(NonNull<()>, *mut (), usize, usize) -> Option<NonNull<u8>>;
+
+/// Set in the alignment of a block to reserve with the pages of its rows left to its owner
+/// ([`ArenaMemory::reserve_late`]), whose door is written at the ask's place, an
+/// `Option<CommitDoor>`. No alignment of a layout holds it: a block is no larger than an `isize`.
+#[cfg(wz_rows_late)]
+const RESERVED_LATE: usize = 1 << (usize::BITS - 1);
+
+// SAFETY: the value is a shared reference to the memory (`Self::of`), which is `Sync`, and the
+// address of a function.
+unsafe impl Send for AnyMemory {}
+// SAFETY: as for `Send`.
+unsafe impl Sync for AnyMemory {}
+
+/// What an [`AnyMemory`] asks of its memory itself, each the [`ArenaMemory`] call of its name. A yes
+/// is answered by a block, which nothing reads, and a no by none.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+enum MemoryFact {
+    ReservesZeroed,
+    #[cfg(feature = "host-pages")]
+    TakesAhead,
+    /// The memory of the queues is written at the ask's place, an `Option<AnyQueueMemory>`.
+    #[cfg(feature = "app-transport")]
+    LinkQueues,
+    #[cfg(wz_reads_out_beside)]
+    GoesBackAtTheDrop,
+}
+
+impl AnyMemory {
+    /// `memory`, of a type its readers do not name.
+    pub const fn of<M: ArenaMemory>(memory: &'static M) -> Self {
+        Self {
+            at: NonNull::from_ref(memory).cast(),
+            answer: Self::answer::<M>,
+        }
+    }
+
+    /// Answer what `size` and `align` ask ([`Answer`]) of the memory at `at`.
+    ///
+    /// # Safety
+    /// `at` is an `M` that is never moved nor dropped. `align` is zero, `size` then a
+    /// [`MemoryFact`], or the two are those of a layout, `align` with [`RESERVED_LATE`] or without.
+    /// `place` is what the ask says of it: writable where the answer is written there, null where a
+    /// block is reserved whole, and a block given back is under the contract of
+    /// [`ArenaMemory::release`].
+    unsafe fn answer<M: ArenaMemory>(
+        at: NonNull<()>,
+        place: *mut (),
+        size: usize,
+        align: usize,
+    ) -> Option<NonNull<u8>> {
+        // SAFETY: the caller's.
+        let memory = unsafe { at.cast::<M>().as_ref() };
+        if align == 0 {
+            #[cfg(feature = "app-transport")]
+            if size == MemoryFact::LinkQueues as usize {
+                let queues = memory.link_queues();
+                // SAFETY: the caller's.
+                unsafe { place.cast::<Option<AnyQueueMemory>>().write(queues) };
+                return None;
+            }
+            #[cfg(feature = "host-pages")]
+            if size == MemoryFact::TakesAhead as usize {
+                return memory.takes_ahead().then_some(NonNull::dangling());
+            }
+            #[cfg(wz_reads_out_beside)]
+            if size == MemoryFact::GoesBackAtTheDrop as usize {
+                return memory
+                    .goes_back_at_the_drop()
+                    .then_some(NonNull::dangling());
+            }
+            return memory.reserves_zeroed().then_some(NonNull::dangling());
+        }
+        #[cfg(wz_rows_late)]
+        if align & RESERVED_LATE != 0 {
+            // SAFETY: the caller's: past the mark, the size and the alignment are a layout's.
+            let layout = unsafe { Layout::from_size_align_unchecked(size, align & !RESERVED_LATE) };
+            let (block, door) = memory.reserve_late(layout)?;
+            // SAFETY: the caller's.
+            unsafe { place.cast::<Option<CommitDoor>>().write(door) };
+            return Some(block);
+        }
+        // SAFETY: the caller's: the size and the alignment are a layout's.
+        let layout = unsafe { Layout::from_size_align_unchecked(size, align) };
+        let Some(block) = NonNull::new(place) else {
+            return memory.reserve(layout);
+        };
+        // SAFETY: the caller's.
+        unsafe { memory.release(block.cast(), layout) };
+        None
+    }
+
+    /// What the memory answers to `fact`, whose place is `place`.
+    ///
+    /// # Safety
+    /// `place` is what the fact says of it, and writable there.
+    unsafe fn told(self, fact: MemoryFact, place: *mut ()) -> bool {
+        // SAFETY: `answer` is that of the type of the memory `at` refers to for good
+        // (`Self::of`); the place is the caller's.
+        unsafe { (self.answer)(self.at, place, fact as usize, 0) }.is_some()
+    }
+
+    /// Whether the memory answers yes to `fact`, which has no place.
+    fn says(self, fact: MemoryFact) -> bool {
+        // SAFETY: the fact writes nothing.
+        unsafe { self.told(fact, core::ptr::null_mut()) }
+    }
+
+    /// See [`ArenaMemory::reserve`].
+    pub fn reserve(self, layout: Layout) -> Option<NonNull<u8>> {
+        // SAFETY: as [`Self::told`]'s; the size and the alignment are the layout's.
+        unsafe {
+            (self.answer)(
+                self.at,
+                core::ptr::null_mut(),
+                layout.size(),
+                layout.align(),
+            )
+        }
+    }
+
+    /// See [`ArenaMemory::reserves_zeroed`].
+    pub fn reserves_zeroed(self) -> bool {
+        self.says(MemoryFact::ReservesZeroed)
+    }
+
+    /// See [`ArenaMemory::reserve_late`].
+    #[cfg(wz_rows_late)]
+    pub fn reserve_late(self, layout: Layout) -> Option<(NonNull<u8>, Option<CommitDoor>)> {
+        let mut door: Option<CommitDoor> = None;
+        let place = core::ptr::from_mut(&mut door).cast();
+        let align = layout.align() | RESERVED_LATE;
+        // SAFETY: as [`Self::reserve`]'s; the place is the door's own.
+        let block = unsafe { (self.answer)(self.at, place, layout.size(), align) }?;
+        Some((block, door))
+    }
+
+    /// See [`ArenaMemory::takes_ahead`].
+    #[cfg(feature = "host-pages")]
+    pub fn takes_ahead(self) -> bool {
+        self.says(MemoryFact::TakesAhead)
+    }
+
+    /// See [`ArenaMemory::link_queues`].
+    #[cfg(feature = "app-transport")]
+    pub fn link_queues(self) -> Option<AnyQueueMemory> {
+        let mut queues: Option<AnyQueueMemory> = None;
+        // SAFETY: the place is the answer's own.
+        unsafe {
+            self.told(
+                MemoryFact::LinkQueues,
+                core::ptr::from_mut(&mut queues).cast(),
+            )
+        };
+        queues
+    }
+
+    /// See `ArenaMemory::goes_back_at_the_drop`.
+    #[cfg(wz_reads_out_beside)]
+    pub fn goes_back_at_the_drop(self) -> bool {
+        self.says(MemoryFact::GoesBackAtTheDrop)
+    }
+
+    /// See [`ArenaMemory::release`].
+    ///
+    /// # Safety
+    /// As that call's.
+    pub unsafe fn release(self, base: NonNull<u8>, layout: Layout) {
+        let place = base.as_ptr().cast();
+        // SAFETY: as [`Self::reserve`]'s; the block and its contract are the caller's.
+        unsafe { (self.answer)(self.at, place, layout.size(), layout.align()) };
+    }
+}
+
+/// The method `ArenaMemory::goes_back_at_the_drop` of a memory outside this crate, which a build
+/// whose sessions never outlast their last holder has not: the trait's, or nothing.
+#[cfg(wz_reads_out_beside)]
+#[macro_export]
+macro_rules! goes_back_at_the_drop {
+    ($method:item) => {
+        $method
+    };
+}
+
+/// The method `ArenaMemory::goes_back_at_the_drop` of a memory outside this crate, which a build
+/// whose sessions never outlast their last holder has not: the trait's, or nothing.
+#[cfg(not(wz_reads_out_beside))]
+#[macro_export]
+macro_rules! goes_back_at_the_drop {
+    ($method:item) => {};
 }
 
 /// The allocator, asked once for the whole arena and given it back when the session is let go:
@@ -5591,7 +5901,6 @@ impl ArenaMemory for HostPages {
     }
 
     /// Addresses alone, their pages committed through the host's own call.
-    #[cfg(feature = "commit-rows")]
     fn reserve_late(&self, layout: Layout) -> Option<(NonNull<u8>, Option<CommitDoor>)> {
         if layout.align() > wz_host_sync::pages::ALIGN {
             return None;
@@ -5614,8 +5923,8 @@ impl ArenaMemory for HostPages {
     /// and the resident pages of a session grow with the links it holds, not with those its limits
     /// admit.
     #[cfg(feature = "app-transport")]
-    fn link_queues(&self) -> Option<&'static dyn LinkQueueMemory> {
-        Some(&HostLinkPages)
+    fn link_queues(&self) -> Option<AnyQueueMemory> {
+        Some(AnyQueueMemory::of(&HostLinkPages))
     }
 
     unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
@@ -5717,6 +6026,141 @@ impl<const N: usize, const BYTES: usize> ArenaMemory for StaticBlocks<N, BYTES> 
         unsafe { base.as_ptr().write_bytes(0, layout.size()) };
         if let Some(held) = self.held.get(index) {
             held.store(false, core::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
+#[cfg(test)]
+mod any_memory_tests {
+    use super::{AnyMemory, ArenaMemory, StaticBlocks};
+    use core::alloc::Layout;
+    use core::ptr::NonNull;
+
+    /// One block, of a memory that answers yes to every question the trait answers no to by itself.
+    struct Says {
+        blocks: StaticBlocks<1, 32>,
+    }
+
+    impl ArenaMemory for Says {
+        fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
+            self.blocks.reserve(layout)
+        }
+
+        fn reserves_zeroed(&self) -> bool {
+            true
+        }
+
+        fn reserve_late(&self, layout: Layout) -> Option<(NonNull<u8>, Option<super::CommitDoor>)> {
+            Some((self.blocks.reserve(layout)?, Some(door)))
+        }
+
+        #[cfg(feature = "host-pages")]
+        fn takes_ahead(&self) -> bool {
+            true
+        }
+
+        #[cfg(feature = "app-transport")]
+        fn link_queues(&self) -> Option<super::AnyQueueMemory> {
+            Some(super::AnyQueueMemory::of(&QUEUES))
+        }
+
+        #[cfg(wz_reads_out_beside)]
+        fn goes_back_at_the_drop(&self) -> bool {
+            true
+        }
+
+        unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
+            // SAFETY: the caller's.
+            unsafe { self.blocks.release(base, layout) };
+        }
+    }
+
+    unsafe fn door(_: NonNull<u8>, bytes: usize) -> bool {
+        bytes == 7
+    }
+
+    /// A memory of queues that gives each block at one address and takes back that one alone.
+    #[cfg(feature = "app-transport")]
+    struct Queues(core::sync::atomic::AtomicUsize);
+
+    #[cfg(feature = "app-transport")]
+    static QUEUES: Queues = Queues(core::sync::atomic::AtomicUsize::new(0));
+
+    #[cfg(feature = "app-transport")]
+    impl super::LinkQueueMemory for Queues {
+        fn reserve(&self, bytes: usize) -> Option<NonNull<u8>> {
+            self.0.store(bytes, core::sync::atomic::Ordering::Relaxed);
+            Some(NonNull::from_ref(&self.0).cast())
+        }
+
+        unsafe fn release(&self, base: NonNull<u8>, bytes: usize) {
+            assert_eq!(base, NonNull::from_ref(&self.0).cast());
+            self.0
+                .fetch_sub(bytes, core::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// One block, of a memory that states nothing of itself.
+    struct Silent(StaticBlocks<1, 32>);
+
+    impl ArenaMemory for Silent {
+        fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
+            self.0.reserve(layout)
+        }
+
+        unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
+            // SAFETY: the caller's.
+            unsafe { self.0.release(base, layout) };
+        }
+    }
+
+    /// A memory held as a value answers each call as its type does: the blocks it gives and refuses
+    /// and takes back, and each question, where the type says yes and where it says nothing. Turned
+    /// red by an ask of the value answered by another call of the memory.
+    #[test]
+    fn a_memory_held_as_a_value_answers_as_its_type() {
+        static SAYS: Says = Says {
+            blocks: StaticBlocks::new(),
+        };
+        static SILENT: Silent = Silent(StaticBlocks::new());
+        let layout = Layout::new::<[u8; 32]>();
+        for (memory, says) in [
+            (AnyMemory::of(&SAYS), true),
+            (AnyMemory::of(&SILENT), false),
+        ] {
+            let block = memory.reserve(layout).expect("the one block");
+            assert_eq!(memory.reserve(layout), None, "it is held");
+            // SAFETY: the block was given for the layout, and is given back once.
+            unsafe { memory.release(block, layout) };
+            assert_eq!(memory.reserves_zeroed(), says);
+            #[cfg(wz_rows_late)]
+            {
+                let (late, commits) = memory.reserve_late(layout).expect("it was given back");
+                assert_eq!(late, block);
+                assert_eq!(commits.is_some(), says);
+                if let Some(commits) = commits {
+                    // SAFETY: the test's door reads nothing at the place.
+                    assert!(unsafe { commits(late, 7) }, "the memory's own door");
+                }
+                // SAFETY: as above.
+                unsafe { memory.release(late, layout) };
+            }
+            #[cfg(feature = "host-pages")]
+            assert_eq!(memory.takes_ahead(), says);
+            #[cfg(wz_reads_out_beside)]
+            assert_eq!(memory.goes_back_at_the_drop(), says);
+            #[cfg(feature = "app-transport")]
+            {
+                let queues = memory.link_queues();
+                assert_eq!(queues.is_some(), says);
+                if let Some(queues) = queues {
+                    let queue = queues.reserve(9).expect("a queue");
+                    assert_eq!(QUEUES.0.load(core::sync::atomic::Ordering::Relaxed), 9);
+                    // SAFETY: the queue was given for the bytes, and is given back once.
+                    unsafe { queues.release(queue, 9) };
+                    assert_eq!(QUEUES.0.load(core::sync::atomic::Ordering::Relaxed), 0);
+                }
+            }
         }
     }
 }
@@ -5897,7 +6341,7 @@ impl SessionArena {
     #[cfg(test)]
     pub(crate) fn reserve<const ROWS: usize>(
         plan: &LaidPlan<ROWS>,
-        memory: &'static dyn ArenaMemory,
+        memory: AnyMemory,
     ) -> Result<Self, ArenaRefused> {
         #[cfg(wz_queues_parted)]
         let bytes = plan.reserved_over(memory.link_queues().is_some());
@@ -5910,10 +6354,7 @@ impl SessionArena {
     /// once: the arena keeps the block. Refused, having taken nothing, when the memory has none to
     /// give.
     #[cfg(test)]
-    pub(crate) fn of_bytes(
-        bytes: usize,
-        memory: &'static dyn ArenaMemory,
-    ) -> Result<Self, ArenaRefused> {
+    pub(crate) fn of_bytes(bytes: usize, memory: AnyMemory) -> Result<Self, ArenaRefused> {
         let (_, _, tail) = crate::image::take_with_arena::<[u8; 0], crate::image::NoChildren>(
             0,
             bytes,
@@ -5972,6 +6413,12 @@ impl SessionArena {
     /// The bytes reserved: the plan's.
     pub(crate) fn bytes(&self) -> usize {
         self.arena.bytes()
+    }
+
+    /// The address the block the arena is the tail of starts at, its count its first bytes.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    pub(crate) fn block_at(&self) -> usize {
+        self.hold.kept().addr().get()
     }
 
     /// The arena's tables, each made where the plan it was reserved by laid it out ([`Laid`]),
@@ -6197,7 +6644,8 @@ mod tests {
     #[cfg(feature = "std")]
     #[test]
     fn a_session_arena_lends_its_buffers_without_writing_them() {
-        let arena = SessionArena::of_bytes(4096, &Marked).expect("the memory answers");
+        let arena =
+            SessionArena::of_bytes(4096, AnyMemory::of(&Marked)).expect("the memory answers");
         assert!(
             Arena::cells_body_bytes(1008, 3).is_some_and(|bytes| bytes <= 4096 - 1024),
             "CONTROL: the body holds the table's links and cells"
@@ -6328,12 +6776,12 @@ mod tests {
     }
 
     /// The ABI's rows are laid out in the order it states them, the records of their tables one
-    /// row ahead of them, each table its places under the part of what counts them: one place for the session's row, one for each
-    /// row the session keeps of a kind for a kind's, read at the kind's own place; a row of a kind
-    /// the session keeps none of, or of no bytes, takes none. The arena the plan reserves lends
-    /// each row's table as the ABI lends it, every byte of the arena and no more. Turned red by a
-    /// count read off another kind or limit, a row laid out for no place, or a lend that differs
-    /// from the plan.
+    /// row ahead of them, each its places under the part of what counts them: one place for the
+    /// session's row, with no record, and one for each row the session keeps of a kind for a kind's,
+    /// read at the kind's own place; a row of a kind the session keeps none of, or of no bytes,
+    /// takes none. The arena the plan reserves lends each row as the ABI lends it, every byte of the
+    /// arena and no more. Turned red by a count read off another kind or limit, a row laid out for
+    /// no place, a record laid for the session's own place, or a lend that differs from the plan.
     #[test]
     fn the_abis_rows_are_laid_out_and_lent_counted_by_what_each_is_per() {
         let rows = [
@@ -6360,7 +6808,7 @@ mod tests {
         assert_eq!(
             laid,
             [
-                (ArenaPart::AbiPlaceRecords, 2, RECORD_SLOT),
+                (ArenaPart::AbiPlaceRecords, 1, RECORD_SLOT),
                 (ArenaPart::AbiPlaces(PlacesPer::Session), 1, 40),
                 (ArenaPart::AbiPlaces(publishers), 4, 24),
             ]
@@ -6368,40 +6816,64 @@ mod tests {
         assert_eq!(ArenaPart::AbiPlaces(publishers).basis(), "MAX_PUBLISHERS");
         assert_eq!(ArenaPart::AbiPlaces(PlacesPer::Session).basis(), "");
         assert_eq!(
+            [
+                ArenaPart::AbiPlaces(publishers).is_table(),
+                ArenaPart::AbiPlaces(PlacesPer::Session).is_table(),
+            ],
+            [true, false],
+            "a report counts links for a table's places alone"
+        );
+        assert_eq!(
             lent_from_plan(&plan, &[rows, of_none].concat(), &kinds),
             [1, 4, 0, 0]
         );
     }
 
     /// How many places each of `rows`, counted by `kinds`, is lent of the arena `plan` reserves,
-    /// whose every byte the rows' tables take.
+    /// whose every byte the rows take.
     fn lent_from_plan(
         plan: &ArenaPlan,
         rows: &[PlaceRow],
         kinds: &KindRows,
     ) -> alloc::vec::Vec<usize> {
-        let arena = SessionArena::reserve(plan, &AllocatorMemory).expect("an arena");
+        let arena = SessionArena::reserve(plan, AnyMemory::of(&AllocatorMemory)).expect("an arena");
         // SAFETY: the arena was reserved by `plan`, which laid each table out from its places'
         // offset, and is lent through these tables alone.
         let laid = unsafe { arena.laid(plan.head_bytes()) };
         let mut at = wz_capi_port::PlacesAt {
             record: At::START,
-            opened: At::BODY,
             kept: plan.places().kept_places_at(),
         };
-        let tables: alloc::vec::Vec<LentByteCells> = rows
+        let mut opened = At::BODY;
+        let lent = rows
             .iter()
-            .map(|row| row.lend(&laid, &mut at, kinds))
+            .map(|row| {
+                if row.per.in_a_table() {
+                    let table: LentByteCells = row.lend(&laid, &mut at, kinds);
+                    return table.capacity();
+                }
+                let run = if row.per.with_the_open() {
+                    &mut opened
+                } else {
+                    &mut at.kept
+                };
+                usize::from(!row.place(&laid, run, kinds).is_empty())
+            })
             .collect();
+        assert_eq!(
+            opened,
+            plan.places().kept_places_at(),
+            "the open's run ends where the other starts"
+        );
         assert_eq!(
             (
                 at.record.offset(),
                 Some(at.record.offset() + at.kept.offset())
             ),
             (plan.head_bytes(), plan.reserved_bytes()),
-            "the records take the head and the tables every byte the plan reserved"
+            "the records take the head and the places every byte the plan reserved"
         );
-        tables.iter().map(LentByteCells::capacity).collect()
+        lent
     }
 
     /// The ABI's row for the session's advanced caches is laid out as one place, its head and
@@ -6465,8 +6937,8 @@ mod tests {
         );
         assert_eq!(
             plan.rows().count(),
-            (MOST_PLACE_ROWS + 1) * usize::from(!false),
-            "a row for each table and one for their records"
+            MOST_PLACE_ROWS,
+            "a row for each place of the session's own, and none for a record"
         );
     }
 
@@ -6537,10 +7009,7 @@ mod tests {
     /// The links `plan` laid out, lent of an arena `memory` gave for it, and the memory they take
     /// their further queues of.
     #[cfg(feature = "app-transport")]
-    fn lent_program_links(
-        plan: &ArenaPlan,
-        memory: &'static dyn ArenaMemory,
-    ) -> Option<LentQueues> {
+    fn lent_program_links(plan: &ArenaPlan, memory: AnyMemory) -> Option<LentQueues> {
         let arena = SessionArena::reserve(plan, memory).expect("an arena");
         // SAFETY: the arena was reserved by `plan`, whose one table is made of it once.
         let laid = unsafe { arena.laid(plan.head_bytes()) };
@@ -6563,7 +7032,7 @@ mod tests {
         let mut unbounded = empty_plan();
         lay_program_links(&mut unbounded, QueueRows::of(3, 1, Quota::UNBOUNDED));
         assert_eq!(unbounded.rows().count(), 0, "a bound of none");
-        assert!(lent_program_links(&unbounded, &AllocatorMemory).is_none());
+        assert!(lent_program_links(&unbounded, AnyMemory::of(&AllocatorMemory)).is_none());
         let mut past = empty_plan();
         lay_program_links(&mut past, QueueRows::of(usize::MAX, 1, queue));
         assert_eq!(past.rows().count(), 0, "rows past the address space");
@@ -6601,7 +7070,8 @@ mod tests {
                 LentQueues::bytes(QueueRows::of(3, 1, queue)).expect("a span")
             )]
         );
-        let lent = lent_program_links(&plan, &AllocatorMemory).expect("a table laid out");
+        let lent =
+            lent_program_links(&plan, AnyMemory::of(&AllocatorMemory)).expect("a table laid out");
         assert_eq!(lent.links(), QueueRows::of(3, 1, queue));
         let mut alone = empty_plan();
         lay_program_links(&mut alone, QueueRows::of(1, 0, queue));
@@ -6613,7 +7083,7 @@ mod tests {
             cfg!(wz_queues_parted) as usize,
             "a session of one link lays no further queue"
         );
-        assert!(lent_program_links(&alone, &AllocatorMemory).is_some());
+        assert!(lent_program_links(&alone, AnyMemory::of(&AllocatorMemory)).is_some());
     }
 
     /// The plan of a session that listens at the build's limits, the links of whose stack keep
@@ -6697,7 +7167,7 @@ mod tests {
         let queue = Quota::at_most(64);
         let mut plan = empty_plan();
         lay_program_links(&mut plan, QueueRows::of(3, 1, queue));
-        let lent = lent_program_links(&plan, &HostPages).expect("a table laid out");
+        let lent = lent_program_links(&plan, AnyMemory::of(&HostPages)).expect("a table laid out");
         assert_eq!(lent.links(), QueueRows::of(3, 1, queue));
         assert_eq!(
             plan.reserved_over(true),
@@ -6790,7 +7260,8 @@ mod tests {
         };
         let mut plan = links();
         plan.holding_cells(48).expect("the cells fit");
-        let arena = SessionArena::reserve(&plan, &AllocatorMemory).expect("an arena");
+        let arena =
+            SessionArena::reserve(&plan, AnyMemory::of(&AllocatorMemory)).expect("an arena");
         // SAFETY: the arena was reserved by `plan`, whose tables are made of it once.
         let records = plan
             .transport()
@@ -6801,7 +7272,8 @@ mod tests {
         );
 
         let none = links();
-        let arena = SessionArena::reserve(&none, &AllocatorMemory).expect("an arena");
+        let arena =
+            SessionArena::reserve(&none, AnyMemory::of(&AllocatorMemory)).expect("an arena");
         // SAFETY: as above, of `none`.
         let laid = unsafe { arena.laid(none.head_bytes()) };
         assert!(none.transport().links_from(&laid).cells.is_none());
@@ -6973,7 +7445,8 @@ mod tests {
             if plan.reserved_bytes() == Some(0) {
                 continue;
             }
-            let arena = SessionArena::reserve(&plan, &AllocatorMemory).expect("an arena");
+            let arena =
+                SessionArena::reserve(&plan, AnyMemory::of(&AllocatorMemory)).expect("an arena");
             // SAFETY: the arena was reserved by `plan`, each of whose tables is made once.
             let laid = unsafe { arena.laid(plan.head_bytes()) };
             let body_from = plan.head_bytes();
@@ -7465,7 +7938,6 @@ mod tests {
             HandedLegBytes,
             MaxDeclObservers,
             MaxPendingQueries,
-            MaxPendingLivelinessGets,
             MaxPendingReplies,
             MaxPendingFinals,
             AdvancedCacheBytes,
@@ -7558,7 +8030,8 @@ mod tests {
         let mut plan = ArenaPlan::vacant();
         plan.holding_runtime(bytes).expect("the span fits");
         assert_eq!(plan.rows().count(), 1, "the span, once");
-        let arena = SessionArena::reserve(&plan, &CountedReleases).expect("the host has it");
+        let arena =
+            SessionArena::reserve(&plan, AnyMemory::of(&CountedReleases)).expect("the host has it");
         // SAFETY: the arena was reserved by `plan`, whose one span is made of it once.
         let at = unsafe { arena.laid(plan.head_bytes()) }.span(At::START, bytes);
         // SAFETY: the plan laid the span out for this runtime alone.

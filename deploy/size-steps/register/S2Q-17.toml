@@ -1,0 +1,22 @@
+title = "a reply is handed from where it was read, each kind under its own frame"
+design = "docs/size/steps/session2-stack.md"
+section = "9.16"
+status = "branch"
+branch = "s2q20-1226"
+change = "I7af63af903d7545d75b8ae2b51853543eb5664bb"
+families = ["query", "inbound", "read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Step 2 of the payment of S2Q-16. In the api image hand_asked is 672 to 8 B, a Request's hand 656, an
+# answer's 192, hand_reply 928 to 800: 1,600 to 992 under a reply's callback, 672 to 656 under a
+# query's. The images are read over 00b358ab6ac, static RAM 0 in each. The nostd's 16 are
+# hand_lent_push_held, whose body's parts are written into a place it lends; S2Q-19 is to pay them.
+# The instructions are the measuring lane's to read.
+measured = ["nostd=+16", "pdef=-636", "api=-604"]
+deletes = [
+    "ReplyAsk::lent and ReplyAsk::read_said, bodies of their own",
+    "the second read of a Response's view, in a library that lends alone",
+    "the copy of a reply's record hand_reply completed",
+]
+adds = ["a Request's hand and an answer's, each under its own frame"]
+after = ["S2Q-16", "S2Q-18a"]

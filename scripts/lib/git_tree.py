@@ -41,6 +41,9 @@ Interface (stable; the modules above and the receipt store of stage M2 call it):
     object_dirs_env(w, reads)  the variables of any such scope: git writes in `w`, reads `reads` after
     scope_check(tree)          the scope rule held over the scripts of `tree`: a write of an object no
                                ref names outside a scope is a finding (`SCOPE_ALLOWED` the reasoned)
+    top_of(root), common_dir_of(root)
+                               the checkout's top directory, and the git directory its clone's worktrees
+                               share, each asked of git once in a process
     links_beside(top, tree)    `tree` made a work tree of links to the checkout at `top`, where a
                                git run writes what it writes where it runs (a driver's files)
     checkout_apart(root, commit, at)
@@ -55,6 +58,10 @@ Interface (stable; the modules above and the receipt store of stage M2 call it):
                                `Undeclared`, or with `record` is kept in the guard's `asked`
     Fixture()                  a throwaway repository a selftest commits trees into, every commit
                                made with FIXTURE_COMMIT_ENV
+    PassingDir(prefix)         a temporary directory for what one test reads and removes, in memory
+                               where the machine has it; WZ_PASSING_DIR names another place
+    temporaries_passing(prefix)
+                               a scope whose every temporary file, a child's too, is made in one
 
 `git` drops GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE and the other variables that locate a
 repository before it runs anything: a hook exports them, and a selftest that commits into its own
@@ -284,9 +291,25 @@ def links_beside(top: Path, tree: Path) -> None:
             (tree / entry.name).symlink_to(entry.path, target_is_directory=entry.is_dir())
 
 
+@functools.lru_cache(maxsize=None)
+def _placed(at: str, *asked: str) -> Path:
+    """What git says of where the checkout holding `at` is, asked once: it does not move while a process reads it."""
+    return Path(os.fsdecode(git(Path(at), "rev-parse", "--path-format=absolute", *asked)).strip())
+
+
+def top_of(root: Path) -> Path:
+    """The top directory of the checkout `root` is in."""
+    return _placed(os.path.abspath(root), "--show-toplevel")
+
+
+def common_dir_of(root: Path) -> Path:
+    """The git directory the worktrees of `root`'s clone share."""
+    return _placed(os.path.abspath(root), "--git-common-dir")
+
+
 def held_submodules(root: Path, at: Path) -> list[tuple[Path, Path]]:
     """Each submodule of the checkout `at` that the checkout at `root` holds the files of, with those."""
-    top = Path(os.fsdecode(git(root, "rev-parse", "--show-toplevel")).strip())
+    top = top_of(root)
     links = [line.partition("\t")[2] for line in os.fsdecode(git(at, "ls-files", "-s", "-z")).split("\0")
              if line.startswith("160000 ")]
     return [(at / path, top / path) for path in links if (top / path).is_dir() and any(os.scandir(top / path))]
@@ -311,7 +334,7 @@ def checkout_apart(root: Path, commit: str, at: Path) -> None:
     an index and an object store of its own. What a program run there asks git of the refs, the configuration or
     what the clone keeps is the clone's; no variable of the environment says where the objects are, so none of a
     gate's own programs loses them; and what is written there goes with the directory."""
-    common = Path(os.fsdecode(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")).strip())
+    common = common_dir_of(root)
     objects = os.fsdecode(git(root, "rev-parse", "--path-format=absolute", "--git-path", "objects")).strip()
     of = at / ".git"
     for sub in ("info", "pack"):
@@ -578,7 +601,7 @@ def _keep_doc(doc: str, made: object, memory: dict) -> str:
     path = _asked_file(name)
     try:
         try:
-            os.utime(path)
+            _store().mark_used(path)
         except FileNotFoundError:
             _store().write_text(path, doc)
         _KEPT.add(name)
@@ -1175,6 +1198,11 @@ def _object_id(kind: bytes, data: bytes) -> str:
     return hashlib.sha1(kind + b" " + str(len(data)).encode() + b"\0" + data).hexdigest()
 
 
+def blob_id(data: bytes) -> str:
+    """The id git gives a blob of `data`."""
+    return _object_id(b"blob", data)
+
+
 def _tree_id(entries: dict[str, Entry]) -> str:
     """The id git gives the tree of `entries`: one tree object per directory, its entries sorted
     by name, a directory's as its name and a slash."""
@@ -1201,7 +1229,7 @@ class MemoryTree(_Tree):
 
     def __init__(self, files: dict[str, str], gitlinks: dict[str, str] | None = None) -> None:
         self._blobs = {path: text.encode("utf-8") for path, text in files.items()}
-        self.entries = {path: Entry("100644", "blob", _object_id(b"blob", data)) for path, data in self._blobs.items()}
+        self.entries = {path: Entry("100644", "blob", blob_id(data)) for path, data in self._blobs.items()}
         self.entries.update((path, Entry("160000", "commit", oid)) for path, oid in (gitlinks or {}).items())
         self.tree = _tree_id(self.entries)
         self.commit = self.tree
@@ -1212,12 +1240,93 @@ class MemoryTree(_Tree):
         return self._blobs[path] if entry is not None and entry.kind == "blob" else None
 
 
+#: Names the directory `PassingDir` makes its own in, in place of the machine's memory.
+PASSING_ENV = "WZ_PASSING_DIR"
+#: The most one holds when it goes, and what a file system in memory has free to be given one: several
+#: selftests hold theirs side by side.
+PASSING_MOST = 64 << 20
+_PASSING_FREE = 16 * PASSING_MOST
+#: A killed process leaves its own behind, in memory until the machine stops: gone once it is this old.
+_PASSING_SECS = 24 * 60 * 60
+
+
+def _passing_place() -> Path | None:
+    """The directory of this user's in memory, made; None where no file system in memory has room or lets a
+    file of it run, as a fixture's hooks and merge drivers are."""
+    named = os.environ.get(PASSING_ENV)
+    if named:
+        return Path(named)
+    if not hasattr(os, "ST_NOEXEC"):
+        return None
+    for memory in ("/dev/shm", os.environ.get("XDG_RUNTIME_DIR", "")):
+        place = Path(memory, f"wz-passing-{os.getuid()}")
+        try:
+            room = os.statvfs(memory)
+            if room.f_flag & os.ST_NOEXEC or room.f_bavail * room.f_frsize < _PASSING_FREE:
+                continue
+            place.mkdir(mode=0o700, exist_ok=True)
+        except OSError:
+            continue
+        # Another user may have made it first in a directory all may write.
+        if place.stat().st_uid == os.getuid() and os.access(place, os.W_OK):
+            return place
+    return None
+
+
+def _passed(place: Path, before: float) -> None:
+    """Remove from `place` what was made before `before`."""
+    for entry in os.scandir(place):
+        with contextlib.suppress(OSError):
+            if entry.stat(follow_symlinks=False).st_mtime < before:
+                shutil.rmtree(entry.path, ignore_errors=True)
+
+
+def _bytes_under(root: Path) -> int:
+    return sum(os.lstat(os.path.join(at, name)).st_size for at, _, names in os.walk(root) for name in names)
+
+
+class PassingDir(tempfile.TemporaryDirectory[str]):
+    """A temporary directory for what is made to be read by one test and removed seconds later, in memory
+    where the machine has it: git waits for the disk at every object it writes, and each selftest writes
+    thousands. One that holds more than `PASSING_MOST` as it goes is an error, so what is large is made
+    where its caller says."""
+
+    def __init__(self, prefix: str) -> None:
+        place = _passing_place()
+        super().__init__(prefix=prefix, dir=place)
+        if place is not None and not os.environ.get(PASSING_ENV):
+            _passed(place, os.stat(self.name).st_mtime - _PASSING_SECS)
+
+    def __exit__(self, kind: type[BaseException] | None, *exc: object) -> None:
+        held = _bytes_under(Path(self.name)) if kind is None else 0
+        self.cleanup()
+        if held > PASSING_MOST:
+            raise ValueError(f"{self.name} held {held} bytes, more than the {PASSING_MOST} of a passing one")
+
+
+@contextlib.contextmanager
+def temporaries_passing(prefix: str) -> Iterator[None]:
+    """A scope in which every temporary file of this process and of what it runs is made in one
+    `PassingDir`: a script a selftest runs names its own by TMPDIR."""
+    with PassingDir(prefix) as place:
+        before = os.environ.get("TMPDIR")
+        held, tempfile.tempdir = tempfile.tempdir, place
+        os.environ["TMPDIR"] = place
+        try:
+            yield
+        finally:
+            tempfile.tempdir = held
+            os.environ.pop("TMPDIR")
+            if before is not None:
+                os.environ["TMPDIR"] = before
+
+
 class Fixture:
-    """A repository in a temporary directory. `commit(files, gitlinks)` makes the next commit: a
+    """A repository in a `PassingDir`. `commit(files, gitlinks)` makes the next commit: a
     file or gitlink given None is removed, any other is written; the commit id is returned."""
 
     def __init__(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory(prefix="wz-git-tree-")
+        self._tmp = PassingDir("wz-git-tree-")
         self.root = Path(self._tmp.name)
         git(self.root, "init", "-q")
 
@@ -1246,17 +1355,17 @@ class Fixture:
         return git(self.root, "rev-parse", "HEAD").decode().strip()
 
     def close(self) -> None:
-        reader = _CAT_FILES.pop((str(self.root), os.getpid()), None)
-        if reader is not None:
-            reader.proc.kill()
-            reader.proc.wait()
-        self._tmp.cleanup()
+        self.__exit__(None)
 
     def __enter__(self) -> "Fixture":
         return self
 
     def __exit__(self, *exc: object) -> None:
-        self.close()
+        reader = _CAT_FILES.pop((str(self.root), os.getpid()), None)
+        if reader is not None:
+            reader.proc.kill()
+            reader.proc.wait()
+        self._tmp.__exit__(*exc)
 
 # --- The scope rule: what writes an object no ref names writes it in a scope -----------------------
 #
@@ -1285,6 +1394,10 @@ _SCOPE_WITHS = frozenset({"scratch_objects", "objects_beside", "Fixture"})
 _SCOPE_SHELL_WRITE = re.compile(
     r"\bgit\b[^\n;|&]*?\s(write-tree|commit-tree|mktree|merge-tree|hash-object\b[^\n;|&]*\s-w)\b")
 _SCOPE_SHELL_FUNC = re.compile(r"^\s*(?:function\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(\)\s*\{?\s*(?:#.*)?$")
+#: Where a machine keeps the writes found in each script (plan_store.py), and how many scripts' it keeps for
+#: each one a tree has: the trees judged side by side differ in few.
+SITES_STORE = "scope-sites"
+_SITES_KEPT = 4
 #: The definitions of this file that name the commands as data (the rule's tables and its cases).
 _SCOPE_DATA = frozenset({"SCOPE_WRITERS", "SCOPE_HASH_WRITE", "SCOPE_ALLOWED", "_scope_selftest"})
 _SCOPE_SELF = "scripts/lib/git_tree.py"
@@ -1296,7 +1409,8 @@ SCOPE_ALLOWED: dict[tuple[str, str, str], str] = {
     ("scripts/lib/change-gates.sh", "_wz_change_asked", "write-tree"):
         "the selftest's own repository (git init in a temporary directory)",
     ("scripts/lib/derive_inputs.py", "write", SCOPE_HASH_WRITE):
-        "written through git_tree.repo_env inside the caller's objects_beside scope (dll_lanes.written)",
+        "written through git_tree.repo_env inside the caller's objects_beside scope (dll_lanes.written), or in the "
+        "clone, where bx reads the source of an image (size_inputs.py)",
     ("scripts/lib/derive_inputs.py", "write", "write-tree"):
         "written through git_tree.repo_env inside the caller's objects_beside scope (dll_lanes.written)",
     ("scripts/lib/derive_inputs.py", "write", "commit-tree"):
@@ -1419,15 +1533,18 @@ def _scope_defines(node: ast.AST) -> set[str]:
 def scope_python_sites(path: str, text: str) -> list[ScopeSite]:
     """Every object write of the Python module `text`."""
     tree = ast.parse(text)
-    guards, docs = _scope_guards(tree), _scope_docstrings(tree)
+    asks = "in_scratch" in text
+    guards = _scope_guards(tree) if asks else set()
+    docs: set[int] | None = None
     data = _SCOPE_DATA if path == _SCOPE_SELF else frozenset()
     found: dict[tuple[int, str], ScopeSite] = {}
 
     def visit(node: ast.AST, stack: tuple[str, ...], scoped: bool) -> None:
+        nonlocal docs
         if not stack and _scope_defines(node) & data:
             return
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            inner = scoped or (not isinstance(node, ast.ClassDef) and _scope_asks_guard(node, guards))
+            inner = scoped or (asks and not isinstance(node, ast.ClassDef) and _scope_asks_guard(node, guards))
             for child in ast.iter_child_nodes(node):
                 visit(child, (*stack, node.name), inner)
             return
@@ -1443,9 +1560,11 @@ def scope_python_sites(path: str, text: str) -> list[ScopeSite]:
         command = None
         if isinstance(node, (ast.Call, ast.List, ast.Tuple)):
             command = _scope_command(_scope_words(node))
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs:
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             met = _SCOPE_SHELL_WRITE.search(node.value)
-            command = _scope_shell_command(met) if met else None
+            if met:
+                docs = _scope_docstrings(tree) if docs is None else docs
+                command = None if id(node) in docs else _scope_shell_command(met)
         if command:
             found.setdefault((node.lineno, command), ScopeSite(path, node.lineno, ".".join(stack), command, scoped))
         for child in ast.iter_child_nodes(node):
@@ -1492,16 +1611,60 @@ def scope_kind(path: str, text: str) -> str | None:
     return None
 
 
-def scope_findings(files: Iterable[tuple[str, str]], allowed: dict[tuple[str, str, str], str]) -> list[str]:
+def scope_sites(path: str, text: str) -> list[ScopeSite]:
+    """Every object write of the script `text`, none for a file that is no script; a SyntaxError where a module
+    does not parse."""
+    which = scope_kind(path, text)
+    return [] if which is None else scope_python_sites(path, text) if which == "py" else scope_shell_sites(path, text)
+
+
+class KeptSites:
+    """`scope_sites`, which are a function of a script's path and text, of this file and of the interpreter that
+    parses it: told again from the one record `at` the last two name, and found where it has none. A module that does not
+    parse is kept by nothing. What was found is kept when the `with` ends."""
+
+    def __init__(self, root: Path) -> None:
+        code = hashlib.sha256(f"{sys.version}\0".encode() + Path(__file__).read_bytes()).hexdigest()
+        self.at = root / f"{code}.json"
+        self.told: dict[str, list] = {}
+        self.asked: dict[str, list] = {}
+        self.made = 0
+
+    def __enter__(self) -> "KeptSites":
+        try:
+            told = json.loads(_store().read_text(self.at))
+            self.told = told if isinstance(told, dict) else {}
+        except (OSError, ValueError):
+            pass  # none is kept, or none that reads: every script is read, and it is written over
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        if not self.made:
+            return
+        room = max(0, (_SITES_KEPT - 1) * len(self.asked))
+        others = [name for name in self.told if name not in self.asked][-room:] if room else []
+        with contextlib.suppress(OSError):  # a store that cannot be written costs the reading again
+            _store().write_text(self.at, json.dumps({**{n: self.told[n] for n in others}, **self.asked}))
+
+    def __call__(self, path: str, text: str) -> list[ScopeSite]:
+        name = hashlib.sha256(f"{path}\0{text}".encode("utf-8")).hexdigest()
+        try:
+            sites = [ScopeSite(path, *site) for site in self.told[name]]
+        except (KeyError, TypeError):
+            sites = scope_sites(path, text)
+            self.made += 1
+        self.asked[name] = [list(site[1:]) for site in sites]
+        return sites
+
+
+def scope_findings(files: Iterable[tuple[str, str]], allowed: dict[tuple[str, str, str], str],
+                   sites_of: Callable[[str, str], list[ScopeSite]] = scope_sites) -> list[str]:
     """What is wrong with `files` (path, text): each write outside a scope that `allowed` gives no
-    reason for, and each entry of `allowed` that names no write."""
+    reason for, and each entry of `allowed` that names no write. `sites_of` finds the writes of one."""
     out, used = [], set()
     for path, text in files:
-        which = scope_kind(path, text)
-        if which is None:
-            continue
         try:
-            sites = scope_python_sites(path, text) if which == "py" else scope_shell_sites(path, text)
+            sites = sites_of(path, text)
         except SyntaxError as err:
             out.append(f"{path}: not read as Python ({err.msg}, line {err.lineno})")
             continue
@@ -1538,7 +1701,8 @@ def scope_files(tree: "_Tree") -> list[tuple[str, str]]:
 
 def scope_check(tree: "_Tree") -> int:
     """0 when every object write of `tree`'s scripts is a scope's or reasoned; 1, saying each, else."""
-    found = scope_findings(scope_files(tree), SCOPE_ALLOWED)
+    with KeptSites(_store().store(SITES_STORE)) as sites_of:
+        found = scope_findings(scope_files(tree), SCOPE_ALLOWED, sites_of)
     for line in found:
         print(f"FAIL: {line}", file=sys.stderr)
     if found:
@@ -1587,6 +1751,31 @@ def _scope_selftest(expect: Callable[..., None]) -> None:
     # Red if this file's own tables are read as writes, or the same names elsewhere are not.
     expect("this file's tables and cases are data, the same names in another file are not",
            scope_findings([(_SCOPE_SELF, data)], {}) == [] and len(scope_findings([("scripts/lib/x.py", data)], {})) == 2)
+    with tempfile.TemporaryDirectory(prefix="scope-sites-") as scratch:
+        def kept(files: list[tuple[str, str]]) -> tuple[list[str], int]:
+            with KeptSites(Path(scratch)) as sites_of:
+                return scope_findings(files, {}, sites_of), sites_of.made
+
+        two = [("scripts/lib/x.py", bare), ("scripts/x.sh", shell)]
+        want = scope_findings(two, {})
+        expect("writes are found, then told again", (kept(two), kept(two)) == ((want, 2), (want, 0)), kept(two))
+        # Red if a script is told by its path or by its text alone.
+        moved = [("scripts/lib/x.py", scoped), ("scripts/lib/y.py", bare), two[1]]
+        expect("a script whose text or whose path is another is read", kept(moved) == (scope_findings(moved, {}), 2), kept(moved))
+        expect("another tree's are kept beside it", kept(two) == (want, 0))
+        # Red if a refusal is kept as a module with no write.
+        broken = [("scripts/lib/x.py", "def x(:\n")]
+        met = [kept(broken)[0] for _ in range(2)]
+        expect("a module that does not parse is a finding each time", met[0] == met[1] and "not read as Python" in met[0][0], met)
+        for bad in ("{", "[1]", json.dumps({hashlib.sha256(f"{p}\0{t}".encode()).hexdigest(): 1 for p, t in two})):
+            for record in Path(scratch).glob("*.json"):
+                record.write_text(bad, encoding="utf-8")
+            expect(f"the record {bad[:9]} is written over", (kept(two), kept(two)) == ((want, 2), (want, 0)))
+        # Red if a record grows with every script any tree ever had.
+        for n in range(3 * _SITES_KEPT):
+            kept([("scripts/lib/x.py", f"x = {n}\n")])
+        held = [len(json.loads(p.read_text(encoding="utf-8"))) for p in Path(scratch).glob("*.json")]
+        expect("a record holds so many scripts for each of a tree's", held == [_SITES_KEPT], held)
     with Fixture() as fx:
         made = fx.commit({"scripts/x.sh": shell, "docs/x.md": bare})
         # Red if the check reads another tree than the commit's, or passes a finding.
@@ -1917,7 +2106,7 @@ def selftest() -> int:
     # two readings that asked alike keep two documents or two names, a probes document holds a
     # question or a path, a guard is asked a name it heard, or the questions stay in memory.
     with tempfile.TemporaryDirectory(prefix="wz-git-tree-questions-") as kept_dir:
-        globals()["PROBES_STORE"] = Path(kept_dir)
+        globals()["PROBES_STORE"] = _store().bounded(Path(kept_dir) / "probes", "probes")
         held_in_memory = (dict(_QUESTIONS), dict(_ASKED))
         try:
             twice = []
@@ -1944,6 +2133,14 @@ def selftest() -> int:
                    and heard_first and heard_second and sorted(told_first) == [("read", "docs/a.md"), ("under", "docs")]
                    and told == told_first and (_QUESTIONS, _ASKED) == held_in_memory and "_ASKED_OF" not in globals(),
                    (twice, docs, told))
+            # Red if keeping again what another process kept within the day writes to its record.
+            kept_doc = _asked_file(twice[0])
+            os.utime(kept_doc, (kept_doc.stat().st_mtime - 3600,) * 2)
+            hour_old = kept_doc.stat().st_mtime_ns
+            _KEPT.discard(twice[0])
+            again_kept = gather(alike)
+            expect("a document kept within the day is not written to when it is kept again",
+                   again_kept == twice[0] and kept_doc.stat().st_mtime_ns == hour_old)
         finally:
             globals()["PROBES_STORE"] = None
 
@@ -2002,6 +2199,51 @@ def selftest() -> int:
         expect("a checkout apart holds its commit's files, the clone's submodules, and what is written in it",
                read == {"a.txt": "one\n", "gone.txt": "g\n", "vendor/held/x.h": "x\n"} and heads == [first, second]
                and not in_repo and not any((apart / "vendor" / "bare").iterdir()), (read, heads, in_repo))
+    # Red if what is made to be removed is made where WZ_PASSING_DIR does not say, one that grew large goes
+    # unsaid, an error of its own reader is hidden by that, or it stays after either.
+    with tempfile.TemporaryDirectory(prefix="wz-git-tree-passing-") as side:
+        most, before = PASSING_MOST, os.environ.get(PASSING_ENV)
+        os.environ[PASSING_ENV] = side
+        globals()["PASSING_MOST"] = 4
+        said = []
+        try:
+            for text, error in (("four", None), ("fives", None), ("fives", KeyError("own"))):
+                try:
+                    with PassingDir("wz-one-") as one:
+                        Path(one, "a.txt").write_text(text, encoding="utf-8")
+                        said.append(Path(one).parent == Path(side))
+                        if error is not None:
+                            raise error
+                    said.append("small")
+                except (ValueError, KeyError) as raised:
+                    said.append(type(raised).__name__)
+        finally:
+            globals()["PASSING_MOST"] = most
+            os.environ.pop(PASSING_ENV)
+            if before is not None:
+                os.environ[PASSING_ENV] = before
+        expect("a passing directory is where it is named, says that it grew large, and goes",
+               said == [True, "small", True, "ValueError", True, "KeyError"] and not any(Path(side).iterdir()), said)
+        # Red if what a killed process left stays, or what another holds now goes with it.
+        for name, made in (("left", 1), ("held", 3)):
+            Path(side, name).mkdir()
+            Path(side, name, "a.txt").write_text("a\n", encoding="utf-8")
+            os.utime(Path(side, name), (made, made))
+        _passed(Path(side), 2)
+        expect("what a killed process left in memory goes once it is old", os.listdir(side) == ["held"],
+               os.listdir(side))
+    # Red if a file a child of the scope makes is made elsewhere, or the scope's place outlives it.
+    outside = (tempfile.gettempdir(), os.environ.get("TMPDIR"))
+    with temporaries_passing("wz-scope-"):
+        inside = tempfile.gettempdir()
+        with tempfile.NamedTemporaryFile() as own:
+            made = [own.name, subprocess.run(["mktemp", "-u"], capture_output=True, text=True, check=True).stdout]
+    expect("every temporary of a scope is in its one passing directory",
+           inside != outside[0] and all(Path(m).parent == Path(inside) for m in made) and not Path(inside).exists()
+           and (tempfile.gettempdir(), os.environ.get("TMPDIR")) == outside, (inside, made, outside))
+    place = _passing_place()
+    expect("the place in memory is this user's alone",
+           place is None or bool(os.environ.get(PASSING_ENV)) or place.stat().st_mode & 0o077 == 0, place)
     _scope_selftest(expect)
     print(f"git_tree selftest: {cases} cases pass")
     return 0

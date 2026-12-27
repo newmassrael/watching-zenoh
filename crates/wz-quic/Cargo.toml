@@ -38,6 +38,7 @@ rustls = { workspace = true, features = ["ring", "std"] }
 # The capture reader's opener of QUIC packets, a third implementation of the same protection, with
 # a derivation from any traffic secret.
 wz-tls-record = { path = "../wz-tls-record" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

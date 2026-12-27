@@ -1,0 +1,13 @@
+title = "an entity's row shares the key its own declaration keeps"
+design = "docs/size/steps/decl-say.md"
+section = "3"
+status = "branch"
+branch = "drx-say-1225"
+change = "I78b4ea1bdd454aa89b38a8df51697ad805bf737c"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["SAY-1"]
+estimate = [0, 120]
+deletes = ["the walk of the session's keys for the key of an entity whose declaration holds it"]
+# Measured with SAY-1 (its row has the sum): `SessionTables::admit` +183, past the estimate.

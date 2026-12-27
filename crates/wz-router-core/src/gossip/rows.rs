@@ -34,6 +34,7 @@ use core::ops::DerefMut;
 use sce_forge_runtime::codec::{
     Bounded, FrameBytes, FrameRun, FrameSlice, FrameText, FrameTextRun, SliceSink,
 };
+use wz_codecs::declare::{DeclareView, DeclareViewVariant};
 use wz_codecs::linkstate::{LinkstateOptionsH, LinkstateParts, LinkstateView};
 use wz_codecs::linkstate_link::LinkstateLinkParts;
 use wz_codecs::linkstate_list::LinkstateListView;
@@ -51,6 +52,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::{role_of_wire, takes_face_of, FaceIdentity, GossipPolicy, WhatAmIMatcher};
+use crate::gateway_handover::{Asked, Handover};
 
 /// The bits of an entry's options byte, as the graph writes them: the zid is carried (P), the role
 /// (W), the locators (L), and the node is a gateway (G).
@@ -149,8 +151,6 @@ pub trait FaceNumbers: Default {
     fn set(&mut self, psid: u64, zid: Zid) -> bool;
     /// The zid `psid` stands for.
     fn get(&self, psid: u64) -> Option<Zid>;
-    /// Whether any number stands for a zid.
-    fn any(&self) -> bool;
 }
 
 /// What a face is still to be told: which fields ([`Details`]) of the entry of which node rows.
@@ -231,18 +231,26 @@ pub enum NodeSlot<L, K> {
 }
 
 /// A face the table holds: its id, the zid of its far end where the handshake gave a usable one,
-/// whether that far end is a node the table links to, its role, whether it announced itself
-/// south of this node, its numbers for the nodes, and what it is still to be told.
+/// whether that far end is a node the table links to, whether it told a list, its role, whether it
+/// announced itself south of this node, its numbers for the nodes, and what it is still to be told.
 pub struct GossipFaceRow<M, D> {
     face: u64,
     zid: Option<Zid>,
     linked: bool,
+    told: bool,
     whatami: WhatAmI,
     south: bool,
     numbers: M,
     debt: D,
     /// Whether `debt` owes anything: what `GossipTable::owing` counts.
     owes: bool,
+    /// Where the face stands in a handing over to a new gateway.
+    handover: Handover,
+    /// Whether the lists the face is told leave the session's links out, as one of them is to a new
+    /// gateway that does not hold what the session declares yet.
+    links_wait: bool,
+    /// Whether a list the face took holds the session's entry without the links it left out.
+    links_missed: bool,
 }
 
 /// Where a table's rows are held: its node rows (the first the session's own) and its face rows.
@@ -443,10 +451,6 @@ impl<const N: usize> FaceNumbers for FixedNumbers<N> {
             }
             _ => false,
         }
-    }
-
-    fn any(&self) -> bool {
-        self.len != 0
     }
 
     fn get(&self, psid: u64) -> Option<Zid> {
@@ -695,10 +699,6 @@ impl FaceNumbers for GrownNumbers {
             None => self.known.push((psid, zid)),
         }
         true
-    }
-
-    fn any(&self) -> bool {
-        !self.known.is_empty()
     }
 
     fn get(&self, psid: u64) -> Option<Zid> {
@@ -1182,6 +1182,23 @@ impl<S: GossipStore, R: OwedRoom> OwingTable<S, R> {
         }
     }
 
+    /// A Declare arrived on `face`: whether it is the Final of the question the face was asked behind
+    /// what the session declares ([`GossipTable::answered`]); any other is not gossip's. `declared`
+    /// says of the question's id whether the session declared more since.
+    pub fn declared(
+        &mut self,
+        face: u64,
+        declare: &DeclareView<'_>,
+        declared: impl FnOnce(u64) -> bool,
+    ) -> bool {
+        match (&declare.body, declare.interest_id.as_option()) {
+            (DeclareViewVariant::CodecZenohDeclFinal(_), Some(&id)) => {
+                self.table.answered(face, id, declared(id))
+            }
+            _ => false,
+        }
+    }
+
     /// A list arrived on `face` ([`GossipTable::received`]). None is read while the caller begins
     /// the dials, which it does under the hold that keeps the table.
     pub fn received(&mut self, face: u64, list: &LinkstateListView<'_>) {
@@ -1201,8 +1218,7 @@ impl<S: GossipStore, R: OwedRoom> OwingTable<S, R> {
         }
     }
 
-    /// The dial of the node `zid` ended without reaching it, `last` of its locators still to be
-    /// dialled: the node is owed a dial at those. Whether the table holds locators of the node: a
+    /// The dial of the node `zid` ended, `last` of its locators still to be dialled: the node is owed a dial at those. Whether the table holds locators of the node: a
     /// node named by another holder of the lists is not the table's to name.
     pub fn dial_ended(&mut self, zid: &[u8], last: usize) -> bool {
         let table = &mut self.table;
@@ -1362,6 +1378,12 @@ impl<S: GossipStore> GossipTable<S> {
     /// What the table's bounds refused so far.
     pub fn counts(&self) -> GossipCounts {
         self.counts
+    }
+
+    /// The number of the session's own entry as it now stands: another speaker for the node numbers
+    /// its lists after it.
+    pub fn own_number(&self) -> u64 {
+        self.node(SELF_ROW).map_or(0, |own| own.sn)
     }
 
     /// How many nodes the table holds, the session's own among them.
@@ -1609,11 +1631,15 @@ impl<S: GossipStore> GossipTable<S> {
             face,
             zid: neighbour,
             linked: false,
+            told: false,
             whatami,
             south: false,
             numbers: S::Numbers::default(),
             debt: S::Debt::default(),
             owes: false,
+            handover: Handover::default(),
+            links_wait: false,
+            links_missed: false,
         };
         let Some(neighbour) = neighbour else {
             self.put_face(slot, row);
@@ -1647,6 +1673,12 @@ impl<S: GossipStore> GossipTable<S> {
         };
         row.linked = true;
         row.south = gateway;
+        if gateway {
+            row.handover = self.new_gateway(face, &neighbour);
+        }
+        // Single hop tells its links to a gateway alone, and the new gateway is told all of them.
+        row.links_wait = self.multihop && !gateway && self.links_wait(row.handover);
+        let hands_over = gateway && row.handover.owes_question();
         self.put_face(slot, row);
         if let Some(own) = self.node_mut(SELF_ROW) {
             own.links.insert(at);
@@ -1691,8 +1723,152 @@ impl<S: GossipStore> GossipTable<S> {
                 } else {
                     self.owe_list(index, |_, each| each(SELF_ROW, Details::LinksOnly));
                 }
+                if hands_over {
+                    if let Some(Some(row)) = self.store.faces_mut().get_mut(index) {
+                        row.links_wait = true;
+                    }
+                }
             }
         }
+    }
+
+    /// Where the link of the face `face` to the gateway `zid`, which has just come up, stands: as
+    /// the other link of the session's to the same gateway does, or else last, with nothing to wait
+    /// for where the session is linked to no other gateway.
+    fn new_gateway(&self, face: u64, zid: &Zid) -> Handover {
+        let others = || {
+            let rows = self.store.faces().iter().flatten();
+            rows.filter(|row| row.face != face)
+        };
+        let same = others().find(|row| row.zid.as_ref() == Some(zid) && row.handover.link() != 0);
+        if let Some(same) = same {
+            let mut handover = same.handover;
+            handover.ask(0);
+            return handover;
+        }
+        let mut handover = Handover::of_new(Handover::next_link(others().map(|row| row.handover)));
+        if others().all(|row| row.handover.link() == 0) {
+            handover.hold();
+        }
+        handover
+    }
+
+    /// Whether the session's links are to be left out of the lists of a face that stands at
+    /// `handover`.
+    fn links_wait(&self, handover: Handover) -> bool {
+        let mut faces = self.store.faces().iter().flatten();
+        faces.any(|other| handover.waits_for(&other.handover))
+    }
+
+    /// Each face whose lists left the session's links out, and wait for no new gateway now, is told
+    /// them.
+    fn tell_links_that_waited(&mut self) {
+        let faces = self.store.faces().iter().flatten();
+        let newest = faces.map(|row| row.handover.link()).max().unwrap_or(0);
+        let mut missed = false;
+        for index in 0..self.store.faces().len() {
+            let waited = self
+                .face_row(index)
+                .is_some_and(|row| row.links_wait && !self.links_wait(row.handover));
+            if !waited {
+                continue;
+            }
+            if let Some(Some(row)) = self.store.faces_mut().get_mut(index) {
+                row.links_wait = false;
+                missed |= core::mem::take(&mut row.links_missed);
+                row.handover.tell(newest);
+            }
+            self.owe_list(index, |_, each| each(SELF_ROW, Details::LinksOnly));
+        }
+        // The entry that left the links out may have had the number the session's entry has: one
+        // that names them under it would be read as nothing new.
+        if missed {
+            if let Some(own) = self.node_mut(SELF_ROW) {
+                own.sn += 1;
+            }
+        }
+    }
+
+    /// The faces of new gateways to be asked whether they hold what the session declares, once each
+    /// was told it ([`Self::ask`]).
+    pub fn asking_faces(&self) -> impl Iterator<Item = u64> + '_ {
+        self.store
+            .faces()
+            .iter()
+            .flatten()
+            .filter(|row| row.handover.owes_question())
+            .map(|row| row.face)
+    }
+
+    /// Whether any face is to be asked ([`Self::asking_faces`]).
+    pub fn asks(&self) -> bool {
+        self.asking_faces().next().is_some()
+    }
+
+    /// Ask the face `face` whether it holds what the session declares, where it is to be asked:
+    /// `send` sends the question and answers how it went ([`Asked`]). Called once the face was told
+    /// the declarations. Whether the question is owed still.
+    pub fn ask(&mut self, face: u64, send: impl FnOnce() -> Asked) -> bool {
+        let Some(row) = self
+            .face_at(face)
+            .and_then(|at| self.store.faces_mut().get_mut(at)?.as_mut())
+            .filter(|row| row.handover.owes_question())
+        else {
+            return false;
+        };
+        match send() {
+            Asked::Under(id) => row.handover.ask(id),
+            Asked::Never => {
+                row.handover.hold();
+                self.tell_links_that_waited();
+            }
+            Asked::NoRoom => return true,
+        }
+        false
+    }
+
+    /// The Final of the Interest `id` came from the face `face`: whether it answers the question the
+    /// face was last asked ([`Self::ask`]). The older gateways are then told of the face's link,
+    /// but where the session `declared` more since it asked: the question is owed again.
+    pub fn answered(&mut self, face: u64, id: u64, declared: bool) -> bool {
+        let answers = self
+            .face_at(face)
+            .and_then(|at| self.store.faces_mut().get_mut(at)?.as_mut())
+            .is_some_and(|row| row.handover.answer(id, declared));
+        if answers && !declared {
+            self.tell_links_that_waited();
+        }
+        answers
+    }
+
+    /// Where the face `face` stands in a handing over to a new gateway, as a face that is no gateway
+    /// where the table holds none.
+    pub fn handover(&self, face: u64) -> Handover {
+        self.face_at(face)
+            .and_then(|at| self.face_row(at))
+            .map_or(Handover::default(), |row| row.handover)
+    }
+
+    /// Whether a message of the session's own that goes to the faces `goes` keeps is not sent to the
+    /// face `face`: one of those is an older gateway's that was not told of its link
+    /// ([`Handover::left_out`]).
+    pub fn left_out(&self, face: u64, goes: impl Fn(u64) -> bool) -> bool {
+        let handover = self.handover(face);
+        let mut faces = self.store.faces().iter().flatten();
+        faces.any(|other| handover.left_out(&other.handover) && goes(other.face))
+    }
+
+    /// Whether any face may be left out ([`Self::left_out`]).
+    pub fn hands_over(&self) -> bool {
+        let mut faces = self.store.faces().iter().flatten();
+        faces.any(|row| self.left_out(row.face, |_| true))
+    }
+
+    /// Whether a publication can come to the session by two links: it is linked to a gateway and to
+    /// another node beside it.
+    pub fn hears_twice(&self) -> bool {
+        let up = || self.store.faces().iter().flatten();
+        up().any(|row| row.handover.link() != 0) && up().count() > 1
     }
 
     /// A face went down: it is forgotten, and with it the node at its far end and every node no
@@ -1720,6 +1896,8 @@ impl<S: GossipStore> GossipTable<S> {
             own.sn += 1;
         }
         self.let_go_of_detached();
+        // A new gateway that goes is waited for no more.
+        self.tell_links_that_waited();
     }
 
     /// Let go of every node no chain of links leads to from the session's own, the rows freed in
@@ -1775,12 +1953,13 @@ impl<S: GossipStore> GossipTable<S> {
         }
     }
 
-    /// Whether the far end of `face` told this node a list since the face came up: the first one a
-    /// node sends on a link numbers itself.
+    /// Whether the far end of `face` told this node a list since the face came up, one of no entry
+    /// among them: a zenoh router tells a peer that one (`zenoh/src/net/protocol/gossip.rs` @
+    /// `.terminate_peer_connector_zid(src);`, reached whatever the list holds).
     pub fn told_by(&self, face: u64) -> bool {
         self.face_at(face)
             .and_then(|at| self.face_row(at))
-            .is_some_and(|row| row.numbers.any())
+            .is_some_and(|row| row.told)
     }
 
     /// `list` arrived on `face`: what it tells is taken in, what that changed is passed on, and
@@ -1807,6 +1986,7 @@ impl<S: GossipStore> GossipTable<S> {
         if !row.linked {
             return;
         }
+        row.told = true;
         for entry in list.link_states.iter() {
             if let Some(bytes) = entry.zid.as_option() {
                 if let Ok(zid) = Zid::try_from(bytes.as_slice()) {
@@ -1851,7 +2031,9 @@ impl<S: GossipStore> GossipTable<S> {
             let mut after = 0;
             while let Some((stamp, row)) = self.next_changed(kind, after) {
                 after = stamp;
-                self.name_to_dial(row, usize::MAX, owed);
+                if !self.holds_face_to(row) {
+                    self.name_to_dial(row, usize::MAX, owed);
+                }
             }
         }
 
@@ -2081,9 +2263,10 @@ impl<S: GossipStore> GossipTable<S> {
     }
 
     /// Name the node `zid` to dial at the last `last` of its locators, where the dial at the one
-    /// before them ended without reaching it: upstream goes through all of a node's locators
-    /// (`zenoh/src/net/runtime/orchestrator.rs` @ `for locator in locators {`). Nothing is owed for
-    /// a node the table no longer names to dial, nor where `last` is 0. Whether the table holds
+    /// before them ended: upstream goes through all of a node's locators, those after the one that
+    /// reached it too (`zenoh/src/net/runtime/orchestrator.rs` @ `for locator in locators {`), and
+    /// the session that dials says which of them give a node it holds another link. Nothing is owed
+    /// for a node the table's policy does not dial, nor where `last` is 0. Whether the table holds
     /// locators of the node.
     fn name_rest(&mut self, zid: &[u8], last: usize, owed: &mut Owed<'_>) -> bool {
         let row = Zid::try_from(zid).ok().and_then(|zid| self.row_of(&zid));
@@ -2094,22 +2277,24 @@ impl<S: GossipStore> GossipTable<S> {
         self.node(row).is_some_and(|node| !node.locators.is_empty())
     }
 
+    /// Whether the table holds a face to the node of `row`.
+    fn holds_face_to(&self, row: usize) -> bool {
+        self.node(row).is_some_and(|node| {
+            let mut faces = self.store.faces().iter().flatten();
+            faces.any(|face| face.zid == Some(node.zid))
+        })
+    }
+
     /// Name the node of `row` to dial where upstream's gossip does
     /// (`zenoh/src/net/protocol/gossip.rs` @ `if self.autoconnect.should_autoconnect(zid, whatami) {`):
-    /// not the session itself, nor a node it holds a face to, of a role its policy admits, and
-    /// advertising a locator. It is named at the last `last` of its locators.
+    /// not the session itself, but a node of a role its policy admits that advertises a locator. A
+    /// list names none the session holds a face to (`Self::holds_face_to`). It is named at the last
+    /// `last` of its locators.
     fn name_to_dial(&mut self, row: usize, last: usize, owed: &mut Owed<'_>) {
         let Some(node) = self.node(row) else {
             return;
         };
-        if row == SELF_ROW
-            || self
-                .store
-                .faces()
-                .iter()
-                .flatten()
-                .any(|face| face.zid == Some(node.zid))
-        {
+        if row == SELF_ROW {
             return;
         }
         let Some(whatami) = node.whatami else {
@@ -2198,14 +2383,19 @@ impl<S: GossipStore> GossipTable<S> {
         let Some(row) = self.face_row(at).filter(|row| row.owes) else {
             return false;
         };
+        let own_fields = if row.links_wait { !FIELD_LINKS } else { !0 };
         let entries = || {
             self.held_rows()
-                .map(move |node| (node, row.debt.owed(node)))
+                .map(move |node| {
+                    let fields = if node == SELF_ROW { own_fields } else { !0 };
+                    (node, row.debt.owed(node) & fields)
+                })
                 .filter(|&(_, fields)| fields != 0)
         };
         let count = entries().count();
         let took = if count == 0 {
-            // Every node the face was owed was let go of.
+            // Every node the face was owed was let go of, or it was owed the session's links alone,
+            // which wait.
             Some(true)
         } else {
             let longest = count.saturating_mul(self.entry_bound());
@@ -2216,6 +2406,7 @@ impl<S: GossipStore> GossipTable<S> {
                 send,
             )
         };
+        let missed = row.links_wait && row.debt.owed(SELF_ROW) & FIELD_ZID != 0;
         match took {
             Some(true) => {}
             Some(false) => return true,
@@ -2223,6 +2414,9 @@ impl<S: GossipStore> GossipTable<S> {
             None => bump(&mut self.counts.lists_unsent),
         }
         self.settle_face(at);
+        if let Some(Some(row)) = self.store.faces_mut().get_mut(at) {
+            row.links_missed |= missed;
+        }
         false
     }
 
@@ -2394,7 +2588,12 @@ mod tests {
     type Said = (BTreeMap<u64, Vec<Entry>>, Vec<(Vec<u8>, Vec<String>)>);
 
     /// Every list `table` owes, by the face it is for, each face taking its own.
+    /// No new gateway is asked anything, as upstream asks none, so none is waited for.
     fn take_lists<S: GossipStore>(table: &mut GossipTable<S>) -> Vec<(u64, Vec<u8>)> {
+        let asking: Vec<u64> = table.asking_faces().collect();
+        for face in asking {
+            assert!(!table.ask(face, || Asked::Never));
+        }
         let faces: Vec<u64> = table.owing_faces().collect();
         let mut lists = Vec::new();
         for face in faces {
@@ -2938,7 +3137,8 @@ mod tests {
 
     /// A face reads its OAMs where their frames lie: a topology list is taken in and answered on
     /// the face it came on, and an OAM of another id is not gossip's. Turned red by an inbound that
-    /// takes an OAM of another id for a list, or drops a list.
+    /// takes an OAM of another id for a list, or drops a list, or by one of no entry that counts as
+    /// none.
     #[test]
     fn a_face_takes_in_topology_lists_and_nothing_else() {
         let list = hub_bootstrap(&[locator(1)], &[2]);
@@ -2979,6 +3179,13 @@ mod tests {
         assert!(!fresh.owes_lists(), "and is answered on no face");
         assert_eq!(fresh.node_count(), 2, "this node and the hub alone");
         assert!(!fresh.told_by(5), "nor a list the hub told");
+
+        owing
+            .table_mut()
+            .received(5, &view(&[0]), &mut Owed::growing(&mut Vec::new()));
+        let fresh = owing.table();
+        assert!(fresh.told_by(5), "a list of no entry is one it told");
+        assert_eq!(fresh.node_count(), 2, "and it names nobody");
     }
 
     /// A list written after the dials owed is read whole however long, in grown bytes and in a lent
@@ -3368,6 +3575,83 @@ mod tests {
             1,
             "a new face is owed its own"
         );
+    }
+
+    /// An older gateway is told of a new one once that answers the question behind the
+    /// declarations, or goes, or can be asked nothing: until then its lists name the new node and
+    /// leave the session's links out, and the list that names them has a newer number. The new one is
+    /// told every link at once. Turned red by a list that names the link before, by one that names it
+    /// under the number the face has read, or by an answer that speaks of less than the session
+    /// declared taken for the end.
+    #[test]
+    fn an_older_gateway_is_told_of_a_new_one_once_that_answers() {
+        fn check<S: GossipStore>(store: S) {
+            let mut table = GossipTable::new(store, &zid(9), WhatAmI::Peer).expect("a zid");
+            let up = |table: &mut GossipTable<S>, n: u8, wire| {
+                table.face_up(u64::from(n), identity(n, wire, None).seen());
+            };
+            // The session's own entry of what `face` is told: its number and its links.
+            let told = |table: &mut GossipTable<S>, face| {
+                let mut said = None;
+                let left = table.tell(face, &mut Owed::growing(&mut Vec::new()), |list| {
+                    said = Some(read(list));
+                    true
+                });
+                assert!(!left && !table.owes_list(face));
+                let own = |entry: &Entry| entry.psid == SELF_ROW as u64;
+                let said = said.unwrap_or_default();
+                said.into_iter().find(own).map(|own| (own.sn, own.links))
+            };
+            let links = |told: Option<(u64, Vec<u64>)>| told.map_or(0, |(_, links)| links.len());
+            let asking = |table: &GossipTable<S>| table.asking_faces().collect::<Vec<_>>();
+            up(&mut table, 4, WIRE_PEER);
+            up(&mut table, 1, WIRE_ROUTER);
+            assert_eq!(asking(&table), [], "the first gateway takes over from none");
+            up(&mut table, 2, WIRE_ROUTER);
+            assert_eq!(asking(&table), [2]);
+            let left_out = told(&mut table, 1).expect("the bootstrap names the session");
+            assert_eq!(left_out.1, [], "and none of its links");
+            assert_eq!(
+                links(told(&mut table, 2)),
+                3,
+                "the new gateway is told them all"
+            );
+            assert!(table.handover(2).left_out(&table.handover(1)));
+
+            assert!(table.ask(2, || Asked::NoRoom), "it is to be asked again");
+            assert!(!table.ask(2, || Asked::Under(7)));
+            up(&mut table, 5, WIRE_PEER);
+            assert_eq!(told(&mut table, 1), None, "a new node and no links");
+            assert!(!table.answered(2, 6, false) && !table.answered(1, 7, false));
+            assert!(table.answered(2, 7, true), "less than was declared");
+            assert!(!table.owes_list(1));
+            assert_eq!(asking(&table), [2], "asked again");
+            assert!(!table.ask(2, || Asked::Under(8)));
+            assert!(table.answered(2, 8, false));
+            assert!(!table.handover(2).left_out(&table.handover(1)));
+            let (sn, named) = told(&mut table, 1).expect("the links are owed");
+            assert_eq!(named.len(), 4);
+            assert!(sn > left_out.0, "{sn} is read as new after {}", left_out.0);
+
+            up(&mut table, 3, WIRE_ROUTER);
+            assert_eq!(
+                (links(told(&mut table, 1)), links(told(&mut table, 2))),
+                (0, 0)
+            );
+            table.face_down(3);
+            assert_eq!(
+                (links(told(&mut table, 1)), links(told(&mut table, 2))),
+                (4, 4)
+            );
+            up(&mut table, 3, WIRE_ROUTER);
+            assert!(!table.ask(3, || Asked::Never));
+            assert_eq!(
+                (links(told(&mut table, 1)), links(told(&mut table, 2))),
+                (5, 5)
+            );
+        }
+        check(Ample::new());
+        check(GrowingGossipStore::new());
     }
 
     /// What a face is owed of a node let go of is not told of the node that takes its row: the

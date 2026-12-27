@@ -24,7 +24,7 @@ use crate::driver_loop::DriverLoopOutcome;
 use crate::lease::LeaseCheckOutcome;
 #[cfg(all(feature = "transport-keepalive", feature = "link-wire-reports"))]
 use crate::link::BoxedLinkDriver;
-use crate::link::SessionRuntime;
+use crate::link::{SessionRuntime, UnitFrame};
 use crate::session_actions::{SessionActionsBinding, SessionLinkActions, SESSION_HOST_REALIZATION};
 use crate::session_fsm_unicast::{
     SessionFsmUnicastActions, SessionFsmUnicastMachine, SessionFsmUnicastPolicy,
@@ -115,8 +115,8 @@ pub fn dispatch_link_lost<R: SessionRuntime, T: TimeSource>(
 /// with nothing sent; `quiet` otherwise, as zenoh ends a failed link
 /// (`io/zenoh-transport/src/unicast/universal/link.rs` @ `self.link.close(None).await`). A build
 /// without `lease-expiry-close` has no Close to write and raises `quiet` always.
-fn failing_event(
-    params: &crate::session_init_params::SessionInitParams,
+fn failing_event<P: core::borrow::Borrow<crate::policy::SessionPolicy>, M>(
+    params: &crate::session_init_params::SessionInitParams<P, M>,
     writable: bool,
     quiet: crate::session_fsm_unicast::SessionFsmUnicastEvent,
 ) -> crate::session_fsm_unicast::SessionFsmUnicastEvent {
@@ -1027,8 +1027,19 @@ enum HeadAdmission {
 struct HeadGates {
     head: crate::peer_row::RxHead,
     received_ms: u64,
-    /// Whether the head is a `Fragment`'s.
-    fragment: bool,
+    unit: HeadOf,
+}
+
+/// Whose head [`HeadGates`] is.
+#[cfg(feature = "codec-frame")]
+#[derive(Clone, Copy)]
+enum HeadOf {
+    Frame,
+    #[cfg(feature = "reassembly")]
+    Fragment,
+    /// A `Fragment` that carries none of its message.
+    #[cfg(feature = "reassembly")]
+    BareFragment,
 }
 
 /// The head of a `Frame` or a `Fragment` read where it lies ([`dispatch_datagram`]), judged for
@@ -1056,7 +1067,7 @@ fn admit_head_in_place<
     let HeadGates {
         head,
         received_ms,
-        fragment,
+        unit,
     } = head;
     // The datagram's bytes were counted when it was read (`account_datagram`); the head is one
     // transport message of it.
@@ -1068,7 +1079,7 @@ fn admit_head_in_place<
     if verdict == Some(crate::sn::RxAdmit::Accept) {
         return HeadAdmission::Admitted { follows: true };
     }
-    refuse_frame(read_for, engine, head, fragment, verdict, on_event)
+    refuse_frame(read_for, engine, head, unit, verdict, on_event)
 }
 
 /// What becomes of a `Frame` or a `Fragment` whose head is not the next on its channel: `verdict`
@@ -1087,6 +1098,12 @@ fn admit_head_in_place<
 /// link from where its own sending stood would otherwise have every link it is dialled on end at
 /// that frame, and every redial with it. A `Fragment` is not excused: its chain is numbered on.
 ///
+/// A `Fragment` that carries nothing and shows one number missing passes whatever the policy says:
+/// it is how a sender that dropped the rest of a message for want of room tells it (the stop of the
+/// cut chain, or the First that leads the next one: `PlaceState::chain`), and it left that number
+/// out itself. A unit the link lost before it is a second number missing, and one lost behind it is
+/// shown by a unit that carries something.
+///
 /// A refusal is reported to `on_event` as the copying path reports it. The path holds no decoded
 /// message, so the engine takes the event of a link that ends at once, before the report.
 #[cfg(feature = "codec-frame")]
@@ -1096,7 +1113,7 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
     read_for: ReadFor<'_, R, T>,
     engine: &mut SessionEngine<R, T>,
     head: crate::peer_row::RxHead,
-    fragment: bool,
+    unit: HeadOf,
     verdict: Option<crate::sn::RxAdmit>,
     on_event: &mut F,
 ) -> HeadAdmission {
@@ -1126,12 +1143,19 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
             {
                 return HeadAdmission::Admitted { follows: false };
             }
-            if !fragment
-                && !read_for.actions.peer_declarations_settled()
-                && read_for
-                    .actions
-                    .first_frame_since_open(read_for.peer, head, missing)
-            {
+            let excused = match unit {
+                HeadOf::Frame => {
+                    !read_for.actions.peer_declarations_settled()
+                        && read_for
+                            .actions
+                            .first_frame_since_open(read_for.peer, head, missing)
+                }
+                #[cfg(feature = "reassembly")]
+                HeadOf::Fragment => false,
+                #[cfg(feature = "reassembly")]
+                HeadOf::BareFragment => missing == 1,
+            };
+            if excused {
                 return HeadAdmission::Admitted { follows: false };
             }
             crate::link::LostCause::ReliableGap
@@ -1142,28 +1166,24 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
     HeadAdmission::Ended
 }
 
-/// Whether the message being rejoined on a channel ends where the SN gate drops a `Frame` or a
-/// `Fragment` of that channel (`stale-sn-chain`). A build whose domain holds one value reads a
-/// constant, and the test folds away.
-#[cfg(feature = "codec-frame")]
-#[inline(always)]
-fn stale_ends_chain<R: SessionRuntime, T: TimeSource>(actions: &SessionLinkActions<R, T>) -> bool {
-    matches!(
-        actions.params.policy.stale_sn_chain(),
-        crate::policy::StaleSnChain::End
-    )
-}
-
-/// [`admit_head_in_place`] of a `Fragment`, one body for every stage that reads one.
+/// [`admit_head_in_place`] of a `Fragment` that carries `carried` bytes of its message, one body
+/// for every stage that reads one.
 #[cfg(feature = "reassembly")]
 #[inline(never)]
 fn admit_fragment<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
     read_for: ReadFor<'_, R, T>,
     engine: &mut SessionEngine<R, T>,
     head: &crate::inbound::FragmentHead<crate::inbound::InPlaceExtChain>,
+    carried: usize,
     received_ms: u64,
     on_event: &mut F,
 ) -> HeadAdmission {
+    // A build that ends no link for a gap asks nothing of what the fragment carries.
+    let unit = if crate::sn::GAPS_ARE_REACTED_TO && carried == 0 {
+        HeadOf::BareFragment
+    } else {
+        HeadOf::Fragment
+    };
     let gates = HeadGates {
         head: crate::peer_row::RxHead {
             priority: head.priority(),
@@ -1171,7 +1191,7 @@ fn admit_fragment<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
             sn: head.sn,
         },
         received_ms,
-        fragment: true,
+        unit,
     };
     admit_head_in_place(read_for, engine, gates, on_event)
 }
@@ -1272,9 +1292,9 @@ impl DatagramReader {
     }
 
     /// Whether the dispatch of the datagram last lent, `len` bytes long, stopped at its end, where
-    /// its last record is a Query left for the host
+    /// its last record is one left for the host
     /// ([`EventSink::ask_place`](crate::driver_loop::EventSink::ask_place)): the stop is then let
-    /// go of, for a link whose datagram lies unwritten until that Query is handed and need not lend
+    /// go of, for a link whose datagram lies unwritten until that record is handed and need not lend
     /// it again. Never of a batch inflated into a buffer of the reader's own, which the reader keeps
     /// for as long as the stop stands, nor with no allocator.
     #[inline]
@@ -1425,17 +1445,6 @@ pub fn dispatch_datagram<
     )
 }
 
-/// The frame a datagram lies in, where its link hands it up as shareable storage
-/// (`rx-shared-bytes`): the walk carries it to every record it lends
-/// ([`crate::driver_loop::InPlaceRecord::frame`]), so a dispatch hands a value or an attachment
-/// on as a range of the frame rather than a copy. `None` for a datagram a link lends as bare
-/// bytes and for a batch inflated into a buffer of its own.
-#[cfg(feature = "rx-shared-bytes")]
-pub type UnitFrame<'u> = Option<&'u crate::link::RxBytes>;
-/// The frame a datagram lies in: nothing, in a build that shares no frame.
-#[cfg(not(feature = "rx-shared-bytes"))]
-pub type UnitFrame<'u> = core::marker::PhantomData<&'u ()>;
-
 /// A datagram a link lends the receive: its bytes, the frame they lie in ([`UnitFrame`]), and
 /// whether the link keeps it where it lies.
 /// The face's walk carries one in every build of the session (`face_read`); what reads it is the
@@ -1491,8 +1500,8 @@ impl<'u> LentDatagram<'u> {
 /// then each unit dispatched where it lies. A message rejoined from fragments lies in its stage's
 /// buffer, no range of the frame.
 ///
-/// One body whichever stage a receive holds, which is asked of a fragment and of the channel of a
-/// `Frame` the SN gate dropped, and of nothing on the path of the traffic.
+/// One body whichever stage a receive holds, which is asked of a fragment and of nothing on the
+/// path of the traffic.
 #[cfg(feature = "codec-frame")]
 #[inline]
 pub fn dispatch_datagram_in<
@@ -1691,8 +1700,7 @@ fn dispatch_units<F: crate::driver_loop::EventSink + ?Sized>(
 /// The one dispatch of the unit at the front of `unit`, whichever receive reads the datagram
 /// ([`dispatch_datagram`], [`dispatch_datagram_reassembling`]): its header read once
 /// ([`read_unit`]) and the unit handed to the arm that reads it, `stage` being what the receive
-/// does with a `Fragment` and with the channel of a `Frame` its SN gate dropped
-/// ([`RxReassembly`]). Answered with the path the unit took, how many bytes of `unit` it was, and
+/// does with a `Fragment` ([`RxReassembly`]), which a build that rejoins none leaves unread. Answered with the path the unit took, how many bytes of `unit` it was, and
 /// whether it stopped part-way. A `Fragment`, a lean batch and a refused unit consume what is left
 /// of the datagram; a `Frame` consumes its records, and a control message its own length, the
 /// datagram being read on from where it ended. For a datagram the link keeps, a `Frame` may stop
@@ -1717,6 +1725,8 @@ fn dispatch_unit<
     stage: &mut G,
     on_event: &mut F,
 ) -> UnitRead {
+    #[cfg(not(feature = "reassembly"))]
+    let _ = stage;
     // What the link takes where it stands is one table, read here for every unit
     // ([`crate::link_step`]): off an open session every unit is judged by it before it is read,
     // and an open session, which takes its data, judges the units that carry none below.
@@ -1730,8 +1740,7 @@ fn dispatch_unit<
     // Every arm but the two that read the unit as one message answers for itself.
     let (path, read) = match read_unit(unit, read_for.actions) {
         Unit::Frame(head, payload_at) => {
-            let (priority, reliable) = (head.priority(), head.reliable);
-            let (dropped, used, stopped) = frame_in_place(
+            let (used, stopped) = frame_in_place(
                 unit,
                 frame,
                 head,
@@ -1740,9 +1749,6 @@ fn dispatch_unit<
                 engine,
                 on_event,
             );
-            if dropped && stale_ends_chain(read_for.actions) {
-                stage.frame_dropped(read_for.actions, priority, reliable);
-            }
             return (DatagramPath::InPlace, used, stopped);
         }
         #[cfg(feature = "reassembly")]
@@ -1826,6 +1832,7 @@ pub(crate) fn fragment_without_router<
             read_for,
             engine,
             &fragment.head,
+            fragment.unit.len().saturating_sub(fragment.payload_at),
             fragment.step.received_ms,
             on_event,
         ),
@@ -1848,8 +1855,8 @@ pub(crate) fn fragment_without_router<
 ///   nothing;
 /// - the fragment passes the gates a `Frame`'s head passes, in their order: a
 ///   prioritized fragment on a session that negotiated no QoS is
-///   link-fatal, and a stale, duplicate or reordered SN is dropped and clears
-///   its channel's chain (zenoh-pico's defragmentation-buffer clear);
+///   link-fatal, and a stale, duplicate or reordered SN is dropped alone, its
+///   channel's chain left as it stands;
 /// - it is reported to `on_event` as [`IterationEvent::InPlaceFragment`](crate::driver_loop::IterationEvent::InPlaceFragment), a
 ///   borrowed descriptor of the unit and where its payload starts;
 /// - its payload goes to the Router, which copies it into the chain's slot;
@@ -1858,8 +1865,7 @@ pub(crate) fn fragment_without_router<
 ///   the slot holds it, and nothing of the message is copied out of the slot.
 ///
 /// Every other unit takes the path [`dispatch_datagram`] takes, and its events
-/// go to `on_event` as they are, with one difference: a `Frame` the SN gate
-/// drops clears its channel's chain too. A compressed batch is inflated first and
+/// go to `on_event` as they are. A compressed batch is inflated first and
 /// its fragments are staged from where the inflated batch lies, as any other.
 ///
 /// A completed message's records are dispatched as they are decoded, as a
@@ -1903,8 +1909,8 @@ where
 }
 
 /// An admissible `Fragment` read into its face's buffer for its
-/// reliability from where it lies (`FaceRejoin`), in zenoh-pico's order: the
-/// channel's gates first, a fragment they drop clearing the channel's buffer; then the buffer's own
+/// reliability, and its priority where the build carries a conduit for each, from where it lies (`FaceRejoin`), in zenoh-pico's order: the
+/// channel's gates first, a fragment they drop leaving the channel's buffer as it was; then the buffer's own
 /// checks (`FaceRejoin::fragment`), the first of which reads the SN gate's verdict of whether the
 /// fragment is the next on its channel, a `Frame` before it counted as zenoh-pico counts one; and
 /// the message a last fragment completes walked where the buffer holds it. A first fragment that
@@ -1921,18 +1927,20 @@ pub(crate) fn fragment_in_face<
     const SLOTS: usize,
     const CAP: usize,
     S,
+    P,
     F: crate::driver_loop::EventSink + ?Sized,
 >(
     fragment: FragmentUnit<'_>,
     read_for: ReadFor<'_, R, T>,
     engine: &mut SessionEngine<R, T>,
-    rejoin: &mut crate::face_rejoin::FaceRejoin<SLOTS, CAP, S>,
+    rejoin: &mut crate::face_rejoin::FaceRejoin<SLOTS, CAP, S, P>,
     on_event: &mut F,
 ) -> UnitRead
 where
     R: SessionRuntime,
     T: TimeSource,
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    P: core::borrow::BorrowMut<crate::face_rejoin::PeerRejoin<S::Chain>>,
 {
     use crate::face_rejoin::{FaceFragment, Rejoin};
     let FragmentUnit {
@@ -1949,15 +1957,24 @@ where
     if leaves_last_fragment(step.may_stop, more, on_event) {
         return (DatagramPath::FragmentInPlace, 0, true);
     }
-    let follows = match admit_fragment(read_for, engine, &head, step.received_ms, on_event) {
+    if crate::caps::REJOINS_PAST_A_STORE
+        && leaves_long_request(
+            step.may_stop,
+            more,
+            rejoin.staged(reliable, priority),
+            unit.len().saturating_sub(payload_at),
+            on_event,
+        )
+    {
+        return (DatagramPath::FragmentInPlace, 0, true);
+    }
+    let carried = unit.len().saturating_sub(payload_at);
+    let follows = match admit_fragment(read_for, engine, &head, carried, step.received_ms, on_event)
+    {
         HeadAdmission::Admitted { follows } => follows,
-        HeadAdmission::Dropped => {
-            if stale_ends_chain(read_for.actions) {
-                rejoin.clear_channel(reliable, priority);
-            }
-            return (DatagramPath::FragmentInPlace, unit.len(), false);
+        HeadAdmission::Dropped | HeadAdmission::Ended => {
+            return (DatagramPath::FragmentInPlace, unit.len(), false)
         }
-        HeadAdmission::Ended => return (DatagramPath::FragmentInPlace, unit.len(), false),
     };
     on_event.fragment(crate::driver_loop::InPlaceFragment::of_head(
         unit, payload_at, &head,
@@ -2410,8 +2427,8 @@ fn pass_over_records<F: crate::driver_loop::EventSink + ?Sized>(
         .map_or(payload.len(), |(read, _)| read)
 }
 
-/// The admissible `Frame` at the front of a unit, read where it lies: whether the SN gate dropped
-/// its head ([`admit_head_in_place`]), how far into the unit the read went, and whether it stopped
+/// The admissible `Frame` at the front of a unit, read where it lies once its head passed the
+/// gates ([`admit_head_in_place`]): how far into the unit the read went, and whether it stopped
 /// before a record of the `Frame` because the host had no room for it (`may_stop`, a link that
 /// keeps its datagram). `read` names where the next record starts in a `Frame` an earlier step
 /// stopped in (its head was admitted then, and its records are read on from there) and when the
@@ -2426,7 +2443,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
     read_for: ReadFor<'_, R, T>,
     engine: &mut SessionEngine<R, T>,
     on_event: &mut F,
-) -> (bool, usize, bool) {
+) -> (usize, bool) {
     let FrameRead {
         records_at,
         resumed,
@@ -2450,7 +2467,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
                 sn,
             },
             received_ms,
-            fragment: false,
+            unit: HeadOf::Frame,
         };
         match admit_head_in_place(read_for, engine, gates, on_event) {
             HeadAdmission::Admitted { .. } => {}
@@ -2466,12 +2483,12 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
                     unit.get(records_at..).unwrap_or_default(),
                     on_event,
                 ));
-                return (true, end, false);
+                return (end, false);
             }
             // A refusal that ends the link reads nothing more.
             HeadAdmission::Ended => {
                 core::hint::cold_path();
-                return (false, unit.len(), false);
+                return (unit.len(), false);
             }
         }
     }
@@ -2505,11 +2522,11 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         // The walk ends at a transport message of the same batch (a second Frame header, a
         // KeepAlive): the unit goes on from there. Or it stopped before a record, which the next
         // step reads from.
-        Ok((read, stopped)) => (false, records_at.saturating_add(read), stopped),
+        Ok((read, stopped)) => (records_at.saturating_add(read), stopped),
         Err(parse_err) => {
             core::hint::cold_path();
             end_by(engine, UnitEnd::Unread(parse_err), on_event);
-            (false, unit.len(), false)
+            (unit.len(), false)
         }
     }
 }
@@ -2661,6 +2678,36 @@ fn leaves_last_fragment<F: crate::driver_loop::EventSink + ?Sized>(
     may_stop && !more && on_event.leaves_request()
 }
 
+/// [`leaves_last_fragment`] of a Request too long for the host to keep: `staged` is what its chain
+/// holds, whose first byte says which message it is, and `last` the bytes its last fragment adds. No
+/// other message is asked of, so the read of a peer's answers goes on past one, and a build that
+/// reads no Request leaves none.
+#[cfg(feature = "reassembly")]
+fn leaves_long_request<F: crate::driver_loop::EventSink + ?Sized>(
+    may_stop: bool,
+    more: bool,
+    staged: &[u8],
+    last: usize,
+    on_event: &mut F,
+) -> bool {
+    #[cfg(all(feature = "codec-request", feature = "rx-request"))]
+    {
+        /// The bits of a network message's first byte that name it.
+        const ID: u8 = 0x1f;
+        may_stop
+            && !more
+            && staged
+                .first()
+                .is_some_and(|head| head & ID == wz_codecs::wire_const::N_MID_REQUEST)
+            && on_event.leaves_long_request(staged.len().saturating_add(last))
+    }
+    #[cfg(not(all(feature = "codec-request", feature = "rx-request")))]
+    {
+        let _ = (may_stop, more, staged, last, on_event);
+        false
+    }
+}
+
 /// The admissible `Fragment` at the front of a unit, staged into its chain's
 /// slot from where it lies ([`dispatch_datagram_reassembling`]).
 // Cold and out of line: a datagram's unit is a Frame on the traffic's path, and inlined the stage
@@ -2757,17 +2804,24 @@ where
         );
         return (DatagramPath::FragmentClosed, unit.len(), false);
     }
-    // The copying `Fragment` arm's two gates, in its order; a fragment the SN gate drops clears
-    // its channel's chain, as the copying loop's report does.
-    match admit_fragment(read_for, engine, &head, now_ms, on_event) {
+    if crate::caps::REJOINS_PAST_A_STORE
+        && leaves_long_request(
+            may_stop,
+            more,
+            reasm.staged(&plan),
+            fragment.payload.len(),
+            on_event,
+        )
+    {
+        return (DatagramPath::FragmentInPlace, 0, true);
+    }
+    // The copying `Fragment` arm's two gates, in its order.
+    let carried = unit.len().saturating_sub(payload_at);
+    match admit_fragment(read_for, engine, &head, carried, now_ms, on_event) {
         HeadAdmission::Admitted { .. } => {}
-        HeadAdmission::Dropped => {
-            if stale_ends_chain(read_for.actions) {
-                abort_rejected_channel(reasm, read_for.actions, priority, reliable);
-            }
-            return (DatagramPath::FragmentInPlace, unit.len(), false);
+        HeadAdmission::Dropped | HeadAdmission::Ended => {
+            return (DatagramPath::FragmentInPlace, unit.len(), false)
         }
-        HeadAdmission::Ended => return (DatagramPath::FragmentInPlace, unit.len(), false),
     }
     on_event.fragment(crate::driver_loop::InPlaceFragment::of_head(
         unit, payload_at, &head,
@@ -2855,12 +2909,10 @@ fn read_unit<R: SessionRuntime, T: TimeSource>(
 /// the wire unit is an encode/decode boundary concern, `crate::lease`),
 /// matching the `u64` ms scale of the stamps (R294).
 ///
-/// R311kv — the governing window is `min(local, peer-advertised)`:
-/// zenoh-pico adopts `min(open._lease, Z_TRANSPORT_LEASE)` when the
-/// peer's OPEN arrives (unicast/transport.c:193/269) and expires the
-/// session by it (unicast/lease.c:147). The same min(advertised,
-/// local-cap) shape the multicast per-peer sweep applies (R311ks);
-/// pre-OPEN (`peer_open_lease_ms` empty) the local window governs alone.
+/// The governing window is the lease the peer's Open said
+/// ([`SessionLinkActions::adopted_lease_ms`]), as a group's member is held
+/// for the one its Join said; pre-OPEN (`peer_open_lease_ms` empty) the
+/// local window governs alone.
 ///
 /// The check is the session FSM's lease monitor, so it runs only while the
 /// machine has it started (`start_lease_monitor` on `Established` entry,
@@ -3382,8 +3434,8 @@ pub fn lease_wake_deadline<R: SessionRuntime, T: TimeSource>(
 /// The wake ([`lease_wake_deadline`]) and the judgement ([`judge_lease`]) read the same value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LeaseDeadlines {
-    /// When the adopted lease loses the peer, as the session's `lease-expiry` counts it from the
-    /// establishment and the last receipt (`LeaseExpiry::lost_at`).
+    /// When the lease the peer said loses it: a whole lease after the later of the establishment and
+    /// the last receipt.
     expiry: u64,
     /// When the watch of the peer's initial declarations ends, while it runs, in a build that keeps
     /// one (`declaration-sync-watch`).
@@ -3427,7 +3479,12 @@ pub(crate) fn lease_deadlines<R: SessionRuntime, T: TimeSource>(
     if !link.lease_armed() {
         return None;
     }
-    let (established, heard) = link.heard_words();
+    #[cfg(any(
+        feature = "declaration-sync-watch",
+        feature = "declaration-sync-lose-link"
+    ))]
+    let established = link.established_word();
+    let heard = link.heard_word();
     if !link.lease_armed() {
         return None;
     }
@@ -3435,20 +3492,10 @@ pub(crate) fn lease_deadlines<R: SessionRuntime, T: TimeSource>(
     // come anywhere in it: counted from the stamp itself, the lease would expire up to a
     // millisecond before it has passed. It is counted from the end of that millisecond here, where
     // the deadline is read, and not where the stamp is written: the stamp stays the reading, which
-    // the keep-alive and the declaration watch count from too, and a receipt costs no more. The
-    // session's `lease-expiry` reads it here too, so the receive path reads no rule.
+    // the keep-alive and the declaration watch count from too, and a receipt costs no more.
     let heard = word_stamp(heard)?;
-    // The establishment stands for the judgment before the first, as zenoh-pico's lease task
-    // first turns as the session opens: it is spawned with the session's tasks and is ready at
-    // once (`vendor/zenoh-pico/src/net/session.c` @
-    // `tasks[_Z_TRANSPORT_TASK_LEASE] = _zp_unicast_lease_task_fn;`). Without its stamp the word
-    // is the instant before the clock's first, which the judgments then count from.
     Some(LeaseDeadlines {
-        expiry: actions.params.policy.lease_expiry().lost_at(
-            established,
-            heard,
-            actions.adopted_lease_ms(),
-        ),
+        expiry: crate::dues::deadline_after(heard, actions.adopted_lease_ms()),
         #[cfg(feature = "declaration-sync-watch")]
         watch: actions.declaration_watch_deadline_after(word_stamp(established)),
         #[cfg(feature = "declaration-sync-lose-link")]
@@ -3736,7 +3783,7 @@ fn paces_after_last_send<R: SessionRuntime, T: TimeSource>(
 /// silent since, and the tick's mark is cleared so the KeepAlive goes.
 ///
 /// A tick begins where the last one ended and not at its judge ([`crate::dues::tick_start`]): the
-/// peer's lease counts whole windows from the establishment (`LeaseExpiry::lost_at`), and the ticks
+/// lease task of a zenoh-pico peer counts whole windows from the establishment, and the ticks
 /// of a window end within it by no more than the lease's division leaves over, which judges a
 /// millisecond late each would use up in a few ticks.
 #[cfg(feature = "transport-keepalive")]
@@ -3950,39 +3997,6 @@ impl<A: SessionFsmUnicastActions + 'static> BuildSessionPolicy<A> for PolicyCons
 #[cfg(feature = "reassembly")]
 use crate::reassembly_dispatch::{Fragment as ReassemblyFragment, ReassemblyDispatcher};
 
-/// End the chain of the channel whose `Frame` or `Fragment` the SN gate dropped, at the gate
-/// itself: a continuation the drop superseded must never complete a chain from mixed generations,
-/// as zenoh-pico clears its defragmentation buffer on an out-of-order message.
-#[cfg(feature = "reassembly")]
-// Out of line: it is the one part of a `Frame`'s dispatch whose body follows the Router's peers
-// (`P`), and that dispatch is compiled into the body every datagram runs. Inlined where it is
-// small (a Router of one peer's reads no zid), it gives the frame path around it, the same code
-// whatever `P`, other registers and another block order: instructions on every message for an
-// arm that runs only for a frame the gate dropped. A call keeps that body the same for every `P`.
-#[inline(never)]
-pub(crate) fn abort_rejected_channel<R, T, const SLOTS: usize, const CAP: usize, S, P>(
-    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
-    actions: &SessionLinkActions<R, T>,
-    priority: crate::qos::Priority,
-    reliable: bool,
-) where
-    R: SessionRuntime,
-    T: TimeSource,
-    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
-    P: crate::reassembly_dispatch::ChainPeers,
-{
-    // The zid is copied out: the abort drives the slot's machine, which does not run under the
-    // facts' lock. A Router that keys a link's chains by no peer takes no hold of the facts for it.
-    let peer = if P::LINK_KEYED {
-        actions.fact_remote_peer_zid(|zid_slot| *zid_slot)
-    } else {
-        None
-    };
-    // R311y215 (SN-safety F4) — clear only the (peer, reliable, priority)
-    // chain the rejected frame's conduit owns, not a sibling priority's.
-    reasm.abort_channel(peer.as_deref().unwrap_or(&[]), priority, reliable);
-}
-
 // R311mh — `sweep_reporting` relocated to `crate::reassembly_dispatch`: it is a
 // pure reassembly helper (no unicast actions / runtime generic), so housing it in this
 // session-unicast-gated module wrongly coupled the multicast sweep SSOT to
@@ -4122,21 +4136,17 @@ mod mandatory_extension_seam_tests {
         );
     }
 
-    /// A batch whose Response carries a Reply with an extension that is not mandatory is refused
-    /// at the seam under `reply-ext-chain` = `refuse`, as zenoh-pico refuses it, and admitted
-    /// under `read-past`, as zenoh admits it; the same Reply with no extension is admitted under
-    /// both, by zenoh-pico's rules and by the build's. Turned red by a seam that judges a Reply's
-    /// chain by the `M` bit alone, or by the build's rule and not the one it is handed, or by a
-    /// chain hook that asks the Reply's rule only beside C33's rules.
+    /// A batch whose Response carries a Reply with an extension that is not mandatory is admitted at
+    /// the seam as the same Reply without one is, and refused where the extension is mandatory, by
+    /// zenoh-pico's rules and by the build's. Turned red by a seam that refuses a Reply for an
+    /// entry of its own chain, or that does not judge that chain.
     #[cfg(all(feature = "alloc", feature = "codec-response"))]
     #[test]
-    fn a_reply_carrying_an_extension_is_refused_or_read_as_its_rule_says() {
+    fn a_reply_carrying_an_extension_is_refused_for_a_mandatory_one_alone() {
         use crate::ext_admit::ChainRules;
-        use crate::policy::ReplyExtChain;
-        use crate::policy_binding::PolicyValue as _;
-        // A Response to request 1 on `k`, then its Reply: with the unit extension 0x0E, the last
+        // A Response to request 1 on `k`, then its Reply: with the unit extension `entry`, the last
         // of its chain, and without, each followed by a Put of one byte.
-        let with_ext = [0x3B, 0x01, 0x00, 0x01, b'k', 0x84, 0x0E, 0x01, 0x01, 0xAA];
+        let with_ext = |entry: u8| [0x3B, 0x01, 0x00, 0x01, b'k', 0x84, entry, 0x01, 0x01, 0xAA];
         let without = [0x3B, 0x01, 0x00, 0x01, b'k', 0x04, 0x01, 0x01, 0xAA];
         let admitted = |rules: ChainRules, bytes: &[u8]| {
             crate::network_message::admit_frame_payload_in(
@@ -4145,24 +4155,15 @@ mod mandatory_extension_seam_tests {
             )
             .map(|messages| messages.len())
         };
-        let mut judged = 0;
-        for base in [ChainRules::PICO, ChainRules::BUILD] {
-            for rule in [ReplyExtChain::Refuse, ReplyExtChain::ReadPast] {
-                if !ReplyExtChain::DOMAIN.contains(rule) {
-                    continue;
-                }
-                judged += 1;
-                let rules = base.reading_replies_by(rule);
-                let want = if rule == ReplyExtChain::Refuse {
-                    Err(crate::parse_error::InboundParseError::UnknownMandatoryExt { eid: 0x0E })
-                } else {
-                    Ok(1)
-                };
-                assert_eq!(admitted(rules, &with_ext), want, "{base:?} {rule:?}");
-                assert_eq!(admitted(rules, &without), Ok(1), "{base:?} {rule:?}");
-            }
+        for rules in [ChainRules::PICO, ChainRules::BUILD] {
+            assert_eq!(admitted(rules, &with_ext(0x0E)), Ok(1), "{rules:?}");
+            assert_eq!(admitted(rules, &without), Ok(1), "{rules:?}");
+            assert_eq!(
+                admitted(rules, &with_ext(0x1F)),
+                Err(crate::parse_error::InboundParseError::UnknownMandatoryExt { eid: 0x1F }),
+                "{rules:?}"
+            );
         }
-        assert!(judged >= 1, "the build's domain holds a value");
     }
 
     /// The seam and the walk of a link's frame judge a batch by the rules they are handed, not by
@@ -4218,7 +4219,7 @@ mod mandatory_extension_seam_tests {
                     has_ext: false,
                     may_stop: false,
                 },
-                super::UnitFrame::default(),
+                crate::link::UnitFrame::default(),
                 #[cfg(feature = "transport-stats")]
                 &mut |_record: &crate::network_message::RecordClass<'_>| {},
                 #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
@@ -4368,7 +4369,7 @@ mod walk_admission_tests {
             crate::ext_admit::ChainRules::BUILD,
             payload,
             carrier,
-            super::UnitFrame::default(),
+            crate::link::UnitFrame::default(),
             #[cfg(feature = "transport-stats")]
             &mut |_record: &crate::network_message::RecordClass<'_>| {},
             #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
@@ -4511,7 +4512,7 @@ mod walk_frame_tests {
     }
 
     /// The records of `payload`, walked as lying in `frame`, into `host`.
-    fn walk(payload: &[u8], frame: super::UnitFrame<'_>, host: &mut Frames<'_>) {
+    fn walk(payload: &[u8], frame: crate::link::UnitFrame<'_>, host: &mut Frames<'_>) {
         let carrier = super::RecordCarrier {
             reliable: true,
             sn: 0,
@@ -4554,12 +4555,72 @@ mod walk_frame_tests {
             frame: &frame,
             carried: alloc::vec::Vec::new(),
         };
-        walk(frame.as_slice(), super::UnitFrame::default(), &mut control);
+        walk(
+            frame.as_slice(),
+            crate::link::UnitFrame::default(),
+            &mut control,
+        );
         assert_eq!(
             control.carried,
             [false, false],
             "CONTROL: a walk in no frame lends none"
         );
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "reassembly",
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "rx-request"
+))]
+mod long_request_tests {
+    use super::leaves_long_request;
+    use crate::driver_loop::{EventSink, IterationEvent};
+    use wz_codecs::wire_const::{N_MID_PUSH, N_MID_REQUEST};
+
+    /// A host that keeps no Request past `most` bytes, and notes the lengths it was asked of.
+    struct Keeps {
+        most: usize,
+        asked: std::vec::Vec<usize>,
+    }
+
+    impl EventSink for Keeps {
+        fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+        fn leaves_long_request(&mut self, wire: usize) -> bool {
+            self.asked.push(wire);
+            wire > self.most
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
+    }
+
+    /// The host is asked of the last fragment of a Request in a unit its link keeps, whatever
+    /// flags its header has, and told the whole length; of no other message, no fragment before
+    /// the last, no chain that begins with it, and no unit the link does not keep. Turned red by a
+    /// Push asked of, which would stop the read at a peer's long put, or a length that leaves out
+    /// the last fragment.
+    #[test]
+    fn a_host_is_asked_of_a_requests_last_fragment_alone() {
+        let mut host = Keeps {
+            most: 4,
+            asked: std::vec::Vec::new(),
+        };
+        let request = [N_MID_REQUEST | 0xe0, 1, 2];
+        assert!(leaves_long_request(true, false, &request, 2, &mut host));
+        assert!(!leaves_long_request(true, false, &request, 1, &mut host));
+        assert_eq!(host.asked, [5, 4]);
+        for (kept, more, staged) in [
+            (true, false, &[N_MID_PUSH, 1, 2][..]),
+            (true, true, &request),
+            (true, false, &[]),
+            (false, false, &request),
+        ] {
+            assert!(!leaves_long_request(kept, more, staged, 9, &mut host));
+        }
+        assert_eq!(host.asked, [5, 4], "none of them asked of");
     }
 }
 

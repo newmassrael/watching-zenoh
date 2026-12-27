@@ -533,12 +533,10 @@ name = "wz-home-path"
 version = "0.1.0"
 
 [[package]]
-name = "wz-plan"
+name = "wz-round-prose"
 version = "0.1.0"
 dependencies = [
- "indexmap",
- "serde_json",
- "sha2",
+ "regex",
  "wz-corpus",
 ]
 
@@ -548,13 +546,14 @@ version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "regex",
+ "serde",
  "serde_json",
  "sha1_smol",
  "syn 2.0.119",
  "toml",
  "wz-corpus",
  "wz-home-path",
- "wz-plan",
+ "wz-round-prose",
 ]
 
 [[package]]

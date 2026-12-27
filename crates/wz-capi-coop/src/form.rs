@@ -63,8 +63,15 @@ pub(crate) trait LockForm: ThreadForm {
     unsafe fn init_lock_at<T>(place: NonNull<Self::Lock<T>>) -> NonNull<T>;
 
     /// The value, held until the guard drops; a take while it is held waits until it is not.
-    #[cfg(any(wz_leaders, test, debug_assertions))]
-    // Its callers are the faces' slots (`engine::direct`) and the form's own tests: the session's
+    #[cfg(any(
+        wz_leaders,
+        test,
+        debug_assertions,
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
+    // Its callers are the faces' slots (`engine::direct`), the declaration watches' table
+    // (`engine::decl_watch`) and the form's own tests: the session's
     // lock is taken through its own type (`engine::SessionMutex`), the monitor's where threads
     // take it.
     fn lock<'a, T: 'a>(lock: &'a Self::Lock<T>) -> Self::Guard<'a, T>;
@@ -117,7 +124,13 @@ impl LockForm for Threads {
         unsafe { wz_platform::os::mutex_place_in(place) }
     }
 
-    #[cfg(any(wz_leaders, test, debug_assertions))]
+    #[cfg(any(
+        wz_leaders,
+        test,
+        debug_assertions,
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
     #[inline]
     fn lock<'a, T: 'a>(lock: &'a Mutex<T>) -> MutexGuard<'a, T> {
         lock.lock()
@@ -153,7 +166,13 @@ impl LockForm for OneThread {
         unsafe { in_place::Mutex::init_lock_at(place) }
     }
 
-    #[cfg(any(wz_leaders, test, debug_assertions))]
+    #[cfg(any(
+        wz_leaders,
+        test,
+        debug_assertions,
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
     #[inline]
     fn lock<'a, T: 'a>(lock: &'a in_place::Mutex<T, Flag>) -> in_place::MutexGuard<'a, T, Flag> {
         lock.lock()
@@ -184,7 +203,14 @@ pub(crate) type StateLock<T> = <CoopForm as LockForm>::Lock<T>;
 
 /// A hold of a [`StateLock`]. A build of threads whose one reader lends each slot under its seat
 /// holds none in its release form.
-#[cfg(any(not(feature = "threads"), wz_leaders, test, debug_assertions))]
+#[cfg(any(
+    not(feature = "threads"),
+    wz_leaders,
+    test,
+    debug_assertions,
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
 pub(crate) type StateGuard<'a, T> = <CoopForm as LockForm>::Guard<'a, T>;
 
 /// The mark of a take of a lock of the form at `rank` that waits for its holder
@@ -219,6 +245,14 @@ pub(crate) struct RankedGuard<G> {
     guard: G,
     /// Dropped after the guard, once the lock is let go of.
     _rank: RankHeld,
+}
+
+#[cfg(feature = "group")]
+impl<G> RankedGuard<G> {
+    /// End the hold here: the lock is let go of, or, where the value is lent under the caller's own
+    /// guard, the lend is over, which takes nothing.
+    #[inline(always)]
+    pub(crate) fn end(self) {}
 }
 
 impl<G: Deref> Deref for RankedGuard<G> {

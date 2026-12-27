@@ -51,6 +51,9 @@
 //! fixed-width types instead.
 #![no_std]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // The heap profile's: the kernel-heap allocator, the owned forms of the session core and
 // the Zephyr socket stack's buffers. The fixed-memory profile links no `alloc` crate.
 #[cfg(feature = "alloc")]

@@ -118,17 +118,17 @@ pub trait SealedChannel {
     /// Advance the handshake through `io`: done once the session is open and its last flight has
     /// reached the stream below, which the peer waits for; otherwise what the call waits for. A
     /// call after the session is done only moves what is left of that flight.
-    fn handshake(&self, io: &dyn Transport) -> Result<Step<()>, Self::Error>;
+    fn handshake<T: Transport>(&self, io: &T) -> Result<Step<()>, Self::Error>;
 
     /// Send `bytes` through `io` as far as the stream below takes them now: how many of them are
     /// taken, counting only bytes whose records have reached the stream below. A record that
     /// reached it in part is finished by the next call, which is handed the bytes this one did not
     /// take, from the first.
-    fn write(&self, io: &dyn Transport, bytes: &[u8]) -> Result<usize, Self::Error>;
+    fn write<T: Transport>(&self, io: &T, bytes: &[u8]) -> Result<usize, Self::Error>;
 
     /// Open application data into `buf`, reading the stream below through `io` as far as it has
     /// bytes now: how many bytes, 0 when the peer ended the session.
-    fn read(&self, io: &dyn Transport, buf: &mut [u8]) -> Result<Step<usize>, Self::Error>;
+    fn read<T: Transport>(&self, io: &T, buf: &mut [u8]) -> Result<Step<usize>, Self::Error>;
 
     /// Whether the channel holds bytes a read can use without the stream below: opened data not
     /// read, or ciphertext not opened.
@@ -136,7 +136,7 @@ pub trait SealedChannel {
 
     /// Send the notice that the session ends through `io`, as far as the stream below takes it
     /// now; best effort.
-    fn close_notify(&self, io: &dyn Transport);
+    fn close_notify<T: Transport>(&self, io: &T);
 
     /// The zid of the key the peer's certificate carries, once the handshake is done.
     fn peer_zid(&self) -> Result<Zid, Self::Error>;
@@ -200,8 +200,8 @@ pub trait ChannelPolicy {
         name: Option<DialName<'_>>,
     ) -> Result<Self::Channel, Refused<PolicyError<Self>>>;
 
-    /// Whether the peer's key is its credential: then a handshake that names no key is no
-    /// handshake, and the stream reports the key's zid as the peer's.
+    /// Whether the peer is known by its key alone: then a handshake that names no key is no
+    /// handshake. Where it is not, the peer's chain was verified, and it may present none.
     fn pinned(&self) -> bool;
 }
 
@@ -284,7 +284,7 @@ pub struct TlsStream<S: StreamSocket + 'static, C: SealedChannel> {
     /// for a chain stream whenever the peer presented a certificate (a server that asked for no
     /// client certificate has none to name).
     peer_zid: Option<Zid>,
-    /// Whether that zid is the peer's credential (pinned), or only the key's name (chain).
+    /// Whether a handshake that named no key is refused ([`TlsPolicy::pinned`]).
     pinned: bool,
     /// How far a stream begun without waiting is in its opening; `Open` for one handed out whole.
     opening: Opening,
@@ -363,7 +363,7 @@ impl<S: StreamSocket + 'static, C: SealedChannel> TlsStream<S, C> {
     fn through<U>(
         &self,
         right: Option<ReadRight<'_>>,
-        call: impl FnOnce(&C, &dyn Transport) -> Result<U, C::Error>,
+        call: impl FnOnce(&C, &Below<'_, S, C>) -> Result<U, C::Error>,
     ) -> Result<U, TlsStreamError<S::Error, C::Error>> {
         let below: Below<'_, S, C> = Below {
             socket: &self.socket,
@@ -616,10 +616,10 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
     }
 
     fn peer_credential_zid(&self) -> Option<Zid> {
-        // A pinned stream's key names the peer, so the session can report the peer's zid as
-        // verified against it. A chain stream's peer is vouched for by an authority, and its zid
-        // is whatever it states.
-        self.peer_zid.filter(|_| self.pinned)
+        // The handshake had the peer sign with the key, under either trust. Whether the zid the
+        // peer states is the one this names is the session's to judge (`zid_is_bound`): a peer
+        // vouched for by an authority may state another, which is then only a claim.
+        self.peer_zid
     }
 
     #[cfg(feature = "link-expiry")]
@@ -1206,11 +1206,11 @@ mod tests {
     impl SealedChannel for Passing {
         type Error = Fault;
 
-        fn handshake(&self, _io: &dyn Transport) -> Result<Step<()>, Fault> {
+        fn handshake<T: Transport>(&self, _io: &T) -> Result<Step<()>, Fault> {
             Ok(self.0)
         }
 
-        fn write(&self, io: &dyn Transport, bytes: &[u8]) -> Result<usize, Fault> {
+        fn write<T: Transport>(&self, io: &T, bytes: &[u8]) -> Result<usize, Fault> {
             match io.send(bytes) {
                 Io::Done(n) => Ok(n),
                 Io::WouldBlock => Ok(0),
@@ -1218,7 +1218,7 @@ mod tests {
             }
         }
 
-        fn read(&self, io: &dyn Transport, buf: &mut [u8]) -> Result<Step<usize>, Fault> {
+        fn read<T: Transport>(&self, io: &T, buf: &mut [u8]) -> Result<Step<usize>, Fault> {
             match io.recv(buf) {
                 Io::Done(n) => Ok(Step::Done(n)),
                 Io::WouldBlock => Ok(Step::Wait(Want::Read)),
@@ -1230,7 +1230,7 @@ mod tests {
             false
         }
 
-        fn close_notify(&self, _io: &dyn Transport) {}
+        fn close_notify<T: Transport>(&self, _io: &T) {}
 
         fn peer_zid(&self) -> Result<Zid, Fault> {
             Err(Fault)
@@ -1357,7 +1357,7 @@ mod tests {
     impl SealedChannel for Turns {
         type Error = NoRoom;
 
-        fn handshake(&self, _io: &dyn Transport) -> Result<Step<()>, NoRoom> {
+        fn handshake<T: Transport>(&self, _io: &T) -> Result<Step<()>, NoRoom> {
             let (turn, left) = self.0.get().split_first().expect("a turn");
             if !left.is_empty() {
                 self.0.set(left);
@@ -1365,11 +1365,11 @@ mod tests {
             *turn
         }
 
-        fn write(&self, _io: &dyn Transport, _bytes: &[u8]) -> Result<usize, NoRoom> {
+        fn write<T: Transport>(&self, _io: &T, _bytes: &[u8]) -> Result<usize, NoRoom> {
             Err(NoRoom)
         }
 
-        fn read(&self, _io: &dyn Transport, _buf: &mut [u8]) -> Result<Step<usize>, NoRoom> {
+        fn read<T: Transport>(&self, _io: &T, _buf: &mut [u8]) -> Result<Step<usize>, NoRoom> {
             Err(NoRoom)
         }
 
@@ -1377,7 +1377,7 @@ mod tests {
             false
         }
 
-        fn close_notify(&self, _io: &dyn Transport) {}
+        fn close_notify<T: Transport>(&self, _io: &T) {}
 
         fn peer_zid(&self) -> Result<Zid, NoRoom> {
             Err(NoRoom)
@@ -1587,15 +1587,15 @@ mod tests {
     #[cfg(feature = "link-expiry")]
     impl SealedChannel for Dated {
         type Error = Fault;
-        fn handshake(&self, _io: &dyn Transport) -> Result<Step<()>, Fault> {
+        fn handshake<T: Transport>(&self, _io: &T) -> Result<Step<()>, Fault> {
             Ok(Step::Done(()))
         }
 
-        fn write(&self, _io: &dyn Transport, _bytes: &[u8]) -> Result<usize, Fault> {
+        fn write<T: Transport>(&self, _io: &T, _bytes: &[u8]) -> Result<usize, Fault> {
             Ok(0)
         }
 
-        fn read(&self, _io: &dyn Transport, _buf: &mut [u8]) -> Result<Step<usize>, Fault> {
+        fn read<T: Transport>(&self, _io: &T, _buf: &mut [u8]) -> Result<Step<usize>, Fault> {
             Ok(Step::Wait(Want::Read))
         }
 
@@ -1603,7 +1603,7 @@ mod tests {
             false
         }
 
-        fn close_notify(&self, _io: &dyn Transport) {}
+        fn close_notify<T: Transport>(&self, _io: &T) {}
 
         fn peer_zid(&self) -> Result<Zid, Fault> {
             Err(Fault)
@@ -1892,15 +1892,15 @@ mod tests {
 
     impl SealedChannel for Certified {
         type Error = Fault;
-        fn handshake(&self, _io: &dyn Transport) -> Result<Step<()>, Fault> {
+        fn handshake<T: Transport>(&self, _io: &T) -> Result<Step<()>, Fault> {
             Ok(Step::Done(()))
         }
 
-        fn write(&self, _io: &dyn Transport, _bytes: &[u8]) -> Result<usize, Fault> {
+        fn write<T: Transport>(&self, _io: &T, _bytes: &[u8]) -> Result<usize, Fault> {
             Ok(0)
         }
 
-        fn read(&self, _io: &dyn Transport, _buf: &mut [u8]) -> Result<Step<usize>, Fault> {
+        fn read<T: Transport>(&self, _io: &T, _buf: &mut [u8]) -> Result<Step<usize>, Fault> {
             Ok(Step::Wait(Want::Read))
         }
 
@@ -1908,7 +1908,7 @@ mod tests {
             false
         }
 
-        fn close_notify(&self, _io: &dyn Transport) {}
+        fn close_notify<T: Transport>(&self, _io: &T) {}
 
         fn peer_zid(&self) -> Result<Zid, Fault> {
             Err(Fault)

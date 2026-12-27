@@ -472,6 +472,10 @@ enum OwnSpaceRepr<'a, Key, Len, Rows: crate::slot_map::RowLayout> {
             Rows,
             crate::session_tables::KeyexprHead<Len>,
         >,
+        /// The key ids every node of the deployment shares, which the tables hold for the session
+        /// (`crate::session_tables::SessionTables::shared_key_ids`).
+        #[cfg(feature = "shared-key-ids")]
+        Option<&'a crate::shared_key_ids::KeyIds>,
     ),
 }
 
@@ -491,7 +495,7 @@ impl<'a, Key: KeyBacking, Len: crate::bounded::KeyLength, Rows: crate::slot_map:
     fn literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
         match *self {
             Self::Handle(_) => None,
-            Self::Table(table) => {
+            Self::Table(table, ..) => {
                 crate::session_tables::keyexpr_row_by_id(table, id).map(|(_, row)| row.key())
             }
         }
@@ -505,8 +509,24 @@ impl<'a, Key: KeyBacking, Len: crate::bounded::KeyLength, Rows: crate::slot_map:
     ) -> Option<Result<(), crate::bounded::CapacityFull<()>>> {
         match *self {
             Self::Handle(own) => own.append_own_mapping(id, out),
-            Self::Table(_) => self.literal(id).map(|literal| out.push_str(literal)),
+            Self::Table(..) => self.literal(id).map(|literal| out.push_str(literal)),
         }
+    }
+
+    /// The key ids every node of the deployment shares, where the tables the space is of hold them;
+    /// none for a handle, whose host tells the peer's side of them.
+    #[cfg(feature = "shared-key-ids")]
+    fn shared(&self) -> Option<&'a crate::shared_key_ids::KeyIds> {
+        match *self {
+            Self::Handle(_) => None,
+            Self::Table(_, shared) => shared,
+        }
+    }
+
+    /// The key the dictionary beside the space names `id`, where there is one.
+    #[cfg(feature = "shared-key-ids")]
+    fn shared_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
+        self.shared().and_then(|ids| ids.key_of(id))
     }
 }
 
@@ -519,7 +539,28 @@ impl<'a, P: Storage> OwnSpace<'a, P> {
     /// The session's table of its declarations, as its own space.
     #[cfg(feature = "storage-profile")]
     pub(crate) fn of_keyexprs(table: crate::session_tables::KeyexprsRef<'a, P>) -> Self {
-        Self(OwnSpaceRepr::Table(table))
+        Self(OwnSpaceRepr::Table(
+            table,
+            #[cfg(feature = "shared-key-ids")]
+            None,
+        ))
+    }
+
+    /// This space with `ids`, the key ids every node of the deployment shares, beside it: read, as
+    /// [`MappingSpaces::with_shared`] reads them, for an id the space its `M` bit names does not
+    /// hold. A handle takes none.
+    #[cfg(all(feature = "shared-key-ids", feature = "storage-profile"))]
+    pub(crate) fn with_shared(self, ids: Option<&'a crate::shared_key_ids::KeyIds>) -> Self {
+        Self(match self.0 {
+            OwnSpaceRepr::Handle(own) => OwnSpaceRepr::Handle(own),
+            OwnSpaceRepr::Table(table, _) => OwnSpaceRepr::Table(table, ids),
+        })
+    }
+
+    /// The key ids beside the space ([`Self::with_shared`]).
+    #[cfg(all(feature = "shared-key-ids", feature = "storage-profile"))]
+    pub(crate) fn shared(&self) -> Option<&'a crate::shared_key_ids::KeyIds> {
+        self.0.shared()
     }
 }
 
@@ -528,7 +569,7 @@ impl<P: Storage> OwnMappingSpace for OwnSpace<'_, P> {
     fn resolve_own_mapping(&self, id: crate::wire_id::ExprId) -> Option<String> {
         match self.0 {
             OwnSpaceRepr::Handle(own) => own.resolve_own_mapping(id),
-            OwnSpaceRepr::Table(_) => self.0.literal(id).map(String::from),
+            OwnSpaceRepr::Table(..) => self.0.literal(id).map(String::from),
         }
     }
 
@@ -650,6 +691,9 @@ impl<'a, P: Storage> PeerSpace<'a, P> {
     /// session table shares does (`crate::id_map::IdMap`); an `ExprId` is
     /// looked up widened, under the sender the space reads ([`crate::wire_id::sender_peer_key`]).
     /// Our own table standing in the sender's half is keyed by our ids alone.
+    // Out of line: the resolver that composes a key and the reader of one that lies whole look a
+    // literal up by this one body.
+    #[inline(never)]
     fn literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
         let key = crate::wire_id::sender_peer_key(self.sender, id);
         match self.repr {
@@ -792,6 +836,21 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
             },
             ..self.0
         })
+    }
+
+    /// This pair with `ids` as the dictionary beside it where it holds none
+    /// ([`Self::with_shared`]): the session's tables', beside a peer's side a host told its own.
+    #[cfg(all(
+        feature = "shared-key-ids",
+        feature = "codec-declare",
+        feature = "storage-profile",
+        wz_lent_records
+    ))]
+    pub(crate) fn or_shared(mut self, ids: Option<&'a crate::shared_key_ids::KeyIds>) -> Self {
+        if self.0.half.shared.is_none() {
+            self.0.half.shared = ids;
+        }
+        self
     }
 
     /// This pair with the build's key table read beside it where `reads`: for a link whose peer
@@ -1495,6 +1554,38 @@ impl<'f> ViewedParts<'f> {
         )
     }
 
+    /// Whether the key these parts name lies whole where its frame or the sender's table keeps it:
+    /// the literal of id 0, and an id the sender declared with nothing after it. Every other form
+    /// is composed in the buffer [`Self::resolve`] is lent.
+    #[cfg(all(feature = "request-query", feature = "storage-profile"))]
+    #[inline]
+    pub(crate) fn lies_whole(&self) -> bool {
+        self.id == 0 || (self.senders && self.suffix.is_none())
+    }
+
+    /// [`Self::resolve`] with no buffer to compose a key in: a key that has to be composed
+    /// ([`Self::lies_whole`]) is past the bound of it.
+    #[cfg(all(feature = "request-query", feature = "storage-profile"))]
+    pub(crate) fn resolve_whole<'k, P: Storage, O: Storage>(
+        &self,
+        spaces: &MappingSpaces<'k, P, O>,
+    ) -> Result<Option<&'k str>, KeyexprPastBound>
+    where
+        'f: 'k,
+    {
+        if !self.lies_whole() {
+            return Err(KeyexprPastBound);
+        }
+        if self.id == 0 {
+            return Ok(self.suffix);
+        }
+        let half = &spaces.0.half;
+        Ok(half
+            .peer
+            .literal(self.id)
+            .or_else(|| half.shared_literal(self.id)))
+    }
+
     /// The key a sender's declaration is kept under ([`crate::wire_id::sender_peer_key`]) when
     /// these parts name one by its id alone: an id `sender` declared, in its own space, with no
     /// suffix, which names one key for as long as the sender's aliases do not change. `None` for
@@ -1577,12 +1668,8 @@ pub fn resolve_viewed_parts_held_planned<'k, 'f: 'k, P: Storage, O: Storage, T: 
     out: KeyexprOut<'k>,
 ) -> Result<Option<HeldPlanned<'k>>, KeyexprPastBound> {
     // A build that keeps no plan finds none: its lookup is the one the general resolve makes.
-    if <P::PlanPresence as crate::session_tables::Presence>::KEPT
-        && parts.senders
-        && parts.id != 0
-        && parts.suffix.is_none()
-    {
-        if let Some(found) = spaces.0.half.peer.declared_row(parts.id) {
+    if <P::PlanPresence as crate::session_tables::Presence>::KEPT {
+        if let Some(found) = declared_row_of(parts, &spaces) {
             return Ok(Some(found));
         }
     }
@@ -1631,6 +1718,45 @@ pub fn resolve_viewed_parts_copied<'f, P: Storage, O: Storage, T: Storage>(
     Ok(found.map(|_| KeyAt::Out))
 }
 
+/// The row of the key `parts` name by an id of the sender's alone, where it lies in the sender's table,
+/// whether or not the build keeps a plan in it. `None` for any other form, and an id the table does not
+/// hold.
+#[cfg(any(
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-push"
+))]
+#[inline(always)]
+pub(crate) fn declared_row_of<'s, P: Storage, O: Storage>(
+    parts: &ViewedParts<'_>,
+    spaces: &MappingSpaces<'s, P, O>,
+) -> Option<HeldPlanned<'s>> {
+    if !parts.senders || parts.id == 0 || parts.suffix.is_some() {
+        return None;
+    }
+    spaces.0.half.peer.declared_row(parts.id)
+}
+
+/// The key of [`declared_row_of`] and the delivery plan kept for it in its row, in the one lookup that
+/// finds the row. `None` too in a build that keeps no plan, whose lookup is the one the general resolve
+/// makes.
+#[cfg(any(
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-push"
+))]
+#[inline(always)]
+pub(crate) fn planned_row_of<'s, P: Storage, O: Storage>(
+    parts: &ViewedParts<'_>,
+    spaces: &MappingSpaces<'s, P, O>,
+) -> Option<(&'s str, Option<&'s crate::session_tables::KeyPlan>)> {
+    if !<P::PlanPresence as crate::session_tables::Presence>::KEPT {
+        return None;
+    }
+    let (text, _, plan) = declared_row_of(parts, spaces)?;
+    Some((text, plan))
+}
+
 /// [`resolve_viewed_parts_copied`], and the delivery plan kept for the key where the parts name a
 /// key the sender declared by its id alone ([`crate::session_tables::KeyPlan`]): the plan is read
 /// off the row the key is, in the one lookup of the sender's table that finds the key. No plan for
@@ -1647,17 +1773,10 @@ pub fn resolve_viewed_parts_planned<'f, 's, P: Storage, O: Storage, T: Storage>(
     own: Option<&OwnSpace<'_, T>>,
     mut out: KeyexprOut<'_>,
 ) -> Result<Option<KeyAtPlanned<'f, 's>>, KeyexprPastBound> {
-    // A build that keeps no plan finds none: its lookup is the one the general resolve makes.
-    if <P::PlanPresence as crate::session_tables::Presence>::KEPT
-        && parts.senders
-        && parts.id != 0
-        && parts.suffix.is_none()
-    {
-        if let Some((text, _, plan)) = spaces.0.half.peer.declared_row(parts.id) {
-            out.clear();
-            out.push_str(text).map_err(|_| KeyexprPastBound)?;
-            return Ok(Some((KeyAt::Out, plan)));
-        }
+    if let Some((text, plan)) = planned_row_of(parts, &spaces) {
+        out.clear();
+        out.push_str(text).map_err(|_| KeyexprPastBound)?;
+        return Ok(Some((KeyAt::Out, plan)));
     }
     resolve_viewed_parts_copied(parts, spaces, own, out).map(|at| at.map(|at| (at, None)))
 }
@@ -1758,6 +1877,10 @@ fn resolve_parts<'k, P: Storage, O: Storage, T: Storage>(
     out: KeyexprOut<'k>,
     home: KeyHome,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
+    // A whole key names no space, so its caller is answered with no call.
+    if id == 0 {
+        return Ok(suffix_opt);
+    }
     // The pair is lent whole, as it lies, and not copied into a value of the resolver's: a copy
     // of both spaces, built again at every caller, was most of each call's cost, and a part of the
     // pair lent apart from it kept the whole pair rebuilt in a place of the call's own. The space
@@ -1766,8 +1889,8 @@ fn resolve_parts<'k, P: Storage, O: Storage, T: Storage>(
     resolve_rows(arm, id, suffix_opt, &spaces.0, apart, out, home)
 }
 
-/// [`resolve_parts`] over the pair's rows and the rows of our own space apart from it:
-/// `installed`, the one the pair holds, read first, then `apart`.
+/// [`resolve_parts`] of an `id` other than `0`, over the pair's rows and the rows of our own space
+/// apart from it: `installed`, the one the pair holds, read first, then `apart`.
 // The one body every form of a wireexpr and every home of its key is resolved by, out of line and
 // over the rows of our own spaces and not their policies: the policies that keep one row (a lent
 // and a region table) share it.
@@ -1796,9 +1919,6 @@ where
     AK: KeyBacking,
     AL: crate::bounded::KeyLength,
 {
-    if id == 0 {
-        return Ok(suffix_opt);
-    }
     out.clear();
     // Ours, which lives behind the session's lock: copied out of it into `out`. The one read of
     // the own spaces.
@@ -1829,6 +1949,16 @@ where
         // The peer's literal alone, or the dictionary's: lent as it is when nothing follows it
         // and the caller lets it lie where its table keeps it.
         let Some(base) = peer.or_else(|| pair.half.shared_literal(id)) else {
+            // The dictionary beside our own space given apart, which is lent for no longer than that
+            // space: copied out of it, as a literal of the space is.
+            #[cfg(feature = "shared-key-ids")]
+            if let Some(base) = apart.and_then(|apart| apart.shared_literal(id)) {
+                out.push_str(base).map_err(|_| KeyexprPastBound)?;
+                if let Some(suffix) = suffix_opt {
+                    out.push_str(suffix).map_err(|_| KeyexprPastBound)?;
+                }
+                return Ok(Some(out.into_str()));
+            }
             return Ok(None);
         };
         if suffix_opt.is_none() && home == KeyHome::Lent {
@@ -2030,6 +2160,10 @@ pub fn resolve_declared_keyexpr_view_over<
     out: KeyexprOut<'k>,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     let (id, suffix_opt) = id_and_suffix_view(body);
+    // A key declared under another: most name a key of their own whole.
+    if id != 0 {
+        core::hint::cold_path();
+    }
     resolve_parts(
         Space::Declared,
         id,
@@ -2056,6 +2190,31 @@ pub fn resolve_declared_keyexpr_viewed_over<'k, 'f: 'k, P: Storage, O: Storage, 
         V::WireexprNonlocal(arm) => WireexprVariantIn::WireexprNonlocal(arm.clone()),
     };
     resolve_declared_keyexpr_view_over(&body, spaces, own, out)
+}
+
+/// The key a wireexpr read as its view spells out whole, under the id `0` that names no space: its
+/// suffix, none where it has none, which is no key. `None` for one that names an id, which a space
+/// resolves ([`resolve_declared_keyexpr_viewed_over`]).
+#[cfg(all(
+    feature = "codec-declare",
+    feature = "storage-profile",
+    wz_lent_records
+))]
+pub(crate) fn spelt_out<'f>(
+    body: &wz_codecs::wireexpr::WireexprViewVariant<'f>,
+) -> Option<Option<&'f str>> {
+    use wz_codecs::wireexpr::WireexprViewVariant as V;
+    let (id, suffix) = match body {
+        V::WireexprLocal(arm) => (
+            arm.id,
+            arm.suffix.as_option().map(|suffix| suffix.inner().as_str()),
+        ),
+        V::WireexprNonlocal(arm) => (
+            arm.id,
+            arm.suffix.as_option().map(|suffix| suffix.inner().as_str()),
+        ),
+    };
+    (id == 0).then_some(suffix)
 }
 
 /// Which space an arm names. Local to the resolver — the public surface says
@@ -2107,6 +2266,50 @@ pub fn absorb_keyexpr_into(table: &mut HashMap<u64, String>, declare: &DeclareOw
             table.remove(&crate::wire_id::declared_peer_key(u.id));
         }
         _ => {}
+    }
+}
+
+/// A key declared whole is read off its wireexpr with no space asked.
+#[cfg(all(
+    test,
+    feature = "codec-declare",
+    feature = "storage-profile",
+    wz_lent_records
+))]
+mod spelt_out_tests {
+    use super::spelt_out;
+    use wz_codecs::wireexpr::WireexprViewVariant;
+    use wz_codecs::wireexpr_local::WireexprLocalView;
+    use wz_codecs::wireexpr_nonlocal::WireexprNonlocalView;
+
+    /// Under the id `0` a wireexpr is its suffix, or no key where it has none; under any other id
+    /// it is for a space to resolve, whatever follows the id. Both arms read alike. Turned red by a
+    /// reading that asks the suffix alone, or one arm alone (`spelt_out`).
+    #[test]
+    fn a_key_is_spelt_out_under_the_id_that_names_no_space() {
+        let text = |key: &'static str| {
+            sce_forge_runtime::codec::Text::try_from(key).expect("a key of the wire's bound")
+        };
+        for (id, suffix, whole) in [
+            (0, Some("lab/a"), Some(Some("lab/a"))),
+            (0, None, Some(None)),
+            (7, None, None),
+            (7, Some("/a"), None),
+        ] {
+            let suffix_len = suffix.map(|suffix: &str| suffix.len() as u64);
+            let local = WireexprViewVariant::WireexprLocal(WireexprLocalView {
+                id,
+                suffix_len: suffix_len.into(),
+                suffix: suffix.map(text).into(),
+            });
+            let nonlocal = WireexprViewVariant::WireexprNonlocal(WireexprNonlocalView {
+                id,
+                suffix_len: suffix_len.into(),
+                suffix: suffix.map(text).into(),
+            });
+            assert_eq!(spelt_out(&local), whole, "id {id}, the sender's");
+            assert_eq!(spelt_out(&nonlocal), whole, "id {id}, ours");
+        }
     }
 }
 
@@ -2269,6 +2472,52 @@ mod bounded_space_tests {
     ) -> Result<Option<(&'k str, bool)>, KeyexprPastBound> {
         resolve_viewed_parts_held_over(&parts, spaces, None::<&OwnSpace<'_, Static>>, out.into())
             .map(|found| found.map(|(text, held)| (text, held.is_some())))
+    }
+
+    /// A key resolved with no buffer lent is the one the lent buffer resolves, for each form that
+    /// lies whole: the literal of id 0, an id the sender declared and one it never declared. A
+    /// suffix joined to an id and our own space's id are refused, though the buffer resolves both.
+    /// Turned red by a form counted among the whole ones that is composed
+    /// (`ViewedParts::lies_whole`), or one resolved otherwise than by the shared rule.
+    #[cfg(all(feature = "request-query", feature = "storage-profile"))]
+    #[test]
+    fn a_key_that_lies_whole_resolves_with_no_buffer() {
+        let peer = table_of("peers/space/temp");
+        let spaces = MappingSpaces::<Static, Static>::from(&peer);
+        let parts = |id, suffix, senders| ViewedParts {
+            id,
+            suffix,
+            senders,
+        };
+        for (whole, key) in [
+            (parts(0, Some("demo/literal"), true), Some("demo/literal")),
+            (parts(0, Some("demo/literal"), false), Some("demo/literal")),
+            (parts(0, None, true), None),
+            (parts(7, None, true), Some("peers/space/temp")),
+            (parts(77, None, true), None),
+        ] {
+            assert!(whole.lies_whole(), "{whole:?}");
+            assert_eq!(whole.resolve_whole(&spaces), Ok(key), "{whole:?}");
+            let mut out = KeyexprBuf::new();
+            assert_eq!(
+                whole.resolve(spaces, (&mut out).into()),
+                Ok(key),
+                "{whole:?}: the buffer's"
+            );
+        }
+        for (composed, key) in [
+            (parts(7, Some("/in"), true), Some("peers/space/temp/in")),
+            (parts(7, None, false), None),
+        ] {
+            assert!(!composed.lies_whole(), "{composed:?}");
+            assert_eq!(composed.resolve_whole(&spaces), Err(KeyexprPastBound));
+            let mut out = KeyexprBuf::new();
+            assert_eq!(
+                composed.resolve(spaces, (&mut out).into()),
+                Ok(key),
+                "{composed:?}"
+            );
+        }
     }
 
     /// An id the sender declared, named with no suffix, is its row's own text, found in the

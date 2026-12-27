@@ -108,7 +108,7 @@ The tier is DECLARED in the lane's entry in `scripts/lib/lanes.toml`
 - `runci_plan.py --check` cross-checks the declaration against the units it plans: a unit whose
   lane declares no tier is refused (`TIER`), every part of a parted lane is its lane's tier, and
   the check prints how many lanes and units each tier holds;
-- `lane_digest.py --check` refuses a presubmit lane that is opaque (rule 2);
+- `lane_digest_check.py --check` refuses a presubmit lane that is opaque (rule 2);
 - rule 3 is a measurement, which lives on a machine and not in the tree, so it is held the way
   Bazel holds a size: `unit_times.py tiers` prints, for every lane, the tier rules 1 to 3 give
   from this machine's measurements beside the declared one (`DIFFERS` where they part), and
@@ -146,7 +146,7 @@ parts are units of their own and each part's digest reads only what its part run
 static gates, is the first (`runci_plan.LEG_PARTED`): its leg ledger names some two hundred
 gates and what each leans on, a part is one set of legs joined by `--after` (a gate and its
 selftest), and its digest reads the lane's function less every other part's legs
-(`runci_plan.leg_slice`, in `lane_digest.py` and its Rust port). A change of one gate's script
+(`runci_plan.leg_slice`, in `lane_digest.py`). A change of one gate's script
 moves that gate's part and no other. C0 stays postsubmit until every part has declared inputs
 (the whole lane is opaque today because some of its legs are) and a measured time; then the
 whole lane moves to presubmit, and a landing runs only the gates it touched.

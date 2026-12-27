@@ -22,6 +22,9 @@
 //! and runs no channel, links no runtime, and so none of the runtime's critical sections.
 #![cfg_attr(not(test), no_std)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 extern crate alloc;
 
 #[cfg(feature = "channel")]
@@ -39,7 +42,8 @@ pub use rustls::pki_types::pem::Error as PemError;
 #[cfg(any(unix, windows))]
 pub use trust::WALL_CLOCK;
 pub use trust::{
-    Clock, Identity, MaterialCause, MaterialError, MaterialPart, Roots, RustlsTrust, SharedIdentity,
+    zid_of, Clock, Identity, MaterialCause, MaterialError, MaterialPart, Roots, RustlsTrust,
+    SharedIdentity,
 };
 
 #[cfg(feature = "channel")]

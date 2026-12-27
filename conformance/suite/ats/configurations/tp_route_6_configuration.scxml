@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  CF-ROUTER-THREE for TP-ROUTE-6: one lower tester component, the main one, which holds the test
+  management protocol's end and the ends of the three test links.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-configuration" name="tp_route_6_configuration">
+  <sce:import kind="test-component" src="../components/tp_route_6_lt.scxml" as="Lt"/>
+  <sce:import kind="test-port-type" src="../ports/tmp_port.scxml" as="TmpPort"/>
+  <sce:import kind="test-port-type" src="../ports/wire_port.scxml" as="WirePort"/>
+  <sce:mtc type="Lt"/>
+  <sce:system-port id="ut" type="TmpPort"/>
+  <sce:system-port id="lt1" type="WirePort"/>
+  <sce:system-port id="lt2" type="WirePort"/>
+  <sce:system-port id="lt3" type="WirePort"/>
+  <sce:map component="mtc" port="ut" system-port="ut"/>
+  <sce:map component="mtc" port="lt1" system-port="lt1"/>
+  <sce:map component="mtc" port="lt2" system-port="lt2"/>
+  <sce:map component="mtc" port="lt3" system-port="lt3"/>
+</scxml>

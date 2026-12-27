@@ -305,6 +305,11 @@ impl CountKind for OneFace {
 pub trait HalvesForm: 'static {
     /// A handle on a half, as the actions hold it.
     type Held<U>: Clone + Deref<Target = U>;
+
+    /// How the kernel holds the settings of its session (`SessionRuntime::Settings`): its own where
+    /// the halves are counted, as they may outlive the rest of the session; the session's one place
+    /// where they lie in the session's memory.
+    type Settings: wz_session_core::session_settings::SettingsHold;
 }
 
 /// Each half in a cell of its own counted by `N`: what a session whose halves are shared through
@@ -313,6 +318,7 @@ pub struct CountedHalves<N: CountKind>(PhantomData<fn() -> N>);
 
 impl<N: CountKind> HalvesForm for CountedHalves<N> {
     type Held<U> = CellRc<U, N>;
+    type Settings = wz_session_core::session_settings::OwnSettings;
 }
 
 /// The halves in the actions' own cell, beside them, reached by references that count nothing
@@ -321,10 +327,13 @@ pub enum PlacedHalves {}
 
 impl HalvesForm for PlacedHalves {
     type Held<U> = PlacedRef<U>;
+    type Settings = wz_session_core::session_settings::LentSettings;
 }
 
 /// A form whose handle on a half can be made of the half as a value, in a cell of the heap.
-pub trait HeapHalves: HalvesForm {
+pub trait HeapHalves:
+    HalvesForm<Settings: wz_session_core::session_settings::SettingsOwned>
+{
     /// `value` in a cell of its own on the heap; `None`, with `value` let go of, when the heap
     /// refuses the cell.
     fn on_heap<U>(value: U) -> Option<Self::Held<U>>;
@@ -1180,6 +1189,13 @@ impl<T: ?Sized, N: CountKind> CellRc<T, N> {
     /// theirs are equal. A released cell's address can name the next value placed in it.
     pub fn as_ptr(this: &Self) -> *const T {
         this.value.as_ptr()
+    }
+
+    /// Where the value `this` names lies, reaching all of the value placed in the cell whatever
+    /// part of it the handle names ([`Self::part`]).
+    #[cfg(not(feature = "session-slot"))]
+    pub(crate) fn place_of(this: &Self) -> NonNull<T> {
+        this.value
     }
 
     /// The cell's head.

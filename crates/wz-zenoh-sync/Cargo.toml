@@ -47,6 +47,7 @@ zenoh-core = { path = "../wz-zenoh-core" }
 # The tests poll what waits from their one thread, or turn it in the order of a seed.
 [dev-dependencies]
 wz-host-test-support = { path = "../wz-host-test-support" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

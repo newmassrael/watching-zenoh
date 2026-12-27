@@ -52,5 +52,8 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 log = "0.4"
 env_logger = "0.11"
 
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
 [lints]
 workspace = true

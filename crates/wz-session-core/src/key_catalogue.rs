@@ -273,11 +273,13 @@ impl<'a> KeyCatalogue<'a> {
         }
     }
 
-    /// The table of no key: one row of offsets and nothing else, which every property holds.
+    /// The table of no key, in which nothing is found. It holds no row of offsets either, which a
+    /// table [`Self::try_new`] takes has and nothing reads past a key: with none the constant names
+    /// no address, so a library lays it out in its read-only data.
     pub const EMPTY: KeyCatalogue<'static> = KeyCatalogue {
         text: "",
         ends: &[],
-        offsets: &[0],
+        offsets: &[],
         members: &[],
         entities: &[],
     };
@@ -340,6 +342,12 @@ impl<'a> KeyCatalogue<'a> {
             .binary_search_by(|row| (row.kind.index(), row.key.index()).cmp(&wanted))
             .ok()?;
         Some(EntityId::new(u16::try_from(row).ok()?))
+    }
+
+    /// The row of the entity of `kind` declared on the key spelled exactly `text`, if the image
+    /// declares one: [`Self::find_exact`], then [`Self::find_entity`].
+    pub fn declared(&self, kind: EntityKind, text: &str) -> Option<EntityRow> {
+        self.entity(self.find_entity(kind, self.find_exact(text)?)?)
     }
 
     /// The entities of `kind` whose pattern intersects `key`, in entity order: two reads of the
@@ -769,6 +777,12 @@ pub(crate) mod tests {
             TABLE.find_entity(EntityKind::Queryable, key("a")),
             Some(EntityId::new(2))
         );
+        let row = TABLE
+            .declared(EntityKind::Subscriber, "a/*")
+            .expect("a row");
+        assert_eq!((row.kind, row.key), (EntityKind::Subscriber, key("a/*")));
+        assert!(TABLE.declared(EntityKind::Subscriber, "a/b").is_none());
+        assert!(TABLE.declared(EntityKind::Subscriber, "a/c").is_none());
         // The key is in the set, and this role is not declared on it.
         assert_eq!(TABLE.find_entity(EntityKind::Subscriber, key("a/b")), None);
         assert_eq!(TABLE.find_entity(EntityKind::Publisher, key("a")), None);
@@ -801,5 +815,26 @@ pub(crate) mod tests {
         let table = KeyCatalogue::try_new("", &[], &[0], &[], &[]).expect("empty table");
         assert_eq!(table.key_count(), 0);
         assert_eq!(table.find_exact("a"), None);
+    }
+
+    /// The table of no key answers each question as the empty table over a row of offsets does:
+    /// nothing found, no text, no entity and no selection of any kind. Turned red by a read of a
+    /// selection's offsets for a key the table does not hold.
+    #[test]
+    fn nothing_is_found_in_the_table_of_no_key() {
+        let key = KeyId::new(0);
+        for table in [
+            KeyCatalogue::EMPTY,
+            KeyCatalogue::try_new("", &[], &[0], &[], &[]).expect("empty table"),
+        ] {
+            assert_eq!((table.key_count(), table.entity_count()), (0, 0));
+            assert_eq!(table.text(key), "");
+            assert_eq!(table.find_exact(""), None);
+            assert_eq!(table.entity(EntityId::new(0)), None);
+            for kind in EntityKind::ALL {
+                assert_eq!(table.find_entity(kind, key), None);
+                assert_eq!(table.selection(key, kind).iter().count(), 0);
+            }
+        }
     }
 }

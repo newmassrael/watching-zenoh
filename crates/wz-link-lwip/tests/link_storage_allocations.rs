@@ -44,6 +44,8 @@
 //!
 //! Host-test level: no board runs it, and no stack depth is measured here.
 
+use wz_test_panics as _;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

@@ -376,8 +376,8 @@ Measured on the twin against `1851639c68`: -1,180 B.
 | G3 | `after_the_gets_time_out_the_due_time_is_the_earliest_standing_deadline` | the walk reads the deadline of a get no longer standing |
 | G3 | `a_cancellation_takes_the_session_once_for_each_get_it_ends` (red on `6705ff405b`: 2 takes for 1) | the walk takes the session again after its last get |
 
-The policy of what a get held at its deadline stays pinned end to end by
-`wz-capi-pico`'s `a_latest_get_its_deadline_ends_hands_what_it_held_as_the_policy_says`.
+What a get held at its deadline is handed before its end, held end to end by
+`wz-capi-pico`'s `a_latest_get_its_deadline_ends_hands_what_it_held_and_then_ends`.
 
 ## 9. The row begun once, and the groups counted where they are written
 

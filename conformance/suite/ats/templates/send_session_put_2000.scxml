@@ -5,7 +5,8 @@
 -->
 <!--
   The command `seq` that puts 2000 bytes on `keyexpr` in the session `session` (SESSION-PUT,
-  asp.toml), of the default quality of service: the numbers 0 to 999 of two bytes each, big-endian.
+  asp.toml), which waits for room rather than be dropped, and is else of the default quality of
+  service: the numbers 0 to 999 of two bytes each, big-endian.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -29,7 +30,7 @@
             <sce:omit field="encoding"/>
             <sce:omit field="attachment"/>
             <sce:omit field="priority"/>
-            <sce:omit field="congestion"/>
+            <sce:specific field="congestion" value="block"/>
             <sce:omit field="express"/>
           </sce:record-match>
         </sce:union-match>

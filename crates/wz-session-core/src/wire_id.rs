@@ -117,6 +117,43 @@ pub const fn request_row(rid: RequestId) -> usize {
     (rid & REQUEST_ROW_MASK) as usize
 }
 
+/// How the ids of a session's requests, and of its Interests in the tokens alive now, read on one of
+/// its transports.
+///
+/// Every session draws its ids from its own rows and generations, so the first get of each carries
+/// the same one. On a link that names no other's get, as its one peer answers this session alone.
+/// On a group every member hears every answer, and neither a Response nor a ResponseFinal says
+/// whose request it answers: the session answered by an id another member's get carries too would
+/// take that member's replies and Finals for its own get's. zenoh-pico counts each session's ids
+/// from one and is so confused (`vendor/zenoh-pico/src/session/utils.c` @ `zn->_query_id = 1;`).
+/// The Declares that answer an Interest name it by its id alone, and are read the same way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RequestNames(RequestId);
+
+impl RequestNames {
+    /// The names of a link: each id as the session drew it, in the few bytes it takes.
+    pub const LINK: Self = Self(0);
+
+    /// The names the session of `zid` gives its requests on a group: each id turned by a word of
+    /// the zid, a session's own among the group's members. Two members' ids meet only where their
+    /// words differ by what their ids do, and zids that differ in their last byte alone differ in
+    /// the word's highest, which no id of a table of up to 256 rows reaches.
+    // Out of line: the get's issue and the read of each answer on a group ask it, and a link neither.
+    #[inline(never)]
+    pub fn on_group(zid: &[u8]) -> Self {
+        // FNV-1a over the zid's bytes.
+        Self(zid.iter().fold(0x811c_9dc5, |word: RequestId, byte| {
+            (word ^ RequestId::from(*byte)).wrapping_mul(0x0100_0193)
+        }))
+    }
+
+    /// The id the transport carries for the session's own `id`, and the session's own for one the
+    /// transport carried: the turn is its own inverse.
+    pub const fn turned(self, id: RequestId) -> RequestId {
+        id ^ self.0
+    }
+}
+
 /// The id a session declares an entity under: a subscriber, a queryable, a
 /// token (`commons/zenoh-protocol/src/core/mod.rs` @ `pub type EntityId = u32;`).
 pub type EntityId = u32;
@@ -249,6 +286,36 @@ mod tests {
                 assert_eq!(request_word(request_id_of_word(word)), word, "{word:#010x}");
             }
         }
+    }
+
+    /// An id turned for a group is read back to itself, and a link's is carried as it was drawn.
+    /// Turned red by a turn that is not its own inverse, or a link's ids turned.
+    #[test]
+    fn a_turned_request_id_is_read_back() {
+        let names = RequestNames::on_group(&[7; 16]);
+        for id in [0, 1, 0x101, RequestId::MAX] {
+            assert_eq!(names.turned(names.turned(id)), id);
+            assert_ne!(names.turned(id), id);
+            assert_eq!(RequestNames::LINK.turned(id), id);
+        }
+    }
+
+    /// No id of a row of the low 255 that one member of a group carries is carried by another, at
+    /// any generation of either, for every two zids of one byte, as a program that names its nodes
+    /// by number gives them. Turned red by ids turned by the zid's own bytes, or not turned.
+    #[test]
+    fn members_named_by_number_carry_no_id_in_common() {
+        let mut words = [0; 1 << u8::BITS];
+        for (zid, word) in (0..=u8::MAX).zip(&mut words) {
+            *word = RequestNames::on_group(&[zid]).turned(0);
+        }
+        for (at, one) in words.iter().enumerate() {
+            for other in &words[at + 1..] {
+                // The ids of those rows leave the highest byte clear, as the control reads.
+                assert_ne!((one ^ other) >> 24, 0, "{one:#010x} {other:#010x}");
+            }
+        }
+        assert_eq!(request_id_of_word((0xFFFF << 16) | 0xFF) >> 24, 0);
     }
 
     /// A row of the low 255 is named in one byte at its first generation and in two until its

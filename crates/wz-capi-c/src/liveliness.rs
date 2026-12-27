@@ -41,8 +41,8 @@ use wz_session_core::link_restriction::LinkRestriction;
 
 use crate::abi::{
     z_loaned_keyexpr_t, z_loaned_liveliness_token_t, z_loaned_session_t, z_moved_closure_sample_t,
-    z_moved_liveliness_token_t, z_owned_closure_sample_t, z_owned_liveliness_token_t,
-    z_owned_subscriber_t, z_sample_kind_t, Handle, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
+    z_moved_liveliness_token_t, z_owned_liveliness_token_t, z_owned_subscriber_t, z_sample_kind_t,
+    Handle, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
 };
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::keyexpr_str;
@@ -100,7 +100,7 @@ fn liveliness_kind_of(kind: LivelinessSampleKind) -> z_sample_kind_t {
 }
 
 /// Build the wz-side liveliness callback from a shared C closure: called through a shared
-/// borrow, as the port's sink is ([`LivelinessSink::per_key`]).
+/// borrow, as the port's sink is ([`LivelinessSink::shared`]).
 ///
 /// A liveliness sample carries no payload, so the marshal is built with an empty
 /// one and no attachment; the KIND is the entire signal.
@@ -219,9 +219,7 @@ pub(crate) unsafe fn declare_token_on(
         // own face and tells the faces that asked. Its retraction names it by id alone, as
         // zenoh's does. A set of links an engine cannot honour, and a session that has handed out
         // every entity id, are this ABI's code for a declaration it cannot make; a closed session
-        // is named, as zenoh-pico's token finds the session closed where it registers the key's
-        // resource (`vendor/zenoh-pico/src/session/resource.c` @
-        // `_Z_RETURN_IF_ERR(_z_session_mutex_lock_if_open(zn));`).
+        // is refused as zenoh-c refuses one (`Z_EGENERIC`).
         let engine = held.engine();
         let row = match engine.declare_entity_on_link_set(
             &ke,
@@ -232,7 +230,7 @@ pub(crate) unsafe fn declare_token_on(
         ) {
             Ok(declared) => declared.id,
             Err(Refusal::Closed) => {
-                return crate::session::shut_or(&engine, crate::result::Z_ESESSION_CLOSED)
+                return crate::session::shut_or(&engine, crate::result::Z_EGENERIC)
             }
             Err(_) => return Z_EUNAVAILABLE,
         };
@@ -385,17 +383,15 @@ pub(crate) unsafe fn declare_subscriber_on(
     links: Result<LinkRestriction, ZResult>,
 ) -> ZResult {
     guarded(|| {
-        if subscriber.is_null() || callback.is_null() {
-            return Z_ENULL;
-        }
-        unsafe { *subscriber = z_owned_subscriber_t::null_value() };
-
         // Consume the moved closure FIRST (consume-on-all-paths), so every early
         // return below still runs the C `drop(context)` exactly once.
         // SAFETY: the caller's contract.
-        let owned = unsafe { &mut (*callback)._this };
-        let cclosure = CClosure::new(owned.context, owned.call, owned.drop);
-        *owned = z_owned_closure_sample_t::null_value();
+        let taken = unsafe { CClosure::take(callback) };
+        let (Some(cclosure), false) = (taken, subscriber.is_null()) else {
+            return Z_ENULL;
+        };
+        // SAFETY: the caller's contract.
+        unsafe { *subscriber = z_owned_subscriber_t::null_value() };
         // A refusal returns with the closure adopted above, which is dropped with the frame.
         let links = match links {
             Ok(links) => links,
@@ -417,17 +413,15 @@ pub(crate) unsafe fn declare_subscriber_on(
         };
         // One declaration through the port, whichever engine holds the session: the registry
         // asks every face for the tokens on the key and each face that comes up, a node hosts it
-        // on its own face, which is told the tokens of the others. Refused as a token is, a closed
-        // session by name as zenoh-pico's subscriber registers the key's resource first, the
+        // on its own face, which is told the tokens of the others. Refused as a token is, the
         // closure the engine dropped having run its drop. It is handed back as the same
         // `z_owned_subscriber_t` a data subscription is, so one `z_undeclare_subscriber`
         // retracts both, and waits for the callback to be let go of. The callback is told of the
         // key, not of each token on it, as upstream's router tells the session's own face: a key
         // already told is not told again (`zenoh/src/net/routing/hat/peer/token.rs` @
         // `fn maybe_propagate_token(`) and goes when no face holds a token on it
-        // (`zenoh/src/net/routing/dispatcher/token.rs` @ `pub(crate) fn undeclare_token(`). An
-        // engine that tells each token keeps them apart by the face that holds them.
-        let sink = LivelinessSink::per_key(make_liveliness_callback(Arc::new(cclosure)));
+        // (`zenoh/src/net/routing/dispatcher/token.rs` @ `pub(crate) fn undeclare_token(`).
+        let sink = LivelinessSink::shared(make_liveliness_callback(Arc::new(cclosure)));
         let engine = held.engine();
         let row = match engine.declare_entity_on_link_set(
             ke,
@@ -438,7 +432,7 @@ pub(crate) unsafe fn declare_subscriber_on(
         ) {
             Ok(declared) => declared.id,
             Err(Refusal::Closed) => {
-                return crate::session::shut_or(&engine, crate::result::Z_ESESSION_CLOSED)
+                return crate::session::shut_or(&engine, crate::result::Z_EGENERIC)
             }
             Err(_) => return Z_EUNAVAILABLE,
         };
@@ -587,18 +581,18 @@ pub(crate) unsafe fn liveliness_get_on(
     links: Result<LinkRestriction, ZResult>,
 ) -> ZResult {
     crate::ffi::guarded(|| {
-        if callback.is_null() {
-            return crate::result::Z_ENULL;
-        }
         // Adopt the closure FIRST (consume-on-all-paths): the C `drop(context)`
         // IS the completion signal, so every early return correctly reports
         // "this snapshot is over".
         // SAFETY: the caller's contract.
-        let closure = unsafe { crate::get::adopt_reply_closure(callback) };
+        let closure = unsafe { crate::get::CReplyClosure::take(callback) };
         // R2949 — the token, TAKEN on the same every-path line as the closure,
         // as upstream's `z_liveliness_get` takes it.
         // SAFETY: the caller's contract.
         let token = unsafe { liveliness_get_token(options) };
+        let Some(closure) = closure else {
+            return crate::result::Z_ENULL;
+        };
         // A refusal returns with the closure and the token adopted above, which drop with the
         // frame.
         let links = match links {
@@ -643,11 +637,15 @@ pub(crate) unsafe fn liveliness_get_on(
         // refuses a get that states one, and asks nothing.
         let issued =
             wz_capi_port::SessionApi::issue_get(held.engine_ref(), &order, token, callback);
-        // A closed session is named as a get names it, `Z_ESESSION_CLOSED`: zenoh-pico's liveliness
-        // get finds the session closed where it registers the query and answers its closed-session
-        // code (`vendor/zenoh-pico/src/net/liveliness.c` @
-        // `_z_session_mutex_lock_if_open(zn), _z_keyexpr_clear(&query_ke);`).
-        crate::session::shut_or(held.engine_ref(), crate::get::get_answer(issued))
+        let answer = match issued {
+            // zenoh-c answers any refusal of its liveliness get with `Z_EGENERIC`, a closed
+            // session's among them (`zenoh-c/src/liveliness.rs` @
+            // `crate::report_error!("Failed to subscribe to liveliness: {e}");`), where its get
+            // names the closed session.
+            Err(Refusal::Closed) => crate::result::Z_EGENERIC,
+            issued => crate::get::get_answer(issued),
+        };
+        crate::session::shut_or(held.engine_ref(), answer)
     })
 }
 
@@ -658,7 +656,7 @@ mod tests {
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use crate::abi::z_loaned_sample_t;
+    use crate::abi::{z_loaned_sample_t, z_owned_closure_sample_t};
 
     /// How many puts, deletes and drops the C closure below saw.
     static PUTS: AtomicUsize = AtomicUsize::new(0);
@@ -823,12 +821,11 @@ mod tests {
         }
     }
 
-    /// A liveliness get asks the session's engine: a closed session refuses it with the
-    /// closed-session code, as zenoh-pico's liveliness get answers it
-    /// (`vendor/zenoh-pico/src/net/liveliness.c` @
-    /// `_z_session_mutex_lock_if_open(zn), _z_keyexpr_clear(&query_ke);`), and the C closure is
+    /// A liveliness get asks the session's engine: a closed session refuses it with the code
+    /// zenoh-c's liveliness get answers every refusal with, `Z_EGENERIC` (`zenoh-c/src/liveliness.rs`
+    /// @ `crate::report_error!("Failed to subscribe to liveliness: {e}");`), and the C closure is
     /// let go of once, within the call. Red on a door that asks anything but the engine the session
-    /// holds, that keeps the closure, or that answers a closed session with another code.
+    /// holds, that keeps the closure, or that answers the get's closed-session code.
     #[cfg(feature = "liveliness-get")]
     #[test]
     #[cfg_attr(
@@ -877,7 +874,7 @@ mod tests {
                         .cast::<z_moved_closure_reply_t>(),
                     std::ptr::null_mut(),
                 ),
-                crate::result::Z_ESESSION_CLOSED
+                crate::result::Z_EGENERIC
             );
             assert_eq!(
                 GET_DROPS.load(Ordering::SeqCst),
@@ -888,19 +885,20 @@ mod tests {
         }
     }
 
-    /// A token and a liveliness subscriber declared on a closed session are refused with the
-    /// closed-session code, as zenoh-pico refuses each where it registers the key's resource
-    /// (`vendor/zenoh-pico/src/session/resource.c` @
-    /// `_Z_RETURN_IF_ERR(_z_session_mutex_lock_if_open(zn));`), the subscriber's C closure let go
-    /// of once within the call. CONTROL: the same declarations on the open session are taken. Red
-    /// on a door that answers a closed session with another code, or keeps the closure.
+    /// A token and a liveliness subscriber declared on a closed session are refused with
+    /// `Z_EGENERIC`, which zenoh-c answers for every declaration of either it cannot make
+    /// (`zenoh-c/src/liveliness.rs` @
+    /// `crate::report_error!("Failed to subscribe to liveliness: {e}");`), the subscriber's C
+    /// closure let go of once within the call. CONTROL: the same declarations on the open session
+    /// are taken. Red on a door that answers a closed session with another code, or keeps the
+    /// closure.
     #[test]
     #[cfg_attr(
         miri,
         ignore = "the test opens a session on the host's network, a free port and its \
                   sockets, which the interpreter does not have"
     )]
-    fn a_closed_session_refuses_a_token_and_a_liveliness_subscriber_by_its_closed_code() {
+    fn a_closed_session_refuses_a_token_and_a_liveliness_subscriber_as_zenoh_c_does() {
         use std::ffi::CString;
 
         use crate::abi::{z_moved_subscriber_t, z_owned_session_t, z_view_keyexpr_t};
@@ -977,10 +975,7 @@ mod tests {
             );
             assert_eq!(
                 declare(&session),
-                (
-                    crate::result::Z_ESESSION_CLOSED,
-                    crate::result::Z_ESESSION_CLOSED
-                ),
+                (crate::result::Z_EGENERIC, crate::result::Z_EGENERIC),
                 "a closed session's"
             );
             assert_eq!(

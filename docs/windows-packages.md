@@ -31,6 +31,13 @@ its arm, read from its build statement, its `config.h` and the door of that arm 
 (`v<version>` or `v<version>-<suffix>`) is read from the tagged tree, and a tag that names another
 version than `Cargo.toml` is refused by `--release` after the packages are built.
 
+**Its layout.** The DLL's code is laid out by the plan of its own build, which a Linux host makes
+(`pico_windows_package.py --plan`, docs/design/rss-parity.md section 7.7): the two workflows make the
+plans in a job the package jobs wait for. The manifest's `layout` states the plan's digest, how many of its
+lines name a function of the DLL, and how many functions the DLL has that the traced library has not.
+`--release` refuses a package laid out by anything else. The DLL's bytes are those of the commit and the plan:
+the release workflow keeps its plans as long as the packages' symbols.
+
 The size rows of `deploy/pico_host_ceiling.json` are graded by the Platform rows, not by
 `release.yml`; what they hold is `docs/upstream-parity.md` D9 rule 10.
 

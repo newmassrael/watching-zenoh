@@ -39,6 +39,9 @@
 //! shape, and its native `percent >= 90` guard proves the second codec's
 //! decoded field reaches a guard verbatim.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // The generated state machine carries a budget of `#![allow(...)]` inner
 // attributes the xtask strips for the mid-module `include!`; restore them here
 // as outer attributes on the wrapping module (mirrors wz-runtime-tokio/src/lib.rs).

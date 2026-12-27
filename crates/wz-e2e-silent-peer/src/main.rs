@@ -5,6 +5,9 @@
 //! it is handed and never lets go of it. A kept query is owed its answer, so no reply and no Final
 //! goes back, and only the asker's own timeout ends its get.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::io;
 use std::process::ExitCode;
 
@@ -26,7 +29,7 @@ fn main() -> ExitCode {
         Endpoint::Listen(listen),
         |engine| {
             let keeping = EngineHold::weak(engine);
-            let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow, _| {
+            let sink = QueryableSink::shared(move |_: &QueryRef<'_>, row: QueryRow, _| {
                 let Some(engine) = keeping.hold() else {
                     return;
                 };
@@ -37,7 +40,6 @@ fn main() -> ExitCode {
                     matches!(kept, Ok(Some(_))),
                     "{BINARY}: a query was not kept: {kept:?}"
                 );
-                log::info!("{BINARY}: QUERY KEPT keyexpr='{}'", query.keyexpr);
             });
             engine
                 .declare_entity_on_wire(

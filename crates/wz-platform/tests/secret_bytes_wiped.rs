@@ -7,6 +7,8 @@
 
 #![cfg(any(feature = "std", feature = "os-sys"))]
 
+use wz_test_panics as _;
+
 #[path = "support/freed_secret.rs"]
 mod freed_secret;
 

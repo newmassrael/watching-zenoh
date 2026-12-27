@@ -1,8 +1,16 @@
-// SCE-MAP: wireexpr:127 :: _forge_body
+// SCE-GENERATED — DO NOT EDIT
+// source-hash: b08a50c283e55a3cad2607d82b27534a3cf00ff961fa513b8d96fe077f33985a
+// source: wireexpr.scxml
+// SCE-MAP: wireexpr.scxml:127 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="codec")
 // Runtime: none
 // Do not edit — regenerate from the source SCXML file.
+
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xb08a50c283e55a3c;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade

@@ -9,7 +9,7 @@
 //!   delete is made (`zenoh/src/api/builders/publisher.rs` @
 //!   `pub(crate) fn apply_qos_overwrites(self) -> Self {`).
 //! * [`ShmInit`], `transport/shared_memory/mode`: whether the open makes the shared-memory
-//!   subsystem of the process (an engine's `init_shared_memory`) or leaves it to the first buffer
+//!   subsystem of the process or leaves it to the first buffer
 //!   (`zenoh/src/net/runtime/mod.rs` @ `zenoh_config::ShmInitMode::Init => zenoh_shm::init::init(),`).
 //! * [`ShmPromotion`], `transport/shared_memory/transport_optimization/message_size_threshold`
 //!   and `messages`: which plain payloads are copied into the session's provider so that they
@@ -364,6 +364,13 @@ pub const PUBLICATION_QOS_CASES: &[PublicationQosCase] = &[
     },
 ];
 
+/// Whether the matcher of this build reads wildcards: a build without them takes a pattern for a
+/// literal, so a rule applies to the key written as its pattern is and to no other.
+#[cfg(test)]
+pub(crate) fn reads_wildcards() -> bool {
+    keyexpr_includes("demo/*", "demo/a") && keyexpr_includes("demo/**", "demo/a/b")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -397,8 +404,14 @@ mod tests {
     #[test]
     fn a_rule_applies_to_the_keys_it_includes() {
         let qos = rules(&[("demo/**", BLOCK)]);
-        assert_eq!(qos.defaults_for("demo/a/b"), BLOCK);
-        assert_eq!(qos.defaults_for("demo"), BLOCK);
+        let under = if reads_wildcards() {
+            BLOCK
+        } else {
+            PublicationDefaults::default()
+        };
+        assert_eq!(qos.defaults_for("demo/a/b"), under);
+        assert_eq!(qos.defaults_for("demo"), under);
+        assert_eq!(qos.defaults_for("demo/**"), BLOCK, "its own text");
         assert_eq!(
             qos.defaults_for("other/a"),
             PublicationDefaults::default(),
@@ -421,6 +434,12 @@ mod tests {
     fn of_several_including_rules_the_first_written_applies() {
         let qos = rules(&[("demo/**", BLOCK), ("demo/a", EXPRESS)]);
         let found = qos.find("demo/a").expect("two rules include the key");
+        if !reads_wildcards() {
+            assert_eq!(found.key_expr, "demo/a", "the one rule of that text");
+            assert_eq!(found.defaults, EXPRESS);
+            assert!(found.also_including.is_empty());
+            return;
+        }
         assert_eq!(found.key_expr, "demo/**");
         assert_eq!(found.defaults, BLOCK);
         assert_eq!(found.also_including, ["demo/a"]);

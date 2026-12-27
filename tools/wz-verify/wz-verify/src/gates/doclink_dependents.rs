@@ -59,14 +59,15 @@ static LINK: LazyLock<Re> = LazyLock::new(|| {
         pyre::NONE,
     )
 });
+// Over a file's text and not its lines: rustfmt breaks a long list of names over several.
 static USE: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
-        r"^\s*(?:pub\s+)?use\s+(wz_[a-z0-9_]+)::([^;]+);",
-        pyre::NONE,
+        r"^[ \t]*(?:pub\s+)?use\s+(wz_[a-z0-9_]+)::([^;]+);",
+        pyre::M,
     )
 });
 static PUB_USE: LazyLock<Re> =
-    LazyLock::new(|| Re::new(r"^\s*pub\s+use\s+(wz_[a-z0-9_]+)::([^;]+);", pyre::NONE));
+    LazyLock::new(|| Re::new(r"^[ \t]*pub\s+use\s+(wz_[a-z0-9_]+)::([^;]+);", pyre::M));
 static GLOB_USE: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
         r"^\s*(?:pub\s+)?use\s+(wz_[a-z0-9_]+)::(?:[^;]*::)?\*\s*;",
@@ -104,7 +105,7 @@ fn read_ignoring(bytes: &[u8]) -> String {
 fn read_files(corpus: &Corpus, dir: &str) -> Vec<(String, String)> {
     let prefix = format!("{dir}/");
     let mut out = Vec::new();
-    for path in corpus.entries().keys() {
+    for (path, _) in corpus.entries_in(&[format!("{prefix}**/*.rs")]) {
         let Some(rel) = path.strip_prefix(&prefix) else {
             continue;
         };
@@ -123,7 +124,7 @@ fn read_files(corpus: &Corpus, dir: &str) -> Vec<(String, String)> {
     out
 }
 
-/// The identifiers a `use` line's tail names.
+/// The identifiers a `use` statement's tail names.
 fn idents(tail: &str) -> Vec<String> {
     IDENT.findall(tail)
 }
@@ -133,13 +134,11 @@ fn reexports(files: &[(String, String)]) -> BTreeMap<String, BTreeMap<String, St
     let mut out: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     for (source, text) in files {
         let module = source.replace('-', "_");
-        for line in py::splitlines(text) {
-            if let Some(m) = PUB_USE.match_(line) {
-                for ident in idents(m.g(2)) {
-                    out.entry(module.clone())
-                        .or_default()
-                        .insert(ident, m.g(1).to_string());
-                }
+        for m in PUB_USE.finditer(text) {
+            for ident in idents(m.g(2)) {
+                out.entry(module.clone())
+                    .or_default()
+                    .insert(ident, m.g(1).to_string());
             }
         }
     }
@@ -163,13 +162,11 @@ fn origin(module: &str, ident: &str, chain: &BTreeMap<String, BTreeMap<String, S
 }
 
 /// The `use wz_x::..` map of one file: identifier -> crate (module form).
-fn imports(lines: &[&str]) -> BTreeMap<String, String> {
+fn imports(text: &str) -> BTreeMap<String, String> {
     let mut imported = BTreeMap::new();
-    for line in lines {
-        if let Some(m) = USE.match_(line) {
-            for ident in idents(m.g(2)) {
-                imported.insert(ident, m.g(1).to_string());
-            }
+    for m in USE.finditer(text) {
+        for ident in idents(m.g(2)) {
+            imported.insert(ident, m.g(1).to_string());
         }
     }
     imported
@@ -187,7 +184,7 @@ pub fn edges(files: &[(String, String)]) -> BTreeMap<String, BTreeSet<String>> {
     };
     for (source, text) in files {
         let lines = py::splitlines(text);
-        let imported = imports(&lines);
+        let imported = imports(text);
         let globs: BTreeSet<&str> = lines
             .iter()
             .filter_map(|line| GLOB_USE.match_(line).map(|g| g.g(1)))
@@ -240,8 +237,8 @@ pub fn macro_bodies(text: &str) -> Vec<(String, String)> {
 pub fn blind_spot_findings(corpus: &Corpus, dir: &str) -> Vec<String> {
     let prefix = format!("{dir}/");
     let crate_modules: BTreeSet<String> = corpus
-        .entries()
-        .keys()
+        .entries_in(&[format!("{prefix}*/Cargo.toml")])
+        .map(|(path, _)| path)
         .filter_map(|p| {
             let rest = p.strip_prefix(&prefix)?;
             let (name, file) = rest.split_once('/')?;
@@ -253,7 +250,7 @@ pub fn blind_spot_findings(corpus: &Corpus, dir: &str) -> Vec<String> {
         let lines = py::splitlines(&text);
         let joined = lines.join("\n");
         let own = source.replace('-', "_");
-        let imported = imports(&lines);
+        let imported = imports(&joined);
         let foreign = |target: &str| -> Option<String> {
             let head = target.split("::").next().unwrap_or(target);
             if head.starts_with("wz_") {
@@ -602,6 +599,26 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["wz-a"]
         );
+    }
+
+    /// An import and a re-export whose lists of names are broken over lines are read as those on one
+    /// line are. Turned red by a reader that takes the statements line by line.
+    #[test]
+    fn doclink_dependents_reads_a_use_broken_over_lines() {
+        let files = vec![
+            (
+                "wz-mid".to_string(),
+                "pub use wz_core::link::{\n    Other,\n    Thing,\n};\n".to_string(),
+            ),
+            (
+                "wz-a".to_string(),
+                "use wz_mid::glue::{\n    Another,\n    Thing,\n};\n/// see [`Thing`]\nfn f() {}\n"
+                    .to_string(),
+            ),
+        ];
+        let graph = edges(&files);
+        assert!(graph["wz-core"].contains("wz-a"), "{graph:?}");
+        assert!(graph["wz-mid"].contains("wz-a"), "{graph:?}");
     }
 
     #[test]

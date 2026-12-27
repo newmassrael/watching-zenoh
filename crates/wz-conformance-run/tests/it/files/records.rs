@@ -3,51 +3,70 @@
 
 //! The records of `conformance/suite/ats/records`, one of a live run of each test case on each of
 //! two implementations whose answers select it, replayed with no implementation: each ends with the
-//! verdict its run ended with. A directory is named by the upper tester the run was above.
+//! verdict `conformance/suite/ats/expected` says of the implementation, which is the one its run
+//! ended with. A directory is named by the upper tester the run was above. Where neither of the two
+//! passes a test case, another implementation that does has a record of it too.
 //!
 //! `wz-integration-tests` prints the record of every run it makes
 //! (`tests/system/files/conformance_cases_netns.rs`), which is what a file here holds. A test case whose
 //! documents send something else than they did then refuses its records, and they are made again.
 
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use sce_rust_runtime::test::Trace;
+use wz_codegen_build::data_dir;
 use wz_conformance_run::{
     cases, prepare, run, At, Cancel, Clock, Outcome, Over, Pics, Pixit, Record, Verdict,
+    MOST_LOG_OCTETS,
 };
+use wz_conformance_suite::expected;
 use wz_conformance_suite::upper::{pics_of, UpperTesterFile};
 use wz_conformance_suite::Suite;
 
-macro_rules! records {
-    ($($tester:literal: $($case:literal $verdict:ident),+;)+) => {
-        &[$($((
-            $tester,
-            $case,
-            Verdict::$verdict,
-            include_str!(concat!(
-                "../../../../../conformance/suite/ats/records/", $tester, "/", $case, ".json"
-            )),
-        ),)+)+]
-    };
+/// A record: its upper tester, its test case, the verdict expected of its run and its text.
+struct Kept {
+    tester: String,
+    case: String,
+    expected: String,
+    text: String,
 }
 
-/// Each record: its upper tester, its test case, the verdict of its run and its text.
-const RECORDS: &[(&str, &str, Verdict, &str)] = records![
-    "zenoh-pico":
-        "TP-OPEN-2" Fail, "TP-INT-1" Fail, "TP-BATCH-1" Pass,
-        "TP-INIT-1" Pass, "TP-INIT-2" Pass, "TP-INIT-3" Fail, "TP-OPEN-1" Pass, "TP-EXT-1" Pass,
-        "TP-EXT-2" Pass, "TP-BATCH-2" Pass, "TP-SN-1" Pass, "TP-FRAG-1" Pass, "TP-PUSH-1" Pass,
-        "TP-PUSH-2" Pass, "TP-DECL-1" Pass, "TP-DECL-2" Pass, "TP-REQ-1" Pass, "TP-REQ-2" Pass,
-        "TP-KE-1" Pass;
-    "wz-zenoh-c":
-        "TP-OPEN-2" Pass, "TP-INT-1" Pass, "TP-ROUTE-1" Pass, "TP-ROUTE-2" Pass,
-        "TP-BATCH-1" Pass,
-        "TP-INIT-1" Pass, "TP-INIT-2" Pass, "TP-INIT-3" Pass, "TP-OPEN-1" Pass, "TP-EXT-1" Pass,
-        "TP-EXT-2" Pass, "TP-BATCH-2" Pass, "TP-SN-1" Pass, "TP-FRAG-1" Pass, "TP-PUSH-1" Pass,
-        "TP-PUSH-2" Pass, "TP-DECL-1" Pass, "TP-DECL-2" Pass, "TP-REQ-1" Pass, "TP-REQ-2" Pass,
-        "TP-KE-1" Pass;
-];
+/// Every record the directory holds.
+fn records() -> Vec<Kept> {
+    let expected = expected::read(&data_dir("conformance/suite/ats/expected")).expect("verdicts");
+    let mut out = Vec::new();
+    for of_tester in entries(&data_dir("conformance/suite/ats/records")) {
+        let tester = name_of(&of_tester);
+        for path in entries(&of_tester) {
+            let file = name_of(&path);
+            let case = file.strip_suffix(".json").expect("a record is JSON");
+            let of_case = expected.iter().find(|(id, _)| id == case);
+            let (_, of_case) = of_case.unwrap_or_else(|| panic!("{tester}: {file}"));
+            out.push(Kept {
+                expected: of_case.libraries[&tester].clone(),
+                text: fs::read_to_string(&path).expect("a record's text"),
+                case: case.to_owned(),
+                tester: tester.clone(),
+            });
+        }
+    }
+    out
+}
+
+fn entries(dir: &Path) -> Vec<PathBuf> {
+    let entries = fs::read_dir(dir).expect("a directory of the records");
+    entries
+        .map(|entry| entry.expect("an entry").path())
+        .collect()
+}
+
+fn name_of(path: &Path) -> String {
+    let name = path.file_name().expect("a name");
+    name.to_string_lossy().into_owned()
+}
 
 /// A replay waits on no clock, so this one stands still.
 struct Still;
@@ -64,8 +83,13 @@ fn environment() -> Pixit {
     [
         ("X-LT-LOCATORS", "tcp/127.0.0.1:7447"),
         ("X-IUT-LOCATORS", "tcp/127.0.0.1:7448"),
+        ("X-GROUP-LOCATOR", "udp/224.0.0.224:7446#iface=lo"),
+        ("X-LT-GROUP-INTERFACE", "127.0.0.1"),
         ("X-IUT-BATCH-UNICAST", "65480"),
+        ("X-IUT-BATCH-MCAST", "8192"),
         ("X-IUT-LEASE", "10000"),
+        ("X-IUT-KA-PER-LEASE", "4"),
+        ("X-TIMER-TOLERANCE-MS", "500"),
     ]
     .map(|(item, answer)| (item.to_owned(), answer.to_owned()))
     .into()
@@ -80,7 +104,7 @@ fn answers(tester: &str) -> Pics {
     pics.expect("the library's answers")
 }
 
-fn replayed(tester: &str, case: &str, record: &Record) -> Outcome {
+fn replayed(tester: &str, case: &str, record: &Record, log: &mut Vec<String>) -> Outcome {
     let prepared = prepare(case, &answers(tester), &environment())
         .unwrap_or_else(|why| panic!("{case} on {tester} is not run: {why}"));
     let over = Over::Recorded(record);
@@ -88,36 +112,49 @@ fn replayed(tester: &str, case: &str, record: &Record) -> Outcome {
         &prepared,
         over,
         Arc::new(Still),
-        &mut |_| {},
+        &mut |line| log.push(line.json.to_string()),
         &Cancel::default(),
     )
 }
 
-fn record_of(tester: &str, case: &str) -> &'static str {
-    let mut of = RECORDS.iter().filter(|of| (of.0, of.1) == (tester, case));
-    of.next().expect("a record of the case").3
+fn record_of(tester: &str, case: &str) -> String {
+    let mut records = records().into_iter();
+    let of = records.find(|of| of.tester == tester && of.case == case);
+    of.expect("a record of the case").text
 }
+
+/// How many times over a log holds what any run here writes: another implementation, or a run on a
+/// slower host, sends more than these did.
+const TIMES_OVER: usize = 8;
 
 #[test]
 fn each_record_replays_to_the_verdict_of_its_run() {
-    for (tester, case, expected, text) in RECORDS {
-        let record = Record::parse(text).unwrap_or_else(|why| panic!("{tester} {case}: {why}"));
-        match replayed(tester, case, &record) {
+    for kept in records() {
+        let (tester, case) = (&kept.tester, &kept.case);
+        let record = Record::parse(&kept.text);
+        let record = record.unwrap_or_else(|why| panic!("{tester} {case}: {why}"));
+        let mut log = Vec::new();
+        match replayed(tester, case, &record, &mut log) {
             Outcome::Judged { verdict, .. } => {
-                assert_eq!(verdict, *expected, "{case} on {tester}");
+                let octets: usize = log.iter().map(String::len).sum();
+                let (verdict, log) = (verdict.name(), log.join("\n"));
+                assert_eq!(verdict, kept.expected, "{case} on {tester}:\n{log}");
+                let holds = octets * TIMES_OVER <= MOST_LOG_OCTETS;
+                assert!(holds, "{case} on {tester} wrote {octets} octets");
             }
             other => panic!("{case} on {tester} has no verdict: {other:?}"),
         }
     }
 }
 
-/// A test case added to the suite is added here with a record of a run that passed.
+/// A test case is added to the suite with a record of a run that passed.
 #[test]
 fn every_case_has_a_record_that_passes() {
+    let records = records();
     let listed = cases(&answers("wz-zenoh-c")).expect("the cases of the suite");
     for case in listed {
-        let passes = |of: &&(&str, &str, Verdict, &str)| of.1 == case.id && of.2 == Verdict::Pass;
-        assert!(RECORDS.iter().any(|of| passes(&of)), "{}", case.id);
+        let mut of_case = records.iter().filter(|of| of.case == case.id);
+        assert!(of_case.any(|of| of.expected == "pass"), "{}", case.id);
     }
 }
 
@@ -126,13 +163,13 @@ fn every_case_has_a_record_that_passes() {
 #[test]
 fn a_record_less_the_message_judged_no_longer_passes() {
     let (tester, case) = ("wz-zenoh-c", "TP-INIT-3");
-    let mut trace = Trace::parse(record_of(tester, case)).expect("a trace");
+    let mut trace = Trace::parse(&record_of(tester, case)).expect("a trace");
     let close = trace.inputs.iter().rposition(|input| input.port == "link");
     trace
         .inputs
         .remove(close.expect("the implementation's Close"));
     let less = Record::parse(&trace.canonical_text()).expect("a record");
-    let outcome = replayed(tester, case, &less);
+    let outcome = replayed(tester, case, &less, &mut Vec::new());
     let Outcome::Judged { verdict, .. } = outcome else {
         panic!("no verdict: {outcome:?}");
     };
@@ -141,8 +178,8 @@ fn a_record_less_the_message_judged_no_longer_passes() {
 
 #[test]
 fn a_record_of_another_case_is_refused() {
-    let record = Record::parse(record_of("zenoh-pico", "TP-INIT-1")).expect("a record");
-    let outcome = replayed("zenoh-pico", "TP-INIT-2", &record);
+    let record = Record::parse(&record_of("zenoh-pico", "TP-INIT-1")).expect("a record");
+    let outcome = replayed("zenoh-pico", "TP-INIT-2", &record, &mut Vec::new());
     let Outcome::TestSystem { at, why, .. } = outcome else {
         panic!("a verdict: {outcome:?}");
     };

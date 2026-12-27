@@ -29,6 +29,9 @@
 
 #![cfg_attr(not(any(test, feature = "runtime-tokio")), no_std)]
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 // runtime-tokio and runtime-coop are two runtimes a build may hold together. They used to be
 // refused together by a `compile_error!` ("pick one per deploy"), on the ground that Cargo
 // features are additive and cannot say "exactly one". That is the same thing a feature of the
@@ -331,6 +334,17 @@ pub mod ext {
             DeclarationEvent, DeclarationKind, DeclarationWatch, DeclarationWatchBuilder,
             DeclarationWatchUndeclaration,
         };
+    }
+
+    /// The lifecycle queries of a session's node, through the Rust API
+    /// (`Session::host_session_lifecycle`): a commander the node's policy grants closes or resets
+    /// the sessions the node has with a peer, and reads what it holds with one.
+    #[cfg(all(
+        feature = "zenoh-session-lifecycle",
+        any(feature = "api-compat-rust", feature = "zenoh-engine-coop")
+    ))]
+    pub mod session_lifecycle {
+        pub use crate::zenoh_family::zenoh::session_lifecycle::{HostedLifecycle, LifecyclePolicy};
     }
 
     /// Tell the peer of `session` everything the session holds again: its subscriptions,

@@ -106,7 +106,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
     }
 
     /// [`FaceSite::empty_parts_or_next`], by a caller that may not hold the face's read.
-    #[cfg(wz_joins_apart)]
+    #[cfg(any(
+        wz_joins_apart,
+        all(
+            test,
+            feature = "std",
+            feature = "queryable",
+            not(all(wz_send_lock, wz_in_place))
+        )
+    ))]
     #[inline(always)]
     pub(super) fn empty_parts_under(&self, _key: PlaceKey<'_>) {
         self.0.empty_parts_or_next();
@@ -163,6 +171,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Pee
     type Kind = DirectLock;
     type Parts = DirectParts<L, C, Abi>;
     type End = DirectEnd;
+    const JOINS: bool = cfg!(wz_joins_apart);
 
     #[inline(always)]
     fn site(row: &DirectFace<L, C, Abi>) -> &DirectSite<L, C, Abi> {
@@ -172,6 +181,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Pee
     #[inline(always)]
     fn end(row: &DirectFace<L, C, Abi>) -> DirectEnd {
         row.end_handle()
+    }
+
+    #[cfg(wz_joins_apart)]
+    #[inline(always)]
+    fn face_site(row: &DirectFace<L, C, Abi>) -> Option<&DirectSite<L, C, Abi>> {
+        row.joined().then(|| &row.kernel_row().site.0)
+    }
+
+    /// The row's session is asked to end, so a look loses the link, under the place of the face it
+    /// joined (`Session::lock_parting`), and closes it there.
+    #[cfg(wz_joins_apart)]
+    fn leave_close(row: &DirectFace<L, C, Abi>) {
+        row.words.close_left.store(true, Ordering::Release);
+        LinkEnd::abort(&row.end_handle());
     }
 }
 

@@ -1,0 +1,25 @@
+title = "a reply is handed once its read has returned"
+design = "docs/size/steps/session2-stack.md"
+section = "9.14"
+status = "branch"
+branch = "s2q16-reply-1225"
+change = "I3615c63df227f78e96094db973f6473af9ed7311"
+families = ["query", "inbound", "read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# For a reply and the end of a request's replies in session 1 with one thread, 3,960 and 3,528 B at
+# 7b92df0fe0d. Five frames leave each chain, 1,920 and 1,376 B; hand_asked, 472 B in the api image,
+# comes under a reply's callback, and hand_reply is 696 B to 872 there. In the same image lend_view
+# of a Response is 712 to 664, of a Request 744 to 728, of a ResponseFinal 152 to 200. The one-thread
+# library's frames and peaks after the step are the measuring lane's to read.
+# The images are read over 1ad0159f047, static RAM 0 in each. The growth is the record written to
+# its place and read back; S2R-8, a Response read straight into its ask, is to pay it.
+# Lines of product code: 703 added, 399 deleted.
+measured = ["nostd=-32", "pdef=+1328", "api=+1216"]
+deletes = [
+    "the hand of a reply and of an end under the walk that read them, in a build that answers queries",
+    "the reply's own lent reading in hand_reply, the registry's and the owned projection's, now one",
+    "a reply's own copy of its body's fields, a Push's LentBody now",
+]
+adds = ["ReplyAsk", "Asked::Reply and Asked::End", "EachRecord::asked_read in place of request_read"]
+after = ["S2Q-14", "S2R-2"]

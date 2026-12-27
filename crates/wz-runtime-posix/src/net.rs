@@ -332,13 +332,8 @@ impl LinkWaits for PosixWaits {
         feature = "alloc",
         any(target_os = "linux", target_os = "android", target_os = "macos")
     ))]
-    fn ready_set(
-        &self,
-    ) -> Option<alloc::boxed::Box<dyn wz_runtime_coop::session_drive::ReadySet>> {
-        ready::KernelSet::made().map(|set| {
-            alloc::boxed::Box::new(set)
-                as alloc::boxed::Box<dyn wz_runtime_coop::session_drive::ReadySet>
-        })
+    fn ready_set(&self) -> Option<wz_runtime_coop::session_drive::AnySet> {
+        ready::KernelSet::made().map(wz_runtime_coop::session_drive::AnySet::new)
     }
 
     // The kernel's set is made wherever it registers a socket once; a make the kernel refuses
@@ -1428,7 +1423,7 @@ impl DatagramSocket for PosixUdpSocket {
         crate::hold_for(timeout_us)
     }
 
-    #[cfg(feature = "multicast-send-hold")]
+    #[cfg(any(feature = "multicast-send-hold", feature = "room-promises"))]
     fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
         crate::measured(|| poll_writable(self.fd, timeout_us))
     }

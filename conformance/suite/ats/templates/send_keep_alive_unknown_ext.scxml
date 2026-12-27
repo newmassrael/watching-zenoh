@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  A batch of one KeepAlive with one extension, the only one, of the id 0xE, which the base does not
+  define for a KeepAlive, M clear, as a byte sequence of 5 bytes (B-EXT-1, B-EXT-2).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="send_keep_alive_unknown_ext"
+       sce:type="record:StreamBatch">
+  <sce:import kind="codec" src="../../codecs/wire/stream_batch.scxml" as="StreamBatch"/>
+  <sce:record-match>
+    <sce:record-match field="batch">
+      <sce:list-match field="messages">
+        <sce:record-match>
+          <sce:union-match field="arm" variant="keep_alive">
+            <sce:record-match>
+              <sce:specific field="header_x5" value="false"/>
+              <sce:specific field="header_x6" value="false"/>
+              <sce:list-match field="extensions">
+                <sce:record-match>
+                  <sce:specific field="header_ext_id" value="14"/>
+                  <sce:specific field="header_m" value="false"/>
+                  <sce:specific field="header_enc" value="2"/>
+                  <sce:record-match field="body">
+                    <sce:union-match field="arm" variant="body_zbuf">
+                      <sce:record-match>
+                        <sce:specific field="value" value="0102030405"/>
+                      </sce:record-match>
+                    </sce:union-match>
+                  </sce:record-match>
+                </sce:record-match>
+              </sce:list-match>
+            </sce:record-match>
+          </sce:union-match>
+        </sce:record-match>
+      </sce:list-match>
+    </sce:record-match>
+  </sce:record-match>
+</scxml>

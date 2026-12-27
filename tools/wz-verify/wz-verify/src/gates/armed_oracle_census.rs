@@ -20,11 +20,15 @@
 //!    a file the corpus has that is not UTF-8 is read with its invalid bytes replaced, where the
 //!    script stops on a `UnicodeDecodeError`.
 //! 2. A row's test is located among the corpus's files (`pylib::test_sources`, difference 1).
+//! 3. The rows are read of the tree judged, where the script reads those of the checkout it is
+//!    in; a tree with no table, or one that does not read, ends each mode with
+//!    `armed-oracle: FAIL -- <why>`, exit 1.
 
 use std::collections::BTreeSet;
 use std::process::Stdio;
 use std::sync::LazyLock;
 
+use serde::Deserialize;
 use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
@@ -45,6 +49,9 @@ pub const READS: Reads = Reads {
 const RUN_CI: &str = "scripts/run-ci.sh";
 const TESTS: &str = "crates/wz-integration-tests/tests";
 const CI_YML: &str = ".github/workflows/ci.yml";
+/// The table of the armings, whose text says the shape of each; the planner reads the same one
+/// (`scripts/lib/lane_units.py`).
+const LANE_UNITS: &str = "scripts/lib/lane_units.toml";
 
 /// An arming: the env prefix on a `cargo test`.
 static ARMING: LazyLock<Re> = LazyLock::new(|| {
@@ -67,94 +74,115 @@ static NESTED: LazyLock<Re> = LazyLock::new(|| {
 });
 
 /// An oracle: its kind and its name.
-type Oracle = (&'static str, &'static str);
+type Oracle<'a> = (&'a str, &'a str);
 
-/// `flag -> (test file, oracles)`.
-#[derive(Clone, Copy)]
-struct Row {
-    flag: &'static str,
-    test: &'static str,
-    oracles: &'static [Oracle],
+/// Of [`LANE_UNITS`], the tables this gate judges by; the rest is the planner's.
+#[derive(Deserialize)]
+struct LaneUnits {
+    arming: Vec<Arming>,
+    provided: Vec<Provider>,
 }
 
-const ROWS: &[Row] = &[
-    Row {
-        flag: "WZ_TCPDUMP_REQUIRE",
-        test: "bsd_af_tcpdump_adjudicator.rs",
-        oracles: &[("program", "tcpdump")],
-    },
-    Row {
-        flag: "WZ_DLT_HEADER_REQUIRE",
-        test: "pcap_dlt_header_adjudicator.rs",
-        oracles: &[("file", "/usr/include/pcap/dlt.h")],
-    },
-    Row {
-        flag: "WZ_PROTO_REGISTRY_REQUIRE",
-        test: "ip_protocol_opinion_split.rs",
-        oracles: &[("file", "/etc/protocols"), ("program", "tcpdump")],
-    },
-    Row {
-        flag: "WZ_PROTOC_REQUIRE",
-        test: "proto_door_protoc_oracle.rs",
-        oracles: &[
-            ("program", "protoc"),
-            ("file", "/usr/include/google/protobuf/descriptor.proto"),
-        ],
-    },
-    Row {
-        flag: "WZ_DEPLOY_REPORT_REQUIRE",
-        test: "wz-session-core/tests/system/files/session_slot_pool_deploy.rs",
-        oracles: &[("program", "python3"), ("python-module", "yaml")],
-    },
-    Row {
-        flag: "WZ_NANOPB_REFERENCE_REQUIRE",
-        test: "wz-capture/src/proto_nanopb_tests.rs",
-        oracles: &[
-            ("program", "python3"),
-            ("python-module", "ensurepip"),
-            ("file", "/usr/include/google/protobuf/descriptor.proto"),
-        ],
-    },
-];
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Arming {
+    flag: String,
+    test: String,
+    oracles: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Provider {
+    kind: String,
+    name: String,
+    package: String,
+}
+
+impl LaneUnits {
+    /// The table of the tree `corpus` is.
+    fn of(corpus: &Corpus) -> Result<LaneUnits, String> {
+        toml::from_str(&read(corpus, LANE_UNITS)?).map_err(|e| {
+            format!(
+                "{} does not read: {}",
+                shown(corpus, LANE_UNITS),
+                e.message()
+            )
+        })
+    }
+
+    fn tables(&self) -> Result<Tables<'_>, String> {
+        let mut rows = Vec::new();
+        for arming in &self.arming {
+            let mut oracles = Vec::new();
+            for oracle in &arming.oracles {
+                oracles.push(oracle.split_once(':').ok_or_else(|| {
+                    format!(
+                        "{LANE_UNITS}: `{}` names the oracle `{oracle}`, which is no \
+                         `<kind>:<name>`",
+                        arming.flag
+                    )
+                })?);
+            }
+            rows.push(Row {
+                flag: &arming.flag,
+                test: &arming.test,
+                oracles,
+            });
+        }
+        let provided = self
+            .provided
+            .iter()
+            .map(|p| ((p.kind.as_str(), p.name.as_str()), p.package.as_str()))
+            .collect();
+        Ok(Tables { rows, provided })
+    }
+}
+
+/// `flag -> (test file, oracles)`.
+#[derive(Clone)]
+struct Row<'a> {
+    flag: &'a str,
+    test: &'a str,
+    oracles: Vec<Oracle<'a>>,
+}
 
 const KINDS: [&str; 3] = ["file", "program", "python-module"];
 
-/// The Debian package that provides each `file` and `python-module` oracle.
-const PROVIDED_BY: &[(Oracle, &str)] = &[
-    (("file", "/usr/include/pcap/dlt.h"), "libpcap-dev"),
-    (("file", "/etc/protocols"), "netbase"),
-    (
-        ("file", "/usr/include/google/protobuf/descriptor.proto"),
-        "libprotobuf-dev",
-    ),
-    (("python-module", "yaml"), "python3-yaml"),
-    (("python-module", "ensurepip"), "python3-venv"),
-];
-
 /// The tables a check reads; the selftest swaps them.
 struct Tables<'a> {
-    rows: &'a [Row],
-    provided: &'a [(Oracle, &'static str)],
+    rows: Vec<Row<'a>>,
+    provided: Vec<(Oracle<'a>, &'a str)>,
 }
 
-const REAL: Tables<'static> = Tables {
-    rows: ROWS,
-    provided: PROVIDED_BY,
-};
-
-impl Tables<'_> {
+impl<'a> Tables<'a> {
     /// The rows sorted by flag (`sorted(ROWS.items())`).
-    fn sorted_rows(&self) -> Vec<Row> {
-        let mut rows = self.rows.to_vec();
+    fn sorted_rows(&self) -> Vec<&Row<'a>> {
+        let mut rows: Vec<&Row> = self.rows.iter().collect();
         rows.sort_by_key(|row| row.flag);
         rows
     }
 
-    fn row(&self, flag: &str) -> Option<&Row> {
+    fn row(&self, flag: &str) -> Option<&Row<'a>> {
         self.rows.iter().find(|row| row.flag == flag)
     }
 
-    fn provides(&self, oracle: Oracle) -> Option<&'static str> {
+    /// The tables of `rows` alone: they, and what provides an oracle they name.
+    fn of_rows(&self, rows: Vec<Row<'a>>) -> Tables<'a> {
+        let named: BTreeSet<Oracle> = rows
+            .iter()
+            .flat_map(|row| row.oracles.iter().copied())
+            .collect();
+        let provided = self
+            .provided
+            .iter()
+            .filter(|(key, _)| named.contains(key))
+            .copied()
+            .collect();
+        Tables { rows, provided }
+    }
+
+    fn provides(&self, oracle: Oracle) -> Option<&'a str> {
         self.provided
             .iter()
             .find(|(key, _)| *key == oracle)
@@ -164,19 +192,18 @@ impl Tables<'_> {
 
 /// What a machine is asked for so a lane arming `flag` can run there: the commands its
 /// `program` oracles name, and the packages that provide its `file` and `python-module` ones.
+/// Nothing for a flag with no row, and no package for an oracle nothing provides.
 fn requirements(tables: &Tables, flag: &str) -> (Vec<String>, Vec<String>) {
-    let row = tables.row(flag).expect("a flag with a row");
-    let commands = row
-        .oracles
+    let oracles = tables.row(flag).map_or(&[][..], |row| &row.oracles);
+    let commands = oracles
         .iter()
         .filter(|(kind, _)| *kind == "program")
         .map(|(_, name)| name.to_string())
         .collect();
-    let packages = row
-        .oracles
+    let packages = oracles
         .iter()
         .filter(|(kind, _)| *kind != "program")
-        .map(|oracle| tables.provides(*oracle).expect("a provider").to_string())
+        .filter_map(|oracle| tables.provides(*oracle).map(str::to_string))
         .collect();
     (commands, packages)
 }
@@ -435,7 +462,7 @@ fn check_text(corpus: &Corpus, tables: &Tables, text: &str) -> Report {
                  failure does so because something has to be present."
             ));
         }
-        for &(kind, name) in row.oracles {
+        for &(kind, name) in &row.oracles {
             if !KINDS.contains(&kind) {
                 findings.push(format!(
                     "`{flag}` declares oracle kind `{kind}`, not in {}",
@@ -498,18 +525,25 @@ fn check_text(corpus: &Corpus, tables: &Tables, text: &str) -> Report {
     report
 }
 
+/// The report of a run that read no subject: `why`, exit 1.
+fn unread(why: &str) -> Report {
+    let mut report = Report::default();
+    report.out(format!("armed-oracle: FAIL -- {why}"));
+    report.code = 1;
+    report
+}
+
+/// What `judge` says over the tables of the tree `corpus` is.
+fn over_tables(corpus: &Corpus, judge: impl FnOnce(&Tables) -> Report) -> Report {
+    LaneUnits::of(corpus)
+        .and_then(|units| units.tables().map(|tables| judge(&tables)))
+        .unwrap_or_else(|why| unread(&why))
+}
+
 fn check(corpus: &Corpus) -> Report {
     match read(corpus, RUN_CI) {
-        Ok(text) => check_text(corpus, &REAL, &text),
-        Err(err) => {
-            let mut report = Report::default();
-            report.out(format!(
-                "armed-oracle: FAIL -- {} is unreadable ({err})",
-                shown(corpus, RUN_CI)
-            ));
-            report.code = 1;
-            report
-        }
+        Ok(text) => over_tables(corpus, |tables| check_text(corpus, tables, &text)),
+        Err(err) => unread(&format!("{} is unreadable ({err})", shown(corpus, RUN_CI))),
     }
 }
 
@@ -554,7 +588,7 @@ fn probe(tracer: &Tracer, tables: &Tables, host: Option<&str>) -> Report {
     let mut missing = Vec::new();
     let mut seen: BTreeSet<Oracle> = BTreeSet::new();
     for row in tables.sorted_rows() {
-        for &(kind, name) in row.oracles {
+        for &(kind, name) in &row.oracles {
             if !seen.insert((kind, name)) {
                 continue;
             }
@@ -593,19 +627,26 @@ fn probe(tracer: &Tracer, tables: &Tables, host: Option<&str>) -> Report {
 }
 
 /// One damage probe of the selftest: its label, the script, the rows and what the refusal says.
-struct Case {
+struct Case<'a> {
     label: &'static str,
     script: &'static str,
-    rows: Vec<Row>,
+    rows: Vec<Row<'a>>,
     needle: &'static str,
 }
 
-fn real_row(flag: &str) -> Row {
-    *REAL.row(flag).expect("a real row")
-}
+/// The flag whose row the damage probes start from.
+const PROBED_FLAG: &str = "WZ_TCPDUMP_REQUIRE";
 
-fn cases() -> Vec<Case> {
-    let tcpdump = || vec![real_row("WZ_TCPDUMP_REQUIRE")];
+/// The damage probes over `one`, the row of [`PROBED_FLAG`], and the tree's own rows `real`.
+fn cases<'a>(real: &Tables<'a>, one: &Row<'a>) -> Vec<Case<'a>> {
+    let tcpdump = || vec![one.clone()];
+    let naming = |oracles: &[Oracle<'a>]| {
+        vec![Row {
+            flag: PROBED_FLAG,
+            test: "bsd_af_tcpdump_adjudicator.rs",
+            oracles: oracles.to_vec(),
+        }]
+    };
     vec![
         Case {
             label: "an arming with no row",
@@ -616,7 +657,7 @@ fn cases() -> Vec<Case> {
         Case {
             label: "a row nothing arms",
             script: "WZ_TCPDUMP_REQUIRE=1 cargo test\n",
-            rows: ROWS.to_vec(),
+            rows: real.rows.clone(),
             needle: "no longer arms it",
         },
         Case {
@@ -628,34 +669,22 @@ fn cases() -> Vec<Case> {
         Case {
             label: "an oracle the test does not name",
             script: "WZ_TCPDUMP_REQUIRE=1 cargo test\n",
-            rows: vec![Row {
-                flag: "WZ_TCPDUMP_REQUIRE",
-                test: "bsd_af_tcpdump_adjudicator.rs",
-                oracles: &[("program", "wireshark")],
-            }],
+            rows: naming(&[("program", "wireshark")]),
             needle: "does not name it",
         },
         Case {
             label: "a row naming no oracle",
             script: "WZ_TCPDUMP_REQUIRE=1 cargo test\n",
-            rows: vec![Row {
-                flag: "WZ_TCPDUMP_REQUIRE",
-                test: "bsd_af_tcpdump_adjudicator.rs",
-                oracles: &[],
-            }],
+            rows: naming(&[]),
             needle: "names no oracle",
         },
         Case {
             label: "a file oracle with no package",
             script: "WZ_TCPDUMP_REQUIRE=1 cargo test\n",
-            rows: vec![Row {
-                flag: "WZ_TCPDUMP_REQUIRE",
-                test: "bsd_af_tcpdump_adjudicator.rs",
-                oracles: &[
-                    ("program", "tcpdump"),
-                    ("file", "/nonexistent/armed-oracle/x.h"),
-                ],
-            }],
+            rows: naming(&[
+                ("program", "tcpdump"),
+                ("file", "/nonexistent/armed-oracle/x.h"),
+            ]),
             needle: "names no Debian package",
         },
         Case {
@@ -697,30 +726,17 @@ const CONTROL: &str = concat!(
     "run_layer Ewire layer_e\nWZ_PICO_REQUIRE=1 bash scripts/run-ci.sh --layer Ewire\n",
 );
 
-/// The real providers of the oracles `rows` name.
-fn providers_for(rows: &[Row]) -> Vec<(Oracle, &'static str)> {
-    let named: BTreeSet<Oracle> = rows
-        .iter()
-        .flat_map(|row| row.oracles.iter().copied())
-        .collect();
-    PROVIDED_BY
-        .iter()
-        .filter(|(key, _)| named.contains(key))
-        .copied()
-        .collect()
-}
-
-/// The selftest's failures over the tree's ci.yml and test sources, the presence test included
-/// when `presence` is set.
-fn selftest_failures(corpus: &Corpus, presence: bool) -> (Vec<String>, usize) {
+/// The selftest's failures over the tree's ci.yml and test sources and its own tables `real`, the
+/// presence test included when `presence` is set, and how many damage probes it made.
+fn selftest_failures(corpus: &Corpus, real: &Tables, presence: bool) -> (Vec<String>, usize) {
+    let Some(one) = real.row(PROBED_FLAG) else {
+        let why = format!("{LANE_UNITS} holds no arming of {PROBED_FLAG}, which the probes damage");
+        return (vec![why], 0);
+    };
     let mut failures = Vec::new();
-    let cases = cases();
+    let cases = cases(real, one);
     for case in &cases {
-        let provided = providers_for(&case.rows);
-        let tables = Tables {
-            rows: &case.rows,
-            provided: &provided,
-        };
+        let tables = real.of_rows(case.rows.clone());
         let report = check_text(corpus, &tables, case.script);
         if report.code == 0 || !report.stdout.contains(case.needle) {
             failures.push(format!(
@@ -731,13 +747,11 @@ fn selftest_failures(corpus: &Corpus, presence: bool) -> (Vec<String>, usize) {
             ));
         }
     }
-    let one = [real_row("WZ_TCPDUMP_REQUIRE")];
-    let stray = [(("file", "/usr/include/pcap/dlt.h"), "libpcap-dev")];
     let report = check_text(
         corpus,
         &Tables {
-            rows: &one,
-            provided: &stray,
+            rows: vec![one.clone()],
+            provided: vec![(("file", "/usr/include/pcap/dlt.h"), "libpcap-dev")],
         },
         "WZ_TCPDUMP_REQUIRE=1 cargo test\n",
     );
@@ -747,19 +761,11 @@ fn selftest_failures(corpus: &Corpus, presence: bool) -> (Vec<String>, usize) {
             report.code
         ));
     }
-    let provided = providers_for(&one);
-    let report = check_text(
-        corpus,
-        &Tables {
-            rows: &one,
-            provided: &provided,
-        },
-        CONTROL,
-    );
+    let report = check_text(corpus, &real.of_rows(vec![one.clone()]), CONTROL);
     if report.code != 0 {
         failures.push(format!("the clean control was refused: {}", report.stdout));
     }
-    let (commands, packages) = requirements(&REAL, "WZ_PROTOC_REQUIRE");
+    let (commands, packages) = requirements(real, "WZ_PROTOC_REQUIRE");
     if commands != ["protoc"] || packages != ["libprotobuf-dev"] {
         failures.push(format!(
             "WZ_PROTOC_REQUIRE asks commands {} and packages {}; \
@@ -783,8 +789,8 @@ fn selftest_failures(corpus: &Corpus, presence: bool) -> (Vec<String>, usize) {
         }
     }
     let empty = Tables {
-        rows: &[],
-        provided: PROVIDED_BY,
+        rows: Vec::new(),
+        provided: Vec::new(),
     };
     if probe(corpus.tracer(), &empty, None).code == 0 {
         failures.push("an empty ROWS table reported the machine as ready".to_string());
@@ -854,10 +860,12 @@ impl Gate for ArmedOracle {
         if args.flag("selftest") {
             return self.selftest(cx);
         }
-        if args.flag("probe") {
-            probe(cx.tracer(), &REAL, host)
-        } else {
-            self.check(cx)
+        if !args.flag("probe") {
+            return self.check(cx);
+        }
+        match cx.corpus() {
+            Ok(corpus) => over_tables(corpus, |tables| probe(cx.tracer(), tables, host)),
+            Err(e) => Report::refused(format!("armed-oracle: FAIL -- {e}")),
         }
     }
 
@@ -877,7 +885,12 @@ impl Gate for ArmedOracle {
             Ok(corpus) => corpus,
             Err(e) => return Report::refused(format!("armed-oracle: FAIL -- {e}")),
         };
-        let (failures, cases) = selftest_failures(corpus, true);
+        let judged = LaneUnits::of(corpus).and_then(|units| {
+            units
+                .tables()
+                .map(|real| selftest_failures(corpus, &real, true))
+        });
+        let (failures, cases) = judged.unwrap_or_else(|why| (vec![why], 0));
         let mut report = Report::default();
         if !failures.is_empty() {
             report.out("armed-oracle: SELFTEST FAIL");
@@ -906,8 +919,8 @@ impl Gate for ArmedOracle {
 #[cfg(test)]
 mod tests {
     use super::{
-        armings, cases, check_text, nested_armings, probe_command, providers_for, real_row,
-        selftest_failures, shlex_quote, unclassifiable, Tables, CONTROL, REAL,
+        armings, check, check_text, nested_armings, probe_command, selftest_failures, shlex_quote,
+        unclassifiable, LaneUnits, Tables, CONTROL, LANE_UNITS, PROBED_FLAG, RUN_CI,
     };
     use wz_corpus::Corpus;
 
@@ -915,6 +928,42 @@ mod tests {
     fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
         assert!(super::GATE.wired());
         assert_eq!(super::GATE.name(), "armed_oracle_census");
+    }
+
+    /// A table of the shape the tree's has, the planner's part of it included.
+    const TABLE: &str = r#"
+[[lane]]
+id = "A"
+needs = ["cc"]
+
+[guarded]
+scripts = ["scripts/x.sh"]
+
+[[arming]]
+flag = "WZ_TCPDUMP_REQUIRE"
+test = "bsd_af_tcpdump_adjudicator.rs"
+oracles = ["program:tcpdump"]
+
+[[arming]]
+flag = "WZ_PROTOC_REQUIRE"
+test = "proto_door_protoc_oracle.rs"
+oracles = ["program:protoc", "file:/usr/include/descriptor.proto"]
+
+[[provided]]
+kind = "file"
+name = "/usr/include/descriptor.proto"
+package = "libprotobuf-dev"
+"#;
+
+    fn units() -> LaneUnits {
+        LaneUnits::of(&Corpus::in_memory([(LANE_UNITS, TABLE)])).expect("the table reads")
+    }
+
+    /// The tables of the row of [`PROBED_FLAG`] alone.
+    fn one(units: &LaneUnits) -> Tables<'_> {
+        let real = units.tables().expect("each oracle has its kind");
+        let row = real.row(PROBED_FLAG).expect("the row").clone();
+        real.of_rows(vec![row])
     }
 
     /// The files the selftest reads from the tree: the row's test and a ci.yml that arms the
@@ -938,37 +987,78 @@ mod tests {
 
     #[test]
     fn armed_oracle_refuses_each_damage_for_its_own_reason_and_passes_the_control() {
-        let (failures, count) = selftest_failures(&tree(), false);
+        let units = units();
+        let real = units.tables().unwrap();
+        let (failures, count) = selftest_failures(&tree(), &real, false);
         assert_eq!(failures, Vec::<String>::new());
         assert_eq!(count, 9);
+        // Red if a table without the row the probes damage passes the selftest over none of them.
+        let (failures, count) = selftest_failures(&tree(), &real.of_rows(Vec::new()), false);
+        assert_eq!((failures.len(), count), (1, 0), "{failures:?}");
+    }
+
+    #[test]
+    fn armed_oracle_judges_by_the_table_of_the_tree_it_reads() {
+        let test = "crates/wz-integration-tests/tests/bsd_af_tcpdump_adjudicator.rs";
+        let row = "[[arming]]\nflag = \"WZ_TCPDUMP_REQUIRE\"\ntest = \"bsd_af_tcpdump_adjudicator.rs\"\noracles = [\"program:tcpdump\"]\n\n";
+        let judged = |table: Option<&str>| {
+            let mut files = vec![
+                (RUN_CI, "WZ_TCPDUMP_REQUIRE=1 cargo test\n"),
+                (test, "// WZ_TCPDUMP_REQUIRE arms this; it runs tcpdump.\n"),
+            ];
+            files.extend(table.map(|text| (LANE_UNITS, text)));
+            check(&Corpus::in_memory(files))
+        };
+        let table = format!("provided = []\n\n{row}");
+        let report = judged(Some(&table));
+        assert_eq!(report.code, 0, "{}", report.stdout);
+        // Red if the rows are any other than the tree's own: the same tree with another table.
+        let report = judged(Some(&table.replace("TCPDUMP_REQUIRE", "OTHER_REQUIRE")));
+        assert_eq!(report.code, 1);
+        assert!(
+            report.stdout.contains("no row here says"),
+            "{}",
+            report.stdout
+        );
+        // Red if a table that is gone, does not read or holds a word of no meaning passes as empty.
+        for (table, says) in [
+            (None, "No such file or directory"),
+            (Some("provided = []\n"), "does not read: "),
+            (
+                Some(table.replace("test =", "tset =").as_str()),
+                "does not read: ",
+            ),
+            (
+                Some(table.replace("program:tcpdump", "tcpdump").as_str()),
+                "names the oracle `tcpdump`",
+            ),
+        ] {
+            let report = judged(table);
+            assert_eq!(report.code, 1, "{table:?}");
+            assert!(
+                report.stdout.starts_with("armed-oracle: FAIL -- ") && report.stdout.contains(says),
+                "{table:?}: {}",
+                report.stdout
+            );
+        }
     }
 
     #[test]
     fn armed_oracle_passes_the_clean_control_with_both_shapes_of_prose() {
-        let one = [real_row("WZ_TCPDUMP_REQUIRE")];
-        let provided = providers_for(&one);
-        let report = check_text(
-            &tree(),
-            &Tables {
-                rows: &one,
-                provided: &provided,
-            },
-            CONTROL,
-        );
+        let report = check_text(&tree(), &one(&units()), CONTROL);
         assert_eq!(report.code, 0, "{}", report.stdout);
         assert!(report.stdout.contains("1 nested-lane arming(s)"));
         assert!(report.stdout.contains("the 1 oracle(s)"));
     }
 
     #[test]
-    fn armed_oracle_names_a_missing_test_and_every_case_its_needle() {
+    fn armed_oracle_names_a_missing_test() {
         let empty = Corpus::in_memory([("README.md", "")]);
-        let report = check_text(&empty, &REAL, "WZ_TCPDUMP_REQUIRE=1 cargo test\n");
+        let report = check_text(&empty, &one(&units()), "WZ_TCPDUMP_REQUIRE=1 cargo test\n");
         assert_eq!(report.code, 1);
         assert!(report.stdout.contains(
             "`WZ_TCPDUMP_REQUIRE`'s row names `bsd_af_tcpdump_adjudicator.rs`, which is not a file"
         ));
-        assert_eq!(cases().len(), 9);
     }
 
     #[test]

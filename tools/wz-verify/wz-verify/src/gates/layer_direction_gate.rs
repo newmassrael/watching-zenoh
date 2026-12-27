@@ -87,9 +87,10 @@ const BELOW_CORE: [(&str, &[&str]); 2] = [
     ("wz-heap", &["wz-host-sync", "wz-runtime-core"]),
 ];
 
-/// The members a crate below the core may use in its tests alone: the host's test fixtures, which
-/// name no member of the workspace themselves ([`grade`] holds them to it).
-const TEST_FIXTURES: [&str; 1] = ["wz-host-test-support"];
+/// The members a crate below the core may use in its tests alone: the host's test fixtures, and
+/// what ends a test process where a thread that is no test's panics. They name no member of the
+/// workspace but each other ([`grade`] holds them to it).
+const TEST_FIXTURES: [&str; 2] = ["wz-host-test-support", "wz-test-panics"];
 
 /// The fuzz workspace, by its directory beside the crates: every target of it is built on the
 /// product, on a toolchain of its own.
@@ -139,10 +140,11 @@ const EXTENSION_INTERFACE: &str = "ext_interface";
 /// that lays a row's bytes when the library is compiled (`option_defaults`), the test that a sized struct's defaults stop at its size (`sized_options`,
 /// whose file also gives a row the program's size), the runtime's rows and the program's time base
 /// held as a clock, each read through the interface (`door_reads`), the slot a door writes the reason
-/// of its refusal in through the core's own string doors (`refusal_slot`), a judge's verdict as C
+/// of its refusal in through the core's own string doors (`refusal_slot`), the directory of the
+/// doors' headers, which their tests read (`zext_headers`), a judge's verdict as C
 /// reads it with its writer (`e2e_verdict`), and memory a program lends with what hands it back
 /// (`lent`).
-const BOUNDARY_TOOLKIT: [(&str, &[&str]); 9] = [
+const BOUNDARY_TOOLKIT: [(&str, &[&str]); 10] = [
     ("ffi", &["catch", "guarded", "guard_val", "SendPtr"]),
     (
         "sized",
@@ -158,7 +160,11 @@ const BOUNDARY_TOOLKIT: [(&str, &[&str]); 9] = [
         &["the_default_writes_no_further_than_its_size"],
     ),
     ("door_reads", &["Clock", "TimeBaseLoan", "runtime_facts"]),
-    ("refusal_slot", &["clear_refusal", "write_refusal"]),
+    (
+        "refusal_slot",
+        &["clear_refusal", "tell_refusal", "write_refusal"],
+    ),
+    ("zext_headers", &["include"]),
     ("lent", &["Lent", "Unfit", "GiveBack"]),
     (
         "e2e_verdict",
@@ -392,8 +398,7 @@ impl Tree<'_> {
             format!("{rel}/")
         };
         self.corpus
-            .files()
-            .iter()
+            .files_in(&[format!("{prefix}**")])
             .filter(|f| f.path().starts_with(&prefix))
             .collect()
     }
@@ -607,10 +612,11 @@ fn grade(meta: &Value, in_core: &[&str], tree: &Tree) -> Result<(Vec<String>, St
         };
         for dep in dependencies(pkg) {
             let name = str_of(dep, "name").unwrap_or("");
-            if pkgs.contains_key(name) {
+            if pkgs.contains_key(name) && !TEST_FIXTURES.contains(&name) {
                 findings.push(format!(
                     "{fixtures} has a {} dependency on {name}: a crate below the core uses it in \
-                     its tests (TEST_FIXTURES), so it names no member of the workspace",
+                     its tests (TEST_FIXTURES), so it names no member of the workspace outside \
+                     that list",
                     dep_kind(dep)
                 ));
             }
@@ -2196,6 +2202,24 @@ fn rows() -> Vec<(&'static str, Fixture, bool, &'static str)> {
             "",
         ),
         (
+            "the platform's tests end the process a panic is off its tests in",
+            platform(
+                vec![d("wz-host-sync"), dep("wz-test-panics", Some("dev"), None)],
+                vec![],
+            ),
+            false,
+            "",
+        ),
+        (
+            "the host fixtures name another of the fixtures",
+            upper(vec![(
+                "wz-host-test-support",
+                vec![dep("wz-test-panics", Some("dev"), None)],
+            )]),
+            false,
+            "",
+        ),
+        (
             "the platform is built on the host fixtures",
             platform(vec![d("wz-host-test-support")], vec![]),
             true,
@@ -3033,7 +3057,7 @@ mod tests {
     fn layer_direction_gate_graph_and_source_rows_hold() {
         let mut report = Report::default();
         assert_eq!(graph_rows(&mut report), 0, "{}", report.stderr);
-        assert_eq!(report.stdout.lines().count(), 32 + 4);
+        assert_eq!(report.stdout.lines().count(), 34 + 4);
     }
 
     #[test]

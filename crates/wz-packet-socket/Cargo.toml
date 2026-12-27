@@ -74,3 +74,4 @@ wz-capture = { path = "../wz-capture", optional = true, default-features = false
 # The one wait of a test whose subject is the host (docs/design/system-test-place.md, section 3).
 [dev-dependencies]
 wz-host-test-support = { path = "../wz-host-test-support" }
+wz-test-panics = { path = "../wz-test-panics" }

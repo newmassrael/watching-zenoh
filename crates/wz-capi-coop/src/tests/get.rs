@@ -327,35 +327,31 @@ fn a_get_is_answered_and_ends_with_its_final() {
     });
 }
 
-/// A get's consolidation goes out in the numbering the session's `consolidation-numbering`
-/// states: `Latest` is 3 in zenoh's and 2 in zenoh-pico's, which writes its API's enum as it is.
-/// The CONTROL is zenoh's byte. Turned red by an engine that writes a get's consolidation in one
-/// numbering whatever its policy states (the form `issue_order` in `engine.rs` writes in).
+/// A get's consolidation goes out as the protocol numbers it, 1 to 3, whichever original's defaults
+/// the session runs. Turned red by an engine that writes the number of zenoh-pico's API enum, one
+/// lower.
 #[test]
-fn a_gets_consolidation_goes_out_in_the_sessions_numbering() {
-    use wz_session_core::policy::{ConsolidationNumbering, SessionPolicy};
+fn a_gets_consolidation_goes_out_as_the_protocol_numbers_it() {
+    use wz_session_core::policy::SessionPolicy;
     use wz_session_core::query_mode::ConsolidationMode;
     each_seed(|seed| {
-        for (numbering, byte) in [
-            (ConsolidationNumbering::AutoAtZero, 3),
-            (ConsolidationNumbering::NoneAtZero, 2),
+        for (mode, byte) in [
+            (ConsolidationMode::None, 1),
+            (ConsolidationMode::Monotonic, 2),
+            (ConsolidationMode::Latest, 3),
         ] {
             let sim = Sim::new(seed);
-            let mut policy = SessionPolicy::defaults();
-            policy
-                .select_consolidation_numbering(numbering)
-                .expect("a test build carries the zenoh-session-rules policies");
             let router = sim.stand_in(CatchAll::None);
-            let engine = sim.open_under(sim.config(), policy);
+            let engine = sim.open_under(sim.config(), SessionPolicy::defaults());
             settle(&sim, &router, &engine, Command::Answer("demo/g/**", b"r"));
-            let opts = remote_get().with_consolidation(ConsolidationMode::Latest);
+            let opts = remote_get().with_consolidation(mode);
             let (issued, leg) = ask(&engine, "demo/g/a", &opts, None);
             assert_eq!(issued, Ok(1), "one leg: the link's peer");
             sim.reads_until(&engine, "the get to end", || ended(&leg));
             assert_eq!(
                 router.seen(|s| s.consolidations.clone()),
                 vec![Some(byte)],
-                "{numbering:?}"
+                "{mode:?}"
             );
         }
     });
@@ -866,6 +862,40 @@ fn a_run_of_answered_gets_each_finds_its_faces_one_row_free() {
         }
         assert_eq!(router.seen(|s| s.queries), 3);
     });
+}
+
+/// The gets one row serves and three more: past the last its handle's 16-bit generation names.
+const PAST_A_ROWS_NAMES: usize = (u16::MAX as usize) + 4;
+
+/// Ask `PAST_A_ROWS_NAMES` gets one after another of a session of `config`, each answered once
+/// before the next is asked.
+fn each_get_is_answered_past_a_rows_names(sim: &Sim, config: crate::tests::Stated) {
+    let (router, engine) = opened(sim, config, Command::Answer("demo/g/**", b"r"));
+    for at in 0..PAST_A_ROWS_NAMES {
+        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None);
+        assert_eq!(issued, Ok(1), "get {at} is asked");
+        sim.reads_until(&engine, "the get to end", || ended(&leg));
+        assert_eq!(leg.lock().unwrap().replies.len(), 1, "get {at} is answered");
+    }
+    assert_eq!(router.seen(|s| s.queries), PAST_A_ROWS_NAMES);
+}
+
+/// A session asks as many gets as its program does, however many its rows have served: each is
+/// answered once, the last its row's handle names apart from its first and those after it as any
+/// other. Turned red by a get told ended by an id its row served before.
+#[test]
+fn a_get_is_answered_past_the_last_name_of_its_row() {
+    let sim = Sim::new(1);
+    each_get_is_answered_past_a_rows_names(&sim, sim.config());
+}
+
+/// The same in a session whose table of gets has one row. Turned red by a row that serves no more
+/// once its handle's names are spent.
+#[test]
+fn the_one_row_of_a_table_of_gets_is_answered_past_its_last_name() {
+    let sim = Sim::new(1);
+    let limits = super::entity_tables::lowered(|l| l.select_max_pending_queries(Quota::at_most(1)));
+    each_get_is_answered_past_a_rows_names(&sim, sim.config().under(limits));
 }
 
 /// A get nobody answers ends at its deadline with zenoh's timeout reply, swept by the step that
@@ -1547,14 +1577,50 @@ fn ask_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     owner: &'static Owner,
     tag: u64,
 ) -> Result<usize, Refusal> {
+    ask_of_under(engine, keyexpr, owner, tag, None)
+}
+
+/// [`ask_of`], under `token` too where there is one.
+fn ask_of_under<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    engine: &Session<L, C>,
+    keyexpr: &str,
+    owner: &'static Owner,
+    tag: u64,
+    token: Option<TokenRef>,
+) -> Result<usize, Refusal> {
+    let name = wz_capi_port::GetsOwner::of_place(owner);
+    ask_named_under(engine, keyexpr, owner, tag, name, &remote_get(), token)
+}
+
+/// [`ask_of`] under the owner's name `name`, as `options` state the get.
+fn ask_named<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    engine: &Session<L, C>,
+    keyexpr: &str,
+    owner: &'static Owner,
+    tag: u64,
+    name: wz_capi_port::GetsOwner,
+    options: &QueryOptions,
+) -> Result<usize, Refusal> {
+    ask_named_under(engine, keyexpr, owner, tag, name, options, None)
+}
+
+/// [`ask_named`], under `token` too where there is one.
+fn ask_named_under<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    engine: &Session<L, C>,
+    keyexpr: &str,
+    owner: &'static Owner,
+    tag: u64,
+    name: wz_capi_port::GetsOwner,
+    options: &QueryOptions,
+    token: Option<TokenRef>,
+) -> Result<usize, Refusal> {
     let owner = core::ptr::from_ref(owner)
         .cast_mut()
         .cast::<core::ffi::c_void>();
     // SAFETY: the owner stands for the process, and neither function holds a lock the engine does.
     let callback = unsafe { ReplyCallback::of_owner(owner_reply, owner, tag, owner_end) };
-    let options = remote_get();
     let query = wz_session_core::query_parts::QueryAsk {
-        owner: Some(wz_capi_port::GetsOwner::of_place(owner)),
+        owner: Some(name),
         ..options.ask()
     };
     engine.issue_get(
@@ -1563,9 +1629,110 @@ fn ask_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
             &WireKey::literal(),
             wz_capi_port::GetOf::Query(query),
         ),
-        None,
+        token,
         callback,
     )
+}
+
+/// A querier asks no more gets at once than `QUERIER_MAX_PENDING_QUERIES` admits, whichever way its
+/// ABI names it: the next is refused with nothing sent, and another querier, and an owner that is
+/// no querier, ask as if it were not there. Each end of a get gives its place back: a cancel, and
+/// a deadline. The CONTROL is the same gets under the limit as the build leaves it, all taken.
+/// Turned red by an issue that counts no querier's gets (`SessionTables::standing_gets_of` in
+/// `Session::issue_order`), one that counts every get of the session, or one that counts a get that
+/// ended.
+#[test]
+fn a_querier_past_its_bound_is_refused_alone_until_a_get_of_it_ends() {
+    use wz_capi_port::GetsOwner;
+    use wz_session_core::limit_binding::Quota;
+    const TIMEOUT_MS: u32 = 50;
+    for bound in [Some(2), None] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let config = match bound {
+                Some(most) => sim.config().under(super::entity_tables::lowered(|limits| {
+                    limits.select_querier_max_pending_queries(Quota::at_most(most))
+                })),
+                None => sim.config(),
+            };
+            let (router, engine) = opened(&sim, config, Command::Silence);
+            let owners: [&'static Owner; 3] = core::array::from_fn(|_| &*Box::leak(Box::default()));
+            let [one, other, column] = owners;
+            let asked = |owner, name| {
+                ask_named(&engine, "demo/g/a", owner, 1, name, &remote_get()).map_err(|_| ())
+            };
+            let refused = if bound.is_some() { Err(()) } else { Ok(1) };
+            for name in [GetsOwner::of_querier(one), GetsOwner::of_filter(9)] {
+                assert_eq!([asked(one, name), asked(one, name)], [Ok(1); 2]);
+                sim.rest(&engine);
+                let sent = router.seen(|s| s.queries);
+                assert_eq!(asked(one, name), refused, "the third of {name:?}");
+                sim.rest(&engine);
+                assert_eq!(
+                    router.seen(|s| s.queries) - sent,
+                    usize::from(bound.is_none()),
+                    "a refused get asks nobody"
+                );
+                wz_capi_port::SessionApi::cancel_gets_of(&*engine, name, true);
+                assert_eq!(asked(one, name), Ok(1), "a cancel gives the places back");
+            }
+            let place = GetsOwner::of_place(column);
+            assert_eq!([(); 3].map(|()| asked(column, place)), [Ok(1); 3]);
+            let other_name = GetsOwner::of_querier(other);
+            let mut timed = remote_get();
+            timed.timeout_ms = TIMEOUT_MS;
+            for _ in 0..2 {
+                let issued = ask_named(&engine, "demo/g/a", other, 2, other_name, &timed);
+                assert_eq!(issued, Ok(1), "a querier of its own");
+            }
+            assert_eq!(asked(other, other_name), refused);
+            sim.advance_ms(u64::from(TIMEOUT_MS) + 10);
+            sim.rest(&engine);
+            let timed_out = other
+                .ended
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|tag| **tag == 2)
+                .count();
+            assert_eq!(timed_out, 2, "CONTROL: both met their deadline");
+            assert_eq!(
+                asked(other, other_name),
+                Ok(1),
+                "a deadline gives a place back"
+            );
+        });
+    }
+}
+
+/// A querier's get that ends by its final gives its place back, with no deadline met and nothing
+/// cancelled: at a bound of one, the second get is refused while the first stands and taken once the
+/// final came. Turned red by a place that goes back at a deadline or a cancel alone.
+#[test]
+fn a_queriers_get_that_ends_by_its_final_gives_its_place_back() {
+    use wz_capi_port::GetsOwner;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let config = sim.config().under(super::entity_tables::lowered(|limits| {
+            limits.select_querier_max_pending_queries(Quota::at_most(1))
+        }));
+        let (_router, engine) = opened(&sim, config, Command::Answer("demo/g/**", b"r"));
+        let one: &'static Owner = Box::leak(Box::default());
+        let name = GetsOwner::of_querier(one);
+        let ask =
+            |tag| ask_named(&engine, "demo/g/a", one, tag, name, &remote_get()).map_err(|_| ());
+        assert_eq!(ask(1), Ok(1));
+        assert_eq!(ask(2), Err(()), "CONTROL: the first get stands");
+        let ended = || one.ended.lock().unwrap().clone();
+        assert_eq!(
+            ended(),
+            [2],
+            "a refused get's callback is let go of at once"
+        );
+        sim.rest(&engine);
+        assert_eq!(ended(), [2, 1], "the final ended the first");
+        assert_eq!(ask(3), Ok(1), "a final gives the place back");
+    });
 }
 
 /// The cancellation of one owner's gets ends each of them once, handing back its tag, and no get
@@ -1609,6 +1776,43 @@ fn cancel_gets_of_ends_that_owners_gets_and_no_other() {
             [3],
             "its own owner's walk ends it"
         );
+    });
+}
+
+/// An owner's get asked under a program's token too, as a querier's get with a token is, ends by
+/// whichever cancels first, once, and the other then finds nothing of it. The CONTROL is the get
+/// of the owner's the token does not hold, open after the token's cancel. Turned red by an owner's
+/// get under a token whose row names no owner (`GetsPicked::Owner` passes it over), or by one its
+/// token does not hold.
+#[test]
+fn an_owners_get_under_a_token_ends_by_either_once() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let owner: &'static Owner = Box::leak(Box::default());
+        let (first, second) = (
+            CancellationToken::new().expect("a token place is free"),
+            CancellationToken::new().expect("a token place is free"),
+        );
+        let ended = || owner.ended.lock().unwrap().clone();
+        for (key, tag, token) in [("demo/g/a", 1, &first), ("demo/g/b", 2, &second)] {
+            assert_eq!(ask_of_under(&engine, key, owner, tag, under(token)), Ok(1));
+        }
+        first.cancel();
+        assert_eq!(
+            ended(),
+            [1],
+            "the token ended its get, and CONTROL: no other"
+        );
+        wz_capi_port::SessionApi::cancel_gets_of(
+            &*engine,
+            wz_capi_port::GetsOwner::of_place(owner),
+            true,
+        );
+        assert_eq!(ended(), [1, 2], "the owner the other");
+        assert_eq!(second.active(), 0, "whose link left its token");
+        second.cancel();
+        assert_eq!(ended(), [1, 2], "each once");
     });
 }
 

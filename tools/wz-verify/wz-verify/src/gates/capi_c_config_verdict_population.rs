@@ -60,8 +60,8 @@ static LITERAL: LazyLock<Re> = LazyLock::new(|| Re::new(r#""([A-Z][A-Za-z0-9]*)"
 fn rust_files(corpus: &Corpus, dir: &str) -> Vec<(String, String)> {
     let prefix = format!("{dir}/");
     corpus
-        .entries()
-        .keys()
+        .entries_in(&[format!("{prefix}**/*.rs")])
+        .map(|(path, _)| path)
         .filter(|p| p.starts_with(&prefix) && p.ends_with(".rs"))
         .filter_map(|p| {
             let bytes = corpus.read(p).ok().flatten()?;

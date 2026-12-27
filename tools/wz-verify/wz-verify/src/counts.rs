@@ -17,14 +17,18 @@
 //! main's tip in one run, so both are counted by the rules of one build, and compares them. A tree a
 //! gate cannot count fails the run with nothing printed: a count left out would read as one that fell.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 use serde_json::{json, Map, Value};
+use wz_corpus::jobs::par_map;
 use wz_corpus::readings::Readings;
 use wz_corpus::records::Records;
-use wz_corpus::{Corpus, ObjectId, Read, SourceFile, Tracer};
+use wz_corpus::{pyre, Corpus, ObjectId, SourceFile, Tracer};
 
 use crate::change::read;
 use crate::gate::{Gate, Report};
@@ -37,9 +41,38 @@ const FILES: &str = "gate-count-files";
 /// Where the counts are kept, and by which sources a gate's are named.
 pub struct Kept {
     records: Records,
-    files: Records,
+    files: OfFiles,
     readings: Arc<Readings>,
+}
+
+/// Where what each file gives a gate is kept, and by which sources a gate's is named.
+pub struct OfFiles {
+    records: Records,
     code: Code,
+}
+
+impl OfFiles {
+    /// The machine's, named by `code`.
+    pub fn of_this_machine(code: Code) -> Option<OfFiles> {
+        let records = Records::of_this_machine(FILES)?;
+        Some(OfFiles { records, code })
+    }
+
+    /// Those kept in `dir`, every gate of the sources `s1`.
+    #[cfg(test)]
+    pub fn at(dir: std::path::PathBuf) -> OfFiles {
+        OfFiles {
+            records: Records::at(dir),
+            code: |_| Some("s1"),
+        }
+    }
+
+    /// Where `gate` keeps its own.
+    pub fn parts(&self, gate: &'static str) -> Parts<'_> {
+        Parts {
+            kept: Some((self, gate)),
+        }
+    }
 }
 
 impl Kept {
@@ -47,9 +80,8 @@ impl Kept {
     pub fn of_this_machine(code: Code, readings: Arc<Readings>) -> Option<Kept> {
         Some(Kept {
             records: Records::of_this_machine(NAME)?,
-            files: Records::of_this_machine(FILES)?,
+            files: OfFiles::of_this_machine(code)?,
             readings,
-            code,
         })
     }
 
@@ -58,7 +90,7 @@ impl Kept {
         let content = listing.content(&gate.count_reads()?)?;
         let said = format!(
             "gate-counts 1\n{}\n{}\n{content}",
-            (self.code)(gate.name())?,
+            (self.files.code)(gate.name())?,
             gate.name()
         );
         Some(ObjectId::of_blob(said.as_bytes()).to_string())
@@ -69,94 +101,114 @@ impl Kept {
     }
 }
 
-/// What one file gives to a count, whatever else the tree holds, as a record holds it.
-pub trait OfFile: Sized + Send {
-    fn kept(&self) -> Value;
-    /// None for a value [`OfFile::kept`] does not write.
-    fn told(kept: &Value) -> Option<Self>;
-}
-
-/// Where a gate whose count reads the whole tree keeps what each file gave it, so a landing reads the
+/// Where a gate that reads the whole tree keeps what each file gave it, so a landing reads the
 /// files it moved and no other. The files are dealt by their paths into [`Parts::SETS`] sets, one record
 /// each: the store keeps fewer records than a tree has files.
+#[derive(Default)]
 pub struct Parts<'k> {
-    kept: Option<(&'k Kept, &'static str)>,
+    kept: Option<(&'k OfFiles, &'static str)>,
 }
 
-impl Parts<'_> {
+impl<'k> Parts<'k> {
     const SETS: usize = 256;
 
     /// Keeps nothing.
-    #[cfg(test)]
-    pub fn none() -> Parts<'static> {
+    pub fn none() -> Parts<'k> {
         Parts { kept: None }
     }
 
-    /// What `count` makes of each file of `paths` the tree holds, by its path and its bytes alone; a
+    /// What `of` makes of each file of `paths` the tree holds, by its path and its bytes alone; a
     /// file it makes nothing of is not there. In no order a caller may read.
-    pub fn of_files<T: OfFile>(
+    pub fn of_files<T: Serialize + DeserializeOwned + Send>(
         &self,
         tree: &Corpus,
         paths: &[String],
-        count: impl Fn(&str, &[u8]) -> Option<T> + Sync,
+        of: impl Fn(&SourceFile) -> Option<T> + Sync,
     ) -> Vec<(String, T)> {
-        let mut sets: Vec<Vec<&SourceFile>> = vec![Vec::new(); Self::SETS];
-        for file in paths.iter().filter_map(|path| tree.file(path)) {
-            let name = ObjectId::of_blob(file.path().as_bytes()).to_string();
+        let asked: Vec<(String, ())> = paths.iter().map(|path| (path.clone(), ())).collect();
+        self.of_asked(tree, &asked, |file, ()| of(file))
+    }
+
+    /// The same, of each file by what is asked of it too: `of` is handed the question the name of
+    /// what it makes holds, so what it reads beside the file belongs in there.
+    pub fn of_asked<Q: Serialize + Sync, T: Serialize + DeserializeOwned + Send>(
+        &self,
+        tree: &Corpus,
+        asked: &[(String, Q)],
+        of: impl Fn(&SourceFile, &Q) -> Option<T> + Sync,
+    ) -> Vec<(String, T)> {
+        let files: Vec<(String, (&SourceFile, &Q))> = asked
+            .iter()
+            .filter_map(|(path, question)| Some((path.clone(), (tree.file(path)?, question))))
+            .collect();
+        let said = |(file, question): &(&SourceFile, &Q)| {
+            let question = serde_json::to_string(question).ok()?;
+            Some(format!("{} {question}", file.blob_id().ok()?))
+        };
+        self.of_each(&files, said, |_, (file, question)| {
+            file.bytes().ok()?;
+            of(file, question)
+        })
+    }
+
+    /// What `of` makes of each of `asked`, by its path and by what `said` says of it: all `of` reads.
+    /// A set one of which `said` says nothing of is made and not kept.
+    pub fn of_each<I: Sync, T: Serialize + DeserializeOwned + Send>(
+        &self,
+        asked: &[(String, I)],
+        said: impl Fn(&I) -> Option<String>,
+        of: impl Fn(&str, &I) -> Option<T> + Sync,
+    ) -> Vec<(String, T)> {
+        let mut sets: Vec<Vec<&(String, I)>> = Vec::new();
+        sets.resize_with(Self::SETS, Vec::new);
+        for one in asked {
+            let name = ObjectId::of_blob(one.0.as_bytes()).to_string();
             let set = usize::from_str_radix(&name[..2], 16).expect("two hexadecimal digits");
-            sets[set].push(file);
+            sets[set].push(one);
         }
         let mut out = Vec::new();
         let mut anew = Vec::new();
         for set in sets {
-            let key = self.key(&set);
-            let told = key.as_ref().and_then(|(kept, key)| {
-                let kept: Value = serde_json::from_str(&kept.files.read(key)?).ok()?;
-                kept.as_object()?
-                    .iter()
-                    .map(|(path, value)| Some((path.clone(), T::told(value)?)))
-                    .collect::<Option<Vec<_>>>()
-            });
+            let key = self.key(&set, &said);
+            let told: Option<BTreeMap<String, T>> = key
+                .as_ref()
+                .and_then(|(kept, key)| serde_json::from_str(&kept.records.read(key)?).ok());
             match told {
                 Some(told) => out.extend(told),
                 None => anew.push((set, key)),
             }
         }
-        let files: Vec<&SourceFile> = anew.iter().flat_map(|(set, _)| set).copied().collect();
-        // None for a file whose bytes could not be read, whose set is then not kept.
-        let made = tree.par_map(&files, |file| {
-            let bytes = file.bytes().ok()?;
-            Some(count(file.path(), bytes))
-        });
-        let mut made = files.iter().zip(made);
+        let each: Vec<&(String, I)> = anew.iter().flat_map(|(set, _)| set).copied().collect();
+        let made = par_map(&each, |(path, one)| pyre::reading(path, || of(path, one)));
+        let mut made = each.iter().map(|(path, _)| path).zip(made);
         for (set, key) in anew {
-            let of_set: Vec<_> = made.by_ref().take(set.len()).collect();
-            if let Some((kept, key)) = key.filter(|_| of_set.iter().all(|(_, of)| of.is_some())) {
-                let held: Map<String, Value> = of_set
-                    .iter()
-                    .filter_map(|(file, of)| {
-                        Some((file.path().to_string(), of.as_ref()?.as_ref()?.kept()))
-                    })
-                    .collect();
-                kept.files.write(&key, &Value::Object(held).to_string());
+            let of_set: BTreeMap<&String, T> = made
+                .by_ref()
+                .take(set.len())
+                .filter_map(|(path, of)| Some((path, of?)))
+                .collect();
+            if let Some((kept, key)) = key {
+                if let Ok(held) = serde_json::to_string(&of_set) {
+                    kept.records.write(&key, &held);
+                }
             }
-            out.extend(
-                of_set
-                    .into_iter()
-                    .filter_map(|(file, of)| Some((file.path().to_string(), of??))),
-            );
+            out.extend(of_set.into_iter().map(|(path, of)| (path.clone(), of)));
         }
         out
     }
 
-    /// The name of what decides what the files of `set` give, where they are to be kept.
-    fn key(&self, set: &[&SourceFile]) -> Option<(&Kept, String)> {
+    /// The name of what decides what `set` gives, where it is to be kept.
+    fn key<I>(
+        &self,
+        set: &[&(String, I)],
+        said: impl Fn(&I) -> Option<String>,
+    ) -> Option<(&OfFiles, String)> {
         let (kept, gate) = self.kept?;
-        let mut said = format!("{FILES} 1\n{}\n{gate}\n", (kept.code)(gate)?);
-        for file in set {
-            said.push_str(&format!("{} {}\n", file.blob_id().ok()?, file.path()));
+        let mut whole = format!("{FILES} 3\n{}\n{gate}\n", (kept.code)(gate)?);
+        for (path, one) in set {
+            whole.push_str(&format!("{path}\n{}\n", said(one)?));
         }
-        Some((kept, ObjectId::of_blob(said.as_bytes()).to_string()))
+        Some((kept, ObjectId::of_blob(whole.as_bytes()).to_string()))
     }
 }
 
@@ -193,9 +245,7 @@ fn counted(
     }
     let began = Instant::now();
     tracer.begin();
-    let parts = Parts {
-        kept: kept.map(|(kept, _)| (*kept, name)),
-    };
+    let parts = kept.map_or_else(Parts::none, |(kept, _)| kept.files.parts(name));
     let counted = gate.counts(tree, &parts);
     let reads = tracer.end();
     let tallies = counted?;
@@ -208,7 +258,7 @@ fn counted(
             report.err(format!("gate {name} read {read} outside its READS"));
             report.code = 1;
         }
-        whole &= matches!(read, Read::Path(_) | Read::Listing(_));
+        whole &= read.place().is_some();
     }
     let tallies = match tallies {
         Ok(tallies) => tallies,
@@ -300,7 +350,6 @@ pub fn command(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
@@ -368,25 +417,14 @@ mod tests {
     fn kept_in(sources: &str, dir: &Path) -> Kept {
         Kept {
             records: Records::at(dir.join("counts")),
-            files: Records::at(dir.join("files")),
-            readings: Arc::new(Readings::new(Records::at(dir.join("readings")), sources)),
-            code: match sources {
-                "s1" => |_| Some("s1"),
-                _ => |_| Some("s2"),
+            files: OfFiles {
+                records: Records::at(dir.join("files")),
+                code: match sources {
+                    "s1" => |_| Some("s1"),
+                    _ => |_| Some("s2"),
+                },
             },
-        }
-    }
-
-    /// How long a file is, of one that is not empty.
-    struct Long(usize);
-
-    impl OfFile for Long {
-        fn kept(&self) -> Value {
-            json!(self.0)
-        }
-
-        fn told(kept: &Value) -> Option<Long> {
-            Some(Long(kept.as_u64()? as usize))
+            readings: Arc::new(Readings::new(Records::at(dir.join("readings")), sources)),
         }
     }
 
@@ -402,18 +440,14 @@ mod tests {
             let mut paths = names.clone();
             paths.extend(["empty.txt", "gone.txt"].map(String::from));
             let read = AtomicUsize::new(0);
-            let mut out = parts.of_files(&tree, &paths, |_, bytes| {
+            let of = parts.of_files(&tree, &paths, |file| {
                 read.fetch_add(1, Ordering::SeqCst);
-                (!bytes.is_empty()).then_some(Long(bytes.len()))
+                Some(file.bytes().unwrap().len()).filter(|long| *long > 0)
             });
-            out.sort_by(|a, b| a.0.cmp(&b.0));
-            let of: BTreeMap<String, usize> =
-                out.into_iter().map(|(p, long)| (p, long.0)).collect();
+            let of: BTreeMap<String, usize> = of.into_iter().collect();
             (read.into_inner(), of)
         };
-        let parts = |gate| Parts {
-            kept: Some((&kept, gate)),
-        };
+        let parts = |gate| kept.files.parts(gate);
         let empty = ("empty.txt", "");
         let whole = long(&[empty], &Parts::none());
         assert_eq!((whole.0, whole.1.len()), (601, 600));
@@ -436,6 +470,28 @@ mod tests {
         }
         // Red when a record that does not read is told as files that gave nothing.
         assert_eq!(long(&[empty], &parts("g")), whole);
+    }
+
+    #[test]
+    fn what_a_file_gives_is_told_by_what_was_asked_of_it_too() {
+        let dir = TempDir::new("wz-counts-").unwrap();
+        let kept = kept_in("s1", &dir.path);
+        let tree = Corpus::in_memory([("a.txt", "one")]);
+        let times = |by: usize| {
+            let read = AtomicUsize::new(0);
+            let asked = [("a.txt".to_string(), by), ("gone.txt".to_string(), by)];
+            let made = kept.files.parts("g").of_asked(&tree, &asked, |file, by| {
+                read.fetch_add(1, Ordering::SeqCst);
+                Some(file.bytes().unwrap().len() * by)
+            });
+            (made, read.into_inner())
+        };
+        let of = |long: usize| vec![("a.txt".to_string(), long)];
+        assert_eq!(times(2), (of(6), 1));
+        assert_eq!(times(2), (of(6), 0));
+        // Red when the question is no part of what the file gave is kept by.
+        assert_eq!(times(3), (of(9), 1));
+        assert_eq!(times(2), (of(6), 0));
     }
 
     #[test]

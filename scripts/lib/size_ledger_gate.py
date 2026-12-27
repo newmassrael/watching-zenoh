@@ -257,7 +257,8 @@ reading with a job over its ceiling lowers none (`lowered`); a null ceiling is u
 with the value this run reads. The ceilings this run reads are printed in every mode, never above
 the ledger's.
 `--check` also compares the ledger's ceilings with the ledger at `WZ_SIZE_LEDGER_BASE`
-(`origin/main` when unset) and fails a ceiling raised, unfilled or dropped there
+(the last landing before HEAD when unset, `abi_register.landed_before`: on main itself `origin/main`
+is the commit judged) and fails a ceiling raised, unfilled or dropped there
 (`raised_ceilings`), so a ceiling only moves down; a base git cannot read is said and compares
 nothing. `targets` are a design's bytes for a job or family, printed beside and never graded.
 
@@ -437,6 +438,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import abi_register  # noqa: E402  (the last landing a checkout holds)
 import build_normalization  # noqa: E402  (the prefixes a build's paths are mapped by)
 import capability_cost_gate as cost  # noqa: E402  (the builds this gate reads, one copy)
 import census_shard_plan  # noqa: E402  (the shard plan of Layer C1cs)
@@ -542,7 +544,6 @@ JOBS_KEYS = frozenset(("about", "ids", "families", "sites", "wz", "pico", "ceili
 JOB_ROW_KEYS = frozenset(("job", "family", "owner", "name", "places_in"))
 CEILING_KEYS = frozenset(("date", "wz_at_most", "targets", "rebases"))
 LEDGER_BASE_VARIABLE = "WZ_SIZE_LEDGER_BASE"
-LEDGER_BASE_DEFAULT = "origin/main"
 # How a source file's owner was read (module doc, "Who wrote a byte").
 BY_PATH = "path"
 BY_INCLUDE = "include site"
@@ -5169,7 +5170,7 @@ def cmd_run(mode: str, shard: cost.Selection | None, only: Iterable[str] = (),
         print(f"  size-ledger: no case of {LEDGER.relative_to(ROOT)}: {unknown}", file=sys.stderr)
         return 2
     rc = 0
-    base_ref = os.environ.get(LEDGER_BASE_VARIABLE) or LEDGER_BASE_DEFAULT
+    base_ref = os.environ.get(LEDGER_BASE_VARIABLE) or abi_register.base_name()
     before, unread_base = base_ledger(base_ref)
     if before is None:
         print(f"  size-ledger: note: the ledger at {base_ref} could not be read "

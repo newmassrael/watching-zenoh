@@ -83,7 +83,7 @@ impl ProgramTransport {
     }
 
     /// The transport the session's links are made over, by the engine that carries it.
-    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+    #[cfg(feature = "engine-coop")]
     pub(crate) fn shared(&self) -> &TransportHold {
         &self.0
     }

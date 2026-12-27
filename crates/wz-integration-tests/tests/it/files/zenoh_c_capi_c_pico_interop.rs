@@ -60,19 +60,12 @@ use std::time::Duration;
 use wz_host_test_support::stall::until;
 use wz_integration_tests::bounded::{BoundedOutput as _, BoundedStatus as _};
 use wz_integration_tests::common::{
-    compile_zenoh_c_example, graceful_terminate, read_captured, run_query_until_answered,
-    spawn_zenohd, wait_for_substring, wait_for_tcp_accept_alive, wz_capi_c_cdylib, zenoh_c_oracle,
-    zenoh_pico_cli_binary, ChildGuard, PortReservation, QueryAttempts,
+    ask_once, compile_zenoh_c_example, graceful_terminate, read_captured, spawn_zenohd,
+    wait_for_substring, wait_for_tcp_accept_alive, wz_capi_c_cdylib, zenoh_c_oracle,
+    zenoh_pico_cli_binary, ChildGuard, PortReservation,
 };
 
-/// How many one-shot queries the declaration-propagation window may eat.
-///
-/// R2311 (open-debt item 645) — every barrier in this file that precedes a
-/// query is a LISTENER barrier (`wait_for_tcp_accept_alive`), which fires
-/// inside `z_open` and before the queryable is declared. A query that lands in
-/// that window is finalized against an empty route and the one-shot exits with
-/// no reply, so the attempts are what close it.
-const GET_ATTEMPTS: usize = 6;
+use super::router_events::until_queryable;
 
 /// How long a listener gets to bind and accept.
 ///
@@ -840,11 +833,9 @@ fn upstream_z_liveliness_on_wz_capi_c_is_seen_alive_by_real_pico() {
 /// face had declared, or a C application is left believing the resource is alive
 /// forever.
 ///
-/// That synthesis is `face_down`'s liveliness flush plus its deferred-fire drain
-/// (`wz_capi_core::faces`), shared with the zenoh-pico ABI. The drain is the
-/// load-bearing half: the registry slot holds a DEFERRED-FIRE staging sink, so a
-/// flush alone stages Deletes that nothing delivers — it measures as one slot
-/// fired and reaches the application as silence.
+/// That synthesis is the session engine's, shared with the zenoh-pico ABI. A
+/// Delete the engine stages and never fires reaches the application as silence,
+/// so the leg reads the application's own output and not the engine's counts.
 ///
 /// The calibration behind LEG 6 is what makes this leg's verdict meaningful: two
 /// real picos in the mirrored arrangement print NOTHING on the holder's death, so
@@ -996,13 +987,11 @@ fn upstream_z_queryable_on_wz_capi_c_answers_a_real_pico_zget() {
     }
     drop(reservation);
 
-    // R2311 (open-debt item 645) — the barrier above is `wait_for_tcp_accept_alive`,
-    // which fires when the queryable's socket accepts, i.e. inside `z_open` and
-    // BEFORE `z_declare_queryable`. A query that lands in that window is
-    // answered against an empty route and the one-shot exits with no reply.
-    let (mut querier, _get_reader, captured) = run_query_until_answered(
-        "real zenoh-pico z_get against upstream z_queryable.c on wz's C ABI",
-        QueryAttempts::UpTo(GET_ATTEMPTS),
+    // The socket accepts inside `z_open`, before `z_declare_queryable`, so the listener itself is
+    // asked whether it holds the queryable.
+    until_queryable(&endpoint, key, &mut [&mut queryable]);
+    let (mut querier, _get_reader, captured) = ask_once(
+        "the queryable's own session told a client of it",
         value,
         EXCHANGE_TIMEOUT,
         || {
@@ -1025,7 +1014,7 @@ fn upstream_z_queryable_on_wz_capi_c_answers_a_real_pico_zget() {
     .unwrap_or_else(|captured| {
         panic!(
             "the REAL zenoh-pico z_get never reported a reply from upstream's \
-             z_queryable.c on wz's zenoh-c ABI in {GET_ATTEMPTS} attempts.\n\
+             z_queryable.c on wz's zenoh-c ABI.\n\
              expected substring: {value}\n\
              --- REAL pico z_get stdout ---\n{captured}\n\
              --- z_queryable.c (on wz) stdout+stderr ---\n{}",
@@ -1197,11 +1186,9 @@ fn upstream_z_queryable_with_channels_on_wz_capi_c_answers_from_its_own_thread()
     }
     drop(reservation);
 
-    // R2311 (open-debt item 645) — same window as LEG 8: the accept barrier
-    // above fires inside `z_open`, before the queryable is declared.
-    let (mut querier, _get_reader, captured) = run_query_until_answered(
-        "real zenoh-pico z_get against the channel queryable on wz's C ABI",
-        QueryAttempts::UpTo(GET_ATTEMPTS),
+    until_queryable(&endpoint, key, &mut [&mut queryable]);
+    let (mut querier, _get_reader, captured) = ask_once(
+        "the queryable's own session told a client of it",
         value,
         EXCHANGE_TIMEOUT,
         || {
@@ -1224,7 +1211,7 @@ fn upstream_z_queryable_with_channels_on_wz_capi_c_answers_from_its_own_thread()
     .unwrap_or_else(|captured| {
         panic!(
             "the REAL zenoh-pico z_get never reported a reply from a query the \
-             drop-in answered OFF the dispatch thread, in {GET_ATTEMPTS} attempts. \
+             drop-in answered OFF the dispatch thread. \
              Either the escaped query lost its face/rid, or the ResponseFinal went \
              out when the callback returned — in which case the querier stopped \
              listening before the reply arrived.\nexpected substring: {value}\n\
@@ -1555,7 +1542,7 @@ fn upstream_z_ping_on_wz_capi_c_round_trips_against_a_real_pico_pong() {
 /// ## Why `text/plain` discriminates
 ///
 /// The label is the zenoh wire id 4, which wz packs as `4 << 1 = 8` through the
-/// ABI-neutral table in `wz-capi-core::encoding_ids` — the same table
+/// ABI-neutral table in `wz_codecs::encoding_ids` — the same table
 /// `wz-capi-pico` pins against the real `libzenohpico.so`. A wz that emitted the
 /// wrong id would print some OTHER label here rather than nothing, and a wz that
 /// emitted no encoding at all prints `zenoh/bytes`. Both failure modes are
@@ -1999,18 +1986,8 @@ int main(int argc, char **argv) {
             );
         }
 
-        let (mut get, _get_reader, captured) = run_query_until_answered(
-            "real zenoh-pico z_get_attachment",
-            // R2311 (open-debt item 645) — the ONE site in this file that had
-            // already closed the window, and the comment above says how it
-            // learned to: the driver prints "Queryable declared on" AFTER the
-            // declaration, unlike the upstream examples whose ready line comes
-            // before the call, and that line is the barrier. Retrying on top
-            // would only blur which arm answered.
-            QueryAttempts::Once {
-                because: "the barrier above is the driver's POST-declaration line, \
-                          not an upstream example's pre-declaration one",
-            },
+        let (mut get, _get_reader, captured) = ask_once(
+            "the driver said it declared the queryable after the declaring call returned",
             "with encoding:",
             EXCHANGE_TIMEOUT,
             || {

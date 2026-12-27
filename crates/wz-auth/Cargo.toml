@@ -52,6 +52,7 @@ rand = { version = "0.8", optional = true }
 # around this crate's usrpwd body, so the test turns on both.
 wz-session-core = { path = "../wz-session-core", features = ["dissect", "codec-open-body"] }
 wz-codecs = { path = "../wz-codecs" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

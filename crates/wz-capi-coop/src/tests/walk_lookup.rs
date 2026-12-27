@@ -266,6 +266,35 @@ fn a_walk_opens_to_no_node_that_is_not_where_it_answers() {
     );
 }
 
+/// A node that names a locator the client cannot dial before one it can is opened to by the second:
+/// each locator of its Hello is an endpoint of the walk, in the Hello's order. With none it can dial
+/// the open ends refused, at an endpoint of the node found (the CONTROL). Turned red by a lookup
+/// that writes the first locator alone, or a walk that ends at the endpoint that was refused.
+#[test]
+fn a_walk_opens_to_a_node_by_the_first_of_its_locators_it_can_dial() {
+    const UNDIALLED: [&str; 2] = ["serial//dev/ttyUSB0", "no locator at all"];
+    let reached = format!("udp/{STAND_IN_AT}");
+    let open = |locators: &[&str]| {
+        let sim = Sim::new(SEED);
+        let _router = sim.stand_in(CatchAll::None);
+        let locators = locators.iter().map(|text| String::from(*text)).collect();
+        let _node = sim.hello_responder_naming(GROUP, Some((ROUTER_ZID, locators)));
+        opened(&sim, looking(&sim, false)).map(|engine| engine.read_dialled(str::to_owned))
+    };
+    for undialled in UNDIALLED {
+        assert_eq!(
+            open(&[undialled, &reached]),
+            Ok(Some(reached.clone())),
+            "past {undialled}"
+        );
+    }
+    let refused = open(&UNDIALLED).err();
+    assert!(
+        matches!(refused, Some(OpenError::Unreachable(ref why)) if why.why != Refusal::NoNodeFound),
+        "CONTROL: {refused:?}"
+    );
+}
+
 /// The node of an open session that looked it up, lost, is looked up again under the session's
 /// `lookup-after-loss` policy and opened to again, as zenoh-pico's reopen does; without the policy
 /// the session goes on without it and scouts no more, as zenoh's client does (the CONTROL). Turned

@@ -378,7 +378,7 @@ fn producers(sources: &[(String, String)]) -> Producers {
 fn sources(corpus: &Corpus) -> Result<Vec<(String, String)>, String> {
     let prefix = format!("{CRATE_SRC}/");
     let mut found: Vec<(String, String)> = Vec::new();
-    for file in corpus.files() {
+    for file in corpus.files_in(&[format!("{prefix}**/*.rs")]) {
         let path = file.path();
         if !path.starts_with(&prefix) || !path.ends_with(".rs") {
             continue;

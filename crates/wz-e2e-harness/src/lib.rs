@@ -13,6 +13,9 @@
 //!
 //! See this crate's `Cargo.toml` for why the shared session does not widen what each binary pins.
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use core::mem::MaybeUninit;
 use std::io;
 use std::net::Ipv4Addr;
@@ -21,7 +24,7 @@ use std::process::ExitCode;
 pub use wz_capi_port;
 pub use wz_session_core;
 
-use wz::capi_coop::arena::{AllocatorMemory, OpenStorage, PlanFrom};
+use wz::capi_coop::arena::{AllocatorMemory, AnyMemory, OpenStorage, PlanFrom};
 use wz::capi_coop::open_plan::{engine_texts, CoopBuild, CoopChoices, PlannedOpen};
 use wz::capi_coop::open_source::{OpenInput, RowText};
 use wz::capi_coop::{ComposedLinks, InitialFinal, LinkCount, OpenKeyIds, Session};
@@ -179,7 +182,7 @@ fn open(endpoint: &Endpoint) -> io::Result<EngineHold<Engine>> {
         policy,
         OpenKeyIds::none(),
         OpenStorage {
-            memory: &AllocatorMemory,
+            memory: AnyMemory::of(&AllocatorMemory),
             plan: PlanFrom::config(),
         },
     )

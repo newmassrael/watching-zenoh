@@ -19,6 +19,11 @@
 //! the two stdouts are held equal line by line but for the MONOTONIC deliveries of a scene that
 //! has a stale reply.
 //!
+//! Two gets are ended by their deadline while their query is kept, so no Final ends them: a NONE get
+//! is handed its reply as it comes and then ends on both libraries, which says the reply came before
+//! the deadline, and a LATEST get, which holds its reply, ends with no call on zenoh-pico and is
+//! handed what it held first on wz: the cell `z_get 0 scene-deadline-holding-a-reply`.
+//!
 //! A last get is answered once more, by a reply stamped with an id of no set byte, which names no
 //! clock: zenoh-pico cannot write such a timestamp
 //! (`vendor/zenoh-pico/src/protocol/codec/message.c` @ `_Z_DEBUG("Attempted to encode invalid ID 0");`),
@@ -138,6 +143,71 @@ static void one_leg(const char *tag,
     z_drop(z_move(rhandler));
 }
 
+/* What a get's closure was called with, in order, written by the library's thread. */
+typedef struct { z_owned_mutex_t lock; char said[64]; } heard_t;
+
+static void heard_adds(heard_t *heard, const char *word, size_t len) {
+    z_mutex_lock(z_loan_mut(heard->lock));
+    size_t at = strlen(heard->said);
+    if (at + len + 2 <= sizeof heard->said) {
+        heard->said[at] = ' ';
+        memcpy(heard->said + at + 1, word, len);
+        heard->said[at + 1 + len] = 0;
+    }
+    z_mutex_unlock(z_loan_mut(heard->lock));
+}
+
+static void heard_reply(z_loaned_reply_t *reply, void *arg) {
+    if (!z_reply_is_ok(reply)) { heard_adds((heard_t *)arg, "error", 5); return; }
+    z_owned_string_t s;
+    z_bytes_to_string(z_sample_payload(z_reply_ok(reply)), &s);
+    heard_adds((heard_t *)arg, z_string_data(z_loan(s)), z_string_len(z_loan(s)));
+    z_drop(z_move(s));
+}
+
+static void heard_end(void *arg) { heard_adds((heard_t *)arg, "end", 3); }
+
+/* A get whose query is answered once and kept past the get's deadline, so no Final ends it: the
+   calls of its closure, in order. The query is let go of after the end, and its Final adds none. */
+static void deadline_leg(const char *tag,
+                         const z_loaned_session_t *cli,
+                         const z_loaned_fifo_handler_query_t *qhandler,
+                         const z_loaned_keyexpr_t *ke,
+                         z_query_consolidation_t consolidation) {
+    static heard_t legs[2];
+    static int used = 0;
+    heard_t *heard = &legs[used++];
+    z_mutex_init(&heard->lock);
+    z_owned_closure_reply_t rclosure;
+    z_closure(&rclosure, heard_reply, heard_end, heard);
+    z_get_options_t gopts;
+    z_get_options_default(&gopts);
+    gopts.consolidation = consolidation;
+    gopts.timeout_ms = 3000;
+    z_result_t get_rc = z_get(cli, ke, "", z_move(rclosure), &gopts);
+    printf("%s.get.rc=%d\n", tag, (int)get_rc);
+    if (get_rc < 0) { return; }
+    z_owned_query_t q;
+    z_result_t q_rc = z_recv(qhandler, &q);
+    printf("%s.query.recv.rc=%d\n", tag, (int)q_rc);
+    if (q_rc != Z_OK) { return; }
+    z_owned_bytes_t body;
+    z_bytes_copy_from_str(&body, "held");
+    printf("%s.reply.rc=%d\n", tag, (int)z_query_reply(z_loan(q), ke, z_move(body), NULL));
+    bool ended = false;
+    for (int turn = 0; turn < 600 && !ended; turn++) {
+        z_sleep_ms(50);
+        z_mutex_lock(z_loan_mut(heard->lock));
+        ended = strstr(heard->said, " end") != NULL;
+        z_mutex_unlock(z_loan_mut(heard->lock));
+    }
+    z_drop(z_move(q));
+    z_sleep_ms(200);
+    z_mutex_lock(z_loan_mut(heard->lock));
+    printf("%s.heard=%s\n", tag, heard->said);
+    z_mutex_unlock(z_loan_mut(heard->lock));
+}
+
 /* A reply stamped by an id of no set byte, which names no clock: what the reply call answers, and
    whether the get hears it. */
 static void unnamed_clock_leg(const z_loaned_session_t *cli,
@@ -202,9 +272,10 @@ int main(int argc, char **argv) {
     if (open_session(&cli, Z_CONFIG_CONNECT_KEY, argv[1]) < 0) { printf("open.cli=FAILED\n"); return 1; }
 
     /* Each constructor states the mode its leg is told by. */
-    printf("modes=%d%d%d\n", z_query_consolidation_none().mode == Z_CONSOLIDATION_MODE_NONE,
+    printf("modes=%d%d%d%d\n", z_query_consolidation_none().mode == Z_CONSOLIDATION_MODE_NONE,
            z_query_consolidation_monotonic().mode == Z_CONSOLIDATION_MODE_MONOTONIC,
-           z_query_consolidation_latest().mode == Z_CONSOLIDATION_MODE_LATEST);
+           z_query_consolidation_latest().mode == Z_CONSOLIDATION_MODE_LATEST,
+           z_query_consolidation_auto().mode == Z_CONSOLIDATION_MODE_AUTO);
 
     const z_loaned_session_t *c = z_loan(cli);
     const z_loaned_fifo_handler_query_t *h = z_loan(qhandler);
@@ -212,10 +283,13 @@ int main(int argc, char **argv) {
     one_leg("none", c, h, k, z_query_consolidation_none(), ANSWERS(STAMPED));
     one_leg("monotonic", c, h, k, z_query_consolidation_monotonic(), ANSWERS(STAMPED));
     one_leg("latest", c, h, k, z_query_consolidation_latest(), ANSWERS(STAMPED));
+    one_leg("auto", c, h, k, z_query_consolidation_auto(), ANSWERS(STAMPED));
     one_leg("monotonic-unstamped", c, h, k, z_query_consolidation_monotonic(), ANSWERS(UNSTAMPED));
     one_leg("latest-unstamped", c, h, k, z_query_consolidation_latest(), ANSWERS(UNSTAMPED));
     one_leg("monotonic-mixed", c, h, k, z_query_consolidation_monotonic(), ANSWERS(MIXED));
     one_leg("latest-mixed", c, h, k, z_query_consolidation_latest(), ANSWERS(MIXED));
+    deadline_leg("none-at-deadline", c, h, k, z_query_consolidation_none());
+    deadline_leg("latest-at-deadline", c, h, k, z_query_consolidation_latest());
     unnamed_clock_leg(z_loan(cli), z_loan(qhandler), z_loan(ke));
 
     z_drop(z_move(qable));
@@ -289,17 +363,22 @@ fn run_both_arms() -> (String, String) {
 /// anchored: that is what the diff measures.
 fn anchors() -> Vec<&'static str> {
     vec![
-        "modes=111",
+        "modes=1111",
         "none.get.rc=0",
         "none.query.recv.rc=0",
         "monotonic.get.rc=0",
         "monotonic.query.recv.rc=0",
         "latest.get.rc=0",
         "latest.query.recv.rc=0",
+        "auto.get.rc=0",
+        "auto.query.recv.rc=0",
         "monotonic-unstamped.query.recv.rc=0",
         "latest-unstamped.query.recv.rc=0",
         "monotonic-mixed.query.recv.rc=0",
         "latest-mixed.query.recv.rc=0",
+        "none-at-deadline.reply.rc=0",
+        "none-at-deadline.heard= held end",
+        "latest-at-deadline.reply.rc=0",
         "unnamed.get.rc=0",
         "unnamed.query.recv.rc=0",
         "done",
@@ -334,6 +413,8 @@ fn deliveries<'o>(stdout: &'o str, tag: &str) -> Vec<&'o str> {
 /// stamped by no clock is answered, are the same on wz's pico ABI and on the real
 /// `libzenohpico.so`. Of stamped replies zenoh-pico hands a MONOTONIC get every one and wz those
 /// later than the one before; an unstamped one is stale to neither, and leaves wz the time it had.
+/// A LATEST get its deadline ends is handed the reply it held and then ends on wz, and ends alone on
+/// zenoh-pico.
 /// Each is stated here as it is: turned red by either library handing another set, or by any other
 /// line that differs.
 // wz-proves: api-compat-pico wz->pico partial
@@ -377,9 +458,31 @@ fn reply_consolidation_delivers_identically_on_wz_and_libzenohpico() {
         "CONTROL: two replies of no time are both handed on, which the lines below hold wz to"
     );
 
-    let compared = |line: &&str| {
-        !line.starts_with("monotonic.delivered") && !line.starts_with("monotonic-mixed.delivered")
+    let heard = |stdout: &'_ str| -> Vec<String> {
+        let said = stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("latest-at-deadline.heard="));
+        let calls = said.unwrap_or("nothing printed").split_whitespace();
+        calls.map(String::from).collect()
     };
+    each_its_own(
+        &[JudgedCell::named("z_get 0 scene-deadline-holding-a-reply")],
+        Answer {
+            said: heard(&ref_stdout),
+            own: vec![String::from("end")],
+        },
+        Answer {
+            said: heard(&wz_stdout),
+            own: vec![String::from("held"), String::from("end")],
+        },
+    );
+
+    let judged = [
+        "monotonic.delivered",
+        "monotonic-mixed.delivered",
+        "latest-at-deadline.heard",
+    ];
+    let compared = |line: &&str| !judged.iter().any(|start| line.starts_with(start));
     let wz: Vec<&str> = wz_stdout.lines().filter(compared).collect();
     let reference: Vec<&str> = ref_stdout.lines().filter(compared).collect();
     lines_agree(&wz, &reference);

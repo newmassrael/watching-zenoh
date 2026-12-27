@@ -61,7 +61,7 @@ basis is read from that key, and a `basis` written there as well is refused as a
 | axis option | `upstream_on` names an original | `upstream_switch_map.py` |
 | policy value | `[policy.original_default]` names an original that runs it | `wz_config.py --check` (the notes), the presets' parity tests (the behaviour) |
 | limit | `[limit.upstream] zenoh` names a key of upstream's configuration, or `[limit.pico] bound` names a zenoh-pico constant; a `[limit.upstream] cite` alone is none, since it may cite what upstream lacks | `wz_config.py --check`, the citation gate |
-| feature | an `[[upstream_switch]]` row of class `maps` anchors `<package>/<feature>`; or the manifest is one of `wz-capi-core`, `wz-capi-pico`, `wz-capi-c`, whose `[features]` `wz_config.py` holds to the capability graph, and the feature is a capability with a basis | `upstream_switch_map.py`, `wz_config.py --check` |
+| feature | an `[[upstream_switch]]` row of class `maps` anchors `<package>/<feature>`; or the manifest is one of `wz-capi-pico`, `wz-capi-c`, whose `[features]` `wz_config.py` holds to the capability graph, and the feature is a capability with a basis | `upstream_switch_map.py`, `wz_config.py --check` |
 
 The owed table (below) names the items that have no basis; it never states one.
 
@@ -103,7 +103,9 @@ with no basis, `"<item key>" = "<class>"`. The class is the package's classifica
 
 A policy's default is zenoh-pico's own value (`wz_config.py --check` holds it beside
 `[policy.original_default]`), so the default value of a policy is always derived, and the rows
-of a policy are its other values.
+of a policy are its other values. Where zenoh-pico's value is a judged defect the policy names it in
+`defect` and defaults to the value that keeps the promise (`docs/capi-pico-differential.md`, 4.5): there zenoh-pico's
+value is the derived one, and the default is a row like any other.
 
 The table only shrinks. A row goes when its item gets a basis or leaves wz, in the commit that
 does it; no row is added, so a new item without a basis is refused where it is made. The first

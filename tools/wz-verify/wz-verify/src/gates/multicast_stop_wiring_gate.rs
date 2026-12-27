@@ -93,7 +93,7 @@ pub const GATE: &dyn Gate = &MulticastStopWiring;
 /// their parts).
 fn shipped(corpus: &Corpus) -> Result<Vec<(String, String)>, String> {
     let mut keep = Vec::new();
-    for (path, entry) in corpus.entries() {
+    for (path, entry) in corpus.entries_in(&["**/*.rs"]) {
         if !entry.is_blob() || !path.ends_with(".rs") {
             continue;
         }

@@ -140,8 +140,14 @@ of the fleet and the integrator run a bx that reads it.
 
 A derive that runs a gate names the product among its inputs (`[actions.file-round]`), and bx makes it once
 for the candidate, beside the other derives, and lays it in the run's copy (bx RFC 0105, 32). Before, a filing
-on a machine whose store lacked it compiled it, alone and on the way of every item of the batch. The integrator's
-hook, whose gates 1g and 1i run the same binary, is then given what the derive had made.
+on a machine whose store lacked it compiled it, alone and on the way of every item of the batch.
+
+The filing asks three questions, of the files of a round alone, and they are a crate and a binary of their own:
+`wz-round-prose` (`[actions.wz-round-prose]`), over the reader `wz-corpus` and nothing of the other gates, whose
+three gates grade by its functions too. Of the 190 filings of one day (2026-12-25) the gates binary had 39 keys,
+and the three rules with their reader 13 at most, so a filing waits for a build a third as often, and for a
+smaller one. The integrator's hook and the preflight ask gates that are not among the three, and wait for the
+gates binary where its key is new.
 
 The check of a round before it is submitted (step 4) waits for no build either: where the item's own binary
 is not kept, main's answers (`WZ_VERIFY_AS_OF`), here or at the site. It is a prediction, as the step is: the
@@ -228,7 +234,8 @@ open item cannot be read, or an item ended between the two reads of the queue, t
 **The queue's tip is compiled while the items wait** (`scripts/lib/queue_forms.py`). Two items that merge
 without a conflict may not compile together: on 2026-12-24 one item had taken away a method another
 called, one added an import main had gained at another line of the same file, and two had added one dependency to
-a manifest. The compile after the landing finds that once main is red with it.
+a manifest. The integrator finds that of a default form when the second item's turn comes (gate 1p), and of any
+other form once main is red with it.
 So `land.sh` starts, once the item is submitted and apart from the call, a compile of the first forms
 the change asks for, at the commit that holds main and every open item. One runs at a time in a
 clone and one waits for it, so many submissions close together are one compile, of what is new since
@@ -283,7 +290,7 @@ preflight makes git's merge of the item onto main's tip, as the integrator does 
 holds, in a checkout of its own that goes with the call, and runs the hook's gates there against main's tip,
 side by side. Which gates is read off the hook of that merge: each `# ─── gate` section is asked by itself, on
 the ref line the landing pushes, unless a line under its `grades:` says why not (`# preflight: no -- <why>`:
-0q and 0p judge the push and not the item, 1b and 1d what the filing writes on the candidate). So a
+0q and 0p judge the push and not the item, 1b and 1d what the filing writes on the candidate, 1p compiles). So a
 gate added to the hook is asked at the submission with no second list to write it in, and the selftest holds
 that each section is asked, sets up what the others read, or says why it is neither.
 
@@ -305,10 +312,32 @@ what the arms ran is said with its seconds.
 that was not read is said as `NOT JUDGED`, and nothing is submitted. Each was a line beside a pass before: two
 items of 2026-12-24 were submitted unasked by the gates of tools/wz-verify, whose binary was not kept, and the
 hook refused both; the size register was given fifteen seconds and spent them in almost every submission, on a
-git call for each of its rows (`size_register_gate.Git.history` reads the history once now). A binary that is not
-kept is made, and its gates wait for it: bx is asked from the submitting clone (`WZ_VERIFY_ASK_IN`), which is given
-the merge's commit for it. The wait has an end, `ENDS_SECS`, which nothing reaches where the machine and the
-fleet answer; past it bx goes on, and the next submission finds the binary.
+git call for each of its rows (`size_register_gate.Git.history` reads the history once now).
+
+**The door makes nothing.** Two things an item needs may be made nowhere yet: the binary of the gates of tools/wz-verify
+for the sources of its merge, and what the landing derives of it (`[land] derive`: out/**, the transport chart's modules).
+Neither is made for a submission or for a lane's `--tip`, in the call or beside it.
+
+- A gate that says it has no binary (`NONE_MADE`) is named and holds nothing. A gate of the hook is asked in the item's turn,
+  of the candidate. Gates `change` and `facts` are no gates of the hook, so no turn asks them, and that is said too. bx is
+  asked once for a binary it keeps (`wz-verify.sh --at-hand`), so this is met only by an item whose merge holds sources of
+  tools/wz-verify nobody made it of. Any other gate that did not judge is `NOT JUDGED`.
+- An item that changes what a generator reads is told that the landing derives it. The integrator runs the generator in the
+  item's turn, and returns the item where it refuses.
+
+For a day (2026-12-26 and 27) both were made before the submission, by a process that then submitted the item. Read over
+that day:
+
+| what | measured |
+|---|---|
+| submissions handed to that process | 21: 16 submitted, 3 with no verdict, 1 refused, 1 that never ended |
+| how long an item was outside the queue for it | median 19 min, longest 45 |
+| the same makings begun by `--tip` | 41, median 27 min, longest 86 |
+| the turn of an item that changes tools/wz-verify, before and since | median 3.2 and 4.1 min |
+| the turn of any other item, before and since | median 3.5 and 3.5 min |
+
+An item waits in the queue anyway, so minutes spent in front of it are added to its landing, and the turn they were to
+shorten did not get shorter. What can be made ahead of a turn is made by the queue, which knows the candidate.
 
 **The preflight asked is main's** (`land.sh`, step `door`). Until 2026-12-25 `land.sh` ran the folder's copy, so a
 repair of the preflight reached an item only once its branch had merged it: an item whose branch left main before

@@ -77,7 +77,8 @@ typedef uint8_t zext_transfer_end_t;
 #define ZEXT_TRANSFER_END_SENT ((zext_transfer_end_t)1)
 /* every piece was sent, and it never said it has the message */
 #define ZEXT_TRANSFER_END_UNCONFIRMED ((zext_transfer_end_t)2)
-/* it refused the message */
+/* it refused the message: the offer of it, or the message once every piece
+ * was sent (its answer to the end was not that it has it) */
 #define ZEXT_TRANSFER_END_REFUSED ((zext_transfer_end_t)3)
 /* it never answered the offer */
 #define ZEXT_TRANSFER_END_UNANSWERED ((zext_transfer_end_t)4)
@@ -103,7 +104,7 @@ typedef uint8_t zext_transfer_answer_t;
 #define ZEXT_TRANSFER_ANSWER_NO_ROOM ((zext_transfer_answer_t)2)
 /* "busy": as many transfers under way as it takes; asked again */
 #define ZEXT_TRANSFER_ANSWER_BUSY ((zext_transfer_answer_t)3)
-/* "unsupported": it takes no message of the target offered */
+/* "unsupported": it takes no message of the target offered, or none at all */
 #define ZEXT_TRANSFER_ANSWER_UNSUPPORTED ((zext_transfer_answer_t)4)
 /* "invalid_size": it can never take a message of that size */
 #define ZEXT_TRANSFER_ANSWER_INVALID_SIZE ((zext_transfer_answer_t)5)
@@ -206,9 +207,12 @@ typedef uint8_t zext_transfer_has_t;
  * A refusal string is the program's to drop.
  *
  * THREADS. One endpoint may be called from several threads, each function
- * under its lock. In the single-threaded arm a call of a session's functions
- * on another thread meanwhile, another endpoint's drive among them, is a
- * second call at once (session.h). */
+ * under its lock.
+ * @arm(single-threaded)
+ * A call of a session's functions on another thread meanwhile, another
+ * endpoint's drive among them, is a second call at once (session.h).
+ * @arm-end
+ */
 
 typedef struct zext_owned_transfer_endpoint_t {
   void *_handle;
@@ -225,7 +229,7 @@ typedef struct zext_transfer_endpoint_shape_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   size_t messages;    /* messages being sent at once */
   size_t receivers;   /* receivers of all of them together */
-  size_t places;      /* messages being received at once */
+  size_t places;      /* messages being received at once; 0: it only sends */
   size_t place_bytes; /* the longest message received, in bytes */
 } zext_transfer_endpoint_shape_t;
 
@@ -467,7 +471,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_find_channel(
 
 /* Take payload, a sample received at now_ms on the key of channel, which the
  * node from put (NULL: a node the program does not know). An offer the
- * endpoint has room for is taken; one it has none for is answered busy.
+ * endpoint has room for is taken; one it has none for is answered busy, and
+ * an endpoint of no places answers every one unsupported.
  *
  * Z_OK, a message for another node among them; ZEXT_ERR_NULL for a NULL or
  * dropped endpoint, or a NULL payload with a length; Z_EINVAL for a channel
@@ -511,6 +516,11 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_send_keyed(
     uint32_t *out_message, z_owned_string_t *refusal);
 
 /* Give up the message sent numbered message, telling its receivers reason.
+ * Each receiver that may hold some of it is owed that word, a sample put as
+ * any other is (zext_transfer_endpoint_next_put): the message's
+ * ZEXT_TRANSFER_EVENT_OVER comes once none is owed one, and at once where
+ * nothing of the message was put or the word cannot be (the protocol has
+ * none, the receiver's node is not known, reason does not fit its place).
  * Z_OK; ZEXT_ERR_NULL for a NULL or dropped endpoint; ZEXT_ERR_NOT_FOUND for
  * no message of that number, or one that is over. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_cancel(

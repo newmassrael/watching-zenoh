@@ -69,13 +69,15 @@ typedef struct {
     int64_t max_message_size;
 } wzut_session_open;
 
-/* congestion: 0 drop, 1 block; reliability: 0 reliable, 1 best effort; express: 0 or 1. */
+/* congestion: 0 drop, 1 block; reliability: 0 reliable, 1 best effort; express: 0 or 1;
+ * advanced: 1 for the advanced publisher of zenoh's extensions, with none of its options. */
 typedef struct {
     const char *keyexpr;
     int32_t priority;
     int8_t congestion;
     int8_t express;
     int8_t reliability;
+    int8_t advanced;
 } wzut_publisher_declare;
 
 /* A timestamp is there where timestamp_id has data: its NTP64 time, and the id of the node that
@@ -87,6 +89,13 @@ typedef struct {
     uint64_t timestamp_time;
     wzut_bytes timestamp_id;
 } wzut_publisher_put;
+
+/* The timestamp as a put's. */
+typedef struct {
+    wzut_bytes attachment;
+    uint64_t timestamp_time;
+    wzut_bytes timestamp_id;
+} wzut_publisher_delete;
 
 typedef struct {
     const char *keyexpr;
@@ -109,10 +118,14 @@ typedef struct {
     int8_t complete;
 } wzut_queryable_declare;
 
+/* sample_kind: 0 put, 1 delete, whose payload is empty; an error has neither it nor an
+ * attachment. */
 typedef struct {
     const char *keyexpr;
     wzut_bytes payload;
     int8_t is_error;
+    int8_t sample_kind;
+    wzut_bytes attachment;
 } wzut_query_reply;
 
 /* target: 0 best matching, 1 all, 2 all complete; consolidation: 0 auto, 1 none, 2 monotonic,
@@ -133,6 +146,10 @@ typedef struct {
     /* Writes at most 16 bytes of the zenoh id and their count. */
     int (*session_zid)(void *context, void *session, uint8_t zid[16], size_t *zid_len,
                        wzut_detail *detail);
+    /* Writes a timestamp the implementation made of the session's clock: its NTP64 time, and at
+     * most 16 bytes of its node's id and their count. */
+    int (*timestamp_new)(void *context, void *session, uint64_t *time, uint8_t id[16],
+                         size_t *id_len, wzut_detail *detail);
     int (*keyexpr_declare)(void *context, void *session, const char *keyexpr, void **keyexpr_out,
                            wzut_detail *detail);
     int (*keyexpr_undeclare)(void *context, void **keyexpr, wzut_detail *detail);
@@ -141,7 +158,7 @@ typedef struct {
     int (*publisher_undeclare)(void *context, void **publisher, wzut_detail *detail);
     int (*publisher_put)(void *context, void *publisher, const wzut_publisher_put *request,
                          wzut_detail *detail);
-    int (*publisher_delete)(void *context, void *publisher, wzut_bytes attachment,
+    int (*publisher_delete)(void *context, void *publisher, const wzut_publisher_delete *request,
                             wzut_detail *detail);
     int (*session_put)(void *context, void *session, const wzut_session_put *request,
                        wzut_detail *detail);
@@ -167,7 +184,8 @@ typedef struct {
     int (*token_declare)(void *context, void *session, const char *keyexpr, void **token,
                          wzut_detail *detail);
     int (*token_undeclare)(void *context, void **token, wzut_detail *detail);
-    /* Returns an entity a reset or a new hello takes back; never NULL. */
+    /* Returns an entity a reset or a new hello takes back; never NULL. A session is returned before
+     * what was made on it. */
     void (*release)(void *context, uint8_t kind, void *entity);
 } wzut_adapter;
 

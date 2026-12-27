@@ -43,6 +43,7 @@ inputs = [
     "scripts/install-mbedtls.sh",
     "scripts/lib/vendored-oracle.sh",
     "scripts/lib/artifact-root.sh",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/wz_config.py",
     "scripts/lib/row_table.py",
     "scripts/lib/pico_header_arms.toml",
@@ -230,6 +231,20 @@ inputs = [
     "scripts/lib/lane-forms.sh",
 ]
 locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-ap-demo", "--where"]
+
+# Runs a program on a clock that stands still while the program works (docs/deterministic-tests.md,
+# section 13): a test that lists it for the door `enter_network` runs on such a clock.
+[[fixture]]
+name = "wz-test-clock"
+store = "cargo"
+recipe = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-test-clock"]
+inputs = [
+    "scripts/build-wz-fixture.sh",
+    "scripts/lib/wz-builds.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/lane-forms.sh",
+]
+locate = ["bash", "scripts/build-wz-fixture.sh", "package", "wz-test-clock", "--where"]
 
 [[fixture]]
 name = "wz-e2e-pubsub"
@@ -472,6 +487,7 @@ inputs = [
     "scripts/lib/wz-builds.sh",
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/wz_config.py",
     "crates/wz-conformance-ut-c/c/upper_tester.c",
     "crates/wz-conformance-ut-c/include/wz_conformance_ut.h",
@@ -502,6 +518,7 @@ inputs = [
     "scripts/build-wz-fixture.sh",
     "scripts/lib/wz-builds.sh",
     "scripts/lib/artifact-root.sh",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/wz_config.py",
     "scripts/lib/lane-forms.sh",
 ]
@@ -558,7 +575,7 @@ inputs = [
 ]
 products = ["target/fixtures/declared-node/slot-group/bin/declared-node"]
 
-# The listening pico node the client-only build and the real zenoh-pico dial (Layer C1co).
+# The listening pico node the real zenoh-pico dials (Layer C1co).
 [[fixture]]
 name = "wz-hold-a-listener"
 store = "cargo"
@@ -597,9 +614,11 @@ inputs = [
     "scripts/lib/wz-builds.sh",
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
+    "scripts/lib/lane_forms.py",
     "scripts/lib/row_table.py",
     "scripts/lib/lane_forms.toml",
     "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/wz_config.py",
     "scripts/lib/pico_header_arms.toml",
 ]
@@ -630,9 +649,11 @@ inputs = [
     "scripts/lib/wz-builds.sh",
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
+    "scripts/lib/lane_forms.py",
     "scripts/lib/row_table.py",
     "scripts/lib/lane_forms.toml",
     "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/wz_config.py",
     "scripts/lib/pico_header_arms.toml",
 ]
@@ -648,9 +669,11 @@ inputs = [
     "scripts/lib/wz-builds.sh",
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
+    "scripts/lib/lane_forms.py",
     "scripts/lib/row_table.py",
     "scripts/lib/lane_forms.toml",
     "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/wz_config.py",
     "scripts/lib/pico_header_arms.toml",
 ]
@@ -666,9 +689,11 @@ inputs = [
     "scripts/lib/wz-builds.sh",
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
+    "scripts/lib/lane_forms.py",
     "scripts/lib/row_table.py",
     "scripts/lib/lane_forms.toml",
     "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/wz_config.py",
     "scripts/lib/pico_header_arms.toml",
 ]
@@ -684,9 +709,11 @@ inputs = [
     "scripts/lib/wz-builds.sh",
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
+    "scripts/lib/lane_forms.py",
     "scripts/lib/row_table.py",
     "scripts/lib/lane_forms.toml",
     "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/wz_config.py",
     "scripts/lib/pico_header_arms.toml",
 ]
@@ -702,9 +729,11 @@ inputs = [
     "scripts/lib/wz-builds.sh",
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
+    "scripts/lib/lane_forms.py",
     "scripts/lib/row_table.py",
     "scripts/lib/lane_forms.toml",
     "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/wz_config.py",
     "scripts/lib/pico_header_arms.toml",
 ]
@@ -720,9 +749,11 @@ inputs = [
     "scripts/lib/wz-builds.sh",
     "scripts/lib/artifact-root.sh",
     "scripts/lib/lane-forms.sh",
+    "scripts/lib/lane_forms.py",
     "scripts/lib/row_table.py",
     "scripts/lib/lane_forms.toml",
     "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/wz_config.py",
     "scripts/lib/pico_header_arms.toml",
 ]
@@ -736,7 +767,7 @@ products = ["target/wz-capi-pico-integration-coop"]
 name = "pico-forms"
 store = "cargo"
 recipe = ["bash", "scripts/pico-additional-forms.sh"]
-inputs = ["scripts/pico-additional-forms.sh", "scripts/lib/artifact-root.sh", "scripts/lib/wz_config.py"]
+inputs = ["scripts/pico-additional-forms.sh", "scripts/lib/artifact-root.sh", "scripts/lib/decl_toml.py", "scripts/lib/wz_config.py"]
 products = [
     "target/pico-forms/single/libwz_capi_pico.so",
     "target/pico-forms/split/libwz_capi_pico.so",
@@ -752,7 +783,7 @@ products = [
 name = "sce-codegen"
 store = "oracle"
 recipe = ["bash", "scripts/build-sce.sh"]
-inputs = ["scripts/build-sce.sh", "scripts/lib/sce-codegen-oracle.sh", "scripts/lib/artifact-root.sh"]
+inputs = ["scripts/build-sce.sh", "scripts/lib/sce-codegen-oracle.sh", "scripts/lib/sce-codegen-store.sh", "scripts/lib/artifact-root.sh"]
 locate = ["bash", "-c", "source scripts/lib/sce-codegen-oracle.sh && sce_codegen_binary"]
 
 # The networks a test runs in (docs/design/test-fixtures.md, "Network fixtures"): each a fresh
@@ -767,6 +798,11 @@ name = "multicast-loopback"
 # the loopback.
 [[network]]
 name = "device-beside-loopback"
+
+# The stack of `multicast-loopback` with a second multicast device that holds no IPv4 address, and
+# an IPv6 address stated for the first: what a test that names the interface to scout by reads.
+[[network]]
+name = "scouting-interfaces"
 
 # `lo` alone: the stack a lane runs every test in, which a test leaves for the network its door
 # names (NETNS_BASE_NETWORK of scripts/lib/netns-topology.sh).

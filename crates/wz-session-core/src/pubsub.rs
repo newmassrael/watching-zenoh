@@ -393,8 +393,8 @@ pub struct SubscriberPeer<P: Storage = Profile> {
     /// allowance a message from it is asked against. `None` is a peer not declared, which a closed
     /// image that declares its peers allows nothing.
     class: Option<ClassId>,
-    /// The link of the face this side is, which the rows of an application half that several
-    /// faces share admit a message from or not (`RowLinks::admits`). Zero-sized without that half.
+    /// The link of the face this side is, which the rows of a table several faces share admit a
+    /// message from or not (`RowLinks::admits`). Zero-sized without `link-sets`.
     face: FaceLink,
     /// Names the policy where no field above does (a build without the session
     /// machinery). Zero-sized.
@@ -480,9 +480,12 @@ struct PeerNaming<P: Storage = Profile> {
     >,
     /// The key ids every node of the deployment shares, when the session holds them
     /// (`shared-key-ids`): an id neither declared space holds is read in it. Installed, as the
-    /// own space is, by the engine that opened the session; `None` keeps the two spaces alone.
+    /// own space is, by a host whose session owns this side, and in no byte of a face of one
+    /// session's tables, which is lent that session's own with its space at each read.
     #[cfg(feature = "shared-key-ids")]
-    shared_key_ids: crate::bounded::ZeroOption<crate::shared_key_ids::SharedKeyIds>,
+    shared_key_ids: <P::OwnHandle as crate::session_tables::Presence>::Table<
+        crate::bounded::ZeroOption<crate::shared_key_ids::KeyIds>,
+    >,
     /// How an id neither declared space holds is read in the build's key table: as the receive of
     /// the link this side reads last told it (`crate::driver_loop::KeyTableReading::follow`),
     /// unread until it does.
@@ -597,7 +600,7 @@ struct InterestSide<P: Storage = Profile> {
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     key_quota: crate::limits::MaxKeyexprBytesHeld,
     /// The link of the face this side answers: a subscription restricted to some links is told
-    /// to it only where they admit it (`RowLinks::admits`). Zero-sized without a shared half.
+    /// to it only where they admit it (`RowLinks::admits`). Zero-sized without `link-sets`.
     face: FaceLink,
     /// The storage policy, which only the future half's rows are made of: a side that answers
     /// the current half alone keeps no row, and is still the side of its session's policy.
@@ -770,7 +773,7 @@ mod in_place;
     feature = "storage-profile",
     any(feature = "pubsub-put", feature = "pubsub-delete")
 ))]
-pub use in_place::{KeptNaming, LentPush, NotKept};
+pub use in_place::LentPush;
 #[cfg(all(
     feature = "storage-profile",
     any(feature = "pubsub-put", feature = "pubsub-delete")
@@ -781,6 +784,28 @@ mod repeated_push;
     any(feature = "pubsub-put", feature = "pubsub-delete")
 ))]
 pub use repeated_push::{FrameRepeat, RepeatedPush};
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "pubsub-put", feature = "pubsub-delete")
+))]
+mod kept_names;
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "pubsub-put", feature = "pubsub-delete")
+))]
+pub use kept_names::KeptNames;
+#[cfg(all(
+    any(feature = "shared-key-ids", feature = "static-key-ids"),
+    feature = "storage-profile",
+    any(feature = "pubsub-put", feature = "pubsub-delete")
+))]
+mod placed_names;
+#[cfg(all(
+    any(feature = "shared-key-ids", feature = "static-key-ids"),
+    feature = "storage-profile",
+    any(feature = "pubsub-put", feature = "pubsub-delete")
+))]
+pub use placed_names::{KeyLists, PlacedNames};
 
 /// R3040 (transport-shm) -- the priority band a received Push was sent at: the
 /// shared [`priority_band`](crate::put_payload::priority_band) over the push's own
@@ -913,6 +938,12 @@ impl<P: Storage> InboundSubInterest<P> {
         {
             true
         }
+    }
+
+    /// Whether the row's FUTURE half asks for a subscriber on `key`, by itself or aggregated.
+    #[cfg(feature = "declare-undeclare")]
+    fn asks_for(&self, key: &str) -> bool {
+        self.keeps_future() && subscription_matches_interest(key, Some(&*self.keyexpr))
     }
 
     /// Whether the row keeps its Interest under `key`: a key past the bound is kept as every key.
@@ -1371,19 +1402,6 @@ impl<C, P: Storage, I: EntityIdSource> SubscriberTable<C, P, I> {
             return Admission::Matched;
         }
         admit_from_peer(&mut self.key_gate, keyexpr, class)
-    }
-
-    /// Number every subscription and aggregate reply from here on from `ids`: what a holder
-    /// whose tables share one count gives each of them. A table numbered from a count it took
-    /// none of its earlier ids from may declare under an id it declared under already, so the
-    /// holder gives the table its count before the table declares anything.
-    pub fn number_from(&mut self, ids: I) {
-        debug_assert_eq!(
-            self.subscribers.len(),
-            0,
-            "a table is given its count before it declares anything"
-        );
-        self.ids = ids;
     }
 
     /// R311gb-2b — register an explicit [`SampleSink`] for a keyexpr
@@ -2126,8 +2144,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         // for this dispatch.
         //
         // Cautious defaults: dedup is skipped when own_zid is unset,
-        // when source_info is absent, when source_info's prefix is
-        // empty (sentinel / malformed record), or when is_remote is
+        // when source_info is absent, or when is_remote is
         // false (loopback is the authoritative source — no dedup
         // needed and applying it here would silently suppress
         // legitimate fires). The two are compared as zids: a longer
@@ -2135,8 +2152,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         // trailing zero bytes are no part of either.
         if is_remote {
             if let (Some(own), Some(info)) = (self.own_zid(), sample.source_info.as_ref()) {
-                let prefix = info.zid_prefix();
-                if !prefix.is_empty() && crate::peer_target::names_node(own, prefix) {
+                if crate::peer_target::names_node(own, info.zid()) {
                     return None;
                 }
             }
@@ -2225,15 +2241,10 @@ impl<Q: Storage> SubscriberPeer<Q> {
         declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
         out: crate::wireexpr_resolve::KeyexprOut<'_>,
     ) {
-        let own = if declare.declares_under_an_id() {
-            subs.own_space()
-        } else {
-            None
-        };
         self.absorb_declare_view(
             keys,
             &declare.view().body,
-            own.as_ref(),
+            || subs.own_space(),
             declare.sender(),
             out,
         );
@@ -2889,13 +2900,6 @@ pub(crate) fn any_local_match<R: SubscriberRowsView>(rows: &R, key: &str) -> boo
     })
 }
 
-/// [`any_local_match`] over every row, whatever origin it accepts.
-#[cfg(feature = "shared-application-half")]
-pub(crate) fn any_local_match_any_origin<R: SubscriberRowsView>(rows: &R, key: &str) -> bool {
-    let mut key = AskedKey::new(key);
-    rows.any_row(|row| keyexpr_intersects_asked(row.pattern, row.facts, &mut key))
-}
-
 /// Deliver a key to the subscribers it matches, over a table's rows alone so that a caller
 /// holding other fields of the registry borrowed (the in-place delivery, whose keyexpr may be the
 /// peer table's own literal) can fire with them still borrowed. A key remembered at this epoch
@@ -3371,7 +3375,7 @@ impl<P: Storage> Default for SubscriberPeer<P> {
                 #[cfg(feature = "alloc")]
                 own_mapping_space: <P::OwnHandle as crate::session_tables::Presence>::empty(),
                 #[cfg(feature = "shared-key-ids")]
-                shared_key_ids: crate::bounded::ZeroOption::NONE,
+                shared_key_ids: <P::OwnHandle as crate::session_tables::Presence>::empty(),
                 #[cfg(feature = "static-key-ids")]
                 key_table: crate::driver_loop::KeyTableReading::UNAGREED,
                 own_zid: OwnZid::NONE,
@@ -3400,6 +3404,15 @@ impl<P: Storage> Default for SubscriberPeer<P> {
 const _: () = assert!(!core::mem::needs_drop::<
     <<crate::bounded::Lent as Storage>::OwnHandle as crate::session_tables::Presence>::Table<
         SharedOwnMappingSpace,
+    >,
+>());
+
+// Nor a hold of the key ids every node shares: a face is given back with no drop, so a hold it kept
+// would never be let go of.
+#[cfg(all(feature = "shared-key-ids", feature = "storage-profile", not(test)))]
+const _: () = assert!(!core::mem::needs_drop::<
+    <<crate::bounded::Lent as Storage>::OwnHandle as crate::session_tables::Presence>::Table<
+        crate::bounded::ZeroOption<crate::shared_key_ids::KeyIds>,
     >,
 >());
 
@@ -3474,6 +3487,31 @@ impl<P: Storage> crate::table_view::KeyedTable for SubscriberPeer<P> {
 /// What its set lends of the peer's aliases and interests, to read: each operation lent the
 /// set's key handle.
 impl<'v, P: Storage> crate::table_view::TableView<'v, SubscriberPeer<P>> {
+    /// Whether the peer, told a subscriber only as its Interests ask, is told one on `key` itself:
+    /// a plain FUTURE Interest of its asks for it. What it holds of the others is
+    /// [`Self::each_aggregate_told`]'s.
+    #[cfg(all(
+        feature = "declare-subscriber",
+        feature = "interest-future",
+        feature = "declare-undeclare"
+    ))]
+    pub fn tells_itself(self, key: &str) -> bool {
+        let (table, keys) = self.parts();
+        table.tells_itself(keys, key)
+    }
+
+    /// Hand `each` the id and the key of every declaration the peer holds in answer to an
+    /// AGGREGATE Interest of its.
+    #[cfg(all(
+        feature = "declare-subscriber",
+        feature = "interest-future",
+        feature = "declare-undeclare"
+    ))]
+    pub fn each_aggregate_told(self, each: &mut dyn FnMut(u32, &str)) {
+        let (table, keys) = self.parts();
+        table.each_aggregate_told(keys, each);
+    }
+
     /// R311y739 — BOTH id spaces, for this registry and for every consumer the
     /// observer fans the table into.
     ///
@@ -3504,6 +3542,24 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, SubscriberPeer<P>> {
     ) -> MappingSpaces<'v, P, O> {
         let (table, keys) = self.parts();
         table.mapping_spaces_over(keys, own)
+    }
+
+    /// The pair a Declare of the peer names its key over: its aliases, beside the rows of our own
+    /// space in `subs` for a key named by one of them alone, and the dictionary the session holds
+    /// for an id of either space.
+    #[cfg(all(
+        feature = "codec-declare",
+        feature = "storage-profile",
+        wz_lent_records
+    ))]
+    #[inline(always)]
+    pub fn mapping_spaces_of<L: LocalSubscribers>(
+        self,
+        declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
+        subs: &'v L,
+    ) -> MappingSpaces<'v, P, L::OwnPolicy> {
+        let (table, keys) = self.parts();
+        table.mapping_spaces_of(keys, declare, subs)
     }
 
     /// R237 — single-id resolver mirroring R234
@@ -3856,8 +3912,8 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         self.parts().0.set_class(class)
     }
 
-    /// Say which link this side's face came in on, which the rows of an application half that
-    /// several faces share admit its messages by. A key planned under another link walks the rows
+    /// Say which link this side's face came in on, which the rows of a table several faces
+    /// share admit its messages by. A key planned under another link walks the rows
     /// until its plan is compiled for this one.
     #[cfg(feature = "link-sets")]
     pub fn set_face_link(&mut self, face: FaceLink) {
@@ -3901,18 +3957,16 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
 
     /// Install the key ids every node of the deployment shares: from now on an id that neither
     /// the peer's space nor ours holds is read in the dictionary, on every plane that resolves
-    /// through `mapping_spaces`. Installed by the engine that opened the session, before
-    /// its link carries anything; a second install replaces the first.
+    /// through `mapping_spaces`. Installed by a host whose session owns its peer's tables, before
+    /// its link carries anything; a second install replaces the first. A face of one session's
+    /// tables is lent the ones that session holds instead
+    /// ([`LocalSubscribers::own_space`]).
     #[cfg(feature = "shared-key-ids")]
-    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::SharedKeyIds) {
+    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::KeyIds)
+    where
+        P: Storage<OwnHandle = crate::session_tables::Present>,
+    {
         self.parts().0.set_shared_key_ids(ids)
-    }
-
-    /// Release the installed dictionary: an id neither declared space holds resolves to
-    /// nothing again.
-    #[cfg(feature = "shared-key-ids")]
-    pub fn clear_shared_key_ids(&mut self) {
-        self.parts().0.clear_shared_key_ids()
     }
 
     /// [`SubscriberPeer::follow_link`] for this registry's peer.
@@ -4171,8 +4225,8 @@ impl<P: Storage> SubscriberPeer<P> {
         self.class
     }
 
-    /// Say which link this side's face came in on, which the rows of an application half that
-    /// several faces share admit its messages by. A key planned under another link is planned again
+    /// Say which link this side's face came in on, which the rows of a table several faces
+    /// share admit its messages by. A key planned under another link is planned again
     /// for this one by its next message.
     #[cfg(feature = "link-sets")]
     pub fn set_face_link(&mut self, face: FaceLink) {
@@ -4229,18 +4283,16 @@ impl<P: Storage> SubscriberPeer<P> {
 
     /// Install the key ids every node of the deployment shares: from now on an id that neither
     /// the peer's space nor ours holds is read in the dictionary, on every plane that resolves
-    /// through `mapping_spaces`. Installed by the engine that opened the session, before
-    /// its link carries anything; a second install replaces the first.
+    /// through `mapping_spaces`. Installed by a host whose session owns its peer's tables, before
+    /// its link carries anything; a second install replaces the first. A face of one session's
+    /// tables is lent the ones that session holds instead
+    /// ([`LocalSubscribers::own_space`]).
     #[cfg(feature = "shared-key-ids")]
-    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::SharedKeyIds) {
+    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::KeyIds)
+    where
+        P: Storage<OwnHandle = crate::session_tables::Present>,
+    {
         self.naming.shared_key_ids.set(Some(ids));
-    }
-
-    /// Release the installed dictionary: an id neither declared space holds resolves to
-    /// nothing again.
-    #[cfg(feature = "shared-key-ids")]
-    pub fn clear_shared_key_ids(&mut self) {
-        self.naming.shared_key_ids.set(None);
     }
 
     /// Read an id neither declared space holds in the build's key table as `event` tells, where
@@ -4281,6 +4333,32 @@ impl<P: Storage> SubscriberPeer<P> {
         own: Option<crate::wireexpr_resolve::OwnSpace<'a, O>>,
     ) -> MappingSpaces<'a, P, O> {
         self.naming.spaces_over(keys, own)
+    }
+
+    /// The pair a Declare of the peer names its key over, as the view of the set lends it
+    /// (`TableView::mapping_spaces_of`), over the owner's `keys`.
+    #[cfg(all(
+        feature = "codec-declare",
+        feature = "storage-profile",
+        wz_lent_records
+    ))]
+    #[inline(always)]
+    pub(crate) fn mapping_spaces_of<'a, L: LocalSubscribers>(
+        &'a self,
+        keys: &'a P::Keys,
+        declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
+        subs: &'a L,
+    ) -> MappingSpaces<'a, P, L::OwnPolicy> {
+        // Our rows are lent by a call, the dictionary by the word that holds it.
+        let own = if declare.names_own_space() {
+            subs.own_space()
+        } else {
+            None
+        };
+        let spaces = self.mapping_spaces_over(keys, own);
+        #[cfg(feature = "shared-key-ids")]
+        let spaces = spaces.or_shared(subs.key_ids_beside());
+        spaces
     }
 
     /// R237 — single-id resolver mirroring R234
@@ -4472,7 +4550,7 @@ impl<P: Storage> SubscriberPeer<P> {
     /// R231 — expose the currently-installed own zid for diagnostic
     /// and test purposes. Returns the same slice that
     /// `SubscriberTable::dispatch` compares against
-    /// `source_info.zid_prefix()`.
+    /// `source_info.zid()`.
     #[cfg(feature = "storage-profile")]
     pub fn own_zid(&self) -> Option<&[u8]> {
         self.naming.own_zid.held()
@@ -4652,11 +4730,18 @@ impl<P: Storage> PeerNaming<P> {
         // tables where it is handed them, and refuses it as the relay face does where it is not.
         #[cfg(not(feature = "alloc"))]
         let own = tables;
+        #[cfg(feature = "shared-key-ids")]
+        let shared = <P::OwnHandle as crate::session_tables::Presence>::get(&self.shared_key_ids)
+            .and_then(|ids| ids.as_ref())
+            .or_else(|| {
+                own.as_ref()
+                    .and_then(crate::wireexpr_resolve::OwnSpace::shared)
+            });
         let spaces = MappingSpaces::<P, O>::of_aliases(self.aliases_ref(keys), own);
         #[cfg(feature = "static-key-ids")]
         let spaces = spaces.reading_key_table(self.key_table);
         #[cfg(feature = "shared-key-ids")]
-        if let Some(ids) = self.shared_key_ids.as_ref() {
+        if let Some(ids) = shared {
             return spaces.with_shared(ids);
         }
         spaces
@@ -5592,6 +5677,25 @@ impl<P: Storage> SubscriberPeer<P> {
         answer.answer(interests, keys, &*subs, &LinkInterest { kept, ..asked })
     }
 
+    /// Whether a plain FUTURE Interest this side keeps asks for a subscriber on `key`, so its peer
+    /// is told the subscriber itself and its end ([`Self::ask_declared`], [`Self::ask_retracted`]).
+    #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
+    pub(crate) fn tells_itself(&self, keys: &P::Keys, key: &str) -> bool {
+        let mut rows = self.interests.rows_ref(keys).into_rows();
+        rows.any(|row| !row.aggregate && row.asks_for(key))
+    }
+
+    /// Hand `each` the id and the key of every AGGREGATE declaration the peer holds: told it and
+    /// not told its end.
+    #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
+    pub(crate) fn each_aggregate_told(&self, keys: &P::Keys, each: &mut dyn FnMut(u32, &str)) {
+        for row in self.interests.rows_ref(keys).into_rows() {
+            if row.aggregate && row.announced {
+                each(row.aggregate_decl_id, &row.keyexpr);
+            }
+        }
+    }
+
     /// How the FUTURE Interests this side keeps ask for a subscriber on `key`, just declared:
     /// whether a plain one asks for it, so its peer is told the declaration itself; and each
     /// AGGREGATE one it meets whose declaration the peer was not told yet, handed to `aggregate`
@@ -5607,7 +5711,7 @@ impl<P: Storage> SubscriberPeer<P> {
         let mut plain = false;
         let InterestSide { rows, .. } = &mut self.interests;
         for row in InterestSide::<P>::rows_mut(rows, keys).iter_mut() {
-            if !row.keeps_future() || !subscription_matches_interest(key, Some(&*row.keyexpr)) {
+            if !row.asks_for(key) {
                 continue;
             }
             if !row.aggregate {
@@ -5636,7 +5740,7 @@ impl<P: Storage> SubscriberPeer<P> {
         let mut plain = false;
         let InterestSide { rows, .. } = &mut self.interests;
         for row in InterestSide::<P>::rows_mut(rows, keys).iter_mut() {
-            if !row.keeps_future() || !subscription_matches_interest(key, Some(&*row.keyexpr)) {
+            if !row.asks_for(key) {
                 continue;
             }
             if !row.aggregate {
@@ -5680,6 +5784,13 @@ pub trait LocalSubscribers {
     /// subscriptions alone.
     #[cfg(feature = "storage-profile")]
     fn own_space(&self) -> Option<crate::wireexpr_resolve::OwnSpace<'_, Self::OwnPolicy>> {
+        None
+    }
+
+    /// The key ids every node of the deployment shares, which `Self::own_space` lends beside the
+    /// session's rows, without those rows.
+    #[cfg(all(feature = "shared-key-ids", feature = "storage-profile"))]
+    fn key_ids_beside(&self) -> Option<&crate::shared_key_ids::KeyIds> {
         None
     }
 
@@ -5729,11 +5840,6 @@ pub trait LocalSubscribers {
     fn keeps_interests(&self) -> bool {
         true
     }
-
-    /// Whether any subscription intersects `key`, whatever origin it accepts: the local half of
-    /// a matching criterion that counts as zenoh's session does.
-    #[cfg(feature = "shared-application-half")]
-    fn has_local_matching_any_origin(&self, key: &str) -> bool;
 
     /// Hand `deliver` the sink of each subscription whose pattern intersects `key` and whose
     /// origins admit a sample from the session itself (`local`) or from a peer, in the table's
@@ -5842,8 +5948,8 @@ pub struct PeerDelivery {
     /// The delivery may not allocate (the in-place receive path): a table whose match cache
     /// allocates a slot the first time it sees a key matches afresh instead.
     pub no_allocation: bool,
-    /// The link of the face the message came in on: a row of an application half that several
-    /// faces share hears it only when its links admit this one.
+    /// The link of the face the message came in on: a row of a table several faces share
+    /// hears it only when its links admit this one.
     pub face: FaceLink,
 }
 
@@ -5914,11 +6020,6 @@ impl<C, P: Storage, I: EntityIdSource> LocalSubscribers for SubscriberTable<C, P
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     fn keeps_interests(&self) -> bool {
         !self.drops_interests
-    }
-
-    #[cfg(feature = "shared-application-half")]
-    fn has_local_matching_any_origin(&self, key: &str) -> bool {
-        any_local_match_any_origin(&self.subscribers, key)
     }
 
     fn fire_matching<D: FnMut(Self::RowId, RowAccess<'_, Self::Sink>)>(
@@ -6009,8 +6110,7 @@ impl<C, P: Storage, I: EntityIdSource> SubscriberRegistry<C, P, I> {
     }
 
     /// The two halves apart: the application's `SubscriberTable<C, P>` and the peer's `SubscriberPeer<P>`, for a caller
-    /// that hands the second to a method of the first, as a session whose application half is
-    /// shared with other faces must.
+    /// that hands the second to a method of the first, as an answer to a peer must.
     pub fn split_mut(
         &mut self,
     ) -> (
@@ -6020,19 +6120,6 @@ impl<C, P: Storage, I: EntityIdSource> SubscriberRegistry<C, P, I> {
         (
             &mut self.table,
             crate::table_view::TableViewMut::new(&mut self.peer, &self.keys),
-        )
-    }
-
-    /// The two halves apart, to read ([`Self::split_mut`]).
-    pub fn split(
-        &self,
-    ) -> (
-        &SubscriberTable<C, P, I>,
-        crate::table_view::TableView<'_, SubscriberPeer<P>>,
-    ) {
-        (
-            &self.table,
-            crate::table_view::TableView::new(&self.peer, &self.keys),
         )
     }
 
@@ -6082,14 +6169,11 @@ impl<C, P: Storage, I: EntityIdSource> SubscriberRegistry<C, P, I> {
 
     /// [`SubscriberPeer::set_shared_key_ids`] for this registry's peer.
     #[cfg(feature = "shared-key-ids")]
-    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::SharedKeyIds) {
+    pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::KeyIds)
+    where
+        P: Storage<OwnHandle = crate::session_tables::Present>,
+    {
         self.peer.set_shared_key_ids(ids);
-    }
-
-    /// [`SubscriberPeer::clear_shared_key_ids`] for this registry's peer.
-    #[cfg(feature = "shared-key-ids")]
-    pub fn clear_shared_key_ids(&mut self) {
-        self.peer.clear_shared_key_ids();
     }
 
     /// [`SubscriberPeer::follow_link`] for this registry's peer.
@@ -6566,7 +6650,7 @@ mod tests {
             type LivelinessPresence = crate::session_tables::Present;
             type FilterPresence = crate::session_tables::Present;
             type GetPresence = crate::session_tables::Present;
-            type Told<K> = crate::session_tables::told::Untold<K>;
+            type Told = crate::session_tables::told::Untold;
             type GetLegs = crate::get_legs::OwedLegs<1, 2>;
             type Published<Row> = crate::session_tables::Unpublished;
         }
@@ -6607,7 +6691,7 @@ mod tests {
 
     /// A peer's push reaches a subscriber restricted to some links only through a face whose link
     /// the restriction names: the side hands the table the face it was told it is.
-    #[cfg(feature = "shared-application-half")]
+    #[cfg(feature = "link-sets")]
     #[test]
     fn a_peers_push_reaches_a_restricted_subscriber_only_through_a_named_face() {
         use crate::link_restriction::{FaceLink, LinkRestriction, LinkSlot, RowLinks};
@@ -8842,37 +8926,6 @@ mod tests {
         assert_eq!(registry.local_publish(&mut (), &sample.record()), 1);
     }
 
-    /// A criterion that counts as zenoh's session does sees a subscriber that hears peers alone,
-    /// and one of a publisher that admits no local destination still sees none. Red on
-    /// `PublisherCriterion::matches_local` asking `has_local_matching` whatever
-    /// `local_any_origin` says, or on `any_local_match_any_origin` keeping the origin gate.
-    #[cfg(all(feature = "shared-application-half", feature = "storage-profile"))]
-    #[test]
-    fn a_criterion_of_any_origin_counts_a_subscriber_that_hears_peers_alone() {
-        use crate::declare::subscriber::PublisherCriterion;
-        use crate::locality::Locality;
-        let mut table = SubscriberTable::<crate::sink::BoxedSink>::new();
-        table
-            .register_with_locality("home/temp", Locality::Remote, |_s| {})
-            .expect("no quota is stated on this table");
-        let pico = PublisherCriterion::new("home/*", Locality::Any).expect("a short key");
-        assert!(
-            !pico.matches_local(&table),
-            "the pico rule counts only subscribers that hear the session"
-        );
-        assert!(pico
-            .clone()
-            .with_local_any_origin(true)
-            .matches_local(&table));
-        let remote = PublisherCriterion::new("home/*", Locality::Remote)
-            .expect("a short key")
-            .with_local_any_origin(true);
-        assert!(
-            !remote.matches_local(&table),
-            "a publisher of remote destinations counts no subscriber of its own session"
-        );
-    }
-
     /// A criterion of a session that counts none of its own subscribers (its `local-subscriber`
     /// policy off) sees none of them, whatever the publisher's destination admits, and one that
     /// counts them, as a criterion does unless told otherwise, sees the subscriber that hears the
@@ -10359,10 +10412,8 @@ mod tests {
     fn set_own_zid_rejects_invalid_lengths() {
         // 0 bytes or 17 bytes are outside the zenoh-pico _Z_ID_LENGTH
         // wire-form range. The setter must reject without mutating
-        // state — a silent accept of length 0 would store an empty
-        // own_zid that matches every empty source_info.zid_prefix()
-        // (i.e. every absent or sentinel source_info) and break the
-        // cautious-default contract.
+        // state — a silent accept of length 0 would store an own_zid
+        // that names no node.
         let mut registry = SubscriberRegistry::new();
         assert!(!registry.set_own_zid(vec![]));
         assert!(registry.own_zid().is_none());
@@ -11944,7 +11995,7 @@ mod local_subscribers_tests {
     /// A row restricted to some links hears a peer's message only through a face of one of them,
     /// an answer the match memory kept for one face's message is not handed another face's, and
     /// the session's own publish, which comes through no link, reaches it.
-    #[cfg(feature = "shared-application-half")]
+    #[cfg(feature = "link-sets")]
     #[test]
     fn a_restricted_row_hears_a_peer_only_through_a_face_its_links_name() {
         use crate::link_restriction::{FaceLink, LinkRestriction, LinkSlot, RowLinks};
@@ -11992,7 +12043,7 @@ mod local_subscribers_tests {
     /// face its set does not name, while the faces it may be told to stay its set's. CONTROL: the
     /// same set with no rule hears that face's message not. Turned red by `row_reaches_asked`
     /// judging the face by `RowLinks::admits` again.
-    #[cfg(all(feature = "shared-application-half", feature = "entity-link-rules"))]
+    #[cfg(all(feature = "link-sets", feature = "entity-link-rules"))]
     #[test]
     fn a_subscriber_that_hears_every_link_hears_a_face_its_set_does_not_name() {
         use crate::link_restriction::{FaceLink, LinkRestriction, LinkRule, LinkSlot, RowLinks};
@@ -12032,7 +12083,7 @@ mod local_subscribers_tests {
     /// A peer's interest is answered with the subscriptions its face may be told of: one
     /// restricted to another link is left out of the answer.
     #[cfg(all(
-        feature = "shared-application-half",
+        feature = "link-sets",
         feature = "declare-subscriber",
         feature = "interest-answer"
     ))]

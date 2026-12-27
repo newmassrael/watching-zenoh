@@ -21,5 +21,7 @@
     <data id="handle" sce:type="optional&lt;uint64&gt;" sce:direction="in"/>
     <data id="detail" sce:type="optional&lt;string[255]&gt;" sce:direction="in"/>
     <data id="answer" sce:type="optional&lt;bytes[4096]&gt;" sce:direction="in"/>
+    <data id="timestamp_time" sce:type="optional&lt;uint64&gt;" sce:direction="in"/>
+    <data id="timestamp_id" sce:type="optional&lt;bytes[4096]&gt;" sce:direction="in"/>
   </datamodel>
 </scxml>

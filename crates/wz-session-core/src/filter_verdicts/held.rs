@@ -6,6 +6,7 @@
 //! the take writes on either side of its slot, beside a mark of the places that keep one, which a
 //! hold of the session's lock clears.
 
+use core::borrow::Borrow;
 use core::mem::{size_of, MaybeUninit};
 use core::ptr::{slice_from_raw_parts_mut, NonNull};
 
@@ -18,6 +19,7 @@ use crate::publish_options::SendAs;
 use crate::qos::{CongestionControl, Priority};
 use crate::sample::QosLevel;
 use crate::wire_id::ExprId;
+use crate::wire_key::MappedId;
 
 /// One row's put, as the take that kept it read it ([`HeldPuts::read`]): how it rides, and either
 /// the head it is written from and the faces it goes to, or what the session's groups are told its
@@ -57,7 +59,7 @@ impl Kept {
     #[inline(always)]
     pub unsafe fn named<'k>(&self) -> Option<NamedKey<'k>> {
         // SAFETY: the caller's contract.
-        NamedKey::by_head(unsafe { self.text() }, &self.head()?.0)
+        NamedKey::by_id(unsafe { self.text() }, MappedId::new(self.head()?.0.id())?)
     }
 
     /// The Put's head, as a link judged it, `None` for a put of the groups.
@@ -209,20 +211,48 @@ struct Slot<const WORDS: usize> {
 ///
 /// A slot is written the first time a put is kept in it, and at zero no mark is set and the word is
 /// even, so the block a session's open takes zeroed holds puts of which none is kept and the open
-/// writes none of them (`crate::bounded::left_empty`). Laid out as declared (`repr(C)`), the marks
-/// and the word first and the slots last, so the pages of the slots are not touched until a put is
-/// kept.
+/// writes none of them (`crate::bounded::left_empty`). The slots lie in the puts, or where `S`
+/// reaches them ([`Self::over`]): apart, they are no hole among the fields an open writes. Laid out
+/// as declared (`repr(C)`), the marks and the word first, so slots that lie here are not touched
+/// until a put is kept.
 #[repr(C)]
-pub struct HeldPuts<const WORDS: usize> {
+pub struct HeldPuts<const WORDS: usize, S = PutSlots<WORDS>> {
     /// The places whose slot keeps a put. A place is marked once its slot was written.
     kept: Places,
     /// Odd while a slot is written, and two more after each keep.
     turn: AtomicU32,
-    slots: [MaybeUninit<Slot<WORDS>>; FILTER_ROWS],
+    /// The places whose key the links name by no one id ([`Self::name_apart`]), read and written
+    /// under the session's lock alone.
+    apart: Places,
+    slots: S,
+}
+
+/// The slots of a session's prepared puts, one for each row of the write filters, none read before
+/// its place is marked ([`HeldPuts`]).
+#[repr(transparent)]
+pub struct PutSlots<const WORDS: usize>([MaybeUninit<Slot<WORDS>>; FILTER_ROWS]);
+
+// SAFETY: a slot's type allows any bytes, and none is read before a keep wrote it.
+unsafe impl<const WORDS: usize> ZeroEmpty for PutSlots<WORDS> {}
+
+/// Where the slots of prepared puts lie ([`HeldPuts`]): in the puts, or apart, where a session's
+/// block has them among its late rows.
+pub trait PutPlaces<const WORDS: usize>: Borrow<PutSlots<WORDS>> {
+    /// Whether the first row's slot is the last one: so where the slots lie apart, before rows an
+    /// open writes, and the first puts kept touch no page of their own.
+    const FROM_THE_END: bool;
+}
+
+impl<const WORDS: usize> PutPlaces<WORDS> for PutSlots<WORDS> {
+    const FROM_THE_END: bool = false;
+}
+
+impl<const WORDS: usize> PutPlaces<WORDS> for crate::placed::PlacedRef<PutSlots<WORDS>> {
+    const FROM_THE_END: bool = true;
 }
 
 // SAFETY: at zero no mark is set, so no slot is read, and the word is even, which is no keep under
-// way; a slot's type allows any bytes, and nothing of the puts is given back.
+// way; the slots are empty there too, and nothing of the puts is given back.
 unsafe impl<const WORDS: usize> ZeroEmpty for HeldPuts<WORDS> {}
 
 impl<const WORDS: usize> Default for HeldPuts<WORDS> {
@@ -232,18 +262,40 @@ impl<const WORDS: usize> Default for HeldPuts<WORDS> {
 }
 
 impl<const WORDS: usize> HeldPuts<WORDS> {
-    /// No put kept.
+    /// No put kept, over slots of its own.
     pub const fn new() -> Self {
+        // Zero and not left as they lie: the model checker reads what a word holds before the
+        // first store of it.
+        Self::over(PutSlots([const { MaybeUninit::zeroed() }; FILTER_ROWS]))
+    }
+}
+
+impl<const WORDS: usize, S> HeldPuts<WORDS, S> {
+    /// No put kept, over `slots`, which no other puts are kept in.
+    pub const fn over(slots: S) -> Self {
         Self {
             kept: Places::new(),
             turn: AtomicU32::new(0),
-            // Zero and not left as they lie: the model checker reads what a word holds before the
-            // first store of it.
-            slots: [const { MaybeUninit::zeroed() }; FILTER_ROWS],
+            apart: Places::new(),
+            slots,
         }
     }
+}
 
-    ///
+impl<const WORDS: usize, S: PutPlaces<WORDS>> HeldPuts<WORDS, S> {
+    /// The slot of the row at `at` of the filters, `None` past them.
+    #[inline(always)]
+    fn slot(&self, at: usize) -> Option<&MaybeUninit<Slot<WORDS>>> {
+        const LAST: usize = FILTER_ROWS.saturating_sub(1);
+        let PutSlots(slots) = self.slots.borrow();
+        // A place past the rows wraps past the slots.
+        slots.get(if S::FROM_THE_END {
+            LAST.wrapping_sub(at)
+        } else {
+            at
+        })
+    }
+
     /// # Safety
     /// As for [`Self::keep`].
     unsafe fn put(
@@ -256,7 +308,7 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
         reached: &FaceSlots<WORDS>,
     ) {
         let at = filter.place();
-        let Some(slot) = self.slots.get(at) else {
+        let Some(slot) = self.slot(at) else {
             return;
         };
         // SAFETY: the slot lies in the puts, aligned and theirs. It is words that are stored to
@@ -336,10 +388,27 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
         unsafe { self.put(filter, key, rides, mapping_id, 0, &FaceSlots::none(0)) };
     }
 
-    /// Forget every put kept: what a plan stands on, a row's way or its node, or a verdict moved.
-    /// Under the session's lock, before it is let go of.
+    /// Forget every put kept, and every key said to be named apart ([`Self::name_apart`]): what a
+    /// plan stands on, a row's way or its node, or a verdict moved. Under the session's lock, before
+    /// it is let go of.
     pub fn forget_all(&self) {
         self.kept.clear();
+        self.apart.clear();
+    }
+
+    /// Say that the links the puts of the row `filter` names go to name its key by no one id, so no
+    /// put of it is kept until every one is forgotten: how a link names a key stands for as long as
+    /// the link does, so the next put need not ask each of them again. Not for a link that was not
+    /// asked, or owes its peer the key's declaration, which the next put finds otherwise. Under the
+    /// session's lock.
+    pub fn name_apart(&self, filter: WriteFilterHandle) {
+        self.apart.set(filter.place(), true, Ordering::Relaxed);
+    }
+
+    /// Whether the key of the row `filter` names is said to be named apart
+    /// ([`Self::name_apart`]). Under the session's lock.
+    pub fn named_apart(&self, filter: WriteFilterHandle) -> bool {
+        self.apart.contains(filter.place(), Ordering::Relaxed)
     }
 
     /// Whether a put may be kept for the row `filter` names: a row whose place is not marked keeps
@@ -370,7 +439,7 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
         }
         // SAFETY: the place was marked with release after every word of its slot was stored, and
         // read marked with acquire, so each word loaded below was stored once at least.
-        let slot = unsafe { self.slots.get(at)?.assume_init_ref() };
+        let slot = unsafe { self.slot(at)?.assume_init_ref() };
         let key = slot.key.load(Ordering::Relaxed);
         let key_len = slot.key_len.load(Ordering::Relaxed);
         let head = slot.head.load();
@@ -463,7 +532,7 @@ mod tests {
         keep(7, &[0, 64 + 3]);
         let (put, to) = read(row).expect("the put kept");
         assert_eq!(named(&put).text(), key);
-        assert!(head(7).0.names(named(&put).wire()), "named by the head");
+        assert_eq!(named(&put).wire().id(), 7, "named by the head");
         assert_eq!((put.head(), put.send()), (Some(head(7)), SEND));
         assert!(to == reached(5, &[0, 64 + 3]));
         assert!(
@@ -564,6 +633,24 @@ mod tests {
         assert!(!puts.marked(row), "forgotten");
     }
 
+    /// A key said to be named apart is until every put is forgotten, and no other row's is; it marks
+    /// no put as kept. Turned red by a forget that leaves it said (`HeldPuts::forget_all`), which
+    /// would keep no put of the row again.
+    #[test]
+    fn a_key_named_apart_is_until_every_put_is_forgotten() {
+        let puts = HeldPuts::<WORDS>::new();
+        let row = handle(3);
+        let other = NonZeroU32::new(3 << 16 | 2)
+            .and_then(WriteFilterHandle::from_bits)
+            .expect("an index of two");
+        assert!(!puts.named_apart(row), "nothing said yet");
+        puts.name_apart(row);
+        assert!(puts.named_apart(row) && !puts.named_apart(other));
+        assert!(!puts.marked(row), "no put is kept by it");
+        puts.forget_all();
+        assert!(!puts.named_apart(row), "forgotten");
+    }
+
     /// A slot of a set of one word is seven words, no more than its parts and no padding, on a
     /// target of 64-bit words: a session reserves one for each filter it may declare, whether or
     /// not a put is ever kept there. Turned red by a fact given a word of its own that the slot's
@@ -573,6 +660,36 @@ mod tests {
     fn a_slot_of_one_word_of_faces_is_seven_words() {
         assert_eq!(size_of::<Slot<1>>(), 56);
         assert_eq!(size_of::<Slot<2>>(), 56 + 8, "a word a word");
+    }
+
+    /// Puts over slots that lie apart are kept there and read back as those over their own are, and
+    /// take no byte for them but the handle they are reached by; the first row's slot is the last.
+    /// Turned red by a keep or a read of slots other than the ones the puts were made over
+    /// (`HeldPuts::over`), or by slots that lie apart from their start (`PutPlaces`).
+    #[test]
+    fn puts_over_slots_apart_are_kept_there() {
+        use crate::placed::PlacedRef;
+        type Apart = HeldPuts<WORDS, PlacedRef<PutSlots<WORDS>>>;
+        let slots = PutSlots([const { MaybeUninit::zeroed() }; FILTER_ROWS]);
+        // SAFETY: the slots stand in this frame past every read of them, and nothing borrows them
+        // mutably.
+        let at = unsafe { PlacedRef::of_place(NonNull::from(&slots)) };
+        let puts = Apart::over(at);
+        let row = handle(3);
+        assert!(!puts.marked(row));
+        // SAFETY: one thread keeps, one put at a time, and the key outlives every read.
+        unsafe { puts.keep(row, "demo/apart", head(7), SEND, false, &reached(1, &[0])) };
+        let (kept, _) = puts.read(row, false).expect("the put kept is read");
+        // SAFETY: the key is a constant.
+        assert_eq!(unsafe { kept.text() }, "demo/apart");
+        let PutSlots(written) = &slots;
+        // SAFETY: the keep above wrote the slot of its row whole.
+        let slot = unsafe { written[FILTER_ROWS - 1 - row.place()].assume_init_ref() };
+        assert_eq!(slot.key_len.load(Ordering::Relaxed), "demo/apart".len());
+        assert_eq!(
+            size_of::<Apart>() + size_of::<PutSlots<WORDS>>(),
+            size_of::<HeldPuts<WORDS>>() + size_of::<usize>()
+        );
     }
 
     /// Puts at a place of zero bytes, written by nothing, hold none and keep one as those made do,
@@ -606,6 +723,7 @@ mod tests {
         let slots = core::mem::offset_of!(Puts, slots);
         assert!(core::mem::offset_of!(Puts, kept) < slots);
         assert!(core::mem::offset_of!(Puts, turn) < slots);
+        assert!(core::mem::offset_of!(Puts, apart) < slots);
         let end = slots + size_of::<[MaybeUninit<Slot<WORDS>>; FILTER_ROWS]>();
         assert!(size_of::<Puts>() - end < core::mem::align_of::<Puts>());
     }
@@ -764,8 +882,8 @@ mod tests {
         /// One put, made as a door makes one: whether it reached the face of the peer that
         /// subscribed late, and whether it was sent as it was kept.
         fn put(puts: &HeldPuts<1>, session: &Mutex<bool>) -> (bool, bool) {
-            if let Some(kept) = puts.read(handle(3), false) {
-                return (kept.reached().contains(LATE), true);
+            if let Some((_, reached)) = puts.read(handle(3), false) {
+                return (reached.contains(LATE), true);
             }
             let subscribed = session.lock();
             let mut faces = FaceSlots::none(1);

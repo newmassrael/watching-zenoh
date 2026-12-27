@@ -107,8 +107,7 @@ pub type Mutex<T> = wz_host_sync::in_place::Mutex<T>;
 /// The cell a session's entropy source lies in, behind handles counted as `N` counts
 /// ([`LockKind::hold_entropy`]).
 #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
-pub type EntropyCell<N> =
-    crate::link_cells::CellRc<<N as crate::session_runtime::EntropyCount>::Held, N>;
+pub type EntropyCell<N> = crate::link_cells::CellRc<crate::session_runtime::Drawer, N>;
 
 /// How a [`CoopRuntime`](crate::CoopRuntime) locks the values it lends a session
 /// (`Runtime::Mutex`): the profile's own lock ([`Shared`]), or none, where one lock of the
@@ -125,6 +124,11 @@ pub trait LockKind: 'static {
     /// Whether every send of a session of this kind ends in the call that makes it
     /// (`SessionRuntime::SENDS_END_IN_CALL`).
     const SENDS_END_IN_CALL: bool = false;
+
+    /// Whether one hold covers a send of a session of this kind whole
+    /// (`SessionRuntime::SENDS_UNDER_ONE_HOLD`): a kind whose values have no lock of their own,
+    /// reached under the one their engine holds around the send.
+    const SENDS_UNDER_ONE_HOLD: bool = false;
 
     /// Whether a session of this kind is handed a key expression's message to go in the frame of
     /// the one made on it (`SessionRuntime::KEYS_GO_BESIDE`).
@@ -181,8 +185,7 @@ pub trait LockKind: 'static {
     /// port several links read from): for one task, or across threads where several threads
     /// drive the faces. Its table flag is [`Self::Flag`].
     #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
-    type SharedCount: crate::link_cells::CountKind<Flag = Self::Flag>
-        + crate::session_runtime::EntropyCount;
+    type SharedCount: crate::link_cells::CountKind<Flag = Self::Flag>;
 
     /// The session's entropy source, `source`, behind the first handle of [`Self::SharedCount`],
     /// held as the kind holds the values it lends, or the bytes of the cell the heap refused,
@@ -280,8 +283,7 @@ pub trait Holders: 'static {
 
     /// [`LockKind::SharedCount`].
     #[cfg(not(feature = "session-slot"))]
-    type SharedCount: crate::link_cells::CountKind<Flag = Self::Flag>
-        + crate::session_runtime::EntropyCount;
+    type SharedCount: crate::link_cells::CountKind<Flag = Self::Flag>;
 
     /// [`LockKind::hold_entropy`] of a [`Confined`] kind whose owner is `O`.
     #[cfg(not(feature = "session-slot"))]
@@ -648,6 +650,11 @@ unsafe impl wz_host_sync::NotedRawMutex for UnnestedFlag {
     }
 
     #[inline]
+    fn leave_held(&self, _notes: u8) -> bool {
+        false
+    }
+
+    #[inline]
     unsafe fn unlock_noted(&self) -> u8 {
         // SAFETY: the caller holds the flag (the trait's contract).
         unsafe { self.0.unlock() };
@@ -836,6 +843,7 @@ pub struct Confined<O: ConfinedOwner>(PhantomData<fn() -> O>);
 impl<O: ConfinedOwner> LockKind for Confined<O> {
     const LINKS_WAIT_FOR_ROOM: bool = O::LINKS_WAIT_FOR_ROOM;
     const SENDS_END_IN_CALL: bool = O::SENDS_END_IN_CALL;
+    const SENDS_UNDER_ONE_HOLD: bool = true;
     const KEYS_GO_BESIDE: bool = O::KEYS_GO_BESIDE;
 
     type Mutex<T>
@@ -940,6 +948,7 @@ pub struct LinksLent<K: LockKind>(PhantomData<fn() -> K>);
 impl<K: LockKind> LockKind for LinksLent<K> {
     const LINKS_WAIT_FOR_ROOM: bool = K::LINKS_WAIT_FOR_ROOM;
     const SENDS_END_IN_CALL: bool = K::SENDS_END_IN_CALL;
+    const SENDS_UNDER_ONE_HOLD: bool = K::SENDS_UNDER_ONE_HOLD;
     const KEYS_GO_BESIDE: bool = K::KEYS_GO_BESIDE;
 
     type Mutex<T>
@@ -1048,6 +1057,7 @@ pub struct LinksPiped<K: LockKind>(PhantomData<fn() -> K>);
 impl<K: LockKind> LockKind for LinksPiped<K> {
     const LINKS_WAIT_FOR_ROOM: bool = K::LINKS_WAIT_FOR_ROOM;
     const SENDS_END_IN_CALL: bool = K::SENDS_END_IN_CALL;
+    const SENDS_UNDER_ONE_HOLD: bool = K::SENDS_UNDER_ONE_HOLD;
     const KEYS_GO_BESIDE: bool = K::KEYS_GO_BESIDE;
 
     type Mutex<T>
@@ -1295,6 +1305,15 @@ impl<K: LockKind, T: Send + 'static> PlaceLock<K, T> {
         (PlaceHold { hold, _rank: rank }, notes)
     }
 
+    /// [`Self::hold_place_noted`] within `wait_ns` of waiting: `None` once that time ran out with
+    /// another thread holding the place, the notes left to it that thread's still.
+    #[inline]
+    pub fn hold_place_noted_for(&self, wait_ns: u64) -> Option<(PlaceHold<'_, K, T>, u8)> {
+        let rank = place_waited::<K, _>(&self.place);
+        let (hold, notes) = self.place.try_lock_noted_for(wait_ns)?;
+        Some((PlaceHold { hold, _rank: rank }, notes))
+    }
+
     /// Leave `notes` to the place's holder ([`wz_host_sync::NotedRawMutex::leave`]), waiting for
     /// nothing: `None` while one holds it, whose let go is handed them ([`PlaceHold::let_go_noted`]);
     /// the place, held by this leave, where none did, the notes the caller's to make.
@@ -1303,6 +1322,13 @@ impl<K: LockKind, T: Send + 'static> PlaceLock<K, T> {
         let hold = self.place.leave(notes)?;
         let rank = place_tried::<K, _>(&self.place);
         Some(PlaceHold { hold, _rank: rank })
+    }
+
+    /// Leave `notes` to the place's holder where one has it, the place never held by this call
+    /// ([`wz_host_sync::NotedRawMutex::leave_held`]): whether one had it.
+    #[inline]
+    pub fn leave_held(&self, notes: u8) -> bool {
+        self.place.leave_held(notes)
     }
 
     /// The hold `rank` marks, kept without its guard ([`PlaceHold::keep`]), as one again.
@@ -1809,7 +1835,8 @@ impl Drop for RankHeld {
 }
 
 /// The mark of a wait on a face's place of kind `K` ([`HoldRank::SendPlace`]): none for a place
-/// whose take never waits ([`FacePlace::WAITS`]).
+/// whose take never waits ([`FacePlace::WAITS`]). A debug build fails at once, before the wait, the
+/// thread that holds the place already: it would wait on itself.
 #[cfg(all(
     feature = "session-unicast",
     any(feature = "alloc", feature = "session-slot")
@@ -1817,6 +1844,11 @@ impl Drop for RankHeld {
 #[inline(always)]
 fn place_waited<K: LockKind, T: ?Sized>(place: &T) -> RankHeld {
     if <K::PlaceLock as wz_host_sync::RawMutex>::WAITS {
+        #[cfg(all(debug_assertions, feature = "std"))]
+        assert!(
+            !crate::lockset::holds(core::ptr::from_ref(place).cast::<u8>() as usize),
+            "a face's place is waited on by the thread that holds it"
+        );
         RankHeld::waited_on(HoldRank::SendPlace, place)
     } else {
         RankHeld::none()
@@ -2460,6 +2492,34 @@ mod face_place_tests {
     use wz_session_core::transport_place::TransportPlace;
 
     type Place = FacePlace<Confined<TestOwner>, u32>;
+
+    /// A debug build fails the wait of a thread on a face's place it holds, before the wait, and
+    /// the place is free once the hold unwound; a try inside the hold finds it held. The CONTROL is
+    /// a wait on another place inside the same hold. Turned red by a wait that goes on to the lock,
+    /// where the thread waits on itself for ever (`place_waited`).
+    #[cfg(all(any(unix, windows), debug_assertions, feature = "std"))]
+    #[test]
+    fn a_debug_build_fails_a_wait_on_a_place_its_own_thread_holds() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        extern crate std;
+        let place = FacePlace::<super::Shared, u32>::empty();
+        let other = FacePlace::<super::Shared, u32>::empty();
+        place.hold(1);
+        other.hold(2);
+        let inside = catch_unwind(AssertUnwindSafe(|| {
+            place.lend(|_| {
+                assert_eq!(place.try_lend(|value| *value), Lend::Held);
+                assert_eq!(other.lend(|value| *value), Some(2), "CONTROL");
+                place.lend(|value| *value)
+            })
+        }));
+        let why = inside.expect_err("the wait fails");
+        assert_eq!(
+            why.downcast_ref::<&str>().copied(),
+            Some("a face's place is waited on by the thread that holds it")
+        );
+        assert_eq!(place.lend(|value| *value), Some(1), "free once unwound");
+    }
 
     /// A face whose lend can wait is tried, and not waited on, while the calling thread holds a
     /// mark that bars a wait on a face, one nested in another as well; a kind whose lend never

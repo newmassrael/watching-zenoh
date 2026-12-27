@@ -443,7 +443,7 @@ fn crate_dir(path: &str) -> &str {
 /// The gate's run over the tree.
 pub fn run(corpus: &Corpus) -> Result<Report, Fatal> {
     let mut rust: Vec<(String, String)> = Vec::new();
-    for (path, entry) in corpus.entries() {
+    for (path, entry) in corpus.entries_in(&["crates/**/*.rs"]) {
         if !entry.is_blob() || !crate_rust_source(path) {
             continue;
         }
@@ -487,7 +487,7 @@ pub fn run(corpus: &Corpus) -> Result<Report, Fatal> {
         };
         let prefix = format!("crates/{directory}/");
         let mut sources = Vec::new();
-        for (path, entry) in corpus.entries() {
+        for (path, entry) in corpus.entries_in(&[format!("{prefix}**")]) {
             if !entry.is_blob() || !path.starts_with(&prefix) {
                 continue;
             }

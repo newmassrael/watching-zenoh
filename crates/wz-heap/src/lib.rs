@@ -17,11 +17,14 @@
 //! no heap and answers no block.
 //!
 //! Beside the pair lies the one form every pool of fixed blocks takes ([`chunks`]), and the
-//! account of a block whose pages are committed as its tables first reach them (`late_commit`,
-//! `commit-rows`), which a table of chunks commits by. And the one good-fit allocator over a
+//! account of a block whose pages are committed as its owner first reaches them ([`late_commit`]),
+//! which a table of chunks may commit by (`commit-rows`). And the one good-fit allocator over a
 //! span ([`tlsf`]), whose blocks are of any size the span holds.
 
 #![no_std]
+
+#[cfg(test)]
+use wz_test_panics as _;
 
 #[cfg(feature = "heap")]
 extern crate alloc;
@@ -31,7 +34,6 @@ extern crate std;
 mod atomic;
 mod block;
 pub mod chunks;
-#[cfg(feature = "commit-rows")]
 pub mod late_commit;
 pub mod tlsf;
 

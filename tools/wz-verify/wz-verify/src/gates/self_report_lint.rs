@@ -23,14 +23,14 @@
 //! 2. A file that is not UTF-8 is read with its invalid bytes replaced, where the script stops on
 //!    a `UnicodeDecodeError`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Origin, Reads, Report};
+use crate::gate::{Context, Found, Gate, Moved, Origin, Reads, Report};
 use crate::pylib::test_sources;
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
@@ -111,6 +111,45 @@ fn sources(corpus: &Corpus) -> Result<Vec<String>, String> {
         );
     }
     Ok(out)
+}
+
+/// The path of this file, whose baseline every file of the population is held to.
+const OWN: &str = "tools/wz-verify/wz-verify/src/gates/self_report_lint.rs";
+
+/// What the moved files say against `baseline`, whose rows of other files are not asked. Every
+/// file where the baseline itself moved.
+fn changed(
+    corpus: &Corpus,
+    moved: &Moved,
+    baseline: &[(&str, usize)],
+) -> Result<Vec<Found>, String> {
+    let all = moved.paths.contains(OWN);
+    // A row names a file by the path it had before a merge of tests, and one that is gone too.
+    let named: BTreeSet<String> = moved
+        .paths
+        .iter()
+        .map(|path| test_sources::canonical(path))
+        .collect();
+    let mut files = Vec::new();
+    for path in sources(corpus)? {
+        if !(all || moved.paths.contains(&path)) {
+            continue;
+        }
+        if let Some(text) = corpus.text(&path).map_err(|e| format!("{path}: {e}"))? {
+            files.push((path, text));
+        }
+    }
+    let rows: Vec<(&str, usize)> = baseline
+        .iter()
+        .filter(|(key, _)| {
+            all || key
+                .split_once("::")
+                .is_some_and(|(file, _)| named.contains(file))
+        })
+        .copied()
+        .collect();
+    let found = walk(&files, &rows).findings;
+    Ok(found.into_iter().map(Found::at_line).collect())
 }
 
 /// One phrase's matcher.
@@ -322,6 +361,14 @@ impl Gate for SelfReport {
         &[]
     }
 
+    fn change(&self, tree: &Corpus, moved: &Moved) -> Option<Result<Vec<Found>, String>> {
+        let asked = moved
+            .paths
+            .iter()
+            .any(|path| path == OWN || (path.starts_with("crates/") && path.ends_with(".rs")));
+        asked.then(|| changed(tree, moved, &BASELINE))
+    }
+
     /// The script reads no argument: every argv is the check.
     fn main(&self, cx: &Context, _argv: &[String]) -> Report {
         self.check(cx)
@@ -355,7 +402,8 @@ impl Gate for SelfReport {
 
 #[cfg(test)]
 mod tests {
-    use super::{blocks, judge, sources, walk};
+    use super::{blocks, changed, judge, sources, walk, GATE, OWN};
+    use crate::gate::Moved;
     use wz_corpus::Corpus;
 
     #[test]
@@ -451,5 +499,36 @@ mod tests {
         let found = walk(&tree, &[("crates/a/tests/x.rs::TODO", 1)]);
         assert!(found.findings.is_empty());
         assert_eq!(blocks(&["// a", "/* b", "x", "* c"]).len(), 2);
+    }
+
+    #[test]
+    fn self_report_answers_a_change_for_its_files_and_the_rows_that_name_them() {
+        let undone = "// TODO x\n";
+        let tree = Corpus::in_memory([
+            ("crates/a/src/lib.rs", undone),
+            ("crates/b/src/lib.rs", undone),
+            ("crates/a/tests/it/files/x.rs", undone),
+        ]);
+        let rows = [
+            ("crates/a/tests/x.rs::TODO", 1),
+            ("crates/c/src/lib.rs::TODO", 1),
+        ];
+        let said = |paths: &[&str]| -> Vec<String> {
+            changed(&tree, &Moved::of(paths), &rows)
+                .unwrap()
+                .into_iter()
+                .map(|found| found.key)
+                .collect()
+        };
+        // Red if a file that did not move is answered for, or a line is part of the key.
+        let found = said(&["crates/a/src/lib.rs"]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].starts_with("crates/a/src/lib.rs: comment block asserts"));
+        // Red if a merged test is not read by its row, or a row outlives its file.
+        assert_eq!(said(&["crates/a/tests/it/files/x.rs"]), [""; 0]);
+        assert_eq!(said(&["crates/c/src/lib.rs"]).len(), 1);
+        // The baseline itself moved: every file is asked.
+        assert_eq!(said(&[OWN]).len(), 3);
+        assert!(GATE.change(&tree, &Moved::of(&["docs/a.md"])).is_none());
     }
 }

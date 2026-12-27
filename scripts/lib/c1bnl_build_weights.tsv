@@ -1,3 +1,7 @@
+# READ BY NOTHING. Layer C1bnl's shards are dealt by the layer's record of times
+# (deploy/test-sets/times, scripts/lib/nondefault_legs.py), so a new leg writes no row here. The file is
+# kept only so that a branch that holds a row of it still merges, and goes once those have landed.
+#
 # The build of each build key of Layer C1bnl in seconds (`nondefault-tests-gate.sh --plan`, the
 # `key` lines): with its legs' rows in `c1bnl_leg_weights.tsv`, the weight `nondefault_legs.py`
 # deals the keys to the hosted C1bnl shards by. A row is `<key name> <seconds> <key id>`: the name
@@ -59,12 +63,11 @@ wz-capi-c:fbcb5121 8
 wz-capi-c:publisher::congestion_tests:::dcea5959 21 wz-capi-c:bf78413e
 wz-capi-c:serde::tests:::7a87c73a 48 wz-capi-c:7d47c63a
 wz-capi-c:session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key:abcec67a 34 wz-capi-c:ab978553
-wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:fc9fb076 35 wz-capi-c:8b4d9fd5
 wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 32 wz-capi-c:0bae02d2
 wz-capi-c:session::coop_engine::tests::get_shm_value:::b4862d8f 69 wz-capi-c:2e002883
 wz-capi-c:session::coop_engine::tests::one_transport:::593af7da 22 wz-capi-c:3f3a1f34
 wz-capi-c:session::coop_engine::tests::puts::a_hub_told_not_to_gossip_introduces_no_one:c42e6fc7 38 wz-capi-c:c9fd47d2
-wz-capi-c:session::coop_engine::tests::stated_links::a_router_session_carries_a_call_that_states_links_or_a_target:455fe3e1 40 wz-capi-c:fececa9f
+wz-capi-c:session::coop_engine::tests::stated_links::a_router_session_refuses_a_stated_set_of_links_and_carries_a_target:455fe3e1 40 wz-capi-c:fececa9f
 wz-capi-c:session::coop_engine::tests::tokens::a_clients_liveliness_get_is_answered_by_its_peer_only_under_the_policy:bc14d86a 42 wz-capi-c:c471e0ef
 wz-capi-c:sim_world:::8c5de7a0 35 wz-capi-c:435f313b
 wz-capi-c:time_base:0a17fd74 46 wz-capi-c:cba372aa
@@ -331,6 +334,7 @@ wz-capi-coop:scout::tests:::9cdf9a9d 37 wz-capi-coop:221e91ea
 wz-capi-coop:scout_answer:8b2bc525 51 wz-capi-coop:1b1e3ad0
 wz-capi-coop:searches:::ef0eca03 45 wz-capi-coop:af621d40
 wz-capi-coop:tests:::3190dcc0 63 wz-capi-coop:cc71fda1
+wz-capi-coop:tests:::44e96b1d 28 wz-capi-coop:2eac3b80
 wz-capi-coop:tests::a_read_task_starts_with_the_attributes:a4cc6a35 17 wz-capi-coop:52a1442a
 wz-capi-coop:tests::a_session_built_without_the_push_refuses_each_publish_by_name:e71b3f34 37 wz-capi-coop:9ea9ddfa
 wz-capi-coop:tests::access_rules:::d913e1c5 36 wz-capi-coop:f78421a7
@@ -509,7 +513,6 @@ wz-capi-coop:tests::south_bound:::fe17ec2e 62 wz-capi-coop:9a1badb0
 wz-capi-coop:tests::sync_timeout:::5576e5dd 35 wz-capi-coop:d5d51b52
 wz-capi-coop:tests::timestamps::a_bare_put_received_is_stamped_where_the_sessions_role_stamps:9015caf0 15 wz-capi-coop:2bb647a5
 wz-capi-coop:tests::told_at_once:::34d2097d 42 wz-capi-coop:0508085f
-wz-capi-coop:tests::told_at_once:::44e96b1d 28 wz-capi-coop:2eac3b80
 wz-capi-coop:tests::traffic_rules:::9184561c 45 wz-capi-coop:bf9812af
 wz-capi-coop:tests::transmit_hold:::706d3397 31 wz-capi-coop:12132afe
 wz-capi-coop:tests::transport_mode:::5a689b87 38 wz-capi-coop:3dd5c8b8
@@ -523,20 +526,6 @@ wz-capi-coop:tests::walk_lookup::a_group_passed_over_at_the_open_leaves_the_look
 wz-capi-coop:tests::walk_lookup::a_port_passed_over_at_the_open_leaves_the_look_to_open:201e91e7 23 wz-capi-coop:cfc0c69d
 wz-capi-coop:tls::mbedtls::tests::a_pre_shared_key_the_material_holds_fits_the_channels_buffers:71cd7497 21 wz-capi-coop:9005f861
 wz-capi-coop:tls::tests:::b3d6faca 39 wz-capi-coop:4f557e22
-wz-capi-core:*:262a6fb0 56 wz-capi-core:4c84d218
-wz-capi-core:0246deb8 26
-wz-capi-core:47698830 29
-wz-capi-core:71fb0e11 26
-wz-capi-core:773670bd 35
-wz-capi-core:9dc0f183 33
-wz-capi-core:b10f2e62 18
-wz-capi-core:drive:::67d9b8f3 55 wz-capi-core:511af954
-wz-capi-core:drive::multicast_face_tests:::a128c2a0 58 wz-capi-core:1b07ee88
-wz-capi-core:drive::router_node:::896e84c3 55 wz-capi-core:c0faa221
-wz-capi-core:faces:::1396b1d4 26 wz-capi-core:59a68b84
-wz-capi-core:faces::declared_key_put_tests:::ae7c9025 51 wz-capi-core:8abefe35
-wz-capi-core:faces::face_reception_tests:::e5734ccf 51 wz-capi-core:30903654
-wz-capi-core:faces::shm_owner_release_tests:::9834b8ee 38 wz-capi-core:18042aea
 wz-capi-pico:*:09c7a5f1 34 wz-capi-pico:49c3d4d5
 wz-capi-pico:*:1261f942 38 wz-capi-pico:445fa6f8
 wz-capi-pico:*:13415961 29 wz-capi-pico:4794a531
@@ -1080,13 +1069,8 @@ wz-runtime-tokio:ce6f6a2f 25
 wz-runtime-tokio:d5444f7e 15
 wz-runtime-tokio:f8d7dc85 27
 wz-runtime-tokio:face_pump::tests:::02dad6f1 66 wz-runtime-tokio:1518e00e
-wz-runtime-tokio:lifecycle_seal:::feee384c 39 wz-runtime-tokio:5f4757e9
 wz-runtime-tokio:multicast_glue:4c31cf14 51 wz-runtime-tokio:05ba8304
 wz-runtime-tokio:runtime_pool::span_tests:::3e4dcdcf 53 wz-runtime-tokio:4bf74d27
-wz-runtime-tokio:session::tests::a_declaration_event_names_the_peer_that_was_connected_when_it_arrived:bf7e82aa 36 wz-runtime-tokio:f8d7dc85
-wz-runtime-tokio:session::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_sessions_policy_says:4333c5fb 51 wz-runtime-tokio:e8b78544
-wz-runtime-tokio:session::tests::a_stable_declarations_wait_on_program_time_ends_only_when_that_time_passes:af7d6dfc 16 wz-runtime-tokio:d5444f7e
-wz-runtime-tokio:session::tests::the_faces_over_one_half_open_its_routing_spans_once:263e6a7e 60 wz-runtime-tokio:11a5be8a
 wz-runtime-tokio:zenoh_config_runtime_tests:::f1f88273 40 wz-runtime-tokio:4f60a7a1
 wz-session-control:*:ffffffff 8 wz-session-control:18fc5fc4
 wz-session-control:change::tests:::643275c1 8 wz-session-control:56aea337
@@ -1414,14 +1398,11 @@ zenoh:api::session::coop_engine::tests::handshake:::908a7560 46 zenoh:011e47a7
 zenoh:api::session::coop_engine::tests::plugins:::9739ad13 54 zenoh:0691537c
 zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 59 zenoh:6cda65e2
 zenoh:api::session::tests:::393d45d5 47 zenoh:e4d34a3b
-zenoh:api::session::tests::a_session_for_a_driver_is_refused_by_name_on_the_tokio_engine:e012083e 71 zenoh:4d9c0a36
 zenoh:api::session::tests::admin_bytes:::3057e504 53 zenoh:825cf0a2
-zenoh:api::time_base::tests:::0a17fd74 50 zenoh:cc4e9841
 zenoh:e4d34a3b 52
 zenoh:f7743964 53
 zenoh:fe07958a 31
 zenoh:files:::9c18b97a 49 zenoh:3750bfed
-zenoh:files::spans:::04183806 44 zenoh:b7c5abcb
 zenoh:files::spans:::e90a09c9 63 zenoh:1d67e508
 zenoh:links:::2043d774 57 zenoh:543d799a
 zenoh:links:::cb9002a0 72 zenoh:f7743964

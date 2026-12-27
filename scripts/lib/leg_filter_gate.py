@@ -55,7 +55,7 @@ computes, or whose package no workspace of the tree reads, is read without them 
 
 A test behind a non-default feature runs only where a leg turns the feature on, and one that landed
 with no such leg was named first by the night's census, which builds every package twice
-(`nondefault-tests-census.sh --census`). The other direction of the same reading builds nothing: of
+(`nondefault-tests-census.sh`). The other direction of the same reading builds nothing: of
 each package of the legs' workspace, every test the sources spell in the library, the binaries and
 the test targets is one a leg of the table or a call of `run-ci.sh` selects in a build that meets its
 needs, and is not one that leg hands off, or is a row of the census's `SKIPS`. A test the census
@@ -132,9 +132,9 @@ RUNCI = "scripts/run-ci.sh"
 LEGS_TABLE = row_table.LEGS_TABLE
 #: The census's script, whose `SKIPS` names each test no leg of the table is to run, with why.
 CENSUS = "scripts/lib/nondefault-tests-gate.sh"
-#: The script that builds each package with every feature on, whose `excluded` names those it cannot,
-#: and so those the census does not list.
-FEATURES = "scripts/lib/nondefault-features-gate.sh"
+#: The script that names the packages the census lists, whose `excluded` are those no build with every
+#: feature on is made of, and so those the census does not list.
+FEATURES = "scripts/lib/nondefault-members.sh"
 BX_TOML = "bx.toml"
 #: The tables a lane's feature lists are written in, which `_runci_forms_into` and `_runci_form_of` read.
 FORM_TABLES = ("scripts/lib/lane_forms.toml", "scripts/lib/lane_forms_derived.toml")

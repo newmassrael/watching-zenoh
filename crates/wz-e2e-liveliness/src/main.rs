@@ -4,6 +4,9 @@
 //! Hears a foreign zenoh-pico `z_liveliness` declare its token: one liveliness subscriber whose
 //! callback logs each token that comes alive (PUT) and each that goes (DELETE).
 
+#[cfg(test)]
+use wz_test_panics as _;
+
 use std::io;
 use std::process::ExitCode;
 

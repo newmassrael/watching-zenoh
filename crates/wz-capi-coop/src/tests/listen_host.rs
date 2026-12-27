@@ -1966,7 +1966,10 @@ fn puts_heard_while_a_subscriber_churns(readers: usize) -> Churned {
     let stop = AtomicBool::new(false);
     let churning = AtomicBool::new(true);
     let hands = || listener.takes.record_hands[RecordKind::Push as usize].load(Ordering::SeqCst);
-    let aparts = || listener.takes.pushes_without_the_session();
+    let aparts = || {
+        listener.takes.repeats.load(Ordering::SeqCst)
+            - listener.takes.keys_named.load(Ordering::SeqCst)
+    };
     let (mut pushes, mut apart) = (0, 0);
     std::thread::scope(|scope| {
         for _ in 0..readers {
@@ -2053,7 +2056,7 @@ fn puts_heard_while_a_subscriber_churns(readers: usize) -> Churned {
 
 /// Two program threads read a listener's two client links at once while a subscriber on the key
 /// the clients put on is declared and undeclared over and over, each Push handed with nothing of
-/// the session held (`pinned`'s `hand_push_apart`) over the rows its tables tell
+/// the session held (`Session::name_repeat`) over the rows its tables tell
 /// (`published`): every put is heard once and in each peer's order by the steady subscriber, and
 /// no churned subscriber's call begins after its undeclaration returned. The session's lock is not
 /// handed from Push to Push: a link's Pushes after the first that keeps what they are read by are
@@ -2390,7 +2393,7 @@ fn two_peers_puts_heard_a_second() {
 /// Where the faces go to the pool's owners (`owners`), the puts two peers flood a listener with
 /// take the session's lock at most once a put, for its dispatch where the face's turn hands the
 /// Push to its subscribers under the session's lock (zenoh-pico takes its session's mutex to hand a
-/// sample on, upstream reads its tables) and not apart from it (`pinned`'s `hand_push_apart`),
+/// sample on, upstream reads its tables) and not apart from it (`repeats`),
 /// and at no site of the read's own once a put: the reader's seat
 /// waits on the session's own entries alone, an owner's pass ends in no turn of the session's,
 /// its wait is its own set's, gathered by no read of the session's, and the takes through `live`
@@ -3743,8 +3746,8 @@ fn a_link_taken_while_a_send_holds_the_first_rows_last_parts_takes_the_next_row(
 /// at that face's Final, with no Final owed by the gone face's place. The CONTROL is the staying
 /// face's reply. Turned red by a written-faces report that counts a leg its link never took
 /// (`GetSend::told` from the request's write), by a write that waits for the held place before it
-/// goes to the free one's peer (`Session::own_after_take`), or by a gone face's place left owed in the get's row,
-/// which keeps the get standing until its deadline.
+/// goes to the free one's peer (`Session::request_pass`), or by a gone face's place left owed in the get's
+/// row, which keeps the get standing until its deadline.
 #[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 #[test]
 fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
@@ -3828,7 +3831,7 @@ fn answering_peers(endpoint: &str) -> ([Option<Stepped>; 2], [Arc<AtomicUsize>; 
 /// A get's request goes to the face whose place comes free first while another's stays held,
 /// though both were held at its first pass and the free one comes later in the table. CONTROL:
 /// the first pass found both places held. Turned red by a pass after the first that waits for each
-/// held place in the order of the table (`Session::own_after_take` waiting while two are held),
+/// held place in the order of the table (`Session::request_pass` waiting while two are held),
 /// which waits on the first while the second is free.
 #[cfg(all(
     wz_request_after_take,
@@ -3902,7 +3905,7 @@ fn thread_cpu_us() -> u64 {
 /// A get's request that finds two places held for a second waits for them at a look's pace and
 /// spends far less of a CPU than the second on its tries: a tenth at most. CONTROL: it tried the
 /// places again while both were held. Turned red by a pass that tries the held places again with
-/// no pause between its tries (`Session::own_after_take` spinning alone).
+/// no pause between its tries (`Session::request_pass` spinning alone).
 #[cfg(all(
     unix,
     wz_request_after_take,
@@ -4481,7 +4484,7 @@ fn listening_on_a_path_under(
         policy,
         crate::OpenKeyIds::none(),
         crate::arena::OpenStorage {
-            memory: &crate::arena::AllocatorMemory,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
             plan: crate::arena::PlanFrom::config(),
         },
     )
@@ -4680,9 +4683,7 @@ fn path_task_is_delayed_by_no_callback_blocked_outside_its_path() {
 }
 
 /// A path's lease task sends its links' keep-alives while the path's read blocks in a callback: a
-/// client that holds the listener to a short lease (the listener's policy `link-lease` at
-/// `peers`, which takes the lease the client's Open states: under `dialler-adopts` the listener
-/// keeps its own) keeps its link across a callback of the path's
+/// client of a listener that says a short lease keeps its link across a callback of the path's
 /// that blocks for two of those leases, and the listener's KeepAlives go on meanwhile; the
 /// session's task doors name the task after its path. CONTROL: the blocking callback began and has
 /// not returned when the KeepAlives are counted, and the same listener whose path asks no lease
@@ -4700,12 +4701,10 @@ fn path_task_lease_keeps_the_peers_while_the_paths_read_blocks() {
             lease_apart,
             ..RECEIVE
         };
-        let mut policy = reading_concurrently();
-        policy
-            .select_link_lease(wz_session_core::policy::LinkLease::Peers)
-            .expect("policy-selection keeps every value in the test build's domain");
         let (listener, endpoint) =
-            listening_on_a_path_under(policy, tasks, |config| config.lease_ms = 60_000);
+            listening_on_a_path_under(reading_concurrently(), tasks, |config| {
+                config.lease_ms = 900
+            });
         assert_eq!(listener.path_task_count(), 1 + usize::from(lease_apart));
         assert_eq!(
             listener.path_task_name(1),
@@ -4738,7 +4737,7 @@ fn path_task_lease_keeps_the_peers_while_the_paths_read_blocks() {
             client_config()
                 .with(|config| CoopConfig {
                     zid: config_zid(0xc1),
-                    lease_ms: 900,
+                    lease_ms: 60_000,
                     ..config
                 })
                 .dial(vec![endpoint.clone()]),
@@ -4772,7 +4771,7 @@ fn path_task_lease_keeps_the_peers_while_the_paths_read_blocks() {
             assert_eq!(
                 peer.faces_up(),
                 1,
-                "the client's lease of the listener ran out while the path's read blocked"
+                "the lease the listener said ran out while the path's read blocked"
             );
         } else {
             until(
@@ -5151,7 +5150,7 @@ fn path_task_reads_the_dialled_links_it_bundles_one_or_several() {
         reading_concurrently(),
         crate::OpenKeyIds::none(),
         crate::arena::OpenStorage {
-            memory: &crate::arena::AllocatorMemory,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
             plan: crate::arena::PlanFrom::config(),
         },
     )

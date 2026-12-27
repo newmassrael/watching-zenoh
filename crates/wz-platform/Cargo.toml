@@ -102,6 +102,7 @@ wz-host-test-support = { path = "../wz-host-test-support" }
 # The model checker (`model`): the tests' threads, locks and clock are its, so what they judge is
 # read under every schedule and on no host's time.
 wz-host-sync = { path = "../wz-host-sync", features = ["model"] }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [lints]
 workspace = true

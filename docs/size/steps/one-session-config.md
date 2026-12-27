@@ -1,8 +1,8 @@
 # One session config, borrowed by each link (cfg-L1)
 
-Status: a RAM step, to be read again at the MCU RAM ruling (2026-12-14, section 4). Step
-**cfg-L1** of the register (`deploy/size_register.toml`), owner sessionsback, after rem-U1.
-Families `open-close` and `peers`: the making of a link's session.
+Status: built as section 5 says (2026-12-25); sections 1 to 4 are the readings that led there.
+Step **cfg-L1** of the register (`deploy/size-steps/register/cfg-L1.toml`). Families `open-close`
+and `peers`: the making of a link's session.
 
 ## 1. The reading
 
@@ -81,3 +81,61 @@ not hold, so the step is not built as a size step.
 
 So cfg-L1 is a RAM step: it is read again when the MCU RAM ruling asks for each face's bytes, and
 not built for the image's size.
+
+## 5. The settings in one place (2026-12-25)
+
+The owner of a session's settings is the session: its policies and its limits lie in one room of
+the engine, outside its lock, written once by the open and never after; the engine's state and each
+link's kernel hold a handle on that room. What an open states of either is composed over the
+build's values before the room is written, so the room holds a whole value of each and a reader
+never asks whether a session has its own.
+
+The memory of two sessions decided it, not the text of section 4. Read by field on the library's
+form of a 64-bit host, bytes a session holds of its settings:
+
+| copy | limits | policies | config |
+|---|---:|---:|---:|
+| the engine's state | 584 | 80 | 680 |
+| each link's kernel | 586 | 78 | - |
+
+Every one is written at the open and at each link's making, and no two of a session ever differ.
+
+What holds a setting, by the kind of session (`wz_session_core::session_settings`):
+
+- `LentSettings`, where a link's halves lie in the session's own memory (`PlacedHalves`): a
+  handle. The session's block outlives every link of it, as the link's due word already requires.
+- `OwnSettings`, where a link's halves are counted on the heap or are a slot's (`CountedHalves`,
+  `session-slot`, the tokio runtime): the value, since such a link may outlive the rest.
+
+The form of the halves names the kind (`HalvesForm::Settings`), so no lock kind chooses it apart.
+
+A build whose settings are the build's holds them in few bytes or none. Two handles, the engine's
+and the link's, are then larger than what they lend, so a value of at most two words is held as a
+value and takes no room (`rooms_of`): no build grows by the lend.
+
+### Steps
+
+1. The policies and the limits move into the room. Deleted: the kernel's copy in each link, the
+   engine state's copy, and `link_params`'s writes of both. Bytes on that form, computed from the
+   table: each link's row 664 to 16; the engine 664 to 680, the room and its two handles. No page
+   goes by this step alone.
+2. The report of what a session holds reads its plan again when it is asked: from the region the
+   open took, or laid out from the config's shape under the session's own limits. The session keeps
+   which of the two (`arena::PlanAgain`). Deleted: `HeldMemory`, 720 bytes the open writes for a
+   reader that may never come; an open by a region now writes two words.
+
+Not built: a handle on the build's constant where an open states nothing apart from it. A session
+that states one value, as a reconnect policy, writes its room all the same, so it takes no byte off
+the sessions that are measured.
+
+### What keeps a copy
+
+A group's parameters (`MulticastParams`) and the sessions of `OwnSettings`.
+
+### Tests
+
+- `every_link_reads_the_sessions_one_place_of_its_settings`: two links of one session, one of them
+  dialled after the open, read the engine's place, which holds what the open was handed.
+- `session_settings::tests`: holds of one room read one value; limits read into the room's own
+  place are kept there; a session of one link takes no more than the values it kept; a kind that
+  owns its settings holds the values handed.

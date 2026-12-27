@@ -32,6 +32,16 @@ impl<E> EngineHold<E> {
         Self(shared)
     }
 
+    /// Count the holder promised of the engine `this` holds in place of this one
+    /// ([`Shared::keep_promise`]).
+    ///
+    /// # Safety
+    /// As [`Shared::keep_promise`]'s.
+    pub(super) unsafe fn keep_promise(this: Self) {
+        // SAFETY: the caller's.
+        unsafe { Shared::keep_promise(this.0) }
+    }
+
     /// Where the engine lies.
     pub fn as_ptr(this: &Self) -> *const E {
         Shared::as_ptr(&this.0).as_ptr().cast_const()
@@ -40,6 +50,15 @@ impl<E> EngineHold<E> {
     /// Whether the two hold the same engine.
     pub fn ptr_eq(this: &Self, other: &Self) -> bool {
         Shared::ptr_eq(&this.0, &other.0)
+    }
+
+    /// A holder of the engine `this` names, taken while one of its holders is left: `None` for a
+    /// copy of a holder that counts nothing (what the row of an entity names its session's engine
+    /// by) once the last let go. The memory the engine lies in stands for the call.
+    pub fn standing(this: &Self) -> Option<Self> {
+        // SAFETY: the engine is the value of a `Shared`, whose place stands: a holder that counts
+        // keeps it, and one that does not is read while its memory is kept, as said above.
+        unsafe { Shared::retain_live(Shared::as_ptr(&this.0)) }.map(Self)
     }
 
     /// How many holders the engine has now, `this` among them.
@@ -118,6 +137,18 @@ impl<E> EngineWeak<E> {
         self.0.upgrade().map(EngineHold)
     }
 
+    /// What `read` reads of the engine while a holder of it is left, no count taken for it where
+    /// one thread runs the session (`SharedWeak::read`); `None` once its last holder let go.
+    ///
+    /// # Safety
+    /// `read` lets go of no holder of the engine, and runs nothing that may: no call of the
+    /// program's.
+    #[inline(always)]
+    pub unsafe fn read<R>(&self, read: impl FnOnce(&E) -> R) -> Option<R> {
+        // SAFETY: the caller's.
+        unsafe { self.0.read(read) }
+    }
+
     /// Where the engine lies, whether or not it still stands.
     pub fn as_ptr(this: &Self) -> *const E {
         SharedWeak::as_ptr(&this.0).as_ptr().cast_const()
@@ -156,7 +187,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 {
     /// A reach of the engine that keeps nothing of it standing.
     pub fn downgrade(this: &Self) -> EngineHandle<Session<L, C, Abi>> {
-        EngineHandle::reaching(this.reach)
+        // SAFETY: the prepare wrote the field (`Session::prepare_over`), which stands while the
+        // engine is held. Read by itself, as the engine of a parked session is not written whole.
+        EngineHandle::reaching(unsafe { (*Self::as_ptr(this)).reach })
     }
 }
 
@@ -285,6 +318,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             orphan.retire();
         }
+    }
+
+    /// A session closed while the peers of its links were still to be read to their ends stands
+    /// until they are (`wz_runtime_coop::reading_out`); one in memory the program uses again from here on is
+    /// waited for instead.
+    #[cfg(wz_reads_out_beside)]
+    fn stands_on(&self) -> bool {
+        if self.lock().0.holds._state.goes_back_at_the_drop() {
+            self.reading_out.wait();
+        }
+        self.reading_out.let_go()
+    }
+}
+
+#[cfg(wz_reads_out_beside)]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    wz_runtime_coop::reading_out::ReadsOut for Session<L, C, Abi>
+{
+    fn read_out(&self, waited_us: u64, waits: bool) -> bool {
+        self.read_out_standing(waited_us, waits)
     }
 }
 

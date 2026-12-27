@@ -5,7 +5,7 @@ schema = 1
 # makes a product, which a bx before RFC 0105 would run as an action that makes nothing; `only_on` sends a
 # measurement to a measurement machine alone, which a bx before RFC 0107 would run on any machine and call a
 # measurement.
-critical = ["actions.*.products", "actions.*.sources", "checks.*.uses", "commands.*.only_on"]
+critical = ["actions.*.bootstrap", "actions.*.products", "actions.*.sources", "checks.*.uses", "commands.*.only_on"]
 
 # R311y752 — what this repository needs from a build machine, and nothing about
 # WHICH machine. Addresses live in bx's registry (`bx-paths.sh registry`),
@@ -133,17 +133,16 @@ min_free_gb = 170
 #
 # Two tools, because a tool is one tree: the SDK, whose compiler prints the pinned SDK version, and
 # the workspace's venv, whose `west` has to RUN (a venv whose interpreter is gone still has an
-# executable `west`, so a file test would pass it). The SDK version is CI's pin
-# (`ZEPHYR_SDK_VERSION`), read from the workflow that states it; the workflow states it in two
-# jobs, and bx takes the value when every matching line gives the same one and refuses when they
-# differ. The workspace's REVISION (`ZEPHYR_REF`) is not printed by any program, so it
+# executable `west`, so a file test would pass it). The SDK version is the pin
+# (`ZEPHYR_SDK_VERSION`) of deploy/zephyr.pin, which hosted CI reads too. The workspace's REVISION (`ZEPHYR_REF`) is not printed by any program, so it
 # stays `scripts/provision-zephyr.sh --check`'s to verify; this declaration says "a toolchain of
 # the pinned SDK is here and its venv runs", not "the workspace is at the pin".
 #
 # BX KEEPS BOTH (2026-11-07). `bx-provision <alias> --apply` builds each into the machine's tool
 # store with the repository's own script, one part per tool (`--sdk`, `--workspace`), and links the
 # whole entry at the directory the lanes look in (`prefix_link`). The script reads the pins from
-# ci.yml, so both files are `install_inputs`: a moved pin or a changed step is a new store entry.
+# deploy/zephyr.pin and nothing else, so those two files are `install_inputs`: a moved pin or a changed
+# step is a new store entry, and an edit of a workflow is none (the two trees are 8.7 GB a machine).
 # The workspace's version is the zephyr revision `ZEPHYR_REF`, so a new pin is a new entry too. The
 # SDK is fetched by zephyr's own `west sdk install`, which needs a west and a zephyr tree; its
 # install makes those under `{scratch}`, not in the workspace's entry. `packages` is what the
@@ -160,23 +159,23 @@ min_free_gb = 170
 # so bx cannot tell it from a run of another layer: place such a run with `--host` on a machine
 # that has the toolchain.
 [platform.linux.tools.zephyr-sdk]
-version_file = ".github/workflows/ci.yml"
-version_pattern = 'ZEPHYR_SDK_VERSION: *"?([0-9.]+)"?'
+version_file = "deploy/zephyr.pin"
+version_pattern = 'ZEPHYR_SDK_VERSION=([0-9.]+)'
 path = "~/zephyr-sdk-{version}/gnu/arm-zephyr-eabi/bin/arm-zephyr-eabi-gcc"
 check = "Zephyr SDK {version}"
 install = "ZEPHYR_SDK_DIR={prefix} ZEPHYR_HOME={scratch}/zephyrproject bash scripts/provision-zephyr.sh --sdk"
-install_inputs = ["scripts/provision-zephyr.sh", ".github/workflows/ci.yml"]
+install_inputs = ["scripts/provision-zephyr.sh", "deploy/zephyr.pin"]
 prefix_link = "~/zephyr-sdk-{version}"
 packages = ["cmake", "git", "python3-venv", "wget"]
 needed_by = ["Qz", "kit-size-delta"]
 
 [platform.linux.tools.zephyr-venv]
-version_file = ".github/workflows/ci.yml"
-version_pattern = 'ZEPHYR_REF: *"?([0-9a-f]+)"?'
+version_file = "deploy/zephyr.pin"
+version_pattern = 'ZEPHYR_REF=([0-9a-f]+)'
 path = "~/zephyrproject/.venv/bin/west"
 check = "West version"
 install = "ZEPHYR_HOME={prefix} bash scripts/provision-zephyr.sh --workspace"
-install_inputs = ["scripts/provision-zephyr.sh", ".github/workflows/ci.yml"]
+install_inputs = ["scripts/provision-zephyr.sh", "deploy/zephyr.pin"]
 prefix_link = "~/zephyrproject"
 packages = ["git", "python3-venv"]
 needed_by = ["Qz", "kit-size-delta"]
@@ -185,9 +184,9 @@ needed_by = ["Qz", "kit-size-delta"]
 # some shellcheck runs, and a machine whose system copy is older answered yes: on 2026-11-06 a fleet
 # run of Layer 0 landed on a machine whose fleet account found the apt 0.9.0 first, and redded on
 # 5,557 SC2317 false positives the pinned 0.11.0 does not report (the same tree passes Layer 0 under
-# 0.11.0). The version is CI's pin (`SHELLCHECK_VERSION`), read from the workflow that installs it,
+# 0.11.0). The version is the pin CI installs too (`SHELLCHECK_VERSION` of scripts/lint-binaries.pins),
 # so there is one source; the install is the repository's own script, which reads that same pin and
-# checks its digest, so the steps are not written twice. bx puts `~/.local/bin` first on a run's
+# checks its digest. A workflow is no input of it: an edit of one makes no store entry. bx puts `~/.local/bin` first on a run's
 # PATH, so the `shellcheck` Layer 0 calls by name is this one. A machine whose tool store lacks it is
 # not a candidate for a run whose command line names Layer 0; `bx-provision <host> --apply` builds it
 # there (in the run account, an owner's step). `needed_by` is the lane's own argument; a whole
@@ -200,11 +199,11 @@ needed_by = ["Qz", "kit-size-delta"]
 # prints each machine's `lacks_tools=`). `needed_by` is a substring: a lane id that begins another
 # (`E` of `E6i`) asks the same tool of both.
 [platform.linux.tools.shellcheck]
-version_file = ".github/workflows/nightly.yml"
-version_pattern = 'SHELLCHECK_VERSION: *"?([0-9.]+)"?'
+version_file = "scripts/lint-binaries.pins"
+version_pattern = 'SHELLCHECK_VERSION=([0-9.]+)'
 path = "~/.local/bin/shellcheck"
 install = "PREFIX={prefix} bash scripts/install-shellcheck.sh --force"
-install_inputs = ["scripts/install-shellcheck.sh", ".github/workflows/nightly.yml"]
+install_inputs = ["scripts/install-shellcheck.sh", "scripts/lint-binaries.pins"]
 prefix_file = "shellcheck"
 needed_by = ["--layer 0"]
 
@@ -320,6 +319,24 @@ prefix_link = "~/.rustup/toolchains/{version}-x86_64-unknown-linux-gnu"
 install = "RUSTUP_HOME={scratch}/rh CARGO_HOME={scratch}/ch bash scripts/install-rust-toolchain.sh {version} {prefix} rust-toolchain.toml"
 install_inputs = ["scripts/install-rust-toolchain.sh", "rust-toolchain.toml"]
 
+# THE NIGHTLY the fuzz targets and the verification lanes (Vcov, Vtsan, Vasan, Vmiri) build with, and
+# the components of it those lanes read: llvm-tools for the coverage's export, rust-src for a standard
+# library built under a sanitizer or the interpreter, miri. A run reads the place of a toolchain and
+# cannot write there, so a lane installs none of them (`toolchain` of scripts/lib/verify-units.sh names
+# what the machine lacks and measures nothing). A component a lane comes to need is named here first.
+#
+# Its `check` holds no version: a nightly's compiler prints its release and the day before its own, not
+# the channel. The channel is in `path`, and the entry linked there is the one this install made.
+[platform.linux.tools.rust-nightly]
+version_file = "crates/wz-fuzz/rust-toolchain.toml"
+version_pattern = '^channel = "(nightly-[0-9]+-[0-9]+-[0-9]+)"'
+path = "~/.rustup/toolchains/{version}-x86_64-unknown-linux-gnu/bin/rustc"
+check = "-nightly"
+prefix_link = "~/.rustup/toolchains/{version}-x86_64-unknown-linux-gnu"
+install = "RUSTUP_HOME={scratch}/rh CARGO_HOME={scratch}/ch bash scripts/install-rust-toolchain.sh {version} {prefix} --component llvm-tools miri rust-src"
+install_inputs = ["scripts/install-rust-toolchain.sh"]
+needed_by = ["--layer Fz", "--layer Vasan", "--layer Vcov", "--layer Vmiri", "--layer Vtsan", "scripts/fuzz.sh", "scripts/verify-coverage.sh", "scripts/verify-miri.sh", "scripts/verify.sh"]
+
 [platform.linux.tools.mnemosyne-cli]
 version_file    = "mnemosyne.toml"
 version_pattern = 'pin = "([0-9a-f]{40})"'
@@ -420,31 +437,32 @@ needed_by       = [".githooks/commit-msg", ".githooks/pre-push"]
 # (`scripts/lib/api_trace_check.py`): its selftest judges every recorded trace with TLC and gives no
 # verdict without it (exit 2), and Layer C0det runs that selftest twice on whatever machine takes the
 # lane (`python_selftest_determinism`), where a machine without them read NOT-MEASURED (2026-12-09,
-# a build machine of the fleet). Both are SCE's tools, declared as SCE's own
-# `[platform.linux.tools.jdk]` and `[platform.linux.tools.tlc]` declare them, at the same places, so
+# a build machine of the fleet). Both are SCE's tools, at the places SCE's own
+# `[platform.linux.tools.jdk]` and `[platform.linux.tools.tlc]` keep them, so
 # a machine holds one of each for both repositories: the pins and the installer are the files of the
-# SCE revision this tree pins, which bx reads through the gitlink. TLC is built from the source of
+# SCE revision this tree pins, which bx reads through the gitlink. The installer's inputs are named with
+# the procedure of each tool it runs (`tools/formal/install/<tool>.sh`). TLC is built from the source of
 # the commit its pin names, on that JDK, and `bin/tla2tools` answers `--version` while the jar is
 # the one that build recorded; `formal_tools.py` finds both for the checker.
 # `needed_by` names the runs that judge the traces: the checker, the lane, and the hold of the
 # lane's gate by its test name, never the gate's name alone, which its unit tests carry too.
 [platform.linux.tools.jdk]
-version_file    = "vendor/sce/sce-build/src/formal/toolchain.json"
+version_file    = "vendor/sce/tools/formal/toolchain.json"
 version_pattern = '^  "java": \{"version": "([0-9.+]+)"'
 path            = "~/.local/jdk/{version}/bin/java"
 prefix_link     = "~/.local/jdk/{version}"
-install         = "bash vendor/sce/sce-build/src/formal/install_tool.sh java {prefix} {scratch}"
-install_inputs  = ["vendor/sce/sce-build/src/formal/install_tool.sh", "vendor/sce/sce-build/src/formal/toolchain.json"]
+install         = "bash vendor/sce/tools/formal/install_tool.sh java {prefix} {scratch}"
+install_inputs  = ["vendor/sce/tools/formal/install_tool.sh", "vendor/sce/tools/formal/toolchain.json", "vendor/sce/tools/formal/install/java.sh"]
 needed_by       = ["api_trace_check.py", "--layer C0det", "reads_only_what_it_declares::python_selftest_determinism"]
 
 [platform.linux.tools.tlc]
-version_file    = "vendor/sce/sce-build/src/formal/toolchain.json"
+version_file    = "vendor/sce/tools/formal/toolchain.json"
 version_pattern = '^  "tlc": \{"version": "([0-9a-f]{40})"'
 path            = "~/.local/tlc/{version}/bin/tla2tools"
 check           = "tla2tools {version}"
 prefix_link     = "~/.local/tlc/{version}"
-install         = "bash vendor/sce/sce-build/src/formal/install_tool.sh tlc {prefix} {scratch}"
-install_inputs  = ["vendor/sce/sce-build/src/formal/install_tool.sh", "vendor/sce/sce-build/src/formal/toolchain.json"]
+install         = "bash vendor/sce/tools/formal/install_tool.sh tlc {prefix} {scratch}"
+install_inputs  = ["vendor/sce/tools/formal/install_tool.sh", "vendor/sce/tools/formal/toolchain.json", "vendor/sce/tools/formal/install/tlc.sh", "vendor/sce/tools/formal/install/source_of_commit.sh"]
 packages        = ["git"]
 needed_by       = ["api_trace_check.py", "--layer C0det", "reads_only_what_it_declares::python_selftest_determinism"]
 
@@ -457,13 +475,13 @@ needed_by       = ["api_trace_check.py", "--layer C0det", "reads_only_what_it_de
 # is whatever one machine was given by hand and no pin names. `needed_by` is that runner, or the
 # entry's own `bin/tlaps` run by its path.
 [platform.linux.tools.tlaps]
-version_file    = "vendor/sce/sce-build/src/formal/toolchain.json"
+version_file    = "vendor/sce/tools/formal/toolchain.json"
 version_pattern = '^  "tlaps": \{"version": "([0-9a-z.+-]+)"'
 path            = "~/.local/tlaps/{version}/bin/tlaps"
 check           = "tlaps {version}"
 prefix_link     = "~/.local/tlaps/{version}"
-install         = "bash vendor/sce/sce-build/src/formal/install_tool.sh tlaps {prefix} {scratch}"
-install_inputs  = ["vendor/sce/sce-build/src/formal/install_tool.sh", "vendor/sce/sce-build/src/formal/toolchain.json", "vendor/sce/sce-build/src/formal/tlapm-switch.export"]
+install         = "bash vendor/sce/tools/formal/install_tool.sh tlaps {prefix} {scratch}"
+install_inputs  = ["vendor/sce/tools/formal/install_tool.sh", "vendor/sce/tools/formal/toolchain.json", "vendor/sce/tools/formal/install/tlaps.sh", "vendor/sce/tools/formal/install/tlc.sh", "vendor/sce/tools/formal/install/source_of_commit.sh", "vendor/sce/tools/formal/install/tlapm-switch.export"]
 packages        = ["git", "make", "g++", "patch", "unzip", "pkg-config", "zlib1g-dev", "rsync", "gawk", "time"]
 needed_by       = ["tlaps_proofs.py", "bin/tlaps"]
 
@@ -495,24 +513,6 @@ install         = "bash scripts/toolchain/cc/install.sh {prefix} {scratch}"
 install_inputs  = ["scripts/toolchain/cc/install.sh", "scripts/toolchain/cc/pin.json"]
 packages        = ["g++", "make", "bzip2", "xz-utils", "curl"]
 needed_by       = ["size_image.py build nostd", "size_image.py build pdef", "size_image.py build api", "size-explain.sh", "pico-compare.sh", "ap_matrix.py", "cc_manifest.py --pinned", "cc_manifest.py --digest --pinned"]
-
-# THE PYTHON INTERPRETER a check unit of a Python selftest runs (`python_selftest_determinism
-# --member`, which names it by `--python`), so the unit's pass is kept under the tool's version and
-# not under whatever `python3` the machine has: the fleet keys a unit by its declared tools and the
-# files it reads (bx RFC 0020), and a machine's own interpreter is neither. The release is
-# python-build-standalone's `install_only` CPython, pinned by version, URL and digest in
-# `scripts/python-tool.json`, with the packages a selftest imports beyond the standard library
-# (`scripts/requirements-python-tool.txt`) installed into it by hash; `python_tool.py --store`
-# fetches, admits and installs both, by its own fetch and admission. A unit's
-# command line holds `python_selftest_determinism --member`, which `needed_by` names.
-[platform.linux.tools.python3]
-version_file    = "scripts/python-tool.json"
-version_pattern = '^  "python": \{"version": "([0-9.]+)"'
-path            = "~/.local/python/{version}/bin/python3"
-prefix_link     = "~/.local/python/{version}"
-install         = "python3 scripts/lib/python_tool.py --store --prefix {prefix}"
-install_inputs  = ["scripts/lib/python_tool.py", "scripts/lib/tool_memory.py", "scripts/python-tool.json", "scripts/requirements-python-tool.txt"]
-needed_by       = ["python_selftest_determinism --member"]
 
 # THE IMAGE THIS TREE'S BUILDS RUN IN (bx RFC 0034, 4.1; docs/build-image.md). The lock is the
 # tree's file and its line for `select` is the image; a lock with no such line, as now, is no
@@ -786,11 +786,24 @@ keep = false
 # measurement here is (`only_on`); the width is the command's own. The caller states the tree, as for every
 # Windows command: `WZ_BUILD_SOURCE="$(python3 scripts/lib/pico_windows_package.py --source --clean)"`. The run
 # directory comes back (perf.json, report.txt, cells.jsonl, the programs' outputs). Two package builds one after
-# the other, each what pico-upstream-windows's build holds.
+# the other, each what pico-upstream-windows's build holds. Each DLL is laid out by the plan of its own build, as a
+# package's is (docs/design/rss-parity.md section 7.7), which only a Linux host traces: `bx --command
+# pico-windows-plans` with the same WZ_BUILD_SOURCE first, whose two plans come back into this tree and are sent to
+# the runs that name them. A run without them, or with another commit's, is refused.
+[commands.pico-windows-plans]
+run = "python3 scripts/lib/pico_windows_package.py --plan build/pico-windows-plans/zenoh-pico.json --preset zenoh-pico && python3 scripts/lib/pico_windows_package.py --plan build/pico-windows-plans/zenoh-pico-udp-listen.json --preset zenoh-pico --with udp-listen"
+needs = ["valgrind", "callgrind_annotate", "cmake", "cc"]
+artifacts = ["build/pico-windows-plans/*.json"]
+
+[[untracked_input]]
+name = "windows-plans"
+paths = ["build/pico-windows-plans/*.json"]
+
 [commands.pico-perf-windows-x64]
 platform = "windows"
 run = "python -I scripts/lib/pico_upstream_windows_run.py --run-perf build/pico-perf-windows-x64 --width x64"
 artifacts = ["build/pico-perf-windows-x64/work/runs"]
+untracked_inputs = ["windows-plans"]
 alone = true
 only_on = ["measure"]
 network = "allow"
@@ -801,6 +814,7 @@ memory = { floor_mb = 5120, want_mb = 6144 }
 platform = "windows"
 run = "python -I scripts/lib/pico_upstream_windows_run.py --run-perf build/pico-perf-windows-x86 --width x86"
 artifacts = ["build/pico-perf-windows-x86/work/runs"]
+untracked_inputs = ["windows-plans"]
 alone = true
 only_on = ["measure"]
 network = "allow"
@@ -897,7 +911,18 @@ inputs = [
     "deploy/perf-pair.commit",
     "scripts/pico-compare.sh",
     "scripts/host-bench/**",
-    "scripts/lib/**",
+    "scripts/lib/*.py",
+    "scripts/lib/*.sh",
+    "scripts/lib/*.json",
+    "scripts/lib/*.tsv",
+    "scripts/lib/*.txt",
+    "scripts/lib/artifact-root-bin/**",
+    "scripts/lib/fixtures.toml",
+    "scripts/lib/lane_forms.toml",
+    "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/lanes.toml",
+    "scripts/lib/nondefault_test_legs.toml",
+    "scripts/lib/pico_header_arms.toml",
     "scripts/provision-kconfiglib.sh",
     "scripts/requirements-kconfig.txt",
     "scripts/toolchain/cc/pin.json",
@@ -917,7 +942,18 @@ inputs = [
     "deploy/perf-pair.commit",
     "scripts/pico-compare.sh",
     "scripts/host-bench/**",
-    "scripts/lib/**",
+    "scripts/lib/*.py",
+    "scripts/lib/*.sh",
+    "scripts/lib/*.json",
+    "scripts/lib/*.tsv",
+    "scripts/lib/*.txt",
+    "scripts/lib/artifact-root-bin/**",
+    "scripts/lib/fixtures.toml",
+    "scripts/lib/lane_forms.toml",
+    "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/lanes.toml",
+    "scripts/lib/nondefault_test_legs.toml",
+    "scripts/lib/pico_header_arms.toml",
     "scripts/provision-kconfiglib.sh",
     "scripts/requirements-kconfig.txt",
     "scripts/toolchain/cc/pin.json",
@@ -959,7 +995,7 @@ tools = ["kconfiglib", "cc"]
 run = "python3 scripts/lib/size_image.py build nostd products/size-nostd"
 sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-work/nostd/tree", submodules = true, repository = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
 inputs = [".cargo/config.toml", "deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
-          "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml", "scripts/lib/pinned_cc.py",
+          "scripts/lib/tool_memory.py", "scripts/lib/pinned_cc.py",
           "scripts/toolchain/cc/pin.json"]
 products = ["products/size-nostd"]
 cache = true
@@ -972,7 +1008,7 @@ memory = { floor_mb = 2048, want_mb = 3072 }
 run = "python3 scripts/lib/size_image.py build pdef products/size-pdef"
 sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-work/pdef/tree", submodules = true, repository = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
 inputs = [".cargo/config.toml", "deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
-          "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml", "scripts/lib/pinned_cc.py",
+          "scripts/lib/tool_memory.py", "scripts/lib/pinned_cc.py",
           "scripts/toolchain/cc/pin.json"]
 products = ["products/size-pdef"]
 cache = true
@@ -985,7 +1021,7 @@ memory = { floor_mb = 2048, want_mb = 3072 }
 run = "python3 scripts/lib/size_image.py build api products/size-api"
 sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-work/api/tree", submodules = true, repository = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
 inputs = [".cargo/config.toml", "deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
-          "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml", "scripts/lib/pinned_cc.py",
+          "scripts/lib/tool_memory.py", "scripts/lib/pinned_cc.py",
           "scripts/toolchain/cc/pin.json"]
 products = ["products/size-api"]
 cache = true
@@ -998,7 +1034,7 @@ memory = { floor_mb = 2048, want_mb = 3072 }
 run = "python3 scripts/lib/size_image.py build ship products/size-ship"
 sources = [{ name = "measured", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-work/ship/tree", submodules = true, repository = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "docs/abi", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }, { name = "toolchain", git = "self", commit_file = "deploy/size-pair.commit", at = "products/size-toolchain", paths = ["rust-toolchain.toml"] }]
 inputs = [".cargo/config.toml", "deploy/size-pair.commit", "scripts/lib/size_image.py", "scripts/lib/ship_image.py",
-          "scripts/lib/tool_memory.py", "scripts/lib/tool_budgets.toml", "scripts/lib/pinned_cc.py", "scripts/toolchain/cc/pin.json", "rust-toolchain.toml",
+          "scripts/lib/tool_memory.py", "scripts/lib/pinned_cc.py", "scripts/toolchain/cc/pin.json", "rust-toolchain.toml",
           "deploy/image_forms.toml"]
 products = ["products/size-ship"]
 cache = true
@@ -1031,7 +1067,18 @@ sources = [{ name = "tokio", git = "self", commit_file = "deploy/router-engines.
 inputs = [
     "deploy/router-engines.json",
     "scripts/host-bench/**",
-    "scripts/lib/**",
+    "scripts/lib/*.py",
+    "scripts/lib/*.sh",
+    "scripts/lib/*.json",
+    "scripts/lib/*.tsv",
+    "scripts/lib/*.txt",
+    "scripts/lib/artifact-root-bin/**",
+    "scripts/lib/fixtures.toml",
+    "scripts/lib/lane_forms.toml",
+    "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/lanes.toml",
+    "scripts/lib/nondefault_test_legs.toml",
+    "scripts/lib/pico_header_arms.toml",
     "scripts/install-zenoh-c.sh",
     "scripts/install-zenoh-c-arm.sh",
     "scripts/toolchain/cc/pin.json",
@@ -1048,7 +1095,18 @@ sources = [{ name = "coop", git = "self", commit_file = "deploy/router-engines.j
 inputs = [
     "deploy/router-engines.json",
     "scripts/host-bench/**",
-    "scripts/lib/**",
+    "scripts/lib/*.py",
+    "scripts/lib/*.sh",
+    "scripts/lib/*.json",
+    "scripts/lib/*.tsv",
+    "scripts/lib/*.txt",
+    "scripts/lib/artifact-root-bin/**",
+    "scripts/lib/fixtures.toml",
+    "scripts/lib/lane_forms.toml",
+    "scripts/lib/lane_forms_derived.toml",
+    "scripts/lib/lanes.toml",
+    "scripts/lib/nondefault_test_legs.toml",
+    "scripts/lib/pico_header_arms.toml",
     "scripts/install-zenoh-c.sh",
     "scripts/install-zenoh-c-arm.sh",
     "scripts/toolchain/cc/pin.json",
@@ -1243,29 +1301,12 @@ alone_on_starve = "retry"
 alone_starve_backoff = "15m"
 alone_starve_cycles = 4
 
-# The Rust API's engine swap (docs/design/tokio-engine-exit.md, T7): the cells of the rust-api swap of
-# deploy/engine_swap_perf.json, read off the fan-in with the engine pair (arm W the family on the tokio
-# engine, arm C on the cooperative one), 24 rounds of each arm so the ratio's interval has as many draws
-# as the parity's boots, and the fan-in's own load (3 publishers of 4,000,000 bytes at 20 Hz for 10 s,
-# block). The run writes swap-cells.json, which `engine_swap_perf_gate.py --fill` puts in the table.
-# Its memory does not grow with what it is given: the arms' build and the rounds peaked at 2.4 to 3.8
-# GB in the fan-in runs of 2026-11-23 to 11-26, so the floor leaves room above the largest and the want
-# lets the build's linker run beside the cache without waiting.
-[commands.fanin-engines]
-run = "bash scripts/pico-compare.sh fanin 24 3 4000000 20 10 block WW,CC"
-artifacts = ["target/pico-compare/last/fanin"]
-memory = { floor_mb = 6144, want_mb = 8192 }
-alone = true
-only_on = ["measure"]
-capabilities = ["quiet-measurement"]
-alone_uncovered = { wait_s = 900 }
-alone_quiet_within = "15m"
-alone_on_starve = "retry"
-alone_starve_backoff = "15m"
-alone_starve_cycles = 4
-
-# The same fan-in against upstream's zenoh: the family on both sides (WW) beside upstream's zenoh on both sides
-# (PP), each figure wz's cost over upstream's in one run (scripts/lib/perf_landings.py, board `rust-stock`).
+# The fan-in of large samples against upstream's zenoh: the family on both sides (WW) beside upstream's zenoh on
+# both sides (PP), each figure wz's cost over upstream's in one run (scripts/lib/perf_landings.py, board
+# `rust-stock`), 24 rounds of each so a ratio's interval has as many draws as the parity's boots. Its memory does
+# not grow with what it is given: the arms' build and the rounds peaked at 2.4 to 3.8 GB in the fan-in runs of
+# 2026-11-23 to 11-26, so the floor leaves room above the largest and the want lets the build's linker run beside
+# the cache without waiting.
 [commands.fanin-stock]
 run = "bash scripts/pico-compare.sh fanin 24 3 4000000 20 10 block PP,WW"
 artifacts = ["target/pico-compare/last/fanin"]
@@ -1405,7 +1446,7 @@ keep = false
 # its call's to say and no declaration's:
 # `bx --parallelism-floor 5 --parallelism-want 5 --command lane-digest-check`.
 [commands.lane-digest-check]
-run = "python3 scripts/lib/lane_digest.py --check"
+run = "python3 scripts/lib/lane_digest_check.py --check"
 memory = { floor_mb = 4096, want_mb = 4096 }
 
 [commands.dll-lanes-check]
@@ -1413,47 +1454,51 @@ run = "python3 scripts/lib/dll_lanes.py --check"
 memory = { floor_mb = 4096, want_mb = 4096 }
 
 # THE GENERATED RUST under `out/**`, derived from the SCXML sources (`scripts/regen-codegen.sh`: the
-# xtask, and the pinned `sce-codegen` and codec generator `codec-gen`, each of those two built once
-# per machine for the SCE pin and kept in the oracle store). The landing queue derives it on every
-# candidate that changes what it reads, so a commit carries the sources alone and two branches never
+# programs of the two actions below it, laid in its copy; it compiles nothing). The landing queue derives
+# it on every candidate that changes what it reads, so a commit carries the sources alone and two branches never
 # meet in a generated file; one that does carry `out/**` and meets another's is settled by deriving
 # it again. A branch that wants the new code before that, to build against it, runs
-# `bx --action regen-codegen`.
+# `bx --actions -- regen-codegen`, which takes the programs the fleet keeps; `bx --action` makes
+# both again.
 #
 # `cache = true`: the run is kept under its inputs, so a candidate whose inputs a branch already ran
-# it on takes that result, and `scripts/lib/land_preflight.py` asks whether one is kept to say,
-# before a landing, that the generator takes the item's documents. bx runs it in a copy that holds
+# it on takes that result. bx runs it in a copy that holds
 # the inputs alone and refuses a read they miss (`bx --action regen-codegen --learn` names it), so
-# the list is what the run reads and no more: the SCXML sources and the pinned SCE, the xtask and the
-# crates it compiles (with the one file of the session core the switchboard generator compiles),
-# the node deployment's capacities, the switchboards' documents, the test management protocol's
-# codec documents, the toolchain pin and the scripts the run sources. Nothing it compiles
+# the list is what the run reads and no more: the SCXML sources and the pinned SCE, what each laid
+# program is named by (the sources it is compiled from, scripts/build-xtask.sh), the node
+# deployment's capacities, the switchboards' documents, the test management protocol's codec
+# documents, the toolchain pin and the scripts the run sources. Nothing a program is compiled from
 # `include!`s `out/**`, so the outputs are no input.
 [actions.regen-codegen]
 run = "bash scripts/regen-codegen.sh"
 inputs = [
-    ".cargo/**",
     ".gitmodules",
     "Cargo.toml",
     "conformance/suite/tmp/**",
     "crates/wz-ap-demo-app/sources/**",
     "crates/wz-ap-demo-app/wz-switchboard.yaml",
-    "crates/wz-codegen-build/**",
+    "crates/wz-codegen-build/Cargo.toml",
+    "crates/wz-codegen-build/src/**",
     "crates/wz-session-core/src/keyexpr_canon/pass.rs",
-    "crates/wz-switchboard-codegen/**",
+    "crates/wz-switchboard-codegen/Cargo.toml",
+    "crates/wz-switchboard-codegen/src/**",
     "crates/wz-switchboard-example/sources/**",
     "crates/wz-switchboard-example/wz-switchboard.yaml",
-    "crates/wz-switchboard-schema/**",
+    "crates/wz-switchboard-schema/Cargo.toml",
+    "crates/wz-switchboard-schema/src/**",
     "deploy/codec_node.yaml",
     "deploy/mcu-noheap-probe/sources/**",
     "deploy/mcu-noheap-probe/wz-switchboard.yaml",
+    "products/sce-codegen",
+    "products/xtask",
     "rust-toolchain.toml",
-    "scripts/build-codec-gen.sh",
     "scripts/build-sce.sh",
+    "scripts/build-xtask.sh",
     "scripts/lib/artifact-root-bin/**",
     "scripts/lib/artifact-root.sh",
     "scripts/lib/build-evidence.sh",
     "scripts/lib/sce-codegen-oracle.sh",
+    "scripts/lib/sce-codegen-store.sh",
     "scripts/lib/vendored-oracle.sh",
     "scripts/regen-codegen.sh",
     "sources/**",
@@ -1461,7 +1506,67 @@ inputs = [
     "xtask/**",
 ]
 outputs = ["out/**"]
+rewrites = ["out/**"]
 cache = true
+memory = { floor_mb = 2048, want_mb = 2048 }
+
+# THE TWO PROGRAMS regen-codegen runs, each a product made once in the fleet for its inputs and laid at
+# products/<name> of the copy ("The products" in scripts/lib/sce-codegen-oracle.sh). Built inside that
+# run, the generator was minutes of a landing after a move of the SCE pin, and the memory its compile
+# peaks at was reserved by every regeneration, which itself peaks at 1.05 GB; the xtask, in an account
+# that held none of its crates compiled, was 734 and 846 s of a landing on 2026-12-26, where the
+# generation is under a minute. A build that links the host's C library is not byte-reproducible across
+# copies, so one traced run is kept, as `wz-verify`'s is.
+#
+# The xtask is what writes the tree. It links no part of SCE, so a move of the pin does not make it
+# again. cargo opens the crate its crates' tests link too, which the program is not built from, so it is
+# declared; it has no dependency, which keeps the crates of tests, and what moves with them, out
+# (derive_outputs_gate.py, `cargo_findings`).
+[actions.sce-codegen]
+run = "bash scripts/build-sce.sh --product products/sce-codegen"
+inputs = [
+    ".cargo/**",
+    ".gitmodules",
+    "rust-toolchain.toml",
+    "scripts/build-sce.sh",
+    "scripts/lib/artifact-root-bin/**",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/sce-codegen-store.sh",
+    "scripts/lib/vendored-oracle.sh",
+    "vendor/sce/**",
+]
+products = ["products/sce-codegen"]
+cache = true
+reproducible = false
+network = "pinned"
+memory = { floor_mb = 14336, want_mb = 14336 }
+
+[actions.xtask]
+run = "bash scripts/build-xtask.sh --product products/xtask"
+inputs = [
+    ".cargo/**",
+    "Cargo.toml",
+    "crates/wz-codegen-build/Cargo.toml",
+    "crates/wz-codegen-build/src/**",
+    "crates/wz-session-core/src/keyexpr_canon/pass.rs",
+    "crates/wz-switchboard-codegen/**",
+    "crates/wz-switchboard-schema/**",
+    "crates/wz-test-panics/**",
+    "rust-toolchain.toml",
+    "scripts/build-xtask.sh",
+    "scripts/lib/artifact-root-bin/**",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/sce-codegen-store.sh",
+    "scripts/lib/vendored-oracle.sh",
+    "xtask/Cargo.lock",
+    "xtask/Cargo.toml",
+    "xtask/src/**",
+]
+products = ["products/xtask"]
+cache = true
+reproducible = false
+network = "pinned"
+memory = { floor_mb = 2048, want_mb = 2048 }
 
 # THE FEATURE MODELS the state machines are gated by (sources/features/, scripts/lib/sce_feature_model.py):
 # each is a function of its crate's `[features]`, so a commit that adds a feature carries the manifest
@@ -1477,10 +1582,10 @@ run = "python3 -I scripts/lib/sce_feature_model.py --write"
 inputs = [
     "crates/wz-session-core/Cargo.toml",
     "scripts/lib/sce_feature_model.py",
-    "scripts/lib/tool_budgets.toml",
     "scripts/lib/tool_memory.py",
 ]
 outputs = ["sources/features/wz-session-core.scxml"]
+rewrites = ["sources/features/wz-session-core.scxml"]
 cache = true
 
 # The transport chart's TLA+ modules (docs/formal/transport), written by the sce-codegen of the SCE
@@ -1489,17 +1594,23 @@ cache = true
 # main's six were stale from 2026-12-15 on, since the commit that moved the source had to write them.
 # What the judge is told of the model beside them (models.json, the configurations) is written by hand.
 # The inputs are the document and the feature model it imports (derive_outputs_gate.py holds them to its
-# imports), the pinned SCE the generator is built from, the cargo configuration and toolchain pin that
-# build reads and the scripts the run sources, as `regen-codegen` declares them for the same build.
+# imports), the generator as `sce-codegen` makes it, once for the fleet and laid at products/, and what
+# the run reads to name that build and to call it: the pinned SCE with its schemas, the toolchain pin and
+# the scripts it sources. It built the generator itself until 2026-12-26, and took 992 seconds once.
+# The memory is `regen-codegen`'s, which runs the same program over every document.
 #
-# `cache = true`: the modules are a function of those inputs, and the action runs before
-# `formal-units`, whose inputs read them, where bx takes no action that has no key (bx RFC 0105,
-# 4.2; scripts/lib/derive_outputs_gate.py, `chain_findings`).
+# `cache = true`: the modules are a function of those inputs. That gives the action a key in a set that
+# makes its generator, as the landing's derive does, and nowhere else: it writes the tree and reads a product
+# (bx RFC 0105, 32). So no product may be made after it.
+#
+# `deps`: `formal-units` reads the modules as the tree holds them (its `bootstrap`), and bx takes that only of a
+# product its writer runs after (bx RFC 0105, 34.1). The run reads nothing of it.
 [actions.formal-transport-models]
 run = "bash scripts/formal/regen-transport-models.sh"
+deps = ["formal-units"]
 inputs = [
-    ".cargo/**",
     ".gitmodules",
+    "products/sce-codegen",
     "rust-toolchain.toml",
     "scripts/build-sce.sh",
     "scripts/formal/regen-transport-models.sh",
@@ -1507,6 +1618,7 @@ inputs = [
     "scripts/lib/artifact-root.sh",
     "scripts/lib/build-evidence.sh",
     "scripts/lib/sce-codegen-oracle.sh",
+    "scripts/lib/sce-codegen-store.sh",
     "scripts/lib/vendored-oracle.sh",
     "sources/features/wz-session-core.scxml",
     "sources/session/proposed/transport.scxml",
@@ -1520,25 +1632,53 @@ outputs = [
     "docs/formal/transport/TransportChartLeaseCloseAssumptions.tla",
     "docs/formal/transport/TransportChartLeaseCloseFlat.tla",
 ]
+rewrites = [
+    "docs/formal/transport/TransportChart.tla",
+    "docs/formal/transport/TransportChartAssumptions.tla",
+    "docs/formal/transport/TransportChartFlat.tla",
+    "docs/formal/transport/TransportChartLeaseClose.tla",
+    "docs/formal/transport/TransportChartLeaseCloseAssumptions.tla",
+    "docs/formal/transport/TransportChartLeaseCloseFlat.tla",
+]
 cache = true
+memory = { floor_mb = 2048, want_mb = 2048 }
 
 # THE UNITS OF LAYER FM (scripts/lib/formal_units.py): what the judge of the SCE revision wz pins
 # lists of every manifest of docs/formal (`sce-codegen formal models --list`, SCE docs/adr/0226),
 # each unit with the files it reads and its key. A product of bx RFC 0105, made once for what it
 # reads and laid at products/formal-units (ignored by git) by `bx --product formal-units --at
 # <commit> --into <dir>`, which a planner calls for each commit whose units it needs
-# (runci_plan.py, PRODUCT_PARTED; lane_digest.py). The inputs are the models, the pinned SCE the
-# judge is built from, the scripts that build and find it (those `regen-codegen` declares for the
-# same build) and the reader with the modules it imports and the memory table its hold reads. The
-# list is a function of them, so bx's two runs agree to the byte (`reproducible` unset). The build
-# fetches only the crates vendor/sce's Cargo.lock pins by checksum. The floor is the build of the
-# pinned sce-codegen's, which `[commands.formal-models]` measured.
+# (runci_plan.py, PRODUCT_PARTED; lane_digest.py). The inputs are the models, the judge as
+# `sce-codegen` makes it, once for the fleet, the scripts that find it and the pinned SCE they name it
+# by, and the reader with the modules it imports. The
+# list is a function of them, so bx's two runs agree to the byte (`reproducible` unset), and none of them
+# asks the network: unsaid, bx takes it that they may, and keeps nothing they make. The memory is
+# `regen-codegen`'s, which runs the same program over every document of the sources.
+#
+# `bootstrap`: the modules `formal-transport-models` writes, read as the commit holds them. A commit's units are
+# those of its files, so they are in the key by their bytes, and nothing is made before the list but the judge.
+# As `inputs` they put their writer before this action, which has no key (above), and no commit's units could be
+# had. bx reads a file one way, so `inputs` names the rest of docs/formal by patterns none of which meets them;
+# scripts/lib/derive_outputs_gate.py holds the two lists to every file there (`unread_findings`) and to bx's rules.
 [actions.formal-units]
 run = "bash scripts/formal/formal-units.sh products/formal-units/units.json"
 inputs = [
-    ".cargo/**",
     ".gitmodules",
-    "docs/formal/**",
+    "docs/formal/*.cfg",
+    "docs/formal/*.json",
+    "docs/formal/*.md",
+    "docs/formal/*.tla",
+    "docs/formal/api-trace/**",
+    "docs/formal/app-transport/**",
+    "docs/formal/conn-events/**",
+    "docs/formal/deliveries/**",
+    "docs/formal/transfer/**",
+    "docs/formal/transport/*.cfg",
+    "docs/formal/transport/*.json",
+    "docs/formal/transport/*.md",
+    "docs/formal/transport/SessionSeam.tla",
+    "docs/formal/transport/TransportSeam.tla",
+    "products/sce-codegen",
     "rust-toolchain.toml",
     "scripts/build-sce.sh",
     "scripts/formal/formal-units.sh",
@@ -1549,36 +1689,97 @@ inputs = [
     "scripts/lib/formal_units.py",
     "scripts/lib/plan_store.py",
     "scripts/lib/sce-codegen-oracle.sh",
-    "scripts/lib/tool_budgets.toml",
+    "scripts/lib/sce-codegen-store.sh",
     "scripts/lib/tool_memory.py",
     "scripts/lib/vendored-oracle.sh",
     "vendor/sce/**",
 ]
+bootstrap = [
+    "docs/formal/transport/TransportChart.tla",
+    "docs/formal/transport/TransportChartAssumptions.tla",
+    "docs/formal/transport/TransportChartFlat.tla",
+    "docs/formal/transport/TransportChartLeaseClose.tla",
+    "docs/formal/transport/TransportChartLeaseCloseAssumptions.tla",
+    "docs/formal/transport/TransportChartLeaseCloseFlat.tla",
+]
 products = ["products/formal-units"]
 cache = true
-network = "pinned"
-memory = { floor_mb = 8192, want_mb = 8192 }
+network = "deny"
+memory = { floor_mb = 2048, want_mb = 2048 }
 
 # THE C ABIS' NUMBERS, filed on the candidate (docs/design/abi-revision-at-landing.md): the
 # pending records a commit carries are numbered as one revision of each family they name (the pico
 # C ABI, wz-capi-c's), the registers and the files generated from them are written, the token
 # `@abi-revision` is replaced, the pico baselines are written by the pinned compiler (`[tools.zig]`,
 # with the arms resolved by `[tools.kconfiglib]`) and the records deleted. A candidate with no record writes nothing and
-# runs no tool; one with a record installs nothing and reaches no network. The inputs are what the
-# baseline gate reads to resolve the arms and read the headers; the outputs are the register, the
+# runs no tool; one with a record installs nothing and reaches no network. The outputs are the register, the
 # records and baselines under docs/abi, the generated files and the tokens of each family.
+#
+# The inputs are what a filing reads and no more: capi_abi_baseline_gate.py --check runs one's reads
+# (`abi_register.py --filing-reads`) under an audit of what they open and refuses a path no input
+# names and an input that names nothing read. No Rust source of the library is among them but the one
+# that includes the revision.
+#
+# `cache = true`: a candidate made again on a main that moved none of these takes the filing it has.
 [actions.abi-file]
 run = "bash scripts/abi-file.sh"
 inputs = [
+    "configs/*_defconfig",
+    "configs/profiles/**",
+    "configs/session-profiles/**",
+    "crates/wz-capi-c/include/**",
+    "crates/wz-capi-dissect/include/**",
+    "crates/wz-capi-pico/Cargo.toml",
+    "crates/wz-capi-pico/examples/c/**",
+    "crates/wz-capi-pico/src/lib.rs",
+    "crates/wz-capi-pico/src/revision_generated.rs",
+    "crates/wz-capi-port/include/**",
+    "crates/wz-capi-replay/include/**",
+    "crates/wz-zenoh/DEFAULT_CONFIG.json5",
+    "deploy/Kconfig*",
+    "deploy/wz-config.toml",
     "docs/abi/**",
-    "deploy/**",
-    "config/**",
-    "crates/**",
-    "vendor/zenoh-pico/**",
     "scripts/abi-file.sh",
-    "scripts/provision-kconfiglib.sh",
+    "scripts/lib/abi_register.py",
+    "scripts/lib/abi_stamp_gate.py",
+    "scripts/lib/artifact_root.py",
+    "scripts/lib/build_inputs.py",
+    "scripts/lib/build_normalization.py",
+    "scripts/lib/capi_abi_baseline_gate.py",
+    "scripts/lib/capi_c_abi_pin.py",
+    "scripts/lib/capi_c_wz_door_header.py",
+    "scripts/lib/capi_headers.py",
+    "scripts/lib/capi_library_build.py",
+    "scripts/lib/decl_toml.py",
+    "scripts/lib/drop_in_header_gate.py",
+    "scripts/lib/elf_facts.py",
+    "scripts/lib/gate_reason_claims.py",
+    "scripts/lib/git_tree.py",
+    "scripts/lib/instrumentation.py",
+    "scripts/lib/jobs.py",
+    "scripts/lib/kit_compare.py",
+    "scripts/lib/library_profile.py",
+    "scripts/lib/no_heap_ratchet_gate.py",
+    "scripts/lib/nondefault_feature_legs_gate.py",
+    "scripts/lib/pe_facts.py",
+    "scripts/lib/pico_host_ceiling.py",
+    "scripts/lib/pico_windows_package.py",
+    "scripts/lib/profile_input.py",
+    "scripts/lib/profile_scenes.py",
+    "scripts/lib/row_table.py",
+    "scripts/lib/run_text.py",
+    "scripts/lib/rust_comments.py",
+    "scripts/lib/sce_feature_model.py",
+    "scripts/lib/shipped_names.py",
+    "scripts/lib/test_sources.py",
+    "scripts/lib/tool_memory.py",
+    "scripts/lib/upstream_citation_anchor_gate.py",
+    "scripts/lib/upstream_release_distance.py",
+    "scripts/lib/upstream_switch_map.py",
+    "scripts/lib/wz_config.py",
+    "scripts/lib/zenoh_c_archive_arm.py",
     "scripts/requirements-kconfig.txt",
-    "scripts/lib/**",
+    "vendor/zenoh-pico/**",
 ]
 #
 # The outputs are what `abi_register.py file` writes and no more; scripts/lib/derive_outputs_gate.py
@@ -1597,9 +1798,21 @@ outputs = ["docs/abi/pending/*.toml", "docs/abi/capi-pico/register.toml",
            "crates/wz-capi-pico/src/capabilities_generated.rs",
            "crates/wz-capi-c/include/wz_capi_c_revision.h",
            "crates/wz-capi-c/src/revision_generated.rs"]
+# Not the registers nor the baselines (`docs/abi/capi-pico/*--*.json`): each is written from what it held, its rows and its
+# `changes` with the filing's own put after them. One run gives all its records one revision (`abi_register.assign`), so the
+# derive of two items holds one entry where the landing of the first alone had filed its own, and would take that one away.
+rewrites = ["crates/wz-capi-port/include/zext/revision.h",
+            "crates/wz-capi-pico/src/revision_generated.rs",
+            "crates/wz-capi-pico/src/capabilities_generated.rs",
+            "crates/wz-capi-c/include/wz_capi_c_revision.h",
+            "crates/wz-capi-c/src/revision_generated.rs"]
 # Run only when a candidate carries a pending record: with none the action files nothing, and it is
 # a recorded no-op decided before any placement (bx debt 197; 161 landings filed 0 records).
 when = ["docs/abi/pending/*.toml"]
+cache = true
+# By this grant its probes run side by side (scripts/lib/jobs.py); it held 1,071 MB with the compilers it
+# runs (2026-12-10).
+memory = { floor_mb = 2560, want_mb = 2560 }
 
 # THE GATES BINARY OF tools/wz-verify, made once for its sources (docs/design/land-submit-side.md,
 # 4): a product of bx RFC 0105, kept by bx under the key of these inputs and placed at
@@ -1628,6 +1841,32 @@ reproducible = false
 network = "pinned"
 memory = { floor_mb = 4096, want_mb = 4096 }
 
+# WHAT A LEDGER ROUND'S PROSE IS HELD TO, as a binary of its own (tools/wz-verify/wz-round-prose), made as
+# `wz-verify` above is and by the same script. A landing that files a round asks these three rules and no
+# other, and waits for the binary that answers them. The inputs are its crate, the reader it stands on and
+# what cargo loads of the workspace, the manifest of each member: a change of another gate is no input, so
+# no filing waits for the build of all of them.
+[actions.wz-round-prose]
+run = "bash scripts/wz-verify.sh --product products/wz-round-prose"
+inputs = [
+    "tools/wz-verify/wz-corpus/**",
+    "tools/wz-verify/wz-round-prose/**",
+    "tools/wz-verify/Cargo.toml",
+    "tools/wz-verify/Cargo.lock",
+    "tools/wz-verify/wz-home-path/Cargo.toml",
+    "tools/wz-verify/wz-verify/Cargo.toml",
+    "rust-toolchain.toml",
+    ".cargo/**",
+    "scripts/wz-verify.sh",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/artifact-root-bin/**",
+]
+products = ["products/wz-round-prose"]
+cache = true
+reproducible = false
+network = "pinned"
+memory = { floor_mb = 4096, want_mb = 4096 }
+
 # THE LEDGER ROUND A COMMIT CARRIES (`scripts/file-round.sh`): a descriptor under
 # `docs/rounds/pending/` is the round's prose and impact ids without its number; the action takes the
 # number the store gives it on the candidate (last round + 1), files the round and deletes the
@@ -1642,8 +1881,8 @@ memory = { floor_mb = 4096, want_mb = 4096 }
 # The inputs are listed here file by file because what a filing reads is small and known: the
 # descriptors, the store, the workspace declaration and the scripts. A missed input is
 # not silent: the run is judged by what it writes, and a read outside this list is what
-# `bx --action file-round --trace` names. The gates binary that judges the round's citations is the
-# product of `wz-verify`: naming it here has bx make it once, beside the other derives, and lay it in
+# `bx --action file-round --trace` names. The binary that judges the round's citations is the
+# product of `wz-round-prose`: naming it here has bx make it once, beside the other derives, and lay it in
 # the run's copy (bx RFC 0105, 32), where a filing on a machine without it compiled it.
 #
 # The outputs are what the filing writes and no more; scripts/lib/derive_outputs_gate.py reads them
@@ -1665,12 +1904,13 @@ inputs = [
     "scripts/wz-verify.sh",
     "scripts/lib/*.py",
     "scripts/lib/*.sh",
-    "scripts/lib/tool_budgets.toml",
     "deploy/gate-landings.toml",
-    "products/wz-verify",
+    "products/wz-round-prose",
 ]
 outputs = ["docs/.atomic/workspace.atomic.json", "docs/.atomic/ledger/segment-*.json",
            "docs/rounds/pending/*.toml", "deploy/gate-landings.toml"]
+# Not the store nor its segments: a round filed there is a record, and a tree that lacks one another landing filed is not laid.
+rewrites = ["deploy/gate-landings.toml"]
 # Run only when a candidate carries a round descriptor; with none it is a recorded no-op.
 when = ["docs/rounds/pending/*.toml"]
 
@@ -1701,10 +1941,10 @@ inputs = [
     "scripts/lib/nondefault_test_legs.toml",
     "scripts/lib/c1cn_census_weights.tsv",
     "scripts/lib/tool_memory.py",
-    "scripts/lib/tool_budgets.toml",
 ]
 outputs = ["deploy/test-sets/*.txt", "deploy/test-sets/times/*.txt", "deploy/test-sets/pending/*.txt",
            "deploy/test-sets/pending/gone/*.txt", "deploy/test-sets/pending/times/*.txt"]
+rewrites = ["deploy/test-sets/*.txt", "deploy/test-sets/times/*.txt"]
 when = ["deploy/test-sets/pending/*.txt", "deploy/test-sets/pending/gone/*.txt",
         "deploy/test-sets/pending/times/*.txt"]
 cache = true
@@ -1731,9 +1971,9 @@ inputs = [
     "scripts/lib/runci_sandbox.py",
     "scripts/lib/census_shard_plan.py",
     "scripts/lib/tool_memory.py",
-    "scripts/lib/tool_budgets.toml",
 ]
 outputs = ["deploy/test-sets/shards/C1cn.txt"]
+rewrites = ["deploy/test-sets/shards/C1cn.txt"]
 cache = true
 
 # THE SIZE STEPS THAT LAND (scripts/lib/size_register_gate.py, "Landing"): an item that lands a size
@@ -1752,9 +1992,8 @@ inputs = [
     "scripts/lib/size_register_gate.py",
     "scripts/lib/size_image.py",
     "scripts/lib/pinned_cc.py",
-    "scripts/lib/wz_config.py",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/tool_memory.py",
-    "scripts/lib/tool_budgets.toml",
 ]
 outputs = ["deploy/size-steps/landed.toml", "deploy/size-steps/pending/*.toml"]
 when = ["deploy/size-steps/pending/*.toml"]
@@ -1768,8 +2007,8 @@ cache = true
 # receipt names the row it was read below and counts against no other, so the result is the same in
 # whatever order the items that carry it land. A person writes only a first row and a raised one, in
 # the table, which the filing reads. Run only where a candidate carries a receipt, and only here
-# (`BX_ACTION`); the inputs are what it reads and imports, the last three its reader of this file and the
-# memory it is held to.
+# (`BX_ACTION`); the inputs are what it reads and imports, the last two its reader of this file and what
+# holds a tool elsewhere.
 [actions.opcount-file]
 run = "python3 -I scripts/lib/opcount_lowered.py --file-pending"
 inputs = [
@@ -1780,11 +2019,11 @@ inputs = [
     "scripts/lib/row_table.py",
     "scripts/lib/opcount_ratchet.py",
     "scripts/host-bench/opcount_agree.py",
-    "scripts/lib/wz_config.py",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/tool_memory.py",
-    "scripts/lib/tool_budgets.toml",
 ]
 outputs = ["deploy/opcount-ratchet/lowered.json", "deploy/opcount-ratchet/pending/*.json"]
+rewrites = ["deploy/opcount-ratchet/lowered.json"]
 when = ["deploy/opcount-ratchet/pending/*.json"]
 cache = true
 
@@ -1792,18 +2031,18 @@ cache = true
 # and a landing that owes what main does not is refused. An item that must raise one carries a row that
 # says how many main does not have and why, and the filing writes deploy/counts/raised.toml whole with the rows of the
 # candidate, so the table holds one landing's and a row main holds is spent. Run only where a candidate
-# carries a row; the last three inputs are its reader of this file and the memory it is held to.
+# carries a row; the last two inputs are its reader of this file and what holds a tool elsewhere.
 [actions.counts-file]
 run = "python3 -I scripts/lib/held_counts.py --file-pending"
 inputs = [
     "deploy/counts/**",
     "scripts/lib/held_counts.py",
     "scripts/lib/tree_counts.py",
-    "scripts/lib/wz_config.py",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/tool_memory.py",
-    "scripts/lib/tool_budgets.toml",
 ]
 outputs = ["deploy/counts/raised.toml", "deploy/counts/pending/*.toml"]
+rewrites = ["deploy/counts/raised.toml"]
 when = ["deploy/counts/pending/*.toml"]
 cache = true
 
@@ -1812,18 +2051,18 @@ cache = true
 # item that carries what it read carries a mark of from when up to when, and the filing moves the row of
 # deploy/hosted-read/read.toml by each mark that starts where the row stands and deletes the marks, so
 # the row counts nothing an item that never landed read. Run only where a candidate carries a mark; the
-# last three inputs are the memory it is held to.
+# last two inputs are its reader of this file and what holds a tool elsewhere.
 [actions.hosted-read]
 run = "python3 -I scripts/lib/hosted_artifacts.py --file-pending"
 inputs = [
     "deploy/hosted-read/**",
     "scripts/lib/hosted_artifacts.py",
     "scripts/lib/row_table.py",
-    "scripts/lib/wz_config.py",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/tool_memory.py",
-    "scripts/lib/tool_budgets.toml",
 ]
 outputs = ["deploy/hosted-read/read.toml", "deploy/hosted-read/pending/*.txt"]
+rewrites = ["deploy/hosted-read/read.toml"]
 when = ["deploy/hosted-read/pending/*.txt"]
 cache = true
 
@@ -1835,7 +2074,7 @@ cache = true
 # of the register do not meet in the view; two that do carry it merge with no conflict there
 # (`[land.merge.derived]` keeps the tip's copy), and a merge's difference in it is no finding of
 # gate 0m: the view is derived again on the merged tree. The inputs are the register and the files the run reads: the
-# gate, the two modules it imports for the run and the memory table its hold reads; the gate's
+# gate and the modules it imports for the run; the gate's
 # selftest runs this command in a copy holding only them. No `when`: the register is always there,
 # and the kept result answers a candidate whose inputs main already derived.
 [actions.size-view]
@@ -1848,11 +2087,11 @@ inputs = [
     "scripts/lib/size_register_gate.py",
     "scripts/lib/size_image.py",
     "scripts/lib/pinned_cc.py",
-    "scripts/lib/wz_config.py",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/tool_memory.py",
-    "scripts/lib/tool_budgets.toml",
 ]
 outputs = ["docs/size/README.md"]
+rewrites = ["docs/size/README.md"]
 cache = true
 
 # THE GENERATED FILES (scripts/lib/wz_config.py --write, which writes the package fixtures of
@@ -1914,14 +2153,17 @@ inputs = [
     "scripts/lib/capi_library_build.py",
     "scripts/lib/census_shard_plan.py",
     "scripts/lib/changed_gate_selftests.py",
+    "scripts/lib/decl_toml.py",
     "scripts/lib/elf_facts.py",
     "scripts/lib/ensure_zenohd_at_pin.py",
+    "scripts/lib/first_error.py",
     "scripts/lib/gate_reason_claims.py",
     "scripts/lib/git_tree.py",
     "scripts/lib/instrumentation.py",
     "scripts/lib/jobs.py",
     "scripts/lib/kit_compare.py",
     "scripts/lib/lane_graph.py",
+    "scripts/lib/library_profile.py",
     "scripts/lib/no_heap_ratchet_gate.py",
     "scripts/lib/nondefault_feature_legs_gate.py",
     "scripts/lib/oracle_pin_gate.py",
@@ -1933,10 +2175,13 @@ inputs = [
     "scripts/lib/pinning_layout.py",
     "scripts/lib/plan_store.py",
     "scripts/lib/profile_input.py",
+    "scripts/lib/profile_scenes.py",
     "scripts/lib/router_pin_warm.py",
     "scripts/lib/row_table.py",
     "scripts/lib/run_text.py",
     "scripts/lib/rust_comments.py",
+    "scripts/lib/sce_feature_model.py",
+    "scripts/lib/shape_runner.py",
     "scripts/lib/ship_image.py",
     "scripts/lib/shipped_names.py",
     "scripts/lib/stack_frame_gate.py",
@@ -1958,7 +2203,6 @@ inputs = [
     "scripts/lib/zenoh_c_archive_arm.py",
     "scripts/lib/zenohd_recipe.py",
     "scripts/lib/pico_header_arms.toml",
-    "scripts/lib/tool_budgets.toml",
     "scripts/requirements-kconfig.txt",
 ]
 outputs = [
@@ -2110,6 +2354,31 @@ outputs = [
     "deploy/zephyr-admin-node/wz_axes.cmake",
     "scripts/lib/lane_forms_derived.toml",
 ]
+# Written whole from the declaration. The fixtures of the target manifests are too and are not named, since next to no change moves one.
+rewrites = [
+    "configs/zenoh-c_defconfig",
+    "configs/zenoh-pico_defconfig",
+    "configs/zenoh_defconfig",
+    "crates/wz-conformance-build/src/items_generated.rs",
+    "crates/wz-quic/src/limits_generated.rs",
+    "crates/wz-session-core/src/caps_binding_generated.rs",
+    "crates/wz-session-core/src/caps_generated.rs",
+    "crates/wz-session-core/src/limits_generated.rs",
+    "crates/wz-session-core/src/policy_generated.rs",
+    "crates/wz-session-core/src/static_key_ids/fixture_generated.rs",
+    "crates/wz-session-core/src/static_key_ids/none_generated.rs",
+    "deploy/Kconfig",
+    "deploy/Kconfig.axes",
+    "deploy/Kconfig.capabilities",
+    "deploy/Kconfig.limits",
+    "deploy/Kconfig.policies",
+    "deploy/image_forms.toml",
+    "deploy/wz-config.schema.json",
+    "deploy/zephyr-admin-node/Kconfig.axes",
+    "deploy/zephyr-admin-node/Kconfig.policies",
+    "deploy/zephyr-admin-node/wz_axes.cmake",
+    "scripts/lib/lane_forms_derived.toml",
+]
 cache = true
 
 # THE LOCKS THAT MANIFESTS OF ANOTHER WORKSPACE MOVE (scripts/lib/cargo_locks.py says which and why). An
@@ -2122,7 +2391,7 @@ cache = true
 # The inputs are the manifests, what cargo reads beside them, the locks and the scripts; no source, so
 # a candidate that moves none of them does not call it. `cargo_locks.py --check` judges in a copy that
 # holds them alone, and names one that a deeper manifest needs. A pattern has no `**`: it would meet the
-# outputs of `abi-file`, which reads `deploy/**` and so runs after this. Nor is one `deploy/*/...`: bx
+# outputs of `abi-file`, and every filing would call this. Nor is one `deploy/*/...`: bx
 # reads it as going below the files other derives write in deploy/, so every round called this, and
 # `regen-codegen` with it (derive_outputs_gate.py, `below_file_findings`). The locks are read as well
 # as written, so a merge still resolves one both sides moved ([land.merge.derived]).
@@ -2178,15 +2447,40 @@ inputs = [
     "deploy/zephyr-pico-compare/rust/Cargo.lock",
     "deploy/zephyr-tls-loopback/rust/Cargo.lock",
     "examples/pinned-library/Cargo.lock",
+    "scripts/lib/bx_patterns.py",
     "scripts/lib/cargo_locks.py",
-    "scripts/lib/derived_merge.py",
-    "scripts/lib/git_tree.py",
+    "scripts/lib/decl_toml.py",
+    "scripts/lib/lock_resolve.py",
+    "scripts/lib/own_scratch.py",
     "scripts/lib/pinning_layout.py",
-    "scripts/lib/tool_budgets.toml",
     "scripts/lib/tool_memory.py",
-    "scripts/lib/wz_config.py",
 ]
 outputs = [
+    "conformance/differential-coop/Cargo.lock",
+    "conformance/differential-shm/Cargo.lock",
+    "conformance/differential/Cargo.lock",
+    "conformance/patch-control/Cargo.lock",
+    "conformance/patch-scenario/Cargo.lock",
+    "conformance/ut-zenoh/Cargo.lock",
+    "crates/wz-fuzz/Cargo.lock",
+    "crates/wz-msvc-asan-probe/Cargo.lock",
+    "deploy/host-slot-node/Cargo.lock",
+    "deploy/mcu-admin-node/Cargo.lock",
+    "deploy/mcu-freertos-demo/Cargo.lock",
+    "deploy/mcu-link-noalloc-probe/Cargo.lock",
+    "deploy/mcu-multicast-e2e/Cargo.lock",
+    "deploy/mcu-noheap-probe/Cargo.lock",
+    "deploy/mcu-qemu-demo/Cargo.lock",
+    "deploy/mcu-session-acceptor/Cargo.lock",
+    "deploy/zephyr-admin-loopback/rust/Cargo.lock",
+    "deploy/zephyr-admin-node/rust/Cargo.lock",
+    "deploy/zephyr-app/rust/Cargo.lock",
+    "deploy/zephyr-capi-pico/rust/Cargo.lock",
+    "deploy/zephyr-pico-compare/rust/Cargo.lock",
+    "deploy/zephyr-tls-loopback/rust/Cargo.lock",
+    "examples/pinned-library/Cargo.lock",
+]
+rewrites = [
     "conformance/differential-coop/Cargo.lock",
     "conformance/differential-shm/Cargo.lock",
     "conformance/differential/Cargo.lock",
@@ -2227,23 +2521,18 @@ inputs = [
     "crates/wz-codegen-build/Cargo.toml",
     "crates/wz-switchboard-codegen/Cargo.toml",
     "crates/wz-switchboard-schema/Cargo.toml",
-    "third-party/*/Cargo.toml",
-    "vendor/sce/.cargo/config.toml",
-    "vendor/sce/Cargo.toml",
-    "vendor/sce/*/Cargo.toml",
-    "vendor/sce/backends/rust/*/Cargo.toml",
-    "vendor/sce/rust-toolchain.toml",
     "xtask/Cargo.toml",
     "xtask/Cargo.lock",
+    "scripts/lib/bx_patterns.py",
     "scripts/lib/cargo_locks.py",
-    "scripts/lib/derived_merge.py",
-    "scripts/lib/git_tree.py",
+    "scripts/lib/decl_toml.py",
+    "scripts/lib/lock_resolve.py",
+    "scripts/lib/own_scratch.py",
     "scripts/lib/pinning_layout.py",
-    "scripts/lib/tool_budgets.toml",
     "scripts/lib/tool_memory.py",
-    "scripts/lib/wz_config.py",
 ]
 outputs = ["xtask/Cargo.lock"]
+rewrites = ["xtask/Cargo.lock"]
 cache = true
 
 # THE FOREIGN WITNESSES (scripts/lib/crossimpl_links.py): each claim of the cross-implementation
@@ -2264,7 +2553,6 @@ inputs = [
     "scripts/lib/crossimpl_links.py",
     "scripts/lib/row_table.py",
     "scripts/lib/test_sources.py",
-    "scripts/lib/tool_budgets.toml",
     "scripts/lib/tool_memory.py",
 ]
 outputs = ["docs/crossimpl/links.toml"]
@@ -2330,12 +2618,22 @@ plan = ["python3", "scripts/lib/nondefault_legs.py", "form-units"]
 cache = true
 local = "never"
 
-# WHAT IS JUDGED AFTER EACH LANDING (`[land] after` below; bx RFC 0024, 4.6h), in three sets. One turn of a set runs
-# at a time, so the lanes no landing waits for, the static gates first, are a set of some 340 units of their own, as is what
-# the landing costs in instructions, and none waits for the turn that compiles forms for hours.
+# WHAT A LANDING CHANGES COMPILES (scripts/lib/land_compiles.py): one `cargo check` in the default form of the library that ships,
+# where what it is built by moved, and of the packages that changed, and of the session core's library with every feature on. The
+# landing waits for these (pre-push gate 1p and `[land.ahead]` below), which hand the units to the plan. Its own plan is of the turn after the landing: the C interface with
+# every feature a host holds at once and the engine under it in two builds, no more often than that plan says, the session core with none, and what stands red. Every other form is
+# `postsubmit-forms`'s. It keeps the band of any run, for the reason `postsubmit-gates` does.
+[checks.land-compiles]
+plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan-compiles"]
+cache = true
+local = "never"
+
+# WHAT IS JUDGED AFTER EACH LANDING (`[land] after` below; bx RFC 0024, 4.6h), in eight sets, `land-compiles` the first. One turn of a set runs
+# at a time, so the static gates are a set of a few units of their own (`postsubmit-gates`), as are the other lanes no landing
+# waits for and what the landing costs in instructions, and none waits for the turn that compiles forms for hours.
 #
 # `postsubmit-lanes` judges each part of those lanes that main moved. `postsubmit-forms` judges the
-# forms the landing asks for, the legs built in them, what is red or was not answered, and those that waited longest
+# forms the landing asks for, what is red or was not answered, and those that waited longest
 # (`scripts/lib/postsubmit_forms.py`, "The plan of a turn bx takes"). bx keeps the answers and hands them to the next plan, so
 # the plan reads no store of this repository. Unlike the other sets' it reads the history of the range it is given.
 #
@@ -2343,7 +2641,18 @@ local = "never"
 # and the next one's range starts where this one's did.
 #
 # `cache` is each unit's to say: a form keeps its pass, a lane does not, for the reason `[checks.ci]` gives. `priority` is
-# the fleet's lowest band, so that no landing waits for a machine a turn holds.
+# a band below a landing's, so that no landing waits for a machine a turn holds. The forms and the legs ask for `after`,
+# which is before a run that names no band on a quarter of each machine's memory and in the lowest band past it, and so do the
+# static gates; the others ask for the lowest, `measurement`, in which whatever else runs goes first.
+#
+# `postsubmit-gates` judges every leg of Layer C0 at each landing, in the units of `scripts/lib/gate_turn.py`, and is to
+# answer within five minutes of it. In the lowest band one unit waited 30 to 276 s for each place it was given (2026-12-25), and
+# while it named no band the forms and the legs went before it on that quarter.
+[checks.postsubmit-gates]
+plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan-gates"]
+local = "never"
+priority = "after"
+
 [checks.postsubmit-lanes]
 plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan-lanes"]
 local = "never"
@@ -2351,6 +2660,28 @@ priority = "measurement"
 
 [checks.postsubmit-forms]
 plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan"]
+local = "never"
+priority = "after"
+
+# `postsubmit-legs` judges the test legs: a set of its own, so that whether main compiles is answered without waiting for
+# them. By night, 01:00 to 07:00 in Korea, a turn takes as many of those that owe an answer as it has hours for.
+[checks.postsubmit-legs]
+plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan-legs"]
+local = "never"
+priority = "after"
+
+# `postsubmit-rest` judges every other lane that `nightly.yml` does not run, those that moved since their answer beside the ones that
+# waited longest, a few a
+# landing: the push runs of `ci.yml`, which judged them, are cancelled by the next landing's, and few of its nights end.
+[checks.postsubmit-rest]
+plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan-rest"]
+local = "never"
+priority = "measurement"
+
+# `postsubmit-long` judges the units of those lanes that take over an hour, each a day after its last answer: in the set above
+# one held the next turn, and so every landing's, until it ended.
+[checks.postsubmit-long]
+plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan-long"]
 local = "never"
 priority = "measurement"
 
@@ -2379,9 +2710,8 @@ priority = "measurement"
 # filed on the candidate, with the numbers the register and the store give them there, and the
 # derived commit carries the fixed message below. The message states no number because the register
 # and the store are the places that know them; nothing here reads a number from a commit subject.
-# The two write disjoint files. `file-round` writes `deploy/gate-landings.toml`, which
-# `abi-file` reads, so `abi-file` runs after it (bx RFC 0029, 4.8); `file-round` reads nothing
-# `abi-file` writes, so the order has one direction. `regen-codegen` derives `out/**` from the SCXML
+# The two write disjoint files and neither reads what the other writes, so they have no order
+# (bx RFC 0029, 4.8). `regen-codegen` derives `out/**` from the SCXML
 # sources, whole; it reads nothing another derive writes, and only a candidate that changes what it
 # reads pays for it (bx RFC 0024, 4.5d).
 # `size-view` writes the size register's view whole; it reads nothing another derive writes and
@@ -2401,6 +2731,10 @@ priority = "measurement"
 # is slower: go back to 1 if the median round of `bx --land-queue --stats` comes near twice what it
 # was before this value landed.
 #
+# `rewrites` of an action names those of its outputs a run writes whole or changes lines of (bx RFC 0003, 6.2): a short
+# candidate lands beside the derive of a longer one, whose tree is then laid over it, only where no line that landed is
+# taken away but in these (bx RFC 0024, 4.7k). An output a run only adds to is left out, and bx names it where it holds a landing.
+#
 # `strategy = "merge"` (owner decision 2026-11-15): the integrator puts a merge commit on the tip
 # instead of replaying the item's commits. Several sessions build integration branches that merge
 # workers' branches; replaying such a branch commit by commit passes each intermediate tree through
@@ -2418,12 +2752,11 @@ priority = "measurement"
 # - wz-kit-lane: scripts/kit-lane.sh's default KIT_LANE_HOME, built under KIT_LANE_LOCK.
 # - .cache/watching-zenoh/oracles/sce-codegen: the sce-codegen builds of scripts/build-sce.sh, an
 #   entry per SCE source state, recipe and toolchain, each written by renames under a lock of its
-#   own ("The store" in scripts/lib/sce-codegen-oracle.sh). Unshared, every slot built the pin
+#   own ("The store" in scripts/lib/sce-codegen-store.sh). Unshared, every slot built the pin
 #   again, one core for most of an hour. This is the store's default place; a run that sets
 #   WZ_ORACLE_STORE or XDG_CACHE_HOME keeps it where those name.
-# - .cache/watching-zenoh/oracles/codec-gen: the codec generator of scripts/build-codec-gen.sh, kept
-#   beside sce-codegen by the same rules. Unshared, every slot compiled SCE's library again in the
-#   landing's regeneration.
+# - .cache/watching-zenoh/oracles/xtask: the xtask of scripts/build-xtask.sh, kept beside sce-codegen
+#   by the same rules.
 # - .cache/watching-zenoh/rocksdb-engine: the shared RocksDB engine the non-default test legs link
 #   (scripts/lib/rocksdb_engine.py), an entry per source, recipe and compiler, built under a lock of
 #   its own and published by rename; a valid entry is never removed.
@@ -2444,7 +2777,8 @@ priority = "measurement"
 #   renamed in whole, and keeping one prunes the store (32 entries of 32 MB, seven days). Unshared,
 #   a slot without it compiled the gates again inside the landing's filing of a round.
 shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/sce-codegen",
-          ".cache/watching-zenoh/oracles/codec-gen", ".cache/watching-zenoh/rocksdb-engine",
+          ".cache/watching-zenoh/oracles/xtask",
+          ".cache/watching-zenoh/rocksdb-engine",
           ".cache/watching-zenoh/oracles/fixtures", ".cache/watching-zenoh/oracles/zenohd",
           ".cache/watching-zenoh/plan-store", ".cache/wz-verify-store"]
 
@@ -2463,7 +2797,8 @@ window_max     = 2
 # gate 0c of the hook refused every item judged so (2026-12-20).
 alone          = true
 # Judged at each landing once it is on main; a red of these returns nothing and holds nothing.
-after          = ["postsubmit-lanes", "postsubmit-counts", "postsubmit-forms"]
+after          = ["land-compiles", "postsubmit-gates", "postsubmit-lanes", "postsubmit-counts", "postsubmit-forms", "postsubmit-legs", "postsubmit-rest",
+                  "postsubmit-long"]
 # Not "mark", which only writes down that an item conflicts with main as it is now: the item then cut a
 # round's candidate before the two ahead of it, and the round was lost (bx RFC 0103, 4.5).
 early          = "return"
@@ -2474,6 +2809,13 @@ early          = "return"
 units   = 1
 minutes = 1
 bisect  = true
+
+# WHAT A LANDING CHANGES IS COMPILED FROM THE MOMENT ITS CANDIDATE STANDS (bx RFC 0024, 4.5j and 4.5k). Pre-push gate 1p waits for
+# these builds, and it is the hook's last. The integrator starts this command beside the derive and again beside the hook; a
+# unit two of them ask for runs once, and a build that fails ends the judging there. The hook is still the judge. The
+# words are the gate's own, held to them by `scripts/lib/push_verdict_gate.py --check`: with another word each would compile its own.
+[land.ahead]
+command = ["python3", "-I", "-B", "scripts/lib/land_compiles.py", "--ahead", "{base}", "{tip}"]
 
 # THE MERGES ARE DECLARED HERE ONCE. A [land.merge.<name>] is a merge's one declaration: its paths
 # and its command. bx installs it in the integrator's clone as `merge.bx-land-<name>`, with a line
@@ -2556,13 +2898,12 @@ paths  = ["scripts/lib/nondefault_test_legs.toml", "scripts/lib/feature_surface_
           "scripts/lib/lane_forms.toml", "deploy/test-sets/removed.toml",
           "docs/crossimpl/links.toml", "deploy/neutral-basis-owed.toml",
           "deploy/c11/footprint.tsv", "deploy/c11/refusals.tsv", "docs/config-key-effect-witnesses.tsv",
-          "docs/z8-examples-expected.tsv", "docs/z8-expected-coop.tsv", "docs/z8-expected.tsv",
+          "docs/z8-examples-expected.tsv", "docs/z8-expected.tsv",
           "scripts/lib/c1bnl_build_weights.tsv", "scripts/lib/c1bnl_leg_weights.tsv",
           "scripts/lib/c1bzr_crate_weights.tsv", "scripts/lib/c1cf_member_weights.tsv",
           "scripts/lib/c1cn_census_weights.tsv", "scripts/lib/c1cs_case_weights.tsv",
-          "scripts/lib/verdict_leg_killers.tsv", "scripts/lib/z8_row_weights.tsv",
+          "scripts/lib/retired-scripts.tsv", "scripts/lib/verdict_leg_killers.tsv", "scripts/lib/z8_row_weights.tsv",
           "docs/deterministic-tests/python-nondeterministic.tsv", "docs/deterministic-tests/python-system-layer.tsv",
-          "tools/wz-verify/retired-scripts.tsv",
           "deploy/test-sets/pending"]
 driver = "python3 scripts/lib/row_table.py --merge %O %A %B %P --marker-size=%L"
 

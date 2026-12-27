@@ -176,6 +176,7 @@ zenoh = { path = "../wz-zenoh", default-features = false, features = ["test-supp
 # The network a group test enters for itself (`enter_network`): the scout role's test needs a
 # multicast route, which a network of its own gives it wherever it runs.
 wz-codegen-build = { path = "../wz-codegen-build" }
+wz-test-panics = { path = "../wz-test-panics" }
 
 [features]
 default = ["preset-ap-client"]
@@ -237,13 +238,11 @@ preset-ap-client = ["wz/preset-ap-client", "switchboard", "query-consolidation"]
 # closure of this manifest must cover every non-preset feature it declares. A new
 # demo key whose atom the preset carries can no longer sit here unreached, and a
 # key added ahead of its atom fails on the wz side of the same gate.
-#
-# A key the preset's binary could not reach from argv with it compiled in is held
-# back, and the gate's `DEMO_HELD_BACK` table is where it says so, by a category the
-# gate reads back from the manifests on every run: `engine-coop`, and `plugin-dynamic-loading`,
-# whose loader runs in the cooperative run alone.
 preset-ap-full = [
     "wz/preset-ap-full",
+    # `--coop-engine`, and the loader of a library's plugins its storage host reads.
+    "engine-coop",
+    "plugin-dynamic-loading",
     "switchboard",
     "advanced",
     "group",
@@ -408,11 +407,6 @@ switchboard = ["dep:wz-ap-demo-app", "wz/switchboard"]
 # `advanced` refuses both roles and calls none of the crate. `--storage-host` on that engine hosts
 # the storage manager as a plugin of its node (`coop_storage_host`, `wz/zenoh-storage-host`); with
 # `storage-backend-filesystem` its `--storage-host-dir` roots the filesystem volume.
-#
-# Held back from `preset-ap-full`: that preset's `wz/api-compat-rust` asks the zenoh crate for its
-# default engine, the tokio one, a build with both runs the tokio engine, and the run refuses the
-# flag there (`coop_demo::tokio_engine_refusal`), so the key would compile the cooperative engine
-# into the AP-full binary and leave it unreachable from argv.
 engine-coop = [
     "dep:tracing",
     "wz/zenoh-engine-coop",
@@ -742,14 +736,24 @@ transport-lowlatency = ["wz/transport-lowlatency"]
 # `run_group`). Forwards the facade's `transport-multicast` and the UDP link the
 # group rides. NOT in `default` (preset-ap-client is unicast); a build without
 # it refuses a multicast session by its `transport` key before starting any.
-transport-multicast = ["wz/transport-multicast", "wz/transport-link-udp"]
+# The cooperative run joins the group through the zenoh crate (`wz/zenoh-transport-udp`).
+transport-multicast = [
+    "wz/transport-multicast",
+    "wz/transport-link-udp",
+    "wz/zenoh-transport-udp",
+]
 # A `--sessions` document's `access` block: a multicast group held to a policy
 # (`sessions_access.rs`, `sessions_run.rs` `serve_group`). Forwards the facade's
 # `access-acl-multicast`, which is the §5.16 pipeline on a multicast session, beyond upstream
 # (which installs none there). Pulls the demo's own `transport-multicast`: the group is the
 # thing governed. NOT in `default`; a build without it refuses an `access` block by its key
 # before starting any session.
-access-acl-multicast = ["transport-multicast", "wz/access-acl-multicast"]
+# The cooperative run states the same rules to the zenoh crate (`wz/zenoh-govern-multicast`).
+access-acl-multicast = [
+    "transport-multicast",
+    "wz/access-acl-multicast",
+    "wz/zenoh-govern-multicast",
+]
 # The QoS overwrite (`qos/network`), forwarding the facade's `access-qos-overwrite`: what makes
 # the config reader read the key. The demo has no sink for it yet (`config_keys_the_demo_drops`),
 # so a node reads the rules and applies none, and says so; a build without it refuses a document
@@ -830,7 +834,12 @@ adminspace-core = ["wz/adminspace-core"]
 # It builds only beside `tls` or `quic` (decision D2 of
 # docs/session-lifecycle-intent.md: the verbs are taken over a secure channel)
 # and turns neither on, so a build that asks for the verbs names its channel.
-session-close-ingress = ["routing-peer", "wz/session-close-ingress"]
+# The cooperative peer run hosts them through the zenoh API (`wz/zenoh-session-lifecycle`).
+session-close-ingress = [
+    "routing-peer",
+    "wz/session-close-ingress",
+    "wz/zenoh-session-lifecycle",
+]
 # R311y508 — forwards the version-keyed per-(face, keyexpr) interceptor cache.
 # Implies `routing-peer` because the cache lives on the peer forwarder's ingress
 # admit path; a demo built without the peer mode has no path to cache for.

@@ -4,12 +4,9 @@
 //! The headers of this crate's own doors (`zext.h` and its `zext/`), as this crate's tests read
 //! them: every path to them is written here, so a test names a header and not where it lives.
 
-use std::path::PathBuf;
+mod place;
 
-/// The directory a C program includes the headers from.
-pub(crate) fn include() -> PathBuf {
-    wz_codegen_build::data_dir("crates/wz-capi-port/include")
-}
+pub(crate) use place::include;
 
 /// The text of `zext/version.h`.
 pub(crate) const VERSION_H: &str = include_str!("../../wz-capi-port/include/zext/version.h");

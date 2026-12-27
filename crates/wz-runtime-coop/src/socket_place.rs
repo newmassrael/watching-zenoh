@@ -322,9 +322,10 @@ mod tests {
     }
 
     /// A dial refuses for good a NIC beside an address, an address of the other family than its
-    /// peer's and a text that names none, and for now a name that stands for none. A listener
-    /// refuses the pair on `quic/` alone and binds to no address its endpoint names; a `udp/` one
-    /// does not read it. Turned red by any refusal moved to the other end or to the other schemes.
+    /// peer's and a text that names none, and a name that stands for none until it stands for one.
+    /// A listener refuses the pair on `quic/` alone and binds to no address its endpoint names; a
+    /// `udp/` one does not read it. Turned red by any refusal moved to the other end or to the
+    /// other schemes.
     #[test]
     fn what_no_socket_can_be_bound_to_is_refused_as_each_link_refuses_it() {
         for scheme in SCHEMES {
@@ -363,7 +364,7 @@ mod tests {
 }
 
 #[cfg(all(test, not(feature = "link-socket-place")))]
-mod tests {
+mod unplaced_tests {
     use super::*;
 
     /// A build that places no socket reads nothing of an endpoint, and a place takes no memory of

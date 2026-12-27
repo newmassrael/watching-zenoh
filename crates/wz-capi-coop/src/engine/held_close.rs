@@ -190,15 +190,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Whether the caller's thread is in a call of the session's own: a callback, a call its links
-    /// make into the program, a turn of its read task, or an owner's turn of one of its faces.
+    /// Whether the caller's thread is in a call of the session's own: a callback, or a body the ABI
+    /// runs as one, a call its links make into the program, a turn of its read task, or an owner's
+    /// turn of one of its faces.
     fn calls_here(&self) -> bool {
         if self.is_in_program_call() {
             return true;
         }
         #[cfg(feature = "threads")]
         {
-            if self.deliveries.delivers_here() {
+            if self.delivers_here() {
                 return true;
             }
             if lock(&self.reader).as_ref().is_some_and(ReadTask::runs_here) {
@@ -213,7 +214,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A session of one thread has no read task and no owner's turn: only its callbacks.
         #[cfg(not(feature = "threads"))]
         {
-            self.deliveries.delivers_here()
+            self.delivers_here()
         }
     }
 
