@@ -268,8 +268,10 @@ where
         // the answer is not whole any more.
         #[cfg(wz_holds_in_call)]
         let whole = !answer.short && !actions.replies_lost();
-        #[cfg(not(any(wz_owes_answers, wz_holds_in_call)))]
+        #[cfg(all(not(any(wz_owes_answers, wz_holds_in_call)), feature = "replay-cache"))]
         let whole = !answer.short;
+        #[cfg(not(any(wz_owes_answers, wz_holds_in_call, feature = "replay-cache")))]
+        let whole = true;
         #[cfg(not(wz_owes_answers))]
         let went = if whole {
             actions.send_reply_or_err(self.parts).map(|_| ())
@@ -283,7 +285,7 @@ where
                 .with_holds(|holds| holds.joined_held(answer.generation, answer.rid));
         }
         #[cfg(not(any(wz_owes_answers, wz_holds_in_call)))]
-        let _ = self.session;
+        let _ = (self.session, answer);
         self.went.set(Some(went));
     }
 
