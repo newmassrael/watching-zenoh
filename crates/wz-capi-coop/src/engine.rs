@@ -16800,21 +16800,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 admit,
             )
         };
-        // The replies of the session's own queryables are judged by the gate its tables are.
-        #[cfg(all(feature = "key-set-closed", feature = "local-queryable"))]
-        {
-            // SAFETY: the prepare wrote the policy and the key set where they stay, and the lend the
-            // gets' tables, which nothing else reaches until the engine is handed out.
-            let (gate, gets) = unsafe {
-                (
-                    EngineHalf::gate_past_build(core::ptr::addr_of!((*at).engine)),
-                    &mut (*at).gets,
-                )
-            };
-            if let Some(gate) = gate {
-                gets.set_key_gate(gate);
-            }
-        }
         // What goes to the transport and to the judges apart from the config the engine keeps. The
         // authentication goes to the transport, which builds each link's dispatch from it, once
         // the plan has read the handshake its credentials make (`arena::PlanShape::of`), whose
