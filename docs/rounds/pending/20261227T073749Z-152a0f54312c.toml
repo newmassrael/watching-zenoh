@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An open that is handed its declarations made them from inside the function that assembles the session, so the deepest moment of an open held the assembly's whole frame under the declarations' frames. The assembly now writes what it prepared into a place its caller keeps and returns a small answer, and the declarations are made after it has returned. A listener's order is written once, at the place its caller keeps, instead of being built and copied up through three calls. The tables have one body that declares again: the versions that differed only in whether an exposure, a face list or an aggregation was present are one body that is told so. No behaviour an application sees is changed: a refused element of the array undoes the ones before it with the same code as before.
+'''
+changes = '''
+- The assembly of a session writes what it prepared at a place its caller keeps, and the declarations of an open are made after it has returned.
+- A listener's order is written at the place its caller keeps, and the step that read it back out of the engine is deleted.
+- What an entity states is told in one call, which also says whether the entity retracts.
+- The tables' declaration is one body whether or not faces, an aggregation or an exposure are given.
+- The design note and the register row name the later steps of this replacement and the bodies each one deletes.
+'''
+verification = '''
+- wz-capi-pico with the open that declares and the application's steps: eleven session tests of the open ran and passed, at the tip before main was merged in.
+- wz-capi-pico in the same form, its library tests of the open: 102 ran and passed and one is a measurement that is left out, at the same tip.
+- wz-capi-coop with a closed key set, its key set tests: four ran and passed, at the same tip.
+- The static gates and the landing's preflight, over the merge with main: no refusal.
+- Not run yet, next in this lane's own line: clippy of wz-capi-pico in two forms, of wz-capi-coop with all features and of wz-session-core, over the merge with main.
+- Not run: the whole suites, the sizes, the stack of the open and the count of instructions.
+'''
+carry = '''
+- The deepest stack of an open that declares is to be read by the measuring session, against the frames this step was designed to.
+- The instructions a running declaration gained in an earlier step of this replacement are to be read again after this one, and what is left of them is this replacement's debt.
+- The sizes of the four images are read once after the tip.
+'''
