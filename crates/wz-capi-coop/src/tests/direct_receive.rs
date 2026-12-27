@@ -1871,7 +1871,7 @@ fn reads_on_held_input_still_serve_what_falls_due() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         // The router is silent here, so the session hears it by its keep-alives alone: a router of
-        // the session's lease paces them for it under either `link-lease` rule.
+        // the session's lease paces them for it.
         let router = sim.stand_in_leasing(LEASE_MS, CatchAll::None);
         let engine = sim.open(sim.config().with(|config| CoopConfig {
             lease_ms: LEASE_MS,
@@ -2141,7 +2141,7 @@ fn a_keep_alive_runs_no_bookkeeping() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         // The router is silent here, so the session hears it by its keep-alives alone: a router of
-        // the session's lease paces them for it under either `link-lease` rule.
+        // the session's lease paces them for it.
         let _router = sim.stand_in_leasing(LEASE_MS, CatchAll::None);
         let engine = sim.open(sim.config().with(|config| CoopConfig {
             lease_ms: LEASE_MS,

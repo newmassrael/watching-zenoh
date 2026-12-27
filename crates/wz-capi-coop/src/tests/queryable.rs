@@ -2785,6 +2785,86 @@ fn a_reply_no_link_was_lent_to_is_refused_to_its_caller() {
     });
 }
 
+/// A reply its face's debt of declarations stands ahead of is written after that debt, by the walk
+/// that writes it (`Replays::tell_owed_faces`), and refused to its caller where that walk was lent no
+/// link. The CONTROL is the reply before it, kept for the link, and the debt that stands as both are
+/// made. Turned red as [`a_reply_no_link_was_lent_to_is_refused_to_its_caller`] is.
+#[cfg(all(feature = "push", wz_send_lock, wz_owes_answers))]
+#[test]
+fn a_reply_behind_what_its_face_is_owed_is_refused_where_no_link_was_lent_to_it() {
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::session_init_params::TxQueueConf;
+    /// Puts past what a link whose lanes hold one batch each takes of them.
+    const PUTS: usize = 16;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    tx_queue: TxQueueConf {
+                        expiry_keeps_session: true,
+                        batching: false,
+                        sizes: [1; wz_session_core::qos::Priority::NUM],
+                        ..config.tx_queue
+                    },
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
+        let made: Arc<Mutex<Vec<Result<(), ReplyError>>>> = Arc::default();
+        let into = made.clone();
+        // Filled and owed inside the callback, so no step of the session falls between the debt and
+        // the replies.
+        declare(&engine, "demo/behind/**", move |engine, query, row| {
+            let droppable = PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Drop);
+            for _ in 0..PUTS {
+                let _ = engine.publish_on_wire_all(
+                    "demo/fill",
+                    &WireKey::literal(),
+                    &[0x6b; 1024],
+                    &droppable,
+                );
+            }
+            engine
+                .declare_entity_on_wire(
+                    "demo/owed",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        wz_capi_port::SubscriberSink::shared(
+                            |_: &wz_session_core::sink::SampleRef<'_>| {},
+                        ),
+                    ),
+                )
+                .expect("a session with ids left declares");
+            let kept = reply_own(engine, query, row, b"kept");
+            assert!(engine.told_owes(0), "CONTROL: the face is owed");
+            engine.let_go_of_the_parts_at(0);
+            let unlent = reply_own(engine, query, row, b"unlent");
+            into.lock().unwrap().extend([kept, unlent]);
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        sim.withhold_room(STAND_IN_AT);
+        router.send(Command::Query(5, "demo/behind/a"));
+        sim.steps_until(&engine, 0, "the callback to run", || {
+            !made.lock().unwrap().is_empty()
+        });
+        assert_eq!(
+            *made.lock().unwrap(),
+            [Ok(()), Err(ReplyError::NoRoom)],
+            "CONTROL: the reply kept for the link, and the one no link was lent to"
+        );
+    });
+}
+
 /// The policies of a session of `config`, with `unwritable-reply` at `value`.
 fn answering_unwritable(config: &CoopConfig, value: UnwritableReply) -> SessionPolicy {
     let mut policy = crate::engine::resolve_policy(config);

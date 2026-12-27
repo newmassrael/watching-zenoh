@@ -6418,27 +6418,27 @@ mod room_wait_tests {
             (
                 9_000_000,
                 10_000,
-                KeepAliveConf::pico(3),
+                KeepAliveConf::new(3),
                 [3_334_000, 6_667_000],
             ),
             (
                 5_000_000,
                 10_000,
-                KeepAliveConf::pico(3),
+                KeepAliveConf::new(3),
                 [3_334_000, 5_000_000],
             ),
-            (1_000_000, 10_000, KeepAliveConf::pico(3), [1_000_000; 2]),
-            (5_000_000, 60_000, KeepAliveConf::pico(3), [5_000_000; 2]),
+            (1_000_000, 10_000, KeepAliveConf::new(3), [1_000_000; 2]),
+            (5_000_000, 60_000, KeepAliveConf::new(3), [5_000_000; 2]),
             (
                 9_000_000,
                 10_000,
-                KeepAliveConf::zenoh(4),
+                KeepAliveConf::new(4),
                 [5_000_000, 7_500_000],
             ),
-            (5_000_000, 1_000, KeepAliveConf::pico(2), [500_000; 2]),
-            (5_000_000, 1_000, KeepAliveConf::pico(1), [1_000_000; 2]),
-            (0, 1_000, KeepAliveConf::pico(2), [0; 2]),
-            (u64::MAX, u64::MAX, KeepAliveConf::pico(3), [u64::MAX; 2]),
+            (5_000_000, 1_000, KeepAliveConf::new(2), [500_000; 2]),
+            (5_000_000, 1_000, KeepAliveConf::new(1), [1_000_000; 2]),
+            (0, 1_000, KeepAliveConf::new(2), [0; 2]),
+            (u64::MAX, u64::MAX, KeepAliveConf::new(3), [u64::MAX; 2]),
         ] {
             assert_eq!(
                 [Tick, AfterLastSend].map(|pace| blocking_wait_us(
@@ -6468,7 +6468,7 @@ mod room_wait_tests {
         use wz_session_core::session_init_params::{KeepAliveConf, WAIT_BEFORE_CLOSE_US};
         let lease_ms = wz_session_core::caps::PICO_LEASE_MS as u64;
         let keep_alive = KeepAliveConf::default();
-        let interval_us = keep_alive.interval_ms(lease_ms, lease_ms) * 1_000;
+        let interval_us = keep_alive.interval_ms(lease_ms) * 1_000;
         assert!(
             WAIT_BEFORE_CLOSE_US > lease_ms * 1_000 - 2 * interval_us,
             "CONTROL"

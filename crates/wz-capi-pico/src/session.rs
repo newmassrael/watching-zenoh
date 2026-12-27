@@ -501,11 +501,11 @@ fn pico_reconnect(
 
 /// How often a session of this ABI sends a keepalive on an idle link, on either engine: pico's
 /// `Z_TRANSPORT_LEASE_EXPIRE_FACTOR` as the open's snapshot `limits` holds it
-/// (`PICO_KEEPALIVES_PER_LEASE`), dividing the adopted lease. The limit's domain starts at 1, so
+/// (`PICO_KEEPALIVES_PER_LEASE`). The limit's domain starts at 1, so
 /// no snapshot holds the factor of 0 that would divide by zero in pico's own task, and ends at
 /// `u32::MAX`, so the factor always fits.
 fn pico_keep_alive(limits: &SessionLimits) -> KeepAliveConf {
-    KeepAliveConf::pico(u32::try_from(limits.pico_keepalives_per_lease()).unwrap_or(u32::MAX))
+    KeepAliveConf::new(u32::try_from(limits.pico_keepalives_per_lease()).unwrap_or(u32::MAX))
 }
 
 /// How long one read step of the cooperative engine waits on its links, in milliseconds: pico's
@@ -7627,7 +7627,7 @@ unsafe fn place_in<'a>(
 #[cfg(feature = "open-declared")]
 #[inline(never)]
 unsafe fn build_assembled(prepared: ValueWritten<'_, PreparedSession>, handle: &PicoSessionHandle) {
-    prepared.take().build_held(engine_held(handle));
+    ValueWritten::into_value(prepared).build_held(engine_held(handle));
 }
 
 /// What the reading of a config leaves to the statement of its open ([`state_open`]), each value
@@ -8042,7 +8042,7 @@ unsafe fn assemble_stated<'a>(
         storage,
         #[cfg(feature = "object-pool-region")]
             region_claim: _region_claim,
-    } = stated.take();
+    } = ValueWritten::into_value(stated);
     let policy = snapshots.policy();
     let mut prepared =
         match Engine::prepare_timed(clocked, entropy, input, policy, key_ids, storage) {
@@ -8420,7 +8420,8 @@ fn session_links(
     place: &mut core::mem::MaybeUninit<PicoLinks>,
 ) {
     // SAFETY: the parts' own fields, each asked once, and the parts are kept below.
-    let stage = unsafe { parts.part(|at| core::ptr::addr_of_mut!((*at).stage)) }.take();
+    let stage = unsafe { parts.part(|at| core::ptr::addr_of_mut!((*at).stage)) };
+    let stage = ValueWritten::into_value(stage);
     #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
     // SAFETY: as above.
     let tls = unsafe { parts.part(|at| core::ptr::addr_of_mut!((*at).tls)) };
@@ -8456,7 +8457,7 @@ fn session_links(
             #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
             tls,
             #[cfg(feature = "link-dtls")]
-            dtls.take(),
+            ValueWritten::into_value(dtls),
             #[cfg(feature = "transport-link-ws")]
             accept_pending,
             #[cfg(feature = "transport-link-quic")]
@@ -10818,10 +10819,9 @@ mod build_numbers {
         stated(
             |limits| limits.select_pico_keepalives_per_lease(value),
             |limits| {
-                let (own, adopted) = (10_000u64, 6_000u64);
                 assert_eq!(
-                    pico_keep_alive(&limits).interval_ms(own, adopted),
-                    adopted / value as u64
+                    pico_keep_alive(&limits).interval_ms(6_000),
+                    6_000 / value as u64
                 );
             },
         );
@@ -10934,27 +10934,6 @@ mod build_numbers {
                 "the policy moves the rules alone"
             );
         }
-    }
-
-    /// The keepalive of this ABI divides the ADOPTED lease by the factor the snapshot states for
-    /// pico's `Z_TRANSPORT_LEASE_EXPIRE_FACTOR`, as pico's task does, and not the session's own
-    /// lease as zenoh does.
-    #[test]
-    fn the_keepalive_divides_the_adopted_lease_by_the_snapshots_factor() {
-        let keep_alive = pico_keep_alive(&SessionLimits::defaults());
-        let factor = u64::from(keep_alive.per_lease);
-        let (own, adopted) = (10_000u64, 6_000u64);
-        assert_eq!(
-            keep_alive.interval_ms(own, adopted),
-            adopted / factor,
-            "pico divides the lease it adopted at the handshake"
-        );
-        // Control: the zenoh interface divides the other lease, so the number above is the
-        // basis this ABI states and not one every interface shares.
-        assert_ne!(
-            KeepAliveConf::zenoh(keep_alive.per_lease).interval_ms(own, adopted),
-            keep_alive.interval_ms(own, adopted)
-        );
     }
 
     /// What an open is given of its links follows the snapshot it is handed and not the build:

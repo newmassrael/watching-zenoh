@@ -2947,11 +2947,33 @@ mod tests {
         assert_eq!(*config.state().policies.policy(), OPENING_POLICY);
     }
 
+    /// zenoh's value of a rule of a session is one a program may state only in a build with
+    /// `zenoh-session-rules`, which the pico ABI has off: without it the door refuses the value as it
+    /// does any other the build left out. CONTROL: a policy of another kind is taken in either
+    /// build. Turned red by a feature that brings no domain its second value.
+    #[test]
+    fn zenohs_value_of_a_session_rule_is_taken_only_where_the_build_carries_the_rules() {
+        let (entry, value) = one_allowed();
+        let mut config = Config::new();
+        assert_eq!(config.policy(entry.id(), value), Z_OK, "CONTROL");
+        let answer = if cfg!(feature = "zenoh-session-rules") {
+            Z_OK
+        } else {
+            Z_ERR_CONFIG_INVALID_VALUE
+        };
+        for (policy, zenohs) in [
+            ("open-initial-sn", "zid-hash"),
+            ("droppable", "best-effort-or-drop"),
+        ] {
+            assert_eq!(config.policy(policy, zenohs), answer, "{policy}");
+        }
+    }
+
     /// The retired `outbound-key-canon`, `congestion-control-check`, `dial-in-flight`,
-    /// `reply-ext-chain`, `stale-sn-chain`, `consolidation-numbering` and
-    /// `held-replies-at-deadline` are names no policy has: the policy door refuses each with the
-    /// code it gives any unknown policy and records nothing. The CONTROL is the same of a name no
-    /// policy ever had. Turned red by a policy brought back under one of the names.
+    /// `reply-ext-chain`, `stale-sn-chain`, `consolidation-numbering`,
+    /// `held-replies-at-deadline` and `link-lease` are names no policy has: the policy door refuses
+    /// each with the code it gives any unknown policy and records nothing. The CONTROL is the same
+    /// of a name no policy ever had. Turned red by a policy brought back under one of the names.
     #[test]
     fn a_retired_policy_is_refused_as_an_unknown_one() {
         let retired = [
@@ -2962,6 +2984,7 @@ mod tests {
             "stale-sn-chain",
             "consolidation-numbering",
             "held-replies-at-deadline",
+            "link-lease",
         ];
         assert!(POLICIES.iter().all(|entry| !retired.contains(&entry.id())));
         for name in [
@@ -2972,6 +2995,7 @@ mod tests {
             "stale-sn-chain",
             "consolidation-numbering",
             "held-replies-at-deadline",
+            "link-lease",
             "no-such-policy",
         ] {
             for value in [
@@ -2984,6 +3008,8 @@ mod tests {
                 "none-at-zero",
                 "deliver",
                 "discard",
+                "dialler-adopts",
+                "peers",
             ] {
                 let mut config = Config::new();
                 assert_eq!(
