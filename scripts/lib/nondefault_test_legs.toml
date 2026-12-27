@@ -2694,10 +2694,12 @@
 # `tests::group::member_keyexprs::`): two members that declare one keyexpr id for two keys each
 # put on, and declare a subscriber on, the key that member declared, and one that leaves takes
 # its keyexprs with it. The group still reads its records where the datagram lies, each under
-# its member's tag, so the module's other tests, a get and its answer among them, run there too.
+# its member's tag, so the module's other tests, a get and its answer among them, run there too,
+# and with `liveliness-get` the gets of the tokens its members hold (`tests::group::alive_now::`).
 "wz-capi-coop:tests::group:::b68839c6" = "wz-capi-coop|hook|tests::group::|"
 "wz-capi-coop:tests::group:::b68839c6 app-transport" = ""
 "wz-capi-coop:tests::group:::b68839c6 group" = ""
+"wz-capi-coop:tests::group:::b68839c6 liveliness-get" = ""
 "wz-capi-coop:tests::group:::b68839c6 multicast-declarations" = ""
 "wz-capi-coop:tests::group:::b68839c6 query" = ""
 "wz-capi-coop:tests::group:::b68839c6 queryable" = ""
@@ -3004,12 +3006,13 @@
 "wz-capi-coop:tests::group_rules:::8eb0dba0 interceptors" = ""
 
 # A group governed by the session's traffic policy, in both directions, with the rate, overwrite
-# and query kinds the rules judge on it.
+# and query kinds the rules judge on it, a get of its members' tokens among them.
 "wz-capi-coop:tests::group_rules:::9822528a" = "wz-capi-coop|hook|tests::group_rules::|"
 "wz-capi-coop:tests::group_rules:::9822528a access-acl-multicast" = ""
 "wz-capi-coop:tests::group_rules:::9822528a access-downsampling" = ""
 "wz-capi-coop:tests::group_rules:::9822528a access-qos-overwrite" = ""
 "wz-capi-coop:tests::group_rules:::9822528a app-transport" = ""
+"wz-capi-coop:tests::group_rules:::9822528a liveliness-get" = ""
 "wz-capi-coop:tests::group_rules:::9822528a query" = ""
 "wz-capi-coop:tests::group_rules:::9822528a queryable" = ""
 
@@ -7061,6 +7064,16 @@
 "wz-capi-pico:session::preset_open_tests::an_open_over_both_stacks_reads_a_region_of_its_own:8944161a app-transport" = ""
 "wz-capi-pico:session::preset_open_tests::an_open_over_both_stacks_reads_a_region_of_its_own:8944161a link-settings" = ""
 
+# What an open asks of a config, beside a document that states tables, sets and groups
+# (`session::read_open_tests::`, its document's test behind `app-transport` and
+# `config-document`).
+"wz-capi-pico:session::read_open_tests:::efb6d059" = "wz-capi-pico|hook|session::read_open_tests::|"
+"wz-capi-pico:session::read_open_tests:::efb6d059 app-transport" = ""
+"wz-capi-pico:session::read_open_tests:::efb6d059 config-document" = ""
+"wz-capi-pico:session::read_open_tests:::efb6d059 entity-link-table" = ""
+"wz-capi-pico:session::read_open_tests:::efb6d059 session-groups" = ""
+"wz-capi-pico:session::read_open_tests:::efb6d059 shared-key-ids" = ""
+
 # A peer of a build that does not scout (`session::read_open_tests::`, no `scout` and no
 # `scout-mcu` beside `peer`): it listens and dials, and is refused where it names no locator.
 "wz-capi-pico:session::read_open_tests::a_peer_that_does_not_scout_listens_and_dials:4782d19a" = "wz-capi-pico|hook|session::read_open_tests::a_peer_that_does_not_scout_listens_and_dials|"
@@ -9820,12 +9833,14 @@
 # default since a build with no watcher holds none): the dial role's lost link waiting in
 # `Departing` until its owner tells it (`link_life::`). A group's members are told from the
 # face table's peer rows, so no group admission and no MCU group drive reads it. Under the pace
-# (`carries-reconnect-pace`) a first wait after the loss is held past the departure. NOT YET
-# MEASURED.
+# (`carries-reconnect-pace`) a first wait after the loss is held past the departure, and a face
+# added to an endpoint of a session that listens (`session-unicast-accept`) dials it again. NOT
+# YET MEASURED.
 "wz-session-core:link_life:::ee56a85f" = "wz-session-core|hook|link_life::|"
 "wz-session-core:link_life:::ee56a85f carries-reconnect-pace" = ""
 "wz-session-core:link_life:::ee56a85f face-departures" = ""
 "wz-session-core:link_life:::ee56a85f session-unicast" = ""
+"wz-session-core:link_life:::ee56a85f session-unicast-accept" = ""
 
 # The node at the far end of a message's link, carried by the views (`link-peer`): each view's
 # module of its tests (`link_peer_tests::`, in the sample, query and reply records and the held

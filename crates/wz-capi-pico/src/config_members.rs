@@ -33,6 +33,7 @@
 
 use wz_session_core::bounded::{BoundedVec, Static};
 use wz_session_core::caps;
+use wz_session_core::id_order::{place_of, IdAt};
 use wz_session_core::json5::number_as_u64;
 use wz_session_core::json5_lex::{Json5Keyword, Json5Str, Lexer, TextRoom};
 #[cfg(feature = "listen-set")]
@@ -285,13 +286,6 @@ const fn keys_below(members: &[Member]) -> usize {
     here.saturating_add(keys_below(rest))
 }
 
-/// A name of [`TABLE`]: where its bytes start in the table's text, and how many.
-#[derive(Clone, Copy)]
-struct Name {
-    at: u16,
-    len: u8,
-}
-
 /// The members of one object of [`TABLE`]: the place of the first, and how many.
 #[derive(Clone, Copy)]
 struct Members {
@@ -309,7 +303,7 @@ enum Read {
         form: Form,
         per_mode: bool,
     },
-    Unset(Option<Name>),
+    Unset(Option<IdAt>),
     Over,
     Rows(RowsForm),
     RowsObject(Members),
@@ -317,32 +311,23 @@ enum Read {
     ListenEntries,
 }
 
-/// A member of [`TABLE`].
-#[derive(Clone, Copy)]
-struct Placed {
-    name: Name,
-    read: Read,
-}
-
-/// A member of a table not yet placed.
-const UNPLACED: Placed = Placed {
-    name: Name { at: 0, len: 0 },
-    read: Read::Over,
-};
-
 /// The members the reader walks, [`TOP`] and the objects below it, placed with no pointer in
 /// them: every object's members in one array, each object's together, and every name in one
 /// text. A table of pointers is written by the loader wherever the library is placed, at each
 /// load; this one is read where it lies (`docs/size/steps/reloc-free.md` 3.4.1).
 struct Table<const M: usize, const T: usize> {
-    members: [Placed; M],
+    /// The name of each member, by where it lies in `text`.
+    names: [IdAt; M],
+    /// What is done with the value of each, at the place of its name.
+    reads: [Read; M],
     text: [u8; T],
 }
 
 impl<const M: usize, const T: usize> Table<M, T> {
     /// A table with nothing placed.
     const EMPTY: Self = Self {
-        members: [UNPLACED; M],
+        names: [IdAt::NONE; M],
+        reads: [Read::Over; M],
         text: [0; T],
     };
 
@@ -360,20 +345,11 @@ impl<const M: usize, const T: usize> Table<M, T> {
         }
     }
 
-    /// The members of an object.
-    fn members(&self, of: Members) -> &[Placed] {
+    /// The place in the table of the member of `of` named `name`.
+    fn place(&self, of: Members, name: &str) -> Option<usize> {
         let at = usize::from(of.at);
-        self.members
-            .get(at..at.saturating_add(usize::from(of.len)))
-            .unwrap_or(&[])
-    }
-
-    /// A name's bytes.
-    fn name(&self, name: Name) -> &[u8] {
-        let at = usize::from(name.at);
-        self.text
-            .get(at..at.saturating_add(usize::from(name.len)))
-            .unwrap_or(&[])
+        let names = self.names.get(at..at.saturating_add(usize::from(of.len)))?;
+        place_of(&self.text, names, name.as_bytes())
     }
 }
 
@@ -398,20 +374,21 @@ impl<const M: usize, const T: usize> Placing<M, T> {
         let mut place = at;
         let mut rest = members;
         while let Some((member, after)) = rest.split_first() {
-            let Some((placing, name)) = self.name(member.name) else {
+            let Some((placing, name)) = self.name(member.name, place) else {
                 return None;
             };
             let Some((placing, read)) = placing.read(member.node) else {
                 return None;
             };
             self = placing;
-            let Some((_, from)) = self.table.members.split_at_mut_checked(place) else {
+            let Some((_, [name_slot, ..])) = self.table.names.split_at_mut_checked(place) else {
                 return None;
             };
-            let Some((slot, _)) = from.split_first_mut() else {
+            *name_slot = name;
+            let Some((_, [read_slot, ..])) = self.table.reads.split_at_mut_checked(place) else {
                 return None;
             };
-            *slot = Placed { name, read };
+            *read_slot = read;
             place = end.saturating_sub(after.len());
             rest = after;
         }
@@ -435,7 +412,7 @@ impl<const M: usize, const T: usize> Placing<M, T> {
                 Some((placing, members)) => Some((placing, Read::RowsObject(members))),
                 None => None,
             },
-            Node::Unset(Some(text)) => match self.name(text) {
+            Node::Unset(Some(text)) => match self.name(text, 0) {
                 Some((placing, text)) => Some((placing, Read::Unset(Some(text)))),
                 None => None,
             },
@@ -460,8 +437,8 @@ impl<const M: usize, const T: usize> Placing<M, T> {
     }
 
     /// `name` in the text: where the text holds it already, whole or as part of another name,
-    /// there, else written after the text written so far.
-    const fn name(mut self, name: &str) -> Option<(Self, Name)> {
+    /// there, else written after the text written so far. The name is that of the row at `place`.
+    const fn name(mut self, name: &str, place: usize) -> Option<(Self, IdAt)> {
         let bytes = name.as_bytes();
         if bytes.len() > u8::MAX as usize {
             return None;
@@ -487,13 +464,7 @@ impl<const M: usize, const T: usize> Placing<M, T> {
         if at > u16::MAX as usize {
             return None;
         }
-        Some((
-            self,
-            Name {
-                at: at as u16,
-                len: bytes.len() as u8,
-            },
-        ))
+        Some((self, IdAt::new(at, bytes.len(), place)))
     }
 }
 
@@ -1124,25 +1095,18 @@ pub(crate) type KnownRoom = TextRoom<KNOWN_TEXT_MAX>;
 fn find(members: Members, name: Json5Str<'_>) -> Result<(usize, Read), Refused> {
     let mut room = KnownRoom::new();
     let name = name.text_in(&mut room).ok_or(Refused)?;
-    TABLE
-        .members(members)
-        .iter()
-        .enumerate()
-        .find(|(_, member)| {
-            // The length first, so only a name as long as the document's is read.
-            usize::from(member.name.len) == name.len() && name.as_bytes() == TABLE.name(member.name)
-        })
-        .map(|(at, member)| (at, member.read))
-        .ok_or(Refused)
+    let place = TABLE.place(members, name).ok_or(Refused)?;
+    let read = *TABLE.reads.get(place).ok_or(Refused)?;
+    Ok((place.saturating_sub(usize::from(members.at)), read))
 }
 
 /// Whether `text`, its escapes resolved, is `known`, a text of the table.
 // Out of line, as `find` is.
 #[inline(never)]
-fn is_text(text: Json5Str<'_>, known: Name) -> bool {
+fn is_text(text: Json5Str<'_>, known: IdAt) -> bool {
     let mut room = KnownRoom::new();
     text.text_in(&mut room)
-        .is_some_and(|text| text.as_bytes() == TABLE.name(known))
+        .is_some_and(|text| place_of(&TABLE.text, &[known], text.as_bytes()).is_some())
 }
 
 /// One walk of a document: the keys a config's document fills, none for a runtime's, and the
@@ -1441,12 +1405,11 @@ mod tests {
     #[test]
     fn the_placed_table_reads_as_the_source() {
         fn same(path: &str, source: &[Member], placed: Members) {
-            let members = TABLE.members(placed);
-            assert_eq!(members.len(), source.len(), "{path}");
-            for (member, placed) in source.iter().zip(members) {
+            assert_eq!(usize::from(placed.len), source.len(), "{path}");
+            for (place, member) in (usize::from(placed.at)..).zip(source) {
                 let path = alloc::format!("{path}/{}", member.name);
-                assert_eq!(TABLE.name(placed.name), member.name.as_bytes(), "{path}");
-                match (member.node, placed.read) {
+                assert_eq!(TABLE.place(placed, member.name), Some(place), "{path}");
+                match (member.node, TABLE.reads[place]) {
                     (Node::Object(inner), Read::Object(at))
                     | (Node::RowsObject(inner), Read::RowsObject(at)) => same(&path, inner, at),
                     (
@@ -1465,7 +1428,8 @@ mod tests {
                         "{path}"
                     ),
                     (Node::Unset(Some(text)), Read::Unset(Some(name))) => {
-                        assert_eq!(TABLE.name(name), text.as_bytes(), "{path}");
+                        let found = place_of(&TABLE.text, &[name], text.as_bytes());
+                        assert_eq!(found, Some(0), "{path}");
                     }
                     (Node::Rows(form), Read::Rows(placed_form)) => {
                         assert_eq!(form, placed_form, "{path}");
@@ -1478,7 +1442,7 @@ mod tests {
             }
         }
         same("", TOP, TOP_MEMBERS);
-        assert_eq!(MEMBERS, TABLE.members.len());
+        assert_eq!(MEMBERS, TABLE.names.len());
         // `listen`, `transport` and `enabled`, among others, are named more than once.
         const { assert!(TEXT < TEXT_MOST) };
     }

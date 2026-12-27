@@ -2798,8 +2798,8 @@ pub(crate) unsafe fn declare_zext_link_listener_row(
 
 crate::abi::retire_doors! {
     /// Undeclare a transport listener (pico `z_undeclare_transport_events_listener`): stopped on
-    /// its engine's face plane and its handle's count of the engine given back. Idempotent on a null pointer or a
-    /// null handle, which it answers `Z_OK` as pico's does, asking nothing of its value
+    /// its engine's face plane and its handle's count of the engine given back. Idempotent on a
+    /// gravestone, which it answers `Z_OK` as pico's does, asking nothing of its value
     /// (`vendor/zenoh-pico/src/api/connectivity.c` @
     /// `_z_session_rc_t session_rc = _z_session_weak_upgrade(&listener->_session);`).
     z_undeclare_transport_events_listener(
@@ -4709,23 +4709,38 @@ mod listener_door_tests {
         }
     }
 
-    /// Both listeners' undeclarations are one body, idempotent on a null pointer and a null
-    /// handle. Turned red by a body that reads through a null moved listener.
+    /// Every listener's undeclaration answers a gravestone `Z_OK`, as zenoh-pico's does, and
+    /// refuses a null pointer, which zenoh-pico's reads through. Turned red by a row of the three
+    /// that names no `vacant` code (a gravestone answers `Z_ERR_ENTITY_UNKNOWN`), or by a null
+    /// pointer answered that code (`$vacant` alone in `retire_doors!`).
     #[test]
-    fn an_undeclared_null_listener_is_a_success() {
+    fn a_listeners_undeclaration_takes_a_gravestone_and_refuses_a_null_pointer() {
+        use crate::matching::{
+            z_matching_listener_drop, z_moved_matching_listener_t, z_undeclare_matching_listener,
+        };
         // SAFETY: a listener's null value is all zero bits.
-        let mut listener: z_moved_link_events_listener_t = unsafe { core::mem::zeroed() };
-        // SAFETY: null pointers and a null listener.
+        let (mut link, mut transport, mut matching): (
+            z_moved_link_events_listener_t,
+            z_moved_transport_events_listener_t,
+            z_moved_matching_listener_t,
+        ) = unsafe { core::mem::zeroed() };
+        let null = core::ptr::null_mut();
+        // SAFETY: null pointers and null listeners.
         unsafe {
-            assert_eq!(
-                z_undeclare_link_events_listener(core::ptr::null_mut()),
-                Z_OK
-            );
-            assert_eq!(z_undeclare_link_events_listener(&mut listener), Z_OK);
+            assert_eq!(z_undeclare_link_events_listener(&mut link), Z_OK);
+            assert_eq!(z_undeclare_transport_events_listener(&mut transport), Z_OK);
+            assert_eq!(z_undeclare_matching_listener(&mut matching), Z_OK);
+            assert_eq!(z_matching_listener_drop(&mut matching), Z_OK);
+            assert_eq!(z_undeclare_link_events_listener(null), Z_ERR_NULL);
             assert_eq!(
                 z_undeclare_transport_events_listener(core::ptr::null_mut()),
-                Z_OK
+                Z_ERR_NULL
             );
+            assert_eq!(
+                z_undeclare_matching_listener(core::ptr::null_mut()),
+                Z_ERR_NULL
+            );
+            assert_eq!(z_matching_listener_drop(core::ptr::null_mut()), Z_ERR_NULL);
         }
     }
 }

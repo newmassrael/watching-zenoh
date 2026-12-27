@@ -619,6 +619,20 @@ fn each_own_endpoint<'a, E>(
     Ok(())
 }
 
+/// Whether `cfg` states a key of a TLS link's material.
+#[cfg(all(
+    feature = "app-transport",
+    any(
+        feature = "transport-link-tls",
+        feature = "transport-link-quic",
+        feature = "tls-mbedtls"
+    )
+))]
+#[inline(always)]
+pub(crate) fn states_material(cfg: &crate::config::ConfigState) -> bool {
+    Keys::stating(cfg).is_some()
+}
+
 /// The material of a link no key states: what [`resolve`] reads of a session and a locator that
 /// state none of the twelve. The dial checks the server's name, as pico's does unless told not to.
 #[cfg(any(
@@ -626,7 +640,7 @@ fn each_own_endpoint<'a, E>(
     feature = "transport-link-quic",
     feature = "tls-mbedtls"
 ))]
-fn unstated() -> wz_platform::tls_material::CapiTlsConfig {
+pub(crate) fn unstated() -> wz_platform::tls_material::CapiTlsConfig {
     wz_platform::tls_material::CapiTlsConfig {
         verify_name_on_connect: true,
         ..Default::default()

@@ -38,7 +38,6 @@
 use core::fmt;
 use core::marker::PhantomData;
 
-use crate::id_order::{halve, IdOrder};
 use crate::policy::{SessionPolicy, SnapshotField};
 
 /// What holds one value of a policy or a limit. Each scope lies inside the one before it, except
@@ -1113,11 +1112,11 @@ impl PolicyEntry {
     /// The policy's id, as the declaration spells it ([`PolicyValue::POLICY`]).
     // One body for every reader of an id, rather than its cut copied into each.
     #[inline(never)]
-    pub fn id(&self) -> &'static str {
-        self.field
-            .names()
-            .get(..usize::from(self.id_len))
-            .unwrap_or_default()
+    pub const fn id(&self) -> &'static str {
+        match self.field.names().split_at_checked(self.id_len as usize) {
+            Some((id, _)) => id,
+            None => "",
+        }
     }
 
     /// Whether the policy's id is `id`: the one comparison of a policy with an id, which reads no
@@ -1128,39 +1127,17 @@ impl PolicyEntry {
             && strip_name(self.field.names().as_bytes(), id.as_bytes()).is_some()
     }
 
-    /// The bytes of the policy's id, in a constant too.
-    const fn id_bytes(&self) -> &'static [u8] {
-        match self
-            .field
-            .names()
-            .as_bytes()
-            .split_at_checked(self.id_len as usize)
-        {
-            Some((id, _)) => id,
-            None => &[],
-        }
-    }
-
-    /// The places of `table`'s rows in the order of their ids.
-    pub(crate) const fn order_by_id<const N: usize>(table: &[Self; N]) -> IdOrder<N> {
-        let mut ids: [&[u8]; N] = [&[]; N];
-        let mut room: &mut [&[u8]] = &mut ids;
+    /// The ids of `table`'s rows, in its order.
+    pub(crate) const fn ids<const N: usize>(table: &[Self; N]) -> [&'static str; N] {
+        let mut ids = [""; N];
+        let mut room: &mut [&'static str] = &mut ids;
         let mut rest: &[Self] = table;
         while let ([slot, after @ ..], [entry, tail @ ..]) = (room, rest) {
-            *slot = entry.id_bytes();
+            *slot = entry.id();
             room = after;
             rest = tail;
         }
-        IdOrder::of(&ids)
-    }
-
-    /// The place in `table` of the policy whose id's bytes are `id`, among `alike`, the places of
-    /// the rows whose id is as long ([`IdOrder::of_length`]): the one search of a table by an id at
-    /// run time.
-    // One body for every reader, rather than the walk copied into each.
-    #[inline(never)]
-    pub(crate) fn place_by(alike: &[u8], table: &[Self], id: &[u8]) -> Option<usize> {
-        halve(alike, |place| Some(table.get(place)?.id_bytes().cmp(id)))
+        ids
     }
 
     /// The ids of the policy's values, in the declaration's order ([`PolicyValue::IDS`]).
@@ -1811,9 +1788,9 @@ mod tests {
     #[test]
     fn every_row_reads_its_names_back_by_place_and_by_id() {
         let table = &crate::policy::POLICIES;
-        let order = PolicyEntry::order_by_id(table);
-        let place_in =
-            |id: &str| PolicyEntry::place_by(order.of_length(id.len()), table, id.as_bytes());
+        let names = crate::policy::POLICY_NAMES;
+        let by_id = crate::id_order::IdOrder::of(names, &PolicyEntry::ids(table));
+        let place_in = |id: &str| by_id.place(names, id.as_bytes());
         assert_eq!(place_in(""), None);
         for (row, entry) in table.iter().enumerate() {
             let (id, values) = (entry.id(), entry.values());
