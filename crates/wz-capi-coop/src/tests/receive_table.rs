@@ -553,6 +553,11 @@ fn an_open_this_end_refused_the_handshake_of_is_over_at_once() {
                 Refusal::HandshakeEnded(HandshakeLoss::SizesRefused),
             ),
             (
+                "a batch no Open fits in",
+                Some(init(&PEER_ZID, 0, Some(&[0x5a]))),
+                Refusal::HandshakeEnded(HandshakeLoss::SizesRefused),
+            ),
+            (
                 "CONTROL: nobody",
                 None,
                 Refusal::Link(LinkOpenError::Refused),
@@ -660,6 +665,120 @@ fn a_link_its_session_closed_sends_and_takes_nothing() {
                 "{case}: nothing behind the Close"
             );
             assert_eq!(heard.counts(), (1, 0), "{case}: nothing handed over");
+        }
+    });
+}
+
+/// [`init`] with no sizes stated, its S flag clear.
+fn init_unsized(zid: &[u8], cookie: Option<&[u8]>) -> Vec<u8> {
+    let sized = init(zid, 0, cookie);
+    let (_, unit) = sized.split_at(2);
+    let sizes = 3 + zid.len();
+    let mut unit = [&unit[..sizes], &unit[sizes + 3..]].concat();
+    unit[0] &= !0x40;
+    batch(&unit)
+}
+
+/// The length of the message of the id `mid` in the batches of `read`, or `None` where none came.
+fn unit_len(read: &[u8], mid: u8) -> Option<usize> {
+    let rest = after(read, mid)?;
+    let mut read = read;
+    loop {
+        let (unit, next) = first_batch(read)?;
+        if next.len() == rest.len() {
+            return Some(unit.len());
+        }
+        read = next;
+    }
+}
+
+/// A peer that states a batch the session's Open does not fit in is refused at its Init, whichever
+/// side dialled and whatever `handshake-stray-message` says: no InitAck and no OpenSyn answers it.
+/// It is told within the batch it stated, a Close of two bytes with the reason INVALID, and a batch
+/// that holds no Close is told by the link's end alone. A stated 0 is such a batch: both upstreams
+/// take the stated size as it is
+/// (`io/zenoh-transport/src/unicast/establishment/accept.rs` @ `.min(init_syn.batch_size)`,
+/// `vendor/zenoh-pico/src/transport/unicast/transport.c` @
+/// `if (iam._body._init._batch_size <= param->_batch_size) {`). The CONTROLS are the smallest batch
+/// the Open fits in, answered with an Open no longer than it, and an Init that states no size.
+/// Turned red by a 0 read as no size stated, by a Close longer than the batch, or by a bound that
+/// leaves the cookie of the InitAck out.
+#[test]
+fn a_peer_whose_batch_holds_no_open_is_refused_at_its_init() {
+    // The header, a lease of ten seconds, and a number of the ring of 32 bits.
+    const OPEN_ACK: u16 = 1 + 1 + 4;
+    // And the cookie of one byte behind its length.
+    const OPEN_SYN: u16 = OPEN_ACK + 2;
+    let told = |size: u16| if size < 2 { &b""[..] } else { CLOSE_INVALID };
+    each_seed(|seed| {
+        for stray in STRAY {
+            for size in [
+                Some(0),
+                Some(1),
+                Some(2),
+                Some(OPEN_ACK - 1),
+                Some(OPEN_ACK),
+                None,
+            ] {
+                let case = format!("seed {seed:#x} {stray:?} listening, batch {size:?}");
+                let sim = Sim::new(seed);
+                let (listener, endpoint, _heard) = listening(&sim, stray);
+                let stream = raw_dial(&endpoint, 3);
+                let mut read = Vec::new();
+                let syn = match size {
+                    Some(size) => init(&PEER_ZID, size, None),
+                    None => init_unsized(&PEER_ZID, None),
+                };
+                write_all(&stream, &syn);
+                if let Some(size) = size.filter(|size| *size < OPEN_ACK) {
+                    sim.turns_with_time(10, "the listener to refuse the peer", || {
+                        read_to_end(&stream, &mut read) || after(&read, 0x01).is_some()
+                    });
+                    assert_eq!(read, told(size), "{case}: what the peer reads");
+                    assert_eq!(listener.faces_up(), 0, "{case}");
+                    continue;
+                }
+                read_until(&sim, &stream, &mut read, 0x01, "CONTROL: the InitAck");
+                let cookie = init_ack_cookie(&read).expect("its cookie").to_vec();
+                write_all(&stream, &open_syn(&cookie));
+                read_until(&sim, &stream, &mut read, 0x02, "CONTROL: the OpenAck");
+                let open = unit_len(&read, 0x02).expect("the OpenAck came");
+                assert!(
+                    open <= usize::from(size.unwrap_or(u16::MAX)),
+                    "{case}: {open}"
+                );
+            }
+            for size in [
+                Some(0),
+                Some(1),
+                Some(2),
+                Some(OPEN_SYN - 1),
+                Some(OPEN_SYN),
+                None,
+            ] {
+                let case = format!("seed {seed:#x} {stray:?} dialled, batch {size:?}");
+                let sim = Sim::new(seed);
+                let ack = match size {
+                    Some(size) => init(&PEER_ZID, size, Some(&[0x5a])),
+                    None => init_unsized(&PEER_ZID, Some(&[0x5a])),
+                };
+                let (_session, _heard, peer, _beside) = dialling(&sim, stray, vec![ack]);
+                sim.turns_with_time(10, "the dial to be settled", || {
+                    let state = peer.state.borrow();
+                    state.ended || after(&state.read, 0x02).is_some()
+                });
+                let state = peer.state.borrow();
+                let behind = after(&state.read, 0x01).expect("the InitSyn came");
+                if let Some(size) = size.filter(|size| *size < OPEN_SYN) {
+                    assert_eq!(behind, told(size), "{case}: what the peer reads");
+                    continue;
+                }
+                let open = unit_len(behind, 0x02).expect("CONTROL: the OpenSyn");
+                assert!(
+                    open <= usize::from(size.unwrap_or(u16::MAX)),
+                    "{case}: {open}"
+                );
+            }
         }
     });
 }
