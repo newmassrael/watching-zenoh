@@ -227,7 +227,8 @@ fn a_link_past_its_most_is_read_on_and_is_a_fault_in_its_place() {
     let (mut peer, _) = listener.accept().expect("the dial");
     peer.write_all(&handed.concat()).expect("two batches");
     peer.set_nonblocking(true).expect("a stream that is asked");
-    let one = batch(&[7; 5000]);
+    // As much as a look may write, since the wait sleeps between two looks.
+    let one = batch(&[7; 5000]).repeat(200);
     let mut written = 0;
     until("the lower tester's reading of the flood", || {
         match peer.write(&one[written % one.len()..]) {
