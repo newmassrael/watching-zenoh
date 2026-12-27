@@ -10,7 +10,8 @@ gates that refused until 2026-12-11, so a candidate two gates refused was "not j
 queue for an hour. scripts/lib/push-verdict.sh is where the status is made now.
 
 The queue's push waits for the hook's pipe and runs the hook again when it loses a race. So a gate's
-program runs by `_prepush_judged`, which hands it no pipe of the hook, a line the hook passed before is
+program runs by `_prepush_judged`, which hands it no pipe of the hook, those of seconds are started
+together and each read where its gate stands (`_prepush_start`), a line the hook passed before is
 not judged again in the integrator's clone, and the same tree starts no long check twice.
 
 The compile of what a landing changes is the hook's last gate and its longest, so bx.toml has the integrator
@@ -20,7 +21,8 @@ its own, and nothing would say so but the time. With no such table the hook comp
 
   python3 scripts/lib/push_verdict_gate.py --check     the hook ends in 0, in 1, or by
                                     `_prepush_settle` of push-verdict.sh, which it sources; it runs
-                                    its programs by `_prepush_judged`; and bash parses both, whose
+                                    its programs by `_prepush_judged`, and starts none beside the
+                                    others that no gate after it judges; and bash parses both, whose
                                     error ends a script in 2; and the command bx.toml has the
                                     integrator start beside the hook (`[land.ahead]`) is the hook's own
                                     compile of what a landing changes, word for word
@@ -36,6 +38,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import select
 import shlex
 import shutil
 import subprocess
@@ -54,7 +57,7 @@ EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
 #: An `exit` in command position and the word it takes.
 EXIT = re.compile(r"(?:^\s*|[;&|({]\s*|\b(?:then|else|do)\s+)exit\b[ \t]*(?P<status>[^\s;&|)}]*)")
 SOURCES = re.compile(r"^\s*(?:source|\.)\s[^\n;]*" + re.escape(VERDICT) + r"\"?\s*$", re.M)
-DEFINES = re.compile(r"^\s*(?:function\s+)?_prepush_(?:judged|refuse|settle|passed_before)\s*\(\)", re.M)
+DEFINES = re.compile(r"^\s*(?:function\s+)?_prepush_(?:judged|start|end|kept|times|refuse|settle|passed_before)\s*\(\)", re.M)
 #: A program in command position, which then holds the hook's own pipe.
 HOLDS = re.compile(r"(?:^\s*|[;&|({]\s*|\b(?:if|elif|while|until|then|else|do)\s+)(?:!\s+)?"
                    r"(?P<program>python3|bash|bx|cargo|mnemosyne-cli)\s")
@@ -104,6 +107,22 @@ def unlike_ahead(hook: str, bx: str) -> list[str]:
             "landing changes apart; make them one command"]
 
 
+#: A call of the two that run a gate's command, and its words over lines a backslash joins.
+RUNS = re.compile(r"^(?!\s*#).*?_prepush_(?P<how>start|judged)[ \t]+(?P<words>(?:[^;\n\\]|\\\n)*)", re.M)
+
+
+def unread_starts(hook: str) -> list[str]:
+    """The commands the hook's text starts that no later one it judges is, whatever revisions the two name: each would
+    run for nobody, and its text would stand for a gate the hook no longer asks."""
+    judged: list[tuple[int, list[str]]] = []
+    started: list[tuple[int, list[str]]] = []
+    for m in RUNS.finditer(hook):
+        words = ["$" if "$" in word else word for word in shlex.split(m["words"].replace("\\\n", " "))]
+        (started if m["how"] == "start" else judged).append((m.start(), words))
+    return [f"{HOOK}: starts `{' '.join(words)}`, which no gate after it judges by `_prepush_judged`"
+            for at, words in started if not any(late > at and other == words for late, other in judged)]
+
+
 def unparsed(path: Path) -> list[str]:
     """What bash says of the script at `path` where it does not parse."""
     done = subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True, check=False)
@@ -113,7 +132,7 @@ def unparsed(path: Path) -> list[str]:
 def check(root: Path) -> int:
     try:
         text = (root / HOOK).read_text(encoding="utf-8")
-        found = findings(text) + [f"{rel}: {why}" for rel in (HOOK, VERDICT) for why in unparsed(root / rel)]
+        found = findings(text) + unread_starts(text) + [f"{rel}: {why}" for rel in (HOOK, VERDICT) for why in unparsed(root / rel)]
         found += unlike_ahead(text, (root / BX).read_text(encoding="utf-8"))
     except (OSError, ValueError, TomlError) as err:
         print(f"push-verdict gate: {HOOK} or {BX} cannot be judged: {err}", file=sys.stderr)
@@ -267,6 +286,11 @@ def hook_cases(expect) -> None:
                (first[0], sorted(first[1] ^ every), first[2]))
         refused("neutral_basis_gate.py")
         order = repo.push(line) and repo.log.read_text(encoding="utf-8").split()
+        # Red when a command is started in other words than its gate asks: it runs again there, after the rest.
+        expect("each gate's command runs once", len(order) == len(set(order)), order)
+        said = repo.push(line, refuses="neutral_basis_gate.py")[2]
+        expect("a push that starts its gates together says how long it took, refused or not",
+               [text.count("pre-push: the hook took ") for text in (first[2], said)] == [1, 1], (first[2], said))
         expect("what the landing changes is compiled once, after every other gate", order[-1:] == [BUILDS] and order.count(BUILDS) == 1, order)
         code, _, said = repo.push(line, refuses=BUILDS)
         expect("a build that fails refuses the push", code == 1 and "[gate 1p] a package the landing changes" in said, (code, said))
@@ -335,6 +359,64 @@ def left_running(home: Path) -> str:
     finally:
         # The process waits for a writer: this ends it.
         gate.open("w").close()
+
+
+#: Two commands, each of which ends once the other has begun: run one after the other, neither would.
+MEET = ('meet() { : >"$at/$1"; until [[ -e "$at/$2" ]]; do sleep 0.02; done; echo "$1 met $2"; return "$3"; }\n'
+        '_prepush_start meet one two 0; _prepush_start meet two one "$2"\n'
+        '_prepush_judged meet one two 0; _prepush_judged meet two one "$2" || _prepush_refuse\n_prepush_settle\n')
+
+
+def started_cases(expect, home: Path) -> None:
+    """What `_prepush_start` runs: beside the others, read by its words, and ended with a hook that never read it."""
+
+    def hook(body: str, *args: str, **kwargs) -> tuple[int, str]:
+        done = subprocess.run(["bash", "-c", f'set -euo pipefail\nsource "$1"\n{body}\nexit 0', "hook", str(ROOT / VERDICT), *args],
+                              capture_output=True, text=True, check=False, timeout=60, **kwargs)
+        return done.returncode, done.stderr
+
+    def left() -> list[str]:
+        return sorted(p.name for p in kept.iterdir())
+
+    kept = home / "tmp"
+    kept.mkdir()
+    env = {**os.environ, "TMPDIR": str(kept)}
+    for status, want in (("0", 0), ("1", 1), ("2", 2)):
+        at = home / f"meet{status}"
+        at.mkdir()
+        try:
+            got = hook(f"at={shlex.quote(str(at))}\n{MEET}", status, env=env)
+        except subprocess.TimeoutExpired:
+            got = (-1, "neither ended in 60 s")
+        expect(f"commands started run side by side, and one that ends in {status} is judged by it, in its gate's place",
+               got[0] == want and got[1].startswith("one met two\ntwo met one\n"), got)
+    expect("and their files are gone", left() == [], left())
+    got = hook("_prepush_start bash -c 'echo a'; _prepush_judged bash -c 'echo b'; _prepush_judged bash -c 'echo a'", env=env)
+    expect("a command is told by its words, and one not started runs where it is judged", got == (0, "b\na\n"), got)
+    got = hook("say() { echo said; }; _prepush_start say; _prepush_judged say; _prepush_judged say", env=env)
+    expect("a command judged twice runs twice", got == (0, "said\nsaid\n"), got)
+    got = hook("prepush_count=1; prepush_words=(x); prepush_pids=(''); prepush_took=('3 a.py' '0 b.py' '12 c d'); _prepush_times", env=env)
+    expect("the gates of a second or more are said, longest first",
+           got[0] == 0 and got[1].endswith(" s, its gates side by side: c d 12 s, a.py 3 s\n"), got)
+    got = hook("prepush_took=('3 a.py'); _prepush_times", env=env)
+    expect("a hook that started none says no times", got == (0, ""), got)
+    got = hook("name() { _prepush_kept 1 \"$@\"; }; name python3 -I -B scripts/lib/a.py --check; "
+               "name bash scripts/wz-verify.sh b_gate --check; name wz_c x; printf '%s,' \"${prepush_took[@]}\" >&2", env=env)
+    expect("a gate is said by its program", got == (0, "1 a.py,1 b_gate,1 wz_c,"), got)
+    # Red when a hook that ends at an earlier gate leaves the others running, or what they started. The end of the pipe
+    # is each process that holds it gone.
+    reads, writes = os.pipe()
+    try:
+        got = hook("_prepush_start bash -c 'sleep 600 & sleep 600'; _prepush_refuse 1; _prepush_settle", env=env, pass_fds=(writes,))
+        os.close(writes)
+        writes = -1
+        ended = bool(select.select([reads], [], [], 30)[0]) and os.read(reads, 1) == b""
+    finally:
+        os.close(reads)
+        if writes >= 0:
+            os.close(writes)
+    expect("a hook that ends before it judged a command ends it, and what it started",
+           got[0] == 1 and ended and left() == [], (got, ended, left()))
 
 
 def tree_scan_cases(expect) -> None:
@@ -427,6 +509,16 @@ def selftest() -> int:
                        ("gone from the hook", hook.replace("land_compiles.py", "x.py")),
                        ("asked twice by the hook", hook + "_prepush_judged python3 scripts/lib/land_compiles.py --ahead\n")):
         expect(f"a compile {name} is refused", len(unlike_ahead(text, ahead(words))) == 1, unlike_ahead(text, ahead(words)))
+    # Red if a gate taken out of the hook leaves its command started, or one is started in words its gate does not judge.
+    expect("CONTROL: the hook starts what its gates judge", unread_starts(hook) == [] and hook.count("    _prepush_start ") > 10, unread_starts(hook))
+    pair = '_prepush_start x --range "${main_base}..${main_sha}"\nif ! _prepush_judged x --range "${a}..${sha}"; then\n    :\nfi\n'
+    expect("CONTROL: a gate may name the same revisions in other words", unread_starts(pair) == [], unread_starts(pair))
+    for name, text in (("no gate judges", pair.replace("_prepush_judged x", "_prepush_judged y")),
+                       ("its gate judges with another flag", pair.replace("_prepush_judged x", "_prepush_judged x --check")),
+                       ("a gate before it judges", "\n".join([*pair.splitlines()[1:], pair.splitlines()[0]]))):
+        expect(f"a command started that {name} is refused", len(unread_starts(text)) == 1, unread_starts(text))
+    with tempfile.TemporaryDirectory() as tmp:
+        started_cases(expect, Path(tmp))
     with tempfile.TemporaryDirectory() as tmp:
         script = Path(tmp) / "hook"
         script.write_text("if x; then\n", encoding="utf-8")
