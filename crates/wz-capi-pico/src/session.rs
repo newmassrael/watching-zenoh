@@ -2067,10 +2067,12 @@ fn read_asked<'cfg>(
         feature = "transport-link-tls",
         feature = "transport-link-quic"
     ))]
-    or_refuse!(
-        crate::tls_config::resolve_session_tls(cfg, open, reading.endpoints, &mut reading.tls),
-        OpenRefused::TlsMaterial
-    );
+    if let Err(code) =
+        crate::tls_config::resolve_session_tls(cfg, open, reading.endpoints, &mut reading.tls)
+    {
+        cold_path();
+        return Err(OpenRefused::TlsMaterial(code));
+    }
     or_refuse!(resolved, OpenRefused::Resolution);
     // Whether a dial refuses roots that hold no certificate is the session's policy, on in
     // zenoh-pico's own reading.
