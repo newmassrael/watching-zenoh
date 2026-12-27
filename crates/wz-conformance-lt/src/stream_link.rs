@@ -681,56 +681,70 @@ mod tests {
         }
     }
 
-    /// Turned red by a bound of what waits, which the link would not reach here: each arrival is
-    /// taken as it comes.
-    #[test]
-    fn a_link_hands_on_its_most_then_says_so_and_nothing_after() {
-        let (events, arrivals) = mpsc::channel();
-        let most = 2 * BESIDE_ITS_OCTETS + 3;
-        let mut handing = Handing::to(HeardBy {
-            key: 3,
-            events,
-            most,
-        });
-        let message = |octets: &[u8]| LinkEvent::Message {
+    /// A message of `octets`.
+    fn message(octets: &[u8]) -> LinkEvent {
+        LinkEvent::Message {
             octets: octets.to_vec(),
             pieces: 0..=0,
-        };
-        for octets in [&[1, 2][..], &[3]] {
-            assert!(handing.hand(Duration::ZERO, message(octets)));
-            assert_eq!(next(&arrivals), message(octets));
         }
-        let at = Duration::from_secs(1);
-        assert!(handing.hand(at, message(&[])));
-        let over = next_arrival(&arrivals);
-        assert_eq!((over.at, over.event), (at, LinkEvent::Overrun { most }));
-        assert!(handing.hand(at, message(&[4])));
-        assert!(handing.hand(at, LinkEvent::Closed { how: Closed::Eof }));
-        assert!(arrivals.try_recv().is_err(), "nothing after it");
+    }
+
+    /// What is heard of a link handed no more than `most`, on which `events` came, each at its
+    /// second.
+    fn heard_of(most: usize, events: &[LinkEvent]) -> Vec<(Duration, LinkEvent)> {
+        let (hears, arrivals) = mpsc::channel();
+        let mut handing = Handing::to(HeardBy {
+            key: 3,
+            events: hears,
+            most,
+        });
+        for (at, event) in (0..).zip(events) {
+            assert!(handing.hand(Duration::from_secs(at), event.clone()));
+        }
+        drop(handing);
+        arrivals
+            .iter()
+            .map(|heard| match heard {
+                Heard::Link(arrival) => (arrival.at, arrival.event),
+                other => panic!("{other:?} is no arrival"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_link_hands_on_its_most_then_says_so_and_nothing_after() {
+        let most = 2 * BESIDE_ITS_OCTETS + 3;
+        let came = [
+            message(&[1, 2]),
+            message(&[3]),
+            message(&[]),
+            message(&[4]),
+            LinkEvent::Closed { how: Closed::Eof },
+        ];
+        let heard = [
+            (Duration::ZERO, message(&[1, 2])),
+            (Duration::from_secs(1), message(&[3])),
+            (Duration::from_secs(2), LinkEvent::Overrun { most }),
+        ];
+        assert_eq!(heard_of(most, &came), heard);
     }
 
     #[test]
     fn a_link_that_handed_on_all_it_may_still_tells_its_end() {
-        let (events, arrivals) = mpsc::channel();
-        let mut handing = Handing::to(HeardBy {
-            key: 3,
-            events,
-            most: BESIDE_ITS_OCTETS,
-        });
-        let last = [
-            LinkEvent::Message {
-                octets: Vec::new(),
-                pieces: 0..=0,
-            },
-            LinkEvent::Closed { how: Closed::Eof },
+        let came = [message(&[]), LinkEvent::Closed { how: Closed::Eof }];
+        let heard = [
+            (Duration::ZERO, came[0].clone()),
+            (Duration::from_secs(1), came[1].clone()),
         ];
-        for event in last {
-            assert!(handing.hand(Duration::ZERO, event.clone()));
-            assert_eq!(next(&arrivals), event);
-        }
+        assert_eq!(heard_of(BESIDE_ITS_OCTETS, &came), heard);
+    }
+
+    #[test]
+    fn a_link_nobody_hears_says_so() {
+        let (events, arrivals) = mpsc::channel();
         drop(arrivals);
         let end = LinkEvent::Closed { how: Closed::Eof };
-        assert!(!handing.hand(Duration::ZERO, end), "nobody hears it");
+        assert!(!Handing::to(heard_by(events)).hand(Duration::ZERO, end));
     }
 
     /// A tap that keeps what it is told.
