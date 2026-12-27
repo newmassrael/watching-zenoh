@@ -379,6 +379,7 @@ from dataclasses import KW_ONLY, dataclass, field, replace
 from typing import Callable
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import capi_library_build  # noqa: E402  the headers a package of a library carries
 import pico_windows_package as pwp  # noqa: E402  the package's reader and compiler, the library's build pieces
 from artifact_root import artifact, artifact_dir  # noqa: E402  where the checkout's products are
 from instrumentation import COVERAGE_LEVELS, NONE, PROFILE_SUFFIX, SANITIZERS, WINDOWS_ASAN_GLOBALS, Instrumentation  # noqa: E402  what a build is under
@@ -10080,6 +10081,25 @@ def selftest() -> int:
                 expect("a program of the staged headers hands every generic macro in C each type it takes in C++",
                        refuses(in_c, real) == "" and refuses(in_cpp, real) == "", refuses(in_c, real))
                 expect("CONTROL: zenoh-pico's own header refuses that program in C", refuses(in_c, as_they_are) != "")
+                # A program of the headers as a package of each threading arm holds them, in ISO C with no
+                # extension on: its clock has a size. Red where the staged Unix header is zenoh-pico's own.
+                clock = pathlib.Path(tmp) / "clock.c"
+                clock.write_text("#include <zenoh-pico.h>\n#include <zext.h>\nz_clock_t at;\n", encoding="utf-8")
+
+                def in_iso_c(include: pathlib.Path) -> str:
+                    done = subprocess.run([*in_c, "-DZENOH_LINUX", "-Wall", "-Werror", "-fsyntax-only", "-I", str(include),
+                                           str(clock)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                          encoding="utf-8", errors="replace")
+                    return done.stdout[:1500] if done.returncode != 0 else ""
+
+                for profile in pwp.RELEASE_PROFILES:
+                    armed = pathlib.Path(tmp) / profile
+                    capi_library_build.stage_headers(armed, host_header(profile, host_triple())[2])
+                    unbuilt = in_iso_c(armed)
+                    expect(f"a program compiles in ISO C against the headers of {profile}", unbuilt == "", unbuilt)
+                shutil.copyfile(pwp.PICO_TREE / "include" / pwp.UNIX_TYPES_HEADER, armed / pwp.UNIX_TYPES_HEADER)
+                expect("CONTROL: with zenoh-pico's own Unix header the single-threaded arm's clock has no type",
+                       "z_clock_t" in in_iso_c(armed), in_iso_c(armed))
                 # Red when a pin's header declares the two calls otherwise than the unit that stands at them.
                 expect("zenoh-pico's own headers declare the calls the units stand at as the units do, in C and C++",
                        not unread, unread)

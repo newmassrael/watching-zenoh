@@ -2464,9 +2464,9 @@ def render_notices(built_as: str, target: str, linked: list[dict], compile_time:
         "zenoh-pico's",
         f"(version {pico['version']}, commit {pico['commit']}), under Apache-2.0 OR EPL-2.0:",
         f"`{pico['dir']}/LICENSE` and `{pico['dir']}/NOTICE.md`. `include/zenoh-pico/config.h` is",
-        "rendered from zenoh-pico's `config.h.in` for this library's build, and",
-        f"`include/{GENERIC_MACROS_HEADER.as_posix()}` is changed: in C its generic macros take every type its C++",
-        "overloads take.",
+        "rendered from zenoh-pico's `config.h.in` for this library's build, and two are changed:",
+        f"`include/{GENERIC_MACROS_HEADER.as_posix()}`, whose generic macros take in C every type its C++",
+        f"overloads take, and `include/{UNIX_TYPES_HEADER.as_posix()}`, which includes `<time.h>`.",
         "",
     ]
     return "\n".join(out)
@@ -2879,6 +2879,27 @@ def complete_generic_arms(text: str) -> str:
         if changed else text
 
 
+# zenoh-pico's types over a Unix system, whose clock is that system's `struct timespec`.
+UNIX_TYPES_HEADER = pathlib.PurePath("zenoh-pico", "system", "platform", "unix.h")
+UNIX_CLOCK_INCLUDE = "#include <sys/time.h>\n"
+CLOCK_NOTICE = ("// Changed in this copy: it includes <time.h>, which defines the type of its clock in ISO C.\n\n")
+
+
+def complete_clock_type(text: str) -> str:
+    """zenoh-pico's `unix.h` with `<time.h>` included, which defines the `struct timespec` its clock is.
+    The header includes `<sys/time.h>` alone, whose glibc copy defines that type under the compiler's
+    extensions only, and the multi-threaded arm has it of `<pthread.h>`: a program of the single-threaded
+    arm compiled as ISO C would otherwise read a clock of no size. The text unchanged where it includes
+    it already; one with no place for it refused, since a pin that moved the include may have moved the
+    clock."""
+    if "#include <time.h>\n" in text:
+        return text
+    guard = "#ifndef ZENOH_PICO_SYSTEM_UNIX_TYPES_H\n"
+    if text.count(UNIX_CLOCK_INCLUDE) != 1 or text.count(guard) != 1:
+        raise Refusal("zenoh-pico's unix.h does not include <sys/time.h> once under its guard")
+    return text.replace(UNIX_CLOCK_INCLUDE, UNIX_CLOCK_INCLUDE + "#include <time.h>\n").replace(guard, CLOCK_NOTICE + guard)
+
+
 def generic_uses_program(text: str) -> str:
     """A program that hands each macro each type it takes in C++ (`generic_uses`), which a C compiler
     accepts only of a header whose C macros take them too."""
@@ -2902,8 +2923,9 @@ def stage_pico_headers(tree: pathlib.Path, include: pathlib.Path) -> None:
     `include` from the source `tree`: `zenoh-pico.h` rendered from its template
     (`pico_version_header`) and every file under `include/zenoh-pico` but `config.h`, which the
     install leaves out and the package writes for its own build; a header with a byte outside ASCII
-    is given the byte order mark (`cl_read_alike`), its bytes kept, and the generic macros take in C
-    what they take in C++ (`complete_generic_arms`). Made from the source and not by
+    is given the byte order mark (`cl_read_alike`), its bytes kept, the generic macros take in C
+    what they take in C++ (`complete_generic_arms`) and the clock of a Unix system is a whole type in
+    ISO C (`complete_clock_type`). Made from the source and not by
     building zenoh-pico: the headers are text the build only copies, and the build of the bindings
     beside it needs a C parser (libclang) a host that packages the DLL has no other use for."""
     source = tree / "include"
@@ -2918,9 +2940,9 @@ def stage_pico_headers(tree: pathlib.Path, include: pathlib.Path) -> None:
         rel = src.relative_to(source)
         if rel != pathlib.PurePath("zenoh-pico", "config.h"):
             (copy_header if src.suffix == ".h" else copy)(src, include / rel)
-    macros = include / GENERIC_MACROS_HEADER
-    if macros.is_file():
-        macros.write_bytes(complete_generic_arms(macros.read_text(encoding="utf-8")).encode("utf-8"))
+    for name, completed in ((GENERIC_MACROS_HEADER, complete_generic_arms), (UNIX_TYPES_HEADER, complete_clock_type)):
+        if (include / name).is_file():
+            (include / name).write_bytes(completed((include / name).read_text(encoding="utf-8")).encode("utf-8"))
 
 
 def pick(files: list[str], suffix: str) -> pathlib.Path | None:
@@ -10382,6 +10404,21 @@ def selftest() -> int:
                 expect(f"a header no arm can be told from is refused ({words})", False)
             except Refusal as err:
                 expect(f"a header no arm can be told from is refused ({words})", words in str(err))
+        clock = "// h\n#ifndef ZENOH_PICO_SYSTEM_UNIX_TYPES_H\n#include <sys/time.h>\ntypedef struct timespec z_clock_t;\n#endif\n"
+        path = tree / "include" / UNIX_TYPES_HEADER
+        path.parent.mkdir(parents=True)
+        path.write_text(clock, encoding="utf-8")
+        stage_pico_headers(tree, include)
+        staged = (include / UNIX_TYPES_HEADER).read_text(encoding="utf-8")
+        expect("the staged Unix header includes the one that defines its clock before it names it, says it is "
+               "changed, and is changed once",
+               "#include <sys/time.h>\n#include <time.h>\ntypedef struct timespec" in staged
+               and CLOCK_NOTICE in staged and complete_clock_type(staged) == staged)
+        try:
+            complete_clock_type(clock.replace("<sys/time.h>", "<sys/clock.h>"))
+            expect("a Unix header that takes its clock from elsewhere is refused", False)
+        except Refusal as err:
+            expect("a Unix header that takes its clock from elsewhere is refused", "<sys/time.h>" in str(err))
         (tree / "version.txt").unlink()
         try:
             stage_pico_headers(tree, pathlib.Path(tmp) / "again")
