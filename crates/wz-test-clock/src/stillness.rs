@@ -20,6 +20,8 @@
 //!   may hold back what the program wrote. The table of them is long to read, so it is read again
 //!   only where a segment was sent since none of them did;
 //! - no thread ran while all this was read: each was given the processor as often as before.
+//!
+//! What a file says of a thread that ends meanwhile is `src/task.rs`'s to judge.
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -28,29 +30,34 @@ use std::fs;
 use std::io;
 use std::net::UdpSocket;
 
+use crate::task::{Image, Task};
+
 /// A thread on the clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Thread {
     pub process: i32,
     pub tid: i32,
+    /// When it began, in ticks since the host did.
+    pub began: u64,
     pub image: Image,
     /// Whether it is over, and only its parent's look at how it ended is left of it.
-    has_ended: bool,
+    pub has_ended: bool,
     /// How often it was given the processor.
     runs: u64,
 }
 
-/// Where a process's program and its environment lie, which a process that takes another program
-/// has anew.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Image([u64; 3]);
-
-impl Image {
-    /// Whether it is that of a thread that has given its memory up, which is ending or has ended.
-    /// The kernel no longer lets anyone but root see what else such a thread has.
-    fn is_given_up(&self) -> bool {
-        self.0[0] == 0
+impl Thread {
+    pub fn task(&self) -> Task {
+        Task::thread(self.process, self.tid)
     }
+}
+
+/// A thread of each process that has one which has not ended: what the threads of a process have in
+/// common, its descriptors and its memory, is asked of that one.
+pub fn one_of_each_process(threads: &[Thread]) -> Vec<&Thread> {
+    let mut living: Vec<&Thread> = threads.iter().filter(|thread| !thread.has_ended).collect();
+    living.dedup_by_key(|thread| thread.process);
+    living
 }
 
 /// What the kernel says of a thread that runs, or of what is on its way to one.
@@ -75,44 +82,12 @@ impl fmt::Display for Moving {
     }
 }
 
-/// What `/proc/<pid>/task/<tid>/stat` says of a thread.
-#[derive(Debug, PartialEq, Eq)]
-struct Stat {
-    name: String,
-    state: char,
-    image: Image,
-}
-
-fn stat_of(text: &str) -> Option<Stat> {
-    // The name may hold any character, a bracket too.
-    let (name, fields) = text.rsplit_once(") ")?;
-    let (_, name) = name.split_once(" (")?;
-    // The first of them is the third of the file's.
-    let fields: Vec<&str> = fields.split_whitespace().collect();
-    let number = |field: usize| fields.get(field - 3)?.parse().ok();
-    Some(Stat {
-        name: name.to_owned(),
-        state: fields.first()?.chars().next()?,
-        image: Image([number(26)?, number(50)?, number(51)?]),
-    })
-}
-
-/// How often a thread was given the processor, of its `schedstat`.
-fn runs_of(text: &str) -> Option<u64> {
-    text.split_whitespace().nth(2)?.parse().ok()
-}
-
 /// The TCP segments sent in this network, of `/proc/net/snmp`.
 fn segments_sent(text: &str) -> Option<u64> {
     let mut rows = text.lines().filter_map(|line| line.strip_prefix("Tcp:"));
     let (names, values) = (rows.next()?, rows.next()?);
     let mut columns = names.split_whitespace().zip(values.split_whitespace());
     columns.find(|(name, _)| *name == "OutSegs")?.1.parse().ok()
-}
-
-/// Whether the text of a thread's `syscall` file is of one that waits in a system call.
-fn waits_in_a_call(text: &str) -> bool {
-    text.starts_with(|first: char| first.is_ascii_digit())
 }
 
 /// The packets queued for the kernel's receive on `processor`, of `/proc/net/softnet_stat`.
@@ -138,72 +113,12 @@ fn unacknowledged(text: &str) -> impl Iterator<Item = u64> + '_ {
     })
 }
 
-/// None where the process or thread the file is of has ended.
-fn read_of_a_living(path: String) -> io::Result<Option<String>> {
-    match fs::read_to_string(&path) {
-        Ok(text) => Ok(Some(text)),
-        Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => Ok(None),
-        Err(error) => Err(io::Error::new(error.kind(), format!("{path}: {error}"))),
+/// The text of a table of the network, which a kernel without its protocol does not have.
+fn table(path: &str) -> io::Result<String> {
+    match fs::read_to_string(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        text => text,
     }
-}
-
-/// What a file that is there but does not read as it should is told as.
-fn unread(path: &str, text: &str) -> io::Error {
-    io::Error::other(format!("{path} is not read: {text}"))
-}
-
-/// The state of the thread `of`, a directory of `/proc`; none of one that has ended.
-fn stat_at(of: &str) -> io::Result<Option<Stat>> {
-    let path = format!("{of}/stat");
-    let Some(text) = read_of_a_living(path.clone())? else {
-        return Ok(None);
-    };
-    stat_of(&text).ok_or_else(|| unread(&path, &text)).map(Some)
-}
-
-/// How often the thread `of` was given the processor; none of one that has ended.
-fn runs_at(of: &str) -> io::Result<Option<u64>> {
-    let path = format!("{of}/schedstat");
-    let Some(text) = read_of_a_living(path.clone())? else {
-        return Ok(None);
-    };
-    runs_of(&text).ok_or_else(|| unread(&path, &text)).map(Some)
-}
-
-/// Whether the thread `of` is ending or has ended.
-fn is_ending(of: &str) -> io::Result<bool> {
-    let stat = stat_at(of)?;
-    Ok(stat.is_none_or(|stat| matches!(stat.state, 'Z' | 'X') || stat.image.is_given_up()))
-}
-
-/// Whether the thread `of`, given the processor `runs` times, waits in a system call. The kernel
-/// refuses to say it of a thread that is ending or taking another program, which runs.
-fn waits_at(of: &str, runs: u64) -> io::Result<bool> {
-    match read_of_a_living(format!("{of}/syscall")) {
-        Ok(call) => Ok(call.is_some_and(|call| waits_in_a_call(&call))),
-        Err(error) if runs_at(of)? == Some(runs) => Err(error),
-        Err(_) => Ok(false),
-    }
-}
-
-/// The names in `directory` that are numbers; none of a process that has ended.
-fn numbers_in(directory: String) -> io::Result<Vec<i32>> {
-    let entries = match fs::read_dir(&directory) {
-        Ok(entries) => entries,
-        Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => {
-            return Ok(Vec::new())
-        }
-        Err(error) => {
-            return Err(io::Error::new(
-                error.kind(),
-                format!("{directory}: {error}"),
-            ))
-        }
-    };
-    let number = |entry: io::Result<fs::DirEntry>| entry.ok()?.file_name().to_str()?.parse().ok();
-    let mut numbers: Vec<i32> = entries.filter_map(number).collect();
-    numbers.sort_unstable();
-    Ok(numbers)
 }
 
 /// Reads whether the descendants of this process are still.
@@ -233,12 +148,16 @@ impl Watch {
             return Err(io::Error::new(io::ErrorKind::Unsupported, missing));
         }
         // One that keeps no count says 0 of every thread, and this one runs.
-        if runs_at(&format!("/proc/{keeper}/task/{keeper}"))?.is_none_or(|runs| runs == 0) {
-            let missing = "/proc/<pid>/schedstat does not count how often a thread ran";
+        let own = Task::thread(keeper, keeper);
+        if own.runs()?.is_none_or(|runs| runs == 0) {
+            let missing = "/proc/<pid>/task/<tid>/schedstat does not count how often a thread ran";
             return Err(io::Error::new(io::ErrorKind::Unsupported, missing));
         }
         // A kernel without the file would have every process pass for one without children.
-        fs::read_to_string(format!("/proc/{keeper}/task/{keeper}/children"))?;
+        if own.children()?.is_none() {
+            let missing = "/proc/<pid>/task/<tid>/children is not there";
+            return Err(io::Error::new(io::ErrorKind::Unsupported, missing));
+        }
         Ok(watch)
     }
 
@@ -252,11 +171,8 @@ impl Watch {
         let mut found = Vec::new();
         let mut unread = vec![self.keeper];
         while let Some(process) = unread.pop() {
-            for tid in numbers_in(format!("/proc/{process}/task"))? {
-                let path = format!("/proc/{process}/task/{tid}/children");
-                let children = read_of_a_living(path)?.unwrap_or_default();
-                let children = children.split_whitespace().filter_map(|c| c.parse().ok());
-                let children: Vec<i32> = children.collect();
+            for tid in Task::process(process).threads()?.unwrap_or_default() {
+                let children = Task::thread(process, tid).children()?.unwrap_or_default();
                 unread.extend(&children);
                 found.extend(children);
             }
@@ -268,20 +184,28 @@ impl Watch {
     fn all_waiting(&self, processes: &[i32]) -> io::Result<Result<Vec<Thread>, Moving>> {
         let mut threads = Vec::new();
         for &process in processes {
-            for tid in numbers_in(format!("/proc/{process}/task"))? {
-                let of = format!("/proc/{process}/task/{tid}");
-                let (Some(runs), Some(stat)) = (runs_at(&of)?, stat_at(&of)?) else {
+            let tids = Task::process(process).threads()?.unwrap_or_default();
+            for &tid in &tids {
+                let task = Task::thread(process, tid);
+                let (Some(runs), Some(stat)) = (task.runs()?, task.stat()?) else {
                     return Ok(Err(Moving::Threads));
                 };
-                let has_ended = matches!(stat.state, 'Z' | 'X');
-                let sleeps = stat.state == 'S' && !stat.image.is_given_up();
-                if !has_ended && !(sleeps && waits_at(&of, runs)?) {
+                // A list read while threads came and went may have passed over one.
+                if stat.threads != tids.len() {
+                    return Ok(Err(Moving::Threads));
+                }
+                let has_ended = stat.has_ended();
+                let waits = || -> io::Result<bool> {
+                    Ok(stat.state == 'S' && !stat.is_ending() && task.waits()?.unwrap_or(false))
+                };
+                if !has_ended && !waits()? {
                     let which = format!("thread {tid} ({}) of process {process}", stat.name);
                     return Ok(Err(Moving::Thread(which)));
                 }
                 threads.push(Thread {
                     process,
                     tid,
+                    began: stat.began,
                     image: stat.image,
                     has_ended,
                     runs,
@@ -291,44 +215,34 @@ impl Watch {
         Ok(Ok(threads))
     }
 
-    /// Whether a socket of the processes of `threads`, or one a process has let go of, waits for its
-    /// peer's acknowledgement.
-    fn awaits_an_acknowledgement(&self, threads: &[Thread]) -> io::Result<bool> {
-        let sent = fs::read_to_string("/proc/net/snmp")?;
-        let sent = segments_sent(&sent).ok_or_else(|| unread("/proc/net/snmp", &sent))?;
-        // What waits for an acknowledgement was sent, and nothing was since none did.
-        if self.settled_at.get() == Some(sent) {
-            return Ok(false);
-        }
-        let mut waiting = Vec::new();
-        for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
-            let table = read_of_a_living(table.to_owned())?.unwrap_or_default();
-            waiting.extend(unacknowledged(&table));
+    fn segments_sent(&self) -> io::Result<u64> {
+        let text = fs::read_to_string("/proc/net/snmp")?;
+        let unread = || io::Error::other(format!("/proc/net/snmp is not understood: {text}"));
+        segments_sent(&text).ok_or_else(unread)
+    }
+
+    /// What is on its way where a socket of the processes of `threads`, or one a process has let go
+    /// of, waits for its peer's acknowledgement.
+    fn unsettled(&self, threads: &[Thread]) -> io::Result<Option<Moving>> {
+        let mut waiting = HashSet::new();
+        for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
+            waiting.extend(unacknowledged(&table(path)?));
         }
         if waiting.contains(&0) {
-            return Ok(true);
+            return Ok(Some(Moving::Acknowledgement));
         }
-        let waiting: HashSet<String> = waiting.iter().map(|i| format!("socket:[{i}]")).collect();
-        // The threads of a process have its descriptors in common, and one that has ended has none.
-        let mut holders: Vec<&Thread> = threads.iter().filter(|thread| !thread.has_ended).collect();
-        holders.dedup_by_key(|thread| thread.process);
-        for Thread { process, tid, .. } in holders.into_iter().filter(|_| !waiting.is_empty()) {
-            let directory = format!("/proc/{process}/task/{tid}/fd");
-            let fds = match numbers_in(directory.clone()) {
-                Ok(fds) => fds,
-                // One that began to end since it was seen to wait: to be looked at anew.
-                Err(_) if is_ending(&format!("/proc/{process}/task/{tid}"))? => return Ok(true),
-                Err(error) => return Err(error),
+        if waiting.is_empty() {
+            return Ok(None);
+        }
+        for holder in one_of_each_process(threads) {
+            let Some(held) = holder.task().sockets()? else {
+                return Ok(Some(Moving::Threads));
             };
-            for fd in fds {
-                let of = fs::read_link(format!("{directory}/{fd}"));
-                if of.is_ok_and(|of| of.to_str().is_some_and(|of| waiting.contains(of))) {
-                    return Ok(true);
-                }
+            if held.iter().any(|socket| waiting.contains(socket)) {
+                return Ok(Some(Moving::Acknowledgement));
             }
         }
-        self.settled_at.set(Some(sent));
-        Ok(false)
+        Ok(None)
     }
 
     /// The threads on the clock, where every one of them waits and nothing is on its way to one.
@@ -343,13 +257,18 @@ impl Watch {
         if self.packets_queued()? != Some(0) {
             return Ok(Err(Moving::Packet));
         }
-        if self.awaits_an_acknowledgement(&threads)? {
-            return Ok(Err(Moving::Acknowledgement));
+        // What waits for an acknowledgement was sent, and nothing was since none did.
+        let sent = self.segments_sent()?;
+        if self.settled_at.get() != Some(sent) {
+            if let Some(moving) = self.unsettled(&threads)? {
+                return Ok(Err(moving));
+            }
         }
         let after = self.all_waiting(&self.processes()?)?;
         if after.as_ref() != Ok(&threads) {
             return Ok(Err(Moving::Threads));
         }
+        self.settled_at.set(Some(sent));
         Ok(after)
     }
 }
@@ -359,49 +278,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_threads_state_is_read_past_a_name_with_brackets() {
-        let after_the_state: String = (4..=52).map(|field| format!(" {field}")).collect();
-        let text = format!("77 (a) S (b) R{after_the_state}\n");
-        let stat = Stat {
-            name: "a) S (b".to_owned(),
-            state: 'R',
-            image: Image([26, 50, 51]),
-        };
-        assert_eq!(stat_of(&text), Some(stat));
-        assert_eq!(stat_of("77 (a) S 1 2\n"), None);
-    }
-
-    /// Turned red by a thread that is ending asked for what the kernel then hides.
-    #[test]
-    fn a_thread_that_gave_its_memory_up_is_ending() {
-        let of = |code: u32| {
-            let fields: String = (4..=52).map(|_| format!(" {code}")).collect();
-            let stat = stat_of(&format!("77 (a) S{fields}\n"));
-            stat.unwrap().image.is_given_up()
-        };
-        assert!(of(0));
-        assert!(!of(4096));
-    }
-
-    #[test]
-    fn a_threads_runs_are_the_last_of_the_three() {
-        assert_eq!(runs_of("81204 9 12\n"), Some(12));
-        assert_eq!(runs_of("81204 9\n"), None);
-    }
-
-    #[test]
     fn the_segments_sent_are_found_by_their_name() {
         let text = "Ip: Forwarding OutSegs\nIp: 1 5\nTcp: InSegs OutSegs InErrs\nTcp: 7 8 9\n";
         assert_eq!(segments_sent(text), Some(8));
         assert_eq!(segments_sent("Tcp: InSegs\nTcp: 7\n"), None);
-    }
-
-    /// Turned red by a thread on its way to sleep, or one stopped at a page, read as one that waits.
-    #[test]
-    fn a_thread_waits_where_the_kernel_names_its_call() {
-        assert!(waits_in_a_call("202 0x1 0x80 0x0 0x0 0x0 0x0 0x7f 0x7f\n"));
-        assert!(!waits_in_a_call("running\n"));
-        assert!(!waits_in_a_call("-1 0x7ffd 0x7f12\n"));
     }
 
     #[test]
