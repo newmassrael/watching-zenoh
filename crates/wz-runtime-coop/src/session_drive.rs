@@ -221,20 +221,20 @@ pub struct TakeRest {
 }
 
 impl TakeRest {
-    /// What a take leaves that left a record in `unit` for its sink to hand ([`TakeEnd::Record`]):
-    /// that unit and nothing else. `None` where the unit was let go of since ([`Self::unit`]).
-    pub const fn at_record(unit: Option<HeldUnit>) -> Self {
-        Self {
-            record: unit.is_some(),
-            unit,
-            unread: false,
-            more: None,
-        }
+    /// The unit held of the last take, the link's until it is let go of, and whether it was not read
+    /// at all: what a walk that ended at a record goes on by ([`Self::of`]).
+    pub const fn unit(&self) -> (Option<HeldUnit>, bool) {
+        (self.unit, self.unread)
     }
 
-    /// The unit held of the last take, the link's until it is let go of.
-    pub const fn unit(&self) -> Option<HeldUnit> {
-        self.unit
+    /// What [`Self::unit`] was read of: a unit a record was left in, or one `unread`.
+    pub const fn of(unit: Option<HeldUnit>, unread: bool) -> Self {
+        Self {
+            unit,
+            record: unit.is_some() && !unread,
+            unread,
+            more: None,
+        }
     }
 }
 
@@ -5057,12 +5057,13 @@ impl<
         self.session.over(&mut self.transport, rest) && !self.waits_for_chain_buffer()
     }
 
-    /// Whether the unit `rest` holds, of a take that left a record in it ([`TakeEnd::Record`]) handed
-    /// since, was read to its end with nothing for a next take behind it. A unit read to its end is
-    /// let go of here, as a walk's end lets go of it ([`Self::over`]); one that is not stays the
-    /// walk's that goes on.
-    pub fn ends(&mut self, rest: &mut TakeRest) -> bool {
-        !self.session.stops_short(&mut self.transport, rest) && !self.over(rest)
+    /// Whether the walk of a take that left a record in `unit` ([`TakeEnd::Record`]), handed since, is
+    /// over with it, as its next take would find: `Ok` with whether the link holds input the next walk
+    /// reads with no wait ([`Self::over`]), and `Err` with what the walk that goes on takes, the rest of
+    /// the unit or the next one, which the link was asked for as a take asks it.
+    pub fn ends_with(&mut self, unit: HeldUnit) -> Result<bool, TakeRest> {
+        let more = self.session.ends_with(&mut self.transport, unit)?;
+        Ok(more && !self.waits_for_chain_buffer())
     }
 
     /// The first instant at which this session's bookkeeping falls due ([`LinkSession::due_ms`]).
@@ -5294,6 +5295,12 @@ impl<
         let actions = &self.actions().clone();
         let mut turn = transport.input_at(now_ms);
         let unit = match rest.unit.take() {
+            // Given behind the last one as a record in that was handed (`Self::ends_with`), and the
+            // sink asked whether it reads on, by the walk.
+            Some(unit) if rest.unread && turn.ready() => {
+                rest.unread = false;
+                unit
+            }
             Some(unit) => {
                 // Handed since and the sink asked whether it reads on, by the walk.
                 let left = core::mem::take(&mut rest.record);
@@ -5385,14 +5392,23 @@ impl<
         self.link.unit_over(unit, AfterUnit::kept(short))
     }
 
-    /// Whether `rest` holds a unit its dispatch stopped short in ([`Self::is_short`]).
-    fn stops_short<R: RxReassembly>(
+    /// Let go of `unit`, read to its end, for the next one, as the take after it would
+    /// ([`Self::take_input_now`]): `Err` with what a walk goes on by, and `Ok` with whether the link
+    /// holds input yet where it has no unit to give.
+    fn ends_with<R: RxReassembly>(
         &self,
         transport: &mut UnicastTransport<R>,
-        rest: &TakeRest,
-    ) -> bool {
-        rest.unit
-            .is_some_and(|unit| Self::is_short(&mut transport.input_at(0), unit))
+        unit: HeldUnit,
+    ) -> Result<bool, TakeRest> {
+        // The turn's instant is a dispatch's alone, and none is made.
+        let mut turn = transport.input_at(0);
+        if Self::is_short(&mut turn, unit) || !turn.ready() {
+            return Err(TakeRest::of(Some(unit), false));
+        }
+        match self.link.unit_after(unit) {
+            Ok(next) => Err(TakeRest::of(Some(next), true)),
+            Err(more) => Ok(more),
+        }
     }
 
     /// Whether the dispatch of `unit` stopped short of its end, to be read on from there.
@@ -8434,6 +8450,43 @@ mod wake_budget_tests {
                 assert_eq!(link.asked.get(), 0);
                 assert!(rx.over(), "asked, as no take told");
                 assert_eq!(link.asked.get(), 1);
+            });
+        }
+
+        /// The end of a unit whose record was handed asks the link for the unit behind it, which the
+        /// walk that goes on reads with nothing asked again, and is the walk's end where the link
+        /// gives none. Turned red by an end that lets go of the unit alone
+        /// (`LinkSession::ends_with`), and by a take that passes over a unit it did not read
+        /// (`LinkSession::take_input_now`).
+        #[test]
+        fn a_handed_record_that_ends_its_unit_leaves_the_walk_the_next_one() {
+            let link = Whole::of(2);
+            over(&link, |SessionPump { record, peer, .. }| {
+                let mut sink = Asked {
+                    on: true,
+                    asks: Cell::new(0),
+                };
+                let mut rest = TakeRest::default();
+                let now = START_US / 1_000;
+                let took = record.take_input_now(peer, now, &mut rest, &mut sink);
+                assert_eq!(took, TakeEnd::Unit);
+                let (Some(first), false) = rest.unit() else {
+                    panic!("CONTROL: the first unit is the walk's still");
+                };
+                let Err(mut rest) = record.ends_with(first) else {
+                    panic!("the link holds a unit behind the first");
+                };
+                assert!(matches!(rest.unit(), (Some(_), true)), "given, not read");
+                assert_eq!(link.left.get(), 1, "the first alone was let go of");
+                let took = record.take_input_now(peer, now, &mut rest, &mut sink);
+                assert_eq!(took, TakeEnd::Unit);
+                assert_eq!(link.left.get(), 1, "the unit given was read");
+                let (Some(second), false) = rest.unit() else {
+                    panic!("the second unit is read, and the walk's still");
+                };
+                assert!(matches!(record.ends_with(second), Ok(false)));
+                assert_eq!(link.left.get(), 0);
+                assert_eq!(link.asked.get(), 0, "told as a unit was let go of");
             });
         }
 

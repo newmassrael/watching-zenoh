@@ -4347,11 +4347,13 @@ enum StepLeft {
 #[cfg(feature = "queryable")]
 struct WalkStop {
     at: StoppedAt,
-    /// The unit the record lies in, which is all the take that read it left (`TakeRest::at_record`);
-    /// `None` once the link was told it is over.
+    /// The unit the record lies in, which is all the take that read it left (`TakeRest::unit`); the
+    /// one behind it, `unread`, once the record is handed and the link gave one.
     unit: Option<HeldUnit>,
-    /// The record was the last of what the link held, and the walk is over with it.
-    over: bool,
+    unread: bool,
+    /// The record was the last of what the link gave, and the walk is over with it: whether the link
+    /// holds input yet.
+    over: Option<bool>,
 }
 
 /// How the walk of a step ended (`Session::walk_read`).
@@ -16568,16 +16570,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A walk that was over with the record it ended at is not made again to find that.
         #[cfg(feature = "queryable")]
         if let Some(StepStop {
-            left: StepLeft::Record(WalkStop { at, over: true, .. }),
+            left:
+                StepLeft::Record(WalkStop {
+                    at,
+                    over: Some(more),
+                    ..
+                }),
             ..
         }) = stop
         {
             cold_path();
-            let at = *at;
+            let (at, more) = (*at, *more);
             *stop = None;
             #[cfg(test)]
             self.takes.walks_over.fetch_add(1, Ordering::Relaxed);
-            return StepWalked::Walked(read.ended_at(at));
+            return StepWalked::Walked(read.ended_at(at, more));
         }
         // Asked here for the hand to be made with nothing left to ask: a value that may be none is
         // built apart and moved to its place, at each walk.
@@ -16622,7 +16629,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ..
             }) = stop
             {
-                walk.go_on(left.at, |rx| rx.rest = TakeRest::at_record(left.unit));
+                walk.go_on(left.at, |rx| rx.rest = TakeRest::of(left.unit, left.unread));
             }
             *stop = None;
         }
@@ -16643,7 +16650,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "queryable")]
         if let Some((at, rx)) = walk.stopped() {
             cold_path();
-            let unit = rx.rest.unit();
+            let (unit, unread) = rx.rest.unit();
             debug_assert!(asked.holds(), "a walk ends at a record it left");
             asked.leave_lying();
             *stop = Some(StepStop {
@@ -16651,7 +16658,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 left: StepLeft::Record(WalkStop {
                     at,
                     unit,
-                    over: false,
+                    unread,
+                    over: None,
                 }),
             });
             return StepWalked::Stopped;
@@ -16693,10 +16701,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the row holds its link's records, which the hand was made of, exactly while the
         // pump is written in its place.
         let pump = unsafe { LinkRx::link_mut(&mut read.rx_mut().held) };
-        if left.at.ends_with_its_input() && pump.is_established() {
-            let mut rest = TakeRest::at_record(left.unit);
-            left.over = pump.ends(&mut rest);
-            left.unit = rest.unit();
+        let held = left
+            .unit
+            .filter(|_| left.at.ends_with_its_input() && pump.is_established());
+        if let Some(unit) = held {
+            match pump.ends_with(unit) {
+                Ok(more) => left.over = Some(more),
+                Err(rest) => (left.unit, left.unread) = rest.unit(),
+            }
         }
     }
 

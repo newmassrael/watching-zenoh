@@ -295,13 +295,18 @@ impl<R: FaceRx, B> FaceRead<R, B> {
 }
 
 impl<R, B> FaceRead<R, B> {
-    /// The end of the walk that stopped at the record at `at`, handed since, where its receive holds
-    /// nothing behind it and nothing else is owed ([`StoppedAt::ends_with_its_input`]): its units
-    /// counted, as the walk that went on would have found it.
+    /// The end of the walk that stopped at the record at `at`, handed since, where its receive gives
+    /// no unit behind it and nothing else is owed ([`StoppedAt::ends_with_its_input`]): its units
+    /// counted, as the walk that went on would have found it. `more` is what the receive said it holds
+    /// ([`FaceRx::over`]).
     #[inline(always)]
-    pub fn ended_at(&mut self, at: StoppedAt) -> Walked {
+    pub fn ended_at(&mut self, at: StoppedAt, more: bool) -> Walked {
         self.taken = self.taken.wrapping_add(at.run as usize);
-        Walked::Done
+        if more {
+            Walked::Held
+        } else {
+            Walked::Done
+        }
     }
 
     /// A walk by the receive `rx` makes of the read's own, with the hand `hand` makes of what is
@@ -1073,8 +1078,9 @@ mod tests {
         );
         let mut rx = Rx::holding(0, true);
         let mut read = FaceRead::over(&mut rx);
-        assert_eq!(read.ended_at(at(true, false)), Walked::Done);
-        assert_eq!(read.taken(), 3);
+        assert_eq!(read.ended_at(at(true, false), false), Walked::Done);
+        assert_eq!(read.ended_at(at(true, false), true), Walked::Held);
+        assert_eq!(read.taken(), 2 * 3);
     }
 
     /// Turned red by a run that reads past the unit of a link still in its handshake.
