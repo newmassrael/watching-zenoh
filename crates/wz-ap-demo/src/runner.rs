@@ -2616,19 +2616,9 @@ fn spawn_background_tasks(
             session_clock,
         ))
     });
-    // The `group`-OFF arm, loud for the same reason as the advanced twins: a leg
-    // that greps for the join marker must be able to tell "built without the
-    // feature" from "the foreign peer never saw the member".
     #[cfg(not(feature = "group"))]
     if let Some(spec) = group_join_spec {
-        log::warn!(
-            "wz-ap-demo: --group-join='{}' is INERT (built without the `group` \
-             feature); no group will be joined. Also ignored: member_id='{}' \
-             lease_secs={:?}",
-            spec.group,
-            spec.member_id,
-            spec.lease_secs,
-        );
+        log::warn!("{}", crate::group_join::inert(&spec));
     }
     // The `advanced`-OFF arm, loud for the same reason as the subscriber twin.
     #[cfg(not(feature = "advanced"))]

@@ -1947,7 +1947,6 @@
 "limit MAX_PEER_KEYEXPR_ALIASES" = "use"
 "limit MAX_PEER_NODES" = "use"
 "limit MAX_PENDING_FINALS" = "use"
-"limit MAX_PENDING_LIVELINESS_GETS" = "use"
 "limit MAX_PENDING_QUERIES" = "use"
 "limit MAX_PENDING_REPLIES" = "use"
 "limit MAX_PUBLISHERS" = "use"

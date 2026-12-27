@@ -27,7 +27,7 @@
   <sce:import kind="test-template" src="../templates/init_syn.scxml" as="InitSyn"/>
   <sce:import kind="test-template" src="../templates/send_init_ack.scxml" as="SendInitAck"/>
   <sce:import kind="test-template" src="../templates/open_syn_any.scxml" as="OpenSynAny"/>
-  <sce:import kind="test-template" src="../templates/send_open_ack_short_lease.scxml" as="SendOpenAckShortLease"/>
+  <sce:import kind="test-template" src="../templates/send_open_ack_lease.scxml" as="SendOpenAckLease"/>
   <sce:import kind="test-template" src="../templates/batch_any.scxml" as="BatchAny"/>
   <sce:test-port id="ut" type="TmpPort"/>
   <sce:test-port id="link" type="WirePort"/>
@@ -46,6 +46,8 @@
     <data id="close_reason" sce:type="uint8" expr="0"/>
     <data id="resolution" sce:type="uint8" expr="0"/>
     <data id="session" sce:type="uint64" expr="1"/>
+    <data id="in_s" sce:type="bool" expr="false"/>
+    <data id="lease" sce:type="uint64" expr="2000"/>
     <data id="opened" sce:type="bool" expr="false"/>
   </datamodel>
   <state id="greeting">
@@ -111,7 +113,8 @@
   </state>
   <state id="leasing">
     <onentry>
-      <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendOpenAckShortLease"/>
+      <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendOpenAckLease"
+            sce:template-args="in_s lease"/>
       <sce:start-timer timer="t_early" durationexpr="(2000 - X_TIMER_TOLERANCE_MS) / 1000"/>
       <sce:start-timer timer="t_late" durationexpr="(2000 + X_TIMER_TOLERANCE_MS) / 1000"/>
     </onentry>

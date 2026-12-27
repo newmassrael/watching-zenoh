@@ -31,8 +31,8 @@
 //! of fixed size, and nothing a session holds is behind a pointer to the heap)
 //! every window must cost the heap NOTHING, and the slot is free again once the
 //! last handle to it is gone. Without it (the profile every packaged image and the
-//! AP run today) the creation window, and the handshake of an acceptor that mints
-//! a stateless cookie (`handshake-cookie = stateless`), must cost it something, and
+//! AP run today) the creation window, and the handshake whose InitAck carries a
+//! cookie of any bytes (`support/handshake_cookie.rs`), must cost it something, and
 //! that half is the instrument's own control: a count that read zero on the
 //! state that is known to hold vectors, boxes and reference counts would prove
 //! nothing about the state that is meant not to. A Put, like an idle turn, costs
@@ -44,8 +44,8 @@
 //! receive, which encodes each into a buffer the link lends and decodes each where
 //! the link holds it. Until 2026-11-22 the heap profile copied either off the
 //! link, and both were control windows; the control is now creation and the
-//! handshake where the acceptor mints a stateless cookie. One that answers with
-//! its configured cookie (`fixed`, zenoh-pico's own) reads nothing into vectors.
+//! handshake that carries a cookie. An acceptor that answers with its configured
+//! cookie (`fixed`), empty here, puts nothing into vectors.
 //!
 //! The count is ATTRIBUTED to the measurement's own thread, as `tx_allocations`
 //! does: a measurement owns a tally, its thread works for it, and an allocation
@@ -107,6 +107,8 @@ use wz_session_lwip::datagram::{LwipBody, LwipPump};
 #[cfg(not(feature = "session-slot"))]
 use wz_session_lwip::LwipPump;
 
+#[path = "support/handshake_cookie.rs"]
+mod handshake_cookie;
 // Round 3277 -- every bind of `lwip_link` is outside a counting window: with
 // `static-link-storage` also on (the two selectors compose) it claims a socket from
 // a pool the test leaks, which is not read as a cost.
@@ -655,19 +657,11 @@ fn a_session_costs_the_heap_nothing_from_its_slot_to_its_close() {
             }
         }
     });
-    // A cookie of any bytes is on the heap profile's heap: the one a stateless acceptor builds, and
-    // the InitAck's and the OpenSyn's, which each end keeps for the handshake (`SessionBytes`). A
-    // held accept that answers with the session's configured cookie, empty here, puts none on the
-    // wire, and its handshake costs the heap nothing on either profile.
     let what = "handshake, InitSyn to OpenAck";
-    let drawn = matches!(
-        SessionPolicy::defaults().handshake_cookie(),
-        HandshakeCookie::Drawn
-    );
-    if acceptor.actions.fixed_cookie() && !drawn {
-        costs.check_free(what, n);
-    } else {
+    if handshake_cookie::cookie_has_bytes(acceptor.actions.fixed_cookie()) {
         costs.check(what, n);
+    } else {
+        costs.check_free(what, n);
     }
     assert!(
         acceptor.actions.is_established() && initiator.actions.is_established(),

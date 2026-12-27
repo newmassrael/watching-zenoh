@@ -22,7 +22,8 @@ use alloc::vec::Vec;
 use wz_session_core::passive::Direction;
 
 use crate::agg::{binding_of, SUPERSEDED_FLOOR};
-use crate::messages::Discarded;
+use crate::messages::ReadAgainRefused;
+use wz_session_core::passive::PassiveFrame;
 
 /// What one declaration of a row that is gone made of a key id.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,22 +57,22 @@ pub(crate) struct LeftOut {
 }
 
 impl TakenIds {
-    /// Keep what the row `receipt` holds declared: the row `produced` of the
-    /// list, which resolves to the packet `packet` says when it is asked.
+    /// Keep what the row `produced` of the list declared, `read` as it goes, which
+    /// resolves to the packet `packet` says when it is asked.
     pub(crate) fn take(
         &mut self,
         produced: u64,
         packet: impl FnOnce() -> Option<usize>,
-        receipt: &Discarded,
+        read: Result<&PassiveFrame, &ReadAgainRefused>,
     ) {
-        let declared: Vec<(Direction, u64, Option<Arc<str>>)> = match receipt.message() {
+        let declared: Vec<(Direction, u64, Option<Arc<str>>)> = match read {
             // A row that could not be read again may have declared any id anew.
-            Some(Err(_)) => self
+            Err(_) => self
                 .last_of_each()
                 .filter(|last| last.name.is_some())
                 .map(|last| (last.direction, last.id, None))
                 .collect(),
-            Some(Ok(frame)) => {
+            Ok(frame) => {
                 let mut declared: Vec<(Direction, u64, Option<Arc<str>>)> = Vec::new();
                 for (_, declare) in crate::agg::declares_in(frame) {
                     let by = frame.direction;
@@ -92,7 +93,6 @@ impl TakenIds {
                 }
                 declared
             }
-            None => return,
         };
         if declared.is_empty() {
             return;

@@ -25,7 +25,7 @@ use crate::sessions_driver::{Ctx, DriverSession, KeyDef, KeyKind, RoleDef};
 /// runtime's own default depth, which is also upstream's.
 pub(crate) const DEFAULT_CACHE: u64 = 1;
 
-pub(crate) static ROLE: RoleDef = RoleDef::gated_played_by(
+pub(crate) static ROLE: RoleDef = RoleDef::gated(
     "advanced_publish",
     stream_keys!(
         KeyDef::defaulted("cache", KeyKind::Count, DEFAULT_CACHE),
@@ -223,7 +223,6 @@ mod tests {
                 .filter(|w| *w != "advanced_publish")
                 .collect(),
             schemes: vec!["tcp"],
-            coop_engine: false,
         };
         let refused: Vec<String> = plan
             .build_refusals(&caps)
