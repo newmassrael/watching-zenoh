@@ -90,14 +90,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let shared = holders.is_some_and(|count| count.get(Ordering::Acquire) > 1);
         // One posted is ended here, or found done, in the room the receive that posted it left it,
         // which nothing moved since.
-        let posted = posts && {
+        if posts {
             socket.wait_readable_by(right.lend(), 0);
-            match socket.posted_read() {
-                PostedRead::Pending => return Ok(false),
-                PostedRead::Done => true,
-                PostedRead::None => false,
+            if matches!(socket.posted_read(), PostedRead::Pending) {
+                return Ok(false);
             }
-        };
+        }
         let mut start = self.rx.spent.get();
         let mut held = self.rx.held.get();
         if start > 0 && held == bytes.len() && !shared {
@@ -111,9 +109,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let asked = room.len();
         let read = match asked {
             0 => None,
-            // SAFETY: the read posted here completed, so this call takes it and posts none.
-            _ if posted => unsafe { socket.read_posted_by(right.lend(), room)? },
-            _ if reads => socket.try_read_by(right.lend(), room)?,
+            _ if reads => self.read_ended(right.lend(), room)?,
             _ => None,
         };
         if read == Some(0) {
