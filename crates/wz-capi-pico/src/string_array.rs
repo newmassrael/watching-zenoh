@@ -689,11 +689,11 @@ mod tests {
     }
 
     /// An entry's bytes lie in its own block, right after its view: one place for both, so a push
-    /// takes one block of the pools and not two. Turned red by bytes copied into a block apart from
-    /// the view's.
+    /// takes one block of the pools and not two; an entry of no bytes starts nowhere. Turned red by
+    /// bytes copied into a block apart from the view's.
     #[test]
     fn an_entrys_bytes_lie_right_after_its_view() {
-        for bytes in [&b"tcp/10.0.0.1:7447"[..], b"", b"x"] {
+        for bytes in [&b"tcp/10.0.0.1:7447"[..], b"x"] {
             let entry = entry_of(bytes, Kept::Copy).expect("room");
             // SAFETY: a block `entry_of` made.
             let view = unsafe { entry_view(&entry) };
@@ -702,6 +702,10 @@ mod tests {
                 .wrapping_add(core::mem::size_of::<z_loaned_string_t>());
             assert_eq!(view._start, after, "{bytes:?}");
         }
+        let empty = entry_of(b"", Kept::Copy).expect("room");
+        // SAFETY: as above.
+        let view = unsafe { entry_view(&empty) };
+        assert_eq!(view._start, ByteBuf::EMPTY_START.as_ptr().cast_const());
     }
 
     /// The owned string array is stack-allocated by a C program, so its size is
