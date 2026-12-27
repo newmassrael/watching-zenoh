@@ -844,7 +844,8 @@ fn a_table_of_one_piece_lets_its_piece_go_once() {
 /// A copy of a range holds the same bytes whether the payload is one piece or a chain the range
 /// crosses: from the range's start, as many as there are, none past the end or for no length,
 /// and a string's NUL after them, which its length leaves out, where a length is asked for: a copy
-/// of none is the empty payload, which starts at no place. Turned red by a copy of one
+/// of none is the empty payload, which starts at no place, and a string's the empty text, which starts
+/// at a terminator. Turned red by a copy of one
 /// piece that starts at the piece and not at the range, or that takes the piece's length for
 /// the range's (`copy_range`).
 #[test]
@@ -871,9 +872,11 @@ fn a_range_of_one_piece_and_of_a_chain_is_copied_alike() {
             assert_eq!(made.as_slice(), want, "{of:?}");
             if len == 0 {
                 assert!(made.block.is_none(), "{of:?}");
-            } else if terminated {
-                // SAFETY: the copy laid a terminator after its bytes, in its own room, and `made`
-                // lives past the read.
+                assert_eq!(made.start == ByteBuf::EMPTY_TEXT, terminated, "{of:?}");
+            }
+            if terminated {
+                // SAFETY: the copy laid a terminator after its bytes, in its own room, or is the
+                // empty text, a terminator that stands; and `made` lives past the read.
                 let nul = unsafe { *made.start.as_ptr().add(want.len()) };
                 assert_eq!(nul, 0, "{of:?}");
             }
@@ -917,7 +920,7 @@ fn a_block_shared_past_any_count_is_refused() {
 }
 
 /// A string's bytes are followed by a terminator its payload does not count, however many parts
-/// it is made of; an empty string is the empty payload, which holds no block. Turned red by
+/// it is made of; an empty string is the empty text, a terminator alone, which holds no block. Turned red by
 /// `ByteBuf::text_of` or `Block::copy_of_parts` leaving the terminator out or counting it.
 #[test]
 fn a_strings_terminator_lies_past_its_payload() {
@@ -927,7 +930,9 @@ fn a_strings_terminator_lies_past_its_payload() {
     assert_eq!((text.as_slice(), text.pieces()), (&b"text"[..], 1));
     let empty = ByteBuf::text_of(&[b"", b""]).expect("no room is asked for");
     assert!(empty.block.is_none());
-    assert_eq!((empty.start, empty.extent), (NonNull::dangling(), 0));
+    assert_eq!((empty.start, empty.extent), (ByteBuf::EMPTY_TEXT, 0));
+    // SAFETY: a terminator that stands.
+    assert_eq!(unsafe { *start_of(&empty) }, 0);
     let slice = ByteBuf::copy_of_parts(&[b"te", b"xt"]).expect("room");
     assert_eq!(slice.as_slice(), b"text");
 }

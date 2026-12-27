@@ -1171,6 +1171,21 @@ pub extern "C" fn z_encoding_loan_default() -> *const z_loaned_encoding_t {
     z_encoding_zenoh_bytes()
 }
 
+/// Refuse a call that copies an encoding into `dst` from none, or into none: `Z_ERR_NULL`, `dst` left
+/// null where there is one.
+///
+/// # Safety
+/// `dst` is null or valid and writable.
+// Out of line, so a copy that is made does nothing for the answer of one that is not.
+#[cold]
+#[inline(never)]
+unsafe fn refuse_copy(dst: *mut z_owned_encoding_t) -> ZResult {
+    if !dst.is_null() {
+        *dst = z_owned_encoding_t::null_value();
+    }
+    Z_ERR_NULL
+}
+
 /// Duplicate an encoding into a fresh owned one (pico `z_encoding_clone`).
 ///
 /// A DEEP copy, unlike the sibling zenoh-c ABI's handle copy. It has to be: the
@@ -1189,13 +1204,10 @@ pub unsafe extern "C" fn z_encoding_clone(
     this_: *const z_loaned_encoding_t,
 ) -> ZResult {
     guarded(|| {
-        if dst.is_null() {
-            return Z_ERR_NULL;
-        }
-        let handle = this_
-            .as_ref()
-            .map_or(core::ptr::null_mut(), |this_| this_.handle);
-        if is_mark(handle) {
+        let (false, Some(source)) = (dst.is_null(), this_.as_ref()) else {
+            return refuse_copy(dst);
+        };
+        if is_mark(source.handle) {
             // Its words are the whole of it, wherever they lie.
             this_.cast::<z_owned_encoding_t>().copy_to(dst, 1);
             return Z_OK;
@@ -1203,10 +1215,9 @@ pub unsafe extern "C" fn z_encoding_clone(
         *dst = z_owned_encoding_t::null_value();
         match encoding_view(this_) {
             Some(view) => store_encoding(dst, view),
-            // A null / spent source clones to a null destination, which is the
-            // shape `z_internal_encoding_check` reports as absent. Upstream
-            // copies an empty encoding here rather than failing; no source at all is refused.
-            None => crate::abi::vacant_code(this_, Z_OK),
+            // A spent source clones to a null destination, which is the shape
+            // `z_internal_encoding_check` reports as absent, as zenoh-pico copies an empty encoding.
+            None => Z_OK,
         }
     })
 }
