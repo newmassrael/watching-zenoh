@@ -10244,7 +10244,7 @@ fn key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// `beside` goes in its frame, where it has one.
 fn send_interest<C: ClockSource + 'static, D: ?Sized + DynSink>(
     interest: FilterInterest<'_>,
-    beside: Option<wz_session_core::session_actions::KeyBeside<'_>>,
+    beside: Option<&wz_session_core::session_actions::KeyBeside<'_>>,
     actions: &LinkActions<C, D>,
 ) -> bool {
     let own = (interest.mapping_id, interest.suffix);
@@ -23619,7 +23619,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             went: core::cell::Cell::new(None),
             #[cfg(wz_owes_answers)]
             reads,
-            #[cfg(wz_owes_answers)]
+            #[cfg(not(all(wz_send_lock, wz_in_place)))]
             first: core::cell::Cell::new(true),
         };
         let stale = self.write_at_query_place(generation, &OwnMsg::Reply(&reply), &mut |core| {

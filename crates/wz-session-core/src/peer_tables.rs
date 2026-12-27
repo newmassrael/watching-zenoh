@@ -366,8 +366,8 @@ impl<P: Storage> PeerTables<P> {
 
 #[cfg(feature = "link-sets")]
 impl<P: Storage> PeerTables<P> {
-    /// Say which link this face came in on: the rows of an application half that several faces
-    /// share are reached through it, and told to it, by their links
+    /// Say which link this face came in on: the rows of a table several faces share are
+    /// reached through it, and told to it, by their links
     /// ([`crate::link_restriction::RowLinks::admits`]).
     pub fn set_face_link(&mut self, face: crate::link_restriction::FaceLink) {
         self.subscribers.set_face_link(face);
@@ -395,16 +395,6 @@ impl<P: Storage> PeerTables<P> {
     /// and in a build that keeps no link.
     pub const fn face_link(&self) -> crate::link_restriction::FaceLink {
         self.subscribers.face_link()
-    }
-}
-
-#[cfg(feature = "shared-application-half")]
-impl<P: Storage> PeerTables<P> {
-    /// Give the peer's declarations a vote of their own in the matching watches of the shared
-    /// half, apart from every other face's peer.
-    #[cfg(feature = "session-matching")]
-    pub(crate) fn vote_apart(&mut self) {
-        self.remote.vote_apart();
     }
 }
 

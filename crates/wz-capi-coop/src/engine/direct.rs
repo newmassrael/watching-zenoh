@@ -14320,10 +14320,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session's lock is let go of: the engine's router the link of the join it opened, before the
     /// join's first step reads what a member sends, and the group's members, where the look found
     /// it `up`, what a new link is asked (`Groups::ask_group`), under the row's send place and the
-    /// session's lock, as a send on the row takes them. Out of line where the engine's threads
-    /// read, as `Self::look_life` is: a link's look, which tells no group, holds none of its frame.
+    /// session's lock, as a send on the row takes them. Out of line: a link's look, which tells no
+    /// group, holds none of its frame under what it calls.
     #[cfg(feature = "group")]
-    #[cfg_attr(feature = "threads", inline(never))]
+    #[inline(never)]
     fn tell_group(&self, face: &DirectFace<L, C, Abi>, slot: &RowRead<L, C, Abi>, up: bool) {
         #[cfg(all(feature = "router", feature = "access-acl-multicast"))]
         if slot.rx().group().is_some_and(|pump| pump.opened()) {
@@ -21649,6 +21649,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_in_place))]
         drop(send);
         legs.get()
+    }
+
+    /// Let go of the parts of the link the face at row `at` holds, its record left as it stands: what
+    /// a test of a send whose take found a link the face's place no longer lends runs before it.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "queryable",
+        not(all(wz_send_lock, wz_in_place))
+    ))]
+    pub(crate) fn let_go_of_the_parts_at(&self, at: usize) {
+        if let (Some(core), Some(face)) = (self.live(), self.direct.get(at)) {
+            face.site.empty_parts_under(PlaceKey::under(&core.0));
+        }
     }
 
     /// Whether a reader sits in the session's seat with the session's lock free, read by a try of
