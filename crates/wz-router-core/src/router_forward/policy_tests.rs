@@ -253,7 +253,7 @@ fn a_nodes_own_writes_reach_nodes_that_declared_nothing_as_its_policy_says() {
             &policy,
             &wz_session_core::limits::RuntimeLimits::BUILD,
         );
-        let node = |id: usize, zid: &[u8], whatami: u8| {
+        let node = |id: u64, zid: &[u8], whatami: u8| {
             let (actions, sink) = recording_actions();
             let zid = wz_session_core::session_zid::SessionZid::new(zid).expect("a zid");
             actions.fact_remote_peer_zid(|held| *held = Some(zid));
@@ -315,15 +315,15 @@ fn a_nodes_own_writes_reach_nodes_that_declared_nothing_as_its_policy_says() {
         let asked = sent().map(|(_, asked)| asked);
         let counts = asked.each_ref().map(Vec::len);
         assert_eq!(counts, [reached, reached], "{scope:?}: the node's get");
-        for (id, asked) in asked.into_iter().enumerate() {
+        for (face, asked) in [FaceId(1), FaceId(2)].into_iter().zip(asked) {
             for rid in asked {
                 assert_eq!(*ended.lock().unwrap(), 0, "{scope:?}: one is still asked");
                 let end = wz_session_core::response_final_build::build_response_final(
                     rid,
                     wz_session_core::sample::QosLevel::DEFAULT,
                 );
-                let end = NetworkMessage::ResponseFinal(Box::new(end));
-                route_frame_lent(&fwd, FaceId(id + 1), &[end], true, Priority::DEFAULT);
+                let end = NetworkMessage::ResponseFinal(end);
+                route_frame_lent(&fwd, face, &[end], true, Priority::DEFAULT);
             }
         }
         assert_eq!(*ended.lock().unwrap(), 1, "{scope:?}: the get ends once");
