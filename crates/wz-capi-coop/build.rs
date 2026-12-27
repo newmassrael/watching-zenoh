@@ -713,11 +713,13 @@ fn main() {
     }
     // The session's state taken for a send under its lock (`Session::live_to_send`): a put's where
     // another send may hold the session, each send of a form that sends under that lock
-    // (`Session::live_on_link`), and the transport's counters, read under the same hold.
+    // (`Session::live_on_link`), and what the groups and the registry of the session's transports
+    // counted, read under the same hold.
     if (pushes && !one_link)
         || one_send_place
         || (face_places && !plans)
-        || set("CARGO_FEATURE_TRANSPORT_STATS")
+        || (set("CARGO_FEATURE_TRANSPORT_STATS")
+            && (set("CARGO_FEATURE_GROUP") || set("CARGO_FEATURE_ADMIN_SPACE")))
     {
         println!("cargo:rustc-cfg=wz_live_sends");
     }
@@ -744,8 +746,7 @@ fn main() {
     let walks_up_wires = !(face_places || send_lock)
         || set("CARGO_FEATURE_LEASE_BESIDE_READ")
         || set("CARGO_FEATURE_KEY_WIRE_FORMS")
-        || set("CARGO_FEATURE_STATIC_KEY_IDS")
-        || set("CARGO_FEATURE_TRANSPORT_STATS");
+        || set("CARGO_FEATURE_STATIC_KEY_IDS");
     if walks_up_wires {
         println!("cargo:rustc-cfg=wz_walks_up_wires");
     }

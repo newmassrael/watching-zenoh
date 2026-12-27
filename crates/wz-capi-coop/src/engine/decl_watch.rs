@@ -373,6 +373,13 @@ struct Watch {
     read: (HeldFace, u64),
 }
 
+impl Watch {
+    /// Whether it is owed a call past the room: its catch-up, or the loss of what found no place.
+    fn is_behind(&self) -> bool {
+        self.catching_up || self.lost != 0
+    }
+}
+
 /// Where a catch-up stands before its first declaration: at the first place, on the face of no id.
 /// An `Option` of the pair is a word wider than the pair, which has no spare value for `None`.
 const UNREAD: (HeldFace, u64) = (HeldFace::new(0, FaceId::MAX), 0);
@@ -1181,7 +1188,17 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
     /// The next call the room owes, claimed: its first event, where the room holds it, to the next
     /// watch it reaches in the order the rows lie. `None` once the room holds none, and while
     /// another call is out, whose caller hands out what is owed after it ([`Self::owes`]).
+    // Asked before every call past the room too, so an empty room is told by the marks alone.
+    #[inline]
     pub(super) fn next_call(&self) -> Option<WatchCall<'_, W>> {
+        if self.marks.now() & HEARD == 0 {
+            return None;
+        }
+        self.next_heard()
+    }
+
+    /// [`Self::next_call`] where the marks say the room holds an event, read again under its lock.
+    fn next_heard(&self) -> Option<WatchCall<'_, W>> {
         let mut table = self.table();
         let marks = self.marks.now();
         if marks & (HEARD | CALLING) != HEARD {
@@ -1290,11 +1307,15 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
                     (catches_up(watch.as_mut()?, &faces, told)).then_some((row, sink))
                 });
         }
+        // Read as the call is claimed, so the last a watch is owed leaves no caller to come back for
+        // nothing. A key that did not fit its place was counted lost as it was read.
+        let marks = if self.watches(held).any(Watch::is_behind) {
+            marks
+        } else {
+            marks & !BEHIND
+        };
         let Some((row, sink)) = next else {
-            // A key that did not fit its place was counted lost as it was read.
-            if !self.watches(held).any(|watch| watch.lost != 0) {
-                self.marks.clear(BEHIND);
-            }
+            self.marks.write(marks);
             return None;
         };
         let at = Out {
@@ -1372,6 +1393,7 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
     #[inline]
     pub(super) unsafe fn hear_link(&self, peer: impl FnOnce() -> Option<SessionZid>) {
         if self.marks.now() & WATCHED != 0 {
+            core::hint::cold_path();
             let peer = named(peer);
             // SAFETY: the caller's contract.
             unsafe { *self.hearing.0.get() = Some(Hearing { peer }) };
@@ -1386,6 +1408,7 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
     #[inline]
     pub(super) unsafe fn heard_all(&self) {
         if self.marks.now() & WATCHED != 0 {
+            core::hint::cold_path();
             // SAFETY: the caller's contract.
             unsafe { *self.hearing.0.get() = None };
         }
@@ -2420,6 +2443,38 @@ mod tests {
         expected.push(undeclared_as(99));
         assert_eq!(*lock(&log), expected);
         assert!(!watches.owes());
+    }
+
+    /// The last call a watch is owed past the room leaves nothing owed as it is claimed, so its
+    /// caller comes back for no other; one another watch is owed still is owed after it. Turned red by
+    /// a claim that leaves the watches marked behind (`DeclWatches::next_behind`), whose caller takes
+    /// the session's lock again to find nothing, or by one that takes the mark off for every watch.
+    #[test]
+    fn the_last_call_past_the_room_leaves_nothing_owed() {
+        let watches = watches_of(caps::MAX_DECL_WATCHES);
+        let mut app = SlotObserver::new();
+        let sinks = caps::MAX_DECL_WATCHES.min(2);
+        for _ in 0..sinks {
+            added(watches, &mut app, DeclPlane::Subscribers, recording().0);
+        }
+        hear(watches, || None);
+        for id in 0..=u64::try_from(HEARD_EVENTS).expect("a small count") {
+            undeclared(watches, id);
+        }
+        heard_out(watches);
+        while let Some(call) = watches.next_call() {
+            assert!(!call.hand(), "no undeclarer waits here");
+        }
+        for left in (0..sinks).rev() {
+            let mut told = Told::default();
+            let call = watches.next_behind(no_faces, &mut told).expect("a loss");
+            assert!(!call.hand(), "no undeclarer waits here");
+            assert_eq!(
+                watches.owes(),
+                left != 0,
+                "{left} watches owed a loss still"
+            );
+        }
     }
 
     /// A key past the bytes the room copies is counted as lost, not cut.

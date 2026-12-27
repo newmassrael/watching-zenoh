@@ -716,6 +716,36 @@ const PAYLOADS: [&str; 145] = [
     "ze_serializer_take_from_loaned",
 ];
 
+/// The functions zenoh-pico's platform answers: its clocks, sleeps, random numbers and memory.
+const SYSTEM: [&str; 26] = [
+    "z_clock_advance_ms",
+    "z_clock_advance_s",
+    "z_clock_advance_us",
+    "z_clock_elapsed_ms",
+    "z_clock_elapsed_s",
+    "z_clock_elapsed_us",
+    "z_clock_now",
+    "z_free",
+    "z_malloc",
+    "z_random_fill",
+    "z_random_u16",
+    "z_random_u32",
+    "z_random_u64",
+    "z_random_u8",
+    "z_realloc",
+    "z_sleep_ms",
+    "z_sleep_s",
+    "z_sleep_us",
+    "z_time_elapsed_ms",
+    "z_time_elapsed_s",
+    "z_time_elapsed_us",
+    "z_time_now",
+    "z_time_now_as_str",
+    "zp_clock_elapsed_ms_since",
+    "zp_clock_elapsed_s_since",
+    "zp_clock_elapsed_us_since",
+];
+
 /// A function whose cells run in every program: a canon key is canon on the reference, so a run that
 /// does not say so is of no cell.
 const CONTROL: &str = "z_keyexpr_is_canon";
@@ -888,4 +918,12 @@ fn cells_of_the_names_functions_hold_their_rows_against_real_libzenohpico() {
 #[ignore = "reads the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
 fn cells_of_the_payloads_functions_hold_their_rows_against_real_libzenohpico() {
     functions_hold_their_rows(&PAYLOADS);
+}
+
+/// The gate of the cells of `SYSTEM`, judged as [`functions_hold_their_rows`] says.
+// wz-proves: api-compat-pico wz->pico partial
+#[test]
+#[ignore = "reads the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
+fn cells_of_the_system_functions_hold_their_rows_against_real_libzenohpico() {
+    functions_hold_their_rows(&SYSTEM);
 }

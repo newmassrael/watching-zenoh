@@ -12492,6 +12492,11 @@ kconfig = "WZ_POLICY_LINK_LEASE"
 reason = "a link and a group member are held for the lease their peer said, in every build"
 
 [[retired_policy]]
+id = "lease-expiry"
+kconfig = "WZ_POLICY_LEASE_EXPIRY"
+reason = "a quiet peer is let go a lease after it was last heard, in every build"
+
+[[retired_policy]]
 id = "consolidation-numbering"
 kconfig = "WZ_POLICY_CONSOLIDATION_NUMBERING"
 reason = "a get's consolidation is written as the protocol numbers it in every build"
@@ -13244,45 +13249,6 @@ What the program declared meanwhile goes out in each link's first replay.
 # zenoh-pico opens the session's transport in its open, before the read task the options may start
 # (`vendor/zenoh-pico/src/api/api.c` @ `ret = _z_open(&zs->_rc, cfg, &zid);`).
 zenoh-pico = "at-open"
-
-[[policy]]
-id = "lease-expiry"
-kind = "choice"
-kconfig = "WZ_POLICY_LEASE_EXPIRY"
-choices = ["after-last-receipt", "once-a-lease"]
-default = "once-a-lease"
-upstream = "Ends a link whose peer has sent nothing for the lease since the last batch it read: a link's reader restarts a tracker on each batch, and the tracker, woken at its last restart plus the lease, finds no restart since and expires the link (`io/zenoh-transport/src/unicast/universal/link.rs` @ `bail!(\"{link}: expired after {} milliseconds\", lease_tracker.timeout().as_millis());`)."
-scope = "link"
-binding = "build"
-mutability = "fixed"
-# `wire` is visible: when a quiet peer's link is ended is what that peer sees of it.
-wire = "visible"
-on_node = "session"
-since = 2
-help = '''
-When a link whose peer has gone quiet is let go for its lease.
-`after-last-receipt` is zenoh's: a message received stamps its time, the lease
-counts from the later of the establishment and the last message, and ends once
-it has passed. `once-a-lease` is zenoh-pico's: the lease is judged a lease after
-the judgment before, the establishment standing for the first one before, and a
-judgment keeps a peer heard since the one before and lets go of one that was not.
-A message received stamps its time under either value. So a peer is let go after
-between one and two leases of quiet. Either way the lease is the one its peer
-said. A group member is let go a lease after it was last heard under either
-value, the lease its Join said, so no member outlives its own.
-The library is built with one value, which no session or document chooses.
-'''
-
-[policy.original_default]
-# zenoh-pico's lease task wakes once a lease, drops each peer it heard nothing from since its last
-# wake and marks the others unheard (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
-# `return !peer->common._received;` and its filter's call, `_zp_unicast_peer_is_expired, NULL);`, made once a lease),
-# and a message read marks its peer heard (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
-# `peer->common._received = true;`). Its group's lease task does the same to each member
-# (`vendor/zenoh-pico/src/transport/multicast/lease.c` @ `return !peer->common._received;`).
-zenoh-pico = "once-a-lease"
-zenoh-c = "after-last-receipt"
-zenoh = "after-last-receipt"
 
 [[policy]]
 id = "endpoint-pair-rule"

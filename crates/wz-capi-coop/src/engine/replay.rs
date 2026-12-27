@@ -1757,7 +1757,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !spoken {
                 read.say_owed(at, told, told_face, Telling::AsMade, &mut said);
             }
-            let Some(change) = &said else {
+            let Some(change) = &mut said else {
                 // A row that tells this face nothing is no row it is held as told.
                 match key.take() {
                     Some(_) => pairs = false,
@@ -1771,7 +1771,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             if key.is_none() && pairs {
-                match (change, made.row(next)) {
+                match (&*change, made.row(next)) {
                     (Delta::Keyexpr(id, text), Some(Owed::Declared(_))) => {
                         key = Some(KeyMessage::Declared(*id, text));
                         continue;
@@ -1784,7 +1784,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
             let paired = key.is_some();
-            let wrote = match (change, peer_asks.asked(named, change)) {
+            let wrote = match (&*change, peer_asks.asked(named, change)) {
                 _ if matches!(key, Some(KeyMessage::Declared(..)))
                     && !change.goes_with_its_key() =>
                 {
@@ -2347,7 +2347,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         Err(end) => break walk.ends(tables, end),
                     };
                     let (Owed::Declared(row) | Owed::Retraction(row)) = owed;
-                    let wrote = match &change {
+                    let wrote = match &mut change {
                         None | Some(Delta::Unnamed) => Wrote::Untold,
                         // What the peer is not asked it holds as told, with nothing written.
                         Some(change) if !peer_asks.asked(row, change) => match key {
@@ -4044,28 +4044,28 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
 
     /// Send `change`, of the row `row` names, read off `read`, with the key expression's message
     /// `key` in its frame: what the link did with it, [`Wrote::Apart`] where one frame does not
-    /// hold the two.
+    /// hold the two. `change` is left as the link was sent it.
+    // In the frame of each of its two callers, which holds the change: a frame of its own would
+    // stand under every write of a declaration.
+    #[inline(always)]
     fn change(
         &mut self,
         read: &super::CoopTables<Abi>,
         row: DeclaredRow,
-        change: &Delta<'_>,
+        change: &mut Delta<'_>,
         key: Option<&KeyMessage<'_>>,
         named: bool,
     ) -> Wrote {
         // An Interest names its key by the declaration told ahead of it, or in its frame: the
         // tables are asked whether the face holds it where the caller does not say it is `named`.
-        let whole;
-        let change = if key.is_none()
+        if key.is_none()
             && !named
             && row.table == DeclaredTable::Interests
             && !read.names_filter_on(row, self.at)
         {
-            whole = change.asking_whole();
-            &whole
-        } else {
-            change
-        };
+            change.ask_whole();
+        }
+        let change: &Delta<'_> = change;
         #[cfg(feature = "interest-answer")]
         if self.asks {
             // A peer told of its own Interests' keys is told each by the change's own walk.

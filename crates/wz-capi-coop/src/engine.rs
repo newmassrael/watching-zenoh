@@ -10202,15 +10202,12 @@ fn ask_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
 /// `f` on the actions of the link `wire` holds, lent by a try of its session that waits for
 /// nothing ([`LendsSession::try_session`]): what a send reads of the link before it is made (an
 /// id the link allocates). `None` while the link is not lent.
-#[cfg(any(
-    feature = "transport-stats",
-    all(
-        test,
-        feature = "std",
-        any(
-            all(feature = "push", not(feature = "tx-lend-only")),
-            feature = "liveliness-get"
-        )
+#[cfg(all(
+    test,
+    feature = "std",
+    any(
+        all(feature = "push", not(feature = "tx-lend-only")),
+        feature = "liveliness-get"
     )
 ))]
 fn lend_actions<C: ClockSource + 'static, D: ?Sized + DynSink, U: Send>(
@@ -20212,16 +20209,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "transport-stats")]
     pub fn transport_stats(&self) -> wz_session_core::stats::TransportStatsReport {
         let mut report = wz_session_core::stats::TransportStatsReport::default();
+        self.each_standing(|_, actions| report.absorb(&actions.stats_report()));
+        #[cfg(feature = "group")]
         if let Some(core) = self.live_to_send() {
-            for (_, wire) in core.0.up_wires_at() {
-                lend_actions(&wire, |actions: &LinkActions<C, SinkOf<L>>| {
-                    report.absorb(&actions.stats_report());
-                });
-            }
             // A group charges what its queue dropped, for want of room or past the reply limit,
             // where the tokio engine's group charges it, the transport's dropped messages; it
             // leaves with the group's join, as what the group received does.
-            #[cfg(feature = "group")]
             for group in groups_of(&core.0.faces).joins() {
                 report.absorb(&group.stats_report());
             }
@@ -20242,39 +20235,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The registry partition of each link up, as a read of the registry asks it of the link.
     #[cfg(all(test, feature = "transport-stats", feature = "admin-space"))]
     pub(crate) fn link_partitions(&self) -> Vec<wz_session_core::stats_registry::TransportMetrics> {
-        self.live_to_send().map_or_else(Vec::new, |core| {
-            core.0
-                .up_wires_at()
-                .filter_map(|(_, wire)| {
-                    lend_actions(&wire, |actions: &LinkActions<C, SinkOf<L>>| {
-                        actions.stats_metrics()
-                    })
-                })
-                .collect()
-        })
+        let mut partitions = Vec::new();
+        self.each_standing(|_, actions| partitions.push(actions.stats_metrics()));
+        partitions
     }
 
     /// The registry of the session's transports as of now, which its admin space's metrics leg is
     /// written from (`transport-stats`, `admin-space`): each link up counted as it stands, each
     /// lost one kept with what it counted until a read past the collection delay retires it, as a
     /// tokio node's registry is read. `None` for a session whose config keeps none
-    /// ([`SessionStats::registry`]) and for a closed one. A link whose session another thread
-    /// holds is read as the last read found it.
+    /// ([`SessionStats::registry`]) and for a closed one. A link another thread writes on is
+    /// waited for with nothing of the session held, so what it counted is credited to the
+    /// transport its place held before the wait, and to none where that transport was lost since.
     #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
     pub(crate) fn stats_registry(&self) -> Option<wz_session_core::stats_registry::StatsRegistry> {
+        let open = {
+            let core = self.live_to_send()?;
+            core.0.engine.face_stats.as_ref()?.open_transports()
+        };
+        let mut counted = Vec::with_capacity(open.len());
+        self.each_standing(|at, actions| {
+            if let Some(&transport) = open.get(&at) {
+                counted.push((at, transport, actions.stats_metrics()));
+            }
+        });
         let mut core = self.live_to_send()?;
-        core.0.engine.face_stats.as_ref()?;
         let now_ms = core.0.engine.clock.now_us() / 1000;
-        let counted: Vec<(usize, wz_session_core::stats_registry::TransportMetrics)> = core
-            .0
-            .up_wires_at()
-            .filter_map(|(at, wire)| {
-                lend_actions(&wire, |actions: &LinkActions<C, SinkOf<L>>| {
-                    actions.stats_metrics()
-                })
-                .map(|metrics| (at, metrics))
-            })
-            .collect();
         #[cfg(feature = "group")]
         let groups: Vec<_> = groups_of(&core.0.faces)
             .placed()

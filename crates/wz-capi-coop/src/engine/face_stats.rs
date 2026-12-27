@@ -122,16 +122,23 @@ impl FaceStats {
         self.registry.close_transport(transport, now_ms);
     }
 
-    /// The registry as of `now_ms`, the counts of each place's link up in `counted` copied in:
-    /// what one read hands out. The transports closed past the collection delay are retired after
+    /// The transport each place holds, by the place: what the counts of a place's link are read for
+    /// ([`Self::read`]).
+    pub(super) fn open_transports(&self) -> BTreeMap<usize, StatsTransportId> {
+        self.open.clone()
+    }
+
+    /// The registry as of `now_ms`, the counts in `counted` copied in, each into the transport it
+    /// was read for ([`Self::open_transports`]) while the place still holds that one: what one read
+    /// hands out. The transports closed past the collection delay are retired after
     /// the copy, so the read that crosses the delay still reports them and the next does not.
     pub(super) fn read(
         &mut self,
-        counted: impl IntoIterator<Item = (usize, TransportMetrics)>,
+        counted: impl IntoIterator<Item = (usize, StatsTransportId, TransportMetrics)>,
         now_ms: u64,
     ) -> StatsRegistry {
-        for (at, metrics) in counted {
-            if let Some(&transport) = self.open.get(&at) {
+        for (at, transport, metrics) in counted {
+            if self.open.get(&at) == Some(&transport) {
                 self.registry.set_transport_metrics(transport, metrics);
             }
         }
@@ -193,7 +200,7 @@ mod tests {
 
     /// The counts a read copies are the link's own, and a loss keeps the last counts it is handed
     /// (or the last copied, where it is handed none); a place whose handshake named no peer holds
-    /// no transport. The CONTROL is the read of a place that holds none, which copies nothing.
+    /// no transport. The CONTROL is the end of a place that holds none, which closes nothing.
     /// Turned red by counts copied into another place's transport, or a loss that drops its last
     /// counts.
     #[test]
@@ -207,7 +214,9 @@ mod tests {
             "tcp/127.0.0.1:2",
         ));
         counted.inc_bytes(wz_session_core::stats_registry::StatsDirection::Tx, slot, 7);
-        let read = stats.read([(0, counted.clone()), (1, counted.clone())], 0);
+        let held = stats.open_transports();
+        assert_eq!(held.keys().copied().collect::<Vec<_>>(), [0]);
+        let read = stats.read([(0, held[&0], counted.clone())], 0);
         let mut copied = StatsRegistry::new("", WhatAmI::Peer, "");
         let transport = copied.open_unicast_transport("11", WhatAmI::Peer, None);
         copied.set_transport_metrics(transport, counted.clone());
@@ -232,6 +241,30 @@ mod tests {
             copied,
             "CONTROL: a place with no transport closes none"
         );
+    }
+
+    /// Counts read for a transport whose place holds another by the time they are copied are
+    /// credited to neither: the lost one keeps its last, and the one opened since keeps its own.
+    /// Turned red by counts copied by the place alone.
+    #[test]
+    fn counts_read_for_a_transport_lost_since_reach_neither_it_nor_the_next() {
+        let mut stats = FaceStats::new();
+        stats.opened(0, 0, register("11"));
+        let held = stats.open_transports();
+        let mut counted = TransportMetrics::default();
+        let slot = counted.open_link(wz_session_core::stats_registry::LinkLabels::new(
+            "tcp/127.0.0.1:1",
+            "tcp/127.0.0.1:2",
+        ));
+        counted.inc_bytes(wz_session_core::stats_registry::StatsDirection::Tx, slot, 7);
+        stats.closed(0, None, 5);
+        stats.opened(0, 5, register("11"));
+
+        let mut expected = StatsRegistry::new("", WhatAmI::Peer, "");
+        let lost = expected.open_unicast_transport("11", WhatAmI::Peer, None);
+        expected.close_transport(lost, 5);
+        let _ = expected.open_unicast_transport("11", WhatAmI::Peer, None);
+        assert_eq!(stats.read([(0, held[&0], counted)], 5), expected);
     }
 
     /// A place whose link comes up again with its transport still open, its loss never closed
