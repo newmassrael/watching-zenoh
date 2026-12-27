@@ -1987,8 +1987,9 @@ impl Implementation {
             id => self.declared_under(id).unwrap_or("?"),
         };
         assert_eq!(message[3] != 0, kind == SUBSCRIBERS_UNDER_AN_ID, "whose id");
-        assert_eq!(message[4], 4, "a suffix of 4 bytes");
-        let suffix = std::str::from_utf8(&message[5..]).unwrap();
+        let (length, suffix) = (usize::from(message[4]), &message[5..]);
+        assert_eq!(suffix.len(), length, "a suffix and nothing after it");
+        let suffix = std::str::from_utf8(suffix).unwrap();
         let before = &(named.to_string() + suffix);
         let before = before.strip_suffix("**").expect("what ends in **");
         let aggregate = message[2] & AGGREGATE != 0 && self.fault != Fault::IgnoresAggregate;
@@ -2726,7 +2727,11 @@ fn bytes_of(bytes: &[u8]) -> Vec<u8> {
 
 /// A text of fewer than 24 bytes in CBOR.
 fn text(text: &str) -> Vec<u8> {
-    let mut octets = vec![0x60 | u8::try_from(text.len()).unwrap()];
+    let length = u8::try_from(text.len()).unwrap();
+    let mut octets = match length {
+        0..24 => vec![0x60 | length],
+        _ => vec![0x78, length],
+    };
     octets.extend(text.bytes());
     octets
 }
