@@ -21119,7 +21119,8 @@ mod ring_lend {
     /// A transport message lent outside the data's room (a handshake message) is reserved with
     /// no room asked, written in its record past the link's headroom and committed whole; one its
     /// writer refuses gives the record back unsent. Turned red by a lent send that asks the
-    /// link's room, writes over the headroom, or keeps a record its message was refused for.
+    /// link's room, writes over the headroom, keeps a record its message was refused for, or tells
+    /// nobody of the refusal.
     #[cfg(all(
         feature = "tx-lend-only",
         any(feature = "codec-init-body", feature = "codec-open-body"),
@@ -21159,7 +21160,8 @@ mod ring_lend {
             8,
             &refused,
         );
-        assert!(matches!(sent, Lend::Refused(CodecError::InvalidUtf8)));
+        assert!(matches!(sent, Lend::Refused));
+        assert_eq!(route.tx.refusals().no_slot, 1, "counted");
         assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
         assert_eq!(link.committed().len(), 1);
     }
