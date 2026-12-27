@@ -1558,3 +1558,21 @@ reserved, which nothing of the row is needed for, and the row is begun owing the
 A get refused for want of a row, or begun under a token that is cancelling, has read its faces by
 then and is written to none of them: the write after the take asks whether the get stands. A build
 that sends under its take still owes each leg as its link takes it, by `owe_legs`.
+
+### 9.26 S2K-2: a replay's end is sent over no frame of its walk
+
+The deepest call of an open in the one-thread profile (the `keys` scene) is a new link's first turn
+of its replay, down to the socket: 3,576 bytes at da8726c649a against 3,256 at 567ddbfba4d, the
+reference 3,096 (measured on the target's own scenes). The two chains have the same 20 frames and
+differ in one, `tell_owing`: 336 bytes before the walk of a face's debts was brought into it, 656
+after. What that chain sends is the `DeclareFinal` behind the walk, over the walk's own locals.
+
+| the call under | before | after |
+|---|---|---|
+| a replay's `DeclareFinal`, a frame's end, a refusal's answer | `tell_owing` with the walk's change, its key and the offer in it (656 B) | `tell_owing` and `settle_owed`, which hold what the walk came to: a record of nine facts |
+| a replay's turn from a look | `look` with what the look under the lock came to, the gets it ended among it (400 B) | `look` with what the turn's answer is read by; `look_told` returned |
+
+A change of the walk itself is written over one frame more than before, `tell_owing`'s own, which
+keeps no local but the record. Target: `tell_owing` and `settle_owed` together at most 336 bytes
+and `look` at most 240, which puts the open at 3,096 or under (estimated; the frames are the
+measuring lane's to read). The receive path stands at 3,192 behind it and is not this step's.
