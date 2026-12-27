@@ -906,7 +906,7 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     ) -> bool;
 
     /// [`Self::announce`] of `declared`, a row the operation's own declaration made or moved to the
-    /// wire, told as `says` says (`own_key::Made::says`), its key the operation's (`Legs::about`),
+    /// wire, told as `says` says (`SessionTables::declare`), its key the operation's (`Legs::about`),
     /// with no look at the row; one `says` says nothing of is read as any other, and so is each
     /// where the operation has none.
     fn announce_made(
@@ -1193,6 +1193,12 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
     fn tell_owed_faces(&mut self, legs: &mut Legs<'_, C, L, Abi>) -> bool;
 
+    /// Whether the link of a face that is up failed before this decision, as what it was owed was
+    /// written ahead of it: such a face is told nothing more, so no write of the decision's own
+    /// finds the refusal.
+    #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
+    fn link_failed_before(&self, legs: &Legs<'_, C, L, Abi>) -> bool;
+
     /// The faces that are up and owed something still, but for those whose replay waits for the time
     /// of its next turn: what the session's reader writes once their links have room.
     #[cfg(not(wz_told_at_once))]
@@ -1478,10 +1484,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the link was owed was written before this decision.
         #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
         {
-            fails_whole(true, self.engine.config.whatami)
-                && self.faces.placed().any(|(_, place)| {
-                    super::FaceRec::up_wire(place).is_some_and(|wire| legs.link_failed(&wire))
-                })
+            fails_whole(true, self.engine.config.whatami) && self.link_failed_before(legs)
         }
     }
 
@@ -1506,9 +1509,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.tell_faces_again(declared, legs);
         if fails_whole(whole, self.engine.config.whatami) {
             legs.fails_whole_at_write(declared);
-            // Written now, as [`Self::announce`] writes one made now.
+            // Written now, as [`Self::announce`] writes one made now. One the link was owed was
+            // written before this decision.
             #[cfg(not(wz_plans))]
-            if self.tell_rows(legs) || self.tell_owed_faces(legs) {
+            if self.tell_rows(legs) || self.tell_owed_faces(legs) || self.link_failed_before(legs) {
                 return true;
             }
         }
@@ -2503,6 +2507,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         refused
+    }
+
+    #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
+    fn link_failed_before(&self, legs: &Legs<'_, C, L, Abi>) -> bool {
+        self.faces.placed().any(|(_, place)| {
+            super::FaceRec::up_wire(place).is_some_and(|wire| legs.link_failed(&wire))
+        })
     }
 
     #[cfg(not(wz_told_at_once))]
@@ -4449,6 +4460,14 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         if let Some(made) = self.made.as_deref_mut() {
             made.says.get_or_insert(*says);
         }
+    }
+
+    /// Where the tables write what the operation's one declaration is told as
+    /// (`SessionTables::declare`), as [`Self::say`] keeps it: `None` for an operation that keeps
+    /// no rows, whose declarations are read where they are told.
+    #[cfg(not(wz_told_at_once))]
+    pub(super) fn says_place(&mut self) -> Option<&mut Option<MadeSays>> {
+        self.made.as_deref_mut().map(|made| &mut made.says)
     }
 
     /// The operation takes back what it declared: each of its rows is read where it is told, which

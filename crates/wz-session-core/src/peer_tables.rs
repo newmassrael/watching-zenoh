@@ -3680,10 +3680,12 @@ mod lent_tests {
         );
     }
 
-    /// Tables handed another key arena give what they keep back to the one they had, whose rows the
-    /// new handle does not reach, and a handle that names no space says it lent none. Turned red by
-    /// a handle of a space that says it lends nothing, or by a change of the handle that gives
-    /// nothing back.
+    /// Tables handed another key arena give the rows they reach through the keys back to the one
+    /// they had, whose rows the new handle does not reach; in a build whose tables keep their rows
+    /// themselves the rows stand, and each key goes back to the arena it was taken of with its row.
+    /// A handle that names no space says it lent none. Turned red by a handle of a space that says
+    /// it lends nothing, by a change of the handle that gives no pooled row back, or by a key given
+    /// back to an arena it was not taken of.
     #[cfg(all(
         feature = "alloc",
         feature = "codec-declare",
@@ -3702,10 +3704,20 @@ mod lent_tests {
         declare_subscriber(&mut table, &mut tables, 1, "demo/sub/x");
         assert!(first.counts().used > 0, "CONTROL: the first keeps the keys");
         tables.keep_keys_in(LentKeys::from(second));
-        assert_eq!(first.counts().used, 0, "every key given back");
-        assert_eq!(tables.remote_subscribers().declared_count(), 0);
+        let pooled = cfg!(feature = "peer-row-pools");
+        assert_eq!(first.counts().used == 0, pooled, "the pooled rows' keys");
+        assert_eq!(
+            tables.remote_subscribers().declared_count(),
+            usize::from(!pooled)
+        );
         declare_subscriber(&mut table, &mut tables, 2, "demo/sub/y");
         assert!(second.counts().used > 0, "the second keeps what comes next");
+        drop(tables);
+        assert_eq!(
+            (first.counts().used, second.counts().used),
+            (0, 0),
+            "each key back in its own arena"
+        );
     }
 
     /// A set's tables keep their keys through the set's one handle: the description names one

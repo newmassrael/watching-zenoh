@@ -101,7 +101,7 @@ fn declare(engine: &Engine) -> Ping {
             PING,
             super::filter_key(None),
             EntityLinks::ANY,
-            super::publisher_ask(levels, true),
+            RowAsk::WriteFilter(&mut super::publisher_ask(levels, true)),
         )
         .expect("the publisher is declared");
     let ping = super::lent_id(loan);
@@ -406,7 +406,7 @@ fn declare_pong(engine: &EngineHold<Engine>, count: usize) -> Pong {
             PONG,
             super::filter_key(None),
             EntityLinks::ANY,
-            super::publisher_ask(levels, true),
+            RowAsk::WriteFilter(&mut super::publisher_ask(levels, true)),
         )
         .expect("the publisher is declared");
     let filter = publisher.row_id();
