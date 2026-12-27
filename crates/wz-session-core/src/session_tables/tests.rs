@@ -1561,7 +1561,7 @@ fn a_key_of_the_dictionary_is_declared_under_its_id_and_no_other_is() {
 #[test]
 fn a_key_every_peer_holds_waits_for_no_match() {
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, WriteFilterScope};
-    let ids = crate::shared_key_ids::KeyIds::new([(7, "lab/a"), (9, "lab/b")]).expect("valid");
+    let ids = || crate::shared_key_ids::KeyIds::new([(7, "lab/a"), (9, "lab/b")]).expect("valid");
     let lacked = |tables: &Tables, key, held| {
         tables
             .keyexpr(key)
@@ -1579,15 +1579,14 @@ fn a_key_every_peer_holds_waits_for_no_match() {
             .expect("every value");
         let mut tables = of_build::<Calls>();
         tables.rule(&policy);
+        tables.hold_shared_key_ids(Some(ids()));
         for (key, held, stage) in [
             ("lab/a", true, KeyexprStage::OnWire),
             ("lab/b", false, KeyexprStage::Local),
             ("lab/x", true, KeyexprStage::Local),
         ] {
-            let rule = OwnIds::beside(Some(&ids)).where_peers_hold(held);
-            let made = tables
-                .declare_keyexpr_where(key, false, rule)
-                .expect("room");
+            tables.peers_hold_shared_key_ids(held);
+            let made = tables.declare_keyexpr(key).expect("room");
             assert_eq!(stage_of(&tables, &made), stage, "{scope:?}, {key}");
             assert_eq!(made.told, stage != KeyexprStage::Local, "{scope:?}, {key}");
             assert!(!lacked(&tables, made.handle, held), "{scope:?}, {key}");
@@ -1596,10 +1595,8 @@ fn a_key_every_peer_holds_waits_for_no_match() {
         let b = tables.declare_keyexpr("lab/b").expect("a hold").handle;
         assert_eq!(tables.tell_matched_keyexpr(b), Some(b));
         for held in [false, true] {
-            let rule = OwnIds::beside(Some(&ids)).where_peers_hold(held);
-            let again = tables
-                .declare_keyexpr_where("lab/b", false, rule)
-                .expect("a hold");
+            tables.peers_hold_shared_key_ids(held);
+            let again = tables.declare_keyexpr("lab/b").expect("a hold");
             let some_lacks = !held && tables.tells_by_match();
             assert_eq!(
                 lacked(&tables, again.handle, held),
@@ -1622,12 +1619,9 @@ fn a_key_every_peer_holds_waits_for_no_match() {
             .expect("every value");
         fresh.rule(&policy);
         let made = |tables: &mut Tables| {
-            let rule = OwnIds::beside(Some(&ids)).where_peers_hold(true);
-            finds::of(|| {
-                tables
-                    .declare_keyexpr_where("lab/a", false, rule)
-                    .map(|made| made.id)
-            })
+            tables.hold_shared_key_ids(Some(ids()));
+            tables.peers_hold_shared_key_ids(true);
+            finds::of(|| tables.declare_keyexpr("lab/a").map(|made| made.id))
         };
         assert_eq!(made(&mut fresh), made(&mut plain), "{scope:?}");
     }

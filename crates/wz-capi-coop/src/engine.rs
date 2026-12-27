@@ -7075,6 +7075,14 @@ fn key_step<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
     core: &mut EngineState<L, C, Abi>,
     step: impl FnOnce(&mut CoopTables<Abi>, TakeSide<'_, C, L, Abi>) -> R,
 ) -> R {
+    // Asked only where a key may wait for a match.
+    #[cfg(feature = "shared-key-ids")]
+    if tables(&core.app).holds_for_match() {
+        let held = tables(&core.app).shared_key_ids().is_some()
+            && core.engine.standing.all_share_ids()
+            && !replay::joins_a_group(&core.faces);
+        tables_mut(&mut core.app).peers_hold_shared_key_ids(held);
+    }
     let side = TakeSide {
         faces: &core.faces,
         #[cfg(feature = "open-plan")]

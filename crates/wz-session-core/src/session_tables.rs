@@ -1394,7 +1394,7 @@ impl<Key> KeyDeclarationRow<Key> {
     }
 
     /// Whether every peer that stands holds it by the dictionary: it is one the dictionary names, and
-    /// each of them holds that ([`KeyIdRule::held_by_peers`]).
+    /// each of them holds that ([`SessionTables::held_by_peers`]).
     fn held_by_all(&self, held_by_peers: bool) -> bool {
         #[cfg(feature = "shared-key-ids")]
         let held = self.in_dictionary && held_by_peers;
@@ -5063,12 +5063,6 @@ trait KeyIdRule {
     fn own_id(&self, _key: &str) -> Option<ExprId> {
         None
     }
-
-    /// Whether every peer that stands holds the keys declared under their own ids
-    /// ([`Self::own_id`]), so a declaration of one is told to none of them and waits for no match.
-    fn held_by_peers(&self) -> bool {
-        false
-    }
 }
 
 /// The ids a key expression declaration of a session's own may take beside the key ids its
@@ -5079,9 +5073,6 @@ trait KeyIdRule {
 struct OwnIds<'a> {
     #[cfg(feature = "shared-key-ids")]
     shared: Option<&'a crate::shared_key_ids::KeyIds>,
-    /// Whether every peer that stands holds the dictionary ([`KeyIdRule::held_by_peers`]).
-    #[cfg(feature = "shared-key-ids")]
-    held_by_peers: bool,
     #[cfg(not(feature = "shared-key-ids"))]
     shared: core::marker::PhantomData<&'a ()>,
 }
@@ -5115,11 +5106,6 @@ impl KeyIdRule for OwnIds<'_> {
     fn own_id(&self, key: &str) -> Option<ExprId> {
         self.shared.and_then(|ids| ids.id_of(key))
     }
-
-    #[cfg(feature = "shared-key-ids")]
-    fn held_by_peers(&self) -> bool {
-        self.held_by_peers
-    }
 }
 
 #[cfg(test)]
@@ -5151,6 +5137,9 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// peers', lent with its id space to whoever resolves a key.
     #[cfg(feature = "shared-key-ids")]
     shared_key_ids: crate::bounded::ZeroOption<crate::shared_key_ids::KeyIds>,
+    /// Whether every peer that stands holds them ([`Self::peers_hold_shared_key_ids`]).
+    #[cfg(feature = "shared-key-ids")]
+    peers_hold_key_ids: OfMatch,
     /// What the session's policies say of its declarations' life on the wire
     /// ([`Self::rule`]).
     keyexpr_rules: KeyexprRules,
@@ -5690,6 +5679,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             exprs_reused: false,
             #[cfg(feature = "shared-key-ids")]
             shared_key_ids: crate::bounded::ZeroOption::NONE,
+            #[cfg(feature = "shared-key-ids")]
+            peers_hold_key_ids: OfMatch::new(false),
             keyexpr_rules: KeyexprRules::default(),
             declare_rules: own_key::DeclareRules::default(),
             // zenoh-pico's own where the build's domain holds it, as the tables' zero bytes are,
@@ -6121,6 +6112,25 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.shared_key_ids.as_ref()
     }
 
+    /// Hold whether every peer that stands holds the shared key ids as well, so a declaration of a
+    /// key of theirs is told to none of them and waits for no match. Read by the declaration of a
+    /// key that may wait for one ([`Self::holds_for_match`]), so said before each there, and held in
+    /// no byte by a build that holds none back.
+    #[cfg(feature = "shared-key-ids")]
+    pub fn peers_hold_shared_key_ids(&mut self, held: bool) {
+        self.peers_hold_key_ids = OfMatch::new(held);
+    }
+
+    /// What [`Self::peers_hold_shared_key_ids`] last held, never so in a build with no shared ids.
+    #[inline(always)]
+    fn held_by_peers(&self) -> bool {
+        #[cfg(feature = "shared-key-ids")]
+        let held = self.peers_hold_key_ids.get();
+        #[cfg(not(feature = "shared-key-ids"))]
+        let held = false;
+        held
+    }
+
     /// Declare `key`: with `apart` a declaration of its own whatever the session holds, otherwise
     /// the declaration of it the session made already, held once more, when there is one. Refused
     /// with [`RegisterError::IdsExhausted`] when no id is left that is neither declared nor one the
@@ -6158,7 +6168,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // a refusal is counted where the caller is refused for it alone.
         let mut lookup = KeyMaker::lookup(&self.keys, key);
         let holds_local = self.holds_local();
-        let held_by_peers = usable.held_by_peers();
+        let held_by_peers = self.held_by_peers();
         // The row's count is read once, by the hold taken of it: a row stands with a holder, since
         // a holder at its address never lets go of the last hold (`KeyexprCount::release_shared`)
         // and a retraction takes the row out of every lookup, and a count that holds none even so
@@ -10254,7 +10264,7 @@ impl<F: RowCallbacks, P: Storage> fmt::Debug for SessionTables<F, P> {
 // SAFETY: of a policy whose sequences are empty at all zero bytes (`ZeroSeqs`) and whose key handle
 // is `ZeroEmpty` (the region's `LentKeys`, whose zero is no arena): the ids are counts of ids handed out, the generation floor of zero is the
 // first, a zero expression id is minted as 1 and none is minted again, the shared key ids of zero
-// are none (`ZeroOption`), the declarations' rules of zero are each policy's
+// are none (`ZeroOption`) and no peer is said to hold them, the declarations' rules of zero are each policy's
 // first value, upstream's, or no byte where the build fixes it (`KeyexprRules`,
 // `own_key::DeclareRules`),
 // the request id, the epochs and the filters' moves are counts, the gets' due time of zero is none; the key gate of zero

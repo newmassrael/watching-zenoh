@@ -533,7 +533,7 @@ fn a_key_with_a_match_is_told_inside_each_declaration_as_at_declare_tells_it() {
 /// A publisher on a key the dictionary of both nodes names asks its peer as often as under
 /// `at-declare`, and tells it nothing, whether or not the peer's subscriber meets the key: there is
 /// nothing to tell, so nothing is looked for. Turned red by a key of the dictionary made to wait for
-/// a match no link is told of (`OwnIds::held_by_peers`).
+/// a match no link is told of (`SessionTables::held_by_peers`).
 #[cfg(all(feature = "std", feature = "shared-key-ids"))]
 #[test]
 fn a_key_of_the_dictionary_is_declared_with_no_look_for_a_match() {

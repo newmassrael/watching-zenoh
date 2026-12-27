@@ -590,7 +590,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // declaration covers are read of its row only where it was not taken of the key here
         // ([`Self::named_row`]).
         let (mut made, mut taken) = (false, None);
-        let held_by_peers = HOLDS_FOR_MATCH && usable.held_by_peers();
         let own = match cut.named {
             None => {
                 let declared = or_refuse!(
@@ -627,7 +626,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             false => self.named_row(named, key),
         };
         if HOLDS_FOR_MATCH {
-            if let Some((handle, told, _)) = &mut given {
+            if let Some((handle, _, told, _)) = &mut given {
                 *told = self.told_for(*handle, *told, filters);
             }
         }
@@ -780,11 +779,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             own_row.is_some_and(|(_, _, told, _)| !told)
                 || given.is_some_and(|(_, _, told, _)| !told)
         };
-        let held_back = filters && self.holds_for_match() && {
+        let waits = filters && self.holds_for_match() && {
             cold_path();
-            untold() && !side.peer_reaches(key)
+            untold()
         };
-        let waits = filters && self.holds_for_match() && untold();
         let in_part = HOLDS_FOR_MATCH
             && self.tells_by_match()
             && [own_row.map(|(own, ..)| own), given.map(|(given, ..)| given)]
@@ -792,7 +790,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 .flatten()
                 .any(|handle| {
                     self.keyexpr(handle)
-                        .is_some_and(|row| row.told_in_part(held_by_peers))
+                        .is_some_and(|row| row.told_in_part(self.held_by_peers()))
                 });
         let own_told = own_row.and_then(|(own, _, told, _)| match told {
             true => made.then_some(own),
@@ -859,7 +857,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 [
                     own_told.or(own_row.filter(|_| !own_stands)),
                     given
-                        .filter(|&(given, told, _)| !told && Some(given) != own_row)
+                        .filter(|&(given, _, told, _)| !told && Some(given) != own_row)
                         .map(|(given, ..)| given),
                 ]
             } else {
