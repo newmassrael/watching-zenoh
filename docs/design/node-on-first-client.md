@@ -372,9 +372,13 @@ by its declared id reads one flag more, under the hold it has: whether its peers
 now. A get that found no room
 for its one leg on the router ends by its deadline.
 
-**What stays a plain session**, as its links do for themselves what a node leaves to its router, or
-as its peers were told by then what a router cannot take back: one under a namespace, under a traffic
-policy, one that joined a group, and one that states a policy value its router does not do
+**What is a node from its open**: a peer that listens and is under a namespace or a traffic policy.
+Its links would key and judge for themselves what a node leaves to its router, and have nothing to
+hand to one made later, so its router does both from the first link on, with or without a client. The
+same peer listening on nothing stays a plain session, as no client comes to it.
+
+**What stays a plain session**, as its peers were told by then what a router cannot take back: one
+that joined a group, and one that states a policy value its router does not do
 (`SessionPolicy::kept_from_node`): entities that name the links they are told on, or no answer to a
 peer's Interest, say. Each policy's declaration says who does it once a router speaks for the session
 (`on_node`, `deploy/wz-config.toml`), so a new policy is judged as it is added. A client of such a
