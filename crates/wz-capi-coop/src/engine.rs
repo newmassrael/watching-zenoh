@@ -3280,13 +3280,13 @@ pub struct Session<
     next_local: AtomicU64,
     #[cfg(feature = "threads")]
     reader: Mutex<Option<ReadTask>>,
-    /// The run of read tasks, one past each stop, above the bit that says a read task runs in it
-    /// ([`TASK_RUNS`]): a read task steps the session while the run is the one it was started in,
-    /// so a stop needs no word made for it (`ReaderBody`), and a step of the program's reads that
+    /// The run of read tasks, one past each stop, above the bits that say a read task runs in it
+    /// ([`TASK_RUNS`]) and a stop is under way ([`STOPS`]): a read task steps the session while the
+    /// run is the one it was started in, so a stop needs no word made for it (`ReaderBody`), and a step of the program's reads that
     /// none runs with nothing held, as zenoh-pico's reads its task's flag
     /// (`vendor/zenoh-pico/src/runtime/background_executor.c` @
     /// `bool _z_background_executor_is_running(const _z_background_executor_t *be) {`).
-    /// The run is moved and the bit set under `reader`.
+    /// The run is moved and the bits written under `reader`.
     #[cfg(feature = "threads")]
     reader_run: crate::atomic::AtomicUsize,
     /// The threads handing deliveries out for this engine now, and the callbacks each runs
@@ -3363,7 +3363,8 @@ pub struct Session<
     changed: os::monitor::Condvar,
     lock: SessionMutex<()>,
     /// Notified, under the reader's lock, when a read task of the program's thread is withdrawn or
-    /// its run returns: what a stop of such a task waits on, as it joins the library's thread.
+    /// its run returns, what a stop of such a task waits on, as it joins the library's thread; and
+    /// when a stop ends ([`STOPS`]), what a second one waits on.
     #[cfg(feature = "threads")]
     reader_ended: os::Condvar,
     /// Where a start of the read task that makes several threads stands ([`StartState`]), which
@@ -3381,8 +3382,8 @@ pub struct Session<
     /// (`Session::set_read_task_timing`), read at each.
     #[cfg(feature = "task-deadlines")]
     read_timing: os::Mutex<ReadTaskTiming>,
-    /// A stop of the read task under way, or one that gave up at its deadline before it saw every
-    /// thread of its run end: written under the reader's lock.
+    /// Whether a stop of the read task gave up at its deadline before it saw every thread of its run
+    /// end: written under the reader's lock.
     #[cfg(feature = "task-deadlines")]
     stop_state: os::Mutex<StopState>,
     /// Whether the session is a client, whose flush and stop return once its link wrote what they
@@ -8242,10 +8243,8 @@ enum StartState {
 #[cfg(feature = "task-deadlines")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StopState {
-    /// No stop is under way, and none left threads of the task running.
+    /// None left threads of the task running.
     Ended,
-    /// A thread makes a stop now.
-    Making,
     /// A stop of the run gave up at its deadline before it saw every thread of the run end.
     Left(usize),
 }
@@ -8309,6 +8308,12 @@ fn start_refusal(refused: os::ThreadRefused) -> ReadTaskStartRefused {
 /// The bit of the engine's run of read tasks that says one runs in it (`Session::reader_run`).
 #[cfg(feature = "threads")]
 const TASK_RUNS: usize = 1;
+/// The bit beside it that says a stop of a read task is under way, which a second one waits for.
+#[cfg(feature = "threads")]
+const STOPS: usize = 2;
+/// How far above its two bits the run is.
+#[cfg(feature = "threads")]
+const RUN_SHIFT: u32 = 2;
 
 /// What the read task's thread runs, handed to whatever makes the thread: a hold of the engine,
 /// stepped until the engine's run of read tasks is no longer this one's (`reader_run`). A value
@@ -25229,25 +25234,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         *start == StartState::Stands
     }
 
-    /// Stop the read task as the program stated a stop of it: with `task-deadlines` given up at
-    /// the deadline it stated (`Session::set_read_task_timing`).
-    #[cfg(feature = "threads")]
-    fn stop_reader_as_stated(&self) -> Result<(), ReadTaskStopRefused> {
-        #[cfg(not(feature = "task-deadlines"))]
-        {
-            self.stop_reader()
-        }
-        #[cfg(feature = "task-deadlines")]
-        {
-            self.stop_reader(os::Deadline::after_ms(lock(&self.read_timing).stop_ms))
-        }
-    }
-
     /// The run of read tasks now (`Self::reader_run`).
     #[cfg(feature = "threads")]
     #[inline(always)]
     fn run_now(&self) -> usize {
-        self.reader_run.load(Ordering::Acquire) >> 1
+        self.reader_run.load(Ordering::Acquire) >> RUN_SHIFT
     }
 
     /// Move the engine's run of read tasks to `run`, no task running in it: a test reaches a run
@@ -25260,14 +25251,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         target_os = "linux"
     ))]
     pub(crate) fn move_run_to(&self, run: usize) {
-        self.reader_run.store(run << 1, Ordering::Release);
+        self.reader_run.store(run << RUN_SHIFT, Ordering::Release);
     }
 
     /// A read task is started or armed in the run now, which is answered, its caller holding the
     /// reader's lock.
     #[cfg(feature = "threads")]
     fn begin_run(&self) -> usize {
-        let run = self.reader_run.fetch_or(TASK_RUNS, Ordering::AcqRel) >> 1;
+        let run = self.reader_run.fetch_or(TASK_RUNS, Ordering::AcqRel) >> RUN_SHIFT;
         // A step beside the task is refused past its door alone (`Self::step_past_door`).
         #[cfg(any(feature = "listen", feature = "group"))]
         self.look_moved();
@@ -25284,14 +25275,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Move the engine past its run of read tasks, which is answered, to one no task runs in, its
-    /// caller holding the reader's lock, as every writer of the word does.
+    /// Move the engine past its run of read tasks, which is answered, to one no task runs in, a stop
+    /// under way still under way, its caller holding the reader's lock, as every writer of the word
+    /// does.
     #[cfg(feature = "threads")]
     fn end_run(&self) -> usize {
         let ended = self.reader_run.load(Ordering::Acquire);
-        self.reader_run
-            .swap((ended | TASK_RUNS).wrapping_add(1), Ordering::AcqRel);
-        ended >> 1
+        self.reader_run.swap(
+            (ended | TASK_RUNS | STOPS).wrapping_add(1) | (ended & STOPS),
+            Ordering::AcqRel,
+        );
+        ended >> RUN_SHIFT
     }
 
     /// Have the session's read task read that its run is over, which its caller counted, or that
@@ -25310,12 +25304,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Whether this thread is in a callback of the session, in a read of it or in an owner's turn of
+    /// its faces: the read task may be this thread or wait for it, so nothing here waits for a stop.
+    #[cfg(feature = "threads")]
+    fn task_may_wait_here(&self) -> bool {
+        #[cfg(wz_owners)]
+        if self.owner_turns_here() {
+            return true;
+        }
+        self.delivers_here() || self.seat.sits_here()
+    }
+
     /// Stop the read task, from a thread that is not it: the library's thread is joined, and a
-    /// task of the program's is waited for until its run returns or it is withdrawn. With
+    /// task of the program's is waited for until its run returns or it is withdrawn. One stop is
+    /// made at a time: a second waits for the end of the one under way, as the task it was asked to
+    /// stop runs until then, and then stops what it finds. From a callback, whichever thread runs
+    /// it, both are refused, as zenoh-pico refuses its executor's thread. With
     /// `task-deadlines` each wait is given up at `by`: a stop that gives up leaves the threads it
     /// did not see end to the next stop, or the close, which goes on with that stop rather than
-    /// ending a run of its own, and no start or arm begins in between (`Self::stop_under_way`); a
-    /// stop made while another is under way stops nothing, as one that finds no task does.
+    /// ending a run of its own, and no start or arm begins in between (`Self::stop_under_way`).
     #[cfg(feature = "threads")]
     fn stop_reader(
         &self,
@@ -25325,11 +25332,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut team: Team = [const { None }; TEAM_PLACES];
         let (own, stopped) = {
             let mut reader = lock(&self.reader);
+            while self.reader_run.load(Ordering::Acquire) & STOPS != 0 {
+                if self.task_may_wait_here() {
+                    return Err(ReadTaskStopRefused::CalledFromReadTask);
+                }
+                #[cfg(not(feature = "task-deadlines"))]
+                {
+                    reader = self.reader_ended.wait(reader);
+                }
+                #[cfg(feature = "task-deadlines")]
+                {
+                    if by.is_some_and(|by| by.passed()) {
+                        return Err(ReadTaskStopRefused::TimedOut);
+                    }
+                    reader = wait_by(&self.reader_ended, reader, by);
+                }
+            }
             // The run a stop that gave up ended, whose threads this one waits for.
             #[cfg(feature = "task-deadlines")]
             let left = match *lock(&self.stop_state) {
                 StopState::Ended => None,
-                StopState::Making => return Ok(()),
                 StopState::Left(run) => Some(run),
             };
             match reader.as_ref() {
@@ -25344,11 +25366,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Some(task) if task.team_runs_here() => {
                     return Err(ReadTaskStopRefused::CalledFromReadTask)
                 }
-                #[cfg(wz_owners)]
-                Some(_) if self.owner_turns_here() => {
+                _ if self.task_may_wait_here() => {
                     return Err(ReadTaskStopRefused::CalledFromReadTask)
                 }
                 _ => {
+                    self.reader_run.fetch_or(STOPS, Ordering::AcqRel);
                     // The task's run is over: it ends after the step it is in, and a run of the
                     // program's that has not begun begins over.
                     #[cfg(not(feature = "task-deadlines"))]
@@ -25356,10 +25378,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // A stop left by one that gave up ended its run already.
                     #[cfg(feature = "task-deadlines")]
                     let stopped = left.unwrap_or_else(|| self.end_run());
-                    #[cfg(feature = "task-deadlines")]
-                    {
-                        *lock(&self.stop_state) = StopState::Making;
-                    }
                     match reader.take() {
                         Some(ReadTask::Own {
                             thread,
@@ -25486,6 +25504,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 *lock(&self.stop_state) = StopState::Left(stopped);
                 // What was left still runs.
                 self.begin_run();
+                self.stop_told();
                 return Err(ReadTaskStopRefused::TimedOut);
             }
         }
@@ -25500,13 +25519,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             self.back_unowned(stopped);
         }
+        let _reader = lock(&self.reader);
         #[cfg(feature = "task-deadlines")]
         {
-            let _reader = lock(&self.reader);
             *lock(&self.stop_state) = StopState::Ended;
             self.reader_run.fetch_and(!TASK_RUNS, Ordering::AcqRel);
         }
+        self.stop_told();
         Ok(())
+    }
+
+    /// The stop under way ended, or gave up: the stops that wait for it are told, its caller holding
+    /// the reader's lock.
+    #[cfg(feature = "threads")]
+    #[inline(always)]
+    fn stop_told(&self) {
+        self.reader_run.fetch_and(!STOPS, Ordering::AcqRel);
+        self.reader_ended.notify_all();
     }
 
     /// Whether a stop of the read task is under way, or one gave up at its deadline and no stop
@@ -25514,7 +25543,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Read under the reader's lock, which a stop marks and clears it under.
     #[cfg(feature = "task-deadlines")]
     fn stop_under_way(&self) -> bool {
-        *lock(&self.stop_state) != StopState::Ended
+        self.reader_run.load(Ordering::Acquire) & STOPS != 0
+            || *lock(&self.stop_state) != StopState::Ended
     }
 
     /// The queryables of the session's history caches: the rows its open kept for them, the
@@ -27857,12 +27887,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// deadline the program stated (`Self::set_read_task_timing`).
     #[cfg(feature = "threads")]
     pub fn stop_read_task(&self) -> Result<(), ReadTaskStopRefused> {
-        // Whichever thread the call of the session's runs on: the task may be in one that waits
-        // for it.
-        if self.delivers_here() && lock(&self.reader).is_some() {
-            return Err(ReadTaskStopRefused::CalledFromReadTask);
+        #[cfg(not(feature = "task-deadlines"))]
+        {
+            self.stop_reader()
         }
-        self.stop_reader_as_stated()
+        #[cfg(feature = "task-deadlines")]
+        {
+            // The timing's lock is let go of here: held through the stop, it would keep a second
+            // stop past its own deadline, and a callback's from its refusal for good.
+            let by = os::Deadline::after_ms(lock(&self.read_timing).stop_ms);
+            self.stop_reader(by)
+        }
     }
 
     /// The session's [`SessionDrive::stop_read_task`].

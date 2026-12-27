@@ -983,14 +983,12 @@ mod models {
         model::check_with(SEARCH, || held_release(true));
     }
 
-    /// Two threads that call `ends` on a listening session while its read task runs the callback of
-    /// a matching listener, each told `Z_OK` once the callback has returned, as zenoh-pico's stop
-    /// and close wait for its executor whichever of two callers comes first: a program frees what
-    /// the callback reads the moment either returns. Where the callback `asks` for the stop itself,
-    /// it is refused, as zenoh-pico refuses its executor's thread, and waits for nothing.
-    fn held_ended_by_two(
-        ends: unsafe extern "C" fn(*mut z_loaned_session_t) -> ZResult,
+    /// Run `beside` on a listening session while its read task runs the callback of a matching
+    /// listener, the match made by a subscriber of a session that dials it. Where the callback
+    /// `asks`, it asks for the read task's stop itself, at the end of its hold.
+    fn beside_a_held_callback(
         asks: bool,
+        beside: impl FnOnce(&AtomicPtr<z_loaned_session_t>, &'static Held),
     ) {
         let streams = Streams::new();
         // SAFETY: every object is the test's own, alive while it is used; the context is leaked.
@@ -1023,11 +1021,30 @@ mod models {
             );
             assert!(
                 !held.called.load(Ordering::SeqCst),
-                "CONTROL: the callback still runs as the two begin"
+                "CONTROL: the callback still runs"
             );
+            beside(&session, held);
+            z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
+            z_publisher_drop(z_publisher_move(&mut published));
+            close(dialler);
+            close(listener);
+        }
+    }
+
+    /// Two threads that call `ends` on a session whose read task runs a callback are each told
+    /// `Z_OK` once the callback has returned, as zenoh-pico's stop and close wait for its executor
+    /// whichever of two callers comes first: a program frees what the callback reads the moment
+    /// either returns. A callback that `asks` for the stop itself is refused, as zenoh-pico refuses
+    /// its executor's thread, and waits for nothing.
+    fn held_ended_by_two(
+        ends: unsafe extern "C" fn(*mut z_loaned_session_t) -> ZResult,
+        asks: bool,
+    ) {
+        beside_a_held_callback(asks, |session, held| {
             // What a caller was told, and whether the callback had returned by then.
             let end = || {
-                let told = ends(session.load(Ordering::SeqCst));
+                // SAFETY: the scene's session, open until `end` closes it.
+                let told = unsafe { ends(session.load(Ordering::SeqCst)) };
                 (told, held.called.load(Ordering::SeqCst))
             };
             let told = model::scope(|scope| {
@@ -1040,11 +1057,45 @@ mod models {
                 held.answered.load(Ordering::SeqCst),
                 if asks { Z_EINVAL } else { Z_OK }
             );
-            z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
-            z_publisher_drop(z_publisher_move(&mut published));
-            close(dialler);
-            close(listener);
-        }
+        });
+    }
+
+    /// A stop made while another thread's is under way gives up at its own deadline, and the one it
+    /// waited for goes on to the task's end. Turned red by a second stop answered `Z_OK` while the
+    /// first still waits, or one that waits past its deadline.
+    #[cfg(feature = "task-deadlines")]
+    #[test]
+    fn a_stop_beside_another_gives_up_at_its_own_deadline() {
+        use wz_capi_pico::result::Z_ETIMEDOUT;
+        use wz_capi_pico::task_attributes::{
+            zext_session_task_set_attributes, zext_task_attributes_t,
+        };
+
+        model::check_with(SEARCH, || {
+            beside_a_held_callback(false, |session, held| {
+                let session = || session.load(Ordering::SeqCst);
+                // SAFETY: the scene's session, open throughout.
+                let stop = || unsafe { zp_stop_read_task(session()) };
+                let told = model::scope(|scope| {
+                    let first = scope.spawn(|| (stop(), held.called.load(Ordering::SeqCst)));
+                    // Every other thread sleeps before the clock passes this: the first stop waits.
+                    wz_host_sync::sleep_ms(STEP_MS);
+                    // SAFETY: all-zero bytes state nothing, and the session is the scene's.
+                    unsafe {
+                        let mut stated: zext_task_attributes_t = std::mem::zeroed();
+                        stated.struct_size = std::mem::size_of::<zext_task_attributes_t>();
+                        stated.stop_ms = STEP_MS as u32;
+                        assert_eq!(
+                            zext_session_task_set_attributes(session(), 0, &stated),
+                            Z_OK
+                        );
+                    }
+                    let second = (stop(), held.called.load(Ordering::SeqCst));
+                    (first.join(), second)
+                });
+                assert_eq!(told, ((Z_OK, true), (Z_ETIMEDOUT, false)));
+            });
+        });
     }
 
     /// `z_close` with its default options, as [`held_ended_by_two`] calls it.

@@ -7016,6 +7016,8 @@ layer_c1mc_model_checked_sessions() {
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_matching_callback_that_reenters_its_session_returns_in_every_schedule --test-threads=1
     _runci_leg matching-listener-release -- _runci_guarded_test "C1mc matching-listener-release" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::undeclaring_a_matching_listener_waits_for_its_running_callback_and_its_drop models::two_stops_of_the_read_task_both_wait_for_its_running_callback models::a_callback_is_refused_the_stop_two_other_threads_wait_on models::two_closes_both_wait_for_the_read_tasks_running_callback --test-threads=1
+    _runci_leg stop-deadline -- _runci_guarded_test "C1mc stop-deadline" \
+        cargo test -p wz-capi-pico --features "$features,task-deadlines" --test model_sessions -- models::a_stop_beside_another_gives_up_at_its_own_deadline models::two_stops_of_the_read_task_both_wait_for_its_running_callback models::a_callback_is_refused_the_stop_two_other_threads_wait_on --test-threads=1
     _runci_leg publisher-drop -- _runci_guarded_test "C1mc publisher-drop" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::dropping_a_publisher_waits_for_its_background_listeners_callback_and_its_drop --test-threads=1
     _runci_leg close-burst -- _runci_guarded_test "C1mc close-burst" \
