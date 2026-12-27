@@ -19,7 +19,7 @@ use std::time::Duration;
 use sce_rust_runtime::test::Trace;
 use wz_codegen_build::data_dir;
 use wz_conformance_run::{
-    cases, prepare, run, At, Cancel, Clock, LogRecord, Outcome, Over, Pics, Pixit, Record, Verdict,
+    cases, prepare, run, At, Cancel, Clock, Outcome, Over, Pics, Pixit, Record, Verdict,
     MOST_LOG_OCTETS,
 };
 use wz_conformance_suite::expected;
