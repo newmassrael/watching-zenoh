@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+One helper makes the untaken link of a test in every form
+
+A lend-only build with no QoS could not build the session core's tests: the helper that makes a link
+whose stream takes nothing had a second body, which no test of that form called. It is one body, told
+how its queue answers a drop. No product code changed.
+'''
+changes = '''
+- room_ask's untaken is one helper told how a drop is answered
+'''
+verification = '''
+- The session core's room_ask tests in the storage form, which did not build before: 8 passed, exit 0
+- The 18 static gates and the landing preflight on the branch that holds it, exit 0
+'''
+carry = '''
+- None.
+'''
