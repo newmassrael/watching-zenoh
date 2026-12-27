@@ -95,8 +95,8 @@ pub enum SendDeclareError {
     LinkRefused(crate::link::LinkDropCause),
     /// Declare-plane projection of
     /// [`SendWireError::HeldConduit`](crate::send_wire_error::SendWireError::HeldConduit): a
-    /// droppable message whose conduit another sender held, dropped at once by the queue
-    /// profile. A declaration is reliable and blocking by its QoS, so the declare plane meets it
+    /// droppable message dropped for want of room or behind another sender, which the queue profile
+    /// tells. A declaration is reliable and blocking by its QoS, so the declare plane meets it
     /// only for a message sent with a droppable QoS. Nothing was emitted or cached.
     ///
     /// Variant ordering: appended at end, per the note on
@@ -165,9 +165,9 @@ impl fmt::Display for SendDeclareError {
                  re-declare once the pool refills"
             ),
             Self::HeldConduit => f.write_str(
-                "send_declare: another sender held the conduit of this \
-                 droppable message and the queue profile drops it at once — \
-                 no bytes emitted and nothing cached",
+                "send_declare: this droppable message was dropped, another \
+                 sender holding its conduit or its link having no room \
+                 within its wait — nothing cached",
             ),
             Self::NoRoom => f.write_str(
                 "send_declare: the session tries for room and the link had \

@@ -1326,6 +1326,115 @@ pub(super) mod searches {
         });
     }
 
+    /// What a callback of the session's does beside one its read task runs: the task, the program's
+    /// on the test's thread, runs the subscriber's callback, which waits for `inside`, made in a
+    /// callback the session's own put runs on another thread; that thread does `outside` once the
+    /// put returned. The task's run then returns, the subscriber was called at most `most` times
+    /// of the two put to it, and no link of the session's is held. CONTROL: the task's callback ran
+    /// still as `inside` returned.
+    #[cfg(all(feature = "push", feature = "local-subscriber"))]
+    fn beside_the_read_tasks_callback(inside: fn(&IpEngine), outside: fn(&IpEngine), most: usize) {
+        use wz_session_core::publish_options::PublishOptions;
+
+        every_schedule(move |sim| {
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_delivering();
+            // The task waits as a host's does, the other thread going on meanwhile.
+            sim.waits_block();
+            let (begun, made) = (Arc::<Parker>::default(), Arc::<Parker>::default());
+            let (calls, returned) = (Arc::<AtomicUsize>::default(), Arc::<AtomicBool>::default());
+            let on_task = {
+                let (begun, made) = (begun.clone(), made.clone());
+                let (calls, returned) = (calls.clone(), returned.clone());
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        begun.unpark();
+                        made.park();
+                        returned.store(true, Ordering::SeqCst);
+                    }
+                })
+            };
+            declare(&engine, "demo/task/a", on_task).expect("declared");
+            let ran_still = Arc::<AtomicBool>::default();
+            let on_put = {
+                let session = EngineHold::downgrade(&engine);
+                let ran_still = ran_still.clone();
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    begun.park();
+                    let engine = session.upgrade().expect("the test holds the session");
+                    inside(&engine);
+                    ran_still.store(!returned.load(Ordering::SeqCst), Ordering::SeqCst);
+                    made.unpark();
+                })
+            };
+            engine
+                .declare_entity_on_wire(
+                    "demo/task/b",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(Locality::SessionLocal, on_put),
+                )
+                .expect("declared");
+            engine.arm_program_reader().expect("no read task runs");
+            router.send(Command::PushBatch("demo/task/a", 2));
+            scope(|threads| {
+                let putting = threads.spawn(|| {
+                    engine
+                        .publish_on_wire_all(
+                            "demo/task/b",
+                            &WireKey::literal(),
+                            b"v",
+                            &PublishOptions::put().with_locality(Locality::SessionLocal),
+                        )
+                        .expect("the publish is accepted");
+                    outside(&engine);
+                });
+                engine.run_program_reader().expect("the task was armed");
+                putting.join();
+            });
+            assert!(
+                ran_still.load(Ordering::SeqCst),
+                "CONTROL: the task's callback ran still"
+            );
+            let called = calls.load(Ordering::SeqCst);
+            assert!(called <= most, "the subscriber was called {called} times");
+            assert_eq!(engine.links_held(), 0, "the links went with the task");
+            SessionDrive::close(&*engine);
+            assert_eq!(engine.links_let_go(), 1, "let go of once");
+        });
+    }
+
+    /// A close made in one callback returns while the callback the session's read task runs waits
+    /// for it: the task is not waited for, calls no other callback once its own returned, ends, and
+    /// lets go of the links the close found it holding. Turned red, as a deadlock of the two, by a
+    /// close that stops the read task from inside a callback (`if joins` in `Session::close`), and
+    /// by a task that stands up from the seat with the links left to it (the end of
+    /// `ReaderBody::run`).
+    #[cfg(all(feature = "push", feature = "local-subscriber"))]
+    #[test]
+    fn a_close_inside_a_callback_waits_for_no_callback_of_the_read_task() {
+        beside_the_read_tasks_callback(SessionDrive::close, |_| {}, 1);
+    }
+
+    /// A stop of the read task made in a callback is refused, whichever thread runs the callback, as
+    /// the task may be in one that waits for it; the task goes on, and the close made after it from
+    /// outside waits for the task. Turned red, as a deadlock of the two, by a stop refused on the
+    /// task's own thread alone (`Session::stop_read_task`).
+    #[cfg(all(feature = "push", feature = "local-subscriber"))]
+    #[test]
+    fn a_stop_inside_a_callback_waits_for_no_callback_of_the_read_task() {
+        beside_the_read_tasks_callback(
+            |engine| {
+                assert_eq!(
+                    SessionDrive::stop_read_task(engine),
+                    Err(wz_capi_port::ReadTaskStopRefused::CalledFromReadTask)
+                );
+            },
+            SessionDrive::close,
+            2,
+        );
+    }
+
     #[cfg(feature = "push")]
     std::thread_local! {
         /// Whether the thread runs a body as one of the program's callbacks ([`BodyCallbacks`]).
