@@ -5,11 +5,12 @@
 -->
 <!--
   The lower tester of TP-LEASE-3, in CF-UC-IUT-DIALS: it opens the session the client dials with an
-  OpenAck of twice the lease the client states, and sends nothing more. The client must end the link
-  once the lease its peer stated has passed, as in TP-LEASE-1: one that holds it for its own lease,
-  or for the shorter of the two, ends it when half of the time has passed. Neither lease is judged
-  where the two end within X-TIMER-TOLERANCE-MS of each other, or where the longer one leaves the
-  guard no time for the rest of the case.
+  OpenAck of three times the lease the client states, and sends nothing more. The client must end the
+  link once the lease its peer stated has passed, as in TP-LEASE-1: one that holds it for its own
+  lease, or for the shorter of the two, ends it before. Three and not two, as one that asks once in
+  each of its own leases whether something came since it last asked ends the link after two of them,
+  whatever its peer stated. Neither lease is judged where the client's own is no longer than
+  X-TIMER-TOLERANCE-MS, or where three of it leave the guard no time for the rest of the case.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -55,11 +56,11 @@
   <state id="fitting">
     <transition cond="T_LEASE &lt;= X_TIMER_TOLERANCE_MS" target="done">
       <sce:setverdict value="inconclusive"
-                      reason="'the two leases end within the tolerance of each other'"/>
+                      reason="'the lease of the implementation is no longer than the tolerance'"/>
     </transition>
-    <transition cond="T_LEASE &gt; 22000" target="done">
+    <transition cond="T_LEASE &gt; 15000" target="done">
       <sce:setverdict value="inconclusive"
-                      reason="'two leases are longer than the case watches a link'"/>
+                      reason="'three leases are longer than the case watches a link'"/>
     </transition>
     <transition target="greeting"/>
   </state>
@@ -126,11 +127,11 @@
   </state>
   <state id="leasing">
     <onentry>
-      <assign location="lease" expr="2 * T_LEASE"/>
+      <assign location="lease" expr="3 * T_LEASE"/>
       <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendOpenAckLease"
             sce:template-args="in_s lease"/>
-      <sce:start-timer timer="t_early" durationexpr="(2 * T_LEASE - X_TIMER_TOLERANCE_MS) / 1000"/>
-      <sce:start-timer timer="t_late" durationexpr="(2 * T_LEASE + X_TIMER_TOLERANCE_MS) / 1000"/>
+      <sce:start-timer timer="t_early" durationexpr="(3 * T_LEASE - X_TIMER_TOLERANCE_MS) / 1000"/>
+      <sce:start-timer timer="t_late" durationexpr="(3 * T_LEASE + X_TIMER_TOLERANCE_MS) / 1000"/>
     </onentry>
     <transition sce:receive="ut" sce:test-template="ConfirmMadeOf" sce:template-args="seq session">
       <assign location="opened" expr="true"/>

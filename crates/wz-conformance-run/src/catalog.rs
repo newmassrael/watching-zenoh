@@ -626,8 +626,7 @@ pub(crate) mod tests {
                 End::Group => &[GROUP_LOCATOR, GROUP_INTERFACE],
             };
             // The cases that judge when something comes.
-            let is_timed =
-                ["TP-KA-1", "TP-LEASE-1", "TP-LEASE-2", "TP-LEASE-3"].contains(&case.id.as_str());
+            let is_timed = case.id == "TP-KA-1" || case.id.starts_with("TP-LEASE-");
             let timed = is_timed.then_some("X-TIMER-TOLERANCE-MS");
             let needs: Vec<&str> = placing.iter().copied().chain(timed).collect();
             assert_eq!(case.needs, needs);

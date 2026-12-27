@@ -22,6 +22,7 @@ sources = [
 
 [faults]
 EndsByShorterLease = "fail"
+AsksEachOwnLease = "fail"
 EndsLeaseEarly = "fail"
 OutlivesLease = "fail"
 LeavesLink = "fail"
