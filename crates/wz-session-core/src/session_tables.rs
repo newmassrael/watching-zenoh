@@ -10496,8 +10496,13 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
     fn own_space(&self) -> Option<crate::wireexpr_resolve::OwnSpace<'_, P>> {
         let own = crate::wireexpr_resolve::OwnSpace::of_keyexprs(self.keyexprs());
         #[cfg(feature = "shared-key-ids")]
-        let own = own.with_shared(self.shared_key_ids());
+        let own = own.with_shared(self.key_ids_beside());
         Some(own)
+    }
+
+    #[cfg(all(feature = "shared-key-ids", feature = "storage-profile"))]
+    fn key_ids_beside(&self) -> Option<&crate::shared_key_ids::KeyIds> {
+        self.shared_key_ids()
     }
 
     fn epoch(&self) -> u64 {

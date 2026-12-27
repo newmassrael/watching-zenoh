@@ -719,7 +719,7 @@ in 71 lines **M** (`a1ee7790487`).
 
 | what | how |
 |---|---|
-| a step of a dial | `crate::dial::step`, told by `DialTurn` whether it begins or asks; one loop asks, takes a refusal to the next address of the host and begins it |
+| a step of a dial | `crate::dial::step`, told by `DialTurn` whether it begins or asks (two calls again since 8.14); one loop asks, takes a refusal to the next address of the host and begins it |
 | the walk of the loop | `walk_turn`, over the stack's calls, so tests that need no stack hold it |
 | a face's dial | `LinkSupervisor::step_dial`, which also places what the step came to in the row |
 | which stack a dial rides | `EitherLinks::dialled_over`, asked by the plan of the dial and by the begin of each address |
@@ -751,6 +751,25 @@ place **M**:
 | the time an address is given up at | asked of the life where the address is silent and the host has another |
 
 The target is open/links of the second session below 49,291; it is not counted yet.
+
+### 8.14 DL-3: a dial's begin has returned before its answer is asked
+
+An open in one thread is at its deepest where a dial asks the program for its link **M**
+(`892e2b20e2e`, 3,224 bytes, the second session): `step_dial` lay under that call with 512 bytes, though
+what those hold (the dial's answer, the link it makes, the refusal, their place in the row) is read
+only once the address is begun. DL had made the begin and the first ask one step.
+
+| what | how |
+|---|---|
+| a dial begun | `LinkSupervisor::dial` calls `crate::dial::begin`, which returns before anything is asked |
+| the first ask, and every later one | `LinkSupervisor::step_dial`, by `crate::dial::ask` |
+| what either came to, placed in the row | `LinkSupervisor::place_answer`, one body out of line |
+| an address begun, the first or the next | `dial::walk_on`, still the one body |
+| deleted | `DialTurn`, `DialAsk`, `dial::step`, `dial::take_turn`, `Dial::step_on` |
+
+An address passed to at a refusal is still begun under `step_dial`: a host of several addresses
+keeps the old depth there. The target of the second session's open is below 3,096 bytes; it is
+not measured yet.
 
 ## 9. Completion
 

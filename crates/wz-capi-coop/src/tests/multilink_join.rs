@@ -539,9 +539,62 @@ fn a_slice_is_acknowledged_to_the_peer_of_the_link_it_came_in_on() {
     });
 }
 
+/// [`banded`], each end's queue answering a droppable put it dropped as `held_drop` says.
+#[cfg(all(feature = "session-extqos", feature = "link-facts"))]
+fn banded_dropping(
+    sim: &Sim,
+    held_drop: wz_session_core::session_init_params::HeldDrop,
+) -> (HandedSession, HandedSession, [SocketAddr; 2]) {
+    banded_of(sim, |stated| {
+        stated.with(|config| CoopConfig {
+            tx_queue: wz_session_core::session_init_params::TxQueueConf {
+                held_drop,
+                ..config.tx_queue
+            },
+            ..config
+        })
+    })
+}
+
+/// What each row of `client`'s one face says its link lost in its life.
+#[cfg(all(feature = "session-extqos", feature = "link-facts"))]
+fn lost_by_row(client: &HandedSession) -> Vec<Option<u64>> {
+    (0..)
+        .map_while(|at| client.face_link_facts_at(at))
+        .map(|(_, _, facts)| facts.messages_lost_this_life)
+        .collect()
+}
+
+/// `client` makes droppable puts at `priority`, more than a link with no room can hold: how many
+/// of them it was told were dropped.
+#[cfg(all(feature = "session-extqos", feature = "link-facts"))]
+fn told_dropped(client: &HandedSession, priority: wz_session_core::qos::Priority) -> usize {
+    // Each put is a frame of its own and more than half a batch, so no buffer of a link holds two:
+    // more of them than a link's loose records and the blocks of its lane find one full.
+    const PUTS: usize =
+        wz_session_core::tx_ring::RING_RECORDS + wz_session_core::link::TxQueueShape::MAX_SIZE + 2;
+
+    let text = vec![0x5a; usize::from(client_config().batch_size) / 2 + 1];
+    let opts = PublishOptions::put()
+        .with_locality(Locality::Remote)
+        .with_congestion_control(wz_session_core::qos::CongestionControl::Drop)
+        .with_express(true)
+        .with_priority(priority);
+    (0..PUTS)
+        .filter(|_| {
+            match client.publish_on_wire_all("lab/full", &WireKey::literal(), &text, &opts) {
+                Ok(_) => false,
+                Err(wz_capi_port::FanoutError::HeldConduit) => true,
+                Err(why) => panic!("a droppable put is sent or dropped: {why:?}"),
+            }
+        })
+        .count()
+}
+
 /// Each row of a face two links carry says what its own link lost: the puts the second link had no
-/// room for are its row's alone, and those the first had none for are the first's. The CONTROL is
-/// both rows before a link was full, which lost nothing. The session counts both links and the sum
+/// room for are its row's alone, and those the first had none for are the first's. The queue is
+/// zenoh's, which answers such a put as sent and so accepted it. The CONTROL is both rows before a
+/// link was full, which lost nothing. The session counts both links and the sum
 /// of their losses (`SessionApi::session_link_counts`). Turned red by a row that reads the face's
 /// own link whichever link it is of (`EngineState::face_link_facts_at`), where the second's loss is
 /// read by no row and the first's by both, or by a count of the face's own link alone, or one that
@@ -549,43 +602,30 @@ fn a_slice_is_acknowledged_to_the_peer_of_the_link_it_came_in_on() {
 #[cfg(all(feature = "session-extqos", feature = "link-facts"))]
 #[test]
 fn each_row_of_a_joined_face_says_what_its_own_link_lost() {
-    use wz_session_core::qos::{CongestionControl, Priority};
-    // Each put is a frame of its own and more than half a batch, so no buffer of a link holds two:
-    // more of them than a link's loose records and the blocks of its lane find one full.
-    const PUTS: usize =
-        wz_session_core::tx_ring::RING_RECORDS + wz_session_core::link::TxQueueShape::MAX_SIZE + 2;
+    use wz_session_core::qos::Priority;
+    use wz_session_core::session_init_params::HeldDrop;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, client, ports) = banded(&sim);
+        let (listener, client, ports) = banded_dropping(&sim, HeldDrop::WaitForRoom);
         let heard = hear(&listener, "lab/**");
         put_until_heard(&sim, &client, "lab/first", &heard, b"heard");
         sim.turns_to_rest();
-        let lost = || {
-            (0..)
-                .map_while(|at| client.face_link_facts_at(at))
-                .map(|(_, _, facts)| facts.messages_lost_this_life)
-                .collect::<Vec<_>>()
-        };
         assert_eq!(
-            lost(),
+            lost_by_row(&client),
             [Some(0), Some(0)],
             "CONTROL: seed {seed:#x}: a row for each link, none lost"
         );
-        let text = vec![0x5a; usize::from(client_config().batch_size) / 2 + 1];
         let fill = |priority| {
-            let opts = PublishOptions::put()
-                .with_locality(Locality::Remote)
-                .with_congestion_control(CongestionControl::Drop)
-                .with_express(true)
-                .with_priority(priority);
-            for _ in 0..PUTS {
-                let _ = client.publish_on_wire_all("lab/full", &WireKey::literal(), &text, &opts);
-            }
+            assert_eq!(
+                told_dropped(&client, priority),
+                0,
+                "seed {seed:#x}: zenoh's queue tells no drop"
+            );
         };
         sim.withhold_room(ports[1]);
         fill(Priority::Background);
-        let [first, Some(second)] = lost()[..] else {
+        let [first, Some(second)] = lost_by_row(&client)[..] else {
             panic!("seed {seed:#x}: a row for each link");
         };
         assert_eq!(first, Some(0), "seed {seed:#x}: the first link lost none");
@@ -595,7 +635,7 @@ fn each_row_of_a_joined_face_says_what_its_own_link_lost() {
         );
         sim.withhold_room(ports[0]);
         fill(Priority::Data);
-        let [Some(first), after] = lost()[..] else {
+        let [Some(first), after] = lost_by_row(&client)[..] else {
             panic!("seed {seed:#x}: a row for each link");
         };
         assert!(
@@ -629,6 +669,43 @@ fn each_row_of_a_joined_face_says_what_its_own_link_lost() {
             sim.give_room(port);
         }
     });
+}
+
+/// A put whose caller is told it was dropped is lost by no row of its face: the session accepted
+/// nothing of it (`LinkFacts::messages_lost_this_life`), whichever link had no room and whether its
+/// queue asked for some first. The CONTROL is that puts were told dropped at each link. Turned red
+/// by a told drop counted as a loss.
+#[cfg(all(feature = "session-extqos", feature = "link-facts"))]
+#[test]
+fn a_put_told_dropped_is_lost_by_no_row_of_a_joined_face() {
+    use wz_session_core::qos::Priority;
+    use wz_session_core::session_init_params::HeldDrop;
+
+    for held_drop in [HeldDrop::WaitThenTell, HeldDrop::DropAtOnce] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (listener, client, ports) = banded_dropping(&sim, held_drop);
+            let heard = hear(&listener, "lab/**");
+            put_until_heard(&sim, &client, "lab/first", &heard, b"heard");
+            sim.turns_to_rest();
+            for (port, priority) in [(ports[1], Priority::Background), (ports[0], Priority::Data)] {
+                sim.withhold_room(port);
+                assert!(
+                    told_dropped(&client, priority) > 0,
+                    "CONTROL: {held_drop:?}, seed {seed:#x}: puts at {priority:?} are told dropped"
+                );
+                assert_eq!(
+                    lost_by_row(&client),
+                    [Some(0), Some(0)],
+                    "{held_drop:?}, seed {seed:#x}: no row counts a put its caller was told of"
+                );
+            }
+            // The close then writes what the links owe, and waits for no peer's room.
+            for port in ports {
+                sim.give_room(port);
+            }
+        });
+    }
 }
 
 /// A second link joined, both ends; then the first link of the two is lost, and each end's face

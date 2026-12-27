@@ -817,7 +817,7 @@ unsafe fn slice_from(
             return unsafe { refuse_source(out.cast(), data) };
         }
         // A null source left here counts no bytes, so it is read as an empty one.
-        let start = NonNull::new(data.cast_mut()).unwrap_or(ByteBuf::EMPTY_START);
+        let start = NonNull::new(data.cast_mut()).unwrap_or(NonNull::dangling());
         // A payload, a slice and a string are each stored by one body (`store_bytes`); a copy
         // and an alias are already of the form a slice or a string keeps, one piece from the start
         // of a block of its own.
@@ -955,7 +955,7 @@ pub(crate) unsafe fn bytes_from_static_buf(
     }
     let (start, most) = match NonNull::new(data.cast_mut()) {
         Some(start) => (start, LEN_MAX),
-        None => (ByteBuf::EMPTY_START, 0),
+        None => (NonNull::dangling(), 0),
     };
     if len > most {
         // SAFETY: the caller's: `bytes` is not null, so writable as an owned payload.
@@ -1035,26 +1035,29 @@ pub unsafe extern "C" fn z_bytes_to_string(
 
 // --- slice accessors ------------------------------------------------------
 
-/// Where the run of a loaned slice starts as a program reads it: null for a run the library made of
-/// no bytes, as zenoh-pico's is null
-/// (`vendor/zenoh-pico/include/zenoh-pico/collections/slice.h` @
-/// `static inline _z_slice_t _z_slice_null(void) { return (_z_slice_t){0}; }`), which a program may
-/// ask for an empty value by. Such a run starts at [`ByteBuf::EMPTY_START`], so that its value is not
-/// the null one. A run of no bytes in the program's own buffer starts where the program said.
+/// Where the run of a loaned slice, or of a string, which lies as one, starts as a program reads it:
+/// `none` for a run the library made of no bytes, whose own start is no place ([`ByteBuf::new`]) and
+/// only says that its value is not the null one; null for a null `run`. A run of no bytes in the
+/// program's own buffer starts where the program said.
 ///
 /// # Safety
-/// `run` is null or a live loaned slice.
-unsafe fn run_start(run: *const z_loaned_slice_t) -> *const u8 {
+/// `run` is null or a live loaned slice or string.
+#[inline(always)]
+unsafe fn run_start(run: *const z_loaned_slice_t, none: *const u8) -> *const u8 {
     match run.as_ref() {
-        Some(run) if run._start != ByteBuf::EMPTY_START.as_ptr().cast_const() => run._start,
-        _ => core::ptr::null(),
+        Some(run) if run._start == NonNull::<u8>::dangling().as_ptr().cast_const() => none,
+        Some(run) => run._start,
+        None => core::ptr::null(),
     }
 }
 
-/// Pointer to a slice's bytes (pico `z_slice_data`), null for one the library made of none.
+/// Pointer to a slice's bytes (pico `z_slice_data`), null for one the library made of none, as
+/// zenoh-pico's is (`vendor/zenoh-pico/include/zenoh-pico/collections/slice.h` @
+/// `static inline _z_slice_t _z_slice_null(void) { return (_z_slice_t){0}; }`), which a program may
+/// ask for an empty value by.
 #[no_mangle]
 pub unsafe extern "C" fn z_slice_data(slice: *const z_loaned_slice_t) -> *const u8 {
-    guard_val(|| run_start(slice))
+    guard_val(|| run_start(slice, core::ptr::null()))
 }
 
 /// Length of a slice (pico `z_slice_len`).
@@ -1123,13 +1126,7 @@ pub unsafe extern "C" fn z_string_drop(obj: *mut z_moved_string_t) {
 /// (cell `z_string_data 1 live-empty`).
 #[no_mangle]
 pub unsafe extern "C" fn z_string_data(string: *const z_loaned_string_t) -> *const c_char {
-    guard_val(|| {
-        if string.is_null() {
-            core::ptr::null()
-        } else {
-            (*string)._start.cast::<c_char>()
-        }
-    })
+    guard_val(|| run_start(string.cast(), c"".as_ptr().cast()).cast())
 }
 
 /// Logical length of a string, excluding the NUL terminator (pico
@@ -1508,7 +1505,7 @@ pub unsafe extern "C" fn z_bytes_get_contiguous_view(
         };
         // A payload of no bytes is one of no slice, whose view zenoh-pico empties to start nowhere
         // (`vendor/zenoh-pico/src/api/api.c` @ `z_view_slice_empty(view);`), where an empty
-        // slice of this crate's starts at a place of the library's.
+        // slice of this crate's starts at a dangling address.
         let start = if bytes.is_empty() {
             core::ptr::null()
         } else {
@@ -2075,7 +2072,7 @@ pub(crate) mod block_tests {
 
     /// An empty payload's contiguous view starts at null, as zenoh-pico empties the view of a
     /// payload of no slice, for a payload made empty and for a null one; the CONTROL, a payload of
-    /// one piece, is viewed where it lies. Turned red by the view handed the empty slice's own
+    /// one piece, is viewed where it lies. Turned red by the view handed the empty slice's dangling
     /// start (`bytes.as_ptr()` of no bytes).
     #[cfg(feature = "unstable-api")]
     #[test]
@@ -2566,11 +2563,11 @@ pub(crate) mod block_tests {
             let empty_view = z_slice_loan(&empty_slice);
             assert_eq!(
                 ((*empty_view)._start, (*empty_view)._len),
-                (ByteBuf::EMPTY_START.as_ptr().cast_const(), 0)
+                (NonNull::<u8>::dangling().as_ptr().cast_const(), 0)
             );
             let mut empty_string = z_owned_string_t::null_value();
             z_string_empty(&mut empty_string);
-            assert_eq!(*(*z_string_loan(&empty_string))._start, 0);
+            assert_eq!(*z_string_data(z_string_loan(&empty_string)), 0);
 
             let mut null_view = z_loaned_string_t {
                 _start: core::ptr::null(),

@@ -107,8 +107,10 @@ file, and `--added` refuses a range that raises the count: what such a test hold
 
 ## The ratchet
 
-`NOT_COMPARED`, a row table: `"<function>" = "not compared"`, one row a function wz exports that no
-cell row names. A function of the inventory is compared whole (a row for every cell) or listed;
+`NOT_COMPARED`, a directory of row tables, `"<function>" = "not compared"`, one row a function wz
+exports that no cell row names. A file is a group of functions one change compares, so two changes
+that compare two groups touch no file in common: a name is in one file, and a file whose last row
+goes goes with it (one with no row is refused). A function of the inventory is compared whole (a row for every cell) or listed;
 one that is neither is red. A listed function that has rows, that the inventory no longer has or
 that wz does not export is red too, so the number the list states is the number measured.
 
@@ -158,18 +160,20 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import row_table  # noqa: E402  the form of the three tables
+import row_table  # noqa: E402  the form of the tables
 from decl_toml import read_decl_toml  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 #: What `--check` reads of the tree (changed_gate_selftests.py): a row's evidence and a test's cell are
 #: each held to the other, so a change of either is judged before it lands.
-ARM_READS = {"--check": ("crates/**/*.rs", "crates/wz-zenoh/DEFAULT_CONFIG.json5", "deploy/capi-pico-differential/*",
+ARM_READS = {"--check": ("crates/**/*.rs", "crates/wz-zenoh/DEFAULT_CONFIG.json5", "deploy/capi-pico-differential/**",
                          "deploy/wz-config.toml", "vendor/zenoh-pico")}
 REFERENCE = "deploy/capi-pico-differential/reference.json"
 FAMILIES = "deploy/capi-pico-differential/families.toml"
 CELLS = "deploy/capi-pico-differential/cells.toml"
-NOT_COMPARED = "deploy/capi-pico-differential/not-compared.toml"
+NOT_COMPARED = "deploy/capi-pico-differential/not-compared"
+#: The one file the list was, which the base of a range may still hold and the tree may not.
+NOT_COMPARED_BEFORE = NOT_COMPARED + ".toml"
 PICO_ROOT = "vendor/zenoh-pico/"
 #: The gitlink the reference is drawn at.
 PICO_PIN = PICO_ROOT.rstrip("/")
@@ -670,6 +674,22 @@ def table_rows(text: str, path: str) -> dict[str, str]:
         raise ValueError(f"{path}: {err}") from err
 
 
+def listed_rows(texts: dict[str, str]) -> dict[str, str]:
+    """The rows of the list's files, their texts by path; ValueError for a file with no row and for a
+    name two files hold."""
+    rows: dict[str, str] = {}
+    held: dict[str, str] = {}
+    for path, text in sorted(texts.items()):
+        group = table_rows(text, path)
+        if not group:
+            raise ValueError(f"{path}: a group with no function left: take the file out")
+        for fn, value in group.items():
+            if fn in held:
+                raise ValueError(f"{path}: {fn} is listed in {held[fn]} too")
+            held[fn], rows[fn] = path, value
+    return rows
+
+
 def tree_pin(root: pathlib.Path) -> str | None:
     """The commit the index's gitlink of zenoh-pico names, or None where it holds no gitlink there."""
     entry = _git(root, "ls-files", "-s", "--", PICO_PIN).decode("utf-8").split()
@@ -680,8 +700,11 @@ def load(root: pathlib.Path, pin_of: Callable[[pathlib.Path], str | None] | None
     """The tree's inputs, and the findings of reading them: a reference that is not drawn, not in
     the form `--draw` writes, or drawn at another pin than the one `pin_of` reads of the tree
     (`tree_pin`; None leaves the pin unjudged, as the selftest, which runs no git, does)."""
-    tables = [table_rows((root / path).read_text(encoding="utf-8"), path)
-              for path in (FAMILIES, CELLS, NOT_COMPARED)]
+    if (root / NOT_COMPARED_BEFORE).exists():
+        raise ValueError(f"{NOT_COMPARED_BEFORE}: the list is the files of {NOT_COMPARED}/: move its rows there")
+    tables = [table_rows((root / path).read_text(encoding="utf-8"), path) for path in (FAMILIES, CELLS)]
+    tables.append(listed_rows({f"{NOT_COMPARED}/{at.name}": at.read_text(encoding="utf-8")
+                               for at in (root / NOT_COMPARED).glob("*")}))
     path = root / REFERENCE
     if not path.is_file():
         return Inputs({}, *tables), [f"{REFERENCE}: no reference is drawn, so there is no inventory: draw it from a "
@@ -793,12 +816,14 @@ def _blobs(root: pathlib.Path, rev: str, paths: list[str]) -> dict[str, bytes]:
 
 
 def at_commit(root: pathlib.Path, rev: str) -> tuple[dict[str, str] | None, set[str] | None, dict[str, str]]:
-    """At the commit `rev`: the rows of the list (None where it has none), the functions and values of
-    its drawn reference (None where it has none) and its cell rows."""
-    present = set(_git(root, "ls-tree", "--name-only", rev, "--", NOT_COMPARED, REFERENCE, CELLS)
+    """At the commit `rev`: the rows of the list (None where it has neither list nor cell, as before
+    both were born), the functions and values of its drawn reference (None where it has none) and its
+    cell rows."""
+    present = set(_git(root, "ls-tree", "-r", "--name-only", rev, "--", NOT_COMPARED, NOT_COMPARED_BEFORE, REFERENCE, CELLS)
                   .decode("utf-8").splitlines())
     blobs = _blobs(root, rev, sorted(present))
-    rows = table_rows(blobs[NOT_COMPARED].decode("utf-8"), f"{rev[:12]}:{NOT_COMPARED}") if NOT_COMPARED in present else None
+    groups = {f"{rev[:12]}:{path}": blobs[path].decode("utf-8") for path in present - {REFERENCE, CELLS}}
+    rows = listed_rows(groups) if groups or CELLS in present else None
     drawn = None
     if REFERENCE in present:
         doc = json.loads(blobs[REFERENCE])
@@ -2228,10 +2253,15 @@ static const z_loaned_keyexpr_t *@_key_of(const char *text) {
     return z_view_keyexpr_loan(&k);
 }
 @CLOSURES
-static void @_told(z_result_t rc, const char *what) {
+static char @_came(z_result_t rc, const char *what) {
     char told = 1;
     if (rc != 0) @_no_world(what, (int)rc);
-    if (read(@_asked[@_askings - 1].told[0], &told, 1) != 1 || told != 0) @_no_world(what, told);
+    if (read(@_asked[@_askings - 1].told[0], &told, 1) != 1) @_no_world(what, 1);
+    return told;
+}
+static void @_told(z_result_t rc, const char *what) {
+    char told = @_came(rc, what);
+    if (told != 0) @_no_world(what, told);
 }
 // What a message may state besides its payload, each once: a source (the id b0b1, the entity 7, the
 // number 9), the encoding 4 with a schema, a timestamp (one second, of the id b0b1), an attachment.
@@ -2257,8 +2287,11 @@ static void @_say_put(const char *payload) {
 }
 // A query on a key of one byte asks bare; any other states parameters, a source, a value and an attachment.
 static void @_query(z_owned_query_t *v, const char *key) {
-    static const uint8_t asks[] = {0x25, 0x00, 0x7c, 0x01, 0x00}, query[] = {0x03}, full[] = {0xc3},
-                         value[] = {0xc3, 0x0a}, asked[] = {'l', 'i', 'v', 'e'}, attached[] = {0x45};
+    // A request of a peer is numbered apart from every other it has open, and a cell may hold two queries.
+    static uint8_t rid = 1;
+    const uint8_t asks[] = {0x25, 0x00, 0x7c, rid++, 0x00};
+    static const uint8_t query[] = {0x03}, full[] = {0xc3}, value[] = {0xc3, 0x0a}, asked[] = {'l', 'i', 'v', 'e'},
+                         attached[] = {0x45};
     @_say_of(asks, sizeof asks);
     @_text_of(key);
     if (key[1] != 0) {
@@ -2359,7 +2392,7 @@ static void @_link_event(z_owned_link_event_t *v, int going) {
     @_told(@_asks_going(z_declare_background_link_events_listener(@_session(), taking, &o), going), "no-link-event");
     memcpy(v, &@_taken_link_event, sizeof *v);
 }
-// A node that answers each Scout with one Hello of the first 'locators' of its two.
+// A node that answers each Scout it hears with one Hello of the first 'locators' of its two.
 static void @_answers(int s, int locators) {
     static const char *const at[] = {"tcp/127.0.0.1:7447", "udp/127.0.0.1:7448"};
     static const uint8_t hello[] = {0x02, 0x09, 0x31, 0xa0, 0xa1, 0xa2, 0xa3};
@@ -2373,7 +2406,7 @@ static void @_answers(int s, int locators) {
     }
     for (int i = 0; i < locators; i++) @_text_of(at[i]);
     alarm(@SECONDS);
-    if (recvfrom(s, @_over_limit, @OVER, 0, (struct sockaddr *)&from, &len) >= 0)
+    while (recvfrom(s, @_over_limit, @OVER, 0, (struct sockaddr *)&from, &len) >= 0)
         sendto(s, @_tells.said, @_tells.n, 0, (struct sockaddr *)&from, len);
     _exit(0);
 }
@@ -2392,16 +2425,24 @@ static void @_hello(z_owned_hello_t *v, int locators) {
     close(s);
     char where[48];
     snprintf(where, sizeof where, "udp/127.0.0.1:%u#iface=lo", (unsigned)ntohs(at.sin_port));
-    z_owned_config_t c;
-    z_config_default(&c);
-    zp_config_insert(z_config_loan_mut(&c), Z_CONFIG_MULTICAST_LOCATOR_KEY, where);
-    z_moved_closure_hello_t *taking = @_taking_hello();
     z_scout_options_t o;
     memset(&o, 0, sizeof o);
     o.what = Z_WHAT_ROUTER_PEER_CLIENT;
-    o.timeout_ms = 500;
-    z_result_t rc = z_scout(z_config_move(&c), taking, &o);
-    @_told(rc, "no-hello");
+    o.timeout_ms = 100;
+    // A scout ends by its clock and the node answers when it is run, so the cell scouts until a Hello
+    // is taken; the cell's alarm ends one that never is.
+    for (;;) {
+        z_owned_config_t c;
+        z_config_default(&c);
+        zp_config_insert(z_config_loan_mut(&c), Z_CONFIG_MULTICAST_LOCATOR_KEY, where);
+        z_moved_closure_hello_t *taking = @_taking_hello();
+        char told = @_came(z_scout(z_config_move(&c), taking, &o), "no-hello");
+        if (told == 0) break;
+        if (told != @NONE_CAME) @_no_world("no-hello", told);
+        close(@_asked[--@_askings].told[0]);
+        close(@_asked[@_askings].told[1]);
+    }
+    kill(node, SIGKILL);
     memcpy(v, &@_taken_hello, sizeof *v);
 }
 static void @_matching(z_owned_matching_listener_t *v) {
@@ -2456,7 +2497,7 @@ def _world() -> str:
                    f"    z_closure_{kind}(&c, {_P}_takes_{kind}, {_P}_untaken, a);\n"
                    f"    return z_closure_{kind}_move(&c);\n}}")
     return (_WORLD.replace("@CLOSURES", "\n".join(out)).replace("@SECONDS", str(CELL_SECONDS)).replace("@OVER", str(OVER_LIMIT))
-            .replace("@NO_WORLD", str(NO_WORLD)).replace("@ASK", '"harness/ask"').replace("@", _P))
+            .replace("@NO_WORLD", str(NO_WORLD)).replace("@NONE_CAME", str(NONE_CAME)).replace("@ASK", '"harness/ask"').replace("@", _P))
 
 
 #: The cells run, each in a child that records into a file of its own: what it wrote before a crash
@@ -2975,6 +3016,21 @@ def selftest() -> int:
             or held_refusals(decl, set(), frozenset())):
         failures.append("a switch a policy holds is refused off only where the package carries its capability")
 
+    # The list's files.
+    group = '# A group.\n\n"{}" = "not compared"\n'.format
+    if listed_rows({"n/a.toml": group("z_a"), "n/b.toml": group("z_b")}) != dict.fromkeys(("z_a", "z_b"), NOT_COMPARED_VALUE):
+        failures.append("the rows of the list's files are not the rows of the list")
+    for what, texts, needle in (
+        ("a name two files hold", {"n/a.toml": group("z_a"), "n/b.toml": group("z_a")}, "n/b.toml: z_a is listed in n/a.toml too"),
+        ("a file with no row left", {"n/a.toml": group("z_a"), "n/b.toml": "# A group.\n\n"}, "n/b.toml: a group with no function left"),
+    ):
+        try:
+            got = str(listed_rows(texts))
+        except ValueError as err:
+            got = str(err)
+        if needle not in got:
+            failures.append(f"the list's files, {what}: expected {needle!r}, got {got!r}")
+
     # The cause of a line the list gains (--added).
     listed = {"z_old": NOT_COMPARED_VALUE}
     grown = {**listed, "z_new": NOT_COMPARED_VALUE}
@@ -3132,15 +3188,23 @@ def _range_selftest(same: str, stronger: str) -> list[str]:
             commit({CELLS: row(stronger)})
             commit({record: 'change = "meaning"\n'})
             commit({record: None, REGISTER: "revision = 2\n"})
-            for what, range_, want in (
-                ("an answer that parts", "HEAD~3..HEAD~2", 1),
-                ("one a record says", "HEAD~3..HEAD~1", 0),
-                ("one the register says", "HEAD~3..HEAD", 0),
+            one = '# A group.\n\n"z_a" = "not compared"\n'
+            commit({NOT_COMPARED_BEFORE: one + '"z_b" = "not compared"\n'})
+            commit({NOT_COMPARED_BEFORE: None, f"{NOT_COMPARED}/a.toml": one, f"{NOT_COMPARED}/b.toml": one.replace("z_a", "z_b")})
+            commit({f"{NOT_COMPARED}/a.toml": None, f"{NOT_COMPARED}/b.toml": None})
+            commit({f"{NOT_COMPARED}/a.toml": one})
+            for what, range_, want, needle in (
+                ("an answer that parts", "HEAD~7..HEAD~6", 1, "z_put 0 call: `compared` at the base"),
+                ("one a record says", "HEAD~7..HEAD~5", 0, ""),
+                ("one the register says", "HEAD~7..HEAD~4", 0, ""),
+                ("the list parted into files", "HEAD~3..HEAD~2", 0, "adds 0 line(s)"),
+                ("the last of its files taken out", "HEAD~2..HEAD~1", 0, "adds 0 line(s)"),
+                ("a line where the base's list is empty", "HEAD~1..HEAD", 1, "z_a: a line the range adds"),
             ):
                 said = io.StringIO()
                 with contextlib.redirect_stdout(said):
                     got = run_added(root, range_)
-                if got != want or (want == 1) != ("z_put 0 call: `compared` at the base" in said.getvalue()):
+                if got != want or needle not in said.getvalue():
                     failures.append(f"--added over a range, {what}: ended {got}, expected {want}: {said.getvalue()!r}")
     finally:
         os.environ.update(saved)
@@ -3326,6 +3390,8 @@ def _runner_selftest() -> list[str]:
         (f"begun < n && going < {CELLS_AT_ONCE}", "cells run at once, up to a bound"),
         ("if (recv(given, ", "the peer is told what to say at every asking"),
         (".said[1] = sn++;", "each frame the peer says has a number of its own"),
+        ("0x7c, rid++, 0x00}", "each query the peer asks has a number of its own"),
+        (f"if (told != {NONE_CAME}) {_P}_no_world(\"no-hello\", told);", "a node is scouted again until it answers"),
         (f"{_P}_say_rid({_P}_tells.rids[at]);", "an answer names the request by its whole id"),
         (f"{_P}_running = {_P}_cells[i].key;", "a world that was not made is told of its cell"),
         (f'"{_P}\\tcells=%zu\\n"', "the program counts its cells"),
