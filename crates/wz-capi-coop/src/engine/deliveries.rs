@@ -4,14 +4,15 @@
 //! The threads that hand out a session's deliveries now, and the callbacks each of them runs.
 //!
 //! A callback that steps its session again hands out nothing itself: the delivery it is inside of
-//! goes on to hand out what the inner step queued, in order (`Deliveries::deliver`). A put or a
+//! goes on to hand out what the inner step queued, in order (`Deliveries::within`). A put or a
 //! get of the session's own calls each subscriber or queryable it reaches at once, from inside that
 //! entity's own callback too, as zenoh-pico does: a callback is called through a shared borrow and
 //! is not marked here.
 //!
 //! It is asked on every delivery, so the case of one thread delivering, which is a read task's or a
-//! program's that steps its session itself, is answered with atomics: the first thread to deliver
-//! holds the owner's word ([`os::current_word`]). So is the case of a few: a thread that delivers
+//! program's that steps its session itself, is answered with the owner's word alone
+//! ([`os::current_word`]): the thread that finds it free takes it for its delivery. The case of a
+//! few is answered with atomics too: a thread that delivers
 //! while another holds the word takes a place of its own beside it ([`PLACES`]), so a read team's
 //! threads, each delivering its own messages at once, take no lock to deliver. A thread that finds
 //! every place held is linked into a list under a lock, its link lying in its own frame for as long as it
@@ -20,18 +21,18 @@
 //! it to look for. A set held per engine and keyed by thread is what a thread-local set keyed by
 //! engine would be, without a thread-local, which an MCU kernel does not give a Rust image.
 //!
-//! The read task stands ([`Deliveries::stand`]): its hand-outs of a read's records, one a record
-//! as zenoh-pico's `_z_trigger_subscriptions_impl` makes its calls, count no delivery in and out.
-//! Its thread takes the owner's place as a hand-out begins, where it is free
-//! ([`Deliveries::hand`]), and parks between them by letting it go, then reads whether a let-go is
-//! owed, and pays it where no other delivery is in flight. A deferral counts the let-go owed before
-//! it reads that place, and the park lets it go before it reads what is owed, every access
-//! sequentially consistent: either the deferral reads the hand-out in flight and links the let-go,
-//! which the park then reads owed and pays, or it reads the place free and runs the let-go itself,
-//! on its own thread, no wait standing behind a read that blocks. A wait for a let-go owed lasts as long as the one call it was deferred under, as it
-//! does upstream (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_undeclare_subscriber`). Every
-//! let-go is taken out of the list under its lock and run with no lock held
-//! (`docs/formal/deliveries/StandingDeliveries.tla`).
+//! A delivery in the owner's place is counted neither in nor out, whichever thread makes it: one a
+//! record, as zenoh-pico's `_z_trigger_subscriptions_impl` makes its calls. The thread takes the
+//! place before its first callback, and parks after the last by letting it go, then reads whether a
+//! let-go is owed, and pays it where no other delivery is in flight. A deferral counts the let-go
+//! owed before it reads that place, and the park lets it go before it reads what is owed, every
+//! access sequentially consistent: either the deferral reads the delivery in flight and links the
+//! let-go, which the park then reads owed and pays, or it reads the place free and runs the let-go
+//! itself, on its own thread, no wait standing behind a read that blocks. A delivery made beside the
+//! owner is counted, and the last one out pays as the park does. A wait for a let-go owed lasts as
+//! long as the calls it was deferred under, as it does upstream
+//! (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_undeclare_subscriber`). Every let-go is taken
+//! out of the list under its lock and run with no lock held (`docs/formal/deliveries/Deliveries.tla`).
 //!
 //! A build of one thread (no `threads`) has one thread to know of: whether it delivers now is one
 //! flag ([`OneThreadDeliveries`]), read and written with no read-modify-write and no lock.
@@ -163,21 +164,14 @@ impl OneThreadDeliveries {
         !self.deferred.load(Ordering::Relaxed).is_null()
     }
 
-    /// Run `f` as a delivery, told whether it is one: `false` inside the delivery already made,
-    /// which a callback that steps its session again is.
-    // One call of `f` for both answers: a hand-out's body, laid here, is then the callback's own loop.
-    pub(super) fn within<R>(&self, f: impl FnOnce(bool) -> R) -> R {
+    /// Run `f` as a delivery, or inside the one already made, which a callback that steps its
+    /// session again is.
+    // One call of `f` for both: a hand-out's body, laid here, is then the callback's own loop.
+    pub(super) fn within<R>(&self, f: impl FnOnce() -> R) -> R {
         let outer = !self.delivering.load(Ordering::Relaxed);
         self.delivering.store(true, Ordering::Relaxed);
         let _delivering = outer.then(|| Delivering(self));
-        f(outer)
-    }
-
-    /// Run `f`, the hand-out of a read's record, as a delivery ([`Self::within`]).
-    #[cfg(not(feature = "threads"))]
-    #[inline(always)]
-    pub(super) fn hand<R>(&self, f: impl FnOnce() -> R) -> R {
-        self.within(|_| f())
+        f()
     }
 
     /// No list of other threads is kept, so none is ever taken.
@@ -250,13 +244,10 @@ unsafe fn run_deferred(mut head: *mut DeferredLetGo) -> usize {
 /// The threads delivering for one engine.
 #[cfg(feature = "threads")]
 pub(super) struct Deliveries {
-    /// The word of the thread that delivers with the owner's place, or [`NO_THREAD`].
+    /// The word of the thread that delivers with the owner's place, or [`NO_THREAD`]. Its
+    /// delivery is not counted in `active`, so the place is read beside that count wherever a
+    /// let-go asks whether a delivery is in flight.
     owner: AtomicUsize,
-    /// The word of the thread that stands ([`Self::stand`]), the read task's, or [`NO_THREAD`].
-    /// Each thread reads it against its own word alone. A hand-out of that thread's holds the
-    /// owner's place uncounted ([`Self::hand`]), so the owner's place is read beside `active`
-    /// wherever a let-go asks whether a delivery is in flight.
-    standing: AtomicUsize,
     /// The words of the threads delivering beside the owner in a place of their own, or
     /// [`NO_THREAD`] for a place free.
     places: [AtomicUsize; PLACES],
@@ -265,8 +256,9 @@ pub(super) struct Deliveries {
     beside: AtomicUsize,
     /// The threads delivering beside the owner.
     others: Lock<Others>,
-    /// How many threads deliver now, counted in as a delivery begins and out as it ends: the last
-    /// one out runs the let-goes deferred meanwhile.
+    /// How many threads deliver beside the owner now, counted in as such a delivery begins and out
+    /// as it ends: the last one out runs the let-goes deferred meanwhile, where the owner's place
+    /// is free.
     active: AtomicUsize,
     /// The let-goes deferred while a delivery was in flight ([`Self::defer`]).
     deferred: Lock<Deferred>,
@@ -287,7 +279,7 @@ pub(super) struct Deliveries {
 }
 
 /// A thread delivering beside the owner: its link in [`Deliveries::others`], which lies in the
-/// thread's frame of `Deliveries::deliver` and is taken out of the list before that frame ends.
+/// thread's frame of `Deliveries::within` and is taken out of the list before that frame ends.
 #[cfg(feature = "threads")]
 struct Beside {
     /// The thread's word, written before the link is put in the list.
@@ -341,7 +333,6 @@ impl Deliveries {
         // so each field is too, and each is written once.
         unsafe {
             addr_of_mut!((*at).owner).write(AtomicUsize::new(NO_THREAD));
-            addr_of_mut!((*at).standing).write(AtomicUsize::new(NO_THREAD));
             addr_of_mut!((*at).places).write([const { AtomicUsize::new(NO_THREAD) }; PLACES]);
             addr_of_mut!((*at).beside).write(AtomicUsize::new(0));
             addr_of_mut!((*at).others).write(Lock::new(Others(core::ptr::null())));
@@ -373,83 +364,41 @@ impl Deliveries {
         unsafe { place.assume_init() }
     }
 
-    /// Run `f` as a delivery of this thread's, told whether it is one: `false` when this thread
-    /// delivers for the engine already, which leaves what it would hand out to the delivery it is
-    /// inside of. A thread that delivers beside the owner holds a free place for as long as `f`
-    /// runs, or, finding none, is linked into the list by a link in this frame. The entry and the
-    /// leave are out of line, so each delivery site holds two calls and not the walk of the places.
-    // Built where a delivery site other than a hand-out of a read's record is.
-    #[cfg(any(
-        all(test, feature = "std"),
-        feature = "ticker",
-        feature = "advanced",
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event",
-        feature = "connectivity"
-    ))]
-    pub(super) fn within<R>(&self, f: impl FnOnce(bool) -> R) -> R {
-        self.deliver(false, f)
-    }
-
-    /// Stand the calling thread until what this hands back drops: the read task's, whose
-    /// hand-outs ([`Self::hand`]) then count no delivery in or out. One thread stands at a time;
-    /// another, a read team's next thread, hands out as any thread does.
-    pub(super) fn stand(&self) -> Stand<'_> {
-        let stands = self
-            .standing
-            .compare_exchange(
-                NO_THREAD,
-                os::current_word(),
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            )
-            .is_ok();
-        Stand { set: self, stands }
-    }
-
-    /// Run `f`, the hand-out of a read's record to its callbacks, as a delivery of this thread's
-    /// (`Self::within`). On the thread that stands, with the owner's place free, the hand-out takes
-    /// that place before `f` and parks after it by letting it go, then reads what is owed: no count
-    /// in or out, and no call out of line where nothing is owed. One inside a delivery of its own,
-    /// or beside another thread's in the owner's place, is entered as any delivery is.
+    /// Run `f` as a delivery of this thread's: the hand-out of a read's record to its callbacks, a
+    /// periodic job's run, whatever calls the program with no lock held. With the owner's place free
+    /// the thread takes it before `f` and parks after it by letting it go, then reads what is owed:
+    /// no count in or out, and no call out of line where nothing is owed. Beside another thread's in
+    /// the owner's place, it is counted and holds a free place for as long as `f` runs, or, finding
+    /// none, is linked into the list by a link in this frame. A thread that delivers for the engine
+    /// already leaves what it would hand out to the delivery it is inside of.
     #[inline(always)]
-    pub(super) fn hand<R>(&self, f: impl FnOnce() -> R) -> R {
-        self.deliver(true, |_| f())
-    }
-
-    /// The one body of `Self::within` and [`Self::hand`]: `stands` says whether the thread that
-    /// stands may hand out uncounted, which a site that is no hand-out never asks.
-    #[inline(always)]
-    fn deliver<R>(&self, stands: bool, f: impl FnOnce(bool) -> R) -> R {
+    pub(super) fn within<R>(&self, f: impl FnOnce() -> R) -> R {
         // Written only where the thread is linked: the sites write nothing of it.
         let link = MaybeUninit::<Beside>::uninit();
-        let entry = match stands.then(os::current_word) {
-            Some(word) if word == self.standing.load(Ordering::Relaxed) && self.unpark(word) => {
-                None
-            }
-            _ => Some(self.enter(&link)),
-        };
+        let word = os::current_word();
+        let entry = (!self.take_place(word)).then(|| self.enter(word, &link));
         let _entered = Entered {
             set: self,
             entry,
             link: &link,
         };
-        f(entry != Some(Entry::Inside))
+        f()
     }
 
-    /// Take the owner's place for the standing thread's hand-out, uncounted, before its first
-    /// callback: whether it was free. A deferral that reads the place held after this links its
-    /// let-go for the park to pay, and one that read it free before ran its let-go already, which
-    /// the hand-out then cannot reach. Held already, by this thread inside a delivery of its own
-    /// or by another's, it is not taken, and the hand-out is entered as any delivery is.
+    /// Take the owner's place for the thread of `word`, uncounted, before its first callback:
+    /// whether it was free. A deferral that reads the place held after this links its let-go for the
+    /// park to pay, and one that read it free before ran its let-go already, which the delivery then
+    /// cannot reach. A thread that delivers beside the owner already may find the place free: it
+    /// holds it for what it hands out inside its own delivery, whose count keeps what is deferred
+    /// meanwhile.
     #[inline(always)]
-    fn unpark(&self, word: usize) -> bool {
+    fn take_place(&self, word: usize) -> bool {
         self.owner
             .compare_exchange(NO_THREAD, word, Ordering::SeqCst, Ordering::Relaxed)
             .is_ok()
     }
 
-    /// Park the standing thread's hand-out: the owner's place let go of, then what is owed read
+    /// Park after the delivery in the owner's place: the place let go of, then what is owed read
     /// after it, as a deferral counts itself owed before it reads the place (`Self::defer`), so
     /// either this reads the let-go owed and pays it, or the deferral read the place free and ran
     /// it.
@@ -461,9 +410,8 @@ impl Deliveries {
         }
     }
 
-    /// Whether no delivery is in flight: none counted in, and the owner's place free, which the
-    /// standing thread's hand-out holds uncounted (a counted delivery holds it only while it is
-    /// counted). Read under the list of the let-goes deferred, after the reader counted what it
+    /// Whether no delivery is in flight: none counted in beside the owner, and the owner's place
+    /// free. Read under the list of the let-goes deferred, after the reader counted what it
     /// owes or itself out.
     fn none_in_flight(&self) -> bool {
         self.active.load(Ordering::SeqCst) == 0 && self.owner.load(Ordering::SeqCst) == NO_THREAD
@@ -487,25 +435,18 @@ impl Deliveries {
         self.paid(ran);
     }
 
-    /// Enter a delivery of this thread's: [`Entry::Inside`] where it delivers already; else
-    /// counted in, and holding the owner's place, a place beside it, or `link` in the list,
-    /// written as it is linked.
+    /// Enter a delivery of the thread of `word`, which found the owner's place held:
+    /// [`Entry::Inside`] where it delivers already; else counted in, and holding a place beside the
+    /// owner, or `link` in the list, written as it is linked.
+    #[cold]
     #[inline(never)]
-    fn enter(&self, link: &MaybeUninit<Beside>) -> Entry {
-        let word = os::current_word();
+    fn enter(&self, word: usize, link: &MaybeUninit<Beside>) -> Entry {
         if self.delivers(word) {
             return Entry::Inside;
         }
-        // Counted out after the owner's place, a place or the link is let go of
-        // (`Self::leave`), so the deferred let-goes run once this thread delivers no more.
+        // Counted out after a place or the link is let go of (`Self::leave`), so the deferred
+        // let-goes run once this thread delivers no more.
         self.active.fetch_add(1, Ordering::SeqCst);
-        if self
-            .owner
-            .compare_exchange(NO_THREAD, word, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
-        {
-            return Entry::Owner;
-        }
         for (at, place) in (0..).zip(&self.places) {
             if place
                 .compare_exchange(NO_THREAD, word, Ordering::Acquire, Ordering::Relaxed)
@@ -539,7 +480,6 @@ impl Deliveries {
     fn leave(&self, entry: Entry, link: &MaybeUninit<Beside>) {
         match entry {
             Entry::Inside => return,
-            Entry::Owner => self.owner.store(NO_THREAD, Ordering::Release),
             Entry::Place(at) => {
                 if let Some(place) = self.places.get(usize::from(at)) {
                     place.store(NO_THREAD, Ordering::Release);
@@ -595,8 +535,8 @@ impl Deliveries {
 
     /// Whether the calling thread, `word` its own, delivers for the engine now.
     fn delivers(&self, word: usize) -> bool {
-        // Every delivery but the standing thread's, which holds the owner's place, is counted in
-        // from before it holds a place until after, so its own thread reads the count above zero.
+        // Every delivery but the owner's is counted in from before it holds a place until after, so
+        // its own thread reads the count above zero.
         self.owner.load(Ordering::Acquire) == word
             || (self.active.load(Ordering::Acquire) != 0
                 && (self
@@ -635,8 +575,8 @@ impl Deliveries {
     /// As that method's.
     pub(super) unsafe fn defer(&self, node: core::ptr::NonNull<DeferredLetGo>) {
         // Owed from here until it ran, counted before the deliveries in flight are read: the last
-        // delivery out, and the standing thread as it parks, read what is owed after they went,
-        // so either one reads this and takes the list, or this reads none in flight and runs it
+        // delivery out beside the owner, and the owner as it parks, read what is owed after they
+        // went, so either one reads this and takes the list, or this reads none in flight and runs it
         // at once.
         self.owed.fetch_add(1, Ordering::SeqCst);
         let now = self.with_deferred(|deferred| {
@@ -772,8 +712,6 @@ impl Drop for Owing<'_> {
 enum Entry {
     /// The thread delivers already: this entry holds nothing.
     Inside,
-    /// It holds the owner's place.
-    Owner,
     /// It holds the place beside the owner at this index: a byte, so an entry is one word
     /// wherever a delivery site keeps it.
     Place(u8),
@@ -781,9 +719,9 @@ enum Entry {
     Linked,
 }
 
-/// A delivery of this thread's (`Deliveries::deliver`), ended as it drops, so a callback that
-/// unwinds ends it too, before the frame its link lies in ends: the standing thread's hand-out,
-/// `None`, parked; any other entry left.
+/// A delivery of this thread's (`Deliveries::within`), ended as it drops, so a callback that
+/// unwinds ends it too, before the frame its link lies in ends: one in the owner's place, `None`,
+/// parked; any other entry left.
 #[cfg(feature = "threads")]
 struct Entered<'a> {
     set: &'a Deliveries,
@@ -801,25 +739,6 @@ impl Drop for Entered<'_> {
     }
 }
 
-/// The calling thread standing ([`Deliveries::stand`]), until this drops; nothing where another
-/// thread stood already.
-#[cfg(feature = "threads")]
-#[must_use = "the thread stands until this drops"]
-pub(super) struct Stand<'a> {
-    set: &'a Deliveries,
-    stands: bool,
-}
-
-#[cfg(feature = "threads")]
-impl Drop for Stand<'_> {
-    fn drop(&mut self) {
-        // Before the thread ends, so no thread made after it with its word reads it standing.
-        if self.stands {
-            self.set.standing.store(NO_THREAD, Ordering::Relaxed);
-        }
-    }
-}
-
 /// The scenario both forms of the deliveries answer alike.
 #[cfg(all(test, feature = "std"))]
 mod both_forms {
@@ -827,7 +746,7 @@ mod both_forms {
 
     /// What a test asks of either form.
     trait Delivers {
-        fn enter(&self, f: &mut dyn FnMut(bool));
+        fn enter(&self, f: &mut dyn FnMut());
         fn here(&self) -> bool;
         /// # Safety
         /// As [`wz_capi_port::SessionApi::defer_let_go`]'s.
@@ -835,7 +754,7 @@ mod both_forms {
     }
 
     impl Delivers for OneThreadDeliveries {
-        fn enter(&self, f: &mut dyn FnMut(bool)) {
+        fn enter(&self, f: &mut dyn FnMut()) {
             self.within(f);
         }
 
@@ -851,7 +770,7 @@ mod both_forms {
 
     #[cfg(feature = "threads")]
     impl Delivers for Deliveries {
-        fn enter(&self, f: &mut dyn FnMut(bool)) {
+        fn enter(&self, f: &mut dyn FnMut()) {
             self.within(f);
         }
 
@@ -885,7 +804,7 @@ mod both_forms {
                 DeferredLetGo::new(count_run, at),
             )
         };
-        set.enter(&mut |_| {
+        set.enter(&mut || {
             // SAFETY: the node stands, unmoved, until the delivery's end runs it.
             unsafe { set.defer_node(core::ptr::NonNull::from(&inside)) };
             assert_eq!(runs.load(Ordering::SeqCst), 0, "not inside the callback");
@@ -916,26 +835,22 @@ mod both_forms {
     }
 
     /// A delivery is entered once on the thread: one made inside it (a callback that steps its
-    /// session again) is told it is none, the thread is known to deliver only while it does, and
+    /// session again) ends nothing of it, the thread is known to deliver only while it does, and
     /// one ended by a callback that unwinds is ended all the same.
     fn one_delivery_at_a_time_on_the_thread(set: &dyn Delivers) {
         assert!(!set.here(), "no delivery before the first");
-        set.enter(&mut |outer| {
-            assert!(outer, "the first delivery is entered");
-            assert!(set.here(), "and the thread is known to deliver");
-            set.enter(&mut |inner| assert!(!inner, "the same thread enters no second"));
-            assert!(
-                set.here(),
-                "the inner call left the outer delivery standing"
-            );
+        set.enter(&mut || {
+            assert!(set.here(), "the thread is known to deliver");
+            set.enter(&mut || assert!(set.here(), "and inside a delivery it makes there"));
+            assert!(set.here(), "the inner delivery ended nothing of the outer");
         });
         assert!(!set.here(), "ended with its frame");
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            set.enter(&mut |_| panic!("a callback that unwinds"));
+            set.enter(&mut || panic!("a callback that unwinds"));
         }));
         assert!(unwound.is_err(), "CONTROL: the callback unwound");
         assert!(!set.here(), "an unwound delivery is ended too");
-        set.enter(&mut |again| assert!(again, "once it ended, the thread delivers again"));
+        set.enter(&mut || assert!(set.here(), "once it ended, the thread delivers again"));
     }
 
     #[test]
@@ -949,7 +864,7 @@ mod both_forms {
     #[test]
     fn the_one_thread_form_hands_a_record_out_as_a_delivery() {
         let set = OneThreadDeliveries::new();
-        set.hand(|| assert!(set.delivers_here(), "inside the hand-out"));
+        set.within(|| assert!(set.delivers_here(), "inside the hand-out"));
         assert!(!set.delivers_here(), "and not after it");
     }
 
@@ -1007,13 +922,13 @@ mod tests {
         let (entered, release) = (Barrier::new(2), Barrier::new(2));
         std::thread::scope(|scope| {
             let other = scope.spawn(|| {
-                set.within(|_| {
+                set.within(|| {
                     entered.wait();
                     release.wait();
                 });
             });
             entered.wait();
-            set.within(|_| {
+            set.within(|| {
                 // SAFETY: the node stands, unmoved, until the last delivery's end runs it.
                 unsafe { set.defer(core::ptr::NonNull::from(&node)) };
             });
@@ -1045,14 +960,14 @@ mod tests {
         }
         let set = Deliveries::boxed();
         for _ in 0..100 {
-            set.within(|_| {});
+            set.within(|| {});
         }
         assert_eq!(set.deferred_taken(), 0, "one thread's deliveries");
         std::thread::scope(|scope| {
             for _ in 0..2 {
                 scope.spawn(|| {
                     for _ in 0..1_000 {
-                        set.within(|_| {});
+                        set.within(|| {});
                     }
                 });
             }
@@ -1064,7 +979,7 @@ mod tests {
             .cast::<core::ffi::c_void>();
         // SAFETY: `count` only counts, and `runs` outlives the node.
         let node = unsafe { DeferredLetGo::new(count, at) };
-        set.within(|_| {
+        set.within(|| {
             // SAFETY: the node stands, unmoved, until the delivery's end runs it.
             unsafe { set.defer(core::ptr::NonNull::from(&node)) };
         });
@@ -1109,7 +1024,7 @@ mod tests {
         let (entered, release) = (Barrier::new(2), Barrier::new(2));
         std::thread::scope(|scope| {
             let other = scope.spawn(|| {
-                set.within(|_| {
+                set.within(|| {
                     entered.wait();
                     release.wait();
                 });
@@ -1136,17 +1051,30 @@ mod tests {
     }
 
     /// A thread that delivers already enters no second delivery, which is how a callback that
-    /// steps its session again leaves what it queued to the delivery it is inside of; the one
-    /// thread delivering is answered with atomics alone, the list of the others never taken.
+    /// steps its session again leaves what it queued to the delivery it is inside of: the inner one
+    /// lets go of nothing the outer holds. One thread's delivery is counted neither in nor out, on
+    /// whichever thread it is made, and the list of the others is never taken.
     #[test]
     fn a_thread_that_delivers_already_enters_no_second_delivery() {
         let set = Deliveries::boxed();
-        set.within(|outer| {
-            assert!(outer, "the first delivery is entered");
-            set.within(|inner| assert!(!inner, "the same thread enters no second"));
+        let counted_in = |set: &Deliveries| set.active.load(Ordering::SeqCst);
+        set.within(|| {
+            assert!(set.delivers_here(), "the first delivery is entered");
+            assert_eq!(counted_in(&set), 0, "in the owner's place, uncounted");
+            set.within(|| assert_eq!(counted_in(&set), 0, "the same thread enters no second"));
+            assert!(set.delivers_here(), "the inner one ended nothing");
         });
-        set.within(|again| assert!(again, "once it ended, the thread delivers again"));
-        assert_eq!(set.others_taken(), 0, "one thread asked no lock");
+        assert!(!set.delivers_here(), "ended with the outer");
+        std::thread::scope(|scope| {
+            let another = scope.spawn(|| {
+                set.within(|| {
+                    assert!(set.delivers_here(), "another thread delivers");
+                    assert_eq!(counted_in(&set), 0, "uncounted as the first did");
+                });
+            });
+            another.join().expect("the other thread");
+        });
+        assert_eq!(set.others_taken(), 0, "one thread at a time asked no lock");
     }
 
     /// A thread that delivers while another holds the owner's place delivers beside it in a place
@@ -1157,15 +1085,20 @@ mod tests {
     #[test]
     fn a_second_thread_delivers_beside_the_first() {
         let set = Deliveries::boxed();
-        set.within(|owner| {
-            assert!(owner, "the owner's delivery");
+        set.within(|| {
             std::thread::scope(|scope| {
                 scope
                     .spawn(|| {
-                        set.within(|beside| {
-                            assert!(beside, "a second thread delivers beside the first");
-                            assert!(set.delivers_here(), "and is known to deliver");
-                            set.within(|inner| assert!(!inner, "and enters no second delivery"));
+                        set.within(|| {
+                            assert!(set.delivers_here(), "a second thread is known to deliver");
+                            set.within(|| {
+                                assert_eq!(
+                                    set.active.load(Ordering::SeqCst),
+                                    1,
+                                    "counted in once, and enters no second delivery"
+                                );
+                            });
+                            assert!(set.delivers_here(), "which ended nothing of the first");
                         });
                         assert!(!set.delivers_here(), "and is let go of once it is done");
                     })
@@ -1173,7 +1106,7 @@ mod tests {
                     .expect("the second thread");
             });
         });
-        set.within(|again| assert!(again));
+        set.within(|| assert!(set.delivers_here(), "the owner's place is free again"));
         assert_eq!(set.others_taken(), 0, "no thread asked the list's lock");
         assert!(
             set.places
@@ -1191,15 +1124,20 @@ mod tests {
     #[test]
     fn without_a_team_a_second_thread_is_kept_in_the_list() {
         let set = Deliveries::boxed();
-        set.within(|owner| {
-            assert!(owner, "the owner's delivery");
+        set.within(|| {
             std::thread::scope(|scope| {
                 scope
                     .spawn(|| {
-                        set.within(|beside| {
-                            assert!(beside, "a second thread delivers beside the first");
-                            assert!(set.delivers_here(), "and is known to deliver");
-                            set.within(|inner| assert!(!inner, "and enters no second delivery"));
+                        set.within(|| {
+                            assert!(set.delivers_here(), "a second thread is known to deliver");
+                            set.within(|| {
+                                assert_eq!(
+                                    set.active.load(Ordering::SeqCst),
+                                    1,
+                                    "counted in once, and enters no second delivery"
+                                );
+                            });
+                            assert!(set.delivers_here(), "which ended nothing of the first");
                         });
                         assert!(!set.delivers_here(), "and is let go of once it is done");
                     })
@@ -1221,13 +1159,11 @@ mod tests {
     fn a_thread_that_finds_every_place_held_is_kept_in_the_list() {
         let set = Deliveries::boxed();
         let (placed, done) = (Barrier::new(PLACES + 1), Barrier::new(PLACES + 1));
-        set.within(|owner| {
-            assert!(owner, "the owner's delivery");
+        set.within(|| {
             std::thread::scope(|scope| {
                 for _ in 0..PLACES {
                     scope.spawn(|| {
-                        set.within(|beside| {
-                            assert!(beside, "a thread in a place");
+                        set.within(|| {
                             placed.wait();
                             done.wait();
                         });
@@ -1237,10 +1173,16 @@ mod tests {
                 assert_eq!(set.others_taken(), 0, "CONTROL: the places took no lock");
                 scope
                     .spawn(|| {
-                        set.within(|beside| {
-                            assert!(beside, "a thread past the places delivers");
-                            assert!(set.delivers_here(), "and is known to deliver");
-                            set.within(|inner| assert!(!inner, "and enters no second delivery"));
+                        set.within(|| {
+                            assert!(set.delivers_here(), "a thread past the places is known");
+                            set.within(|| {
+                                assert_eq!(
+                                    set.active.load(Ordering::SeqCst),
+                                    PLACES + 1,
+                                    "counted in once, and enters no second delivery"
+                                );
+                            });
+                            assert!(set.delivers_here(), "which ended nothing of the first");
                         });
                         assert!(!set.delivers_here(), "and is let go of once it is done");
                     })
@@ -1259,14 +1201,13 @@ mod tests {
     fn a_thread_delivering_beside_the_owner_allocates_nothing() {
         use crate::tests::redial_heap::counted;
         let set = Deliveries::boxed();
-        let allocated = set.within(|owner| {
-            assert!(owner, "the owner's delivery");
+        let allocated = set.within(|| {
             std::thread::scope(|scope| {
                 scope
                     .spawn(|| {
                         let mut entered = false;
                         let allocated = counted(|| {
-                            entered = set.within(|beside| beside);
+                            entered = set.within(|| set.active.load(Ordering::SeqCst) == 1);
                         });
                         assert!(entered, "CONTROL: the thread delivered beside the owner");
                         allocated
@@ -1292,8 +1233,7 @@ mod tests {
         let turn = AtomicUsize::new(0);
         let linked = Barrier::new(THREADS + 1);
         let middle_gone = Barrier::new(THREADS + 1);
-        set.within(|owner| {
-            assert!(owner, "the owner's delivery");
+        set.within(|| {
             std::thread::scope(|scope| {
                 for at in 0..THREADS {
                     let (set, turn, linked, middle_gone) = (&set, &turn, &linked, &middle_gone);
@@ -1302,16 +1242,14 @@ mod tests {
                             std::thread::yield_now();
                         }
                         if at == MIDDLE {
-                            set.within(|beside| {
-                                assert!(beside);
+                            set.within(|| {
                                 turn.store(at + 1, Ordering::Release);
                                 linked.wait();
                             });
                             assert!(!set.delivers_here(), "a thread gone is not known");
                             middle_gone.wait();
                         } else {
-                            set.within(|beside| {
-                                assert!(beside);
+                            set.within(|| {
                                 turn.store(at + 1, Ordering::Release);
                                 linked.wait();
                                 middle_gone.wait();
@@ -1335,7 +1273,7 @@ mod tests {
         });
     }
 
-    /// The let-go a test of the standing thread defers: one more run counted in the counter at
+    /// The let-go a test of the owner's place defers: one more run counted in the counter at
     /// `at`.
     unsafe fn count_run(at: *mut core::ffi::c_void) {
         // SAFETY: the test's counter, which outlives the node.
@@ -1363,28 +1301,26 @@ mod tests {
         (set, runs, node)
     }
 
-    /// A let-go deferred on another thread while the standing thread is parked runs at once, on
-    /// the deferring thread, before its deferral returns, and a wait for what is owed then returns
-    /// at once: no wait stands behind a parked read. CONTROL: deferred while the same thread is
-    /// inside a delivery it entered, it is linked and runs as that delivery ends. Turned red by a
-    /// parked thread read as in flight (`Deliveries::none_in_flight` reading `standing` where it
-    /// reads `owner`).
+    /// A let-go deferred on another thread once a delivery parked runs at once, on the deferring
+    /// thread, before its deferral returns, and a wait for what is owed then returns at once: no
+    /// wait stands behind a parked read. CONTROL: deferred while the first thread is inside a
+    /// delivery, it is linked and runs as that delivery ends. Turned red by a park that leaves the
+    /// owner's place held (`Deliveries::park`).
     #[test]
-    fn a_let_go_deferred_while_the_standing_thread_is_parked_runs_at_once_on_the_deferrer() {
+    fn a_let_go_deferred_after_a_delivery_parked_runs_at_once_on_the_deferrer() {
         let (set, runs, node) = standing_parts();
-        let _stands = set.stand();
-        set.hand(|| {});
+        set.within(|| {});
         let deferrer = std::thread::spawn(move || {
             // SAFETY: the node stands for good, and is deferred once.
             unsafe { set.defer(core::ptr::NonNull::from(node)) };
             let ran = runs.load(Ordering::SeqCst);
-            assert_eq!(ran, 1, "run by the deferrer, across the parked thread");
+            assert_eq!(ran, 1, "run by the deferrer, once the delivery parked");
             set.wait_let_go(|| set.owes());
             ran
         });
         assert_eq!(deferrer.join().expect("the deferrer"), 1);
         let (control, control_runs, control_node) = standing_parts();
-        control.within(|_| {
+        control.within(|| {
             std::thread::spawn(move || {
                 // SAFETY: as above.
                 unsafe { control.defer(core::ptr::NonNull::from(control_node)) };
@@ -1404,20 +1340,19 @@ mod tests {
         );
     }
 
-    /// A let-go deferred on another thread inside the standing thread's hand-out is linked, and
-    /// a wait for what is owed lasts that one call: the park pays it, on the standing thread,
+    /// A let-go deferred on another thread inside a delivery in the owner's place is linked, and a
+    /// wait for what is owed lasts that one call: the park pays it, on the delivering thread,
     /// before the hand-out returns, and the wait returns. The order is held by the waiter's count
     /// of itself, with no sleep. Turned red by a park that reads nothing owed (`Deliveries::park`),
     /// and by a hand-out that answers the owner's place taken without taking it
-    /// (`Deliveries::unpark`), which leaves the let-go run at once inside the call.
+    /// (`Deliveries::take_place`), which leaves the let-go run at once inside the call.
     #[test]
-    fn a_wait_for_a_let_go_deferred_in_a_standing_hand_out_lasts_that_call() {
+    fn a_wait_for_a_let_go_deferred_in_an_uncounted_delivery_lasts_that_call() {
         let (set, runs, node) = standing_parts();
-        let _stands = set.stand();
         let returned: &'static std::sync::atomic::AtomicBool = alloc::boxed::Box::leak(
             alloc::boxed::Box::new(std::sync::atomic::AtomicBool::new(false)),
         );
-        let waiter = set.hand(|| {
+        let waiter = set.within(|| {
             let waiter = std::thread::spawn(move || {
                 // SAFETY: the node stands for good, and is deferred once.
                 unsafe { set.defer(core::ptr::NonNull::from(node)) };
@@ -1444,18 +1379,16 @@ mod tests {
         assert!(!set.owes(), "nothing owed");
     }
 
-    /// The last delivery out on another thread, ending while the standing thread hands out, leaves
-    /// the let-go it deferred to the park, which pays it. Turned red by a last delivery out that
-    /// pays with the standing thread's hand-out in flight (`Deliveries::none_in_flight` without
-    /// the owner's place).
+    /// The last delivery out beside the owner, ending while the owner's runs, leaves the let-go it
+    /// deferred to the park, which pays it. Turned red by a last delivery out that pays with the
+    /// owner's in flight (`Deliveries::none_in_flight` without the owner's place).
     #[test]
-    fn a_delivery_ending_beside_a_standing_hand_out_leaves_its_let_go_to_the_park() {
+    fn a_delivery_ending_beside_the_owners_leaves_its_let_go_to_the_park() {
         let (set, runs, node) = standing_parts();
-        let _stands = set.stand();
-        set.hand(|| {
+        set.within(|| {
             std::thread::spawn(move || {
-                set.within(|entered| {
-                    assert!(entered, "CONTROL: another thread's delivery");
+                set.within(|| {
+                    assert_eq!(set.active.load(Ordering::SeqCst), 1, "CONTROL: counted in");
                     // SAFETY: the node stands for good, and is deferred once.
                     unsafe { set.defer(core::ptr::NonNull::from(node)) };
                 });
@@ -1473,70 +1406,78 @@ mod tests {
         assert!(!set.owes(), "nothing owed");
     }
 
-    /// Inside the standing thread's hand-out the thread delivers, a delivery it enters is none of
-    /// its own, and a hand-out it makes again (a put of a callback's to the session's own
-    /// subscribers) parks nothing: a let-go deferred after it is still held by the outer one.
-    /// Turned red by a hand-out that takes the owner's place again inside one in flight, by a
-    /// store where it is taken by a compare-and-swap (`Deliveries::unpark`).
+    /// Inside a delivery in the owner's place the thread delivers, and one it makes again there (a
+    /// put of a callback's to the session's own subscribers) parks nothing: a let-go deferred after
+    /// it is still held by the outer one. Turned red by a delivery that takes the owner's place
+    /// again inside one in flight, by a store where it is taken by a compare-and-swap
+    /// (`Deliveries::take_place`).
     #[test]
-    fn a_hand_out_inside_a_standing_hand_out_parks_nothing() {
+    fn a_delivery_inside_the_owners_parks_nothing() {
         let (set, runs, node) = standing_parts();
-        let _stands = set.stand();
-        assert!(
-            !set.delivers_here(),
-            "CONTROL: parked, the thread delivers not"
-        );
-        set.hand(|| {
+        assert!(!set.delivers_here(), "CONTROL: no delivery yet");
+        set.within(|| {
             assert!(set.delivers_here(), "the thread delivers");
-            set.within(|own| assert!(!own, "and enters none of its own"));
-            set.hand(|| {});
-            assert!(set.delivers_here(), "the inner hand-out parked nothing");
+            set.within(|| {});
+            assert!(set.delivers_here(), "the inner one parked nothing");
             std::thread::spawn(move || {
                 // SAFETY: the node stands for good, and is deferred once.
                 unsafe { set.defer(core::ptr::NonNull::from(node)) };
             })
             .join()
             .expect("the deferrer");
-            assert_eq!(runs.load(Ordering::SeqCst), 0, "held by the outer hand-out");
+            assert_eq!(runs.load(Ordering::SeqCst), 0, "held by the outer one");
         });
         assert_eq!(runs.load(Ordering::SeqCst), 1, "paid as it parked");
-        assert!(!set.delivers_here(), "parked again");
+        assert!(!set.delivers_here(), "parked");
     }
 
-    /// One thread stands at a time: its hand-out counts no delivery in, while a second thread's
-    /// stand stands nothing and its hand-out enters a delivery as any thread's does; once the first
-    /// stood down its hand-outs enter one too. Turned red by a stand that takes the place another
-    /// thread holds (`Deliveries::stand`), or one left standing as it drops.
+    /// A thread that delivers beside the owner and finds the owner's place free since, as a
+    /// callback of its hands out again, takes the place for that one uncounted and parks it with
+    /// its own delivery still in flight: a let-go deferred meanwhile waits for the outer one, whose
+    /// end pays it. Turned red by a park that runs what is owed with a delivery counted in
+    /// (`Deliveries::none_in_flight` without the count).
     #[test]
-    fn one_thread_stands_at_a_time_and_stands_down_as_its_stand_drops() {
-        let (set, _, _) = standing_parts();
-        let stands = set.stand();
-        set.hand(|| {
-            assert_eq!(set.active.load(Ordering::SeqCst), 0, "counted in nothing");
-        });
-        std::thread::spawn(move || {
-            let second = set.stand();
-            assert!(!second.stands, "a second thread stands not");
-            set.hand(|| {
-                assert_eq!(set.active.load(Ordering::SeqCst), 1, "entered a delivery");
+    fn a_delivery_beside_the_owner_outlives_the_one_it_makes_in_the_owners_place() {
+        let (set, runs, node) = standing_parts();
+        let owned: &'static Barrier =
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(Barrier::new(2)));
+        let beside: &'static Barrier =
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(Barrier::new(2)));
+        let owner = std::thread::spawn(move || {
+            set.within(|| {
+                owned.wait();
+                beside.wait();
             });
-        })
-        .join()
-        .expect("the second thread");
-        set.hand(|| {
-            assert_eq!(
-                set.active.load(Ordering::SeqCst),
-                0,
-                "the first still stands"
-            );
         });
-        drop(stands);
-        set.hand(|| {
+        owned.wait();
+        set.within(|| {
             assert_eq!(
                 set.active.load(Ordering::SeqCst),
                 1,
-                "stood down, entered one"
+                "CONTROL: counted in beside the owner"
             );
+            beside.wait();
+            while set.owner.load(Ordering::SeqCst) != NO_THREAD {
+                std::thread::yield_now();
+            }
+            set.within(|| {
+                assert_eq!(
+                    set.owner.load(Ordering::SeqCst),
+                    os::current_word(),
+                    "CONTROL: the place taken inside the outer delivery"
+                );
+                // SAFETY: the node stands for good, and is deferred once.
+                unsafe { set.defer(core::ptr::NonNull::from(node)) };
+            });
+            assert!(set.delivers_here(), "the outer delivery is still in flight");
+            assert_eq!(runs.load(Ordering::SeqCst), 0, "and holds the let-go");
         });
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            1,
+            "paid as the outer one ended"
+        );
+        assert!(!set.owes(), "nothing owed");
+        owner.join().expect("the owner");
     }
 }

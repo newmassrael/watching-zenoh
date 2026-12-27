@@ -8101,8 +8101,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 {
     /// Step the session until the task is told to stop or the session ends.
     pub(crate) fn run(self) {
-        // The task's thread stands for its whole run: its hand-outs count no delivery in or out.
-        let _stands = self.engine.deliveries.stand();
         // The task of a session with one reader sits in the reader's seat for its whole run, once a
         // program's read in it stood up: a read of the program's beside it reads nothing
         // (`direct`). Where reads lead and follow each other, the task is one of them, sitting for
@@ -20118,7 +20116,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             // A delivery of the session: a stop made inside the run, of this job or another,
             // returns at once (`Self::join`), as the run it would wait for may be its own.
-            let goes_on = self.deliveries.within(|_| tick.call());
+            let goes_on = self.deliveries.within(|| tick.call());
             ran = Some((id, tick, goes_on));
         }
     }
@@ -20146,7 +20144,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         let mut told = decl_watch::Told::default();
-        self.deliveries.within(|_| {
+        self.deliveries.within(|| {
             while let Some(telling) = claim.take() {
                 // A session closed since tells no watch, and the claim goes with it.
                 let Some(core) = self.live() else {
@@ -20366,7 +20364,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn tell_faces(&self) {
         if self.faces.owed() {
             self.deliveries
-                .within(|_| self.faces.hand_out(|| self.next_face_change()));
+                .within(|| self.faces.hand_out(|| self.next_face_change()));
         }
     }
 
@@ -22417,7 +22415,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The walk calls the program's callbacks, so it runs as a delivery of the session, on
         // whichever thread walked the column: a wait of the session made inside one of them reads
         // it so.
-        self.deliveries.within(|_| {
+        self.deliveries.within(|| {
             // SAFETY: in the column's turn, no lock of the session held; the column stays attached
             // while its row stands, which the walk's caller holds.
             unsafe { machine.walk(entry, now_ms) }
