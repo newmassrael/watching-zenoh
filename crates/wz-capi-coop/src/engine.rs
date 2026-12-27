@@ -10229,7 +10229,7 @@ fn key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// `beside` goes in its frame, where it has one.
 fn send_interest<C: ClockSource + 'static, D: ?Sized + DynSink>(
     interest: FilterInterest<'_>,
-    beside: Option<wz_session_core::session_actions::KeyBeside<'_>>,
+    beside: Option<&wz_session_core::session_actions::KeyBeside<'_>>,
     actions: &LinkActions<C, D>,
 ) -> bool {
     let own = (interest.mapping_id, interest.suffix);

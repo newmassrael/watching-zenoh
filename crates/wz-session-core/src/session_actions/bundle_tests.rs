@@ -21311,7 +21311,7 @@ mod retraction_naming {
 
     /// One message a test makes on a session's actions, with a key expression's beside it.
     #[cfg(wz_key_beside)]
-    type SendBeside<'a> = dyn Fn(&Actions, Option<KeyBeside<'_>>) + 'a;
+    type SendBeside<'a> = dyn Fn(&Actions, Option<&KeyBeside<'_>>) + 'a;
 
     /// The message of a key expression goes in the frame of the one made on it, the bytes of each
     /// as they are where the two are sent apart: its declaration ahead of an entity's and of an
@@ -21332,7 +21332,7 @@ mod retraction_naming {
             let session = || session(RetractionNaming::Declared).expect("in the build's domain");
             let (paired, one) = session();
             let from = taken(&one);
-            send(&paired, Some(key));
+            send(&paired, Some(&key));
             let one = one.frames.lock().expect("the frames")[from..].to_vec();
             let (apart, two) = session();
             let from = taken(&two);
@@ -21430,14 +21430,15 @@ mod retraction_naming {
                     named,
                     true,
                     widest,
-                    beside,
+                    beside.as_ref(),
                 );
                 assert_eq!(sent, Ok(()), "{kind:?}");
             });
             heads("a retraction", rest.len(), &|| {
                 let beside = KeyBeside::retracted(id);
+                let names = Some((id, rest));
                 let sent =
-                    actions.send_undeclare_entity_beside(kind, u64::MAX, Some((id, rest)), beside);
+                    actions.send_undeclare_entity_beside(kind, u64::MAX, names, beside.as_ref());
                 assert_eq!(sent, Ok(()), "{kind:?}");
             });
         }
@@ -21445,7 +21446,7 @@ mod retraction_naming {
         heads("an interest", most, &|| {
             let ask = InterestAsk::tokens(true, true);
             let beside = KeyBeside::declared(id, &key, widest);
-            let sent = actions.send_interest(u64::MAX, ask, id, Some(rest), beside);
+            let sent = actions.send_interest(u64::MAX, ask, id, Some(rest), beside.as_ref());
             assert_eq!(sent, Ok(()));
         });
     }
@@ -21490,7 +21491,7 @@ mod retraction_naming {
             }
             let kind = DeclaredKind::Token;
             // Answered as the link's loss is told its sender, which is not what is judged here.
-            let _ = actions.send_declare_entity_in(kind, 7, named, true, None, beside);
+            let _ = actions.send_declare_entity_in(kind, 7, named, true, None, beside.as_ref());
             if window {
                 let _ = actions.batch_flush();
             }
@@ -21527,7 +21528,7 @@ mod retraction_naming {
             let from = taken(&link);
             actions.hold_sends(true);
             let kind = DeclaredKind::Token;
-            let sent = actions.send_declare_entity_in(kind, 7, named, true, None, beside);
+            let sent = actions.send_declare_entity_in(kind, 7, named, true, None, beside.as_ref());
             assert_eq!(sent, Ok(()), "answered as sent");
             assert_eq!(taken(&link), from, "and on no wire");
             let now = actions.link_messages_lost_at(0).expect("one link");
@@ -21550,7 +21551,8 @@ mod retraction_naming {
         assert_eq!(actions.send_interest(7, ask, 6, Some("/x"), None), Ok(()));
         assert_eq!(taken(&link), from, "CONTROL: the interest is not carried");
         let beside = KeyBeside::declared(6, "lab/six", None);
-        assert_eq!(actions.send_interest(7, ask, 6, Some("/x"), beside), Ok(()));
+        let sent = actions.send_interest(7, ask, 6, Some("/x"), beside.as_ref());
+        assert_eq!(sent, Ok(()));
         assert_eq!(actions.send_declare_keyexpr(6, "lab/six"), Ok(()));
         let frames = link.frames.lock().expect("the frames")[from..].to_vec();
         assert_eq!(frames.len(), 2);

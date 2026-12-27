@@ -2836,7 +2836,7 @@ fn send_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
         };
     }
     tried(actions, ask, ended, || {
-        write_change(change, beside, push_id, actions)
+        write_change(change, beside.as_ref(), push_id, actions)
     })
 }
 
@@ -2859,7 +2859,7 @@ pub(super) fn ended_stream<C: ClockSource + 'static, D: ?Sized + DynSink>(
 #[inline(always)]
 fn write_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
     change: Option<&Delta<'_>>,
-    beside: Option<KeyBeside<'_>>,
+    beside: Option<&KeyBeside<'_>>,
     push_id: PushId,
     actions: &LinkActions<C, D>,
 ) -> bool {
@@ -2873,15 +2873,45 @@ fn write_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
         return false;
     };
     match *change {
-        Delta::Keyexpr(id, key) => actions
-            .send_declare_keyexpr_in(id, key, push_id.get())
-            .is_ok(),
         #[cfg(not(feature = "group"))]
         Delta::Interest(interest) => super::send_interest(interest.into(), beside, actions),
         #[cfg(feature = "group")]
         Delta::Filter { links, .. } => {
             links.is_none_or(|interest| super::send_interest(interest.into(), beside, actions))
         }
+        #[cfg(feature = "liveliness")]
+        Delta::Ask {
+            id,
+            key,
+            form,
+            history,
+        } => super::liveliness::ask(actions, id, key, form.into(), history, beside),
+        Delta::InterestEnds { id, .. } => actions
+            .send_interest(id, InterestAsk::FINAL, 0, None, beside)
+            .is_ok(),
+        Delta::Unnamed => false,
+        Delta::Keyexpr(..)
+        | Delta::KeyexprGone(_)
+        | Delta::Entity { .. }
+        | Delta::EntityGone { .. } => write_declaration(change, beside, push_id, actions),
+    }
+}
+
+/// Send `change`, a declaration of the session's or its retraction, as [`write_change`] does:
+/// whether the link took it. `false` for an interest, which is no declaration.
+// Out of line: the parts a declaration is written from lie in no frame an interest is sent under,
+// whose send is the deeper of the two.
+#[inline(never)]
+fn write_declaration<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    change: &Delta<'_>,
+    beside: Option<&KeyBeside<'_>>,
+    push_id: PushId,
+    actions: &LinkActions<C, D>,
+) -> bool {
+    match *change {
+        Delta::Keyexpr(id, key) => actions
+            .send_declare_keyexpr_in(id, key, push_id.get())
+            .is_ok(),
         Delta::Entity {
             kind,
             id,
@@ -2898,18 +2928,7 @@ fn write_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
                 beside,
             )
             .is_ok(),
-        #[cfg(feature = "liveliness")]
-        Delta::Ask {
-            id,
-            key,
-            form,
-            history,
-        } => super::liveliness::ask(actions, id, key, form.into(), history, beside),
-        Delta::Unnamed => false,
         Delta::KeyexprGone(id) => actions.send_undeclare_kexpr(id).is_ok(),
-        Delta::InterestEnds { id, .. } => actions
-            .send_interest(id, InterestAsk::FINAL, 0, None, beside)
-            .is_ok(),
         Delta::EntityGone {
             kind,
             id,
@@ -2928,6 +2947,7 @@ fn write_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
                 .send_undeclare_entity_beside(kind, u64::from(id), names, beside)
                 .is_ok()
         }
+        _ => false,
     }
 }
 
