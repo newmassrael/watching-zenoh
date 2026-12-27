@@ -1407,6 +1407,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/datagram_peer.rs` | S1 | |
 | `crates/wz-session-core/src/decl_sink.rs` | S2 | |
 | `crates/wz-session-core/src/decl_watch.rs` | S7 | |
+| `crates/wz-session-core/src/decl_watch/heard.rs` | S7 | |
 | `crates/wz-session-core/src/declaration_sync.rs` | S2, S11 | |
 | `crates/wz-session-core/src/declare.rs` | S2 | |
 | `crates/wz-session-core/src/declare/cross_tests.rs` | excluded: test | Test-only file by its name. |
