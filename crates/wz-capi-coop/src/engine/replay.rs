@@ -6095,6 +6095,7 @@ mod tests {
     }
 
     /// The bytes of the rows a session's tables' description lays out.
+    #[cfg(feature = "declare")]
     const ONE_TABLE_BYTES: usize = match wz_session_core::bounded::laid_out_bytes(
         super::super::CoopTables::<wz_capi_port::PortCallbacks>::places(0).seq_lines(),
         false,
@@ -6104,6 +6105,7 @@ mod tests {
     };
 
     /// The writes of a region's open over a `OneTables`, folded from its tables' description.
+    #[cfg(feature = "declare")]
     const ONE_TABLE_LAID: [wz_session_core::bounded::LaidLine; OneTables::LINES.seq_lines().len()] =
         match wz_session_core::bounded::laid_out(OneTables::LINES.seq_lines()) {
             Ok(laid) => laid,
@@ -6112,12 +6114,14 @@ mod tests {
 
     /// A session's tables of the region policy, their rows and their key arena, laid out as a
     /// region of the build's shape lays them out: tables made rowless hold no row to declare in.
+    #[cfg(feature = "declare")]
     struct OneTables {
         tables: super::super::CoopTables<wz_capi_port::PortCallbacks>,
         rows: wz_session_core::bounded::LaidRows<ONE_TABLE_BYTES>,
         keys: wz_session_core::key_arena::KeyArena<4096>,
     }
 
+    #[cfg(feature = "declare")]
     impl OneTables {
         /// The lines of its tables' description.
         const LINES: wz_session_core::bounded::RegionLines<
@@ -6129,6 +6133,7 @@ mod tests {
 
     /// Run `test` on tables of a zeroed `OneTables`, lent their rows and the key arena there as a
     /// region's set lends them, dropped in place and given back after.
+    #[cfg(feature = "declare")]
     fn with_placed_tables(
         test: impl FnOnce(&mut super::super::CoopTables<wz_capi_port::PortCallbacks>),
     ) {
@@ -6174,6 +6179,7 @@ mod tests {
 
     /// Does nothing with what it is handed: the callback of a row whose calls this module never
     /// makes.
+    #[cfg(feature = "declare")]
     unsafe fn hears_nothing(
         _context: *mut core::ffi::c_void,
         _sample: &wz_session_core::sink::SampleRef<'_>,
