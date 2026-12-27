@@ -1248,6 +1248,15 @@
 "wz-capi-coop:engine::held::tests::a_hold_is_read_as_the_phase_of_its_session:7e5ee120" = "wz-capi-coop|hook|engine::held::tests::a_hold_is_read_as_the_phase_of_its_session|"
 "wz-capi-coop:engine::held::tests::a_hold_is_read_as_the_phase_of_its_session:7e5ee120 session-state" = ""
 
+# The dials a router made for the nodes it holds by their zid that another node answered
+# (`engine::held_nodes::`, `session-close-ingress` with `router`), in the build of the session
+# lifecycle queries' leg.
+"wz-capi-coop:engine::held_nodes:::0e7207fe" = "wz-capi-coop|hook|engine::held_nodes::|"
+"wz-capi-coop:engine::held_nodes:::0e7207fe query" = ""
+"wz-capi-coop:engine::held_nodes:::0e7207fe router" = ""
+"wz-capi-coop:engine::held_nodes:::0e7207fe session-close-ingress" = ""
+"wz-capi-coop:engine::held_nodes:::0e7207fe tls-rustls" = ""
+
 # A report that notes a group once for each member: a get's members noted at its group leg and a
 # write's kept at the take and settled by the group's leg (`engine::link_report::`, with `group`
 # beside `link-report`, `listen` giving the write its reports).
@@ -3322,6 +3331,18 @@
 "wz-capi-coop:tests::listen::searches:::ce660b0f read-team" = ""
 "wz-capi-coop:tests::listen::searches:::ce660b0f reader-never-waits" = ""
 
+# A close made in a callback of a session whose faces a read team owns: it waits for no owner, and
+# an owner lets go of the closed session's link itself. The callback is one the session's own put
+# runs (`local-subscriber`), which the build of the searches above has none of.
+"wz-capi-coop:tests::listen::searches::a_close_inside_a_callback:54c16d19" = "wz-capi-coop|hook|tests::listen::searches::a_close_inside_a_callback|"
+"wz-capi-coop:tests::listen::searches::a_close_inside_a_callback:54c16d19 driven-reader" = ""
+"wz-capi-coop:tests::listen::searches::a_close_inside_a_callback:54c16d19 listen" = ""
+"wz-capi-coop:tests::listen::searches::a_close_inside_a_callback:54c16d19 local-subscriber" = ""
+"wz-capi-coop:tests::listen::searches::a_close_inside_a_callback:54c16d19 model" = ""
+"wz-capi-coop:tests::listen::searches::a_close_inside_a_callback:54c16d19 query" = ""
+"wz-capi-coop:tests::listen::searches::a_close_inside_a_callback:54c16d19 queryable" = ""
+"wz-capi-coop:tests::listen::searches::a_close_inside_a_callback:54c16d19 read-team" = ""
+
 # The handshakes of a listener entry counted against its own budget or the session's, its
 # ports held apart while it is full or, under `accept-pending-close`, a link past it closed
 # (`listen-set`, `tests::listen_entries`).
@@ -4254,8 +4275,8 @@
 
 # The session lifecycle queries over the engine's links (`tests::session_lifecycle::`,
 # `session-close-ingress`): a commander whose link proved its zid reads and closes a peer's links,
-# a peer that only claims that zid closes none, and a node's router names who asked (`router`). The
-# verbs compile beside a secure channel (`tls-rustls`); the world's links prove by the test's word.
+# a peer that only claims that zid closes none, and a node's router names who asked (`router`) and
+# holds the peers it is told to open by their zid until a close. The verbs compile beside a secure channel (`tls-rustls`); the world's links prove by the test's word.
 "wz-capi-coop:tests::session_lifecycle:::0e7207fe" = "wz-capi-coop|hook|tests::session_lifecycle::|"
 "wz-capi-coop:tests::session_lifecycle:::0e7207fe query" = ""
 "wz-capi-coop:tests::session_lifecycle:::0e7207fe router" = ""
@@ -6257,6 +6278,18 @@
 "wz-capi-pico:files::open_declared_sessions:::416211b0 session-step" = ""
 "wz-capi-pico:files::open_declared_sessions:::416211b0 time-base" = ""
 
+# The same over a closed key set (`key-set-closed`), stated by a policy of the config, which each way
+# to declare asks.
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c" = "wz-capi-pico|hook|files::open_declared_sessions::|"
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c app-transport" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c config-drive" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c config-policy" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c key-set-closed" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c object-pool" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c open-declared" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c session-step" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c time-base" = ""
+
 # A session opened and closed with its declarations through the C doors
 # (`files::open_declared_sessions::`), its sessions in the simulated world.
 "wz-capi-pico:files::open_declared_sessions:::d7fc8de2" = "wz-capi-pico|hook|files::open_declared_sessions::|"
@@ -6580,13 +6613,15 @@
 "wz-capi-pico:link_reads:::381637ad matching-links" = ""
 
 # The link reads on sessions of the simulated world (`matching-links`, `link-set-reads`,
-# `keyexpr-on-links`).
+# `keyexpr-on-links`), a key declared on a set under each key-wire form among them
+# (`keyexpr-declare-on-use`).
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042" = "wz-capi-pico|hook|link_reads::tests::sessions::|"
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 app-transport" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 config-drive" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 config-limits" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 config-policy" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 connectivity" = ""
+"wz-capi-pico:link_reads::tests::sessions:::2f68e042 keyexpr-declare-on-use" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 keyexpr-on-links" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 link-set-reads" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 matching-links" = ""
@@ -6975,6 +7010,16 @@
 # `MAX_LISTENS`, the listen key's own values, each address judged on its own.
 "wz-capi-pico:session::listen_set_open_tests:::cb16041a" = "wz-capi-pico|hook|session::listen_set_open_tests::|"
 "wz-capi-pico:session::listen_set_open_tests:::cb16041a listen-set" = ""
+
+# The steps of an open past its session's place (`session::open_step_tests::`), with what an open
+# declares undone where a step ends it short (`open-declared`).
+"wz-capi-pico:session::open_step_tests:::efc1a7fc" = "wz-capi-pico|hook|session::open_step_tests::|"
+"wz-capi-pico:session::open_step_tests:::efc1a7fc app-transport" = ""
+"wz-capi-pico:session::open_step_tests:::efc1a7fc config-drive" = ""
+"wz-capi-pico:session::open_step_tests:::efc1a7fc connectivity" = ""
+"wz-capi-pico:session::open_step_tests:::efc1a7fc open-declared" = ""
+"wz-capi-pico:session::open_step_tests:::efc1a7fc session-step" = ""
+"wz-capi-pico:session::open_step_tests:::efc1a7fc time-base" = ""
 
 # An open over the program's transport reading its own regions on the cooperative engine
 # (`session::preset_open_tests::`, its test behind `app-transport`), in the same build.
@@ -12182,6 +12227,16 @@
 "zenoh:files:::9c18b97a transport_tcp" = ""
 "zenoh:files:::9c18b97a transport_udp" = ""
 "zenoh:files:::9c18b97a unstable" = ""
+
+# The host's groups again, under the access rules of a member that governs its group
+# (`files::group`, `govern-multicast`): the leg above states no policy feature.
+"zenoh:files::group:::e1dc15d6" = "zenoh|hook|files::group::|"
+"zenoh:files::group:::e1dc15d6 -default" = ""
+"zenoh:files::group:::e1dc15d6 engine-coop" = ""
+"zenoh:files::group:::e1dc15d6 govern-multicast" = ""
+"zenoh:files::group:::e1dc15d6 transport_tcp" = ""
+"zenoh:files::group:::e1dc15d6 transport_udp" = ""
+"zenoh:files::group:::e1dc15d6 unstable" = ""
 
 # The span an open and a close are called in, carried onto the engine's threads and the facade's
 # close where `tracing-instrument` is on (`files::spans`).

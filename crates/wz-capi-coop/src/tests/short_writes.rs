@@ -270,12 +270,14 @@ impl Cut {
 /// blocking put the cut write takes part of, droppable puts until one finds no room (at most
 /// [`FILL_AT_MOST`]), and a blocking put inside whose wait the room to `at` is given back. The
 /// session is rested after. Where the link keeps no rest the first put's own wait is given the room
-/// for it, and the stream takes nothing again from there.
+/// for it, and the stream takes nothing again from there. `at` is the publisher's one link where
+/// `alone`; another takes every put, which answers each as sent (`SendWait::answer`).
 fn put_through_a_cut(
     sim: &Sim,
     publisher: &EngineHold<IpEngine>,
     at: SocketAddr,
     cut: usize,
+    alone: bool,
 ) -> Cut {
     let clock = sim.clock();
     sim.cut_the_next_write(at, cut);
@@ -304,15 +306,19 @@ fn put_through_a_cut(
     for n in 0..FILL_AT_MOST {
         let payload = payload(2, n, PAYLOAD);
         let started = clock.now_us();
-        publisher
-            .publish_on_wire_all(
-                KEY,
-                &WireKey::literal(),
-                &payload,
-                &put(CongestionControl::Drop),
-            )
-            .expect("a droppable put succeeds whether it is written or dropped");
+        let answer = publisher.publish_on_wire_all(
+            KEY,
+            &WireKey::literal(),
+            &payload,
+            &put(CongestionControl::Drop),
+        );
         let took_us = clock.now_us() - started;
+        assert_eq!(
+            answer.is_ok(),
+            took_us == 0 || !alone,
+            "a droppable put is answered as sent where a link took it, and told its drop once its \
+             wait is spent where none did: {answer:?} after {took_us} us"
+        );
         droppable.push((payload, took_us));
         if took_us > 0 {
             break;
@@ -581,7 +587,7 @@ fn a_frame_the_stream_takes_in_part_is_finished_before_the_next_and_heard_whole(
                 std::slice::from_ref(&warm),
                 &format!("CONTROL (cut {cut}): a peer's put on a link with room reaches the peer"),
             );
-            let puts = put_through_a_cut(&sim, &publisher, STAND_IN_AT, cut);
+            let puts = put_through_a_cut(&sim, &publisher, STAND_IN_AT, cut, true);
             assert_the_waits(&sim, &puts, cut);
             let mut expected = vec![warm];
             expected.extend(puts.heard_through_the_cut());
@@ -1387,7 +1393,7 @@ fn a_cut_stream_to_one_peer_tears_no_frame_on_it_and_holds_no_put_from_the_other
             );
         }
         let cut = 194;
-        let puts = put_through_a_cut(&sim, &publisher, STAND_IN_AT, cut);
+        let puts = put_through_a_cut(&sim, &publisher, STAND_IN_AT, cut, false);
         assert_the_waits(&sim, &puts, cut);
         let mut through_the_cut = vec![warm.clone()];
         through_the_cut.extend(puts.heard_through_the_cut());

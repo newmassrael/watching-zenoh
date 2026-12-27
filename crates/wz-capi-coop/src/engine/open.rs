@@ -217,7 +217,6 @@ pub(in crate::engine) unsafe fn let_go_state<
             delivery: _,
             entities: _,
             keys: _,
-            key_ids: _,
             local_requests: _,
             matching: _,
             replay_pacing: _,
@@ -259,7 +258,6 @@ pub(in crate::engine) unsafe fn let_go_state<
         drop_part(addr_of_mut!((*core).delivery));
         drop_part(addr_of_mut!((*core).entities));
         drop_part(addr_of_mut!((*core).keys));
-        drop_part(addr_of_mut!((*core).key_ids));
         drop_part(addr_of_mut!((*core).local_requests));
         drop_part(addr_of_mut!((*core).matching));
         drop_part(addr_of_mut!((*core).replay_pacing));

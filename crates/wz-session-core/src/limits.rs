@@ -2881,7 +2881,7 @@ mod tests {
                 feature = "limits-zenoh",
                 not(feature = "bounded-heapless")
             ));
-            assert_eq!((opened, most), (16, if raised { 1024 } else { 16 }));
+            assert_eq!((opened, most), (24, if raised { 1024 } else { 24 }));
         }
         let lent = MaxPendingQueries::CAPACITY.is_some();
         assert_eq!(

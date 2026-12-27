@@ -29,7 +29,11 @@
 //! round widened it by a field; this closes it. (R311y449 corrected both counts:
 //! R311y448 wrote "every leg" and "three fixtures".)
 //!
-//! Like `wz_peer_reject_without_feature`, this needs the DEFAULT binary, so it
+//! Each leg stands on both engines: the demo's tokio run, and the run on the zenoh API over the
+//! cooperative engine (`--coop-engine`), which prints the same reports.
+//!
+//! Like `wz_peer_reject_without_feature`, this needs a binary without the two features (the
+//! default build with `engine-coop`), so it
 //! rides a dedicated run-ci lane that builds that binary immediately before
 //! running it. Every TEST fn name here carries the `inert` token so the Layer E
 //! catch-all skips it (the helpers `tempfile` and `run_default_demo_with` do not,
@@ -48,13 +52,19 @@
 //! sweep. Contrast `--skip zenoh_ext`, which IS necessary — those legs need
 //! `--features advanced` against the sweep's default binary.
 
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use wz_integration_tests::common::{
-    read_captured, spawn_listen_acceptor, wait_for_substring, wz_ap_demo_binary, ChildGuard,
+    read_captured, spawn_listen_acceptor, wait_for_substring, ChildGuard, DemoRun, COOP_RUN,
     TOKIO_RUN,
 };
+
+/// Each engine's run, and the line it logs after the pass that prints the reports.
+const RUNS: [(DemoRun, &str); 2] = [
+    (TOKIO_RUN, "driving session FSM"),
+    (COOP_RUN, "the session reached a node"),
+];
 
 /// How long to wait for a marker before calling the run failed.
 const MARKER_TIMEOUT: Duration = Duration::from_secs(20);
@@ -78,10 +88,10 @@ fn tempfile() -> std::fs::File {
 /// (`runner.rs:1108-1209`). The barrier below is valid for all three because both
 /// functions return before the `"driving session FSM"` line, but this is exactly
 /// the doc a future reader would use to reason about that validity.
-fn run_default_demo_with(extra_args: &[&str]) -> String {
-    let demo = wz_ap_demo_binary();
+fn run_default_demo_with((run, installed): &(DemoRun, &str), extra_args: &[&str]) -> String {
+    let demo = (run.demo)();
     let (_acceptor, mut acc_out) = spawn_listen_acceptor(
-        &TOKIO_RUN,
+        run,
         &demo,
         "127.0.0.1:0",
         "demo/inert/peer",
@@ -97,7 +107,7 @@ fn run_default_demo_with(extra_args: &[&str]) -> String {
     let stderr = tempfile();
     let writer = stderr.try_clone().expect("dup wz-ap-demo stderr");
     let mut reader = stderr;
-    let mut cmd = Command::new(&demo);
+    let mut cmd = run.command(&demo);
     cmd.arg("--connect").arg(format!("127.0.0.1:{port}"));
     for a in extra_args {
         cmd.arg(a);
@@ -114,14 +124,12 @@ fn run_default_demo_with(extra_args: &[&str]) -> String {
     // Barrier on the line that PROVES the handles were installed, not on a sleep:
     // the INERT warnings are emitted in that same pass, so once this is on the log
     // their absence is a real absence rather than a race.
-    wait_for_substring(&mut reader, "driving session FSM", MARKER_TIMEOUT).unwrap_or_else(
-        |snapshot| {
-            panic!(
-                "wz-ap-demo never reached the session-FSM drive, so the pass that \
-                 emits the INERT warnings never ran\n--- captured ---\n{snapshot}"
-            )
-        },
-    );
+    wait_for_substring(&mut reader, installed, MARKER_TIMEOUT).unwrap_or_else(|snapshot| {
+        panic!(
+            "wz-ap-demo never logged {installed:?}, so the pass that emits the INERT \
+             warnings never ran\n--- captured ---\n{snapshot}"
+        )
+    });
     read_captured(&mut reader)
 }
 
@@ -172,13 +180,17 @@ fn assert_inert(captured: &str, flag: &str, feature: &str, activation_marker: &s
          {flag} was not inert at all\n--- captured ---\n{captured}"
     );
 }
-// No cooperative form (docs/design/tokio-engine-exit.md, T9, demo-legs-coop): the cooperative
-// run refuses --group-join, by the row of its refusals that begins `--group-join` (section 3.11,
-// demo-run-group); the leg gains its form when that row is done.
+
 #[test]
 #[ignore = "binary-dep e2e (DEFAULT wz-ap-demo build); run-ci Layer E4i"]
 fn advanced_subscribe_is_inert_without_the_advanced_feature() {
-    let captured = run_default_demo_with(&["--advanced-subscribe", "demo/inert/x"]);
+    for run in &RUNS {
+        advanced_subscribe_is_inert(run);
+    }
+}
+
+fn advanced_subscribe_is_inert(run: &(DemoRun, &str)) {
+    let captured = run_default_demo_with(run, &["--advanced-subscribe", "demo/inert/x"]);
     assert_inert(
         &captured,
         "--advanced-subscribe",
@@ -208,8 +220,16 @@ fn advanced_subscribe_is_inert_without_the_advanced_feature() {
 #[test]
 #[ignore = "binary-dep e2e (DEFAULT wz-ap-demo build); run-ci Layer E4i"]
 fn advanced_publish_is_inert_without_the_advanced_feature() {
-    let captured =
-        run_default_demo_with(&["--advanced-publish", "demo/inert/y", "--value", "INERTVAL"]);
+    for run in &RUNS {
+        advanced_publish_is_inert(run);
+    }
+}
+
+fn advanced_publish_is_inert(run: &(DemoRun, &str)) {
+    let captured = run_default_demo_with(
+        run,
+        &["--advanced-publish", "demo/inert/y", "--value", "INERTVAL"],
+    );
     assert_inert(
         &captured,
         "--advanced-publish",
@@ -228,7 +248,13 @@ fn advanced_publish_is_inert_without_the_advanced_feature() {
 #[test]
 #[ignore = "binary-dep e2e (DEFAULT wz-ap-demo build); run-ci Layer E4i"]
 fn group_join_is_inert_without_the_group_feature() {
-    let captured = run_default_demo_with(&["--group-join", "inertgroup"]);
+    for run in &RUNS {
+        group_join_is_inert(run);
+    }
+}
+
+fn group_join_is_inert(run: &(DemoRun, &str)) {
+    let captured = run_default_demo_with(run, &["--group-join", "inertgroup"]);
     assert_inert(&captured, "--group-join", "group", "JOINED GROUP");
     assert!(
         captured.contains("member_id="),

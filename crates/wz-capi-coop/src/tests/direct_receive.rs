@@ -2410,7 +2410,7 @@ pub(super) fn declares_backed_up(sim: &Sim, router: &super::sim::StandIn, first:
 /// than there are units. With the run over nothing is held: the test's own calls take the lock.
 /// Turned red by a Declare
 /// that lets go of its hold with no thread waiting, or a receive that does not tell its sink where
-/// a take begins (`LinkSession::take_input_now`).
+/// a run of takes begins (`FaceRx::runs` of `RowRx`).
 #[test]
 #[cfg(all(
     feature = "push",

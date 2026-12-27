@@ -4434,7 +4434,7 @@ fn the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid() {
 
 /// The open builds the session's node clock with the drop its config's ask states: a received Put
 /// whose timestamp is past the clock's bound is dropped under it, and handed on, stamped again,
-/// under upstream's default (the CONTROL). Turned red by `node_clock_of` leaving the ask's drop
+/// under upstream's default (the CONTROL). Turned red by `write_node_clock` leaving the ask's drop
 /// out of the clock it builds.
 #[cfg(all(feature = "timestamping", feature = "stamp-received"))]
 #[test]

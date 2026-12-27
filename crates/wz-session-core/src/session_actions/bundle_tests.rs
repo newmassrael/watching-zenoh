@@ -1414,7 +1414,8 @@ fn a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone() {
 
 /// What a client's bundle under `send-without-link = value`, or that of a session of role
 /// `whatami`, answers each write its link failed, in turn: a put outside a window, a flush and a
-/// stop of a window that holds one, an interest asked once and one that stands.
+/// stop of a window that holds one, an interest asked once and one that stands. And the ids of the
+/// interests its replay then holds for the next link, none in a build that keeps no replay.
 #[cfg(all(
     feature = "codec-push",
     feature = "transport-batching",
@@ -1424,7 +1425,10 @@ fn a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone() {
 fn failed_writes(
     whatami: WhatAmI,
     value: crate::policy::SendWithoutLink,
-) -> [Result<(), crate::send_wire_error::SendWireError>; 5] {
+) -> (
+    [Result<(), crate::send_wire_error::SendWireError>; 5],
+    vec::Vec<u64>,
+) {
     let link = Arc::new(CountingLink::default());
     let mut params = params();
     params.whatami = whatami;
@@ -1453,15 +1457,25 @@ fn failed_writes(
     let asked = actions.send_interest_liveliness_get(1, 0, Some("a/b"));
     let stood = actions.send_interest_liveliness_subscriber(2, false, 0, Some("a/b"));
     let put = actions.send_push_literal("a/b", b"x", true);
-    [put, flushed, stopped, asked, stood]
+    let replayed = actions
+        .declaration_cache_snapshot()
+        .iter()
+        .filter_map(crate::reconnect::CachedDeclaration::interest_id)
+        .collect();
+    ([put, flushed, stopped, asked, stood], replayed)
 }
 
 /// A client under `refuse` answers each write its link failed whose caller waits for the answer,
-/// the link left open by the failure: a put, a flush, the end of a window and an interest asked
-/// once. An interest that stands is kept for the link that comes next, and answers as sent. The
-/// CONTROLS are the same writes of a client under `accept` and of a peer, which answer as sent.
-/// Turned red by a failure read off the link's gate, which stays open here, by one that is
-/// swallowed, or by one answered outside a client under `refuse`.
+/// the link left open by the failure: a put, a flush, the end of a window, an interest asked once
+/// and one that stands. Neither interest is kept for the link that comes next, so the peer of that
+/// one is asked nothing the caller was told failed: zenoh-pico answers a liveliness subscriber's
+/// failed Interest so and lets go of the subscriber (`vendor/zenoh-pico/src/net/liveliness.c` @
+/// `res = _Z_ERR_TRANSPORT_TX_FAILED;`), and keeps for its reconnect what was sent alone
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_cache_declaration(zn, n_msg);`). The
+/// CONTROLS are the same writes of a client under `accept` and of a peer, which answer as sent
+/// and keep both interests. Turned red by a failure read off the link's gate, which stays open
+/// here, by one that is swallowed, by one answered outside a client under `refuse`, or by a
+/// refused interest its replay keeps (`SessionLinkActions::record_and_send`).
 #[cfg(all(
     feature = "codec-push",
     feature = "transport-batching",
@@ -1475,15 +1489,20 @@ fn a_client_answers_each_write_its_link_failed() {
     let failed = Err(SendWireError::TransportUnavailable);
     assert_eq!(
         failed_writes(WhatAmI::Client, SendWithoutLink::Refuse),
-        [failed, failed, failed, failed, Ok(())]
+        ([failed; 5], vec![])
     );
+    let kept = if cfg!(feature = "session-reconnect") {
+        vec![1, 2]
+    } else {
+        vec![]
+    };
     for (whatami, value) in [
         (WhatAmI::Client, SendWithoutLink::Accept),
         (WhatAmI::Peer, SendWithoutLink::Refuse),
     ] {
         assert_eq!(
             failed_writes(whatami, value),
-            [Ok(()); 5],
+            ([Ok(()); 5], kept.clone()),
             "CONTROL: {whatami:?} under {value:?}"
         );
     }
@@ -16203,22 +16222,25 @@ mod group_tx_tests {
         );
     }
 
-    /// Under zenoh's profile a droppable message behind another sender asks the link for room
+    /// Under a profile that waits for room, zenoh's or one that tells its sender of the drop, a
+    /// droppable message behind another sender asks the link for room
     /// within its own wait and is a congestion drop when there is none, while a message sent at
     /// once is still dropped at once. Turned red by a send that ignores the profile, or an at-once
     /// send that waits.
     #[cfg(feature = "tx-held-wait")]
     #[test]
     fn behind_a_holder_zenohs_profile_waits_for_room_within_the_messages_wait() {
-        let (group, link) = fillable_group(HeldDrop::WaitForRoom);
-        let (waited, at_once) = sent_behind_a_holder(&group, &link);
-        assert!(matches!(waited, Some(PushOutcome::Congested)));
-        assert!(matches!(at_once, Some(PushOutcome::Held)));
-        let conf = waits();
-        assert_eq!(
-            *link.asked.lock().expect("no test thread panicked"),
-            [conf.wait_before_close_us, conf.wait_before_drop_us]
-        );
+        for held_drop in [HeldDrop::WaitForRoom, HeldDrop::WaitThenTell] {
+            let (group, link) = fillable_group(held_drop);
+            let (waited, at_once) = sent_behind_a_holder(&group, &link);
+            assert!(matches!(waited, Some(PushOutcome::Congested)));
+            assert!(matches!(at_once, Some(PushOutcome::Held)));
+            let conf = waits();
+            assert_eq!(
+                *link.asked.lock().expect("no test thread panicked"),
+                [conf.wait_before_close_us, conf.wait_before_drop_us]
+            );
+        }
     }
 }
 
@@ -16757,9 +16779,21 @@ mod room_ask {
     }
 
     /// A session whose sends end in their call, expiring as `keeps` says
-    /// (`tx-expiry-keeps-session`), over a link whose stream takes nothing.
+    /// (`tx-expiry-keeps-session`), under pico's queue, which tells a drop and sends an answer as a
+    /// message that may not be dropped, over a link whose stream takes nothing.
     fn untaken(
         keeps: bool,
+    ) -> (
+        Arc<RoomLink>,
+        Arc<SessionLinkActions<PlainRuntime<true>, StillClock>>,
+    ) {
+        untaken_under(keeps, crate::session_init_params::HeldDrop::WaitThenTell)
+    }
+
+    /// [`untaken`] whose queue answers a drop as `held_drop` says.
+    fn untaken_under(
+        keeps: bool,
+        held_drop: crate::session_init_params::HeldDrop,
     ) -> (
         Arc<RoomLink>,
         Arc<SessionLinkActions<PlainRuntime<true>, StillClock>>,
@@ -16767,6 +16801,8 @@ mod room_ask {
         let link = RoomLink::new(true);
         let mut params = params();
         params.tx_queue.expiry_keeps_session = keeps;
+        params.tx_queue.held_drop = held_drop;
+        params.tx_queue.answers_block = true;
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
         let actions = SessionLinkActions::<PlainRuntime<true>, StillClock>::new_generic(
             sink, params, StillClock,
@@ -16777,17 +16813,55 @@ mod room_ask {
         (link, actions)
     }
 
-    /// A put whose frame its link's stream took no byte of for the link's whole wait costs what one
-    /// its link had no room for costs, as the expiry policy says. Kept, the message is dropped and
+    /// A put that may be dropped, whose frame its link's stream took no byte of for the link's whole
+    /// wait, is a drop and no expiry: under either expiry policy no close is ordered, one drop is
+    /// counted, its sender is told where the queue tells one, and the next put leaves on the number
+    /// after it. CONTROL: the put was handed over. Turned red by such a put settled as a blocking
+    /// one's expiry (`SessionLinkActions::settle_lost`), which closes the session or answers
+    /// `Expired`.
+    #[test]
+    fn a_droppable_put_its_stream_took_nothing_of_is_dropped_and_closes_nothing() {
+        use crate::session_init_params::HeldDrop;
+        for keeps in [true, false] {
+            for (held_drop, dropped) in [
+                (HeldDrop::WaitForRoom, Ok(())),
+                (HeldDrop::WaitThenTell, Err(SendWireError::HeldConduit)),
+            ] {
+                let (link, actions) = untaken_under(keeps, held_drop);
+                let put = || actions.send_plain_put_qos(key(), &[0x5a; 8], None, SEND);
+                assert_eq!(put(), Some(dropped), "keeps: {keeps}, {held_drop:?}");
+                assert_eq!(link.let_go.load(Ordering::SeqCst), 1, "CONTROL");
+                assert!(!actions.congestion_close_ordered(), "keeps: {keeps}");
+                assert!(!actions.take_room_refused(), "nothing is handed back");
+                #[cfg(feature = "transport-stats")]
+                assert_eq!(actions.stats_report().tx.n_dropped, 1, "{held_drop:?}");
+                link.untaken.store(false, Ordering::SeqCst);
+                assert_eq!(put(), Some(Ok(())));
+                let sent = link.sent();
+                assert_eq!(sent.len(), 1, "the put behind it left");
+                // The second byte of a frame is its SN while it is below 128.
+                assert_eq!(sent[0][1], 1, "on the number after the dropped frame's");
+            }
+        }
+    }
+
+    /// A blocking put whose frame its link's stream took no byte of for the link's whole wait costs
+    /// what one its link had no room for costs, as the expiry policy says. Kept, the message is dropped and
     /// its sender told, no close is ordered, and the next put leaves; its number is the one after
     /// the dropped frame's, which is spent as zenoh-pico's is. Not kept, a close for congestion is
     /// ordered. CONTROL: the put was handed over. Turned red by a put answered sent under the
     /// policy that tells its sender, by a close it did not ask for, or by a number used twice.
+    #[cfg(feature = "pubsub-qos")]
     #[test]
     fn a_put_its_stream_took_nothing_of_is_settled_by_the_expiry_policy() {
+        let block = crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::Block,
+            false,
+        );
         for keeps in [true, false] {
             let (link, actions) = untaken(keeps);
-            let put = || actions.send_plain_put_qos(key(), &[0x5a; 8], None, SEND);
+            let put = || actions.send_plain_put_qos(key(), &[0x5a; 8], Some(block), SEND);
             let answer = put();
             assert_eq!(link.let_go.load(Ordering::SeqCst), 1, "CONTROL");
             assert_eq!(actions.congestion_close_ordered(), !keeps);
@@ -16900,7 +16974,7 @@ mod room_ask {
     fn a_chain_ends_at_the_fragment_its_stream_took_nothing_of() {
         let (link, actions) = untaken(true);
         let put = || actions.send_plain_put_qos(key(), &[0x5a; 3000], None, SEND);
-        assert_eq!(put(), Some(Err(SendWireError::Expired)));
+        assert_eq!(put(), Some(Err(SendWireError::HeldConduit)));
         assert_eq!(link.let_go.load(Ordering::SeqCst), 1);
         assert!(link.sent().is_empty());
         link.untaken.store(false, Ordering::SeqCst);
@@ -17044,6 +17118,40 @@ mod room_ask {
             !actions.take_room_refused(),
             "a drop is no refusal to send again"
         );
+    }
+
+    /// A droppable put its link has no room for is told to its caller where the session's queue
+    /// tells a drop (`HeldDrop::tells`) and answered `Ok` where it does not, after its whole wait
+    /// and, its wait spent, at once: nothing left, nothing closed, and one drop counted either way.
+    /// Turned red by a drop for want of room answered `Ok` under every queue.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_put_dropped_for_want_of_room_is_told_where_its_queue_tells() {
+        use crate::session_init_params::HeldDrop;
+        let told = Err(SendWireError::HeldConduit);
+        for (held_drop, answer) in [
+            (HeldDrop::WaitForRoom, Ok(())),
+            (HeldDrop::WaitThenTell, told),
+            (HeldDrop::DropAtOnce, told),
+        ] {
+            for ask in [RoomAsk::Waits, RoomAsk::Spent] {
+                let link = RoomLink::new(false);
+                let mut params = params();
+                params.tx_queue.held_drop = held_drop;
+                let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+                let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+                    sink, params, StillClock,
+                )
+                .expect("the heap has room");
+                actions.enter_established();
+                actions.set_room_ask(ask);
+                assert_eq!(put(&actions, 8), Some(answer), "{held_drop:?}");
+                assert!(link.sent().is_empty(), "nothing left");
+                assert!(!actions.congestion_close_ordered(), "nothing closed");
+                #[cfg(feature = "transport-stats")]
+                assert_eq!(actions.stats_report().tx.n_dropped, 1, "{held_drop:?}");
+            }
+        }
     }
 
     /// A reply and a Final their link has no room for, on a session that waits, each written with the
