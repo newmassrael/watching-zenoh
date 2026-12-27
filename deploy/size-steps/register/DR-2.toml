@@ -7,7 +7,7 @@ change = "If870d574d469618df1e58eb74be4e92c1f6805ef"
 families = ["open-close"]
 cases = ["*"]
 owner = "st-rx"
-# Judged on the L1 lines of a first session's prepare under a profile: about 20 less, estimated. The
+# Judged on the code lines a first session's open under a profile touches: 17 less, estimated. The
 # code of the four lookups goes and the tables of places grow, both estimated.
 estimate = [-700, 500]
 deletes = [
