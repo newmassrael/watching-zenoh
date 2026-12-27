@@ -1041,6 +1041,12 @@ pub(crate) struct PicoSessionHandle {
 
 impl PicoSessionHandle {
     /// The code `z_open` answers with where the engine refused the session's links for `refused`.
+    #[cfg(any(
+        feature = "session-state",
+        feature = "open-declared",
+        feature = "session-step",
+        not(feature = "multi-thread")
+    ))]
     pub(crate) fn open_refusal(&self, refused: &wz_capi_coop::OpenError) -> ZResult {
         walk_answer(self.passed_over, coop_open_refusal(refused))
     }
@@ -1048,6 +1054,7 @@ impl PicoSessionHandle {
     /// The code a call that steps the session answers with where it finds the session closed: what
     /// `z_open` would have answered, where the open returned before the links
     /// (`link-activation` `at-first-run`) and they did not come up; `closed` for any other close.
+    #[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
     #[cold]
     pub(crate) fn closed_code(&self, closed: ZResult) -> ZResult {
         self.drive
