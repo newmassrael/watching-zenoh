@@ -69,7 +69,7 @@
 //!
 //! ## Harness shape
 //!
-//! Mirrors `wz_router_hat_pico_interop.rs` (ephemeral-port router-hat, retried
+//! Mirrors `wz_router_hat_pico_interop.rs` (ephemeral-port router-hat,
 //! pico client, router-side `learned a client sub` BARRIER before the publisher
 //! spawns, graceful router terminate for the latched witnesses). The deltas are
 //! `z_sub_attachment` instead of `z_sub`, a publisher that sets NO timestamp, and

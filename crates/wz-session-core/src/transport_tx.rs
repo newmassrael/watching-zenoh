@@ -2995,7 +2995,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     }
 }
 
-#[cfg(wz_data_send)]
+#[cfg(all(feature = "session-unicast", wz_data_send))]
 impl<R: SessionRuntime> TxRoute<'_, R> {
     /// Send the batch a push left filled on `priority`'s conduit for its sender to send
     /// ([`PushOn::behind`]), whose message its body lays out as `rides` says: the push's answer.
