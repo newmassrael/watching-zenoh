@@ -250,26 +250,22 @@ impl MulticastParams {
     pub fn keep_alive(&self) -> Option<crate::session_init_params::KeepAliveConf> {
         match self.join_rule() {
             GroupJoinRule::Zenoh => None,
-            GroupJoinRule::Pico => Some(crate::session_init_params::KeepAliveConf::pico(
+            GroupJoinRule::Pico => Some(crate::session_init_params::KeepAliveConf::new(
                 u32::try_from(self.limits.pico_keepalives_per_lease()).unwrap_or(u32::MAX),
             )),
         }
     }
 
     /// [`Self::keep_alive`] of a group whose endpoint states how many keepalives it sends in a
-    /// lease (`link-times`), `per_lease`: that many in the lease its preset divides, the
-    /// group's own where its preset sends none.
+    /// lease (`link-times`), `per_lease`: that many, though its preset sends none.
     #[cfg(all(feature = "link-times", feature = "transport-keepalive"))]
     pub fn keep_alive_of(
         &self,
         per_lease: Option<u32>,
     ) -> Option<crate::session_init_params::KeepAliveConf> {
-        use crate::session_init_params::KeepAliveConf;
-        match (per_lease, self.join_rule()) {
-            (None, _) => self.keep_alive(),
-            (Some(per_lease), GroupJoinRule::Zenoh) => Some(KeepAliveConf::zenoh(per_lease)),
-            (Some(per_lease), GroupJoinRule::Pico) => Some(KeepAliveConf::pico(per_lease)),
-        }
+        per_lease
+            .map(crate::session_init_params::KeepAliveConf::new)
+            .or_else(|| self.keep_alive())
     }
 
     /// What a batch of a compressing group gives to its `BatchHeader`: counted inside the

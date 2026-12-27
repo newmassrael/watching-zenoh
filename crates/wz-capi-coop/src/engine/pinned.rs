@@ -267,7 +267,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// nobody, and in a session told of keys a row that hears the key alive through another of its
     /// holders is passed over. A session with a router
     /// counts its own tokens with the router's instead (`Self::counts_own_token`).
+    // Out of line: the declaration of every kind and the undeclaration each inlined its walk.
     #[cfg(feature = "liveliness-to-self")]
+    #[inline(never)]
     pub(super) fn hand_own_token(&self, kind: LivelinessSampleKind, key: &str, token: OwnToken) {
         let sample = LivelinessSample {
             kind,
@@ -393,8 +395,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Make `call`, begun on a matching listener's row by the hold that declared it, with that hold let
-    /// go of and the status it is told, `matching`; then the calls of the listeners owed a status by
-    /// what moved meanwhile, as after each call of a verdict's walk ([`Self::call_pinned`]).
+    /// go of and the status it is told, `matching`; then the calls of the other listeners that hold
+    /// left owed (`more`), and what the listener is owed by a move while its call ran, as after each
+    /// call of a verdict's walk ([`Self::call_pinned`]).
     #[inline(always)]
     pub(super) fn call_listener(
         &self,
@@ -402,13 +405,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wz_session_core::session_tables::SubscriberCallback<CoopRows<Abi>>,
         >,
         matching: bool,
+        more: bool,
     ) {
         let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
         let kept = calls.put(call).is_ok();
         debug_assert!(kept, "an empty room holds a call");
         self.call_pinned(
             &mut calls,
-            FirstPin::Made(false),
+            FirstPin::Made(!more),
             &mut Walk::Verdict(matching),
             false,
         );
@@ -437,10 +441,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Walk::History(history) => return self.pin_history(held, history, calls),
             #[cfg(feature = "queryable")]
             Walk::Query(query, _) => PinReach::Query(query),
-            Walk::Verdict(matching) => PinReach::Verdict {
-                now: matching,
-                taken: false,
-            },
+            Walk::Verdict(matching) => {
+                #[cfg(test)]
+                self.takes.verdict_pins.fetch_add(1, Ordering::Relaxed);
+                PinReach::Verdict {
+                    now: matching,
+                    taken: false,
+                    more: false,
+                }
+            }
         };
         // One pin for every record, so the one body begins every kind's call. A query's takes no
         // hold of its Final: the query arrived, or it would not be walked, and its arrival holds the
@@ -463,7 +472,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// not the session closed meanwhile, and an undeclared one nothing (`run_peer_queryable`).
     /// `first` is that pin, made by the caller or left to this body under the caller's hold; one
     /// that did not reach the table's end is taken up again where it stopped, by `walk`
-    /// ([`Self::pin_walk`]).
+    /// ([`Self::pin_walk`]), and so is the walk of a verdict that moved while its listener's call
+    /// ran ([`CallEnd::Again`]).
     ///
     /// A call stays in the room while it is made, so a panic that unwinds out of one leaves every
     /// call begun and not ended where `CallsLeft` ends it.
@@ -518,7 +528,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             _ => None,
         };
         // A read a callback makes reads nothing, so no record is handed out inside another's call.
-        self.deliveries.hand(|| {
+        self.deliveries.within(|| {
             let mut left = CallsLeft {
                 session: self,
                 calls,
@@ -595,7 +605,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[allow(unreachable_patterns)]
                         _ => {}
                     }
-                    left.end_first();
+                    // Owed another call while this one ran: the walk that passed the row over
+                    // left it to this one.
+                    if left.end_first() == Some(Ended::Again) {
+                        whole = false;
+                    }
                 }
                 if whole {
                     break;
@@ -635,7 +649,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let made = match hand {
             GetHand::Reply(reply, call) => {
                 let left = GetLeft::new(self, Some(call));
-                self.deliveries.hand(|| {
+                self.deliveries.within(|| {
                     if let Some(call) = &left.call {
                         call.hand(reply);
                     }
@@ -646,7 +660,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let left = GetLeft::new(self, taken.call.take().map(GetCall::<Abi>::new));
                 if get::hands_ended::<Abi>(taken, left.call.as_ref()) {
                     self.deliveries
-                        .hand(|| get::hand_ended::<Abi>(taken, left.call.as_ref()));
+                        .within(|| get::hand_ended::<Abi>(taken, left.call.as_ref()));
                 }
                 // The callback its row left is dropped here, with no lock held.
                 drop(taken.callback.take());
@@ -717,19 +731,27 @@ struct CallsLeft<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, A
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     CallsLeft<'_, L, C, Abi>
 {
-    /// End the first call of the room by the one end every kind's call shares: whether it held one.
-    /// A row undeclared while the call ran is let go of as its last call ends.
+    /// End the first call of the room by the one end every kind's call shares: `None` where it held
+    /// none. A row undeclared while the call ran is let go of as its last call ends.
     #[inline(always)]
-    fn end_first(&mut self) -> bool {
-        let Some(call) = self.calls.take() else {
-            return false;
-        };
+    fn end_first(&mut self) -> Option<Ended> {
+        let call = self.calls.take()?;
         // SAFETY: the call was begun on its row by the pin and is ended once, as it leaves the
         // room, with no lock held.
         let end = unsafe { super::finish(call) };
+        let again = matches!(end, CallEnd::Again);
         self.session.entity_call_ended(end);
-        true
+        Some(if again { Ended::Again } else { Ended::Done })
     }
+}
+
+/// What the end of a room's call leaves its maker ([`CallsLeft::end_first`]).
+#[derive(PartialEq, Eq)]
+enum Ended {
+    /// Nothing.
+    Done,
+    /// A walk for what the row was found owed while the call ran ([`CallEnd::Again`]).
+    Again,
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Drop
@@ -738,7 +760,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cold]
     #[inline(never)]
     fn drop(&mut self) {
-        while self.end_first() {}
+        while self.end_first().is_some() {}
     }
 }
 

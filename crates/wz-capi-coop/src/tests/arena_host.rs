@@ -391,7 +391,7 @@ mod resident {
             policy,
             OpenKeyIds::none(),
             crate::arena::OpenStorage {
-                memory,
+                memory: AnyMemory::of(memory),
                 plan: crate::arena::PlanFrom::config(),
             },
         )
@@ -624,6 +624,7 @@ mod resident {
         use super::super::super::LOOPBACK;
         use super::super::super::{client_config, config_zid, host_links, open_with, Engine};
         use super::{host_plan, listening_under, pico_preset_limits, print_resident, Recorded};
+        use crate::arena::AnyMemory;
         use crate::{CoopConfig, OpenKeyIds};
 
         /// Fresh pages said zero, kept apart from the other records' so this one reads the
@@ -906,7 +907,7 @@ mod resident {
                 policy,
                 OpenKeyIds::none(),
                 crate::arena::OpenStorage {
-                    memory,
+                    memory: AnyMemory::of(memory),
                     plan: crate::arena::PlanFrom::config(),
                 },
             )

@@ -933,7 +933,6 @@ mod tests {
         }
         zenoh_rule!(JoinSnResolution, Own, Default);
         zenoh_rule!(OpenInitialSn, Zero, ZidHash);
-        zenoh_rule!(LinkLease, DiallerAdopts, Peers);
         zenoh_rule!(Droppable, CongestionControl, BestEffortOrDrop);
         zenoh_rule!(FragmentFirstAfterGap, Restart, Drop);
         zenoh_rule!(ReplyErrQos, DataBlock, Query);
@@ -1138,20 +1137,6 @@ mod tests {
             original_default("lookup-after-loss", Original::ZenohC),
             Some("off")
         );
-        // zenoh-pico lets a get's held replies go unread when its deadline passes; zenoh hands
-        // them before the timeout, and zenoh-c's get is zenoh's.
-        assert_eq!(
-            original_default("held-replies-at-deadline", Original::ZenohPico),
-            None
-        );
-        assert_eq!(
-            original_default("held-replies-at-deadline", Original::Zenoh),
-            Some("deliver")
-        );
-        assert_eq!(
-            original_default("held-replies-at-deadline", Original::ZenohC),
-            Some("deliver")
-        );
         // zenoh-pico sends a key's declaration whenever its program declares the key; zenoh counts
         // one more holder and sends nothing, and zenoh-c's declaration is zenoh's.
         assert_eq!(
@@ -1203,17 +1188,6 @@ mod tests {
         assert_eq!(
             original_default("join-sn-resolution", Original::ZenohC),
             Some("default")
-        );
-        // zenoh-pico's dialler adopts the smaller lease and its acceptor keeps its own; zenoh holds
-        // each peer for the lease it advertised, and zenoh-c's links are zenoh's.
-        assert_eq!(original_default("link-lease", Original::ZenohPico), None);
-        assert_eq!(
-            original_default("link-lease", Original::Zenoh),
-            Some("peers")
-        );
-        assert_eq!(
-            original_default("link-lease", Original::ZenohC),
-            Some("peers")
         );
         // zenoh-pico drops by the congestion control alone; zenoh a best-effort message too, and
         // zenoh-c sends through zenoh's queue.
@@ -1597,13 +1571,6 @@ mod tests {
                     Droppable::CongestionControl
                 );
             }
-            if !LinkLease::STATED && !LinkLease::own_allowance_stated(pico) {
-                assert!(LinkLease::DOMAIN.contains(LinkLease::DiallerAdopts));
-                assert_eq!(
-                    SessionPolicy::of_original(pico).link_lease(),
-                    LinkLease::DiallerAdopts
-                );
-            }
             if !OpenInitialSn::STATED && !OpenInitialSn::own_allowance_stated(pico) {
                 assert!(OpenInitialSn::DOMAIN.contains(OpenInitialSn::Zero));
                 assert_eq!(
@@ -1710,17 +1677,6 @@ mod tests {
                 "the build default, served alone: {served:?}"
             );
             assert_eq!(defaults.lease_expiry(), opens);
-        }
-        if unstated(
-            HeldRepliesAtDeadline::STATED,
-            HeldRepliesAtDeadline::own_allowance_stated,
-        ) {
-            let opens = if served.is_some() {
-                HeldRepliesAtDeadline::Deliver
-            } else {
-                HeldRepliesAtDeadline::Discard
-            };
-            assert_eq!(defaults.held_replies_at_deadline(), opens);
         }
         if unstated(
             ConsolidationTie::STATED,
@@ -1877,7 +1833,6 @@ mod tests {
         pico!(LivelinessInterestQos, LivelinessInterestQos::Omit);
         pico!(JoinSnResolution, JoinSnResolution::Own);
         pico!(OpenInitialSn, OpenInitialSn::Zero);
-        pico!(LinkLease, LinkLease::DiallerAdopts);
         pico!(Droppable, Droppable::CongestionControl);
         pico!(InitialPushRemote, InitialPushRemote::AnyRole);
         pico!(TcpKeepalive, TcpKeepalive::On);
@@ -1897,7 +1852,6 @@ mod tests {
         if cfg!(feature = "original-zenoh") || cfg!(feature = "original-zenoh-c") {
             return;
         }
-        pico!(HeldRepliesAtDeadline, HeldRepliesAtDeadline::Discard);
         pico!(ConsolidationTie, ConsolidationTie::First);
         pico!(RetractionNaming, RetractionNaming::Declared);
         pico!(EntityKeyDeclaration, EntityKeyDeclaration::ZenohPico);

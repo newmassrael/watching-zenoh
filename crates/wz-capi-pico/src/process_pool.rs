@@ -47,7 +47,7 @@
 //! the region is one past the counts a program reserved through the doors. The build's counts
 //! are `HELD_SESSIONS` sessions, each holding as many entities as the session limits the library
 //! opens under admit within the build's values (for the gets it holds
-//! pending `MAX_PENDING_QUERIES` and `MAX_PENDING_LIVELINESS_GETS`),
+//! pending `MAX_PENDING_QUERIES`),
 //! `HELD_SAMPLES`,
 //! `HELD_REPLIES`, `HELD_QUERIES` and `HELD_ENCODINGS` of the values it holds, `HELD_CONFIGS`
 //! configs, `HELD_HELLOS` kept hellos, and an arena of `HELD_PAYLOAD_BYTES` bytes. An open's
@@ -195,10 +195,9 @@ pub(crate) struct Counts {
     pub(crate) payload_bytes: usize,
     /// Owned encodings, each with room for a schema of `MAX_ENCODING_SCHEMA_BYTES`.
     pub(crate) encodings: usize,
-    /// Gets each session holds pending, its queriers' and its advanced subscribers' among them.
+    /// Gets each session holds pending, its queriers', its advanced subscribers' and its liveliness
+    /// gets among them.
     pub(crate) gets: usize,
-    /// Liveliness gets each session holds pending.
-    pub(crate) liveliness_gets: usize,
     /// Advanced publishers of each session.
     pub(crate) advanced_publishers: usize,
     /// Advanced subscribers of each session, owned and background.
@@ -223,7 +222,6 @@ impl Counts {
         payload_bytes: 0,
         encodings: 0,
         gets: 0,
-        liveliness_gets: 0,
         advanced_publishers: 0,
         advanced_subscribers: 0,
         #[cfg(feature = "object-pool")]
@@ -436,7 +434,6 @@ pub(crate) enum Unplanned {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Bounds {
     gets: Option<usize>,
-    liveliness_gets: Option<usize>,
     advanced_publishers: Option<usize>,
     advanced_subscribers: Option<usize>,
 }
@@ -451,9 +448,6 @@ impl Bounds {
     pub(crate) fn of(limits: &SessionLimits) -> Self {
         Self {
             gets: each::<{ caps::MAX_PENDING_QUERIES }>(limits.max_pending_queries()),
-            liveliness_gets: each::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
-                limits.max_pending_liveliness_gets(),
-            ),
             advanced_publishers: each::<{ caps::MAX_ADVANCED_PUBLISHERS }>(
                 limits.max_advanced_publishers(),
             ),
@@ -523,12 +517,6 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
         stated.gets,
         bounds.gets,
     ));
-    let liveliness_gets = planned!(bounded(
-        cfg!(feature = "liveliness-get"),
-        sessions,
-        stated.liveliness_gets,
-        bounds.liveliness_gets,
-    ));
     Ok(Counts {
         sessions,
         samples: stated.samples,
@@ -543,7 +531,6 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
         payload_bytes: stated.payload_bytes,
         encodings: stated.encodings,
         gets,
-        liveliness_gets,
         advanced_publishers: planned!(bounded(
             cfg!(feature = "advanced"),
             sessions,
@@ -559,10 +546,7 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
         #[cfg(feature = "object-pool")]
         cancellation_tokens: Some(match stated.cancellation_tokens {
             Some(tokens) => tokens,
-            None => match gets.checked_add(liveliness_gets) {
-                Some(tokens) => tokens,
-                None => return Err(Unplanned::TooLarge),
-            },
+            None => gets,
         }),
     })
 }
@@ -704,12 +688,7 @@ const _: () = assert!(
 /// (`wz_capi_port::cancellation::TOKEN_PLACES`); none in a build without the token doors.
 #[cfg(feature = "object-pool")]
 const BUILT_TOKENS: usize = if cfg!(feature = "query") {
-    let liveliness_gets = if cfg!(feature = "liveliness-get") {
-        caps::MAX_PENDING_LIVELINESS_GETS
-    } else {
-        0
-    };
-    caps::HELD_SESSIONS.saturating_mul(caps::MAX_PENDING_QUERIES.saturating_add(liveliness_gets))
+    caps::HELD_SESSIONS.saturating_mul(caps::MAX_PENDING_QUERIES)
 } else {
     0
 };
@@ -1923,7 +1902,7 @@ impl Reserved {
     }
 
     /// The pools of the context held, or `None`.
-    #[cfg(any(test, feature = "object-pool"))]
+    #[cfg(any(test, feature = "object-pool", feature = "config-document"))]
     fn pools(&self) -> Option<&Pools> {
         let context = self.context?;
         // SAFETY: a context held is laid and lives until it is taken from here, and is reached
@@ -2258,9 +2237,6 @@ const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplan
     let Held([samples, replies, queries, encodings, hellos, payload_bytes]) = *held;
     let bounds = Bounds {
         gets: each::<{ caps::MAX_PENDING_QUERIES }>(limits.max_pending_queries()),
-        liveliness_gets: each::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
-            limits.max_pending_liveliness_gets(),
-        ),
         advanced_publishers: each::<{ caps::MAX_ADVANCED_PUBLISHERS }>(
             limits.max_advanced_publishers(),
         ),
@@ -2280,7 +2256,6 @@ const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplan
         encodings,
         // At the bound of their limits.
         gets: 0,
-        liveliness_gets: 0,
         advanced_publishers: 0,
         advanced_subscribers: 0,
         // The build's, whatever the limits: no limit a session opens under sizes a pool.
@@ -2677,7 +2652,6 @@ impl Counts {
             payload_bytes,
             encodings,
             gets,
-            liveliness_gets,
             advanced_publishers,
             advanced_subscribers,
             #[cfg(feature = "object-pool")]
@@ -2694,7 +2668,6 @@ impl Counts {
             payload_bytes: each(payload_bytes),
             encodings: each(encodings),
             gets: each(gets),
-            liveliness_gets: each(liveliness_gets),
             advanced_publishers: each(advanced_publishers),
             advanced_subscribers: each(advanced_subscribers),
             #[cfg(feature = "object-pool")]
@@ -3197,7 +3170,6 @@ mod tests {
             payload_bytes: 14,
             encodings: 17,
             gets: 18,
-            liveliness_gets: 19,
             advanced_publishers: 23,
             advanced_subscribers: 24,
             #[cfg(feature = "object-pool")]
@@ -3215,7 +3187,6 @@ mod tests {
                 payload_bytes: 42,
                 encodings: 51,
                 gets: 54,
-                liveliness_gets: 57,
                 advanced_publishers: 69,
                 advanced_subscribers: 72,
                 #[cfg(feature = "object-pool")]
@@ -3320,14 +3291,12 @@ mod tests {
 
     const BOUNDED: Bounds = Bounds {
         gets: Some(8),
-        liveliness_gets: Some(9),
         advanced_publishers: Some(10),
         advanced_subscribers: Some(11),
     };
 
     const UNBOUNDED: Bounds = Bounds {
         gets: None,
-        liveliness_gets: None,
         advanced_publishers: None,
         advanced_subscribers: None,
     };
@@ -3382,27 +3351,15 @@ mod tests {
     fn an_entity_count_is_held_to_the_bound_of_its_limit_per_session() {
         let stated = Counts {
             sessions: 2,
-            gets: 2,
-            liveliness_gets: 12,
             ..counts()
         };
-        let objects = resolve(&stated, &BOUNDED).expect("every count is bounded");
-        assert_eq!(objects.sessions, 2);
-        if cfg!(feature = "liveliness-get") {
-            assert_eq!(
-                objects.liveliness_gets, 18,
-                "twelve held to the bound, nine, per session"
-            );
-        } else {
-            assert_eq!(
-                objects.liveliness_gets, 0,
-                "a build that asks nothing holds none"
-            );
-        }
-        if cfg!(feature = "query") {
-            assert_eq!(objects.gets, 4, "two under the bound, per session");
-        } else {
-            assert_eq!(objects.gets, 0, "a build that asks nothing holds none");
+        for (gets, held) in [(0, 16), (2, 4), (12, 16)] {
+            let objects =
+                resolve(&Counts { gets, ..stated }, &BOUNDED).expect("every count is bounded");
+            assert_eq!(objects.sessions, 2);
+            // A build that asks nothing holds none.
+            let held = if cfg!(feature = "query") { held } else { 0 };
+            assert_eq!(objects.gets, held, "{gets} stated, eight the bound");
         }
     }
 
@@ -3417,15 +3374,11 @@ mod tests {
         let unstated = Counts {
             sessions: 2,
             gets: 2,
-            liveliness_gets: 12,
             cancellation_tokens: None,
             ..counts()
         };
         let objects = resolve(&unstated, &BOUNDED).expect("every count is bounded");
-        assert_eq!(
-            objects.cancellation_tokens,
-            Some(objects.gets + objects.liveliness_gets)
-        );
+        assert_eq!(objects.cancellation_tokens, Some(objects.gets));
         for stated in [0, 5] {
             let objects = resolve(
                 &Counts {
@@ -3470,7 +3423,6 @@ mod tests {
             payload_bytes: 11,
             encodings: 12,
             gets: 1,
-            liveliness_gets: 1,
             advanced_publishers: 1,
             advanced_subscribers: 1,
             #[cfg(feature = "object-pool")]
@@ -4183,13 +4135,6 @@ mod tests {
         assert_eq!(
             bounds.gets,
             bound_within(limits.max_pending_queries(), caps::MAX_PENDING_QUERIES)
-        );
-        assert_eq!(
-            bounds.liveliness_gets,
-            bound_within(
-                limits.max_pending_liveliness_gets(),
-                caps::MAX_PENDING_LIVELINESS_GETS
-            )
         );
         assert_eq!(
             bounds.advanced_publishers,

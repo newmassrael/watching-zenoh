@@ -1447,15 +1447,13 @@ where
                         let now = clock.now_monotonic_ms();
                         // R311lv/R311mh — the JOIN admit / Frame admit-and-fan /
                         // KeepAlive refresh AND the reassembly-divergent tail
-                        // (FrameOutOfOrder chain abort / Fragment reassembly /
-                        // pre-Close peer-chain abort) are the shared
+                        // (Fragment reassembly / pre-Close peer-chain abort) are the shared
                         // `wz_session_core` RX dispatch SSOTs — one home for both
                         // the AP + MCU loops, so this loop owns only the IO +
                         // clock structure. A reassembly build calls the
                         // reassembly-aware variant (the Router is the loop's);
                         // a non-reassembly build calls the bare classify and acts
-                        // only on Close (FrameOutOfOrder / Fragment are no-ops
-                        // without a Router).
+                        // only on Close (a Fragment is a no-op without a Router).
                         //
                         // The datagram is made shareable ONCE, before anything is
                         // decoded out of it: a data frame's payload and the messages
@@ -4712,10 +4710,11 @@ mod tests {
     async fn a_lease_expiry_reports_the_departing_peer_as_inferred() {
         let peer_b = [0x01, 0x02, 0x03, 0x04];
         // Nothing but the JOIN: the peer goes silent immediately, so only the
-        // sweep can end it. A 1 ms config cap bounds the hold window whatever
-        // the JOIN advertised (`min(advertised, cap)`).
-        let mut link = FakeDriver::link_with([(join0(&params(&peer_b)), src(2))]);
-        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(1));
+        // sweep can end it, a lease of the 1 ms the JOIN advertised after it.
+        let mut brief = params(&peer_b);
+        brief.lease_ms = 1;
+        let mut link = FakeDriver::link_with([(join0(&brief), src(2))]);
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         let clock = TokioTime::new();
         let (seen, sink) = departure_sink();
 
@@ -6773,57 +6772,6 @@ mod tests {
                 fired.load(Ordering::SeqCst),
                 0,
                 "unattributed chain must drop"
-            );
-        }
-
-        /// An out-of-order FRAME between two fragments clears the open
-        /// chain (pico clears the channel dbuf on a frame SN-gate reject),
-        /// so the chain's tail can no longer complete it.
-        #[tokio::test]
-        async fn drive_loop_frame_ooo_aborts_open_chain() {
-            let peer_b = [0x01, 0x02, 0x03, 0x04];
-            let join = join0(&params(&peer_b)); // next_sn_reliable = 0
-            let batch = push_batch_bytes("demo/mc", b"never-delivered");
-            let (head, tail) = batch.split_at(batch.len() / 2);
-            // A stale whole frame (replaying SN 0, which the first fragment
-            // already consumed) — rejected by the frame gate, clearing the
-            // chain head staged at SN 0.
-            let stale_frame = encode_frame_with_push(
-                0,
-                build_push_literal("demo/mc", b"stale").expect("push fixture"),
-                true,
-            );
-
-            let mut link = FakeDriver::link_with([
-                (join, src(2)),
-                (fragment_dgram(0, true, true, head), src(2)),
-                (stale_frame, src(2)),
-                (fragment_dgram(1, false, false, tail), src(2)),
-            ]);
-            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-            let clock = TokioTime::new();
-            let (mut observer, fired) = counting_observer(b"never-delivered");
-
-            drive_multicast_session(
-                &mut dispatcher,
-                MulticastDriveConfig {
-                    params: &params(&[0xAA, 0xBB, 0xCC, 0xDD]),
-                    tick_ms: 5,
-                    max_iters: Some(10),
-                },
-                &mut link,
-                &clock,
-                |event| {
-                    observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered)
-                },
-                &MulticastTxProducer::new(),
-            )
-            .await;
-
-            assert_eq!(
-                fired.load(Ordering::SeqCst),
-                0,
-                "a frame SN-gate reject must clear the channel's open chain"
             );
         }
 

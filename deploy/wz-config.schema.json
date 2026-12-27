@@ -321,18 +321,6 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
-            "link-lease": {
-              "description": "The lease a quiet peer is let go for.",
-              "enum": [
-                "dialler-adopts",
-                "peers"
-              ],
-              "default": "dialler-adopts",
-              "x-zext-scope": "session",
-              "x-zext-binding": "open",
-              "x-zext-mutability": "fixed",
-              "x-zext-wire": "visible"
-            },
             "droppable": {
               "description": "Which messages a session may drop when the link they would be sent on has no room within their wait.",
               "enum": [
@@ -1584,7 +1572,7 @@
               "x-zext-wire": "none"
             },
             "MAX_PENDING_QUERIES": {
-              "description": "The queries (gets) a session has waiting for their replies at once.",
+              "description": "The gets a session has waiting for their answers at once, queries and liveliness gets (snapshots of the tokens alive) alike.",
               "oneOf": [
                 {
                   "type": "integer",
@@ -1807,25 +1795,6 @@
             },
             "MAX_DECLARED_KEYEXPRS": {
               "description": "The key expressions a session declares to its peers at once, each held by the entities that name it and by the program's declarations.",
-              "oneOf": [
-                {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                {
-                  "const": "unbounded"
-                }
-              ],
-              "x-zext-kind": "bound",
-              "x-zext-driven": "local",
-              "x-zext-storage": "both",
-              "x-zext-scope": "session",
-              "x-zext-binding-heap": "open",
-              "x-zext-binding-fixed": "open",
-              "x-zext-wire": "none"
-            },
-            "MAX_PENDING_LIVELINESS_GETS": {
-              "description": "The liveliness gets (snapshots of the tokens alive) a session has waiting for their answer at once.",
               "oneOf": [
                 {
                   "type": "integer",

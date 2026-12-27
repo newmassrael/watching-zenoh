@@ -103,7 +103,7 @@ def read_weights(text: str) -> dict[str, int]:
 
 
 def read_members(text: str) -> list[tuple[str, str]]:
-    """`<crate> <tier>` lines, as `nondefault-features-gate.sh --list-members` prints them."""
+    """`<crate> <tier>` lines, as `nondefault-members.sh --list-members` prints them."""
     members = []
     for raw in text.splitlines():
         fields = raw.split()

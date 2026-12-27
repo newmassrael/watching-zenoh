@@ -17,10 +17,12 @@
 
 use core::ffi::c_void;
 use core::hint::cold_path;
+use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
 use wz_capi_port::{EntityRow, LetGo};
 use wz_session_core::link_restriction::{EntityLinks, RowLinks};
+use wz_session_core::placed::{ValuePlace, ValueWritten};
 use wz_session_core::policy::EntityKeyDeclaration;
 
 use crate::session_ext::EntityKeys;
@@ -74,17 +76,27 @@ impl Retraction {
 /// A listener's order of the engine, the one move typed by the kind: the moved closure adopted (null
 /// for a kind that takes none), the options read where they lie (null for pico's defaults), the
 /// session's engine, and for a background door the hold its session's close waits on, which the
-/// order's callback lets go of after the closure; or the refusal of a locality option the enum does
-/// not name (`crate::locality::FieldRefusal`), the closure let go of and nothing declared.
+/// order's callback lets go of after the closure, written where its caller keeps it until the engine
+/// takes it; or the refusal of a locality option the enum does not name
+/// (`crate::locality::FieldRefusal`), the closure let go of and nothing declared.
 ///
 /// Its callback is a valid moved closure of the kind, null for a token, and its options are null or
 /// valid options of the kind.
-pub(crate) type OrderOf = unsafe fn(
-    *mut c_void,
-    *const c_void,
-    &EngineHold,
-    Option<LetGo>,
-) -> Result<Order, crate::locality::FieldRefusal>;
+pub(crate) type OrderOf =
+    for<'o> unsafe fn(
+        *mut c_void,
+        *const c_void,
+        &EngineHold,
+        Option<LetGo>,
+        OrderPlace<'o>,
+    ) -> Result<OrderWritten<'o>, crate::locality::FieldRefusal>;
+
+/// Where a listener's order is written ([`OrderOf`]).
+pub(crate) type OrderPlace<'o> = ValuePlace<'o, Option<Order>>;
+
+/// A listener's order at its place: the engine takes it from there, and one it leaves goes as this
+/// does.
+pub(crate) type OrderWritten<'o> = ValueWritten<'o, Option<Order>>;
 
 /// A filter's ask of the engine, the one move typed by the kind: the options read where they lie
 /// (null for pico's defaults), the encoding taken from them, the session's handle and the one node
@@ -180,6 +192,32 @@ impl EntityFacts {
     /// The rule an entity of the kind declares its key by under the value `keys`.
     const fn rule_under(&self, keys: EntityKeyDeclaration) -> OwnKeyRule {
         keys.rule(self.keyed)
+    }
+
+    /// What the declaration of an entity of the kind states of its key, on a session whose
+    /// `entity-key-declaration` is `keys`: `held` the declaration the
+    /// caller's key is, `announced` whether the entity is announced on it, `owner` of the loan of its
+    /// key ([`crate::keyexpr::row_owner`]), and `needs_link` as [`declare_by`] reads it. `retracts` is
+    /// what [`Retraction::names_key`] answers for the kind.
+    #[inline(always)]
+    fn stated(
+        &self,
+        keys: EntityKeys,
+        retracts: bool,
+        held: Option<wz_capi_port::HeldDeclaration>,
+        announced: bool,
+        owner: *const (),
+        needs_link: bool,
+    ) -> KeyStated {
+        KeyStated {
+            cut: self.key_rule(keys).own,
+            held,
+            retracts,
+            announced,
+            gated: true,
+            needs_link,
+            owner,
+        }
     }
 
     /// Whether the kind is announced on the caller's key on a session whose
@@ -531,6 +569,7 @@ unsafe fn declare_entity(
     let existing = unsafe { crate::keyexpr::declared_of(keyexpr) };
     // A listener's order lies here until the engine takes it, and a refusal leaves it, let go of as
     // this call ends.
+    let mut place = MaybeUninit::uninit();
     let mut order;
     let ask = match moves {
         Moves::Listener(order_of) => {
@@ -538,7 +577,8 @@ unsafe fn declare_entity(
                 .is_null()
                 .then(|| EngineHold::into_let_go(engine.clone()));
             // SAFETY: the caller's, for the facts' kind: the closure is adopted here, once.
-            order = Some(unsafe { order_of(callback, options, engine, then) }?);
+            order =
+                unsafe { order_of(callback, options, engine, then, ValuePlace::new(&mut place)) }?;
             RowAsk::Listener(&mut order)
         }
         // SAFETY: the caller's, for the facts' kind.
@@ -604,6 +644,113 @@ unsafe fn declare_entity(
     Ok(())
 }
 
+/// Declare an entity into the session of `handle`, which its open prepared and whose engine is not
+/// made yet, as [`declare`] declares one of the same facts into an open session: the entity's row
+/// is put in the session's tables, which the engine is then made with, and no lock, link or router
+/// is met. States no set of links and no node; the set the entity's own row of the closed key set
+/// names is its set, as at every door. The closure is consumed whatever is answered, and the block
+/// written once the entity is declared.
+///
+/// # Safety
+/// The session of `handle` is prepared (`crate::session::BeforeLinks`) and nothing else reaches it;
+/// `keyexpr` is null or a live loan, `callback` a valid moved closure of the kind (null for a kind
+/// that takes none), `options` null or valid options of it, `out` a writable owned block of it.
+#[cfg(feature = "open-declared")]
+#[inline(never)]
+pub(crate) unsafe fn declare_prepared(
+    (facts, moves): (&EntityFacts, Moves),
+    handle: &PicoSessionHandle,
+    keyexpr: *const z_loaned_keyexpr_t,
+    callback: *mut c_void,
+    options: *const c_void,
+    out: *mut c_void,
+) -> Result<(), ZResult> {
+    let encoding = facts
+        .encoding_at
+        // SAFETY: the caller's: a filter's options hold their moved encoding where its facts say.
+        .and_then(|at| unsafe { moved_encoding(options, usize::from(at)) });
+    // SAFETY: the caller's.
+    let key = match unsafe { crate::keyexpr::key_of(keyexpr) } {
+        Ok(key) => key,
+        Err(code) => {
+            cold_path();
+            // SAFETY: the caller's: every closure lies as the block they share.
+            unsafe { crate::abi::closure_drop(callback.cast()) };
+            return Err(code);
+        }
+    };
+    let engine = crate::session::engine_held(handle);
+    let links = EntityLinks::ANY;
+    #[cfg(feature = "entity-link-table")]
+    let links = links.with_set(handle.ext.link_sets.entity_set(links.set(), || {
+        // SAFETY: the caller's: the handle holds the first holder of a session prepared and not
+        // made.
+        unsafe { crate::session::Engine::named_link_set_prepared(engine, facts.gated_kind()?, key) }
+    }));
+    let mut place = MaybeUninit::uninit();
+    let mut order;
+    let ask = match moves {
+        Moves::Listener(order_of) => {
+            // SAFETY: the caller's: the closure is adopted here, once.
+            order =
+                unsafe { order_of(callback, options, engine, None, ValuePlace::new(&mut place)) }?;
+            RowAsk::Listener(&mut order)
+        }
+        // SAFETY: the caller's.
+        Moves::Filter(asks) => unsafe {
+            asks(
+                options,
+                encoding.as_ref().map(OwnedEncoding::view),
+                handle,
+                None,
+            )
+        }?,
+        #[cfg(any(feature = "connectivity", test))]
+        Moves::Written(_) => return Err(Z_ERR_GENERIC),
+    };
+    let keys = handle.ext.entity_keys();
+    let role = Some(crate::write_filter::session_mode(handle));
+    let Some(retracts) = facts.retraction.names_key(role) else {
+        cold_path();
+        return Err(Z_ERR_GENERIC);
+    };
+    let stated = facts.stated(
+        keys,
+        retracts,
+        // No declaration of a session not opened stands for the caller's key to name.
+        None,
+        facts.announced_on_callers(keys),
+        crate::keyexpr::row_owner(engine),
+        false,
+    );
+    // SAFETY: the caller's: the handle holds the first holder of a session prepared and not made.
+    let declared =
+        unsafe { crate::session::Engine::declare_prepared(engine, key, stated, links, ask) };
+    let declared = match declared {
+        Ok(declared) => declared,
+        Err(refused) => {
+            cold_path();
+            return Err(crate::refusal::declare_refusal_code(
+                refused,
+                facts.door,
+                || Z_ERR_GENERIC,
+            ));
+        }
+    };
+    // SAFETY: the caller's: `out` is a writable block of the kind's, which holds its handle, as in
+    // `declare_entity`.
+    unsafe {
+        if let Moves::Filter(_) = moves {
+            out.cast::<FilterHandle>()
+                .write(EntityHandle::of(engine, WriteFilter::declared(declared)));
+        } else {
+            out.cast::<EntityHandle>()
+                .write(EntityHandle::declared(engine, declared.0));
+        }
+    }
+    Ok(())
+}
+
 /// Declare an entity of `facts`' kind on `engine`, whose `entity-key-declaration` is `keys` and
 /// whose role is `role`, on `keyexpr`
 /// (`existing` when the caller's key is already a declaration, which is shared rather than declared
@@ -639,16 +786,14 @@ fn declare_by(
         cold_path();
         return Err(Z_ERR_GENERIC);
     };
-    let stated = KeyStated {
-        cut: facts.key_rule(keys).own,
-        held: existing
-            .and_then(|existing| existing.held_on(engine, RowLinks::keeping(links.set()))),
+    let stated = facts.stated(
+        keys,
         retracts,
+        existing.and_then(|existing| existing.held_on(engine, RowLinks::keeping(links.set()))),
         announced,
-        gated: true,
-        needs_link,
         owner,
-    };
+        needs_link,
+    );
     match engine.declare_row(keyexpr, stated, links, ask) {
         Ok(declared) => Ok(declared),
         Err(refused) => {
@@ -1109,12 +1254,13 @@ mod tests {
     };
 
     /// The order of a kind no session of these tests reaches.
-    unsafe fn unreached_order(
+    unsafe fn unreached_order<'p>(
         _callback: *mut c_void,
         _options: *const c_void,
         _engine: &EngineHold,
         _then: Option<LetGo>,
-    ) -> Result<Order, crate::locality::FieldRefusal> {
+        _place: OrderPlace<'p>,
+    ) -> Result<OrderWritten<'p>, crate::locality::FieldRefusal> {
         unreachable!("a refused session asks the kind for no order")
     }
 

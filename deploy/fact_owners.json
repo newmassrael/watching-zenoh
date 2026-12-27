@@ -519,6 +519,8 @@
         "wz-capi-pico::session::TablesAtOpen",
         "wz-capi-pico::session::ReadEndpoints",
         "wz-capi-pico::session::PresetOpen",
+        "wz-capi-pico::session::ConfigRead",
+        "wz-capi-pico::session::OpenStated",
         "wz-capi-pico::session::PRESET_REGIONS",
         "wz-capi-pico::session::PRESET_APP_REGIONS",
         "wz-capi-pico::session::PRESET_BOTH_REGIONS",
@@ -618,9 +620,7 @@
       "fact": "declaration-watches",
       "to": "docs/c-abi-architecture.md section 5 step 6d",
       "sites": [
-        "DeclWatches.rows",
-        "Room.heard",
-        "Table.room"
+        "DeclWatches.rows"
       ]
     },
     {
@@ -787,6 +787,8 @@
     "wz-capi-coop::arena::PlaceTables.lookup",
     "wz-capi-coop::engine::CoopConfig.groups",
     "wz-capi-coop::engine::ToPublish::DroppedOn.faces",
+    "wz-capi-coop::engine::decl_watch::Room.heard",
+    "wz-capi-coop::engine::decl_watch::Table.room",
     "wz-capi-coop::engine::gossip::held::OwedSpace._bytes",
     "wz-capi-coop::engine::open::region::FormBeside.cells",
     "wz-capi-coop::engine::open::region::StateTables.cache",
@@ -1063,7 +1065,9 @@
         "wz-capi-pico::advanced_block::Block",
         "wz-capi-pico::drive_mode::DriveThread",
         "wz-capi-pico::last_timestamp::SessionTime",
+        "wz-capi-pico::session::AssembledOpen",
         "wz-capi-pico::session::OpenRoom",
+        "wz-capi-pico::session::OpenStated",
         "wz-capi-pico::session::PicoSessionHandle",
         "wz-capi-pico::session_ext::PicoSessionExt",
         "wz-capi-pico::session_places::PicoPlaces",
@@ -1184,8 +1188,7 @@
     {"kind": "name", "types": ["wz-capi-port::payload::reservation::Reservation", "wz-session-core::delivery_lane::Reservation", "wz-session-core::tx_ring::Reservation"]},
     {"kind": "name", "types": ["wz-capi-pico::door::Retraction", "wz-capi-port::engine::Retraction", "wz-session-core::multicast_member_scope::Retraction", "wz-session-core::reconnect::Retraction", "wz-session-core::session_tables::Retraction"]},
     {"kind": "name", "types": ["wz-capi-pico::encoding::HeldEncoding", "wz-capture::field_values::HeldEncoding"]},
-    {"kind": "name", "types": ["wz-capture::link::LinkBody", "wz-runtime-coop::link_body::LinkBody"]},
-    {"kind": "name", "types": ["wz-runtime-tokio::session::subscriber::SubscriberRow", "wz-session-core::session_tables::SubscriberRow"]}
+    {"kind": "name", "types": ["wz-capture::link::LinkBody", "wz-runtime-coop::link_body::LinkBody"]}
   ],
   "carried": [
     {"value": "wz-capi-coop::engine::group::RowCells", "within": ["wz-capi-coop::engine::group::GroupRow"], "why": "the cells each join writes again; GroupRow.cells alone holds them by value"},

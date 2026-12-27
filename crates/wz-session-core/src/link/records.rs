@@ -177,6 +177,15 @@ impl<F: CellFlag> TxRegion<F> {
             lanes.shape(shape, block_len);
         }
     }
+
+    /// Hold every frame of the control lane published from now on behind those published so far
+    /// (`BoxedLinkDriver::tx_fence`). Nothing for every other form, whose frames leave in the
+    /// order they were lent.
+    pub fn fence(&self) {
+        if let RegionBytes::Lanes(lanes) = &self.bytes {
+            lanes.fence();
+        }
+    }
 }
 
 impl<F: CellFlag> TxRegion<F> {

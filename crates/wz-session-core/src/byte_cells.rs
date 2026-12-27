@@ -75,6 +75,10 @@ mod modelled {
         fn sub(&self) -> usize {
             self.fetch_sub(1, Ordering::Release)
         }
+
+        fn settle() {
+            wz_host_sync::atomic::fence(Ordering::Acquire);
+        }
     }
 }
 
@@ -96,6 +100,27 @@ pub trait CountCell: 'static {
 
     /// One holder fewer, let go with `Release` where the count is atomic; the count as it was.
     fn sub(&self) -> usize;
+
+    /// What the caller does next comes after the let-go of every holder whose count it read: a fence
+    /// of `Acquire` where the count is atomic.
+    fn settle();
+
+    /// One holder fewer of a count whose memory goes with its last holder, and whether this was the
+    /// last, who sees all that every other holder did before its own let-go. A holder that reads
+    /// itself alone takes no read-modify-write and leaves the count as it is: another holder is made
+    /// by a holder, and there is no other to make one. A count that outlives its holders, whose 0 says
+    /// free, is let go of by [`Self::sub`].
+    #[inline]
+    fn let_go(&self) -> bool {
+        if self.get(Ordering::Acquire) == 1 {
+            return true;
+        }
+        if self.sub() != 1 {
+            return false;
+        }
+        Self::settle();
+        true
+    }
 }
 
 impl CountCell for Cell<usize> {
@@ -128,6 +153,9 @@ impl CountCell for Cell<usize> {
         self.set(was.saturating_sub(1));
         was
     }
+
+    #[inline]
+    fn settle() {}
 }
 
 #[cfg(target_has_atomic = "8")]
@@ -153,6 +181,11 @@ impl CountCell for AtomicUsize {
     #[inline]
     fn sub(&self) -> usize {
         self.fetch_sub(1, Ordering::Release)
+    }
+
+    #[inline]
+    fn settle() {
+        core::sync::atomic::fence(Ordering::Acquire);
     }
 }
 
@@ -906,10 +939,11 @@ pub struct HeapByteCells<F: CellFlag = Cell<bool>> {
     at: NonNull<HeapCells<F>>,
 }
 
-// SAFETY: in an atomic form every step of either count is one atomic read-modify-write, and the
-// last let-go of the holders reads them with `Acquire` before it frees the count, after every
-// other holder's `Release` step; the other words are written once, before any handle exists, and
-// read only after; each buffer lent is its claim's alone.
+// SAFETY: in an atomic form every step of either count is one atomic step, a read-modify-write
+// while there is another holder to make one, and the last let-go of the holders comes after every
+// other holder's `Release` step before it frees the count (`CountCell::let_go`); the other words
+// are written once, before any handle exists, and read only after; each buffer lent is its claim's
+// alone.
 #[cfg(feature = "alloc")]
 unsafe impl<F: AtomicFlag> Send for HeapByteCells<F> {}
 // SAFETY: as `Send`: a shared handle claims, counts and reads through the atomic counts alone.
@@ -1034,13 +1068,8 @@ impl<F: CellFlag> Clone for HeapByteCells<F> {
 #[cfg(feature = "alloc")]
 impl<F: CellFlag> Drop for HeapByteCells<F> {
     fn drop(&mut self) {
-        let holders = &self.cells().holders;
-        if holders.sub() > 1 {
+        if !self.cells().holders.let_go() {
             return;
-        }
-        // The last holder: every other holder's let-go came before this read.
-        if <F::Count as CountCell>::ATOMIC {
-            holders.get(Ordering::Acquire);
         }
         // SAFETY: no holder is left, so nothing reads the count again: it was taken by
         // `Self::made` for its layout and is given back once, here.
@@ -1454,6 +1483,67 @@ mod tests {
         );
         drop((second, again));
         assert_eq!(table.in_use(), 0);
+    }
+
+    /// What two holders of one count do to it on two threads, over the model checker's atomics.
+    #[cfg(all(feature = "model", any(unix, windows)))]
+    struct Shared {
+        holders: wz_host_sync::atomic::AtomicUsize,
+        /// What each holder wrote before its let-go, with no order of its own.
+        wrote: [wz_host_sync::atomic::AtomicUsize; 2],
+        /// How many let-gos were told they were the last.
+        lasts: wz_host_sync::atomic::AtomicUsize,
+    }
+
+    #[cfg(all(feature = "model", any(unix, windows)))]
+    impl Shared {
+        /// A count of the two holders the threads start with.
+        fn held_by_two() -> Self {
+            use wz_host_sync::atomic::AtomicUsize;
+            Self {
+                holders: AtomicUsize::new(2),
+                wrote: [AtomicUsize::new(0), AtomicUsize::new(0)],
+                lasts: AtomicUsize::new(0),
+            }
+        }
+
+        /// A holder's let-go, of a count no last holder let go of before: the last finds what both
+        /// holders wrote.
+        fn let_go(&self) {
+            assert_eq!(self.lasts.load(Ordering::Relaxed), 0, "a holder is left");
+            if CountCell::let_go(&self.holders) {
+                self.lasts.fetch_add(1, Ordering::Relaxed);
+                let wrote = self.wrote.each_ref().map(|by| by.load(Ordering::Relaxed));
+                assert_eq!(wrote, [1, 1], "the last sees what each holder did");
+            }
+        }
+
+        /// All one holder does: it writes, makes another holder, and both let go.
+        fn hold(&self, by: usize) {
+            self.wrote[by].store(1, Ordering::Relaxed);
+            self.holders.add();
+            self.let_go();
+            self.let_go();
+        }
+    }
+
+    /// Two holders on two threads each write, make another holder and let both go, in every order
+    /// of those steps and of what each read of the count may see: one let-go is the last, it sees
+    /// both writes, and none comes after it. Turned red by a count of 1 read in no order
+    /// (`Relaxed`: the last misses a write), by a let-go told it is the last while another holder
+    /// is left (two are), or by a last one not told so (none is).
+    #[cfg(all(feature = "model", any(unix, windows)))]
+    #[test]
+    fn one_let_go_of_holders_on_two_threads_is_the_last_and_sees_what_both_did() {
+        wz_host_sync::model::check(|| {
+            let shared = Shared::held_by_two();
+            wz_host_sync::model::scope(|scope| {
+                let other = scope.spawn(|| shared.hold(1));
+                shared.hold(0);
+                other.join();
+            });
+            assert_eq!(shared.lasts.load(Ordering::Relaxed), 1, "one is the last");
+        });
     }
 
     /// A payload lent from a counted table names the table only where the count is atomic, so a

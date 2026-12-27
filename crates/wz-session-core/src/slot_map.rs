@@ -931,7 +931,7 @@ struct ChainHead {
     /// ([`Self::start_again`]).
     touched: u16,
     /// How many more slots the chains may take past what the table keeps for each of them
-    /// ([`ChainSlots::take_shared`]).
+    /// ([`ChainSlots::take`]).
     shared: u16,
 }
 
@@ -1106,23 +1106,6 @@ impl ChainSlots {
         self.with(|head| head.shared = shared.min(MAX_SLOTS) as u16);
     }
 
-    /// [`Self::take`] for a chain that holds what the table keeps for it: refused, counted, where
-    /// the slots the chains share are all taken, however many the others have left of their own.
-    pub(crate) fn take_shared(self) -> Option<u16> {
-        if self.with(|head| head.shared) == 0 {
-            self.with(|head| head.refused = head.refused.saturating_add(1));
-            return None;
-        }
-        let at = self.take()?;
-        self.with(|head| head.shared = head.shared.saturating_sub(1));
-        Some(at)
-    }
-
-    /// Count back a slot a chain took by [`Self::take_shared`], as it gives a slot back.
-    pub(crate) fn give_shared(self) {
-        self.with(|head| head.shared = head.shared.saturating_add(1));
-    }
-
     /// The head, for `work` alone.
     fn with<R>(self, work: impl FnOnce(&mut ChainHead) -> R) -> R {
         // SAFETY: the invariant: the head lies at `base`, written; one thread reaches the table at
@@ -1133,10 +1116,15 @@ impl ChainSlots {
     /// A slot for a row, held from now on and the last of no chain: off the free list, or else a
     /// slot added after the last; `None`, counted, when the table holds every row it may. The row
     /// holds no item, and nothing is written of it. No handle names the slot, so none is made.
+    ///
+    /// `shared` for a chain that holds what the table keeps for it: refused, counted, where the
+    /// slots the chains share are all taken, however many the others have left of their own.
     #[inline(never)]
-    pub fn take(self) -> Option<u16> {
+    pub fn take(self, shared: bool) -> Option<u16> {
         self.with(|head| {
-            let taken = if head.core.free == NIL {
+            let taken = if shared && head.shared == 0 {
+                None
+            } else if head.core.free == NIL {
                 // SAFETY: the head's columns and their first slot (the invariant), reached by
                 // nothing else during the call.
                 unsafe { add_slot(&mut head.core, &mut head.cols, head.column) }.map(|(at, _)| at)
@@ -1147,6 +1135,7 @@ impl ChainSlots {
             match taken {
                 // Below `MAX_CHAIN_SLOTS`, a `u16`.
                 Some(at) => {
+                    head.shared = head.shared.saturating_sub(u16::from(shared));
                     head.peak = head.peak.max(head.core.held);
                     Some(at as u16)
                 }
@@ -1158,18 +1147,21 @@ impl ChainSlots {
         })
     }
 
-    /// Put the held slot at `at` back on the free list, however many rows it served.
+    /// Put the held slot at `at` back on the free list, however many rows it served; `shared`
+    /// where the chain that gives it holds more than the table keeps for it, counted back as one of
+    /// those the chains share.
     ///
     /// # Safety
     /// The slot is held, its row holds no item (it was moved out or dropped), and no chain links to
     /// it.
     #[inline(never)]
-    pub unsafe fn release(self, at: u16) {
+    pub unsafe fn release(self, at: u16, shared: bool) {
         self.with(|head| {
             // A free slot is at its table's floor.
             let _ = head.held(at, |mut row| row.set_run(0));
             let (core, meta) = head.slots();
             core.give_back(meta, usize::from(at));
+            head.shared = head.shared.saturating_add(u16::from(shared));
             head.start_again();
         });
     }

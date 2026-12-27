@@ -30,15 +30,24 @@ use super::told::{told_entity, EntitySays, MadeSays, ToldFacts};
 #[cfg(doc)]
 use super::FilterFacts;
 use super::{
-    DeclaredEntity, DeclaredTable, FilterAsk, KeyForm, KeyGoes, KeyIdRule, KeyexprGone,
-    KeyexprHandle, KeyexprRef, ListenerAsk, ListenerCallback, OwnDeclaration, Plane, Retraction,
-    RowCallbacks, RowWrite, SessionTables, TakenRow,
+    DeclaredEntity, DeclaredTable, FilterAsk, KeyForm, KeyGoes, KeyexprGone, KeyexprHandle,
+    KeyexprRef, ListenerAsk, ListenerCallback, OfMatch, OwnDeclaration, Plane, Retraction,
+    RowCallbacks, RowWrite, SessionTables, TakenRow, HOLDS_FOR_MATCH,
 };
 use crate::bounded::Storage;
 use crate::policy::{
     EntityLinkRestriction, LocalQueryable, LocalSubscriber, SessionPolicy, WriteFilterScope,
 };
 use crate::policy_binding::{in_build, Bound, PolicyValue};
+
+/// A declaration found by its name for an entity's key: its row, where the row lies, whether the
+/// peers hold it, and how many bytes of the key it covers ([`SessionTables::named_row`]).
+type NamedRow = (
+    KeyexprHandle,
+    core::ptr::NonNull<super::KeyexprFacts>,
+    bool,
+    Option<usize>,
+);
 
 /// What the session's policies rule of its own declarations, stated once at its open
 /// ([`SessionTables::rule`]). Each policy is held as the session's policy holds it ([`Bound`]), so
@@ -98,6 +107,12 @@ impl DeclareRules {
     /// Whether a write filter asks no Interest of the peers.
     fn filters_ask_none(self) -> bool {
         self.filter_scope.get() == WriteFilterScope::Off
+    }
+
+    /// Whether a write filter sends its entity's writes to the links whose peer declared what it
+    /// counts alone.
+    pub(super) fn filters_by_link(self) -> bool {
+        self.filter_scope.get() == WriteFilterScope::Link
     }
 
     /// Whether a write filter counts the session's own entities of `plane`.
@@ -403,14 +418,6 @@ pub trait DeclareSide {
     fn stands_on(&mut self, _key: &str, _origin: Option<Locality>) -> bool {
         false
     }
-
-    /// Whether a peer of the session declared a subscriber or a queryable whose key meets `key` or
-    /// one beneath it: what tells a write filter's key as the filter is declared, where the session
-    /// holds it back for a peer's match ([`SessionTables::holds_for_match`]). None where the
-    /// caller reads no peer.
-    fn peer_reaches(&self, _key: &str) -> bool {
-        false
-    }
 }
 
 impl<R: Fn() -> bool> DeclareSide for R {
@@ -498,6 +505,16 @@ pub struct Made {
     /// The declarations of the key that go to the wire with the entity, in the order they are
     /// told: the entity's own, then the one the caller named it by.
     pub told: [Option<KeyexprHandle>; 2],
+    /// Whether those of `told` were not moved, as a write filter's key waits for a peer to declare
+    /// what meets it: the caller asks the peers for the filter and its key alike
+    /// ([`SessionTables::peers_meet`]) and moves them ([`SessionTables::tell_waiting`]). Read where
+    /// the session holds a key for that alone ([`SessionTables::holds_for_match`]), so a build that
+    /// holds none compiles the asking out.
+    pub waits: OfMatch,
+    /// Whether a link that stands may lack a declaration the entity's key is named by, its own or
+    /// the one the caller named it by, once those of `told` are told: where one was told before, to
+    /// the links that matched it alone. Read as `waits` is.
+    pub in_part: OfMatch,
     /// What the entity and its own declaration are told as, for the caller to tell them by with no
     /// look at their rows: nothing of a row told to no peer, of a write filter, nor of the
     /// declaration the caller named the key by, which are read off their rows.
@@ -505,10 +522,18 @@ pub struct Made {
 }
 
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
+    /// Whether the entity declared finds the declaration `handle`, of which `told` says whether the
+    /// peers were told it, told as it needs it: a write filter (`filters`) on whichever links, any
+    /// other entity, whose own declaration names it, on every one
+    /// ([`Self::told_by_match`]).
+    fn told_for(&self, handle: KeyexprHandle, told: bool, filters: bool) -> bool {
+        told && (!HOLDS_FOR_MATCH || filters || !self.told_by_match(handle))
+    }
+
     /// Declare the entity on `key`, its key named as `stated` says, whose row keeps what `entity`
     /// asks, in one take, in zenoh-pico's order: a set the session honours none of refused by
     /// name (`links`, `None` for every link), the key admitted by the closed key gate in the
-    /// entity's role, the entity's own declaration found or made under an id `usable` admits
+    /// entity's role, the entity's own declaration found or made
     /// ([`Self::declare_keyexpr_on`], which writes `evicted`), a write filter's entity numbered, and the
     /// row, its key named and owned as the declaration left it and retracted as its kind names.
     ///
@@ -539,7 +564,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         longest: Quota,
         entity: &mut RowAsk<'k, '_, C>,
         make: impl FnOnce(C) -> ListenerCallback<F>,
-        usable: impl KeyIdRule,
         side: &mut impl DeclareSide,
         evicted: &mut Option<KeyexprGone>,
         left: &mut Option<TakenRow<F>>,
@@ -563,13 +587,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let links = links.unwrap_or(RowLinks::ANY);
         // The entity's own declaration, with where its row lies where the hold is taken of it here,
         // whether its row is handed that hold, and whether it was made now. The bytes of the key a
-        // declaration covers are read of its row only where it was not taken of the key here.
-        let covers = |declared: &str| key.starts_with(declared).then_some(declared.len());
+        // declaration covers are read of its row only where it was not taken of the key here
+        // ([`Self::named_row`]).
         let (mut made, mut taken) = (false, None);
         let own = match cut.named {
             None => {
                 let declared = or_refuse!(
-                    self.declare_keyexpr_on(cut.prefix, links, false, usable, Some(evicted)),
+                    self.declare_keyexpr_on(cut.prefix, links, false, Some(evicted)),
                     why => RefusedAt::Key(Unnamed::Table(why))
                 );
                 made = declared.new;
@@ -581,24 +605,31 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
             Some(named) => named,
         };
-        let own_row = match taken {
+        let mut own_row = match taken {
             Some(own) => Some((own.handle, own.at, own.told, Some(cut.prefix.len()))),
-            None => self.keyexpr_row_at(own).map(|(handle, row)| {
-                let told = !self.holds_local() || row.told();
-                (handle, row.held_at(), told, covers(row.key()))
-            }),
+            // The id `0` names no declaration, so none is looked for.
+            None if own.id == 0 => None,
+            None => self.named_row(own, key),
         };
+        // What is asked for a peer's match is asked behind the constant, of the rows: a build that
+        // holds no key back keeps nothing of it across the declaration.
+        if HOLDS_FOR_MATCH {
+            if let Some((handle, _, told, _)) = &mut own_row {
+                *told = self.told_for(*handle, *told, filters);
+            }
+        }
         // Found once where the caller's key names both by one.
         let named = stated.named(key);
-        let given = match named == own {
-            true => own_row.map(|(handle, _, told, covers)| (handle, told, covers)),
-            // The id `0` names no declaration, so none is looked for.
+        let mut given = match named == own {
+            true => own_row,
             false if named.id == 0 => None,
-            false => self.keyexpr_row_at(named).map(|(handle, row)| {
-                let told = !self.holds_local() || row.told();
-                (handle, told, covers(row.key()))
-            }),
+            false => self.named_row(named, key),
         };
+        if HOLDS_FOR_MATCH {
+            if let Some((handle, _, told, _)) = &mut given {
+                *told = self.told_for(*handle, *told, filters);
+            }
+        }
         let form = KeyForm {
             prefix: match stated.announced {
                 true => given.map(|(handle, ..)| handle),
@@ -742,37 +773,60 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // The caller's declaration and the entity's own, each moved to the wire with this first
         // entity; one made now goes whatever the session rules of a key declared alone. Where each
         // stood was read as it was found, so no row is looked for again but to move it. A write
-        // filter's Interest names its key whole as well, so its key is held back where the
-        // session holds one for a peer's match and none stands yet.
+        // filter's Interest names its key whole as well, so its key waits where the session holds
+        // one for a peer's match, which the caller asks for as it judges the filter.
         let untold = || {
-            own_row.is_some_and(|(_, _, told, _)| !told) || given.is_some_and(|(_, told, _)| !told)
+            own_row.is_some_and(|(_, _, told, _)| !told)
+                || given.is_some_and(|(_, _, told, _)| !told)
         };
-        let held_back = filters && self.holds_for_match() && untold() && !side.peer_reaches(key);
+        let waits = filters && self.holds_for_match() && {
+            cold_path();
+            untold()
+        };
+        let in_part = HOLDS_FOR_MATCH
+            && self.tells_by_match()
+            && [own_row.map(|(own, ..)| own), given.map(|(given, ..)| given)]
+                .into_iter()
+                .flatten()
+                .any(|handle| {
+                    self.keyexpr(handle)
+                        .is_some_and(|row| row.told_in_part(self.held_by_peers()))
+                });
         let own_told = own_row.and_then(|(own, _, told, _)| match told {
             true => made.then_some(own),
-            false if held_back => None,
+            false if waits => None,
             false => self.tell_keyexpr(own),
         });
         let own_stands = own_told.is_some() || own_row.is_some_and(|(_, _, told, _)| told);
         let own_covers = own_row.and_then(|(.., covers)| covers);
         let own_row = own_row.map(|(handle, ..)| handle);
-        let again = own_row
-            .filter(|_| taken.is_some())
-            .filter(|_| own_told.is_none() && !held_back && self.tells_again());
+        let again = match own_row {
+            Some(own) if own_told.is_none() && taken.is_some() => {
+                cold_path();
+                (!waits && self.tells_again()).then_some(own)
+            }
+            _ => None,
+        };
         let given_told = given
-            .filter(|&(given, told, _)| !told && !held_back && Some(given) != own_row)
+            .filter(|&(given, _, told, _)| !told && !waits && Some(given) != own_row)
             .and_then(|(given, ..)| self.tell_keyexpr(given));
         // What the telling says of the two rows, worked out of what the steps above found.
         let mut says = MadeSays::on(links);
         if let Some(own) = taken.as_ref().filter(|_| own_stands) {
             says.tells_key(own, cut.prefix.len());
         }
+        // The entity's own that waits is told, once it is, as it was found here.
+        if HOLDS_FOR_MATCH && waits {
+            if let Some(own) = &taken {
+                says.tells_key(own, cut.prefix.len());
+            }
+        }
         if let Some(facts) = told_with {
             // The declaration the entity is announced on, whether the peers hold it, the bytes of
             // the key it covers, and whether the entity's row holds it, so it stands as long.
             let (id, stands, covers, held) = match (stated.announced, given) {
                 (false, _) => (own.id, own_stands, own_covers, true),
-                (true, Some((given, told, covers))) => {
+                (true, Some((given, _, told, covers))) => {
                     let own = Some(given) == own_row;
                     let stands = told || given_told.is_some() || (own && own_stands);
                     (named.id, stands, covers, own || own_row.is_none())
@@ -798,9 +852,35 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             entity,
             made,
             again,
-            told: [own_told, given_told],
+            told: if HOLDS_FOR_MATCH && waits {
+                // Those that wait are named with none moved.
+                [
+                    own_told.or(own_row.filter(|_| !own_stands)),
+                    given
+                        .filter(|&(given, _, told, _)| !told && Some(given) != own_row)
+                        .map(|(given, ..)| given),
+                ]
+            } else {
+                [own_told, given_told]
+            },
+            waits: OfMatch::new(waits),
+            in_part: OfMatch::new(in_part),
             says,
         })
+    }
+
+    /// The declaration `named` names, found in its row for an entity on `key`: the row, where it
+    /// lies, whether the peers hold it, and how many bytes of `key` it covers, `None` where it
+    /// covers none.
+    // Out of line: an entity whose own declaration is made of its key here reads none by its name,
+    // and one named on a declaration its caller holds reads up to two.
+    #[inline(never)]
+    fn named_row(&self, named: KeyexprRef, key: &str) -> Option<NamedRow> {
+        let (handle, row) = self.keyexpr_row_at(named)?;
+        let told = !self.holds_local() || row.told();
+        let declared = row.key();
+        let covers = key.starts_with(declared).then_some(declared.len());
+        Some((handle, row.held_at(), told, covers))
     }
 
     /// Admit `key` by the closed key gate as a key of `entity`'s kind

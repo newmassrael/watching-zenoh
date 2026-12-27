@@ -77,8 +77,7 @@ fn tables() -> (Box<Tables>, DeclaredRow) {
         queriers: caps::MAX_QUERIERS,
         matching_listeners: 0,
         key_listeners: 0,
-        pending_queries: 0,
-        pending_snapshots: 0,
+        pending_gets: 0,
         held_replies: 0,
     });
     tables.forget_told(0);
@@ -102,6 +101,8 @@ struct Link {
     room: usize,
     /// Whether it is told no declaration of a key expression, which it holds with nothing written.
     untold_keys: bool,
+    /// Whether its face waits for its peer before it is told one.
+    held_keys: bool,
     refuses: bool,
     refused: Option<Owed>,
     written: Vec<&'static str>,
@@ -114,6 +115,7 @@ impl Link {
             frames: 0,
             room,
             untold_keys: false,
+            held_keys: false,
             refuses: false,
             refused: None,
             written: Vec::new(),
@@ -139,6 +141,9 @@ impl Link {
         }
         if self.untold_keys && matches!(change, Change::Keyexpr(..)) {
             return Wrote::Untold;
+        }
+        if self.held_keys && matches!(change, Change::Keyexpr(..)) {
+            return Wrote::Held;
         }
         if self.refuses {
             self.refused = Some(owed);
@@ -224,6 +229,29 @@ fn a_face_with_no_room_is_written_the_rest_once_it_has_room() {
     assert!(!tables.owes_face(0));
     assert_eq!(write(&mut tables, 0, usize::MAX, &mut link), WriteEnd::Done);
     assert_eq!(link.written.len(), 2, "nothing written twice");
+}
+
+/// A change its link says the face waits for is passed over: the walk writes what comes after it
+/// within a budget of one, ends owing the face nothing, and leaves the change untold. Given ahead of
+/// a row, the key expression is passed over alike and the row is written. Turned red by a walk that
+/// ends at it, or one that counts it as told or in its budget.
+#[test]
+fn a_change_the_face_waits_for_is_passed_over_and_left_untold() {
+    for ahead in [false, true] {
+        let (mut tables, row) = tables();
+        let mut link = Link::with_room(8);
+        link.held_keys = true;
+        let end = if ahead {
+            write_ahead(&mut tables, 0, Telling::AsMade, row, &mut link)
+        } else {
+            write(&mut tables, 0, 1, &mut link)
+        };
+        assert_eq!((end, &link.written[..]), (WriteEnd::Done, &["entity"][..]));
+        assert!(tables.is_told(row, 0), "what comes after it");
+        assert!(ahead || !tables.owes_face(0));
+        let key = tables.keyexpr_by_id(1).expect("the first key");
+        assert!(!tables.is_told(DeclaredRow::of(key), 0), "left untold");
+    }
 }
 
 /// A walk given a budget writes that many changes and says the face may be owed more; a refusal

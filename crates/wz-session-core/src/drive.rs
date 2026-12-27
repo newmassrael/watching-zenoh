@@ -1855,8 +1855,8 @@ pub(crate) fn fragment_without_router<
 ///   nothing;
 /// - the fragment passes the gates a `Frame`'s head passes, in their order: a
 ///   prioritized fragment on a session that negotiated no QoS is
-///   link-fatal, and a stale, duplicate or reordered SN is dropped and clears
-///   its channel's chain (zenoh-pico's defragmentation-buffer clear);
+///   link-fatal, and a stale, duplicate or reordered SN is dropped alone, its
+///   channel's chain left as it stands;
 /// - it is reported to `on_event` as [`IterationEvent::InPlaceFragment`](crate::driver_loop::IterationEvent::InPlaceFragment), a
 ///   borrowed descriptor of the unit and where its payload starts;
 /// - its payload goes to the Router, which copies it into the chain's slot;
@@ -1865,8 +1865,7 @@ pub(crate) fn fragment_without_router<
 ///   the slot holds it, and nothing of the message is copied out of the slot.
 ///
 /// Every other unit takes the path [`dispatch_datagram`] takes, and its events
-/// go to `on_event` as they are, with one difference: a `Frame` the SN gate
-/// drops clears its channel's chain too. A compressed batch is inflated first and
+/// go to `on_event` as they are. A compressed batch is inflated first and
 /// its fragments are staged from where the inflated batch lies, as any other.
 ///
 /// A completed message's records are dispatched as they are decoded, as a
@@ -1911,7 +1910,7 @@ where
 
 /// An admissible `Fragment` read into its face's buffer for its
 /// reliability, and its priority where the build carries a conduit for each, from where it lies (`FaceRejoin`), in zenoh-pico's order: the
-/// channel's gates first, a fragment they drop clearing the channel's buffer; then the buffer's own
+/// channel's gates first, a fragment they drop leaving the channel's buffer as it was; then the buffer's own
 /// checks (`FaceRejoin::fragment`), the first of which reads the SN gate's verdict of whether the
 /// fragment is the next on its channel, a `Frame` before it counted as zenoh-pico counts one; and
 /// the message a last fragment completes walked where the buffer holds it. A first fragment that
@@ -2910,12 +2909,10 @@ fn read_unit<R: SessionRuntime, T: TimeSource>(
 /// the wire unit is an encode/decode boundary concern, `crate::lease`),
 /// matching the `u64` ms scale of the stamps (R294).
 ///
-/// R311kv — the governing window is `min(local, peer-advertised)`:
-/// zenoh-pico adopts `min(open._lease, Z_TRANSPORT_LEASE)` when the
-/// peer's OPEN arrives (unicast/transport.c:193/269) and expires the
-/// session by it (unicast/lease.c:147). The same min(advertised,
-/// local-cap) shape the multicast per-peer sweep applies (R311ks);
-/// pre-OPEN (`peer_open_lease_ms` empty) the local window governs alone.
+/// The governing window is the lease the peer's Open said
+/// ([`SessionLinkActions::adopted_lease_ms`]), as a group's member is held
+/// for the one its Join said; pre-OPEN (`peer_open_lease_ms` empty) the
+/// local window governs alone.
 ///
 /// The check is the session FSM's lease monitor, so it runs only while the
 /// machine has it started (`start_lease_monitor` on `Established` entry,

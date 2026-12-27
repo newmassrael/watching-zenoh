@@ -1693,7 +1693,7 @@ pub(crate) enum PublicationBody<'a, 'f> {
     not(any(feature = "rx-push", feature = "rx-response")),
     allow(dead_code)
 )]
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct LentBody<'f> {
     /// The payload of a Put; `None` for a Del, which has none ([`Self::kind`]).
     payload: Option<&'f [u8]>,
@@ -1756,8 +1756,8 @@ impl<'f> LentBody<'f> {
         }
     }
 
-    /// A body of a payload and its encoding alone, as an error reply's is, and what a body is read
-    /// over ([`PublicationBody::lent`]).
+    /// A body of a payload and its encoding alone, as an error reply's is.
+    #[cfg(feature = "codec-response")]
     pub(crate) const fn plain(
         payload: &'f [u8],
         encoding: Option<(u32, Option<&'f [u8]>)>,
@@ -1854,13 +1854,16 @@ fn timestamp_parts<'f>(
     allow(dead_code)
 )]
 impl<'a, 'f> PublicationBody<'a, 'f> {
-    /// Read the body into `said` as its delivery hands it: `Ok(false)` for one it drops (`Other`),
-    /// and `Err` for a Put whose payload is a list of slices, which only the owned projection
-    /// delivers, `said` being as it was for both.
+    /// Read the body into `said` as its delivery hands it, and answer it there: `Ok(None)` for one
+    /// it drops (`Other`), and `Err` for a Put whose payload is a list of slices, which only the
+    /// owned projection delivers, `said` being as it was for both.
     // Out of line where a reply's delivery reads a body too, so both share one; with a
     // publication's alone the compiler places it, as it did that delivery's own reading.
     #[cfg_attr(feature = "codec-response", inline(never))]
-    pub(crate) fn lent(self, said: &mut LentBody<'f>) -> Result<bool, ()> {
+    pub(crate) fn lent<'s>(
+        self,
+        said: &'s mut core::mem::MaybeUninit<LentBody<'f>>,
+    ) -> Result<Option<&'s mut LentBody<'f>>, ()> {
         // What the two say apart, and then what each says alike, read once for both.
         let (payload, encoding, timestamp, attachment, source_info) = match self {
             #[cfg(any(feature = "pubsub-put", feature = "query-reply"))]
@@ -1897,7 +1900,7 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
                 ),
                 del.source_info.as_option(),
             ),
-            Self::Other => return Ok(false),
+            Self::Other => return Ok(None),
         };
         #[cfg(feature = "pubsub-timestamp")]
         let timestamp = timestamp.map(timestamp_parts);
@@ -1918,13 +1921,12 @@ impl<'a, 'f> PublicationBody<'a, 'f> {
         };
         #[cfg(not(wz_lent_source_info))]
         let _ = source_info;
-        *said = LentBody {
+        Ok(Some(said.write(LentBody {
             attachment,
             #[cfg(wz_lent_source_info)]
             source_info: crate::sample::kept_source_info(source_info),
             ..LentBody::new(payload, timestamp, encoding)
-        };
-        Ok(true)
+        })))
     }
 }
 

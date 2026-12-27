@@ -7,12 +7,12 @@
 //!
 //! Doors wz has and zenoh-pico does not, declared in `zext.h`. A program that opens a session and
 //! then declares its entities lets each link come up between the two, so a peer is told the
-//! entities one by one after the link's first replay. Here the session is made with its links held
-//! back, every entity declared into it, and then the links opened (`crate::session::open_before_links`):
-//! each link's first replay carries the whole set. Each entity is declared through its kind's own
-//! door, so what that door refuses is refused here, by its code. An entity is a tagged union
-//! (`zext_declaration_t`): its kind names the member of `data` it reads, each typed as its kind's
-//! door takes it.
+//! entities one by one after the link's first replay. Here every entity is declared into the session
+//! while the open makes it, before its engine is made (`crate::session::open_before_links`), and its
+//! links are opened after: each link's first replay carries the whole set. Each entity is declared by
+//! the facts its kind's own door declares by (`crate::door::declare_prepared`), so what that door
+//! refuses is refused here, by its code. An entity is a tagged union (`zext_declaration_t`): its kind
+//! names the member of `data` it reads, each typed as its kind's door takes it.
 //!
 //! The tokio engine opens no session held back and answers declarations `ZEXT_ERR_UNSUPPORTED`
 //! (`docs/c-abi-engine-and-memory.md`, P5: its path of the C library goes); with none, each door
@@ -668,13 +668,13 @@ impl Elements {
         Ok(())
     }
 
-    /// Null the handle of each element from `from` on, none of which was handed to its door, and
-    /// let go of what is moved in it, its closure or the encoding of a publisher's options: what an
-    /// open that fails leaves of them.
+    /// Null the handle of each element from `from` on, none of which was handed to its declaration,
+    /// and let go of what is moved in it, its closure or the encoding of a publisher's options: what
+    /// an open that fails leaves of them.
     ///
     /// # Safety
     /// The array is the program's, as [`elements`] read it; no element from `from` on was handed
-    /// to its door.
+    /// to its declaration.
     unsafe fn forgo(&self, from: usize) {
         for at in from..self.count {
             let Ok(parts) = Parts::of(&*self.at(at)) else {
@@ -724,42 +724,46 @@ unsafe fn drop_closure(kind: Kind, callback: *mut c_void) {
     }
 }
 
-/// Declare the entity `element` states into `session` through its kind's door, which writes its
-/// handle and consumes its closure whatever it answers.
+/// Declare the entity `element` states into the prepared session of `handle` as its kind's door
+/// declares it into an open one ([`crate::door::declare_prepared`]): its handle written, null where
+/// it is refused, and its closure consumed whatever is answered.
 ///
 /// # Safety
-/// `session` is a live loan; `element` was judged ([`Elements::judged`]).
-unsafe fn declare_one(session: *const z_loaned_session_t, element: Parts) -> ZResult {
-    match element.kind {
-        Kind::Subscriber => crate::pubsub::z_declare_subscriber(
-            session,
-            element.entity.cast(),
-            element.keyexpr,
-            element.callback.cast(),
-            element.options.cast(),
+/// The session of `handle` is prepared and nothing else reaches it; `element` was judged
+/// ([`Elements::judged`]).
+unsafe fn declare_one(
+    handle: &crate::session::PicoSessionHandle,
+    element: Parts,
+) -> Result<(), ZResult> {
+    let (facts, moves) = match element.kind {
+        Kind::Subscriber => (
+            &crate::pubsub::SUBSCRIBER_FACTS,
+            crate::pubsub::SUBSCRIBER_MOVES,
         ),
         #[cfg(feature = "queryable")]
-        Kind::Queryable => crate::query::z_declare_queryable(
-            session,
-            element.entity.cast(),
-            element.keyexpr,
-            element.callback.cast(),
-            element.options.cast(),
+        Kind::Queryable => (
+            &crate::query::QUERYABLE_FACTS,
+            crate::query::QUERYABLE_MOVES,
         ),
-        Kind::Publisher => crate::pubsub::z_declare_publisher(
-            session,
-            element.entity.cast(),
-            element.keyexpr,
-            element.options.cast(),
+        Kind::Publisher => (
+            &crate::pubsub::PUBLISHER_FACTS,
+            crate::pubsub::PUBLISHER_MOVES,
         ),
         #[cfg(feature = "liveliness")]
-        Kind::Token => crate::liveliness::z_liveliness_declare_token(
-            session,
-            element.entity.cast(),
-            element.keyexpr,
-            element.options.cast(),
+        Kind::Token => (
+            &crate::liveliness::TOKEN_FACTS,
+            crate::liveliness::TOKEN_MOVES,
         ),
-    }
+    };
+    null_entity(element.kind, element.entity);
+    crate::door::declare_prepared(
+        (facts, moves),
+        handle,
+        element.keyexpr,
+        element.callback,
+        element.options,
+        element.entity,
+    )
 }
 
 /// Undeclare the entity whose owned handle `entity` of `kind` holds, through its kind's door,
@@ -787,28 +791,25 @@ unsafe fn undeclare_one(kind: Kind, entity: *mut c_void) -> ZResult {
 }
 
 /// The declarations an open makes into its session before the links open
-/// ([`crate::session::BeforeLinks`]): how many were handed to their doors, so a failure undoes
-/// those and forgoes the rest.
+/// ([`crate::session::BeforeLinks`]): how many were handed on, so a failure undoes those and
+/// forgoes the rest.
 struct Declaring<'a> {
     elements: &'a Elements,
-    /// The elements handed to their doors, from the first: each consumed its closure.
+    /// The elements handed to their declaration, from the first: each consumed its closure.
     handed: usize,
-    /// Of those, the elements their doors declared, from the first.
+    /// Of those, the elements declared, from the first.
     declared: usize,
 }
 
 impl BeforeLinks for Declaring<'_> {
-    unsafe fn declare(&mut self, session: *const z_loaned_session_t) -> ZResult {
+    unsafe fn declare(&mut self, handle: &crate::session::PicoSessionHandle) -> ZResult {
         for at in 0..self.elements.count {
             let Ok(element) = Parts::of(&*self.elements.at(at)) else {
-                self.undo();
                 return Z_EINVAL;
             };
-            // The door consumes the closure whatever it answers.
+            // The declaration consumes the closure whatever it answers.
             self.handed = self.handed.saturating_add(1);
-            let code = declare_one(session, element);
-            if code != Z_OK {
-                self.undo();
+            if let Err(code) = declare_one(handle, element) {
                 return code;
             }
             self.declared = self.declared.saturating_add(1);
@@ -904,8 +905,8 @@ pub unsafe extern "C" fn zext_open(
 }
 
 /// The open of [`zext_open`] once its array is judged and its session given: the
-/// session made with its links held back, the elements declared into it, then its links opened.
-/// A failure forgoes every element not handed to its door.
+/// elements declared into the session as it is made, then its links opened. A failure forgoes every
+/// element not handed to its declaration.
 ///
 /// # Safety
 /// As [`zext_open`]'s; `elements` was judged and `session` is not null.
@@ -1098,7 +1099,7 @@ pub unsafe extern "C" fn zext_session_start(session: *const z_loaned_session_t) 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1155,7 +1156,7 @@ mod tests {
     }
 
     /// A publisher element on `key` of the size this build's struct has.
-    pub(super) fn publisher(
+    pub(crate) fn publisher(
         key: *const z_loaned_keyexpr_t,
         entity: *mut z_owned_publisher_t,
     ) -> zext_declaration_t {

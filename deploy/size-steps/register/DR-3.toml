@@ -1,0 +1,19 @@
+title = "one loop reads every object of a config's document, and one match takes each value"
+design = "docs/size/steps/document-one-walk.md"
+section = "3"
+status = "branch"
+branch = "st-rx-one-loop-1227"
+change = "I7a98c3b0ba82aebfc576767cbca22c2989f00605"
+families = ["open-close"]
+cases = ["*"]
+owner = "st-rx"
+# Judged on the code lines a first session's open under a profile touches: 74 less, estimated.
+estimate = [-2500, -500]
+deletes = [
+  "Walk::read_node and Walk::read_members",
+  "read_version, read_transport, read_profile and read_owned_address",
+  "read_policies and read_limits, each a loop over its object",
+  "Read, a second list of what a member is, and three of the four folds of the table",
+  "read_null and at_keyword of the gossip keys' reader",
+]
+adds = ["Walk::read", "ReadsRows::take"]

@@ -957,6 +957,13 @@ pub struct TxPipeline {
     /// taking nothing of the frame before it ends, as the peer of a session whose blocking message
     /// found no room for that long is let go of.
     pub write_wait_us: u64,
+    /// How long such a link waits before its stream took a byte of the frame, in microseconds, and
+    /// never longer than `write_wait_us`: within what the lease leaves
+    /// (`crate::lease::lease_left_us`), as a blocking send's wait for room. The frame is let go then
+    /// and its link stands. Once a byte of it went the end of the wait is the end of the link, and
+    /// the lease is no reason to end it sooner: a peer that reads again finds that byte, which
+    /// counts its lease anew.
+    pub begin_wait_us: u64,
 }
 
 impl TxPipeline {
@@ -966,6 +973,7 @@ impl TxPipeline {
         allocation: QueueAllocation::Lazy,
         close_wait_us: DEFAULT_KEEP_ALIVE_US,
         write_wait_us: crate::session_init_params::WAIT_BEFORE_CLOSE_US,
+        begin_wait_us: crate::session_init_params::WAIT_BEFORE_CLOSE_US,
     };
 }
 
@@ -1480,8 +1488,9 @@ pub trait BoxedLinkDriver {
     /// puts sent before it would reach the peer ahead of data that still names what it retracts.
     ///
     /// A link that serves its priorities in strict order says so here, by holding the Control
-    /// lane back until the frames queued before this call have left; keepalives and everything
-    /// queued later are unaffected. The default is the driver whose hand-over order is its wire
+    /// lane back until the frames queued before this call have left. What is queued after that
+    /// message leaves after it, whatever its priority: a put must not pass the declaration it is
+    /// sent on. Keepalives are unaffected. A driver that WRAPS another must forward this. The default is the driver whose hand-over order is its wire
     /// order, where there is nothing to hold.
     fn tx_fence(&self) {}
 

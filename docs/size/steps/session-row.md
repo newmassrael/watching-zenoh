@@ -46,7 +46,7 @@ unless they name `reach.rs` after R1.
   full table answers `OpenError::NoEngineRow`, which `z_open` answers as
   `_Z_ERR_SYSTEM_OUT_OF_MEMORY` (`session.rs:2889`).
 - `ENGINE_ROWS` sizes one more table: the cancellation tokens' places of a kernel's build,
-  `TOKEN_PLACES = ENGINE_ROWS x (MAX_PENDING_QUERIES + MAX_PENDING_LIVELINESS_GETS)`
+  `TOKEN_PLACES = ENGINE_ROWS x MAX_PENDING_QUERIES`
   (`cancellation.rs:557-562`), static only where neither `std` nor `os-sys` is (the Zephyr image);
   a host boxes each token.
 

@@ -601,6 +601,15 @@ pub trait EngineCallbacks:
     /// whose programs declare listeners, `()` for one whose watchers are sinks alone.
     type FaceListeners: wz_session_core::face_plane::FaceListeners;
 
+    /// Whether the calling thread runs, for the program, a body the ABI said runs as one of its
+    /// callbacks, outside every delivery of an engine's: an engine waits for no call in flight on
+    /// such a thread, as it waits for none inside a delivery of its own, since a call it waited
+    /// for may wait for the body. `false`, the provided answer, for an ABI that runs no such body.
+    #[inline(always)]
+    fn runs_callback_here() -> bool {
+        false
+    }
+
     /// Run what waited for the answer to a query, as the ABI runs any callback of its program's: as
     /// it is, the provided answer, for an ABI that marks no thread inside one.
     #[cfg(feature = "replay-cache")]
@@ -1170,11 +1179,11 @@ pub enum FanoutError {
     /// The publish stated something the engine does not honour ([`StatementNotHonoured`] names
     /// which): nothing was sent, to a link or to a subscriber of the session.
     NotHonoured(StatementNotHonoured),
-    /// The publish may be dropped, another sender held the conduit (or the session) it would
-    /// have been sent on, and the session's queue profile drops it at once and reports it
-    /// (`HeldDrop::DropAtOnce`, the pico profile): a congestion drop its caller is told of, as
-    /// zenoh-pico's put fails. Nothing was sent on that face. Under zenoh's profile a congestion
-    /// drop is the publish's success, and this is never answered.
+    /// The publish may be dropped, and was: another sender held the conduit (or the session) it
+    /// would have been sent on, or the link had no room for it within its wait, and the session's
+    /// queue profile tells its caller of a drop (`HeldDrop::tells`, the pico profile), as
+    /// zenoh-pico's put fails. That face's peer is handed nothing of it. Under zenoh's profile a
+    /// congestion drop is the publish's success, and this is never answered.
     HeldConduit,
     /// The publish may not be dropped, a face's link took nothing of it within its deadline
     /// (`wait_before_close`, or the `tx-no-progress-deadline` window), and the session's

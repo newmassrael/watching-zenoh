@@ -209,6 +209,7 @@ members = [
   "wz-runtime-tokio-test-support",
   "wz-host-test-support",
   "wz-test-panics",
+  "wz-test-clock",
   "wz-packet-fixtures",
   "wz-session-wire-fixtures",
   "wz-integration-tests",
@@ -686,6 +687,11 @@ package = "wz-e2e-admin-probe"
 name = "wz-conformance-ut-c"
 package = "wz-conformance-ut-c"
 about = "The static library a C upper tester program links beside the shared library under test."
+
+[[form]]
+name = "wz-test-clock"
+package = "wz-test-clock"
+about = "The program that runs another on a clock of its own: the keeper, which carries the C library it loads into each process."
 
 [[form]]
 name = "mcu-qemu-demo"

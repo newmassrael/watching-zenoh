@@ -1807,7 +1807,7 @@ fn a_listener_lays_out_the_tables_of_each_face_it_admits() {
     assert_eq!(
         table_rows(&SessionLimits::defaults())
             .expect("the build's own")
-            .pending_queries,
+            .pending_gets,
         if cfg!(feature = "query") {
             caps::MAX_PENDING_QUERIES_UNRAISED
         } else {
@@ -2553,7 +2553,7 @@ fn the_session_lock_hands_its_state_whole_from_one_thread_to_the_next() {
 /// session's tables, and each reply a get holds back a row of the tables' held replies: the plan
 /// lends the tables a row of each for every get and reply the limits admit at once, and lays out no
 /// table of a get's own apart from them. Turned red by a plan that lends the tables no row of a
-/// get (the snapshots' left out), or that lays out the ends of legs, their callbacks or the held
+/// get, or that lays out the ends of legs, their callbacks or the held
 /// replies as parts of their own again.
 #[cfg(feature = "query")]
 #[test]
@@ -2566,15 +2566,10 @@ fn the_tables_hold_a_row_for_each_get_and_each_held_reply() {
         .plan(&SessionLimits::defaults())
         .expect("lays an arena out");
     let tables = table_rows(&SessionLimits::defaults()).expect("the build's own");
-    let snapshots = if cfg!(feature = "liveliness-get") {
-        caps::MAX_PENDING_LIVELINESS_GETS
-    } else {
-        0
-    };
     assert_eq!(
-        (tables.pending_queries, tables.pending_snapshots),
-        (caps::MAX_PENDING_QUERIES_UNRAISED, snapshots),
-        "a row of the tables for each query and each snapshot pending at once, each kind its own"
+        tables.pending_gets,
+        caps::MAX_PENDING_QUERIES_UNRAISED,
+        "a row of the tables for each get pending at once, a query or a snapshot"
     );
     assert_eq!(tables.held_replies, caps::MAX_PENDING_REPLIES);
     for part in ["ended legs", "leg callbacks", "held replies", "get plane"] {
@@ -3125,7 +3120,7 @@ fn the_pico_presets_arena_lends_the_presets_rows() {
     let entities = entity_rows(&limits).expect("the build's own");
     assert_eq!(entities.filters(), Some(filters));
     assert_eq!(
-        tables.pending_queries,
+        tables.pending_gets,
         if cfg!(feature = "query") {
             preset("MAX_PENDING_QUERIES")
         } else {

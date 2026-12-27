@@ -1005,6 +1005,10 @@ impl<K: KeyBacking> KeyFound<K> for &str {
 
 /// Where a table of a [`Storage`] policy makes the keys its rows keep ([`Storage::Keys`]).
 pub trait KeyMaker<K: KeyBacking>: Clone + Default + fmt::Debug {
+    /// Whether a table may hold a row lent through this handle: `false` for one that names no
+    /// space, whose tables have nothing to give back through it.
+    fn lends_rows(&self) -> bool;
+
     /// `bytes` no one reads as text (a schema) as a row keeps them, or why they are not kept:
     /// nothing is ever cut short. Never a key: a key is made by [`Self::key`] alone, under the
     /// same bounds.
@@ -1087,6 +1091,10 @@ impl<const N: usize> KeyBacking for heapless::String<N> {
 
 #[cfg(feature = "alloc")]
 impl KeyMaker<String> for InlineKeys {
+    fn lends_rows(&self) -> bool {
+        false
+    }
+
     fn bytes(&self, bytes: &[u8]) -> Result<Vec<u8>, KeyUnkept> {
         Ok(bytes.to_vec())
     }
@@ -1115,6 +1123,10 @@ impl KeyMaker<String> for InlineKeys {
 }
 
 impl<const N: usize> KeyMaker<heapless::String<N>> for InlineKeys {
+    fn lends_rows(&self) -> bool {
+        false
+    }
+
     fn bytes(&self, bytes: &[u8]) -> Result<heapless::Vec<u8, N>, KeyUnkept> {
         let mut held = heapless::Vec::new();
         push_bytes(&mut held, bytes).map_err(|_| KeyUnkept::TooLong)?;
@@ -3761,15 +3773,14 @@ pub enum RowCount {
     EntityRows,
     /// The write filters' one table: the publishers', the queriers' and the key listeners'.
     WriteFilters,
-    /// The pending gets' one table: `MAX_PENDING_QUERIES` and, with `liveliness-get`,
-    /// `MAX_PENDING_LIVELINESS_GETS`, every get of either kind a row of it.
+    /// `MAX_PENDING_QUERIES`: the pending gets' one table, a query or a liveliness snapshot a row of
+    /// it.
     PendingGets,
     /// `MAX_PENDING_REPLIES`: the replies the consolidating gets hold back.
     HeldReplies,
-    /// `MAX_PENDING_QUERIES` of one face's requesters: the gets pending on it.
+    /// `MAX_PENDING_QUERIES` of each of one face's requesters: the queries pending on it and, with
+    /// `liveliness-get`, the liveliness snapshots.
     Queries,
-    /// `MAX_PENDING_LIVELINESS_GETS` of one face's requesters.
-    LivelinessGets,
     /// `MAX_DECL_OBSERVERS` of each of the application's lists of declaration watchers.
     DeclWatchers,
     /// `MAX_PENDING_FINALS` owed to one face's peer's queries.

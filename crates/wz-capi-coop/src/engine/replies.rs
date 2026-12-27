@@ -43,6 +43,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut held: LiveCore<'_, L, C, Abi>,
         face: HeldFace,
         #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
+        #[cfg(feature = "group")] names: wz_session_core::wire_id::RequestNames,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) {
         // Named before the admission, which may hold the reply for its get's consolidation and
@@ -78,6 +79,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 &mut owned
             }
         };
+        // Named as the session drew it from here on: every look at its get reads the id.
+        #[cfg(feature = "group")]
+        {
+            reply.rid = names.turned(reply.rid);
+        }
         #[cfg(feature = "link-peer")]
         {
             reply.link_peer = link_peer;

@@ -73,22 +73,23 @@ use crate::write_filter::{filtered_at, FilterHandle, WriteFilter};
 use wz_capi_port::{FanoutError, FilteredPut, FilteredWrite};
 
 /// What a put, a delete or a publisher's put answers its caller for what the engine did with it:
-/// a publication its queue profile dropped behind a held conduit is pico's failed send
-/// (`Z_ERR_TRANSPORT_TX_FAILED`, which pico's put answers when its held transmit lock dropped the
-/// message), a statement the engine does not carry out (a set of links) wz's
-/// `ZEXT_ERR_UNSUPPORTED`, as every door answers it (`refusal::refusal_code`), and so is a
-/// retry the engine cannot carry out for this publication on a link (a chain of fragments longer
-/// than the link's queue), and a publication to an engine built without the Push. A blocking
-/// publication its link took nothing of within the deadline, the session kept by `tx-expiry-keeps-session`, is
-/// pico's failed send too, the code pico's stream write answers when the stream did not take the
-/// whole frame (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`), and
-/// so is one a callback made that its link had no room for, which the reader may not wait for.
-/// A publication that stated a retry, whose passes ended with no link having taken it, is
-/// `ZEXT_ERR_BUSY`; one that any link took is `Z_OK`, as is a congestion drop of a publication
-/// that stated none.
-/// A publication whose link was lost (`FanoutError::LinkLost`), a group's or a client's one link
-/// that was gone or failed the write, is pico's failed send as well, the code pico's put answers
-/// where its link failed the send of its batch
+/// a publication dropped for congestion, behind another sender or for want of room, where its queue
+/// profile tells of a drop is pico's failed send (`Z_ERR_TRANSPORT_TX_FAILED`, which pico's put
+/// answers when its held transmit lock dropped the message), a statement the engine does not carry
+/// out (a set of links) wz's `ZEXT_ERR_UNSUPPORTED`, as every door answers it
+/// (`refusal::refusal_code`), and so is a retry the engine cannot carry out for this publication on
+/// a link (a chain of fragments longer than the link's queue), and a publication to an engine built
+/// without the Push. A blocking publication its link took nothing of within the deadline, the
+/// session kept by `tx-expiry-keeps-session`, is pico's failed send too, the code pico's stream
+/// write answers when the stream did not take the whole frame
+/// (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`), and so is one a
+/// callback made that its link had no room for, which the reader may not wait for. A publication
+/// that stated a retry, whose passes ended with no link having taken it, is `ZEXT_ERR_BUSY`; one
+/// that any link took is `Z_OK`, as is a congestion drop under a queue profile that tells of none
+/// (zenoh's). A publication whose link was
+/// lost (`FanoutError::LinkLost`), a group's or a client's one link that was gone or failed the
+/// write, is pico's failed send as well, the code pico's put answers where its link failed the send
+/// of its batch
 /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_buffer(`).
 /// So is every other refusal, a publication its links' codec cannot encode among them: pico's write
 /// tells any failure of its send, its encoding's too, so
@@ -132,7 +133,7 @@ fn refused_code(refused: FanoutError) -> ZResult {
         #[cfg(feature = "publication-targets")]
         FanoutError::NotHonoured(wz_capi_port::StatementNotHonoured::NodesUnreached) => Z_OK,
         // Only a write that states a retry is answered so: its passes are spent and nothing took
-        // it, which the program may act on where pico's congestion drop tells it nothing.
+        // it, which the program may act on apart from a drop with no retry stated.
         #[cfg(feature = "publish-retry")]
         FanoutError::RetrySpent => crate::result::ZEXT_ERR_BUSY,
         FanoutError::NotHonoured(_) | FanoutError::RetriedChain | FanoutError::NoPush => {
@@ -6534,20 +6535,21 @@ pub(crate) unsafe fn adopt_sample_closure(callback: *mut z_moved_closure_sample_
 ///
 /// # Safety
 /// `callback` is a valid moved sample closure; `options` null or a subscriber's options.
-pub(crate) unsafe fn subscriber_order(
+pub(crate) unsafe fn subscriber_order<'p>(
     callback: *mut c_void,
     options: *const c_void,
     _engine: &crate::session::EngineHold,
     then: Option<wz_capi_port::LetGo>,
-) -> Result<crate::session::Order, crate::locality::FieldRefusal> {
+    place: crate::door::OrderPlace<'p>,
+) -> Result<crate::door::OrderWritten<'p>, crate::locality::FieldRefusal> {
     // SAFETY: the caller's.
     let closure = unsafe { adopt_sample_closure(callback.cast()) };
     // SAFETY: the caller's.
     let origin = unsafe { subscriber_origin(options.cast()) }?;
-    Ok(crate::session::Order::subscriber(
+    Ok(place.write(Some(crate::session::Order::subscriber(
         origin,
         subscriber_sink(closure, then),
-    ))
+    ))))
 }
 
 /// A subscriber's facts. pico's two keys for one subscriber, which are NOT the same one: the
@@ -7757,10 +7759,10 @@ mod tests {
 
     /// An undeclaration after its session's close answers what zenoh-pico's does: a liveliness
     /// token, an entity whose undeclaration asks its session, `Z_ERR_SESSION_CLOSED`; a publisher,
-    /// whose undeclaration asks nothing of it, `Z_OK`; a second undeclaration of either, a
-    /// gravestone, `Z_ERR_ENTITY_UNKNOWN`. Turned red by an entity's release that answers `Z_OK`
-    /// for one the close had ended (`Retraction::Closed` in `retraction_code`), or by a gravestone
-    /// answered `Z_OK` (`return vacant;` in `crate::abi::retire_with`).
+    /// whose undeclaration asks nothing of it, `Z_OK`; a second undeclaration, a gravestone,
+    /// `Z_OK` for the token and `Z_ERR_ENTITY_UNKNOWN` for the publisher. Turned red by an
+    /// entity's release that answers `Z_OK` for one the close had ended (`Retraction::Closed` in
+    /// `retraction_code`), or by a row of the two that names the other's code for a gravestone.
     #[cfg(all(feature = "peer", feature = "liveliness"))]
     #[test]
     #[cfg_attr(
@@ -7813,8 +7815,13 @@ mod tests {
             );
             assert_eq!(
                 z_liveliness_undeclare_token(z_liveliness_token_move(&mut token)),
-                Z_ERR_ENTITY_UNKNOWN,
-                "a gravestone"
+                Z_OK,
+                "a gravestone, which holds nothing to retract"
+            );
+            assert_eq!(
+                z_liveliness_undeclare_token(core::ptr::null_mut()),
+                crate::result::Z_ERR_NULL,
+                "no token is named"
             );
             assert_eq!(
                 z_undeclare_publisher(z_publisher_move(&mut publisher)),

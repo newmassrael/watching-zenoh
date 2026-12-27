@@ -372,65 +372,6 @@ impl Drop for Draining {
     }
 }
 
-/// The staging of one registration a thread makes through a session over an application half the
-/// faces of a node share ([`Session::registration_staging`]): while it is open, what this thread
-/// stages on the half's queue is the registration's, and finishing it runs exactly that, on this
-/// thread, and none of the fires a face's drive staged beside it, which that face's drain runs.
-/// Dropped unfinished, on a registration's early return, it runs what was staged all the same;
-/// while the thread unwinds it only closes.
-#[must_use = "a registration's fires run when its staging is finished or dropped"]
-pub struct RegistrationStaging<R: wz_runtime_core::Runtime> {
-    own: Option<OwnStaging<R>>,
-}
-
-/// An open staging and the queue its jobs are kept on.
-struct OwnStaging<R: wz_runtime_core::Runtime> {
-    fires: wz_session_core::deferred_fire::DeferredFireQueue<R>,
-    origin: wz_session_core::deferred_fire::Origin,
-    previous: Option<wz_session_core::deferred_fire::Origin>,
-}
-
-impl<R: wz_runtime_core::Runtime> OwnStaging<R> {
-    /// Close the staging and run what it staged: how many ran. Closed first, so what the
-    /// callbacks stage is left to the drains it would have gone to without the registration.
-    fn run(self) -> usize {
-        crate::observer::close_staging(self.previous);
-        let _draining = Draining::enter();
-        self.fires.drain_origin(self.origin)
-    }
-}
-
-impl<R: wz_runtime_core::Runtime> RegistrationStaging<R> {
-    /// The staging of a registration whose fires are staged on `fires`, a shared half's queue.
-    fn open(fires: &wz_session_core::deferred_fire::DeferredFireQueue<R>) -> Self {
-        let (origin, previous) = crate::observer::open_staging();
-        Self {
-            own: Some(OwnStaging {
-                fires: fires.clone(),
-                origin,
-                previous,
-            }),
-        }
-    }
-
-    /// Close the staging and run what the registration staged: how many ran.
-    fn finish(mut self) -> usize {
-        self.own.take().map_or(0, OwnStaging::run)
-    }
-}
-
-impl<R: wz_runtime_core::Runtime> Drop for RegistrationStaging<R> {
-    fn drop(&mut self) {
-        if let Some(own) = self.own.take() {
-            if std::thread::panicking() {
-                crate::observer::close_staging(own.previous);
-            } else {
-                own.run();
-            }
-        }
-    }
-}
-
 /// How one query's selector is spelled, on the wire and for the legs that stay in
 /// this process: the `(mapping_id, suffix)` pair the wire carries (`0` and the whole
 /// literal when nothing was declared), and the LITERAL expression the loopback leg and
@@ -545,9 +486,6 @@ mod querier;
 // R2953 — a query that outlives its handler, and the route it answers on.
 #[cfg(all(feature = "transport-unicast", feature = "query-queryable"))]
 mod held_query;
-// The session a message arrived on, for a row of a half the faces of one node share.
-#[cfg(feature = "transport-unicast")]
-mod arrival;
 #[cfg(feature = "transport-unicast")]
 mod queryable;
 // What a row's sink keeps between a frame's plain `Put`s and its end, kept by the offering thread.
@@ -557,12 +495,6 @@ mod frame_offer;
 #[cfg(feature = "transport-unicast")]
 mod sample_round;
 mod subscriber;
-
-/// What a watched subscriber row ([`Session::register_subscriber_row_watched`]) is told of each
-/// sample as it is offered, in the dispatch that offers it and before its callback is handed the
-/// sample: called under the observer's lock, so it does no more than note the sample.
-#[cfg(feature = "transport-unicast")]
-pub type OfferWatch = Arc<dyn Fn(&wz_session_core::sink::SampleRef<'_>) + Send + Sync>;
 // R311nf — the per-session transport TYPESTATE (was the R311mm `SessionTransport`
 // runtime sum). Internal module; the public surface is re-exported below.
 mod transport;
@@ -573,7 +505,7 @@ mod transport;
 #[cfg(feature = "transport-unicast")]
 pub use decl_listener::*;
 #[cfg(all(feature = "transport-unicast", feature = "query-queryable"))]
-pub use held_query::{HeldQuery, TokioHeldQuery};
+pub use held_query::HeldQuery;
 #[cfg(feature = "transport-unicast")]
 pub use liveliness::*;
 #[cfg(feature = "transport-unicast")]
@@ -1012,11 +944,6 @@ where
     /// (R311le forced-inline) is superseded for this tier — core keeps
     /// its plane-arm union for direct consumers.
     fires: wz_session_core::deferred_fire::DeferredFireQueue<R>,
-    /// The lock of the application half the faces of this session's node share, when the session
-    /// is one of them ([`Session::over_shared_half`]): `fires` is then the half's one queue, every
-    /// face stages on it under this lock and a drain takes its batch under it, in place of this
-    /// session's observer.
-    shared_half: Option<Arc<dyn crate::observer::HalfLock>>,
     /// R311cw — the trait-mediated monotonic clock the query / get
     /// methods use to compute reply-pending deadlines. Folded from
     /// the prior method-level `<T: TimeSource>` generic into a
@@ -1660,7 +1587,6 @@ where
             #[cfg(all(feature = "transport-unicast", feature = "query-queryable"))]
             reply_bounds: self.reply_bounds,
             fires: self.fires.clone(),
-            shared_half: self.shared_half.clone(),
             clock: self.clock.clone(),
             // An Arc bump, deliberately: a fork must SHARE the node clock, not
             // copy it (see the field doc).
@@ -2037,15 +1963,6 @@ pub type TokioMulticastSession = Session<TokioRuntime, TokioTime, Multicast>;
 // compile time; the loopback / observer / clock / zid surface touches no
 // transport payload at all.
 impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, Tp> {
-    /// Say which link this session's face came in on: the rows of an application half several
-    /// faces share are reached through this session's peer, and told to it, only when their links
-    /// admit it (each kind's `with_links` option, [`SubscribeOptions::with_links`]). A session
-    /// that is never told reads as a face with no slot, which only a row without a restriction
-    /// admits.
-    pub fn set_face_link(&self, face: wz_session_core::link_restriction::FaceLink) {
-        R::with_mutex_mut(&self.observer, |observer| observer.set_face_link(face));
-    }
-
     /// R311nb (Level B, B5b-2b tail) — publish a literal-keyexpr Sample. The
     /// single, TRANSPORT-AGNOSTIC publish SSOT: it supersedes BOTH the prior
     /// `transport-unicast` `publish` and the multicast-only
@@ -2313,7 +2230,6 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             let delivered =
                 if opts.allowed_destination.allows_local() && self.has_local_subscriber(keyexpr) {
                     let sample = build_loopback_sample(keyexpr, payload, &opts);
-                    let staging = self.local_delivery_staging();
                     let delivered = R::with_mutex_mut(&self.observer, |observer| {
                         observer.with_app(|app| {
                             wz_session_core::pubsub::LocalSubscribers::local_publish(
@@ -2336,7 +2252,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                     // and the drive loop delivers. Ordering survives either way,
                     // because the queue is FIFO and this call stages before it
                     // returns.
-                    self.drain_local_fires_if_inline(staging);
+                    self.drain_local_fires_if_inline();
                     delivered
                 } else {
                     0
@@ -2901,41 +2817,18 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             return 0;
         }
         let _draining = Draining::enter();
-        match &self.shared_half {
-            Some(half) => self.fires.drain_under(&**half),
-            None => self.fires.drain(&self.observer),
-        }
+        self.fires.drain(&self.observer)
     }
 
-    /// Open the staging of a registration this thread is about to make through this session, to
-    /// be handed to [`Self::drain_registration_fires`] once the host's own locks are let go of.
-    /// On a session over a shared application half ([`Self::over_shared_half`]) what the
-    /// registration stages until then is kept apart from what the faces' drives stage on the
-    /// half's one queue; on a session alone it marks nothing.
-    pub fn registration_staging(&self) -> RegistrationStaging<R> {
-        if self.shared_half.is_some() {
-            RegistrationStaging::open(&self.fires)
-        } else {
-            RegistrationStaging { own: None }
-        }
-    }
-
-    /// Run the fires a registration staged on the registering thread (`staging`, opened before
-    /// it with [`Self::registration_staging`]). On a session over a shared half: those fires and
-    /// none other, so a face's batch staged beside them is never run inside the registering call
-    /// and the call waits for no face's batch. On a session alone, as the policy of the session
+    /// Run the fires a registration staged, on the registering thread, as the policy of the session
     /// has the staging calls of a host do: settled under [`LocalDeliveryDrain::Caller`], which
-    /// promises the callback has run when the registration returns, and as before under
+    /// promises the callback has run when the registration returns, and not waited for under
     /// [`LocalDeliveryDrain::DriveTask`], whose host may be holding a lock the drive task's
-    /// callbacks want. A host that registers or retires a row of the half through one session
-    /// calls it once its own locks are let go of, so that the matching listeners the row moved
-    /// are told before the call returns.
-    pub fn drain_registration_fires(&self, staging: RegistrationStaging<R>) -> usize {
-        let own = staging.finish();
-        match (&self.shared_half, self.local_delivery) {
-            (Some(_), _) => own,
-            (None, LocalDeliveryDrain::Caller) => self.drain_deferred_fires_settled(),
-            (None, LocalDeliveryDrain::DriveTask) => self.drain_deferred_fires(),
+    /// callbacks want.
+    pub fn drain_registration_fires(&self) -> usize {
+        match self.local_delivery {
+            LocalDeliveryDrain::Caller => self.drain_deferred_fires_settled(),
+            LocalDeliveryDrain::DriveTask => self.drain_deferred_fires(),
         }
     }
 
@@ -2952,10 +2845,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         let nested = Draining::active();
         let (fired, mark) = {
             let _draining = Draining::enter();
-            match &self.shared_half {
-                Some(half) => self.fires.drain_marked_under(&**half),
-                None => self.fires.drain_marked(&self.observer),
-            }
+            self.fires.drain_marked(&self.observer)
         };
         if !nested {
             let mut waited = 0u32;
@@ -2990,32 +2880,6 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         // reproduces the previous semantics instead of changing them.
         Arc::make_mut(&mut self.0).local_delivery = drain;
         self
-    }
-
-    /// This session as one face of a node whose faces share `half`: its deferred fires are staged
-    /// on the half's one queue and drained under the half's lock, so what any face's dispatch
-    /// stages is run in the half's order by whichever face drains.
-    ///
-    /// For a session made over an observer opened on the same half
-    /// ([`ApplicationLayerObserver::sharing`] over [`SharedHalf::lock`]), before anything is
-    /// registered on it: a sink takes its queue when it is registered.
-    ///
-    /// [`SharedHalf::lock`]: crate::observer::SharedHalf::lock
-    #[must_use]
-    pub fn over_shared_half(mut self, half: &crate::observer::SharedHalf<R>) -> Self
-    where
-        <Tp as TransportState<R, T>>::Payload: Clone,
-    {
-        let inner = Arc::make_mut(&mut self.0);
-        inner.fires = half.fires().clone();
-        inner.shared_half = Some(half.lock());
-        self
-    }
-
-    /// Whether this session is one face of a node whose faces share an application half
-    /// ([`Self::over_shared_half`]).
-    pub fn shares_application_half(&self) -> bool {
-        self.shared_half.is_some()
     }
 
     /// This session's [`LocalDeliveryDrain`] policy.
@@ -3186,18 +3050,6 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         })
     }
 
-    /// Open the staging of a loopback delivery this thread is about to stage, for
-    /// [`Self::drain_local_fires_if_inline`]: kept apart only on a session over a shared half whose
-    /// policy runs the delivery on the caller. Under [`LocalDeliveryDrain::DriveTask`] nothing is
-    /// marked, since a face's drain, which never takes a call's own jobs, is to run them.
-    #[cfg(feature = "pubsub-allow-loop")]
-    fn local_delivery_staging(&self) -> RegistrationStaging<R> {
-        match (&self.shared_half, self.local_delivery) {
-            (Some(_), LocalDeliveryDrain::Caller) => RegistrationStaging::open(&self.fires),
-            _ => RegistrationStaging { own: None },
-        }
-    }
-
     /// Run the caller-thread half of the deferred drain, subject to this
     /// session's [`LocalDeliveryDrain`] policy.
     ///
@@ -3212,18 +3064,11 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// (all three loopback-publish legs), and a helper whose cfg is wider than
     /// its callers' is dead code in the subset build — the class R311y537's
     /// hosted-red block was four fifths made of.
-    ///
-    /// Over a shared application half the caller runs only what its own delivery staged
-    /// (`staging`, from [`Self::local_delivery_staging`]): the half's queue holds the faces'
-    /// batches too, which their drains run, and a publish neither runs them on the
-    /// application's thread nor waits for them.
     #[cfg(feature = "pubsub-allow-loop")]
-    fn drain_local_fires_if_inline(&self, staging: RegistrationStaging<R>) -> usize {
-        let own = staging.finish();
-        match (&self.shared_half, self.local_delivery) {
-            (Some(_), LocalDeliveryDrain::Caller) => own,
-            (None, LocalDeliveryDrain::Caller) => self.drain_deferred_fires_settled(),
-            (_, LocalDeliveryDrain::DriveTask) => {
+    fn drain_local_fires_if_inline(&self) -> usize {
+        match self.local_delivery {
+            LocalDeliveryDrain::Caller => self.drain_deferred_fires_settled(),
+            LocalDeliveryDrain::DriveTask => {
                 // R2932 — the wake this policy owes, paid where every loopback
                 // publish passes. A spurious one (nothing matched) costs the
                 // drive loop one empty drain.
@@ -3429,8 +3274,6 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// Open upstream's `demux{zid}` and `register_subscriber` / `register_queryable` spans for
     /// every declaration the link of this session tells it, through the sinks the registries
     /// already fan a declaration to ([`crate::session_spans`]). `zid_hex` is the node's own.
-    /// For a session over its own half alone: a half the faces of a node share is given its spans
-    /// once, by the node ([`crate::observer::SharedHalf::open_routing_spans`]).
     ///
     /// The spans are a view of the session, not part of it: an observer list that refuses the
     /// sink (`MAX_DECL_OBSERVERS`, as the observer's creator stated it) leaves the session open
@@ -3570,12 +3413,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         // The table admits what the quota its creator stated admits, on every backing, so a
         // refusal is the caller's to report.
         let id = R::with_mutex_mut(&self.observer, |observer| {
-            let id = observer.register_subscriber_linked(
-                keyexpr,
-                options.allowed_origin,
-                options.links(),
-                sink,
-            )?;
+            let id = observer.register_subscriber(keyexpr, options.allowed_origin, sink)?;
             // R311y788 — a LOCAL declaration can flip a publisher's
             // matching status just as an inbound remote one can, and pico
             // reports both (`_z_write_filter_ctx_add_local_match`,
@@ -3768,7 +3606,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
             #[cfg(all(feature = "transport-unicast", feature = "query-queryable"))]
             reply_bounds,
             fires: wz_session_core::deferred_fire::DeferredFireQueue::new(),
-            shared_half: None,
             clock,
             // The holds on the Finals this session's queryables owe: a group's queryable answers
             // queries that came over the group, and its handler jobs and held queries keep their
@@ -4578,7 +4415,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             // planes) clones a handle out of it at registration.
             // R311lh — unconditional, see the field doc.
             fires: wz_session_core::deferred_fire::DeferredFireQueue::new(),
-            shared_half: None,
             clock,
             node_hlc,
             policy,
@@ -4628,14 +4464,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             any(feature = "declare-subscriber", feature = "declare-queryable")
         ))]
         {
-            // A face over the half the faces of a node share opens none: each face would open them
-            // again for every declaration the one half registers.
-            let shares = R::with_mutex_mut(&session.observer, |observer| {
-                observer.shares_application_half()
-            });
-            if !shares {
-                session.open_routing_spans(&wz_session_core::zid_hex::zid_to_zenoh_hex(&zid));
-            }
+            session.open_routing_spans(&wz_session_core::zid_hex::zid_to_zenoh_hex(&zid));
         }
         // Wire-arrived self-echo Pushes are dedup'd from session creation onward. The install
         // cannot be refused: a `SessionZid` is in the range `set_own_zid` checks.
@@ -5152,7 +4981,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         if let Some(shared) = payload.into_view() {
             sample.payload = shared;
         }
-        let staging = self.local_delivery_staging();
         let delivered = R::with_mutex_mut(&self.observer, |o| {
             o.with_app(|app| {
                 wz_session_core::pubsub::LocalSubscribers::local_publish(
@@ -5163,7 +4991,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             })
         });
         // R311y554 — same policy gate as `Session::publish`.
-        self.drain_local_fires_if_inline(staging);
+        self.drain_local_fires_if_inline();
         delivered
     }
 
@@ -5346,23 +5174,11 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         // decided under the observer and sent once the observer is let go, all under the
         // declaration order ([`SessionInner::declaration_order`]).
         R::with_mutex_mut(&self.declaration_order, |owed| {
-            self.arriving(|| self.dispatch_under_observer(event, under_lock, owed));
+            self.dispatch_under_observer(event, under_lock, owed);
             owed.send_declarations(self.actions().as_ref());
         });
         drop(round);
         self.drain_deferred_fires();
-    }
-
-    /// Run `f`, a dispatch of what this session's link carried, with this session as the one the
-    /// messages arrived on (`arrival`), when it is one face of a node whose faces share an
-    /// application half: a row of that half was registered through another session, and what it
-    /// owes the link (a query's replies) is sent on this one. A session alone has only its own rows.
-    fn arriving<U>(&self, f: impl FnOnce() -> U) -> U {
-        if self.shared_half.is_some() {
-            arrival::arriving(self, f)
-        } else {
-            f()
-        }
     }
 
     /// The part of [`Self::dispatch_iteration_event_with`] that holds the observer: the dispatch
@@ -5437,7 +5253,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 .initial_declarations_final();
             // Each query takes its row of the session's Finals as it arrives, and the job that lets
             // go of the dispatch's hold is staged behind its handler jobs, in the dispatch's hold of
-            // the application half: one window of the queue, which a half several faces share needs.
+            // the application half, so the queue holds the jobs of one dispatch in one window.
             #[cfg(feature = "query-queryable")]
             {
                 let actions = self.actions().clone();
@@ -5745,7 +5561,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 && self.has_local_subscriber(loopback_keyexpr)
             {
                 let sample = build_loopback_sample(loopback_keyexpr, payload, &opts);
-                let staging = self.local_delivery_staging();
                 let delivered = R::with_mutex_mut(&self.observer, |observer| {
                     observer.with_app(|app| {
                         wz_session_core::pubsub::LocalSubscribers::local_publish(
@@ -5758,7 +5573,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 // R311lh / R311lj — drain the loopback-staged fires;
                 // gated on the local-delivery path, see `Session::publish`.
                 // R311y554 — and on the session's `LocalDeliveryDrain`.
-                self.drain_local_fires_if_inline(staging);
+                self.drain_local_fires_if_inline();
                 delivered
             } else {
                 0
@@ -6666,7 +6481,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             let sink = wz_session_core::reply_sink::ConsolidatingSink::new(
                 opts.resolved_consolidation(),
                 self.deferred_reply_sink(on_reply, on_final, opts.deadline_told()),
-                wz_session_core::reply_hold::HoldRules::of(&self.policy),
+                self.policy.consolidation_tie(),
             );
             // `pubsub-ts-stack`: a reply of an instrumented query is completed as it reaches the
             // registry, ahead of what the consolidation does with it, so a `Latest` query records
@@ -7859,7 +7674,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                     app.queryables.register_numbered(
                         keyexpr,
                         options.allowed_origin,
-                        options.links(),
+                        wz_session_core::link_restriction::RowLinks::ANY,
                         options.complete,
                         |id| {
                             let (cell, sink) = self.deferred_query_sink(stamps, make(id));
@@ -7889,73 +7704,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 Ok(registered)
             },
         )
-    }
-
-    /// The row of a queryable, registered in the application half this session reaches and told
-    /// to no link: [`Self::announce_queryable_row`] tells a link of it, on this session or on
-    /// any other session over the same half. Its callback is made by `make` with the id the row
-    /// is declared under, the id the row is announced and retracted by, so a callback that names
-    /// its queryable names it by that one id. Refused by the queryable table's refusal, or as
-    /// `FeatureDisabled` on a build without `query-queryable`.
-    pub fn register_queryable_row<H>(
-        &self,
-        keyexpr: impl Into<String>,
-        options: QueryableOptions,
-        make: impl FnOnce(QueryableId) -> H,
-    ) -> Result<QueryableRow<R>, QueryableAliasError>
-    where
-        H: FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static,
-        SessionLinkActions<R, T>: Send + Sync + 'static,
-    {
-        #[cfg(feature = "query-queryable")]
-        {
-            let keyexpr = keyexpr.into();
-            let (id, cell) = self
-                .register_queryable_local(&keyexpr, &options, make)
-                .map_err(QueryableAliasError::Refused)?;
-            Ok(QueryableRow::new(
-                self.observer.clone(),
-                cell,
-                id,
-                keyexpr,
-                options,
-            ))
-        }
-        #[cfg(not(feature = "query-queryable"))]
-        {
-            let _ = (keyexpr, options, make);
-            Err(QueryableAliasError::FeatureDisabled)
-        }
-    }
-
-    /// Tell this session's link of `row`, as `(mapping_id, suffix)` (the row's literal when
-    /// `mapping_id` is `0`) and under the row's id, as [`Self::declare_queryable`] announces a
-    /// queryable it registers. A refusal sends nothing and leaves the row as it was.
-    pub fn announce_queryable_row(
-        &self,
-        row: &QueryableRow<R>,
-        mapping_id: wz_session_core::wire_id::ExprId,
-        suffix: Option<&str>,
-    ) -> Result<QueryableAnnouncement, QueryableAliasError>
-    where
-        SessionLinkActions<R, T>: Send + Sync + 'static,
-    {
-        #[cfg(feature = "query-queryable")]
-        {
-            let suffix = if mapping_id == 0 {
-                Some(row.keyexpr())
-            } else {
-                suffix
-            };
-            let retraction =
-                self.announce_queryable(row.id(), mapping_id, suffix, row.options())?;
-            Ok(QueryableAnnouncement::new(retraction))
-        }
-        #[cfg(not(feature = "query-queryable"))]
-        {
-            let _ = (row, mapping_id, suffix);
-            Err(QueryableAliasError::FeatureDisabled)
-        }
     }
 
     /// The one routed queryable declare — the twin of the subscriber's: the
@@ -8908,85 +8656,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             .map_err(literal_subscribe_error)
     }
 
-    /// The row of a subscriber with a shared callback, registered in the application half this
-    /// session reaches and told to no link: [`Self::announce_subscriber_row`] tells a link of
-    /// it, on this session or on any other session over the same half. The one refusal is the
-    /// subscriber table's.
-    pub fn register_subscriber_row_shared(
-        &self,
-        keyexpr: impl Into<String>,
-        options: SubscribeOptions,
-        callback: impl Fn(&SampleRef<'_>) + Send + Sync + 'static,
-    ) -> Result<SubscriberRow<R>, RegisterError> {
-        let keyexpr = keyexpr.into();
-        let (id, callback) =
-            self.register_subscriber_local(&keyexpr, &options, SharedCallback(callback))?;
-        Ok(SubscriberRow::new(
-            self.observer.clone(),
-            id,
-            keyexpr,
-            options,
-            callback,
-        ))
-    }
-
-    /// [`Self::register_subscriber_row_shared`], the row telling `watch` each sample it is
-    /// offered, in the dispatch that offers it ([`OfferWatch`]): what a host that serves several
-    /// links from one row reads the link a sample came over by, which the call, made after the
-    /// dispatch or by another thread's drain, no longer knows.
-    pub fn register_subscriber_row_watched(
-        &self,
-        keyexpr: impl Into<String>,
-        options: SubscribeOptions,
-        callback: impl Fn(&SampleRef<'_>) + Send + Sync + 'static,
-        watch: OfferWatch,
-    ) -> Result<SubscriberRow<R>, RegisterError> {
-        let keyexpr = keyexpr.into();
-        let (id, callback) = self.register_subscriber_local(
-            &keyexpr,
-            &options,
-            subscriber::WatchedCallback { callback, watch },
-        )?;
-        Ok(SubscriberRow::new(
-            self.observer.clone(),
-            id,
-            keyexpr,
-            options,
-            callback,
-        ))
-    }
-
-    /// Tell this session's link of `row`, as `(mapping_id, suffix)` (the row's literal when
-    /// `mapping_id` is `0`) and under the row's id, as [`Self::declare_subscriber_shared`]
-    /// announces a subscriber it registers. A refusal sends nothing and leaves the row as it was.
-    pub fn announce_subscriber_row(
-        &self,
-        row: &SubscriberRow<R>,
-        mapping_id: wz_session_core::wire_id::ExprId,
-        suffix: Option<&str>,
-    ) -> Result<SubscriberAnnouncement<R>, SubscribeAliasError>
-    where
-        wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
-        T: 'static,
-    {
-        let suffix = if mapping_id == 0 {
-            Some(row.keyexpr())
-        } else {
-            suffix
-        };
-        let retraction = self.announce_subscriber_aggregated(
-            row.id(),
-            row.keyexpr(),
-            mapping_id,
-            suffix,
-            row.options(),
-        )?;
-        Ok(SubscriberAnnouncement::new(
-            self.declaration_order.clone(),
-            retraction,
-        ))
-    }
-
     /// The one routed subscriber declare: register the callback on `literal`
     /// locally, and announce it to the peer as `(mapping_id, suffix)` — the
     /// literal itself when `mapping_id == 0`.
@@ -9538,97 +9207,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         }
     }
 
-    /// The row of liveliness token `token_id` on the literal `keyexpr`, held in the application half
-    /// this session reaches and told to no link: [`Self::announce_token_row`] tells a link of it,
-    /// on this session or on any other session over the same half.
-    ///
-    /// The id is the caller's and not this session's counter: the node that owns the half issues
-    /// each token id once, so that every link is told a token under the one id the half answers
-    /// interests with. It is not `0`, the id a router propagates a token under. Holding an id
-    /// held already changes nothing, as `LocalTokenRegistry::register` says, so the caller
-    /// issues each id once.
-    ///
-    /// The one refusal is the held-token registry's ([`LivelinessAliasError::Refused`]); a build
-    /// without `liveliness-token` refuses with [`LivelinessAliasError::FeatureDisabled`].
-    pub fn register_token_row(
-        &self,
-        token_id: wz_session_core::wire_id::EntityId,
-        keyexpr: impl Into<String>,
-        options: LivelinessOptions,
-    ) -> Result<LivelinessTokenRow<R>, LivelinessAliasError> {
-        #[cfg(feature = "liveliness-token")]
-        {
-            let keyexpr = keyexpr.into();
-            R::with_mutex_mut(&self.observer, |observer| {
-                observer.with_app(|app| {
-                    app.local_tokens
-                        .register_linked(u64::from(token_id), &keyexpr, options.links())
-                })
-            })
-            .map_err(LivelinessAliasError::Refused)?;
-            Ok(LivelinessTokenRow::new(
-                self.observer.clone(),
-                token_id,
-                keyexpr,
-                options,
-            ))
-        }
-        #[cfg(not(feature = "liveliness-token"))]
-        {
-            let _ = (token_id, keyexpr, options);
-            Err(LivelinessAliasError::FeatureDisabled)
-        }
-    }
-
-    /// Tell this session's link of `row`, as `(mapping_id, suffix)` (the row's literal when
-    /// `mapping_id` is `0`) and under the row's id, as [`Self::declare_token_aliased`] announces a
-    /// token it holds: recorded for the reconnect replay and sent as one step. A refusal sends
-    /// nothing and leaves the row as it was; a build without `liveliness-token` refuses with
-    /// [`LivelinessAliasError::FeatureDisabled`].
-    pub fn announce_token_row(
-        &self,
-        row: &LivelinessTokenRow<R>,
-        mapping_id: wz_session_core::wire_id::ExprId,
-        suffix: Option<&str>,
-    ) -> Result<LivelinessTokenAnnouncement<R, T>, LivelinessAliasError> {
-        #[cfg(feature = "liveliness-token")]
-        {
-            let suffix = if mapping_id == 0 {
-                Some(row.keyexpr())
-            } else {
-                suffix
-            };
-            let actions = self.actions();
-            let declare = actions
-                .with_outbound_key(mapping_id, suffix, |key| {
-                    actions.prepare_declare_token(row.id(), key)
-                })
-                .map_err(liveliness::token_declare_error)?;
-            actions
-                .declare_token_recorded(row.id(), mapping_id, suffix, || {
-                    self.send_network_message(
-                        wz_session_core::network_message::NetworkMessage::Declare(Box::new(
-                            declare,
-                        )),
-                        /*reliable=*/ true,
-                        /*express=*/ false,
-                    )
-                })
-                .map_err(|e| liveliness::token_declare_error(SendDeclareError::from(e)))?;
-            Ok(LivelinessTokenAnnouncement::new(
-                self.downgrade(),
-                row.id(),
-                (mapping_id, suffix.unwrap_or_default().to_string()),
-                row.options().retraction_names_the_key(),
-            ))
-        }
-        #[cfg(not(feature = "liveliness-token"))]
-        {
-            let _ = (row, mapping_id, suffix);
-            Err(LivelinessAliasError::FeatureDisabled)
-        }
-    }
-
     /// R280 — declare a liveliness subscriber on a literal `keyexpr`
     /// pattern, registering a `LivelinessSampleSink` that fires
     /// for every peer `Decl*Token` whose resolved keyexpr matches the
@@ -10075,144 +9653,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             Err(LivelinessSubscriberAliasError::FeatureDisabled)
         }
     }
-    /// The row of liveliness subscriber `id` on the pattern `keyexpr`, registered in the
-    /// application half this session reaches and asked of no link:
-    /// [`Self::announce_liveliness_subscriber_row`] asks a link for it, on this session or on any
-    /// other session over the same half. The id is the caller's, issued once by the node that owns
-    /// the half; a token's news reaches the row by its key. With `history`, the row is replayed a
-    /// `Put` of each key some face's peer holds a token on (the half's presence,
-    /// `wz_session_core::slot_observer::TokenPresence`), once per key and with `token_id` `0`;
-    /// the session's own tokens are its holder's to tell, as its policy says. `callback` runs
-    /// outside the observer lock, from the session's deferred queue.
-    ///
-    /// The one refusal is the table's ([`LivelinessSubscriberAliasError::Refused`]); a build
-    /// without `liveliness-subscriber` refuses with
-    /// [`LivelinessSubscriberAliasError::FeatureDisabled`].
-    pub fn register_liveliness_subscriber_row(
-        &self,
-        id: wz_session_core::wire_id::EntityId,
-        keyexpr: impl Into<String>,
-        options: LivelinessSubscriberOptions,
-        callback: impl FnMut(LivelinessSample<'_>) + Send + 'static,
-    ) -> Result<LivelinessSubscriberRow<R>, LivelinessSubscriberAliasError> {
-        #[cfg(feature = "liveliness-subscriber")]
-        {
-            let keyexpr = keyexpr.into();
-            let history = options.effective_history();
-            let (cell, sink) = self.deferred_liveliness_sample_sink(callback);
-            R::with_mutex_mut(&self.observer, |observer| {
-                observer.with_app(|app| -> Result<(), RegisterError> {
-                    let registered = app.liveliness_subscribers.register_unreplayed_linked(
-                        u64::from(id),
-                        &keyexpr,
-                        history,
-                        options.links(),
-                        sink,
-                    )?;
-                    // The keys alive in the half, whichever face's peer holds each: one face's
-                    // tokens are not the node's once the faces share the half.
-                    if registered && history {
-                        app.token_presence.replay_to(
-                            &mut *app.liveliness_subscribers,
-                            &mut (),
-                            u64::from(id),
-                        );
-                    }
-                    Ok(())
-                })
-            })
-            .map_err(LivelinessSubscriberAliasError::Refused)?;
-            Ok(LivelinessSubscriberRow::new(
-                self.observer.clone(),
-                id,
-                keyexpr,
-                options,
-                cell,
-            ))
-        }
-        #[cfg(not(feature = "liveliness-subscriber"))]
-        {
-            let _ = (id, keyexpr, options, callback);
-            Err(LivelinessSubscriberAliasError::FeatureDisabled)
-        }
-    }
-
-    /// Ask this session's link for the tokens `row` matches: an `Interest` under the row's id
-    /// (the node issues it from the space its links take their interest ids from,
-    /// `SessionLinkActions::share_node_ids`), naming the key as `(mapping_id, suffix)` (the
-    /// row's pattern when `mapping_id` is `0`), recorded for the reconnect replay and sent as one step, as
-    /// [`Self::declare_liveliness_subscriber`] asks. An aliased form is refused before anything
-    /// is sent when the mapping is unknown (`UnknownMapping`) or the session is not established
-    /// (`NotEstablished`), as [`Self::declare_liveliness_subscriber_aliased`] refuses; a refused
-    /// send leaves the row as it was. A build without `liveliness-subscriber` refuses with
-    /// [`LivelinessSubscriberAliasError::FeatureDisabled`].
-    pub fn announce_liveliness_subscriber_row(
-        &self,
-        row: &LivelinessSubscriberRow<R>,
-        mapping_id: wz_session_core::wire_id::ExprId,
-        suffix: Option<&str>,
-    ) -> Result<LivelinessSubscriberAnnouncement<R, T>, LivelinessSubscriberAliasError> {
-        #[cfg(feature = "liveliness-subscriber")]
-        {
-            let suffix = if mapping_id == 0 {
-                Some(row.keyexpr())
-            } else {
-                if self
-                    .actions()
-                    .resolve_outbound_mapping(mapping_id)
-                    .is_none()
-                {
-                    return Err(LivelinessSubscriberAliasError::UnknownMapping(mapping_id));
-                }
-                if !self.actions().is_established() {
-                    return Err(LivelinessSubscriberAliasError::NotEstablished);
-                }
-                suffix
-            };
-            // The row's id, which the node issued from the space this link's own interest ids
-            // come from: a link's `DeclFinal` then names the row, whose `history_complete` it
-            // marks, and the same id is asked on every link.
-            let interest_id = u64::from(row.id());
-            let history = row.options().effective_history();
-            self.actions()
-                .declare_interest_recorded(
-                    interest_id,
-                    wz_session_core::session_actions::InterestAsk::tokens(history, true),
-                    mapping_id,
-                    suffix,
-                    || {
-                        wz_session_core::interest_build::build_interest_asked(
-                            interest_id,
-                            wz_session_core::session_actions::InterestAsk::tokens(history, true),
-                            self.actions().interest_form(),
-                            mapping_id,
-                            suffix,
-                        )
-                        .map_err(SendWireError::Codec)
-                        .and_then(|interest| {
-                            self.send_network_message(
-                                wz_session_core::network_message::NetworkMessage::Interest(
-                                    interest,
-                                ),
-                                /*reliable=*/ true,
-                                /*express=*/ false,
-                            )
-                        })
-                    },
-                )
-                .map_err(LivelinessSubscriberAliasError::from)?;
-            Ok(LivelinessSubscriberAnnouncement::new(
-                self.downgrade(),
-                interest_id,
-            ))
-        }
-        #[cfg(not(feature = "liveliness-subscriber"))]
-        {
-            let _ = (row, mapping_id, suffix);
-            Err(LivelinessSubscriberAliasError::FeatureDisabled)
-        }
-    }
-
     /// R311y533 — the LIVELINESS-GET twin of [`Self::sweep_expired_queries_staged`].
     ///
     /// `Session::liveliness_get` arms every snapshot with a deadline

@@ -2084,7 +2084,7 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
     /// C callbacks on the drive thread (its closure contexts are not
     /// `Sync` across an arbitrary thread), so it cannot sweep from a
     /// peer task; and the drive loop's own Established cadence is the
-    /// keepalive wake — `adopted_lease_ms / 3`, i.e. ~3333 ms for a
+    /// keepalive wake — `keepalive_interval_ms`, i.e. ~3333 ms for a
     /// 10 s lease. Without this the loop would honour a caller's
     /// `timeout_ms = 100` up to 33x late. `deadline_ms` is private to
     /// `Pending`, so no accessor could be composed from outside.
@@ -4689,10 +4689,7 @@ mod tests {
                         finals_cb.fetch_add(1, Ordering::SeqCst);
                     },
                 ),
-                crate::reply_hold::HoldRules {
-                    at_deadline: crate::policy::HeldRepliesAtDeadline::Deliver,
-                    tie: <crate::policy::ConsolidationTie as crate::policy_binding::PolicyValue>::DEFAULT,
-                },
+                <crate::policy::ConsolidationTie as crate::policy_binding::PolicyValue>::DEFAULT,
             ),
         )
         .expect("the alloc backing never rejects");

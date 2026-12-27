@@ -576,12 +576,6 @@ pub const ALLOWED: &[Allowed] = &[
         "The values door gives up, in its fold and in each copy kept below it, the payloads of the rows a caller's cursor has passed: they were written to that caller under an earlier cursor, and the capture's own evidence (the rows, the census) is untouched. A cursor below the one last asked begins the walk again, so nothing a later call can ask for is lost.",
     ),
     (
-        "wz-session-core/passive_messages.rs",
-        "let _ = self.entries.pop_front();",
-        at("wz-session-core/passive_messages.rs", "frame: Some(frame)"),
-        "Open-debt item 924, step 4b — the STORAGE under the door: the oldest row's index entry leaves with the row, which `Index::pop_front` read again (or took whole) and hands to `discard_oldest`'s receipt",
-    ),
-    (
         "wz-capture/plaintext.rs",
         "let _ = self.pieces.pop_front();",
         within("wz-capture/lib.rs", "QuicStreamDissection::release_carried_before", "Released::of_plaintext("),
@@ -607,27 +601,15 @@ pub const ALLOWED: &[Allowed] = &[
     ),
     (
         "wz-session-core/passive_messages.rs",
-        "let _ = self.log.pop_front();",
-        at("wz-session-core/passive_messages.rs", "frame: Some(frame)"),
-        "Open-debt item 924, D9 — the chain fact of the row the door is taking (`ChainRows::release_through`): the row itself leaves in the `#[must_use] Discarded` receipt, and the fact is what the fold decided for that row and is read for no other. The same line is the ended-chain list's (`EndedChains::release_through`): an ended chain is kept until the last of its rows leaves by that door, and is read for those rows only",
-    ),
-    (
-        "wz-session-core/passive_messages.rs",
-        "let _ = self.suffixes.remove(&number);",
-        at("wz-session-core/passive_messages.rs", "frame: Some(frame)"),
-        "the key expression suffix an ended chain carried, let go with the chain (`EndedChains::release_through`, the entry above): it is read for that chain's rows only, and they have left by the door",
-    ),
-    (
-        "wz-session-core/passive_messages.rs",
         "self.wire_ends.remove(&row.end_key());",
         at("wz-session-core/passive_messages.rs", "self.hold(key, frame)"),
-        "Open-debt item 924, step 4c — the wire end of a unit a layer below framed or decrypted, let go with the unit's last row (that row leaves in the `#[must_use] Discarded` receipt with the end in its frame) or when the unit's rows are kept whole (the end is in their frames); no row still held reads it",
+        "Open-debt item 924, step 4c — the wire end of a unit a layer below framed or decrypted, let go with the unit's last row (which a bound counts in the census `discard_oldest` is handed, and a release of containers by the number `release_while` returns) or when the unit's rows are kept whole (the end is in their frames); no row still held reads it",
     ),
     (
         "wz-session-core/passive_messages.rs",
         "self.spans.remove(&row.end_key());",
         at("wz-session-core/passive_messages.rs", "self.kept.insert("),
-        "Open-debt item 924, step 5 — the stretches of the stream a unit joined out of several (a fragmented WebSocket message) is read from, let go with the unit's last row (that row leaves in the `#[must_use] Discarded` receipt after the unit was read once more for it) or when the list takes a copy of the unit's bytes (read from them before this line); no row still held reads them",
+        "Open-debt item 924, step 5 — the stretches of the stream a unit joined out of several (a fragmented WebSocket message) is read from, let go with the unit's last row (counted as the entry above says) or when the list takes a copy of the unit's bytes (read from them before this line); no row still held reads them",
     ),
     (
         "wz-session-core/passive_messages.rs",
@@ -686,8 +668,8 @@ pub const ALLOWED: &[Allowed] = &[
     (
         "wz-session-core/column_log.rs",
         "self.chunks.pop_front();",
-        within("wz-session-core/column_log.rs", "ColumnLog::pop_front", "Some(row)"),
-        "Open-debt item 924, D10 — drops an EMPTY chunk: the branch is taken only when the row returned above was the last the first chunk held, so no row goes with it",
+        at("wz-session-core/column_log.rs", "self.released = self.released.saturating_add(rows as u64)"),
+        "Open-debt item 924, D10 — drops a chunk none of whose rows is held: the line above counted every one of them as released, for a caller that says what became of them",
     ),
     (
         "wz-capture/tcp.rs",
@@ -1330,7 +1312,7 @@ mod tests {
 
     #[test]
     fn discard_site_lint_allowed_list_is_well_formed() {
-        assert_eq!(ALLOWED.len(), 56);
+        assert_eq!(ALLOWED.len(), 53);
         assert!(ALLOWED.iter().all(|(f, l, c, r)| {
             !f.is_empty()
                 && !l.is_empty()

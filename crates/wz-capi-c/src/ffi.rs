@@ -64,8 +64,22 @@ unsafe impl<C: Send> Send for CClosure<C> {}
 unsafe impl<C: Sync> Sync for CClosure<C> {}
 
 impl<C> CClosure<C> {
-    /// Adopt a moved C closure's fields. The caller nulls the source, so from
-    /// here this value owns the responsibility to run `drop(context)`.
+    /// The closure `callback` holds, taken out of its slot ([`crate::abi::take`]), the
+    /// `drop(context)` this value's from here; `None` for a null slot. A gravestone is a closure
+    /// that calls nothing and drops nothing, as zenoh-c takes one.
+    ///
+    /// # Safety
+    /// `callback` null or a valid, writable moved closure.
+    pub(crate) unsafe fn take<M>(callback: *mut M) -> Option<Self>
+    where
+        M: crate::abi::Moved,
+        M::Owned: Into<Self>,
+    {
+        // SAFETY: the caller's contract.
+        unsafe { crate::abi::take(callback) }.map(Into::into)
+    }
+
+    /// The closure of the three words of an owned one.
     pub(crate) fn new(
         context: *mut std::ffi::c_void,
         call: C,
