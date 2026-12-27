@@ -433,3 +433,37 @@ What a send does is unchanged.
 
 The sizes and the frames are not measured yet; they go in row TL-2. The change lowers the frames that
 stand under a send's write, and is judged by the second session's stack as well as by the bytes.
+
+## 13. TL-3: a put's decision is gone before its legs
+
+The deepest put of a session with one thread goes to its faces through `Session::put_on_faces`,
+which took the session, decided the put and sent its legs in one frame of 1,120 bytes. What lay in it
+while the link was written, each size read by the compiler in a build of one thread with a place for
+each face, reports, node lists and groups beside the links:
+
+| what the frame held | bytes | who reads it once the session is let go of |
+|---|---|---|
+| the decision (`PutGoes`): the put's record 144, its reach 88 | 240 | the record alone |
+| the faces it reached (`DroppedOn`) | 144 | every pass of the legs |
+| the groups it reached | 144 | the groups' legs, where groups lie beside the links |
+| the places a report is kept by | 136 | the legs of a put that states a report |
+| the leg | 64 | every leg |
+| the put as its group is sent it, the wait, the take's arguments and saved registers | the rest | the wait |
+
+The take is a body of its own, `take_for_faces`, whose frame is gone before the first leg:
+
+| body | what lies on its frame |
+|---|---|
+| `take_for_faces` | the decision, the reach, the answer of `decide_put`, what a plan is kept by |
+| `put_on_faces` | what the take left (`TakenPut`: the record, the key's name, the faces), the leg, the wait |
+| `put_on_faces_told` | the places of a report, for a put that states one |
+
+| deleted | what stands for it |
+|---|---|
+| the reach and the decision under the legs | `TakenPut`, the record alone |
+| the groups' places under the legs of a session whose groups are no leg of a face | `TakenTo::Groups` |
+| a report's places under a put that states none | `put_on_faces_told` |
+| a leg made in the take where each face has a place | `named_of`, which names the key alone |
+
+What a put does is unchanged. The frame and the bytes go in row TL-3 once measured; the put's chain
+stands at 3,160 bytes and is to stand below 2,984.
