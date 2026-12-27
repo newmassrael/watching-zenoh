@@ -171,9 +171,8 @@ fn a_peers_id_declared_again_marks_the_key_it_named_before() {
 /// A peer's declaration of a key alone moves no row its write filters' verdicts are read off, so
 /// it marks the faces' tables written no more than a subscriber on a key no filter meets, though
 /// the key is a filter's own. The CONTROL is the same declaration on the filter's key, of a
-/// subscriber, which is the one write counted. Turned red by a key's record
-/// handed on to the declaration planes (`SlotObserverOf::dispatch_declare_record`), which take it
-/// as one of no plane's kind.
+/// subscriber, which is the one write counted. Turned red by a key's entry
+/// that marks the tables whatever its record moved (`ControlParts::dispatch_key_declare`).
 #[cfg(feature = "push")]
 #[test]
 fn a_peers_key_declaration_marks_nothing_written() {

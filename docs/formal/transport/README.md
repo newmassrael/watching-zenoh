@@ -29,7 +29,9 @@ machine enters a module. The chart's modules of both variants are written togeth
 `bx --action formal-transport-models` (`scripts/formal/regen-transport-models.sh`), with the
 sce-codegen of the pinned SCE. The landing queue runs it on each candidate that moves the document, what
 it imports or the pin, so a commit carries the source alone; what a move changes in `models.json` (the
-events from outside, the counts of states) is written by hand. Layer B2 writes the modules again the
+events from outside, the counts of states) is written by hand. The units of a commit (the product
+`formal-units`) are listed of the modules it holds, before the landing writes them again, so a commit that
+gives `models.json` a module the tree does not have yet holds its first writing too. Layer B2 writes the modules again the
 same way and fails when one is not what is committed.
 
 ## 1. The bounds, and why each is small enough

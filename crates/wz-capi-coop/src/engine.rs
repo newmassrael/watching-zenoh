@@ -250,6 +250,7 @@ use wz_session_core::link_restriction::LinkRestriction;
 #[cfg(feature = "link-sets")]
 use wz_session_core::link_restriction::{judge_peer_slots, PeerSlotError, PeerSlotRow};
 use wz_session_core::link_restriction::{EntityLinks, RowLinks};
+#[cfg(any(feature = "push", feature = "declare", feature = "key-wire-forms"))]
 use wz_session_core::named_key::NamedKey;
 use wz_session_core::policy::KeyWireForm;
 use wz_session_core::policy::{
@@ -3986,7 +3987,7 @@ pub(crate) struct Takes {
     /// The callbacks the subscribers' one hand-out (`pinned`) handed a sample, one for each
     /// callback, whatever the sample's source.
     pub(crate) pinned_calls: core::sync::atomic::AtomicUsize,
-    /// The walks the one hand-out (`pinned`'s `call_pinned`) took up, one for each producer's
+    /// The walks the one loop of calls (`Session::make_calls`) took up, one for each producer's
     /// walk however many pins and calls it made.
     pub(crate) hand_outs: core::sync::atomic::AtomicUsize,
     /// The walks of the table for the matching listeners owed a verdict (`Session::pin_walk`).
@@ -4081,6 +4082,7 @@ pub(crate) struct Takes {
     /// The records handed to the face's tables by the entry of their kind the one dispatch matched
     /// them to, by kind as [`Self::record_hands`] counts them (`direct`): a Declare's and an
     /// Interest's, the kinds whose planes the session core reads.
+    #[cfg(feature = "declare")]
     pub(crate) record_entries: [core::sync::atomic::AtomicUsize; direct::RECORD_KINDS],
     /// The Declares handed to their entry with room to lend a peer's token in
     /// (`DirectSink::declare_token`).
@@ -7804,7 +7806,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// Whether another thread may be waiting for the session's lock.
-    #[cfg(feature = "threads")]
+    #[cfg(all(feature = "declare", feature = "threads"))]
     #[inline(always)]
     fn is_awaited(&self) -> bool {
         SessionGuard::is_awaited(&self.core.guard)
@@ -10200,15 +10202,12 @@ fn ask_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
 /// `f` on the actions of the link `wire` holds, lent by a try of its session that waits for
 /// nothing ([`LendsSession::try_session`]): what a send reads of the link before it is made (an
 /// id the link allocates). `None` while the link is not lent.
-#[cfg(any(
-    feature = "transport-stats",
-    all(
-        test,
-        feature = "std",
-        any(
-            all(feature = "push", not(feature = "tx-lend-only")),
-            feature = "liveliness-get"
-        )
+#[cfg(all(
+    test,
+    feature = "std",
+    any(
+        all(feature = "push", not(feature = "tx-lend-only")),
+        feature = "liveliness-get"
     )
 ))]
 fn lend_actions<C: ClockSource + 'static, D: ?Sized + DynSink, U: Send>(
@@ -10277,7 +10276,7 @@ fn entity_key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
 }
 
 /// A build without `on-use` names an entity's key as every other key (`key_on_link`).
-#[cfg(not(feature = "keyexpr-declare-on-use"))]
+#[cfg(all(feature = "declare", not(feature = "keyexpr-declare-on-use")))]
 #[inline(always)]
 fn entity_key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
@@ -10288,7 +10287,10 @@ fn entity_key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
 }
 
 /// A build without the shared key ids names every key on every link as the session names it.
-#[cfg(not(feature = "key-wire-forms"))]
+#[cfg(all(
+    not(feature = "key-wire-forms"),
+    any(feature = "push", feature = "declare")
+))]
 #[inline(always)]
 fn key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     _actions: &LinkActions<C, D>,
@@ -11728,12 +11730,12 @@ mod plane_lock_tests {
 }
 
 /// Whether this build holds what a matching listener or a write filter of `plane` counts: the
-/// subscribers a peer declares in every build, and the queryables with a querier or a queryable
-/// (`query`, `queryable`). One of a plane the build does not hold is refused before anything is
+/// subscribers a peer declares wherever it reads a declaration (`declare`), and the queryables
+/// with a querier or a queryable (`query`, `queryable`). One of a plane the build does not hold is refused before anything is
 /// asked, as one the session has no row for is: there is no table to count it with.
 const fn counts(plane: Plane) -> bool {
     match plane {
-        Plane::Subscribers => true,
+        Plane::Subscribers => cfg!(feature = "declare"),
         Plane::Queryables { .. } => cfg!(any(feature = "query", feature = "queryable")),
     }
 }
@@ -20196,16 +20198,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "transport-stats")]
     pub fn transport_stats(&self) -> wz_session_core::stats::TransportStatsReport {
         let mut report = wz_session_core::stats::TransportStatsReport::default();
+        self.each_standing(|_, actions| report.absorb(&actions.stats_report()));
+        #[cfg(feature = "group")]
         if let Some(core) = self.live_to_send() {
-            for (_, wire) in core.0.up_wires_at() {
-                lend_actions(&wire, |actions: &LinkActions<C, SinkOf<L>>| {
-                    report.absorb(&actions.stats_report());
-                });
-            }
             // A group charges what its queue dropped, for want of room or past the reply limit,
             // where the tokio engine's group charges it, the transport's dropped messages; it
             // leaves with the group's join, as what the group received does.
-            #[cfg(feature = "group")]
             for group in groups_of(&core.0.faces).joins() {
                 report.absorb(&group.stats_report());
             }
@@ -20226,39 +20224,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The registry partition of each link up, as a read of the registry asks it of the link.
     #[cfg(all(test, feature = "transport-stats", feature = "admin-space"))]
     pub(crate) fn link_partitions(&self) -> Vec<wz_session_core::stats_registry::TransportMetrics> {
-        self.live_to_send().map_or_else(Vec::new, |core| {
-            core.0
-                .up_wires_at()
-                .filter_map(|(_, wire)| {
-                    lend_actions(&wire, |actions: &LinkActions<C, SinkOf<L>>| {
-                        actions.stats_metrics()
-                    })
-                })
-                .collect()
-        })
+        let mut partitions = Vec::new();
+        self.each_standing(|_, actions| partitions.push(actions.stats_metrics()));
+        partitions
     }
 
     /// The registry of the session's transports as of now, which its admin space's metrics leg is
     /// written from (`transport-stats`, `admin-space`): each link up counted as it stands, each
     /// lost one kept with what it counted until a read past the collection delay retires it, as a
     /// tokio node's registry is read. `None` for a session whose config keeps none
-    /// ([`SessionStats::registry`]) and for a closed one. A link whose session another thread
-    /// holds is read as the last read found it.
+    /// ([`SessionStats::registry`]) and for a closed one. A link another thread writes on is
+    /// waited for with nothing of the session held, so what it counted is credited to the
+    /// transport its place held before the wait, and to none where that transport was lost since.
     #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
     pub(crate) fn stats_registry(&self) -> Option<wz_session_core::stats_registry::StatsRegistry> {
+        let open = {
+            let core = self.live_to_send()?;
+            core.0.engine.face_stats.as_ref()?.open_transports()
+        };
+        let mut counted = Vec::with_capacity(open.len());
+        self.each_standing(|at, actions| {
+            if let Some(&transport) = open.get(&at) {
+                counted.push((at, transport, actions.stats_metrics()));
+            }
+        });
         let mut core = self.live_to_send()?;
-        core.0.engine.face_stats.as_ref()?;
         let now_ms = core.0.engine.clock.now_us() / 1000;
-        let counted: Vec<(usize, wz_session_core::stats_registry::TransportMetrics)> = core
-            .0
-            .up_wires_at()
-            .filter_map(|(at, wire)| {
-                lend_actions(&wire, |actions: &LinkActions<C, SinkOf<L>>| {
-                    actions.stats_metrics()
-                })
-                .map(|metrics| (at, metrics))
-            })
-            .collect();
         #[cfg(feature = "group")]
         let groups: Vec<_> = groups_of(&core.0.faces)
             .placed()
@@ -20567,7 +20558,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// that hold, as zenoh-pico calls each callback
     /// where the filter's state changed (`vendor/zenoh-pico/src/net/filtering.c` @
     /// `_z_write_filter_ctx_update_state`). Each listener owed its verdict is told one at a time,
-    /// by the one hand-out every sample, token and query takes (`Self::call_pinned`): a call of
+    /// by the one hand-out every sample and token takes (`Self::call_pinned`): a call of
     /// its callback is begun on its row under the session's lock and made after it. A row whose
     /// call runs begins none, so two calls of one never overlap: the verdict owed since is
     /// left to that call, whose end has its caller walk again. A listener undeclared since its verdict changed is handed
@@ -21689,6 +21680,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     > {
         let longest = self.longest_key;
         let not_taken = |why| step_refusal(stated.refused(key, longest, why));
+        // An entity no peer could be told of is refused by name, as the session's one send of its
+        // declaration would refuse it.
+        if cfg!(not(feature = "declare")) {
+            return Err(not_taken(Unnamed::NotBuilt));
+        }
         // A liveliness subscriber's `history`: whether it is handed the tokens the session knows
         // first, once its row stands, or asks at once. Read here, as the tables take the ask.
         #[cfg(feature = "liveliness")]
@@ -27177,6 +27173,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         keyexpr: &str,
         links: EntityLinks,
     ) -> Result<KeyHold, Declined> {
+        // A key no peer could be told of names nothing.
+        if cfg!(not(feature = "declare")) {
+            return Err(Declined::NotBuilt);
+        }
         if (links.is_restricted() && self.refuses_links()) || link_sets::refuses_rule(links) {
             return Err(Declined::NotHonoured(
                 wz_capi_port::StatementNotHonoured::Links,
