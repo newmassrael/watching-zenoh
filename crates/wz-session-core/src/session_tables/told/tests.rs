@@ -122,7 +122,7 @@ fn sub_row(declared: &Declared<kind::Subscriber>) -> DeclaredRow {
 /// What `owed` tells `face`, the face at `at`, as an operation's telling reads it
 /// ([`SessionTables::say_owed`]).
 #[cfg(any(feature = "declare-subscriber", feature = "shared-key-ids"))]
-fn said_to(tables: &Tables, at: usize, owed: Owed, face: ToldFace) -> Option<Said<'_>> {
+fn said_on(tables: &Tables, at: usize, owed: Owed, face: ToldFace) -> Option<Said<'_>> {
     let mut said = None;
     tables.say_owed(at, owed, face, Telling::AsMade, &mut said);
     said
@@ -378,7 +378,7 @@ fn a_face_that_names_keys_by_the_shared_ids_is_told_none_of_them() {
         assert!(!on.held_by_all() && by_ids.hears(on));
     }
     assert!(!tables.tells(row, by_ids) && !tables.owes_row(0, by_ids, row));
-    assert_eq!(said_to(&tables, 0, Owed::Declared(row), by_ids), None);
+    assert_eq!(said_on(&tables, 0, Owed::Declared(row), by_ids), None);
     assert!(
         tables.tells(row, FACE) && tables.owes_row(1, FACE, row),
         "CONTROL"
@@ -475,7 +475,7 @@ fn a_row_that_goes_is_its_undeclarations_to_tell() {
     let gone = retract(&mut tables, &sub);
     assert!(tables.owes_no_face(), "no face is marked");
     assert!(rows.iter().all(|row| tables.owes_retraction(*row)));
-    let said = |at| said_to(&tables, at, gone, FACE);
+    let said = |at| said_on(&tables, at, gone, FACE);
     assert!(said(0).is_some() && said(1).is_some());
     assert_eq!(said(2), None, "never told it");
     assert_eq!(tables.key_gone(0, rows[1]), Some(key.id));
@@ -1400,7 +1400,7 @@ fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
         for row in rows.iter().copied().chain([sub_row(&own), quiet]) {
             let handed = walked.iter().find(|(walked, _)| *walked == row);
             assert_eq!(
-                said_to(&tables, 0, Owed::Declared(row), FACE),
+                said_on(&tables, 0, Owed::Declared(row), FACE),
                 handed.and_then(|(_, said)| *said),
                 "{row:?} told as it is made and by the walk"
             );
