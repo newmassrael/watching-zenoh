@@ -1570,7 +1570,8 @@ impl<'q> AnswerOf<'q> {
     }
 }
 
-/// Whether a reply keyed `keyexpr` may be staged for the query `of` describes.
+/// Whether a reply keyed `keyexpr` may be staged for a query keyed `query` that accepts what
+/// `accept` says.
 ///
 /// The rule and its source are the requester side's
 /// ([`crate::reply_acceptance`]), which is the whole reason this gate needed
@@ -1585,11 +1586,10 @@ impl<'q> AnswerOf<'q> {
 /// instead, because the `ReplyOut` seam was `()`-returning; nothing read
 /// that count, and the handler that made the mistake could not.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-fn admit_reply(of: &AnswerOf<'_>, keyexpr: &str) -> Result<(), ReplyError> {
-    let query = of.keyexpr;
+fn admit_reply(query: &str, accept: ReplyKeyExpr, keyexpr: &str) -> Result<(), ReplyError> {
     // A reply keyed exactly as its query is the usual one, and its key is one: a queryable is asked
     // only a query whose key its own matched.
-    let admitted = of.accept == ReplyKeyExpr::Any
+    let admitted = accept == ReplyKeyExpr::Any
         || keyexpr == query
         || crate::reply_acceptance::reply_keyexpr_intersects(query, keyexpr);
     if admitted {
@@ -1651,7 +1651,7 @@ pub fn stage_answer<W: StagesReplies + ?Sized>(
         QueryAnswer::Sample(parts) => {
             let keyexpr = match parts.key {
                 Some(keyexpr) => {
-                    admit_reply(of, keyexpr)?;
+                    admit_reply(of.keyexpr, of.accept, keyexpr)?;
                     keyexpr
                 }
                 None => of.keyexpr,
@@ -8091,7 +8091,6 @@ mod tests {
     /// query's, or that refuses the query's own.
     #[test]
     fn a_reply_keyed_as_its_query_is_admitted_and_a_disjoint_one_refused() {
-        let of = |keyexpr, accept| AnswerOf::new(7, keyexpr, accept, QosLevel::DEFAULT);
         let matching = ReplyKeyExpr::MatchingQuery;
         for (query, reply, accept, admitted) in [
             ("a/b", "a/b", matching, true),
@@ -8101,7 +8100,7 @@ mod tests {
             ("a/b", "a/c", ReplyKeyExpr::Any, true),
         ] {
             assert_eq!(
-                admit_reply(&of(query, accept), reply).is_ok(),
+                admit_reply(query, accept, reply).is_ok(),
                 admitted,
                 "{reply} to {query}"
             );

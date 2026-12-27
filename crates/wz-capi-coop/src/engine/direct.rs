@@ -421,10 +421,10 @@ pub(crate) trait RecordActions {
     ))]
     fn record_peer(&self) -> Option<wz_session_core::session_zid::SessionZid>;
 
-    /// Keep the key form of each query `event` carries by an id of the shared dictionary, so a
-    /// reply on its key mirrors it.
+    /// Keep the key form of the query `record` lends by an id of the shared dictionary, so a reply
+    /// on its key mirrors it.
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
-    fn keep_request_keys(&self, event: &IterationEvent<'_, '_>);
+    fn keep_request_key(&self, record: &InPlaceRecord<'_, '_>);
 
     /// The face's peer as the session's ingress rules read it, `None` for a face they do not
     /// govern.
@@ -497,8 +497,8 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
     }
 
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
-    fn keep_request_keys(&self, event: &IterationEvent<'_, '_>) {
-        self.note_requests(event);
+    fn keep_request_key(&self, record: &InPlaceRecord<'_, '_>) {
+        self.note_request(record);
     }
 
     #[cfg(feature = "interceptors")]
@@ -602,9 +602,9 @@ where
     }
 
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
-    fn keep_request_keys(&self, event: &IterationEvent<'_, '_>) {
+    fn keep_request_key(&self, record: &InPlaceRecord<'_, '_>) {
         if let FaceSink::Link(link) = self {
-            link.keep_request_keys(event);
+            link.keep_request_key(record);
         }
     }
 
@@ -902,16 +902,16 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
         entry(hand, face)
     }
 
-    /// Keep the key form of each query `event` carries by an id of the shared dictionary, so a
-    /// reply on its key mirrors it.
+    /// Keep the key form of the query `record` lends by an id of the shared dictionary, so a reply
+    /// on its key mirrors it.
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
-    pub(super) fn note_requests(&self, event: &IterationEvent<'_, '_>) {
-        self.answer.keep_request_keys(event);
+    pub(super) fn note_request(&self, record: &InPlaceRecord<'_, '_>) {
+        self.answer.keep_request_key(record);
     }
 
     /// A build without the shared key ids keeps no key form of a query.
     #[cfg(all(feature = "queryable", not(feature = "shared-key-ids")))]
-    pub(super) fn note_requests(&self, _event: &IterationEvent<'_, '_>) {}
+    pub(super) fn note_request(&self, _record: &InPlaceRecord<'_, '_>) {}
 }
 
 /// The walk of the query `rid` of a face of `generation` at place `at` owes its Final, of `qos`
@@ -2024,8 +2024,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             RecordKind::Request => {
                 // A query by an id of the shared dictionary is kept before any queryable is handed
                 // it, so its replies mirror its key form, whether it is dispatched now or kept.
-                self.records
-                    .note_requests(&IterationEvent::InPlace(*record));
+                self.records.note_request(record);
                 #[cfg(wz_owes_answers)]
                 if let Some(held) = self.keep_request(held, record) {
                     self.request(held, record);

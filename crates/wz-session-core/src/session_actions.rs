@@ -4126,6 +4126,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// One reply the session could not write, of the request `rid`: counted, and told.
+    // Out of line: what the message is made of would stand under every reply's send.
+    #[cold]
+    #[inline(never)]
     fn note_unwritable_reply(&self, rid: crate::wire_id::RequestId) {
         self.unwritable_replies.fetch_add(1, Ordering::Relaxed);
         crate::diag_warn!("a reply to request {} could not be written", rid);
@@ -17662,30 +17665,27 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         })
     }
 
-    /// Keep the key form of each query of `event` that arrived by an id of the dictionary, so a
-    /// reply on its key mirrors it (`try_send_response`): a Request the receive lends
-    /// (`IterationEvent::InPlace`), read where its frame lies.
+    /// Keep the key form of the query `record` lends where it arrived by an id of the dictionary, so
+    /// a reply on its key mirrors it (`try_send_response`), read where its frame lies.
     ///
     /// Out of line, as `mirror_reply_key` is: each read that hands a Request on calls it. The
     /// peer's role is read in the hold that keeps the query, as `Self::key_wire_on_link` reads
-    /// it, and an event that lends no Request takes no hold.
+    /// it, and a record that lends no Request takes no hold.
     #[cfg(all(feature = "shared-key-ids", feature = "codec-request"))]
     #[inline(never)]
-    pub fn note_requests(&self, event: &crate::driver_loop::IterationEvent<'_, '_>) {
-        if let crate::driver_loop::IterationEvent::InPlace(record) = event {
-            if let Some((rid, key)) = record.request_key() {
-                self.with_facts(|facts| {
-                    let from_router = facts.handshake.peer_whatami == Some(0);
-                    facts
-                        .link_keys
-                        .note_request(rid, key.id, key.suffix, key.senders, from_router)
-                });
-            }
+    pub fn note_request(&self, record: &crate::driver_loop::InPlaceRecord<'_, '_>) {
+        if let Some((rid, key)) = record.request_key() {
+            self.with_facts(|facts| {
+                let from_router = facts.handshake.peer_whatami == Some(0);
+                facts
+                    .link_keys
+                    .note_request(rid, key.id, key.suffix, key.senders, from_router)
+            });
         }
     }
 
     /// `response` with its key as the link's key ids say a reply names it: the request's id and
-    /// rest with the mapping bit turned, when it answers a query kept by `note_requests`
+    /// rest with the mapping bit turned, when it answers a query kept by `note_request`
     /// on the key that query named; unchanged otherwise.
     ///
     /// Out of line: each reply's send path calls it, so the mirror is held once.

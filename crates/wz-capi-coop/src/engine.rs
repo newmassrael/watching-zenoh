@@ -23946,7 +23946,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The legs of one operation on the answer to a query, written to the place the query came
     /// by: `place` reads, under the session's lock, the place the operation writes to, or `None`
     /// where it writes nothing. A query that came in on a group is written through the group's
-    /// row's send place (`Legs::own_group`), one on a link through its face's. A reply
+    /// row's send place (`SendTo::answer_group`), one on a link through its face's. A reply
     /// ([`Self::send_reply`]) and a turn's end ([`Self::answer`]) both write through this one
     /// body, so both are decided and written in one place. `Some(true)` where the place
     /// holds another session than the query came on, which is sent nothing, its Final left for the
@@ -23974,7 +23974,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !group.answers_as(generation) {
                 return Some(true);
             }
-            Legs::<'_, C, L, Abi>::now(self.every_face(), Some(own)).own_group(group);
+            through_group::<L, C, Abi>(group, self.every_face(), |push| own.answer_group(push));
             return Some(false);
         }
         if core.0.answer_wire(at, generation).is_none() {
@@ -24035,8 +24035,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(false)
     }
 
-    /// The legs of one operation on the answer to a query, as the send-lock form whose sends end in
-    /// their calls has them, written through the hold an operation takes (`Self::planned_with`).
+    /// The one leg of an operation on the answer to a query, as the send-lock form whose sends end in
+    /// their calls writes it, under the hold an operation takes (`Self::live_on_link`). An answer
+    /// makes no declaration, so nothing of an operation that does (`Legs`) lies under its write;
+    /// where a face is owed changes of the declarations, which a message may name, it is written
+    /// behind them ([`Self::answer_behind_owed`]).
     #[cfg(all(
         feature = "queryable",
         not(all(wz_send_lock, wz_in_place)),
@@ -24049,18 +24052,63 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         own: &OwnMsg<'_, L, C, Abi>,
         place: &mut QueryPlace<'_, L, C, Abi>,
     ) -> Option<bool> {
-        self.planned_with(Some(own), |core, legs| {
+        #[cfg(all(any(wz_one_lock, wz_send_lock), wz_behind_waiters))]
+        self.behind_waiting_sends();
+        let written = self.live_on_link(|core, tx| {
             let Some(at) = place(core) else {
-                return false;
+                return Ok(false);
             };
             #[cfg(feature = "group")]
             if let Some(group) = group_at(&core.faces, at) {
                 if !group.answers_as(generation) {
-                    return true;
+                    return Ok(true);
                 }
-                legs.own_group(group);
-                return false;
+                through_group::<L, C, Abi>(group, tx, |push| own.answer_group(push));
+                return Ok(false);
             }
+            #[cfg(not(wz_told_at_once))]
+            if !self.owes_no_face(core) {
+                return Err(at);
+            }
+            let Some(link) = core.answer_wire(at, generation) else {
+                return Ok(true);
+            };
+            let _ = own.to_face(at);
+            if let Some(took) = with_link(&link, tx, |actions| own.send_to(actions)) {
+                own.told(at, took);
+            }
+            Ok::<bool, usize>(false)
+        })?;
+        match written {
+            Ok(stale) => Some(stale),
+            #[cfg(not(wz_told_at_once))]
+            Err(at) => self.answer_behind_owed(generation, own, at),
+            // Each change is told as it is made: no face is owed one.
+            #[cfg(wz_told_at_once)]
+            Err(_) => Some(false),
+        }
+    }
+
+    /// The message `own` of an answer to a query of the link of `generation`, written to the face at
+    /// `at` behind what the faces are owed of the declarations (`Self::planned_with`): whether that
+    /// place holds another session by then. `None` once the session is closed.
+    // Out of line: a face is owed changes as its link comes up or had no room, and what writes
+    // them first lies under no other answer.
+    #[cfg(all(
+        feature = "queryable",
+        not(wz_plans),
+        not(wz_told_at_once),
+        not(all(wz_send_lock, wz_in_place))
+    ))]
+    #[cold]
+    #[inline(never)]
+    fn answer_behind_owed(
+        &self,
+        generation: u64,
+        own: &OwnMsg<'_, L, C, Abi>,
+        at: usize,
+    ) -> Option<bool> {
+        self.planned_with(Some(own), |core, legs| {
             let Some(link) = core.answer_wire(at, generation) else {
                 return true;
             };

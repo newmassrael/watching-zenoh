@@ -419,7 +419,7 @@ pub(super) trait SendTo<C: ClockSource + 'static, D: ?Sized + DynSink> {
 
     /// Answer the query a group's member asked through `push`, the group's send part under its
     /// row's send place: what the operation's own message is where its query came in on a group
-    /// (`Legs::own_group`). Nothing by default: only an answer is told a group as an operation's
+    /// (`Session::write_at_query_place`). Nothing by default: only an answer is told a group as an operation's
     /// own message.
     #[cfg(all(feature = "group", feature = "queryable"))]
     fn answer_group(&self, _push: &super::group::GroupTx<D, C>) {}
@@ -4416,21 +4416,6 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         }
         let _ = entry;
         super::through_group::<L, C, Abi>(group, self.tx, |push| group.tell(push, delta));
-    }
-
-    /// Answer the query that came in on `group` with the operation's own message
-    /// (`SendTo::answer_group`), now, through the row's send place `tx` reaches. Where the build
-    /// writes plans an answer is written after its take, under the row's place, and takes no leg
-    /// of a plan (`Session::answer_after_take`).
-    #[cfg(all(feature = "group", feature = "queryable", not(wz_plans)))]
-    pub(super) fn own_group(
-        &mut self,
-        group: &super::group::GroupFace<SinkOf<L>, C, super::GroupOf<L>, Abi>,
-    ) {
-        let Some(own) = self.own else {
-            return;
-        };
-        super::through_group::<L, C, Abi>(group, self.tx, |push| own.answer_group(push));
     }
 
     /// Whether no send through these legs reaches a link, as the hold the caller took says before

@@ -1713,3 +1713,40 @@ and source info are second copies of the caller's: it was made field by field of
   paid the move too: 6 to 8 instructions of a query (read at 545bf673f81).
 
 Target: the reply's body 80 bytes less and `dispatch_reply_parts` 24 to 32 less (estimated).
+
+### 9.34 S2K-10: the seat an answer is written from holds no declaration
+
+What fills the five frames above was read at 93ca8c4dc79. The seat that writes an answer took the
+hold every operation takes, `planned_with`, which lays the rows a declaration tells, its faces and
+its key (`Legs`) under the write: 96 bytes, and none of them is an answer's.
+
+- `write_at_query_place` takes the session and the link and writes the answer to it, with no
+  `Legs` and no table call between the seat and the answer's own send. Where a face is owed changes
+  of the declarations it is written behind them, in a function of its own (`answer_behind_owed`),
+  which only such an answer's frame holds.
+- A Request's key form is noted off the record lent (`note_request`), with no event made of a copy
+  of it.
+- `admit_reply` takes the key and what the query accepts, so the parts a reply is staged from are
+  read as fields and never laid out for it.
+- The encoding of a C reply is read where the answer is made, and the note of a reply that cannot
+  be written is out of line.
+
+The rule of these and of the declarations' chain (S2K-12): the values of a rare arm lie in that
+arm's own function, not under the usual one.
+
+The two chains, in bytes, each step's share estimated from the slot tables:
+
+| step | the answer's chain, session 2 | the declaration's chain, session 1 |
+|---|--:|--:|
+| read at 93ca8c4dc79 and 545bf673f81 | 3,928 | 3,320 |
+| S2K-7, the calls in the query's frame | -268 | 0 |
+| the send that answers apart from the one that writes | -80 | -80 |
+| S2K-9 | -110 | 0 |
+| S2K-10 | -296 | 0 |
+| S2K-11 | 0 | -224 |
+| S2K-12, the arms of the write and of the refusal | 0 | -330 or more |
+| left | 3,174 | 2,686 |
+| the reference | 3,096 | 2,984 |
+
+The answer's chain is still 78 over by this count: what is left of it is found once the frames of
+this step are read.
