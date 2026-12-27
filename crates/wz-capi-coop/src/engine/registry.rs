@@ -218,6 +218,16 @@ fn routed_get_of<Abi: EngineCallbacks>(
     row.owed().owes(ROUTER_PLACE).then_some(get)
 }
 
+/// Whether a declaration of `sender` (`LentDeclare::sender`) may answer a snapshot of the session's:
+/// a snapshot is asked of links alone, so what a group's member says under an Interest's id answers
+/// another member's Interest, whose id is drawn as the session's are. Asked where a get counts its
+/// Finals, whose count names no face; a column of faces owes a group's place no answer.
+#[cfg(feature = "liveliness-get")]
+#[inline(always)]
+const fn may_answer_snapshots(sender: u64) -> bool {
+    cfg!(any(not(feature = "group"), feature = "get-legs-by-face")) || sender == 0
+}
+
 /// The pending snapshot the Interest id `interest_id` names, while the face at place `at` owes it
 /// a Final: what a token or a DeclFinal of that face answers. `None` for an id that names no
 /// pending snapshot, or one that face was not asked.
@@ -1818,10 +1828,11 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         if came.moved() {
             self.matching.wrote();
         }
-        // A declaration's Final ends a snapshot's leg, which every member of a group owes.
+        // A declaration's Final ends a snapshot's leg.
         #[cfg(feature = "liveliness-get")]
         if let Some(interest_id) =
             wz_session_core::declare::liveliness_get::snapshot_final_view(declare.view())
+                .filter(|_| may_answer_snapshots(declare.sender()))
         {
             self.end_snapshot_leg(face, interest_id);
         }
@@ -1984,6 +1995,7 @@ fn lend_token<Abi: EngineCallbacks>(
     if let Some((interest_id, get)) = declare
         .interest_id
         .as_option()
+        .filter(|_| may_answer_snapshots(record.sender()))
         .and_then(|&id| Some((id, snapshot_asked_of(&app.tables, id, at)?)))
     {
         // The engine reads no count of keys past the room; the claim needs one to write to.

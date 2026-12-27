@@ -687,7 +687,7 @@ fn a_snapshot_ends_with_its_link() {
 /// owed the link's peer's answer and take neither. The CONTROLs are the token, which the member
 /// that asked was told, and the ids, one of which its Interest was asked under. Turned red, in a
 /// build whose gets count their Finals (without `get-legs-by-face`), by a token or a DeclFinal of
-/// a group's member taken for a snapshot's by its id alone (`snapshot_asked_of`).
+/// a group's member taken for a snapshot's by its id alone (`registry::may_answer_snapshots`).
 #[cfg(all(
     feature = "liveliness",
     feature = "multicast-beside-unicast",
