@@ -1758,7 +1758,7 @@ mod tests {
 
     /// A Request read where its frame lies names its key by the id, the suffix and the space the
     /// owned decode of the same record names it by, in either space: what the in-place receive
-    /// keeps a query's key form by (`SessionLinkActions::note_requests`).
+    /// keeps a query's key form by (`SessionLinkActions::note_request`).
     #[test]
     fn a_lent_request_names_its_key_as_the_owned_decode_does() {
         use crate::wire::parts::{WireexprLocalOwned, WireexprNonlocalOwned, WireexprOwnedVariant};
