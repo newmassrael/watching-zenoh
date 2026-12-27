@@ -26,7 +26,7 @@
   <sce:import kind="test-template" src="../templates/init_syn.scxml" as="InitSyn"/>
   <sce:import kind="test-template" src="../templates/send_init_ack.scxml" as="SendInitAck"/>
   <sce:import kind="test-template" src="../templates/open_syn_any.scxml" as="OpenSynAny"/>
-  <sce:import kind="test-template" src="../templates/send_open_ack_unknown_ext.scxml" as="SendOpenAck"/>
+  <sce:import kind="test-template" src="../templates/send_open_ack.scxml" as="SendOpenAck"/>
   <sce:import kind="test-template" src="../templates/observations_lost.scxml" as="ObservationsLost"/>
   <sce:import kind="test-template" src="../templates/send_subscriber_declare.scxml" as="SendSubscriberDeclare"/>
   <sce:import kind="test-template" src="../templates/send_push.scxml" as="SendPush"/>
