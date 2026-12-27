@@ -14,8 +14,8 @@ owner = "alloc-open-1223"
 # the measured open declares before it, and every door of every session, a program's step among them,
 # asked whether the tables were made. That form is gone: every open makes its tables where it prepared
 # them, and no door asks. Images and instructions of what is left are filed here when they are read.
-# `Prepared::park` and `Session::build_parked` have no caller in an ABI until the open declares its
-# array into a session it prepared (step B2 of the declarations), and go with that step if it does not
-# come.
-deletes = ["Session::hold_key_set", "CoopDrive::hold_links_to_first_step", "CoopDrive::hold_links_to_start", "CoopDrive::driven_by_program", "PicoSessionExt::faces", "PicoSessionExt::close_listeners"]
+# An open handed an array of declarations puts each in the prepared session's tables, before its engine
+# is made, and no longer by the doors of a session that is: `Session::declare_prepared`, one row and no
+# lock, link or router. The parking place the first form kept a prepared session in is gone with it.
+deletes = ["Session::hold_key_set", "CoopDrive::hold_links_to_first_step", "CoopDrive::hold_links_to_start", "CoopDrive::driven_by_program", "PicoSessionExt::faces", "PicoSessionExt::close_listeners", "OpenShort"]
 after = ["ALLOC-two-steps"]

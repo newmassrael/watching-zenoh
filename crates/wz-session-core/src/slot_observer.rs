@@ -4967,7 +4967,7 @@ mod placed_tests {
     #[test]
     fn a_placed_observer_dispatches_against_a_peer_of_the_static_policy() {
         let mut observer = observer_with(2);
-        let mut peers = PeerTables::<crate::bounded::Static>::new_static();
+        let mut peers = PeerTables::<crate::bounded::Static>::boxed_static();
         let mut requesters = Requesters::<BoxedReplySink, BoxedReplySink>::new();
         observer.dispatch_event(
             &mut (),
@@ -5062,7 +5062,7 @@ mod placed_tests {
                 .as_str()
                 .to_string()
         };
-        let (mut one, mut other) = (Peers::new_static(), Peers::new_static());
+        let (mut one, mut other) = (Peers::boxed_static(), Peers::boxed_static());
         assert_eq!(
             take(&mut one, alias(3, key(0, "one/longer/base"))),
             "",

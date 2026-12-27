@@ -50,6 +50,8 @@ macro_rules! faults {
 faults! {
     /// It answers an Interest with what it matches of the kinds it does not ask for, too.
     AnswersEveryKind,
+    /// It answers an Interest with the first of the kinds it asks for alone.
+    AnswersFirstKind,
     /// It answers no Interest.
     AnswersNoInterest,
     /// It answers under another id than the Request's.
@@ -297,6 +299,8 @@ faults! {
     RefusesLink,
     /// It refuses an optional extension it does not know.
     RefusesOptional,
+    /// It takes no member whose Join states no sizes.
+    RefusesUnsized,
     /// It gives every entity the id of its first.
     RepeatsId,
     /// It gives every Frame the sequence number of its first.
@@ -399,6 +403,8 @@ faults! {
     TakesSecondsForLess,
     /// It takes a Frame that says no priority for one of the priority 0.
     TakesUnsaidApart,
+    /// It takes a Join that states no sizes for one of its own sizes.
+    TakesUnsizedAsOwn,
     /// It opens over an InitAck wider than its InitSyn.
     TakesWider,
     /// It tells what follows an Interest under the Interest's id.
@@ -2605,7 +2611,11 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
         "CF-ROUTER-TWO" | "CF-ROUTER-THREE" => Box::new(Router::above(implementation)),
         "CF-UC-TWO-DIAL" => Box::new(Pair::above(implementation)),
         "CF-UC-FOUR-DIAL" => Box::new(Router::peer_above(implementation)),
-        "CF-MC-GROUP" => Box::new(Member::above(implementation)),
+        "CF-MC-GROUP" => {
+            let stated = prepared.parameters().get("T_BATCH_MCAST");
+            let batch = stated.map_or(2048, |size| size.parse().unwrap());
+            Box::new(Member::above(implementation, batch))
+        }
         _ => Box::new(implementation),
     };
     let recorder = RecordingAdapter::wrapping(adapter, codecs);
@@ -2804,6 +2814,28 @@ fn a_join_without_sizes_states_the_default_ones() {
     ] {
         let result = verdict(item, value);
         assert_eq!(result.verdict, expected, "{item}: {:#?}", result.log);
+    }
+}
+
+/// An implementation of the default sizes must take the sender of a Join that states none.
+#[test]
+fn a_join_without_sizes_is_of_a_member_of_the_default_ones() {
+    let mut pics = pics("pico");
+    let mut verdict = |batch: &str, fault: Fault| {
+        let batch = PicsAnswer::Value(batch.to_string());
+        pics.insert("T-BATCH-MCAST".to_string(), batch);
+        let prepared = prepare("TP-JOIN-3", &pics, &environment()).unwrap();
+        recorded_of(&prepared, fault).0
+    };
+    for (batch, fault, expected) in [
+        ("8192", Fault::None, Verdict::Pass),
+        ("8192", Fault::TakesUnsizedAsOwn, Verdict::Pass),
+        ("8192", Fault::RefusesUnsized, Verdict::Fail),
+        ("8191", Fault::None, Verdict::Pass),
+        ("8191", Fault::TakesUnsizedAsOwn, Verdict::Fail),
+    ] {
+        let result = verdict(batch, fault);
+        assert_eq!(result.verdict, expected, "{batch}: {:#?}", result.log);
     }
 }
 
