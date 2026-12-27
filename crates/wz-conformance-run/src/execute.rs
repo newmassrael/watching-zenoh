@@ -301,6 +301,12 @@ fn blame(fault: &Fault, upper: Option<&str>, stopped: bool) -> Option<At> {
     match fault {
         Fault::Unopened(unopened) => Some(opening(&unopened.what)),
         Fault::Untapped { port, .. } => Some(At::Tap(port.clone())),
+        // What the channel brought and the run was not handed may be what the test case then waited
+        // for, so its verdict tells nothing, stopped or not.
+        Fault::Ended {
+            port,
+            how: Ended::Overlong { .. } | Ended::Overrun { .. },
+        } if is_upper(port) => Some(At::UpperTester),
         Fault::Ended { port, .. } if is_upper(port) => stopped.then_some(At::UpperTester),
         Fault::Ended { port, how } => match how {
             Ended::Closed(_) => None,
@@ -684,9 +690,20 @@ mod tests {
             ),
             (
                 ended("ut", Ended::Overrun { most: 1 }),
-                true,
+                false,
                 Some(At::UpperTester),
             ),
+            (
+                ended("link", Ended::Overrun { most: 1 }),
+                false,
+                Some(At::Link("link".into())),
+            ),
+            (
+                ended("ut", Ended::Overlong { length: 1 }),
+                false,
+                Some(At::UpperTester),
+            ),
+            (ended("ut", Ended::Unread(host())), false, None),
             (
                 on("link", Unsent::Refused(WriteRefused::Ungrouped(host()))),
                 true,
