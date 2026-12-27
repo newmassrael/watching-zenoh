@@ -446,22 +446,6 @@ where
     }
 }
 
-impl crate::link_ring_fd::RingReadable for TcpRead {
-    #[cfg(all(
-        feature = "runtime-tokio-uring",
-        feature = "transport-link-tcp",
-        target_os = "linux"
-    ))]
-    fn ring_fd(&self) -> Option<std::os::fd::RawFd> {
-        use std::os::fd::AsRawFd;
-        let fd = match &self.0 {
-            TcpReadInner::Half(half) => half.as_ref().as_raw_fd(),
-            TcpReadInner::Own(stream) => stream.as_raw_fd(),
-        };
-        (fd >= 0).then_some(fd)
-    }
-}
-
 /// Dial an outbound TCP connection to a NUMERIC endpoint — the raw-dial
 /// primitive the mode-agnostic `dial_locator(LinkKind::Tcp)` dispatcher (R311eu)
 /// routes a parsed [`SocketAddr`] to. Returns the connected [`TcpStream`]
