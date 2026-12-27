@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A dial's begin and its ask are two calls of one body
+'''
+changes = '''
+- One step takes an address: with a begin it dials, without it asks
+- Both reach the walk of the addresses by the same call
+- The begin's and the ask's own bodies are deleted, four of them
+- The frame of the read's dial falls from 168 to 72 bytes in the nostd
+'''
+verification = '''
+- 242 dial and face tests, 325 engine tests in the one-thread form
+- 222 engine tests in the default form; three forms are type-checked
+- The nostd and api images are 288 bytes less each, their RAM the same
+- That repays the 288 and 192 bytes the step before it had added
+- Clippy was not run, and the pdef image was not sized at the hand-in
+'''
+carry = '''
+- The pdef image is sized beside the landing; it owes 160 bytes
+- The open's stack is measured again on the landed tree
+'''
