@@ -1011,10 +1011,11 @@ fn answered(answer: Result<Effects, InboundRefusal>) -> (Result<(), InboundRefus
 }
 
 /// The bytes of a transport's storage, which a C program gives the door that makes its transport:
-/// the transport and the count of its holds, on a 64-bit target, the largest. One size on every
-/// target: the storage of a 32-bit one is the 64-bit one's, so a program's storage is one size
-/// whichever target its library is built for.
-pub const TRANSPORT_STORAGE_BYTES: usize = 192;
+/// room for the transport and the count of its holds, on a 64-bit target, the largest. One size on
+/// every target: the storage of a 32-bit one is the 64-bit one's, so a program's storage is one size
+/// whichever target its library is built for. A program is compiled with it, so a transport that
+/// shrinks leaves it as it is.
+pub const TRANSPORT_STORAGE_BYTES: usize = 200;
 
 /// Where a transport lies ([`StorageHold::place`]): storage of the program's, which the transport
 /// and the count of its holds lie in until the last hold goes; the program's drop then says it is
@@ -2668,16 +2669,19 @@ mod tests {
         assert_eq!(send_answer(9, 0), ProgramSend::Failed);
     }
 
-    /// The storage is the room of a 64-bit host's transport and the count of its holds, so a
-    /// program gives none it does not need; a smaller one does not build (`StorageHold::place`).
-    /// Turned red by a transport that shrinks or grows without the size moving with it.
+    /// The storage a program was compiled with holds a 64-bit host's transport and the count of its
+    /// holds; a smaller one does not build (`StorageHold::place`). Turned red by a transport that
+    /// outgrows it, or by another size, which a program compiled before does not give.
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn the_storage_is_the_room_of_the_transport() {
         assert_eq!(
-            core::mem::size_of::<usize>() + core::mem::size_of::<AppTransport>(),
-            TRANSPORT_STORAGE_BYTES,
-            "the storage's size moves with the transport's, in the headers too"
+            TRANSPORT_STORAGE_BYTES, 200,
+            "a program is compiled with it"
+        );
+        assert!(
+            core::mem::size_of::<usize>() + core::mem::size_of::<AppTransport>()
+                <= TRANSPORT_STORAGE_BYTES
         );
     }
 

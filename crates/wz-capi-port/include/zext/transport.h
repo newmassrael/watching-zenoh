@@ -239,9 +239,10 @@ typedef uint8_t zext_link_address_family_t;
  * session the library drives, one of timeout_ms 0 with nothing to do answers
  * Z_OK, having done nothing), and one that lets go of something (undeclares
  * or drops an entity, a listener, a query, a get) leaves it to the session's
- * next step, where a callback of it may still run before its drop. An undeclare answers ZEXT_ERR_TRANSPORT_TX_FAILED for one left so, as
- * it does for one whose link would not take the message: either way the
- * entity is ended and its handle gone. The session itself is not dropped
+ * next step, where a callback of it may still run before its drop. An
+ * undeclare answers ZEXT_ERR_TRANSPORT_TX_FAILED for one left so, as it does
+ * for one whose link would not take the message: either way the entity is
+ * ended and its handle gone. The session itself is not dropped
  * from inside a call of its own transport. The program's calls may come from
  * any thread, including from inside open, send and close: each takes the
  * transport's table for the length of one copy, never waits on the session,
@@ -302,7 +303,7 @@ typedef struct zext_transport_t {
  * zext_transport_new and keeps until the transport's drop(context) ran
  * (WHERE IT LIES). Its bytes are the library's to write; it needs no
  * initial value. The same size on every target. */
-#define ZEXT_TRANSPORT_STORAGE_SIZE 192
+#define ZEXT_TRANSPORT_STORAGE_SIZE 200
 typedef struct zext_transport_storage_t {
   uint64_t _opaque[ZEXT_TRANSPORT_STORAGE_SIZE / 8];
 } zext_transport_storage_t;

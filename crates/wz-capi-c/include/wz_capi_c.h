@@ -1939,8 +1939,8 @@ bool wz_capi_c_internal_time_base_check(
  * step with WZ_CAPI_C_E_STEP_REENTERED (or, of a session the library
  * drives, one of timeout_ms 0 with nothing to do answers Z_OK, having done
  * nothing), and one that lets go of something leaves it to the session's
- * next step. The session itself is not dropped
- * from inside a call of its own transport.
+ * next step. The session itself is not dropped from inside a call of its
+ * own transport.
  *
  * THE STRUCTS. Each carries its size first: struct_size is the
  * program's sizeof. A struct the program hands is read no further than
@@ -2057,7 +2057,7 @@ typedef struct wz_capi_c_link_cause_t {
  * on it is the program's again, to free or to give again. Its bytes are the
  * library's to write; it needs no initial value. The same size on every
  * target. */
-#define WZ_CAPI_C_TRANSPORT_STORAGE_SIZE 192
+#define WZ_CAPI_C_TRANSPORT_STORAGE_SIZE 200
 typedef struct wz_capi_c_transport_storage_t {
   uint64_t _opaque[WZ_CAPI_C_TRANSPORT_STORAGE_SIZE / 8];
 } wz_capi_c_transport_storage_t;
