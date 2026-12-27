@@ -726,7 +726,7 @@ in 71 lines **M** (`a1ee7790487`).
 | an address refused or late | passed over as before, on the stack that began it, and asked at the next step |
 | deleted | `answer_dial`, `settle_dial`, `Dial::begin_on`, `Dial::answer_on`, `Begun::begin_next`, `Begun::pass_on`, `begin_planned`, `begin_dial_on` in both its forms |
 
-Measured at `dbcfa5b1e5b` **M**: nostd -624, pdef -512, api -608; instructions, open/call of the second
+Measured at `dbcfa5b1e5b` **M**: nostd -624, pdef -512, api -608, ship -648; instructions, open/call of the second
 session -84 with several threads and -126 with one, and open/links of the second session +329 with
 several threads (49,291 to 49,620), which section 8.13 takes back. The lines are not counted yet.
 
