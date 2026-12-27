@@ -22709,6 +22709,11 @@ mod tests {
                         key,
                     )
                 })
+                // What the node itself asks a gateway beside another, whether it holds what was
+                // declared to it (`handing_over`), is no interest of the client's.
+                .filter(|(_, _, key)| {
+                    key.as_deref() != Some(wz_session_core::wz_root::LINK_BARRIER_KEY)
+                })
                 .collect()
         };
         let both = InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES;

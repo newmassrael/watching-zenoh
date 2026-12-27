@@ -35,6 +35,12 @@ fields = [
 ]
 
 [[message]]
+name = "join-next-write"
+from = "lower"
+summary = "Hold the next message sent on the link until the `more` messages after it are sent, and write them all, in their order, as one write. A join of no message after the next one is an error of the test case, and so is a split, a join or an end of the link asked for while a message is held, a run that ends then, and a join on a multicast group."
+fields = [{ name = "more", type = "uint8" }]
+
+[[message]]
 name = "hold-reads"
 from = "lower"
 summary = "Hold the reading of the link, or end the hold. `begin`: the adapter reads at most the message it waits for already, so what the implementation sends stays in the line and fills it. `end`: it reads on, and hands what the line held in its order. The implementation's end of the link is heard once the hold ends. A hold of a multicast group is an error of the test case."

@@ -4798,7 +4798,7 @@ mod tests {
     /// other faces the table holds: the dial role's where the call is another face's, and none that
     /// went. Turned red by others that count the caller's set, leave out the dial role's, or read a
     /// place no face holds.
-    #[cfg(any(feature = "listen", feature = "group"))]
+    #[cfg(wz_counts_others)]
     #[test]
     fn the_other_faces_of_a_call_are_the_other_faces_held() {
         let mut held = held(3);

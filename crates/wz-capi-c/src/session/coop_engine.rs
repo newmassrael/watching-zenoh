@@ -1701,7 +1701,8 @@ fn open_planned(
     #[cfg(not(feature = "config-drive"))]
     let reads = true;
     if reads {
-        drive.start_read_task().map_err(|_| NotOpened::ReadTask)?;
+        wz_capi_port::ReadTaskStartRefused::of_an_open(drive.start_read_task())
+            .map_err(|_| NotOpened::ReadTask)?;
     }
     // A session the application drives was refused a scout, and holds no start window on the
     // host's clock: what it finds is what its steps bring up.

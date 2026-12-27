@@ -421,10 +421,10 @@ pub(crate) trait RecordActions {
     ))]
     fn record_peer(&self) -> Option<wz_session_core::session_zid::SessionZid>;
 
-    /// Keep the key form of each query `event` carries by an id of the shared dictionary, so a
-    /// reply on its key mirrors it.
+    /// Keep the key form of the query `record` lends by an id of the shared dictionary, so a reply
+    /// on its key mirrors it.
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
-    fn keep_request_keys(&self, event: &IterationEvent<'_, '_>);
+    fn keep_request_key(&self, record: &InPlaceRecord<'_, '_>);
 
     /// The face's peer as the session's ingress rules read it, `None` for a face they do not
     /// govern.
@@ -497,8 +497,8 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
     }
 
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
-    fn keep_request_keys(&self, event: &IterationEvent<'_, '_>) {
-        self.note_requests(event);
+    fn keep_request_key(&self, record: &InPlaceRecord<'_, '_>) {
+        self.note_request(record);
     }
 
     #[cfg(feature = "interceptors")]
@@ -602,9 +602,9 @@ where
     }
 
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
-    fn keep_request_keys(&self, event: &IterationEvent<'_, '_>) {
+    fn keep_request_key(&self, record: &InPlaceRecord<'_, '_>) {
         if let FaceSink::Link(link) = self {
-            link.keep_request_keys(event);
+            link.keep_request_key(record);
         }
     }
 
@@ -902,16 +902,16 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
         entry(hand, face)
     }
 
-    /// Keep the key form of each query `event` carries by an id of the shared dictionary, so a
-    /// reply on its key mirrors it.
+    /// Keep the key form of the query `record` lends by an id of the shared dictionary, so a reply
+    /// on its key mirrors it.
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
-    pub(super) fn note_requests(&self, event: &IterationEvent<'_, '_>) {
-        self.answer.keep_request_keys(event);
+    pub(super) fn note_request(&self, record: &InPlaceRecord<'_, '_>) {
+        self.answer.keep_request_key(record);
     }
 
     /// A build without the shared key ids keeps no key form of a query.
     #[cfg(all(feature = "queryable", not(feature = "shared-key-ids")))]
-    pub(super) fn note_requests(&self, _event: &IterationEvent<'_, '_>) {}
+    pub(super) fn note_request(&self, _record: &InPlaceRecord<'_, '_>) {}
 }
 
 /// The walk of the query `rid` of a face of `generation` at place `at` owes its Final, of `qos`
@@ -2030,8 +2030,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             RecordKind::Request => {
                 // A query by an id of the shared dictionary is kept before any queryable is handed
                 // it, so its replies mirror its key form, whether it is dispatched now or kept.
-                self.records
-                    .note_requests(&IterationEvent::InPlace(*record));
+                self.records.note_request(record);
                 #[cfg(wz_owes_answers)]
                 if let Some(held) = self.keep_request(held, record) {
                     self.request(held, record);
@@ -7427,10 +7426,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let read = <CoopForm as LockForm>::init_lock_at(NonNull::new_unchecked(
                 addr_of_mut!((*at).slot).cast::<RowSlot<L, C, Abi>>(),
             ));
-            // What a step or a send reads of the words ends in two lines.
-            const {
-                assert!(core::mem::offset_of!(DirectWords<L, C, Abi>, owes) <= 120);
-            }
+            const { Session::<L, C, Abi>::WORDS_HELD };
             FaceRead::write_at(
                 addr_of_mut!((*read.as_ptr()).0),
                 |rx| {
@@ -10847,6 +10843,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         *at = self.door();
         at.is_quiet()
     }
+
+    /// What a build of this engine must hold of its own layout, read as one constant. A check of a
+    /// crate (`cargo check`) evaluates no constant of a type and none written inline in a function: it
+    /// passes where one of them fails, and the build that makes the engine's code is the first to say
+    /// so. A free constant it does evaluate, so the crate that names the engine's types names this in
+    /// one, and an assertion of this engine over its own types is named here beside the use it guards.
+    pub const BUILD_HOLDS: () = {
+        let () = Self::WORDS_HELD;
+        let () = Self::CALL_HELD;
+        let _places = Self::PLACE_ROWS;
+        let _app = super::RegistryRegion::<super::FaceRec<C, L, Abi>, Abi>::APP_LAID_ROOM;
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let _step = Self::STEP_WORDS;
+        #[cfg(wz_face_spans)]
+        let _row = Self::FACE_ROW_BYTES;
+        #[cfg(all(feature = "host-pages", wz_face_spans))]
+        let () = Self::OPEN_ROWS_HELD;
+    };
+
+    /// What a step or a send reads of a face's words ends in two lines.
+    const WORDS_HELD: () = assert!(core::mem::offset_of!(DirectWords<L, C, Abi>, owes) <= 120);
 
     /// The bytes of the session's fields a step that finds nothing reads ([`Self::door`]),
     /// from the faces' table to the clock: laid beside each other past the state, so they lie in two
