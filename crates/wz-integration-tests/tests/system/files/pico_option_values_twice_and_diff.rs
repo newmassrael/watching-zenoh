@@ -194,7 +194,9 @@ int main(int argc, char **argv) {
 /// An advanced publisher of the heartbeat mode the command line names and, in another session of the
 /// same program, a subscriber to the publisher's key and one to its heartbeats. It publishes till one
 /// of its puts is told of, by a heartbeat in the modes that have one, and then no more: a heartbeat
-/// that states the number of the one before it is one no put asked for.
+/// that states the number of the one before it is one no put asked for. Both sessions are peers: a
+/// client of zenoh-pico's sends no publication till its peer declares the very key, which the
+/// heartbeats' subscriber cannot, as the key holds the publisher's id.
 const HEARTBEAT: &str = r#"#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -254,12 +256,12 @@ int main(int argc, char **argv) {
         return 2;
     }
 
-    z_owned_session_t peer, client;
+    z_owned_session_t peer, dialling;
     z_owned_subscriber_t of_samples, of_beats;
     z_result_t rc = opened(&peer, "peer", Z_CONFIG_LISTEN_KEY, argv[2]);
     if (rc == 0) rc = heard_by(z_loan(peer), &of_samples, "wz/pico/option/value", on_sample);
     if (rc == 0) rc = heard_by(z_loan(peer), &of_beats, "wz/pico/option/value/@adv/**", on_beat);
-    if (rc == 0) rc = opened(&client, "client", Z_CONFIG_CONNECT_KEY, argv[2]);
+    if (rc == 0) rc = opened(&dialling, "peer", Z_CONFIG_CONNECT_KEY, argv[2]);
     if (rc < 0) { printf("world=%d\n", (int)rc); return 1; }
 
     ze_advanced_publisher_options_t options;
@@ -270,7 +272,7 @@ int main(int argc, char **argv) {
     z_view_keyexpr_t key;
     if (z_view_keyexpr_from_str(&key, "wz/pico/option/value") < 0) return 1;
     ze_owned_advanced_publisher_t publisher;
-    rc = ze_declare_advanced_publisher(z_loan(client), &publisher, z_loan(key), &options);
+    rc = ze_declare_advanced_publisher(z_loan(dialling), &publisher, z_loan(key), &options);
     printf("declare=%d\n", (int)rc);
     if (rc < 0) return 1;
 
@@ -288,7 +290,7 @@ int main(int argc, char **argv) {
     printf("sampled=%d\nbeat=%d\nagain=%d\n", atomic_load(&samples) > 0, atomic_load(&beats) > 0,
            atomic_load(&again) > 0);
     ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&publisher));
-    z_drop(z_move(client));
+    z_drop(z_move(dialling));
     z_drop(z_move(of_beats));
     z_drop(z_move(of_samples));
     z_drop(z_move(peer));
