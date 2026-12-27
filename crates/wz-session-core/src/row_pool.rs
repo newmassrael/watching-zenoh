@@ -3049,7 +3049,7 @@ mod tests {
             panic!("the table holds rows of its pool");
         };
         assert!(RawRows::hung(rows, first), "CONTROL: the rows are a tree");
-        for id in (0..80u64).step_by(2).rev() {
+        for id in (0..40u64).rev().map(|half| 2 * half) {
             assert_eq!(table.remove_id(id), Some(of(id)), "id {id} of a tree");
         }
         assert_eq!((table.len(), pool.counts().used), (0, 0));
