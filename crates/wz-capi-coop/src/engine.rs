@@ -429,6 +429,9 @@ mod filter_scope;
 // The gates of the session's publishers on its links, in a table beside its write filters'.
 #[cfg(feature = "link-history-gate")]
 mod history_gates;
+// The faces of the session by the node each reaches, as the lifecycle verbs name them.
+#[cfg(feature = "session-close-ingress")]
+mod held_nodes;
 // A get's or a write's report of its sends, link by link, as its legs fill it.
 #[cfg(feature = "link-report")]
 mod link_report;
@@ -8625,6 +8628,9 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// The periodic jobs the program started on the session ([`wz_capi_port::Tickers::start_ticker`]).
     #[cfg(feature = "ticker")]
     tickers: Tickers,
+    /// The faces dialled for a node that another one answered.
+    #[cfg(all(feature = "session-close-ingress", feature = "router"))]
+    other_nodes: held_nodes::OtherNodes,
     /// What the Routers of the faces past the dial role's stage their chains as: a face's read slot
     /// is made at its place's first face or its group's join (`direct`'s `make_face_row`), its
     /// Router over this, as the open made the dial role's. Where a link's fragments rejoin in the
@@ -15151,6 +15157,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .and_then(|_| facts.gossip_identity());
         #[cfg(feature = "link-sets")]
         let peer = facts.peer;
+        // The life keeps the node past the link, for a lifecycle verb that names it then.
+        #[cfg(feature = "session-close-ingress")]
+        if let Some(node) = facts
+            .peer
+            .and_then(|peer| wz_session_core::credential_identity::zid_from_wire(peer.as_slice()))
+        {
+            place.life.reached_node(node);
+        }
         #[cfg(feature = "link-history-gate")]
         let gated = facts.peer.is_some().then_some(facts.generation);
         #[cfg(not(any(
@@ -15158,6 +15172,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             feature = "gossip",
             feature = "link-sets",
             feature = "link-history-gate",
+            feature = "session-close-ingress",
             wz_initial_final
         )))]
         let _ = facts;
@@ -16967,6 +16982,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .write(wz_runtime_coop::faces::LinkTotals::default());
             #[cfg(feature = "link-loss-detail")]
             left_empty(addr_of_mut!((*at).engine.declared_links_lost));
+            #[cfg(all(feature = "session-close-ingress", feature = "router"))]
+            addr_of_mut!((*at).engine.other_nodes).write(held_nodes::OtherNodes::NONE);
             #[cfg(feature = "group")]
             addr_of_mut!((*at).engine.group_redial_ms)
                 .write(NonZeroU64::new(limits.multicast_reopen_interval_ms() as u64));
@@ -17108,6 +17125,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             retired_group_totals: _,
                         #[cfg(feature = "link-loss-detail")]
                             declared_links_lost: _,
+                        #[cfg(all(feature = "session-close-ingress", feature = "router"))]
+                            other_nodes: _,
                         ledger: _,
                         #[cfg(all(feature = "advanced", feature = "query"))]
                             get_room: _,
