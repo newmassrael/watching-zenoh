@@ -70,8 +70,12 @@ type Recorded = (
 /// A session of `params` mid-handshake over a [`RecordingLink`], and the link.
 fn handshaking(params: SessionInitParams) -> Recorded {
     let link = Arc::new(RecordingLink::default());
-    let actions = SessionLinkActions::new_generic(link.clone(), params, StillClock)
-        .expect("the heap has room");
+    let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+        link.clone(),
+        params,
+        StillClock,
+    )
+    .expect("the heap has room");
     (actions, link)
 }
 
