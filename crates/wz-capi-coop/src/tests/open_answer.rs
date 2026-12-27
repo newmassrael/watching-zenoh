@@ -322,14 +322,16 @@ fn an_open_leaves_a_close_behind_the_answer_to_the_first_step_after_it() {
 }
 
 /// What a program puts right after its open on a key its peer subscribed to behind the answer, no
-/// read having told the session of it yet: a put of no declared entity asks no filter and is sent. A
-/// publisher's is held back until a read told of the subscriber, and sent from then on, for a write
-/// filter is made holding back, as zenoh-pico's is (`vendor/zenoh-pico/src/net/filtering.c` @
-/// `ctx->state = WRITE_FILTER_ACTIVE;`). CONTROL: the subscriber lay in the link as the open
-/// returned. Turned red by a put of no entity that waits for what its peers declared
-/// (`Session::put_on_links`), and by a subscriber behind the answer that the first step passes over.
+/// read having told the session of it yet: a put of no declared entity asks no filter and is sent, and
+/// so is a publisher's, whose peer has not told all it holds, where zenoh-pico's filter holds it back
+/// and answers it as sent (`vendor/zenoh-pico/src/net/filtering.c` @
+/// `ctx->state = WRITE_FILTER_ACTIVE;`). The filter matches once a read told of the subscriber and
+/// not before. CONTROL: the subscriber lay in the link as the open
+/// returned. Turned red by a put that waits for what its peers declared
+/// (`Session::put_on_links`, `SessionTables::write_filter_row_answer`), and by a subscriber behind
+/// the answer that the first step passes over.
 #[test]
-fn a_put_right_after_the_open_goes_and_a_publishers_waits_for_its_filter() {
+fn a_put_right_after_the_open_goes_and_so_does_a_publishers() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let peer = tells_behind_its_answer(&sim, vec![Command::DeclareSubscriber(1, TOLD)]);
@@ -360,16 +362,20 @@ fn a_put_right_after_the_open_goes_and_a_publishers_waits_for_its_filter() {
             )
             .expect("a session with ids left declares")
             .id;
-        let put = || engine.publish_filtered(filter, b"x", FilteredWrite::Options(&options));
-        assert_eq!(put(), FilteredPut::Suppressed, "seed {seed:#x}: untold");
-        assert_eq!(pushes(), 1, "seed {seed:#x}");
-        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
-        let put = put();
-        assert!(
-            matches!(put, FilteredPut::Sent(Ok(_))),
-            "seed {seed:#x}: the first step told of the subscriber: {put:?}"
-        );
+        let sent = |what: &str| {
+            let put = engine.publish_filtered(filter, b"x", FilteredWrite::Options(&options));
+            assert!(
+                matches!(put, FilteredPut::Sent(Ok(_))),
+                "seed {seed:#x}: {what}: {put:?}"
+            );
+        };
+        assert!(engine.write_filter_active(filter), "seed {seed:#x}: untold");
+        sent("the peer has not told all it holds");
         assert_eq!(pushes(), 2, "seed {seed:#x}");
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert!(!engine.write_filter_active(filter), "seed {seed:#x}: told");
+        sent("the first step told of the subscriber");
+        assert_eq!(pushes(), 3, "seed {seed:#x}");
         SessionDrive::close(&*engine);
     });
 }

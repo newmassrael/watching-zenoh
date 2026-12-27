@@ -148,6 +148,47 @@ fn under_link_a_put_reaches_only_the_face_whose_peer_subscribed() {
     });
 }
 
+/// Under `link` a put is sent to a face whose peer has not ended its answer to the filter's
+/// Interest too, and to it no more from the first put after it ended with nothing declared: the put
+/// kept for both faces is forgotten as the end arrives. The face whose peer subscribed is sent each.
+/// Turned red by a face asked its declarations alone (`FilterMatch::takes`), or an end that moves
+/// no version a kept put stands on (`SessionTables::filter_answered`).
+#[test]
+fn under_link_a_put_reaches_a_face_until_its_peer_ended_its_answer() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (first, second, engine) = on_two_faces(&sim, under(WriteFilterScope::Link));
+        second.send(Command::MuteInterests);
+        sim.rest(&engine);
+        let filter = publisher_filter(&engine);
+        first.send(Command::DeclareSubscriber(1, KEY));
+        sim.rest(&engine);
+        assert!(!engine.write_filter_active(filter), "the first subscribed");
+        let puts = || {
+            let before = [&first, &second].map(|router| router.seen(|s| s.pushes));
+            for _ in 0..2 {
+                let put = engine.put_as_door(
+                    filter,
+                    b"x",
+                    wz_capi_port::FilteredWrite::Options(&PublishOptions::put()),
+                );
+                assert!(matches!(put, FilteredPut::Sent(Ok(_))), "{put:?}");
+            }
+            sim.rest(&engine);
+            [
+                first.seen(|s| s.pushes) - before[0],
+                second.seen(|s| s.pushes) - before[1],
+            ]
+        };
+        assert_eq!(puts(), [2, 2], "the second has not told");
+        let asked = second.seen(|s| s.interest_ids.last().copied());
+        second.send(Command::EndAnswer(asked.expect("it was asked")));
+        sim.rest(&engine);
+        assert_eq!(puts(), [2, 0], "the second told of nobody");
+        SessionDrive::close(&*engine);
+    });
+}
+
 /// The key of a put both stand-ins subscribe to, so each hears it under every scope.
 const HEARD_BY_BOTH: &str = "demo/scope/barrier";
 

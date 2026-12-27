@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! What a write filter lets through before the peers of the session have told all they hold: a peer
+//! that has not said so may hold a match it is still to tell of, so a put is sent and a get asked,
+//! where zenoh-pico's filter holds the first ones back and answers them as sent
+//! (`vendor/zenoh-pico/src/net/filtering.c` @ `ctx->state = WRITE_FILTER_ACTIVE;`). A peer says so
+//! by the Final of the filter's own Interest, or, asked none, by that of its initial declarations;
+//! from then on the filter holds back what nobody declared a match for. What a matching status
+//! says is of the declarations heard alone.
+//!
+//! The stand-in answers no Interest on its own here (`Command::MuteInterests`), so each test says
+//! when it ends an answer (`Command::EndAnswer`).
+
+use wz_capi_port::{FanoutError, FilterId, FilterPlane, FilteredPut, WireKey};
+use wz_session_core::declare_form::InterestAsk;
+use wz_session_core::locality::Locality;
+use wz_session_core::policy::SendWithoutLink;
+
+use super::sim::{Sim, SimEngine, StandIn};
+use super::{CatchAll, Command};
+use crate::CoopConfig;
+
+/// The seed every test here runs on: the session's and the stand-in's entropy.
+const SEED: u64 = 0x5eed_0701;
+
+/// The key a peer declares its match on.
+const KEY: &str = "demo/untold/key";
+/// A key no peer declares anything on.
+const OTHER: &str = "demo/untold/other";
+
+/// Both planes a filter counts: the subscribers a put is for and the queryables a get is for.
+const PLANES: [FilterPlane; 2] = [
+    FilterPlane::Subscribers,
+    FilterPlane::Queryables {
+        complete_required: false,
+    },
+];
+
+/// The filter of an entity on `key` whose writes go to the peers alone, which asks them its
+/// Interest where `asks`.
+fn filter_on(engine: &SimEngine, plane: FilterPlane, key: &'static str, asks: bool) -> FilterId {
+    engine
+        .declare_write_filter(
+            plane,
+            key,
+            &WireKey::literal(),
+            asks.then_some(InterestAsk {
+                mapping_id: 0,
+                suffix: Some(key),
+                aggregate: false,
+            }),
+            Locality::Remote,
+            None,
+        )
+        .expect("a row is free")
+        .id
+}
+
+/// A stand-in that ends no answer of its own, once `engine` has a link to it.
+fn quiet(sim: &Sim, router: &StandIn, engine: &SimEngine) {
+    router.send(Command::MuteInterests);
+    sim.rest(engine);
+}
+
+/// The id of the last Interest the stand-in read, once the session has nothing left to tell it.
+fn asked(sim: &Sim, router: &StandIn, engine: &SimEngine) -> u64 {
+    sim.rest(engine);
+    router
+        .seen(|seen| seen.interest_ids.last().copied())
+        .expect("the filter's Interest arrived")
+}
+
+/// What one put through `filter` answers, and how many Pushes it brought the stand-in.
+fn put(sim: &Sim, router: &StandIn, engine: &SimEngine, filter: FilterId) -> (FilteredPut, usize) {
+    let params = wz_session_core::publish_options::PublishOptions::put()
+        .plain_put_params()
+        .expect("a plain put");
+    let before = router.seen(|seen| seen.pushes);
+    let answer = engine.put_plain_filtered(filter, b"v", &params);
+    sim.rest(engine);
+    (answer, router.seen(|seen| seen.pushes) - before)
+}
+
+/// A publisher's put goes to a peer that has not ended its answer to the publisher's Interest,
+/// however long the peer leaves it so, and is held back from the end on while nobody subscribed; a
+/// subscriber declared after it lets the put through again. No matching status is told by a
+/// put let through: the filter matches once the subscriber is declared and not before. Turned red by a
+/// filter that holds back until a match is declared (`SessionTables::write_filter_row_answer`), by
+/// an end that is not kept of the face it came from (`SessionTables::filter_answered`) or moves no
+/// verdict, or by a status that counts a peer that has not told (`SessionTables::write_filter_open`).
+#[test]
+fn a_put_goes_to_a_peer_until_it_ended_its_answer() {
+    let sim = Sim::new(SEED);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    quiet(&sim, &router, &engine);
+    let filter = filter_on(&engine, FilterPlane::Subscribers, KEY, true);
+    let sent = (FilteredPut::Sent(Ok(0)), 1);
+    let put = || put(&sim, &router, &engine, filter);
+    assert_eq!(put(), sent, "right after its declaration");
+    let interest = asked(&sim, &router, &engine);
+    sim.advance_ms(60);
+    sim.rest(&engine);
+    assert_eq!(put(), sent, "the peer read the Interest and ends no answer");
+    assert!(engine.write_filter_active(filter), "nobody matches");
+
+    router.send(Command::EndAnswer(interest));
+    sim.rest(&engine);
+    assert_eq!(put(), (FilteredPut::Suppressed, 0), "it told of nobody");
+    assert!(engine.write_filter_active(filter));
+
+    router.send(Command::DeclareSubscriber(1, KEY));
+    sim.rest(&engine);
+    assert_eq!(put(), sent, "it subscribed");
+    assert!(!engine.write_filter_active(filter));
+}
+
+/// The filters of either plane let through what a peer that has not ended its answer may match, and
+/// hold back once it ended with nothing declared. The CONTROL is another filter's Interest, whose end
+/// tells nothing of this one. Turned red by a plane that is judged by its declarations alone, or by an
+/// end taken for that of every filter (`SessionTables::filter_answered`).
+#[test]
+fn only_the_end_of_a_filters_own_answer_has_it_hold_back() {
+    for plane in PLANES {
+        let sim = Sim::new(SEED);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        quiet(&sim, &router, &engine);
+        let control = filter_on(&engine, plane, OTHER, true);
+        let others = asked(&sim, &router, &engine);
+        let filter = filter_on(&engine, plane, KEY, true);
+        let own = asked(&sim, &router, &engine);
+        assert_ne!(own, others, "CONTROL: each asks its own");
+        let held = || [filter, control].map(|filter| engine.holds_back(filter));
+        assert_eq!(held(), [false, false], "{plane:?}");
+        router.send(Command::EndAnswer(others));
+        sim.rest(&engine);
+        assert_eq!(held(), [false, true], "{plane:?}: the other's end");
+        router.send(Command::EndAnswer(own));
+        sim.rest(&engine);
+        assert_eq!(held(), [true, true], "{plane:?}: its own");
+    }
+}
+
+/// A filter that asks the peers no Interest, as a peer's of peers alone, is told all by the end of
+/// their initial declarations: it holds nothing back before and what nobody declared after. Turned red
+/// by a filter that waits for the end of an Interest it never asked (`SessionTables::told_all`).
+#[test]
+fn a_filter_that_asks_nothing_holds_back_once_the_first_declarations_ended() {
+    for plane in PLANES {
+        let sim = Sim::new(SEED);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        quiet(&sim, &router, &engine);
+        let filter = filter_on(&engine, plane, KEY, false);
+        sim.rest(&engine);
+        assert!(!engine.holds_back(filter), "{plane:?}: before");
+        router.send(Command::FinishInitial);
+        sim.rest(&engine);
+        assert!(engine.holds_back(filter), "{plane:?}: after");
+    }
+}
+
+/// A link that comes up again is of a peer that has told nothing: a put its peer's end had held back
+/// is refused while the session has no link, sent on the new one, and held back again once the new
+/// peer ended its own answer. Turned red by an answer kept past the link it came over
+/// (`SessionTables::forget_answers`), or by a session with no link that judges a write by what its
+/// last link left (`Declarations::write_verdicts_at`).
+#[test]
+fn a_peer_met_again_has_told_nothing() {
+    let sim = Sim::new(SEED);
+    let router = sim.stand_in(CatchAll::None);
+    let config = sim.config().with(|config| CoopConfig {
+        redial_ms: core::num::NonZeroU64::new(50),
+        open_timeout_ms: 300,
+        ..config
+    });
+    let mut policy = crate::engine::resolve_policy(&config);
+    policy
+        .select_send_without_link(SendWithoutLink::Refuse)
+        .expect("the test build's domain holds every value");
+    let engine = sim.open_under(config, policy);
+    quiet(&sim, &router, &engine);
+    let filter = filter_on(&engine, FilterPlane::Subscribers, KEY, true);
+    let interest = asked(&sim, &router, &engine);
+    router.send(Command::EndAnswer(interest));
+    sim.rest(&engine);
+    assert_eq!(
+        put(&sim, &router, &engine, filter),
+        (FilteredPut::Suppressed, 0),
+        "CONTROL: told"
+    );
+
+    router.send(Command::Close);
+    sim.steps_until(&engine, 0, "the link to be lost", || engine.faces_up() == 0);
+    drop(router);
+    let params = wz_session_core::publish_options::PublishOptions::put()
+        .plain_put_params()
+        .expect("a plain put");
+    assert_eq!(
+        engine.put_plain_filtered(filter, b"v", &params),
+        FilteredPut::Sent(Err(FanoutError::LinkLost)),
+        "no link"
+    );
+
+    let router = sim.stand_in(CatchAll::None);
+    router.send(Command::MuteInterests);
+    sim.steps_with_time(&engine, 10, "the link to come up again", || {
+        engine.faces_up() == 1
+    });
+    let sent = (FilteredPut::Sent(Ok(0)), 1);
+    assert_eq!(put(&sim, &router, &engine, filter), sent, "met again");
+    let interest = asked(&sim, &router, &engine);
+    router.send(Command::EndAnswer(interest));
+    sim.rest(&engine);
+    assert_eq!(
+        put(&sim, &router, &engine, filter),
+        (FilteredPut::Suppressed, 0),
+        "told again"
+    );
+}
