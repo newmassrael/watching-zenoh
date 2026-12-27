@@ -5122,11 +5122,6 @@ fn a_sessions_first_link_writes_one_page_for_each_run_of_its_rows() {
     });
     for config in [dialer_client(1), dialer_client(2), one_face] {
         let plan = sim_plan(&config).expect("lays an arena out");
-        println!(
-            "opened pages: {} past an arena at {}",
-            SimEngine::OPEN_PAGES,
-            SimEngine::arena_at()
-        );
         assert!(
             plan.opened_pages(SimEngine::arena_at(), 1).is_some(),
             "a run of the rows passes its page, {} receive buffers",

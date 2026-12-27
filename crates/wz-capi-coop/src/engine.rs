@@ -11971,7 +11971,7 @@ const PROGRAM_ROW_MOST: usize = 624;
 /// starts in to the one that holds the front of the face's row, and the two later rows meet in
 /// ([`ArenaPlan::place_on_pages`]). What the state and the engine fill is their build's features'.
 #[cfg(all(feature = "host-pages", wz_face_spans))]
-const OPEN_PAGES_MOST: usize = 5;
+const OPEN_PAGES_MOST: usize = 4;
 
 /// The batch those links advertise.
 #[cfg(all(feature = "host-pages", wz_face_spans))]

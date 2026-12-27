@@ -5160,6 +5160,14 @@ impl At {
         Self(offset | (self.0 & IN_BODY))
     }
 
+    /// The table `bytes` ahead of here, a whole number of spans, in the same section: where rows laid
+    /// out past a room of the plan's own are moved into it. The section's first byte at the least.
+    pub const fn ahead(self, bytes: usize) -> Self {
+        debug_assert!(bytes.is_multiple_of(ARENA_ALIGN), "a sum of spans");
+        let offset = self.offset().saturating_sub(bytes) as u32;
+        Self(offset | (self.0 & IN_BODY))
+    }
+
     /// The table after `rows` rows of `stride` bytes from here, as [`Arena::stride_bytes`]
     /// counts them.
     pub const fn past_rows(self, rows: usize, stride: usize) -> Self {
@@ -6476,6 +6484,18 @@ mod tests {
         let end = At::START.past(usize::MAX);
         assert_eq!(end.offset() % ARENA_ALIGN, 0);
         assert_eq!(end.past(ARENA_ALIGN), end, "saturates, never wraps");
+        let moved = At::BODY.past(4 * ARENA_ALIGN).ahead(ARENA_ALIGN);
+        assert_eq!(
+            (moved.offset(), moved.is_body()),
+            (3 * ARENA_ALIGN, true),
+            "ahead in the body"
+        );
+        assert_eq!(moved.ahead(usize::MAX & !ARENA_ROUND_UP), At::BODY);
+        assert_eq!(
+            At::START.ahead(ARENA_ALIGN),
+            At::START,
+            "never a section back"
+        );
         let end = At::BODY.past(usize::MAX);
         assert!(end.is_body(), "a body's step saturates in the body");
         assert_eq!(end.past(ARENA_ALIGN), end);

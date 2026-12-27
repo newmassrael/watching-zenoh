@@ -1003,11 +1003,11 @@ const fn on_one_page(from: usize, to: usize) -> bool {
     from.wrapping_div(BLOCK_PAGE).saturating_add(1) == to.div_ceil(BLOCK_PAGE)
 }
 
-/// The bytes from `at` bytes into a block to where `before` bytes of a page lie ahead of it: less
+/// The bytes back from `at` bytes into a block to where `before` bytes of a page lie ahead of it: less
 /// than a page, what a room laid ahead of the rows there leaves them to move by.
 #[cfg(feature = "host-pages")]
-const fn to_page(at: usize, before: usize) -> usize {
-    before.wrapping_sub(at) & BLOCK_PAGE.wrapping_sub(1)
+const fn back_to(at: usize, before: usize) -> usize {
+    at.wrapping_sub(before) & BLOCK_PAGE.wrapping_sub(1)
 }
 
 use wz_capi_port::{KindRows, PlaceRow, PlacesPer, MOST_PLACE_ROWS};
@@ -3933,7 +3933,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// them lies in one page of the session's block, whose arena starts `arena_at` bytes into it,
     /// once every row is laid out: the peers' pools and the links' buffers past them, which meet
     /// [`POOL_FRONT_BYTES`] into a page, and the engine's rows of `engine` bytes and the program's
-    /// queues past them, which meet `engine_end` into one. Each moves by less than the page its room
+    /// queues past them, which meet `engine_end` into one. Each moves back by less than the page its room
     /// leaves ([`ArenaPart::LinkBufferRoom`], [`ArenaPart::EngineRowRoom`]), so a row laid out
     /// before them that grows moves neither over a page's end.
     #[cfg(feature = "host-pages")]
@@ -3951,23 +3951,23 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         if POOLS_MEET_LINKS {
             let (pools, bytes) = self.laid.session.pools_at;
             let (rx, tx) = (self.laid.transport.rx_at, self.laid.transport.tx_at);
-            let left = to_page(body_at.saturating_add(rx.offset()), POOL_FRONT_BYTES);
-            self.laid.session.pools_at = (pools.past(left), bytes);
-            self.laid.transport.rx_at = rx.past(left);
-            self.laid.transport.tx_at = tx.past(left);
+            let back = back_to(body_at.saturating_add(rx.offset()), POOL_FRONT_BYTES);
+            self.laid.session.pools_at = (pools.ahead(back), bytes);
+            self.laid.transport.rx_at = rx.ahead(back);
+            self.laid.transport.tx_at = tx.ahead(back);
         }
         #[cfg(wz_rows_apart)]
         {
             let places = &mut self.laid.places;
             let at = places.engine_rows_at;
             let end = body_at.saturating_add(at.offset()).saturating_add(engine);
-            let left = to_page(end, engine_end);
-            places.engine_rows_at = at.past(left);
+            let back = back_to(end, engine_end);
+            places.engine_rows_at = at.ahead(back);
             #[cfg(wz_queues_parted)]
             {
                 let queues = &mut places.program_links;
-                queues.first_at = queues.first_at.past(left);
-                queues.further_at = queues.further_at.past(left);
+                queues.first_at = queues.first_at.ahead(back);
+                queues.further_at = queues.further_at.ahead(back);
             }
         }
         #[cfg(not(any(all(wz_links_lent, wz_face_spans), wz_rows_apart)))]
@@ -7635,8 +7635,8 @@ mod tests {
     /// page for each run of it, wherever in its page the arena starts and however many faces the
     /// session has: the peers' pools and the links' buffers meet at one place of a page, and the
     /// engine's rows end at another. The rows of a run keep their distance and stay in the room the
-    /// plan left ahead of them. Turned red by a start of the arena left out, a room too short, or a
-    /// row of a run left behind.
+    /// plan left ahead of them. Turned red by a start of the arena left out, a room too short, a
+    /// row of a run left behind, or a run moved past the end it was laid out to.
     #[cfg(all(feature = "host-pages", any(wz_links_lent, wz_rows_apart)))]
     #[test]
     fn a_first_links_rows_lie_on_one_page_wherever_the_arena_starts() {
@@ -7666,28 +7666,28 @@ mod tests {
                 #[cfg(wz_links_lent)]
                 {
                     let (rx, tx) = (laid.transport.rx_at, laid.transport.tx_at);
-                    let left = plan.transport.rx_at.offset() - rx.offset();
-                    assert_eq!(plan.transport.tx_at.offset() - tx.offset(), left);
+                    let back = rx.offset() - plan.transport.rx_at.offset();
+                    assert_eq!(tx.offset() - plan.transport.tx_at.offset(), back);
                     if POOLS_MEET_LINKS {
                         let into = (body_at + plan.transport.rx_at.offset()) % BLOCK_PAGE;
                         assert_eq!(into, POOL_FRONT_BYTES);
-                        assert!(left < BLOCK_PAGE, "within the room ahead of them");
+                        assert!(back < BLOCK_PAGE, "within the room ahead of them");
                         #[cfg(wz_face_spans)]
                         assert_eq!(
-                            plan.session.pools_at.0.offset() - laid.session.pools_at.0.offset(),
-                            left,
+                            laid.session.pools_at.0.offset() - plan.session.pools_at.0.offset(),
+                            back,
                             "the pools move with the buffers past them"
                         );
                     } else {
-                        assert_eq!(left, 0, "no pools to meet");
+                        assert_eq!(back, 0, "no pools to meet");
                     }
                 }
                 #[cfg(wz_rows_apart)]
                 {
                     let at = plan.places.engine_rows_at.offset();
                     assert_eq!((body_at + at + ENGINE) % BLOCK_PAGE, END);
-                    let left = at - laid.places.engine_rows_at.offset();
-                    assert!(left < BLOCK_PAGE, "within the room ahead of them");
+                    let back = laid.places.engine_rows_at.offset() - at;
+                    assert!(back < BLOCK_PAGE, "within the room ahead of them");
                 }
                 assert_eq!(plan.reserved_bytes(), laid.reserved_bytes());
             }
