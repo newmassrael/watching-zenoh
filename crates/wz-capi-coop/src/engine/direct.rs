@@ -1916,14 +1916,18 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let Some(held) = &mut taken else {
             return false;
         };
-        #[cfg(feature = "liveliness")]
-        if token {
-            self.declare_token(&mut taken, declare);
+        if declare.of_key() {
+            self.declare_key(&mut held.0, declare);
         } else {
-            self.declare(&mut held.0, declare, None);
+            #[cfg(feature = "liveliness")]
+            if token {
+                self.declare_token(&mut taken, declare);
+            } else {
+                self.declare(&mut held.0, declare, None);
+            }
+            #[cfg(not(feature = "liveliness"))]
+            self.declare(&mut held.0, declare);
         }
-        #[cfg(not(feature = "liveliness"))]
-        self.declare(&mut held.0, declare);
         if let Some(held) = taken {
             self.end_declare(held);
         }
@@ -2345,8 +2349,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// place (`Session::answer_owed`), a link's under its face's (`Self::answer_under_place`),
     /// the step's hold let go of first, as each takes the session's lock after its place, and a
     /// link's taken again after it where the step is made under it.
+    // Asked at the end of every frame, and its two bodies out of line.
     #[cfg(any(feature = "interest-answer", feature = "group"))]
-    #[inline(never)]
+    #[inline(always)]
     fn answer_put_off(&mut self) {
         // A group's records owe through its notes, and never through the link's mark.
         #[cfg(feature = "group")]
@@ -2355,26 +2360,42 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             .as_ref()
             .is_some_and(|group| group.notes.take_put_off())
         {
-            #[cfg(feature = "threads")]
-            self.let_go();
-            if let Some(group) = &self.group {
-                self.engine.answer_owed(&group.notes);
-            }
+            self.answer_members_put_off();
         }
         #[cfg(feature = "interest-answer")]
         if self.records.owed_answer.put_off.any() {
-            #[cfg(wz_one_lock)]
-            let link_held = self.link_held();
-            #[cfg(feature = "threads")]
-            self.let_go();
-            self.answer_under_place(
-                #[cfg(wz_place_waits)]
-                None,
-            );
-            #[cfg(wz_one_lock)]
-            if link_held {
-                self.take_again();
-            }
+            self.answer_link_put_off();
+        }
+    }
+
+    /// [`Self::answer_put_off`] of a group's frame that put one off.
+    #[cfg(feature = "group")]
+    #[cold]
+    #[inline(never)]
+    fn answer_members_put_off(&mut self) {
+        #[cfg(feature = "threads")]
+        self.let_go();
+        if let Some(group) = &self.group {
+            self.engine.answer_owed(&group.notes);
+        }
+    }
+
+    /// [`Self::answer_put_off`] of a link's frame that put one off.
+    #[cfg(feature = "interest-answer")]
+    #[cold]
+    #[inline(never)]
+    fn answer_link_put_off(&mut self) {
+        #[cfg(wz_one_lock)]
+        let link_held = self.link_held();
+        #[cfg(feature = "threads")]
+        self.let_go();
+        self.answer_under_place(
+            #[cfg(wz_place_waits)]
+            None,
+        );
+        #[cfg(wz_one_lock)]
+        if link_held {
+            self.take_again();
         }
     }
 
@@ -2540,6 +2561,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         );
         // Asked here and not in the callee, so a build that writes no log makes no call.
         if wz_session_core::dropped::DroppedLog::WRITES && refused {
+            cold_path();
             super::dropped::tell_refused(
                 core,
                 self.records.face,
@@ -2548,6 +2570,22 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 declare,
             );
         }
+    }
+
+    /// The Declare of a key, under the hold its record took: the peer's alias bound or unbound
+    /// (`ControlParts::dispatch_key_declare`). No plane and no watch reads one, and the rows refuse
+    /// none that is told, so nothing `Self::declare` reads for them is read.
+    #[inline(never)]
+    fn declare_key(&self, core: &mut EngineState<L, C, Abi>, declare: LentDeclare<'_, '_, '_>) {
+        self.begin_declare();
+        #[cfg(test)]
+        self.engine.takes.record_entries[RecordKind::Declare as usize]
+            .fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "tracing-spans")]
+        let _demux = super::routing_spans::demux(&core.engine.transport.wire_zid);
+        core.hand()
+            .control()
+            .dispatch_key_declare(self.records.face, declare);
     }
 
     /// The Declare of a peer's token, under `held`: dispatched as any other (`Self::declare`) and
