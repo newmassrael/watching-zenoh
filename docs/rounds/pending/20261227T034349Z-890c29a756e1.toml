@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A document's row is read by one body, and lies in one place
+'''
+changes = '''
+- A row is read by the last one's bytes up to the text that differs
+- The second reader of a row and the copies to its taker are gone
+- The room a name is unescaped into leaves the frames of the walk
+'''
+verification = '''
+- wz-session-core all features: 543 row, dictionary and table tests
+- wz-capi-pico with the document's tables: 112 config tests pass
+- wz-capi-coop with queries: 31 liveliness and snapshot tests pass
+- Clippy stopped at a line of main's own, so this step is unread by it
+- The stack of the open was not measured on this tip
+'''
+carry = '''
+- The stack and the instructions of the open are not measured yet
+- The opening's deepest chain is owed below 2,824 bytes, est. 2,600
+'''
