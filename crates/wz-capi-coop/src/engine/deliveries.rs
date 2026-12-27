@@ -1457,9 +1457,7 @@ mod tests {
                 "CONTROL: counted in beside the owner"
             );
             beside.wait();
-            while set.owner.load(Ordering::SeqCst) != NO_THREAD {
-                std::thread::yield_now();
-            }
+            owner.join().expect("the owner");
             set.within(|| {
                 assert_eq!(
                     set.owner.load(Ordering::SeqCst),
@@ -1478,6 +1476,5 @@ mod tests {
             "paid as the outer one ended"
         );
         assert!(!set.owes(), "nothing owed");
-        owner.join().expect("the owner");
     }
 }
