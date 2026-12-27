@@ -11,7 +11,7 @@
 //! moved here when the pico C ABI over the cooperative engine (`docs/capi-pico-on-coop-engine.md`)
 //! had to hand them to an engine without naming that one.
 
-#[cfg(all(feature = "session-matching", feature = "declare-interest"))]
+#[cfg(feature = "session-matching")]
 use alloc::string::String;
 
 /// The kind of an entity of any node, in every build: what a node that tells for other nodes too
@@ -22,12 +22,8 @@ pub use wz_package_face::RetractedEntity as EntityKind;
 /// and retraction reads it (the session actions' `send_declare_entity` and
 /// `send_undeclare_entity`), so an engine that tells a declaration from a row of its tables names
 /// the kind and writes no send per kind. A value with no session behind it, so what decides a
-/// declaration names it without the session's machinery.
-#[cfg(any(
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token"
-))]
+/// declaration names it without the session's machinery. A build that declares no kind has no
+/// value of it, so what tells an entity is written once for every build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeclaredKind {
     /// A subscriber.
@@ -41,11 +37,6 @@ pub enum DeclaredKind {
     Token,
 }
 
-#[cfg(any(
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token"
-))]
 impl DeclaredKind {
     /// This kind among those of every build ([`EntityKind`]).
     pub const fn entity(self) -> EntityKind {
@@ -195,7 +186,7 @@ impl<'a> From<crate::wire_key::WireKey<'a>> for GroupKey<'a> {
 /// (`mapping_id` plus the rest of the key as `suffix`) and, as a client, asks for aggregated
 /// answers (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_create`). The session has
 /// no opinion about that, so the ABI hands it in.
-#[cfg(all(feature = "session-matching", feature = "declare-interest"))]
+#[cfg(feature = "session-matching")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InterestForm {
     /// The keyexpr declaration the Interest names, `0` for none.
@@ -210,7 +201,7 @@ pub struct InterestForm {
 /// An [`InterestForm`] lent for one call: the rest of the key is read where the caller holds it,
 /// so a declaration that names its key from its own text hands it over without a copy, and an
 /// engine copies it only where it keeps one of its own.
-#[cfg(all(feature = "session-matching", feature = "declare-interest"))]
+#[cfg(feature = "session-matching")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InterestAsk<'a> {
     /// The keyexpr declaration the Interest names, `0` for none.
@@ -221,7 +212,7 @@ pub struct InterestAsk<'a> {
     pub aggregate: bool,
 }
 
-#[cfg(all(feature = "session-matching", feature = "declare-interest"))]
+#[cfg(feature = "session-matching")]
 impl InterestAsk<'_> {
     /// The form an engine keeps of this ask, the rest of the key copied.
     pub fn to_form(self) -> InterestForm {
@@ -233,7 +224,7 @@ impl InterestAsk<'_> {
     }
 }
 
-#[cfg(all(feature = "session-matching", feature = "declare-interest"))]
+#[cfg(feature = "session-matching")]
 impl InterestForm {
     /// This form lent as an ask, for an engine that is handed one.
     pub fn as_ask(&self) -> InterestAsk<'_> {
