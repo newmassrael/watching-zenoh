@@ -115,7 +115,7 @@ use crate::session_zid::SessionZid;
 use crate::sink::{RowAccess, RowPlace};
 use crate::slot_map::{
     Entry, Handle, Removal, RowLayout, SlotMap, SlotRows, Slots, SlotsLend, SlotsMut, SlotsRef,
-    Vacant,
+    Vacant, MAX_SLOTS,
 };
 use crate::wire_id::{EntityId, ExprId, RequestId};
 use crate::wire_key::MappedId;
@@ -3598,7 +3598,7 @@ impl<F: RowCallbacks, P: Storage> OwnTokens<F, P> {
             .filter(|row| row.callback.kind() == ListenerKind::Token)
     }
 
-    /// The tokens standing, read with no walk of the table's rows ([`SessionTables::count_token`]).
+    /// The tokens standing, read with no walk of the table's rows ([`SessionTables::count_kind`]).
     #[inline(always)]
     pub fn len(&self) -> usize {
         #[cfg(any(test, feature = "liveliness-token"))]
@@ -4059,10 +4059,10 @@ impl TableRows {
 // bytes are bound by the build's and an open whose limits are the build's writes none of them.
 #[derive(Clone, Copy, Debug)]
 struct PlaneBounds {
-    under_publishers: usize,
-    under_queriers: usize,
+    under_publishers: u16,
+    under_queriers: u16,
     #[cfg(feature = "key-matching-listener")]
-    under_listeners: usize,
+    under_listeners: u16,
 }
 
 impl PlaneBounds {
@@ -4086,18 +4086,18 @@ impl PlaneBounds {
         match (owner, plane) {
             #[cfg(feature = "key-matching-listener")]
             (FilterOwner::KeyListener { .. }, _) => {
-                under(build.key_listeners, self.under_listeners)
+                rows_under(build.key_listeners, self.under_listeners)
             }
             (FilterOwner::Entity, Plane::Subscribers) => {
-                under(build.publishers, self.under_publishers)
+                rows_under(build.publishers, self.under_publishers)
             }
             (FilterOwner::Entity, Plane::Queryables { .. }) => {
-                under(build.queriers, self.under_queriers)
+                rows_under(build.queriers, self.under_queriers)
             }
             // An aggregate stands for one publisher at least, so its filters are no more than the
             // publishers' and are held to their bound.
             #[cfg(feature = "declaration-aggregation")]
-            (FilterOwner::Aggregate, _) => under(build.publishers, self.under_publishers),
+            (FilterOwner::Aggregate, _) => rows_under(build.publishers, self.under_publishers),
         }
     }
 }
@@ -4111,13 +4111,13 @@ impl PlaneBounds {
 // one bound, under the build's by the limit's domain.
 #[derive(Clone, Copy, Debug)]
 struct SubscriberBounds {
-    under_samples: usize,
-    under_tokens: usize,
-    under_own: usize,
-    under_queries: usize,
-    under_history: usize,
-    under_share: usize,
-    under_matching: usize,
+    under_samples: u16,
+    under_tokens: u16,
+    under_own: u16,
+    under_queries: u16,
+    under_history: u16,
+    under_share: u16,
+    under_matching: u16,
 }
 
 impl SubscriberBounds {
@@ -4148,8 +4148,8 @@ impl SubscriberBounds {
         }
         let build = TableRows::BUILD.history_queryables;
         (
-            under(build, self.under_history),
-            under(build, self.under_share),
+            rows_under(build, self.under_history),
+            rows_under(build, self.under_share),
         )
     }
 
@@ -4162,24 +4162,40 @@ impl SubscriberBounds {
     fn of_kind(self, kind: ListenerKind) -> usize {
         let build = TableRows::BUILD;
         match kind {
-            ListenerKind::Samples => under(build.subscribers, self.under_samples),
-            ListenerKind::Tokens => under(build.liveliness_subscribers, self.under_tokens),
-            ListenerKind::Token => under(build.tokens, self.under_own),
-            ListenerKind::Queries => under(build.queryables, self.under_queries),
-            ListenerKind::Matching => under(build.matching_listeners, self.under_matching),
+            ListenerKind::Samples => rows_under(build.subscribers, self.under_samples),
+            ListenerKind::Tokens => rows_under(build.liveliness_subscribers, self.under_tokens),
+            ListenerKind::Token => rows_under(build.tokens, self.under_own),
+            ListenerKind::Queries => rows_under(build.queryables, self.under_queries),
+            ListenerKind::Matching => rows_under(build.matching_listeners, self.under_matching),
             // An aggregate stands for one subscriber at least, so its rows are no more than the
             // subscribers' and are held to their bound.
             #[cfg(feature = "declaration-aggregation")]
-            ListenerKind::Aggregate => under(build.subscribers, self.under_samples),
+            ListenerKind::Aggregate => rows_under(build.subscribers, self.under_samples),
         }
     }
 }
 
-/// What `rows` is under `build`, and the rows of a bound that is so far under it: each undoes the
-/// other, past the build's as under it, so a bound of no rows past a table's own
-/// ([`TableRows::UNBOUND`]) is kept as one under it is.
-const fn under(build: usize, rows: usize) -> usize {
-    build.wrapping_sub(rows)
+/// What `rows` is under `build`, each read as no more than a table's most rows
+/// ([`table_most`]): what a bound is kept as, which [`rows_under`] undoes, past the build's as
+/// under it, so a bound of no rows past a table's own ([`TableRows::UNBOUND`]) is kept as one
+/// under it is.
+const fn under(build: usize, rows: usize) -> u16 {
+    table_most(build).wrapping_sub(table_most(rows))
+}
+
+/// The rows of a bound that is `under` below `build` ([`under`]).
+const fn rows_under(build: usize, under: u16) -> usize {
+    table_most(build).wrapping_sub(under) as usize
+}
+
+/// `rows`, or a table's most rows where it is past them: no table holds more, so a bound past them
+/// bounds as they do.
+const fn table_most(rows: usize) -> u16 {
+    if rows > MAX_SLOTS {
+        u16::MAX
+    } else {
+        rows as u16
+    }
 }
 
 /// The entity ids a session's tables handed out, counted, so tables of all zero bytes have handed
@@ -4976,9 +4992,8 @@ struct MintedId {
 }
 
 /// Which ids a key expression declaration of the session's own may take
-/// ([`SessionTables::declare_keyexpr_on`]): any `Fn(ExprId) -> bool`, or [`OwnIds`], one type for
-/// every caller of the engine so the key step is one body whichever asks it.
-pub trait KeyIdRule {
+/// ([`SessionTables::mint_by`]).
+trait KeyIdRule {
     /// The first id from `from` on, never 0, that a declaration may take; `None` when it may take
     /// none up to the last. One question however many ids lie refused in a row, as a dictionary's
     /// do from 1 on.
@@ -4996,8 +5011,7 @@ pub trait KeyIdRule {
 /// in this session's space too, and any other key none of the dictionary's. So an id alone says
 /// whether a declaration was of a key of the dictionary, which is what a link of the `shared` form
 /// sends no retraction by (`LinkKeys::withholds_retraction`).
-#[derive(Clone, Copy)]
-pub struct OwnIds<'a> {
+struct OwnIds<'a> {
     #[cfg(feature = "shared-key-ids")]
     shared: Option<&'a crate::shared_key_ids::KeyIds>,
     #[cfg(not(feature = "shared-key-ids"))]
@@ -5005,17 +5019,15 @@ pub struct OwnIds<'a> {
 }
 
 impl<'a> OwnIds<'a> {
-    /// Beside the dictionary `ids`, `None` for a session that holds none.
-    #[cfg(feature = "shared-key-ids")]
-    pub fn beside(ids: Option<&'a crate::shared_key_ids::KeyIds>) -> Self {
-        Self { shared: ids }
-    }
-
-    /// Of a session that holds no dictionary: any id.
-    pub fn any() -> Self {
+    /// Beside the dictionary `tables` hold ([`SessionTables::shared_key_ids`]); any id where they
+    /// hold none.
+    #[inline(always)]
+    fn of<F: RowCallbacks, P: Storage>(tables: &'a SessionTables<F, P>) -> Self {
+        #[cfg(not(feature = "shared-key-ids"))]
+        let _ = tables;
         Self {
             #[cfg(feature = "shared-key-ids")]
-            shared: None,
+            shared: tables.shared_key_ids(),
             #[cfg(not(feature = "shared-key-ids"))]
             shared: core::marker::PhantomData,
         }
@@ -5037,6 +5049,7 @@ impl KeyIdRule for OwnIds<'_> {
     }
 }
 
+#[cfg(test)]
 impl<R: Fn(ExprId) -> bool> KeyIdRule for R {
     fn next_from(&self, from: ExprId) -> Option<ExprId> {
         (from..=ExprId::MAX).find(|id| self(*id))
@@ -5060,6 +5073,11 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// Whether an id from `next_expr` on may have been minted already: the count went past the last
     /// id, or was set back ([`Self::expr_ids_from`]). Until then no row holds the next one.
     exprs_reused: bool,
+    /// The key ids every node of the deployment shares, where the session was opened with them
+    /// ([`Self::hold_shared_key_ids`]): the session's one hold of them for its own keys and its
+    /// peers', lent with its id space to whoever resolves a key.
+    #[cfg(feature = "shared-key-ids")]
+    shared_key_ids: crate::bounded::ZeroOption<crate::shared_key_ids::KeyIds>,
     /// What the session's policies say of its declarations' life on the wire
     /// ([`Self::rule`]).
     keyexpr_rules: KeyexprRules,
@@ -5101,9 +5119,13 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// queryables and the matching listeners, one table of rows of any of those kinds.
     subscribers: Subscribers<F, P>,
     /// The tokens standing in the table of entities, so a session that holds none reads no row to
-    /// find it so ([`Self::count_token`]). No wider than the count of the table's rows is.
+    /// find it so ([`Self::count_kind`]). No wider than the count of the table's rows is.
     #[cfg(any(test, feature = "liveliness-token"))]
     own_tokens: u16,
+    /// The liveliness subscribers standing there, so a peer's token none can hear costs no walk of
+    /// the table's rows ([`Self::hears_tokens`]).
+    #[cfg(any(test, feature = "liveliness-subscriber"))]
+    token_hearers: u16,
     /// What holds each kind of row of the table of entities to its own bound.
     subscriber_bounds: SubscriberBounds,
     write_filters: WriteFiltersKept<F, P>,
@@ -5589,6 +5611,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             generation_floor: 0,
             next_expr: 1,
             exprs_reused: false,
+            #[cfg(feature = "shared-key-ids")]
+            shared_key_ids: crate::bounded::ZeroOption::NONE,
             keyexpr_rules: KeyexprRules::default(),
             declare_rules: own_key::DeclareRules::default(),
             // zenoh-pico's own where the build's domain holds it, as the tables' zero bytes are,
@@ -5609,6 +5633,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             subscribers: SlotMap::new(),
             #[cfg(any(test, feature = "liveliness-token"))]
             own_tokens: 0,
+            #[cfg(any(test, feature = "liveliness-subscriber"))]
+            token_hearers: 0,
             subscriber_bounds: SubscriberBounds::UNBOUND,
             write_filters: <F::FilterPresence as Presence>::empty::<WriteFilters<P>>(),
             plane_bounds: PlaneBounds::UNBOUND,
@@ -5998,22 +6024,38 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Declare `key`, or hold the declaration of it the session made already once more.
     pub fn declare_keyexpr(&mut self, key: &str) -> Result<KeyexprDeclared, RegisterError> {
-        self.declare_keyexpr_where(key, false, |_| true)
+        self.declare_keyexpr_where(key, false)
     }
 
-    /// Declare `key` under an id `usable` admits: with `apart` a declaration of its own whatever
-    /// the session holds, otherwise the declaration of it the session made already, held once more,
-    /// when there is one. Refused with [`RegisterError::IdsExhausted`] when no id is left that is
-    /// neither declared nor refused by `usable` (an id a dictionary of shared key ids names).
+    /// Hold `ids`, the key ids every node of the deployment shares: a key of theirs is declared
+    /// under its id there and no other key under one of theirs, and an id that neither the peer's
+    /// space nor this one holds is read in them, on every plane that resolves a key against this
+    /// session's space. Told once, before the session declares a key and before a link of it
+    /// carries anything; `None` for a session opened with none.
+    #[cfg(feature = "shared-key-ids")]
+    pub fn hold_shared_key_ids(&mut self, ids: Option<crate::shared_key_ids::KeyIds>) {
+        self.shared_key_ids.set(ids);
+    }
+
+    /// The key ids every node of the deployment shares, where the session holds them
+    /// ([`Self::hold_shared_key_ids`]).
+    #[cfg(feature = "shared-key-ids")]
+    pub fn shared_key_ids(&self) -> Option<&crate::shared_key_ids::KeyIds> {
+        self.shared_key_ids.as_ref()
+    }
+
+    /// Declare `key`: with `apart` a declaration of its own whatever the session holds, otherwise
+    /// the declaration of it the session made already, held once more, when there is one. Refused
+    /// with [`RegisterError::IdsExhausted`] when no id is left that is neither declared nor one the
+    /// dictionary the session holds names another key by.
     // Out of line: the engine's key expression declaration measured smaller with it apart.
     #[inline(never)]
     pub fn declare_keyexpr_where(
         &mut self,
         key: &str,
         apart: bool,
-        usable: impl KeyIdRule,
     ) -> Result<KeyexprDeclared, RegisterError> {
-        self.declare_keyexpr_on(key, RowLinks::ANY, apart, usable, None)
+        self.declare_keyexpr_on(key, RowLinks::ANY, apart, None)
     }
 
     /// [`Self::declare_keyexpr_where`] told to the links of `links` alone: the declaration the
@@ -6032,7 +6074,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         key: &str,
         links: RowLinks,
         apart: bool,
-        usable: impl KeyIdRule,
         evicted: Option<&mut Option<KeyexprGone>>,
     ) -> Result<KeyexprDeclared, RegisterError> {
         // Find, then insert: the key the text is kept as already is looked up, taking no room, and
@@ -6110,7 +6151,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             id,
             #[cfg(feature = "shared-key-ids")]
             in_dictionary,
-        }) = self.mint_expr(key, usable)
+        }) = self.mint_expr(key)
         else {
             cold_path();
             return Err(RegisterError::IdsExhausted);
@@ -6543,52 +6584,66 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// The id of a declaration of `key`: the one `usable` names for it while no declaration stands
-    /// under that, and the next otherwise: from 1, past any still declared, any `usable` refuses
-    /// and any of the build's table, which every node holds declared already; `None` when every id
-    /// is one of those. The rows are searched for the next id only once ids are minted again: two
-    /// keys share none before then.
-    fn mint_expr(&mut self, key: &str, usable: impl KeyIdRule) -> Option<MintedId> {
+    /// The id of a declaration of `key`, under the ids the session may take beside the dictionary it
+    /// holds ([`OwnIds`]), the count moved past it ([`Self::mint_by`]).
+    fn mint_expr(&mut self, key: &str) -> Option<MintedId> {
+        let (minted, next, reused) = self.mint_by(key, OwnIds::of(self));
+        self.next_expr = next;
+        self.exprs_reused = reused;
+        minted
+    }
+
+    /// The id of a declaration of `key`, and the count of ids as the mint leaves it: the next id to
+    /// try and whether one from it on may have been minted already. The id is the one `usable` names
+    /// for the key while no declaration stands under that, and the next otherwise: from 1, past any
+    /// still declared, any `usable` refuses and any of the build's table, which every node holds
+    /// declared already; `None` when every id is one of those. The rows are searched for the next id
+    /// only once ids are minted again: two keys share none before then.
+    #[inline(always)]
+    fn mint_by(&self, key: &str, usable: impl KeyIdRule) -> (Option<MintedId>, ExprId, bool) {
+        let (mut next, mut reused) = (self.next_expr, self.exprs_reused);
         let own = usable.own_id(key);
         if let Some(id) = own.filter(|id| keyexpr_row_by_id(self.keyexprs(), *id).is_none()) {
-            return Some(MintedId {
+            let minted = MintedId {
                 id,
                 #[cfg(feature = "shared-key-ids")]
                 in_dictionary: true,
-            });
+            };
+            return (Some(minted), next, reused);
         }
         // Every id once, those `usable` passes at once among them.
         let mut left = usize::from(ExprId::MAX).saturating_add(1);
         while left != 0 {
-            let from = self.next_expr.max(1);
+            let from = next.max(1);
             let found = usable.next_from(from);
             // A rule that refuses every id up to the last refuses the last.
             let id = found.unwrap_or(ExprId::MAX);
             let passed = usize::from(id.saturating_sub(from)).saturating_add(1);
             left = left.saturating_sub(passed);
-            self.next_expr = id.wrapping_add(1);
+            next = id.wrapping_add(1);
             // The last id is none the count went past yet: no row holds it but where one below was
             // minted again.
-            let reused = self.exprs_reused;
-            self.exprs_reused = reused || self.next_expr == 0;
+            let searched = reused;
+            reused |= next == 0;
             #[cfg(feature = "static-key-ids")]
             if crate::static_key_ids::BUILT.slot_of_id(id).is_some() {
                 continue;
             }
-            let free = !reused || {
+            let free = !searched || {
                 cold_path();
                 keyexpr_row_by_id(self.keyexprs(), id).is_none()
             };
             if found.is_some() && free {
-                return Some(MintedId {
+                let minted = MintedId {
                     id,
                     #[cfg(feature = "shared-key-ids")]
                     in_dictionary: false,
-                });
+                };
+                return (Some(minted), next, reused);
             }
             cold_path();
         }
-        None
+        (None, next, reused)
     }
 
     // ---- entity ids ------------------------------------------------------------------------
@@ -6787,7 +6842,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     }
                 }
                 self.count_declared(kind.judges_writes());
-                self.count_token(kind, 1);
+                self.count_kind(kind, 1);
                 Ok(Declared { handle, id, loan }.retag())
             }
             RowWrite::Filter(ask, number, owner, links) => {
@@ -7453,7 +7508,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .subscriber_epoch
             .wrapping_add(u64::from(kind == ListenerKind::Samples));
         self.count_declared(kind.judges_writes());
-        self.count_token(kind, -1);
+        self.count_kind(kind, -1);
         move_plans::<P>(&mut self.plan_epoch);
         // A listener is counted on its filter's row.
         if let Some(row) = listens.and_then(|(filter, _)| self.kept_write_filter_mut(filter)) {
@@ -7466,16 +7521,32 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Some(())
     }
 
-    /// Count a row of `kind` written (`by` 1) or gone (-1) among the session's own tokens, where it
-    /// is one ([`OwnTokens::len`]): the one write of a row and the one end of it alone do.
+    /// Count a row of `kind` written (`by` 1) or gone (-1) among the session's own tokens
+    /// ([`OwnTokens::len`]) or its liveliness subscribers ([`Self::hears_tokens`]), where it is one:
+    /// the one write of a row and the one end of it alone do.
     #[inline(always)]
-    fn count_token(&mut self, kind: ListenerKind, by: i16) {
+    fn count_kind(&mut self, kind: ListenerKind, by: i16) {
         #[cfg(any(test, feature = "liveliness-token"))]
         if Self::TOKEN_ROWS && kind == ListenerKind::Token {
             self.own_tokens = self.own_tokens.wrapping_add_signed(by);
         }
-        #[cfg(not(any(test, feature = "liveliness-token")))]
+        #[cfg(any(test, feature = "liveliness-subscriber"))]
+        if Self::LIVELINESS_ROWS && kind == ListenerKind::Tokens {
+            self.token_hearers = self.token_hearers.wrapping_add_signed(by);
+        }
+        #[cfg(not(any(test, feature = "liveliness-token", feature = "liveliness-subscriber")))]
         let _ = (kind, by);
+    }
+
+    /// Whether a liveliness subscriber stands, read with no walk of the table's rows: a peer's token
+    /// taken while none does is told to nobody.
+    #[inline(always)]
+    pub fn hears_tokens(&self) -> bool {
+        #[cfg(any(test, feature = "liveliness-subscriber"))]
+        let hears = self.token_hearers != 0;
+        #[cfg(not(any(test, feature = "liveliness-subscriber")))]
+        let hears = false;
+        hears
     }
 
     /// Settle what [`Self::undeclare`] answered of a row, once the caller told the
@@ -9512,10 +9583,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         OwnQueriesMut<'_, F, P>,
     ) {
         let (entities, keyexprs) = (self.subscribers_lend(), self.keyexprs_lend());
-        (
-            crate::wireexpr_resolve::OwnSpace::of_keyexprs(self.keyexprs.lend_ref(keyexprs)),
-            OwnQueriesMut(self.subscribers.lend(entities)),
-        )
+        let own = crate::wireexpr_resolve::OwnSpace::of_keyexprs(self.keyexprs.lend_ref(keyexprs));
+        #[cfg(feature = "shared-key-ids")]
+        let own = own.with_shared(self.shared_key_ids.as_ref());
+        (own, OwnQueriesMut(self.subscribers.lend(entities)))
     }
 
     /// The liveliness subscribers to tell, with the key expressions the session declared beside
@@ -9529,8 +9600,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         LivelinessSubscribersMut<'_, F, P>,
     ) {
         let (entities, keyexprs) = (self.subscribers_lend(), self.keyexprs_lend());
+        let own = crate::wireexpr_resolve::OwnSpace::of_keyexprs(self.keyexprs.lend_ref(keyexprs));
+        #[cfg(feature = "shared-key-ids")]
+        let own = own.with_shared(self.shared_key_ids.as_ref());
         (
-            crate::wireexpr_resolve::OwnSpace::of_keyexprs(self.keyexprs.lend_ref(keyexprs)),
+            own,
             LivelinessSubscribersMut(self.subscribers.lend(entities)),
         )
     }
@@ -9966,7 +10040,8 @@ impl<F: RowCallbacks, P: Storage> fmt::Debug for SessionTables<F, P> {
 
 // SAFETY: of a policy whose sequences are empty at all zero bytes (`ZeroSeqs`) and whose key handle
 // is `ZeroEmpty` (the region's `LentKeys`, whose zero is no arena): the ids are counts of ids handed out, the generation floor of zero is the
-// first, a zero expression id is minted as 1 and none is minted again, the declarations' rules of zero are each policy's
+// first, a zero expression id is minted as 1 and none is minted again, the shared key ids of zero
+// are none (`ZeroOption`), the declarations' rules of zero are each policy's
 // first value, upstream's, or no byte where the build fixes it (`KeyexprRules`,
 // `own_key::DeclareRules`),
 // the request id, the epochs and the filters' moves are counts, the gets' due time of zero is none; the key gate of zero
@@ -10237,9 +10312,10 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
     // from them where they lie.
     #[cfg(feature = "storage-profile")]
     fn own_space(&self) -> Option<crate::wireexpr_resolve::OwnSpace<'_, P>> {
-        Some(crate::wireexpr_resolve::OwnSpace::of_keyexprs(
-            self.keyexprs(),
-        ))
+        let own = crate::wireexpr_resolve::OwnSpace::of_keyexprs(self.keyexprs());
+        #[cfg(feature = "shared-key-ids")]
+        let own = own.with_shared(self.shared_key_ids());
+        Some(own)
     }
 
     fn epoch(&self) -> u64 {
