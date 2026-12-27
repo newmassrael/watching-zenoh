@@ -2906,6 +2906,15 @@ impl<'r, 'a, 'f> LentDeclare<'r, 'a, 'f> {
         matches!(keyexpr.body, WireexprViewVariant::WireexprNonlocal(_))
     }
 
+    /// Whether a dispatch lends the reader's own space to resolve what it names: where it names its
+    /// key by an id of that space ([`Self::names_own_space`]), and always in a build of the shared
+    /// key ids, whose dictionary lies beside that space and names an id of either space, the key an
+    /// undeclaration carries among them.
+    #[inline(always)]
+    pub fn reads_own_space(self) -> bool {
+        cfg!(feature = "shared-key-ids") || self.names_own_space()
+    }
+
     /// Whether it declares or undeclares a key: what binds the sender's aliases, and no plane of
     /// the declarations made on keys reads.
     #[inline(always)]

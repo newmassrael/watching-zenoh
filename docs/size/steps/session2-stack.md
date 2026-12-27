@@ -1577,6 +1577,25 @@ keeps no local but the record. Target: `tell_owing` and `settle_owed` together a
 and `look` at most 240, which puts the open at 3,096 or under (estimated; the frames are the
 measuring lane's to read). The receive path stands at 3,192 behind it and is not this step's.
 
+### 9.27 S2K-3: a handshake's first send is made over no frame of a replay
+
+With the replay's end off its walk the open stands at 3,480 bytes in the one-thread profile (measured
+at 9d21e0ae7d4), 384 over the reference. The deepest send is now the `InitSyn` of a handshake, 23
+frames, and four of them are the looks: `Session::look` 400, `look_told` 96, `look_held` 304 and
+the life's `SessionState::look` 352. The first holds the turn of a replay, which that send is not in.
+
+| what lies over a handshake's first send | before | after |
+|---|---|---|
+| the turn of a replay: the hold it takes, the legs it writes through | in `Session::look` where a build writes no plan, whose `replay_face` was laid out in it | `replay_face`, a call of its own in every build |
+| what the look tells once nothing is held | `look_told`, a frame between the two looks | the end of `look_held` |
+| a dial's begin, a dial given up, a handshake's end, a link's loss | laid out in the life's look | a call each |
+
+What the look tells runs over `look` and `look_held`, 496 bytes before for the two frames it ran
+over. A replay's turn runs over `look` and `replay_face`, about the 400 of before. Target: the four
+frames together at most 700 bytes for 1,152, which puts the open at 3,030 or under (estimated; the
+frames, and the instructions of an open, are the measuring lane's to read).
+
+
 ### 9.28 S2R-8: an answer is left by the read of its kind
 
 A reply left for its hand was written three times: the room was given a record with no ask, the ask
@@ -1594,3 +1613,4 @@ An ask says whether its body was read (`said`), and hands no body before. `Publi
 answers the body where it wrote it, for a reply and for a publication alike. The library's asking
 loop leaves an answer over fewer lines of code: `leave` was 12 lines of them (measured), of which 3
 stay in the arms (estimated).
+||||||| c854b6dbe8d

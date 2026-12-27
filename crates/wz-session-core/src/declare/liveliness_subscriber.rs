@@ -373,6 +373,8 @@ pub struct TokenNews {
     link: FaceLink,
     /// The last entity id the session handed out as the token was read ([`Self::read_after`]).
     given: crate::wire_id::EntityId,
+    /// Whether a row stands to hear it ([`Self::heard`]).
+    heard: bool,
 }
 
 #[cfg(feature = "storage-profile")]
@@ -385,6 +387,7 @@ impl Default for TokenNews {
             key: KeyexprRow::new_static(),
             link: FaceLink::UNNAMED,
             given: 0,
+            heard: true,
         }
     }
 }
@@ -406,6 +409,13 @@ impl TokenNews {
     /// Unsaid, every history reads the token.
     pub fn read_after(&mut self, given: crate::wire_id::EntityId) {
         self.given = given;
+    }
+
+    /// Whether a liveliness subscriber stands to hear the token, said under the hold the token is
+    /// taken in, before it is: with none the token is bound or let go of and leaves no news. Unsaid,
+    /// one does.
+    pub fn heard(&mut self, heard: bool) {
+        self.heard = heard;
     }
 
     /// What the news does to the holders of its key: a token bound, let go of, or retracted
@@ -456,8 +466,8 @@ impl TokenNews {
     }
 
     /// Hold the news of the token `token_id` on `keyexpr`, which came over the face of `link`:
-    /// whether the key fits, which a key the peer's table held or a resolver composed in a buffer
-    /// of the same bound always does.
+    /// whether a row stands to hear it ([`Self::heard`]) and the key fits, which a key the peer's
+    /// table held or a resolver composed in a buffer of the same bound always does.
     fn write(
         &mut self,
         holding: Holding,
@@ -466,6 +476,9 @@ impl TokenNews {
         historical: bool,
         link: FaceLink,
     ) -> bool {
+        if !self.heard {
+            return false;
+        }
         self.key.clear();
         if self.key.push_str(keyexpr).is_err() {
             return false;
@@ -3039,8 +3052,10 @@ mod tests {
 
     /// A token taken for a caller that tells it later is said to be refused where the rows counted
     /// it, and for no other that leaves no news: not for a repeat, nor for one whose key does not
-    /// resolve. The CONTROL is the rows' own count, read about each. Turned red by a refusal
-    /// answered as no news alone (`RemoteTokens::told_declared`), or by a miss answered as one.
+    /// resolve. With none to hear it the same tokens are bound and refused, and none leaves news.
+    /// The CONTROL is the rows' own count, read about each. Turned red by a refusal answered as no
+    /// news alone (`RemoteTokens::told_declared`), by a miss answered as one, or by news written
+    /// for none (`TokenNews::heard`).
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_taken_token_is_said_refused_where_the_rows_counted_it() {
@@ -3051,57 +3066,75 @@ mod tests {
             // A build whose domain is one value states no lower quota.
             return;
         }
-        let mut peers = crate::peer_tables::PeerTables::<crate::bounded::Static>::boxed_static();
-        let aliases: HashMap<u64, String> = HashMap::new();
-        let mut room = KeyexprRow::new_static();
-        peers
-            .views_mut()
-            .remote
-            .into_tokens()
-            .limit_to(limits.max_remote_decls_held());
-        for (step, (id, base, came, counted)) in [
-            (1, 0, DeclareCame::MOVED, 0),
-            (1, 0, DeclareCame::NOTHING, 0),
-            (2, 9, DeclareCame::NOTHING, 0),
-            (3, 0, DeclareCame::REFUSED, 1),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let suffix = "liveliness/token";
-            let wire = Declare {
-                body: LentVariant::CodecZenohDeclToken(DeclToken {
-                    id,
-                    keyexpr: Wireexpr {
-                        body: WireexprVariant::WireexprLocal(WireexprLocal {
-                            id: base,
-                            suffix_len: Some(suffix.len() as u64).into(),
-                            suffix: Some(
-                                sce_forge_runtime::codec::Text::try_from(suffix)
-                                    .expect("a key's text"),
-                            )
-                            .into(),
-                        }),
+        for heard in [true, false] {
+            let mut peers =
+                crate::peer_tables::PeerTables::<crate::bounded::Static>::boxed_static();
+            let aliases: HashMap<u64, String> = HashMap::new();
+            let mut room = KeyexprRow::new_static();
+            peers
+                .views_mut()
+                .remote
+                .into_tokens()
+                .limit_to(limits.max_remote_decls_held());
+            for (step, (id, base, came, counted)) in [
+                (
+                    1,
+                    0,
+                    if heard {
+                        DeclareCame::MOVED
+                    } else {
+                        DeclareCame::NOTHING
                     },
+                    0,
+                ),
+                (1, 0, DeclareCame::NOTHING, 0),
+                (2, 9, DeclareCame::NOTHING, 0),
+                (3, 0, DeclareCame::REFUSED, 1),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let suffix = "liveliness/token";
+                let wire = Declare {
+                    body: LentVariant::CodecZenohDeclToken(DeclToken {
+                        id,
+                        keyexpr: Wireexpr {
+                            body: WireexprVariant::WireexprLocal(WireexprLocal {
+                                id: base,
+                                suffix_len: Some(suffix.len() as u64).into(),
+                                suffix: Some(
+                                    sce_forge_runtime::codec::Text::try_from(suffix)
+                                        .expect("a key's text"),
+                                )
+                                .into(),
+                            }),
+                        },
+                        ..Default::default()
+                    }),
                     ..Default::default()
-                }),
-                ..Default::default()
+                }
+                .encode_to_vec();
+                let declare = wz_codecs::declare::DeclareView::decode(
+                    &mut sce_forge_runtime::codec::SceCursor::new(&wire),
+                )
+                .expect("it decodes");
+                let mut tokens = peers.views_mut().remote.into_tokens();
+                let mut news = TokenNews::default();
+                news.heard(heard);
+                let answer = tokens.take_token_view(
+                    &declare.body,
+                    &aliases,
+                    false,
+                    (&mut room).into(),
+                    &mut news,
+                );
+                assert_eq!(answer, came, "heard {heard}, step {step}");
+                assert_eq!(
+                    tokens.shared().refusals(),
+                    counted,
+                    "CONTROL: heard {heard}, step {step}"
+                );
             }
-            .encode_to_vec();
-            let declare = wz_codecs::declare::DeclareView::decode(
-                &mut sce_forge_runtime::codec::SceCursor::new(&wire),
-            )
-            .expect("it decodes");
-            let mut tokens = peers.views_mut().remote.into_tokens();
-            let answer = tokens.take_token_view(
-                &declare.body,
-                &aliases,
-                false,
-                (&mut room).into(),
-                &mut TokenNews::default(),
-            );
-            assert_eq!(answer, came, "step {step}");
-            assert_eq!(tokens.shared().refusals(), counted, "CONTROL: step {step}");
         }
     }
     use wz_session_core_test_support::*;

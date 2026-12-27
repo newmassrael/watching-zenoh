@@ -16,8 +16,9 @@
 //!
 //! What it leaves to the host: the kernel's own timers of a socket, whose retransmission it waits
 //! for, and everything outside the program. A program that waits for what another one, not on this
-//! clock, does is told that its time is over at once. A program that reads the time over and over
-//! without a wait never sees it move.
+//! clock, does is told that its time is over at once.
+#[cfg(test)]
+use wz_test_panics as _;
 
 #[cfg(target_os = "linux")]
 mod keeper;
@@ -25,6 +26,8 @@ mod keeper;
 mod memory;
 #[cfg(target_os = "linux")]
 mod stillness;
+#[cfg(target_os = "linux")]
+mod task;
 
 use std::process::ExitCode;
 
