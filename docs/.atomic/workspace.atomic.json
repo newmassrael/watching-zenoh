@@ -10701,6 +10701,22 @@
         "A key the program declared before the entity that names it still takes its own arm in the running declaration.",
         "Lines, instructions and stack frames are not measured: the design's numbers are estimates, and the step is judged on prepare, start and the links together and on each running declaration."
       ]
+    },
+    "Round 8291": {
+      "decision_summary": "A peer node asks a gateway that comes up beside another whether it holds what the node declared, before it tells the older one of the new link. The test that a late gateway is asked each interest a client holds, once and whole, read every interest the gateway was sent, and so counted that question as a client's. The node is right and the test is mended: it reads past the one key the node asks by, and still compares the whole ordered list of the client's interests.",
+      "changes_bullets": [
+        "The test of a late gateway's interests reads past the node's own question to a second gateway."
+      ],
+      "verification_bullets": [
+        "The test failed on main in the widest and the narrowest form that compiles it, by the question alone: the three interests of the client were there, once and in order.",
+        "With the change every test of the router core named for a gateway passes in both forms, and clippy of the crate in the widest form is clean."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
