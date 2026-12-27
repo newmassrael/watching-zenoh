@@ -5,7 +5,7 @@
 -->
 <!--
   The lower tester of TP-EXT-9, in CF-UC-IUT-DIALS: it opens the session the client dials, and the
-  upper tester declares a queryable on a/*. Once the query of a Request on a/b has been given, it sends
+  upper tester declares a queryable on a/**. Once the query of a Request on a/b has been given, it sends
   a Request on a/c that carries an extension of an id the base does not define with M set, and one on
   a/d in a Frame of its own. The query on a/c must not be given: that on a/d comes, or none does where
   the implementation ended the session over the Request.
@@ -49,7 +49,7 @@
     <data id="query" sce:type="uint64" expr="3"/>
     <data id="sn" sce:type="uint64" expr="1"/>
     <data id="request_id" sce:type="uint32" expr="5"/>
-    <data id="keyexpr" sce:type="string[1024]" expr="'a/*'"/>
+    <data id="keyexpr" sce:type="string[1024]" expr="'a/**'"/>
     <data id="next_query" sce:type="uint64" expr="4"/>
     <data id="key" sce:type="string[256]" expr="'a/b'"/>
     <data id="selector" sce:type="string[255]" expr="'a/b'"/>

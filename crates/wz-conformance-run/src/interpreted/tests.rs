@@ -114,10 +114,10 @@ faults! {
     DropsFirstAfterGap,
     /// It drops what it had of a message at its last Fragment.
     DropsFragments,
-    /// It neither sends nor gives a reply of more than 1024 bytes.
-    DropsLongReply,
     /// It drops a message whole in one Fragment.
     DropsLoneFragment,
+    /// It neither sends nor gives a reply of more than 1024 bytes.
+    DropsLongReply,
     /// It drops what it had of a message with a Frame or a Fragment of a number it had.
     DropsUnderWay,
     /// It takes no Request of a consolidation the base does not name.
@@ -762,7 +762,15 @@ impl Implementation {
 
     fn confirms_made(&mut self, now: Instant, number: u16, handle: u8) {
         let (made, of, to) = (text("handle"), text("result"), text("sequence_number"));
-        let record: [&[u8]; 7] = [&[0xa3], &made, &[handle], &of, &[0], &to, &uint(number)];
+        let record: [&[u8]; 7] = [
+            &[0xa3],
+            &made,
+            &uint(handle.into()),
+            &of,
+            &[0],
+            &to,
+            &uint(number),
+        ];
         self.answers(now, "confirm", &record);
     }
 
@@ -1343,7 +1351,7 @@ impl Implementation {
                 &priority,
                 &attachment,
                 &subscriber,
-                &[handle],
+                &uint(handle.into()),
                 &kind,
                 &[0],
             ];
@@ -1914,7 +1922,7 @@ impl Implementation {
             payload.splice(..0, body[1..past_encoding(body)].iter().copied());
         }
         let mut record = vec![0xa3 + u8::from(key.is_some())];
-        record.extend([text("get"), vec![handle]].concat());
+        record.extend([text("get"), uint(handle.into())].concat());
         if let Some(key) = key {
             record.extend([text("keyexpr"), text(&key)].concat());
         }
@@ -1933,7 +1941,7 @@ impl Implementation {
         let record: [&[u8]; 8] = [
             &[0xa0 | fields],
             &text("query"),
-            &[self.handle],
+            &uint(self.handle.into()),
             body,
             &text("selector"),
             &text(selector),
@@ -2285,7 +2293,11 @@ impl Implementation {
                         get.owed.clear();
                     }
                     if get.owed.is_empty() {
-                        self.indicates(now, "REPLY_END", &[&[0xa1], &text("get"), &[handle]]);
+                        self.indicates(
+                            now,
+                            "REPLY_END",
+                            &[&[0xa1], &text("get"), &uint(handle.into())],
+                        );
                     }
                 }
             }
