@@ -3458,6 +3458,7 @@ fn walk_lent_into<F: EventSink + ?Sized, K: Knows<F>>(
     let (dispatched, ended) = (records.dispatched, records.ended);
     // Nothing was handed, so nothing is owed and no frame is told.
     if !walk.lends {
+        core::hint::cold_path();
         return walked;
     }
     // What the host put off for the records it was handed is owed whatever the walk answers.

@@ -1531,6 +1531,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             self.engine.takes.declare_ends();
         }
         if !self.in_take || held.is_awaited() {
+            cold_path();
             self.tells_run(false);
             self.engine.end_declared(held, quiet);
             return;
@@ -1545,6 +1546,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             self.quiet = quiet;
             return;
         }
+        cold_path();
         self.tells_run(false);
         let owed = held.let_go_telling();
         self.engine.end_gets(ended);
@@ -1899,6 +1901,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             takes.record_holds[kind as usize].fetch_max(took, Ordering::Relaxed);
         }
         if watched && self.engine.owes_decl_watches() {
+            cold_path();
             // The program is told with the session free.
             #[cfg(feature = "threads")]
             self.let_go();

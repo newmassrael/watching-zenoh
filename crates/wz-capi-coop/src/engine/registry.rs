@@ -2033,6 +2033,8 @@ fn lend_token<Abi: EngineCallbacks>(
     // being the face's while its column holds the face's place.
     #[cfg(feature = "liveliness-get")]
     if let Some((interest_id, get)) = named.and_then(|id| {
+        // A token the peer declares names no interest; one an Interest or a get asked for does.
+        core::hint::cold_path();
         let own = own_interest(
             record.sender(),
             id,
@@ -2041,7 +2043,6 @@ fn lend_token<Abi: EngineCallbacks>(
         );
         Some((own, snapshot_asked_of(&app.tables, own, at)?))
     }) {
-        core::hint::cold_path();
         // The engine reads no count of keys past the room; the claim needs one to write to.
         let mut oversize = 0;
         let claimed = wz_session_core::declare::liveliness_get::claim_answering_token_view(
