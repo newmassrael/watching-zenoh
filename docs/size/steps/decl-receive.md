@@ -2156,3 +2156,42 @@ rules a call without a lock rests on: a place that is read takes no event, and a
 engine keeps the watches' rows alone.
 
 A row is smaller by its lock and its count. The step itself is not measured.
+
+## 46. A row is taken out by the body that finds it: DRX-54
+
+A peer's retraction takes a row out of its table by its id. The reference library's is one walk of a list and one unlink. Here it
+was five bodies, measured in the retraction of a token on the session that hears it, two rows of two tables:
+
+| body | da8726c649a, threads | fdf4ea7724de, one thread |
+|---|---:|---:|
+| `take_lent_id` | 114 | 144 |
+| `place_of_id` | 78 | 79 |
+| `detach` | 90 | 123 |
+| `walk_on` | 59 | 76 |
+| `ChainSlots::release` | 54 | 58 |
+| instructions | 395 | 480 |
+
+What is kept is `take_lent_id`, with the find and the unlink written into it:
+
+- the first row, its run and the table's count are read once for both;
+- the item is read where it lay. The slot's link lies apart from the row, so giving the slot back writes nothing of the item, and
+  no slot is taken between that and the read, which are one call apart under the session's lock. It was copied out by its bytes
+  before the unlink, and moved again to the caller;
+- the unlink is one text (`unlink`), which `detach`, the body of a walk that lets go of rows, is written with too. The part for a
+  table whose rows hang in a tree is one cold body (`unhang`);
+- a pool whose last row goes is made anew with nothing put on its free list: the list was written and then thrown away.
+
+One declaration does not become one row. A token whose key goes as an id is two declarations on the wire, each with a retraction
+of its own that names its own id, and a peer may use the key's id for other messages. zenoh-pico keeps two tables for them too.
+
+The estimate is 90 to 125 instructions for the two rows and 3 to 4 lines. The step itself is not measured.
+
+## 47. A bind reads the first row once: DRX-51
+
+The bind of a row runs `RemoteDeclPeer::bind` and `bind_lent_place`, 6 and 10 lines in the single-thread build (fdf4ea7724de,
+measured). The table's first row was read to find the id and read again, after the slot was taken, to tell whether the new row
+makes the run one longer. That is told before the take now, from what the find read. The row hung in a tree and the key the rows
+cannot keep are bodies of their own, which no declaration of the scenes runs.
+
+This is the first part of the step. The key's search and its block's are left to the step that gives the key arena its index. The
+estimate of this part is 2 to 3 lines and 10 to 20 instructions; it is not measured.
