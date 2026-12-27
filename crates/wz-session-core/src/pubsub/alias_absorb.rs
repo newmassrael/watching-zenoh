@@ -142,13 +142,13 @@ impl<P: Storage> SubscriberPeer<P> {
     /// without the owned `DeclareOwned` it could not build. Every other arm is
     /// another registry's, as in the owned form. The alias is bound and unbound under
     /// `sender`, the sender of the declaration ([`crate::wire_id::sender_peer_key`]): 0 for the
-    /// one peer of a link.
+    /// one peer of a link. `own` lends our own space, asked for a key declared under an id alone.
     #[cfg(wz_lent_records)]
-    pub(crate) fn absorb_declare_view<O: Storage>(
+    pub(crate) fn absorb_declare_view<'o, O: Storage + 'o>(
         &mut self,
         keys: &P::Keys,
         body: &wz_codecs::declare::DeclareViewVariant<'_>,
-        own: Option<&crate::wireexpr_resolve::OwnSpace<'_, O>>,
+        own: impl FnOnce() -> Option<crate::wireexpr_resolve::OwnSpace<'o, O>>,
         sender: u64,
         out: KeyexprOut<'_>,
     ) {
@@ -171,12 +171,20 @@ impl<P: Storage> SubscriberPeer<P> {
                     self.naming.count_alias_refused(keys);
                     return;
                 }
-                let literal = match crate::wireexpr_resolve::resolve_declared_keyexpr_viewed_over(
-                    &d.keyexpr.body,
-                    self.naming.spaces(keys).from_sender(sender),
-                    own,
-                    out,
-                ) {
+                // Most keys are declared whole, and read no space.
+                let resolved = match crate::wireexpr_resolve::spelt_out(&d.keyexpr.body) {
+                    Some(whole) => Ok(whole),
+                    None => {
+                        core::hint::cold_path();
+                        crate::wireexpr_resolve::resolve_declared_keyexpr_viewed_over(
+                            &d.keyexpr.body,
+                            self.naming.spaces(keys).from_sender(sender),
+                            own().as_ref(),
+                            out,
+                        )
+                    }
+                };
+                let literal = match resolved {
                     Ok(Some(literal)) => literal,
                     // Unresolvable, or too long for the table's text.
                     Ok(None) | Err(_) => {

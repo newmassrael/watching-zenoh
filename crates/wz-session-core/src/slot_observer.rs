@@ -228,16 +228,16 @@ pub trait RequesterTables {
     /// One record lent where its frame lies, into the pending snapshots, then the pending gets,
     /// the peer's keys resolved through `peer_table`: a dispatch that tells the record's kind hands
     /// here a Declare, a Response or a ResponseFinal alone. A requester side that holds no pending
-    /// get takes nothing of it.
+    /// get takes nothing of it, and asks for no pair.
     #[cfg(any(
         feature = "codec-response",
         feature = "codec-response-final",
         feature = "liveliness-get"
     ))]
-    fn dispatch_record<T: Storage, O: Storage>(
+    fn dispatch_record<'t, T: Storage + 't, O: Storage + 't>(
         &mut self,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
-        peer_table: crate::wireexpr_resolve::MappingSpaces<'_, T, O>,
+        peer_table: impl FnOnce() -> crate::wireexpr_resolve::MappingSpaces<'t, T, O>,
     ) {
         let _ = (record, peer_table);
     }
@@ -264,11 +264,12 @@ impl<R: ReplySink, G: ReplySink, P: crate::bounded::SeqsGrow> RequesterTables
         feature = "codec-response-final",
         feature = "liveliness-get"
     ))]
-    fn dispatch_record<T: Storage, O: Storage>(
+    fn dispatch_record<'t, T: Storage + 't, O: Storage + 't>(
         &mut self,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
-        peer_table: crate::wireexpr_resolve::MappingSpaces<'_, T, O>,
+        peer_table: impl FnOnce() -> crate::wireexpr_resolve::MappingSpaces<'t, T, O>,
     ) {
+        let peer_table = peer_table();
         #[cfg(all(feature = "liveliness-get", feature = "codec-declare"))]
         self.liveliness_gets.dispatch_record(record, peer_table);
         #[cfg(any(
@@ -1579,11 +1580,6 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 peers.remote.interest_named(interest_id),
             );
         }
-        // A token its caller took is asked nothing by the planes of the other kinds.
-        #[cfg(feature = "liveliness-token")]
-        if taken.tokens && declare.of_token() {
-            return self.token_of_record(peers, requesters, declare, false);
-        }
         self.declarations_of_record(
             cx,
             peers,
@@ -2022,21 +2018,15 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         }
         // The two id spaces this session resolves through, as the subscriber side just refreshed
         // them: an `M=0` alias names an id WE declared and is answered out of the right table,
-        // which is lent for a declaration that names one, and wherever a dictionary may lie
-        // beside it.
+        // which is lent for a declaration that names one.
         #[cfg(any(
             feature = "declare-subscriber",
             feature = "declare-queryable",
             feature = "liveliness-get",
         ))]
-        let peer_table = peers.subscribers.mapping_spaces_over(
-            &peers.keys,
-            if declare.reads_own_space() {
-                self.tables.own_space()
-            } else {
-                None
-            },
-        );
+        let peer_table = peers
+            .subscribers
+            .mapping_spaces_of(&peers.keys, declare, &self.tables);
         #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
         let own_tables = &self.tables;
         #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
@@ -2085,11 +2075,28 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         let came = crate::declare::remote::DeclareCame::NOTHING;
         #[cfg(feature = "liveliness-get")]
         if !taken.replies {
-            requesters.dispatch_record(record, peer_table);
+            requesters.dispatch_record(record, || peer_table);
         }
         // Read by the planes the build has, which a build with none of them lacks.
         let _ = (&cx, &peers, &requesters, declare, others, taken.ahead);
         came
+    }
+
+    /// A peer's token its caller took (`TakenAhead::tokens`), for one that read the record's kind
+    /// to take it: the planes left to it, asked nothing of what the record declares.
+    #[inline(always)]
+    #[cfg(all(
+        wz_lent_records,
+        feature = "codec-declare",
+        feature = "liveliness-token"
+    ))]
+    pub fn dispatch_taken_token<Q: RequesterTables, T: Storage>(
+        &mut self,
+        peers: &mut PeerTables<T>,
+        requesters: &mut Q,
+        declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
+    ) -> crate::declare::remote::DeclareCame {
+        self.token_of_record(peers, requesters, declare, false)
     }
 
     /// The planes a peer's token is handed to beside the liveliness subscribers, by every dispatch
@@ -2111,12 +2118,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         replied: bool,
     ) -> crate::declare::remote::DeclareCame {
         let spaces = || {
-            let own = if declare.reads_own_space() {
-                self.tables.own_space()
-            } else {
-                None
-            };
-            peers.subscribers.mapping_spaces_over(&peers.keys, own)
+            peers
+                .subscribers
+                .mapping_spaces_of(&peers.keys, declare, &self.tables)
         };
         if (<K::Declared as DeclSink>::OBSERVES || <K::Undeclared as UndeclSink>::OBSERVES)
             && self.liveliness.is_listened_to()
@@ -2131,7 +2135,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         }
         #[cfg(feature = "liveliness-get")]
         if !replied {
-            requesters.dispatch_record(declare.record(), spaces());
+            requesters.dispatch_record(declare.record(), spaces);
         }
         let _ = (requesters, replied);
         let interest_id = declare.view().interest_id.as_option().copied();
@@ -2157,12 +2161,11 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         taken: Taken,
     ) {
         if !taken.replies {
-            requesters.dispatch_record(
-                record,
+            requesters.dispatch_record(record, || {
                 peers
                     .subscribers
-                    .mapping_spaces_over(&peers.keys, self.tables.own_space()),
-            );
+                    .mapping_spaces_over(&peers.keys, self.tables.own_space())
+            });
         }
     }
 
@@ -2813,6 +2816,55 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), vec!["topic/a".to_string()]);
     }
 
+    /// A token its caller took is left to the planes beside the liveliness subscribers alone: it is
+    /// not bound in the peer's table, and its record moves something where it is the first the peer
+    /// answers an Interest by. A requester side that holds no pending get asks for no pair of
+    /// spaces. Turned red by an entry that binds the token (`SlotObserverOf::dispatch_taken_token`),
+    /// one that answers a move for every token, or a fan that reads the pair no one asked for
+    /// (`RequesterTables::dispatch_record`).
+    #[cfg(feature = "liveliness-token")]
+    #[test]
+    fn a_taken_token_is_left_to_the_planes_beside_its_own() {
+        use wz_codecs::declare::{DeclareView, DeclareViewVariant};
+        let mut observer = crate::slot_observer::tests::observer_of_build::<LoggedTableSinks>();
+        let mut peers = PeerTables::new();
+        let mut requesters = NoRequesters;
+        for (interest, moved) in [(None, false), (Some(5), true), (Some(5), false)] {
+            let declare = DeclareView {
+                body: DeclareViewVariant::CodecZenohDeclToken(
+                    wz_codecs::decl_token::DeclTokenView {
+                        id: 7,
+                        ..Default::default()
+                    },
+                ),
+                interest_id: interest.into(),
+                ..Default::default()
+            };
+            let record = crate::driver_loop::InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Declare(&declare),
+                true,
+                0,
+                crate::qos::Priority::DEFAULT,
+            );
+            let lent = record.lent_declare().expect("a Declare");
+            assert_eq!(
+                observer
+                    .dispatch_taken_token(&mut peers, &mut requesters, lent)
+                    .moved(),
+                moved,
+                "of the interest {interest:?}"
+            );
+            assert_eq!(peers.tokens().count(), 0, "its caller's to bind");
+            #[cfg(feature = "liveliness-get")]
+            requesters.dispatch_record(
+                &record,
+                || -> crate::wireexpr_resolve::MappingSpaces<'_, crate::bounded::Heap> {
+                    panic!("no pending get, and yet the pair is asked for")
+                },
+            );
+        }
+    }
+
     /// A delivery context that records the handle of each row it is handed and calls no row.
     #[derive(Default)]
     struct HandleLog(Vec<crate::session_tables::SubscriberHandle>);
@@ -3320,7 +3372,7 @@ mod tests {
     /// (`Bound::held`), tables that read every key as met
     /// (`SessionTables::write_filters_meet`), or a filter declared that moves no count
     /// (`SessionTables::filter_moves`), or a declaration naming a key of our own space handed none
-    /// of it (`LentDeclare::names_own_space`, `LentDeclare::declares_under_an_id`), or a key's
+    /// of it (`LentDeclare::names_own_space`, `wireexpr_resolve::spelt_out`), or a key's
     /// record handed to the planes (`SlotObserverOf::dispatch_declare_record` without its return),
     /// or returned before its alias is bound.
     // The key the filter meets is a pattern.

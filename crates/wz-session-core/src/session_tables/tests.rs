@@ -8826,6 +8826,74 @@ fn an_id_of_the_dictionary_the_tables_hold_is_read_whichever_space_it_is_of() {
     }
 }
 
+/// The pair a peer's Declare names its key over lends the session's rows for a key named by an id
+/// of ours alone, and the dictionary the session holds whatever it names, after one the peer's side
+/// was told. The CONTROL is the key named by an id of ours. Turned red by a pair that lends the
+/// rows to every declaration, one that lends the dictionary with them alone
+/// (`SubscriberPeer::mapping_spaces_of`), or one that puts the session's before the side's own
+/// (`MappingSpaces::or_shared`).
+#[cfg(all(
+    feature = "alloc",
+    feature = "storage-profile",
+    feature = "shared-key-ids",
+    feature = "codec-declare",
+    feature = "codec-frame",
+    wz_lent_records
+))]
+#[test]
+fn a_declare_is_lent_our_rows_for_an_id_of_ours_and_the_dictionary_for_any() {
+    use crate::wireexpr_resolve::{resolve_plain_parts_over, KeyexprBuf, OwnSpace};
+    use wz_codecs::decl_subscriber::DeclSubscriberView;
+    use wz_codecs::declare::{DeclareView, DeclareViewVariant};
+    use wz_codecs::wireexpr::{WireexprView, WireexprViewVariant};
+    use wz_codecs::wireexpr_local::WireexprLocalView;
+    use wz_codecs::wireexpr_nonlocal::WireexprNonlocalView;
+    let ids = |key| crate::shared_key_ids::KeyIds::new([(41, key)]).expect("valid");
+    let keys = crate::bounded::InlineKeys;
+    let mut tables = of_build::<Calls>();
+    tables.hold_shared_key_ids(Some(ids("lab/a")));
+    let mut peer = crate::pubsub::SubscriberPeer::<crate::bounded::Heap>::default();
+    for told in [false, true] {
+        for theirs in [true, false] {
+            let body = if theirs {
+                WireexprViewVariant::WireexprLocal(WireexprLocalView {
+                    id: 41,
+                    ..Default::default()
+                })
+            } else {
+                WireexprViewVariant::WireexprNonlocal(WireexprNonlocalView {
+                    id: 41,
+                    ..Default::default()
+                })
+            };
+            let declare = DeclareView {
+                body: DeclareViewVariant::CodecZenohDeclSubscriber(DeclSubscriberView {
+                    id: 1,
+                    keyexpr: WireexprView { body },
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let record = crate::driver_loop::InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Declare(&declare),
+                true,
+                0,
+                crate::qos::Priority::DEFAULT,
+            );
+            let lent = record.lent_declare().expect("a Declare");
+            let spaces = peer.mapping_spaces_of(&keys, lent, &tables);
+            assert_eq!(spaces.has_own(), !theirs, "our rows");
+            let mut out = KeyexprBuf::new();
+            let none = None::<&OwnSpace<'_, crate::bounded::Heap>>;
+            let read = resolve_plain_parts_over(theirs, 41, None, spaces, none, (&mut out).into())
+                .expect("a key within the bound");
+            let whose = if told { "side/a" } else { "lab/a" };
+            assert_eq!(read, Some(whose), "the dictionary, theirs {theirs}");
+        }
+        peer.set_shared_key_ids(ids("side/a"));
+    }
+}
+
 /// A Push naming id `id` in the receiver's own space (`M=0`), or in the sender's (`M=1`) when
 /// `theirs`.
 #[cfg(all(

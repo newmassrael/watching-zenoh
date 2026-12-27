@@ -1825,13 +1825,14 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
                 if matches!(token.lent, TokenLent::Token { .. }) {
                     return;
                 }
+                came = app.dispatch_taken_token(&mut set.peer, asks, declare);
                 if refused {
-                    came = DeclareCame::REFUSED;
+                    came = came | DeclareCame::REFUSED;
                 }
+                return;
             }
-            let planes =
+            came =
                 app.dispatch_declare_record(delivery, &mut set.peer, asks, declare, &others, taken);
-            came = came | planes;
         });
         if came.moved() {
             self.matching.wrote();
@@ -1988,15 +1989,10 @@ fn lend_token<Abi: EngineCallbacks>(
 ) -> bool {
     use wz_session_core::wireexpr_resolve::ComposeRoom;
     let declare = record.view();
+    let named = declare.interest_id.as_option().copied();
     // A key the frame does not hold whole is composed in the session's room, no key of this chain.
     let mut frame = Default::default();
     let composed = app.room.buffer(&mut frame);
-    // Lent where the token names its key by it, as for the planes of every other declaration.
-    let own = if record.reads_own_space() {
-        wz_session_core::pubsub::LocalSubscribers::own_space(&app.tables)
-    } else {
-        None
-    };
     #[cfg(feature = "advanced")]
     let link = super::link_sets::face_link(set);
     // The aliases are read and the tokens written in one lend of the peer's tables.
@@ -2008,13 +2004,13 @@ fn lend_token<Abi: EngineCallbacks>(
     let mut tokens = remote.into_tokens();
     let spaces = subscribers
         .into_shared()
-        .mapping_spaces_over(own)
+        .mapping_spaces_of(record, &app.tables)
         .from_sender(record.sender());
     // An alive token answering a pending liveliness get is that get's alone; any other whose
     // interest a pending get names is left to the get's legs. The get is looked up once, a snapshot
     // being the face's while its column holds the face's place.
     #[cfg(feature = "liveliness-get")]
-    if let Some((interest_id, get)) = declare.interest_id.as_option().and_then(|&id| {
+    if let Some((interest_id, get)) = named.and_then(|id| {
         let own = own_interest(
             record.sender(),
             id,
@@ -2038,13 +2034,11 @@ fn lend_token<Abi: EngineCallbacks>(
             room.lent = TokenLent::Token { interest_id, get };
             return false;
         }
-        asks.claimed = declare.interest_id.as_option().copied();
+        asks.claimed = named;
         return false;
     }
     // A peer's declarations of the initial interest are news to every row, as a live one is.
-    let historical = wz_session_core::extbound::answers_current_interest(
-        declare.interest_id.as_option().copied(),
-    );
+    let historical = wz_session_core::extbound::answers_current_interest(named);
     #[cfg(feature = "advanced")]
     let mut composed = composed;
     let came = tokens.take_token_view(
