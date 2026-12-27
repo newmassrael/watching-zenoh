@@ -70,8 +70,8 @@ pub(super) fn reply_own<L: CoopLinks + 'static>(
 }
 
 /// Answer the kept query `row` names, whose key is `key`, with `payload` under it.
-fn reply_kept(
-    engine: &SimEngine,
+fn reply_kept<L: CoopLinks + 'static>(
+    engine: &Session<L, SetClock>,
     row: QueryRow,
     key: &str,
     payload: &[u8],
