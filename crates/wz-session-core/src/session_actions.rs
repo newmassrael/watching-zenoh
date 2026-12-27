@@ -12542,13 +12542,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 PushDeadline::new(droppable, conf)
             }
         };
-        // A message that may not be dropped holds the link's KeepAlive behind its wait: its lease is
-        // read where it has a wait to make, so a probe reads none.
-        let deadline = if droppable {
-            deadline
-        } else {
-            deadline.within(|| self.lease_left_us())
-        };
+        // A message holds the link's KeepAlive behind its wait, whether it may be dropped or not: its
+        // lease is read where it has a wait to make, so a probe reads none.
+        let deadline = deadline.within(|| self.lease_left_us());
         #[cfg(feature = "tx-kept-chain")]
         let deadline = if R::SENDS_END_IN_CALL {
             deadline
