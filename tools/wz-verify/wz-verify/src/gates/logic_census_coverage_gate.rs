@@ -5,9 +5,11 @@
 //! reason; every file of a crate a slice reads is cited by a slice's rows, or left out with a
 //! reason.
 //!
-//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
-//! logic_census_coverage_gate`, in place of its script. The script stays for the modules that
-//! import it (`completeness_gate`), until they are ported.
+//! `scripts/run-ci.sh` runs this gate as `scripts/wz-verify.sh logic_census_coverage_gate`, in
+//! place of its script, and a landing is held to what main has of it ([`Gate::counts`]): a file
+//! that comes with no row is refused before it is on main, where the check after it would only
+//! say so. The script stays for the modules that import it (`completeness_gate`), until they are
+//! ported.
 //!
 //! The port of `scripts/lib/logic_census_coverage_gate.py`, whose docstring states both levels
 //! and their findings. Its output is that script's, byte for byte, on a tree where the two
@@ -29,7 +31,8 @@ use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+use crate::counts::Parts;
+use crate::gate::{prog, Context, Found, Gate, Origin, Reads, Report, Tallies, Tally};
 use crate::text::{py_str, py_str_list};
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
@@ -221,7 +224,7 @@ pub fn slice_rows(slice_text: &BTreeMap<String, String>) -> BTreeMap<String, Str
 }
 
 /// An id two rows of one slice carry, which a citation of the row cannot tell apart.
-pub fn duplicate_row_ids(slice_text: &BTreeMap<String, String>) -> Vec<String> {
+pub fn duplicate_row_ids(slice_text: &BTreeMap<String, String>) -> Vec<Found> {
     let mut out = Vec::new();
     for (s, text) in slice_text {
         let mut lines: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
@@ -233,12 +236,14 @@ pub fn duplicate_row_ids(slice_text: &BTreeMap<String, String>) -> Vec<String> {
         for (row_id, at) in lines {
             if at.len() > 1 {
                 let at: Vec<String> = at.iter().map(usize::to_string).collect();
-                out.push(format!(
+                let text = format!(
                     "slice {s}: row id {row_id} is carried by {} rows (lines {}); keep it on the \
                      row its citations mean and give the others names",
                     at.len(),
                     at.join(", ")
-                ));
+                );
+                let key = format!("slice {s}: row id {row_id}");
+                out.push(Found { key, text });
             }
         }
     }
@@ -401,8 +406,65 @@ fn read(corpus: &Corpus, path: &str) -> Result<Option<String>, String> {
         .map_err(|e| e.to_string())
 }
 
+/// The words of each finding.
+fn texts(found: Vec<Found>) -> Vec<String> {
+    found.into_iter().map(|f| f.text).collect()
+}
+
+/// Findings whose words no unrelated edit moves, so each is what it is about.
+fn as_said(said: Vec<String>) -> impl Iterator<Item = Found> {
+    said.into_iter().map(|text| Found {
+        key: text.clone(),
+        text,
+    })
+}
+
 /// Every finding of both levels and the counts; `Err` is the subject lost (or the tree unread).
 pub fn coverage(corpus: &Corpus) -> Result<(Vec<String>, Counts), String> {
+    graded(corpus).map(|(found, counts)| (texts(found), counts))
+}
+
+/// What decides every finding: which crates and which of their files there are, and the census.
+fn subject(corpus: &Corpus) -> Result<String, String> {
+    let mut said = String::new();
+    for (path, _) in corpus.entries_in(&["crates/*/Cargo.toml", "crates/*/src/**/*.rs"]) {
+        said.push_str(&format!("{path}\n"));
+    }
+    for (path, _) in corpus.entries_in(&[format!("{CENSUS_DIR}/*.md")]) {
+        let oid = corpus.oid(path).map_err(|e| e.to_string())?;
+        said.push_str(&format!("{path} {}\n", oid.unwrap_or_default()));
+    }
+    Ok(said)
+}
+
+/// What a tree leaves outside the census, by what each finding is about. Read again only where a
+/// crate or a file of one came or went, or the census moved: what a source says decides none of it.
+fn outside_the_census(corpus: &Corpus, parts: &Parts) -> Result<Tally, String> {
+    let asked = [(CENSUS_DIR.to_string(), subject(corpus)?)];
+    let read = |_: &str, _: &String| {
+        let keys = |(found, _): (Vec<Found>, Counts)| found.into_iter().map(|f| f.key).collect();
+        Some(graded(corpus).map(keys))
+    };
+    let told: Vec<(String, Result<Vec<String>, String>)> =
+        parts.of_each(&asked, |subject| Some(subject.clone()), read);
+    let mut held = BTreeMap::new();
+    for (_, found) in told {
+        for key in found? {
+            *held.entry(key).or_default() += 1;
+        }
+    }
+    Ok(Tally {
+        held,
+        repair: format!(
+            "give the file a row of a slice that cites it and one row in {FILE_TABLE}, the crate \
+             one in {TABLE}, or take out the row of what is gone; the header of each table says \
+             what a row holds"
+        ),
+        ..Tally::default()
+    })
+}
+
+fn graded(corpus: &Corpus) -> Result<(Vec<Found>, Counts), String> {
     let Some(table) = read(corpus, TABLE)? else {
         return Err(format!("{TABLE} is missing"));
     };
@@ -429,13 +491,13 @@ pub fn coverage(corpus: &Corpus) -> Result<(Vec<String>, Counts), String> {
             slice_text.insert(name[..name.len() - 3].to_string(), text);
         }
     }
-    let mut found = bad;
-    found.extend(findings(&rows, &crates, &slice_text));
+    let mut found: Vec<Found> = as_said(bad).collect();
+    found.extend(as_said(findings(&rows, &crates, &slice_text)));
     found.extend(duplicate_row_ids(&slice_text));
     let mut file_rows = Vec::new();
     let mut files = Vec::new();
     match read(corpus, FILE_TABLE)? {
-        None => found.push(format!("{FILE_TABLE} is missing")),
+        None => found.extend(as_said(vec![format!("{FILE_TABLE} is missing")])),
         Some(text) => {
             let (parsed, file_bad) = parse_table(&text);
             file_rows = parsed;
@@ -464,14 +526,14 @@ pub fn coverage(corpus: &Corpus) -> Result<(Vec<String>, Counts), String> {
                     files.len()
                 ));
             }
-            found.extend(file_bad);
-            found.extend(file_findings(
+            found.extend(as_said(file_bad));
+            found.extend(as_said(file_findings(
                 &file_rows,
                 &files,
                 &rows,
                 &slice_rows(&slice_text),
                 &slice_text,
-            ));
+            )));
         }
     }
     let counts = Counts {
@@ -802,13 +864,13 @@ fn expectations() -> Vec<(&'static str, bool, String, String)> {
             .map(|(s, t)| (s.to_string(), t.to_string()))
             .collect()
     };
-    let twice = duplicate_row_ids(&slices(&[
+    let twice = texts(duplicate_row_ids(&slices(&[
         (
             "S1",
             "| # | R |\n|---|---|\n| 1 | a |\n| 2 | b |\n\n## More\n\n| 2 | c |\n| C3 | d |\n",
         ),
         ("S2", "| 1 | a |\n| C3 | d |\n"),
-    ]));
+    ])));
     expect(
         "an id two rows of one slice carry is a finding, named with its lines",
         py_str_list(&twice),
@@ -819,10 +881,10 @@ fn expectations() -> Vec<(&'static str, bool, String, String)> {
     );
     expect(
         "the same id in two slices is no finding",
-        py_str_list(&duplicate_row_ids(&slices(&[
+        py_str_list(&texts(duplicate_row_ids(&slices(&[
             ("S1", "| 7 | a |\n"),
             ("S2", "| 7 | b |\n"),
-        ]))),
+        ])))),
         "[]".to_string(),
     );
     // Red if a row added with a name is not read as a row: its citations would cover no file,
@@ -838,10 +900,10 @@ fn expectations() -> Vec<(&'static str, bool, String, String)> {
     );
     expect(
         "a name two rows of one slice carry is a finding",
-        py_str_list(&duplicate_row_ids(&slices(&[(
+        py_str_list(&texts(duplicate_row_ids(&slices(&[(
             "S1",
             "| one-row | a |\n| one-row | b |\n",
-        )]))),
+        )])))),
         py_str_list(&[
             "slice S1: row id one-row is carried by 2 rows (lines 1, 2); keep it on the \
                        row its citations mean and give the others names",
@@ -881,6 +943,11 @@ impl Gate for LogicCensusCoverage {
 
     fn selftest_reads(&self) -> Option<Reads> {
         Some(SELFTEST_READS)
+    }
+
+    fn counts(&self, tree: &Corpus, parts: &Parts) -> Option<Result<Tallies, String>> {
+        let tally = outside_the_census(tree, parts);
+        Some(tally.map(|tally| Tallies::from([("outside the census".to_string(), tally)])))
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -958,7 +1025,10 @@ impl Gate for LogicCensusCoverage {
 
 #[cfg(test)]
 mod tests {
+    use wz_corpus::scratch::TempDir;
+
     use super::*;
+    use crate::counts::OfFiles;
 
     #[test]
     fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
@@ -1013,6 +1083,97 @@ mod tests {
             ),
             (2, 1, 1, 0)
         );
+    }
+
+    /// A tree of one crate the census reads, with the files and the rows of its slice given.
+    fn tree_of(files: &[&str], file_table: &str, slice: &str) -> Corpus {
+        let sources = files
+            .iter()
+            .map(|file| (format!("crates/a/src/{file}"), String::new()));
+        Corpus::in_memory(
+            [
+                ("crates/a/Cargo.toml".to_string(), String::new()),
+                (TABLE.to_string(), "| `a` | S1 | |\n".to_string()),
+                (FILE_TABLE.to_string(), file_table.to_string()),
+                (format!("{CENSUS_DIR}/S1.md"), slice.to_string()),
+            ]
+            .into_iter()
+            .chain(sources),
+        )
+    }
+
+    fn held(tree: &Corpus, parts: &Parts) -> Vec<String> {
+        let tallies = GATE.counts(tree, parts).expect("the gate holds a count");
+        let tally = &tallies.unwrap()["outside the census"];
+        assert!(!tally.summed && tally.held.values().all(|n| *n == 1));
+        tally.held.keys().cloned().collect()
+    }
+
+    const LIB_ROW: &str = "| `crates/a/src/lib.rs` | S1 | |\n";
+    const LIB_CITED: &str = "| 1 | x | `crates/a/src/lib.rs:1` |\n";
+
+    #[test]
+    fn logic_census_coverage_gate_counts_a_file_that_came_with_no_row_and_a_row_whose_file_went() {
+        let none: [String; 0] = [];
+        let placed = tree_of(&["lib.rs"], LIB_ROW, LIB_CITED);
+        assert_eq!(held(&placed, &Parts::none()), none);
+        let came = held(
+            &tree_of(&["lib.rs", "new.rs"], LIB_ROW, LIB_CITED),
+            &Parts::none(),
+        );
+        assert_eq!(came.len(), 1);
+        assert!(came[0].starts_with("`crates/a/src/new.rs` has no row in files.md"));
+        let went = held(&tree_of(&["mod.rs"], LIB_ROW, LIB_CITED), &Parts::none());
+        assert!(went
+            .iter()
+            .any(|key| key.starts_with("`crates/a/src/lib.rs` has a row in files.md but")));
+    }
+
+    /// Red if an edit above a row makes main's own finding another.
+    #[test]
+    fn logic_census_coverage_gate_counts_a_row_id_twice_by_the_id_and_not_by_its_lines() {
+        let twice = format!("{LIB_CITED}| 1 | y | z |\n");
+        let lower = format!("prose\n\n{twice}");
+        for slice in [&twice, &lower] {
+            assert_eq!(
+                held(&tree_of(&["lib.rs"], LIB_ROW, slice), &Parts::none()),
+                ["slice S1: row id 1"]
+            );
+        }
+    }
+
+    #[test]
+    fn logic_census_coverage_gate_counts_no_tree_without_its_table() {
+        let none = Corpus::in_memory([("crates/a/Cargo.toml", "")]);
+        assert!(matches!(GATE.counts(&none, &Parts::none()), Some(Err(_))));
+    }
+
+    /// Red if what is kept outlives a file that came, a row that was written or a tree with no
+    /// table, or if a source that says something else is another subject.
+    #[test]
+    fn logic_census_coverage_gate_reads_the_census_again_only_where_its_subject_moved() {
+        let dir = TempDir::new("logic-census-kept-").expect("a directory");
+        let files = OfFiles::at(dir.path.clone());
+        let parts = files.parts(GATE.name());
+        let lone = tree_of(&["lib.rs", "new.rs"], LIB_ROW, LIB_CITED);
+        let found = held(&lone, &Parts::none());
+        for _ in 0..2 {
+            assert_eq!(held(&lone, &parts), found);
+        }
+        let excluded = format!("{LIB_ROW}| `crates/a/src/new.rs` | excluded: test | x |\n");
+        let written = tree_of(&["lib.rs", "new.rs"], &excluded, LIB_CITED);
+        assert_eq!(held(&written, &parts), Vec::<String>::new());
+        assert_eq!(held(&lone, &parts), found);
+        let of = |source: &str| {
+            subject(&Corpus::in_memory([
+                ("crates/a/src/lib.rs", source),
+                (TABLE, "x"),
+            ]))
+            .unwrap()
+        };
+        assert_eq!(of("fn a() {}\n"), of("fn b() {}\n"));
+        let none = Corpus::in_memory([("crates/a/Cargo.toml", "")]);
+        assert!(matches!(GATE.counts(&none, &parts), Some(Err(_))));
     }
 
     #[test]
