@@ -6337,6 +6337,47 @@
       "carry_forward_bullets": [
         "The ceiling's own discard still reads a unit whole for each of its rows, because its census names what went. A row a ceiling takes that cannot be read again still blurs every name whether or not it declared. The declarations kept of rows that are gone are cut down by a pass over the rows held, which this does not shorten."
       ]
+    },
+    "Round 8083": {
+      "decision_summary": "A test that holds the peers' tables of the static policy makes them on the heap, where they lie. The rows of a peer are inline in that policy at the build's capacity, which is 256 a kind on a target with an operating system, and a test of two peers made both as values and outgrew its thread's stack. The library makes no such value: the engine writes its faces over zeroed memory, the slots of one link are the initial values of a static, and the observer's own tables hold a head alone in the heap form and 16 rows in the fixed one.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/peer_tables.rs: a maker of the static policy's tables in a box, for tests alone",
+        "crates/wz-session-core/src/slot_observer.rs, declare/liveliness_subscriber.rs: the four tests that hold such tables take them from it"
+      ],
+      "verification_bullets": [
+        "On 34aedc0107f: the named tests of the area, cargo test -p wz-session-core --lib, with tx-lend-only, 143 ran, none failed, the test that outgrew its stack among them",
+        "On 34aedc0107f: clippy --all-targets with warnings denied, exit 0: wz-session-core in its default form and all features",
+        "On 34aedc0107f: the static gates and the landing preflight, exit 0",
+        "Not run: the whole suites"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Four tests are changed and no library path; no image moves"
+      ]
+    },
+    "Round 8084": {
+      "decision_summary": "Move the SCE pin to 3255ca3c03\n\nThe codec engine moves from d4389ae22f6 to 3255ca3c03. No image, RAM, stack or cell can move: the 263 files it generates for this tree and the engine's packages an image is linked with are the same in every byte. What the tree gains is the C11 lane, which was red at the old pin: a chain that a gate group holds now answers its entry count and its entries, so the generated msg_put.h compiles, and with it the push, request, response, reply and network_message units. Four documents' shapes that the generator would have read wrongly are refused by name now; this tree has none of them. The generator is cut into five packages, so a build that needs only its core compiles less.\n\nThe owner's standing decision of 2026-12-26 lets a pin land without being asked when every lane passes, the four images are no bigger, RAM and stack do not grow and no cell is newly lost. The pin door answered all of them.",
+      "changes_bullets": [
+        "vendor/sce: SCE 3255ca3c03",
+        "Cargo.lock: the generator's five packages in place of one",
+        "scripts/c11-lane.sh: each C11 machine is linked with the one engine of SCE's runtime, weighed once",
+        "deploy/c11/footprint.tsv: the units weighed at the new pin"
+      ],
+      "verification_bullets": [
+        "The generated tree made again at the new pin: 263 files, the same in every byte, and so the images, RAM, stack and cells are the base's",
+        "Lane Bc, the C11 set for a machine without an OS: pass; at the old pin the same lane fails on msg_put.h",
+        "Lane E7m, the mesh client held to the kit against a real router: pass",
+        "The growth of the C11 codecs since the last record is of an earlier pin, read from the source: a chain is judged by the set its reader names, and its table of rules is in the unit",
+        "Not run: images, stack and cells, whose inputs are the same bytes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "On C11 each chain still carries its names as text in the image, about 22 bytes a codec; the engine's next commits replace them by a number"
+      ]
     }
   },
   "inventory_entries": {
