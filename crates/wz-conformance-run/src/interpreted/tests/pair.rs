@@ -58,14 +58,16 @@ impl Pair {
     /// Ends what it holds of the session on the link `from`.
     fn ends(&mut self, from: usize) {
         self.held[from] = None;
-        let every = self.node.fault == Fault::EndsEverySession;
-        self.node
-            .queries
-            .retain(|of| !every && of.link != LINKS[from]);
-        if every {
-            for channels in &mut self.places {
-                channels.declared.clear();
+        match self.node.fault {
+            Fault::EndsEverySession => {
+                self.node.queries.clear();
+                for channels in &mut self.places {
+                    channels.declared.clear();
+                }
             }
+            // It holds no link of a query.
+            Fault::KnowsByRequest => {}
+            _ => self.node.queries.retain(|of| of.link != LINKS[from]),
         }
     }
 
