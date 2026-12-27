@@ -1101,6 +1101,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."library_profile.py"]
+mem_mb = 128
+where = "local"
+
+[tool."library_profile.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."lock_form_gate.py"]
 mem_mb = 512
 where = "local"
@@ -1542,14 +1550,6 @@ where = "local"
 
 [tool."python_floor_lint.py"]
 mem_mb = 512
-where = "local"
-
-[tool."python_tool.py"]
-mem_mb = 512
-where = "local"
-
-[tool."python_tool.py --selftest"]
-mem_mb = 128
 where = "local"
 
 [tool."quarantine_gate.py"]

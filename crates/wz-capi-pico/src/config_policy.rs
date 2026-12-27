@@ -65,10 +65,15 @@ use wz_session_core::json5_lex::Json5Keyword;
 use wz_session_core::json5_lex::Json5Str;
 #[cfg(feature = "config-document")]
 use wz_session_core::json5_lex::Lexer;
+#[cfg(feature = "config-document")]
+use wz_session_core::json5_rows::Refused;
 #[cfg(all(feature = "config-document", feature = "gossip"))]
 use wz_session_core::json5_rows::{after_element, first, next_element, open_list};
-#[cfg(feature = "config-document")]
-use wz_session_core::json5_rows::{after_member, open_object, read_whole, Refused};
+#[cfg(all(
+    feature = "config-document",
+    any(feature = "gossip", feature = "config-e2e")
+))]
+use wz_session_core::json5_rows::{after_member, open_object};
 #[cfg(all(
     feature = "config-document",
     any(feature = "entity-link-table", feature = "session-groups")
@@ -107,8 +112,10 @@ use wz_session_core::stated_policies::StatedPolicies;
 use crate::abi::z_loaned_config_t;
 #[cfg(feature = "config-policy")]
 use crate::config::ConfigState;
+#[cfg(all(feature = "config-document", feature = "gossip"))]
+use crate::config_members::{at_keyword, read_null, KnownRoom};
 #[cfg(feature = "config-document")]
-use crate::config_members::{DocumentKeys, KnownRoom, ReadsRows, RowsForm};
+use crate::config_members::{DocumentKeys, OneValue, ReadsRows, RowsForm, ValueForm};
 #[cfg(feature = "config-policy")]
 use crate::ffi::guarded;
 #[cfg(any(test, feature = "config-policy", feature = "key-wire-forms"))]
@@ -747,41 +754,6 @@ impl RuntimeRows {
     }
 }
 
-/// The longest text an IPv4 address is written in, `255.255.255.255`.
-#[cfg(feature = "config-document")]
-const IPV4_TEXT_MAX: usize = 15;
-
-/// `zext/version`: a whole number, the version of the document's format this build reads
-/// ([`DOCUMENT_VERSION`]); any other is refused, as the document's resolution refuses it.
-#[cfg(feature = "config-document")]
-fn read_version(lex: &mut Lexer<'_>) -> Result<(), Refused> {
-    if read_whole(lex)? == DOCUMENT_VERSION {
-        Ok(())
-    } else {
-        Err(Refused)
-    }
-}
-
-/// Whether the value next is a keyword (`true`, `false`, `null`) rather than a string, a number,
-/// an object or a list.
-#[cfg(all(feature = "config-document", feature = "gossip"))]
-fn at_keyword(lex: &Lexer<'_>) -> bool {
-    !lex.at_string() && !lex.at_number() && !matches!(lex.peek(), Some(b'{' | b'['))
-}
-
-/// `null`, zenoh's spelling of a value left unset, read: `true`; `false`, with nothing read, for
-/// a value that is no keyword; `Refused` for `true` or `false`, which no value read here is.
-#[cfg(all(feature = "config-document", feature = "gossip"))]
-fn read_null(lex: &mut Lexer<'_>) -> Result<bool, Refused> {
-    if !at_keyword(lex) {
-        return Ok(false);
-    }
-    match lex.keyword()? {
-        Json5Keyword::Null => Ok(true),
-        Json5Keyword::True | Json5Keyword::False => Err(Refused),
-    }
-}
-
 /// A boolean key of `scouting/gossip`: `true` or `false`, or `null`, which states nothing.
 #[cfg(all(feature = "config-document", feature = "gossip"))]
 fn read_flag(lex: &mut Lexer<'_>) -> Result<Option<bool>, Refused> {
@@ -1342,82 +1314,6 @@ impl DocumentRows {
         self.tables_mut().e2e = Some(alloc::sync::Arc::new(statement));
         Ok(())
     }
-
-    /// `zext/owned-address`: the node's own IPv4 address, as the reader of the other ABIs reads it
-    /// (`wz_session_core::zid_derivation::parse_owned_address`), so text that is no address of a
-    /// node is refused alike.
-    fn read_owned_address(&mut self, lex: &mut Lexer<'_>) -> Result<(), Refused> {
-        if !lex.at_string() {
-            return Err(Refused);
-        }
-        // Text longer than any address is written in names none.
-        let mut room = KnownRoom::new();
-        let text = lex
-            .string()?
-            .text_in(&mut room)
-            .filter(|text| text.len() <= IPV4_TEXT_MAX)
-            .ok_or(Refused)?;
-        let address =
-            wz_session_core::zid_derivation::parse_owned_address(text).map_err(|_| Refused)?;
-        self.owned_address = Some(address);
-        Ok(())
-    }
-
-    /// `zext/transport`: `system`, or `application` in a build that carries a transport of the
-    /// program's (`app-transport`); whether the open is handed one is the open's to judge. A build
-    /// without one refuses `application` here, as no open of it could carry it.
-    fn read_transport(&mut self, lex: &mut Lexer<'_>) -> Result<(), Refused> {
-        if !lex.at_string() {
-            return Err(Refused);
-        }
-        let mut room = KnownRoom::new();
-        let id = lex.string()?.text_in(&mut room).ok_or(Refused)?;
-        let transport = DocumentTransport::from_id(id).ok_or(Refused)?;
-        #[cfg(not(feature = "app-transport"))]
-        if transport == DocumentTransport::Application {
-            return Err(Refused);
-        }
-        self.transport = Some(transport);
-        Ok(())
-    }
-
-    /// `zext/limits`: an object of a limit's id and its value, a whole number a `usize` holds or
-    /// `unbounded`, each limit once. A limit of a runtime is read into `runtime`, the rows of a
-    /// runtime's document, and refused in a config's (`None`), as a session holds none.
-    fn read_limits(
-        &mut self,
-        lex: &mut Lexer<'_>,
-        mut runtime: Option<&mut RuntimeRows>,
-    ) -> Result<(), Refused> {
-        open_object(lex)?;
-        while let Some(limit) = lex.next_member()? {
-            let mut room = KnownRoom::new();
-            let limit = limit.text_in(&mut room).ok_or(Refused)?;
-            let value = if !lex.at_string() {
-                usize::try_from(read_whole(lex)?)
-                    .map(LimitValue::Integer)
-                    .map_err(|_| Refused)?
-            } else if lex.string()?.eq_str(UNBOUNDED) {
-                LimitValue::Unbounded
-            } else {
-                return Err(Refused);
-            };
-            match self.limits.admit(limit, value) {
-                Ok(()) => {}
-                // No limit of a session: a runtime's, where the document is one's.
-                Err(LimitNotAdmitted::NoLimitOfASession) => {
-                    let rows = runtime.as_deref_mut().ok_or(Refused)?;
-                    let entry = policy_document::runtime_limit(limit)
-                        .and_then(|place| RUNTIME_LIMITS.get(place))
-                        .ok_or(Refused)?;
-                    rows.state(entry.id(), value)?;
-                }
-                Err(LimitNotAdmitted::Refused) => return Err(Refused),
-            }
-            after_member(lex)?;
-        }
-        Ok(())
-    }
 }
 
 /// The zenoh document `text` read into `rows`, which state nothing, or
@@ -1497,12 +1393,7 @@ impl<'r> RowsReader<'r> {
 
     /// `zext/profile`: the id of a profile of the build, a session's statement. The policies read
     /// before it stay over it.
-    fn read_profile(&mut self, lex: &mut Lexer<'_>) -> Result<(), Refused> {
-        if !lex.at_string() {
-            return Err(Refused);
-        }
-        let mut room = KnownRoom::new();
-        let id = lex.string()?.text_in(&mut room).ok_or(Refused)?;
+    fn take_profile(&mut self, id: &str) -> Result<(), Refused> {
         let found = composed_profile(id).ok_or(Refused)?;
         let DocumentOf::Session { profile, stated } = &mut self.of else {
             return Err(Refused);
@@ -1514,44 +1405,76 @@ impl<'r> RowsReader<'r> {
         Ok(())
     }
 
-    /// `zext/policies`: an object of a policy's id and a value's id, each a string, each policy of
-    /// the build once; a session's statements.
-    fn read_policies(&mut self, lex: &mut Lexer<'_>) -> Result<(), Refused> {
-        open_object(lex)?;
-        while let Some(policy) = lex.next_member()? {
-            let DocumentOf::Session { stated, .. } = &mut self.of else {
-                return Err(Refused);
-            };
-            if !lex.at_string() {
-                return Err(Refused);
+    /// The limit of `zext/limits` whose id is `limit`, each once. A limit of a runtime is read into
+    /// the rows of a runtime's document, and refused in a config's, as a session holds none.
+    fn take_limit(&mut self, limit: &str, value: LimitValue) -> Result<(), Refused> {
+        match self.rows.limits.admit(limit, value) {
+            Ok(()) => Ok(()),
+            // No limit of a session: a runtime's, where the document is one's.
+            Err(LimitNotAdmitted::NoLimitOfASession) => {
+                let DocumentOf::Runtime(rows) = &mut self.of else {
+                    return Err(Refused);
+                };
+                let entry = policy_document::runtime_limit(limit)
+                    .and_then(|place| RUNTIME_LIMITS.get(place))
+                    .ok_or(Refused)?;
+                rows.state(entry.id(), value)
             }
-            let (mut policy_room, mut value_room) = (KnownRoom::new(), KnownRoom::new());
-            let policy = policy.text_in(&mut policy_room).ok_or(Refused)?;
-            let value = lex.string()?.text_in(&mut value_room).ok_or(Refused)?;
-            if !stated.admit_of_document(&OPENING_POLICY, policy.as_bytes(), value.as_bytes()) {
-                return Err(Refused);
-            }
-            after_member(lex)?;
+            Err(LimitNotAdmitted::Refused) => Err(Refused),
         }
-        Ok(())
     }
 }
 
 #[cfg(feature = "config-document")]
 impl<'t> ReadsRows<'t> for RowsReader<'_> {
+    /// A value the document states of a form that takes no such value, a word where a number is
+    /// due among them, is refused.
+    fn take(&mut self, form: ValueForm, id: &str, value: OneValue<'_>) -> Result<(), Refused> {
+        match (form, value) {
+            // Any other version is refused, as the document's resolution refuses it.
+            (ValueForm::Version, OneValue::Whole(DOCUMENT_VERSION)) => {}
+            // Whether the open is handed a transport of the program's is the open's to judge. A
+            // build that carries none refuses `application` here, as no open of it could carry it.
+            (ValueForm::Transport, OneValue::Word(id)) => {
+                let transport = DocumentTransport::from_id(id).ok_or(Refused)?;
+                #[cfg(not(feature = "app-transport"))]
+                if transport == DocumentTransport::Application {
+                    return Err(Refused);
+                }
+                self.rows.transport = Some(transport);
+            }
+            (ValueForm::Profile, OneValue::Word(id)) => self.take_profile(id)?,
+            // The node's own IPv4 address, as the reader of the other ABIs reads it, so text that
+            // is no address of a node is refused alike.
+            (ValueForm::OwnedAddress, OneValue::Word(text)) => {
+                let address = wz_session_core::zid_derivation::parse_owned_address(text)
+                    .map_err(|_| Refused)?;
+                self.rows.owned_address = Some(address);
+            }
+            // Each policy of the build once; a session's statements.
+            (ValueForm::Policies, OneValue::Word(value)) => {
+                let DocumentOf::Session { stated, .. } = &mut self.of else {
+                    return Err(Refused);
+                };
+                if !stated.admit_of_document(&OPENING_POLICY, id.as_bytes(), value.as_bytes()) {
+                    return Err(Refused);
+                }
+            }
+            // A whole number a `usize` holds or `unbounded`.
+            (ValueForm::Limits, OneValue::Whole(whole)) => {
+                let whole = usize::try_from(whole).map_err(|_| Refused)?;
+                self.take_limit(id, LimitValue::Integer(whole))?;
+            }
+            (ValueForm::Limits, OneValue::Word(UNBOUNDED)) => {
+                self.take_limit(id, LimitValue::Unbounded)?;
+            }
+            _ => return Err(Refused),
+        }
+        Ok(())
+    }
+
     fn read_rows(&mut self, form: RowsForm, lex: &mut Lexer<'t>) -> Result<(), Refused> {
         match form {
-            RowsForm::Version => read_version(lex),
-            RowsForm::Transport => self.rows.read_transport(lex),
-            RowsForm::Profile => self.read_profile(lex),
-            RowsForm::Policies => self.read_policies(lex),
-            RowsForm::Limits => {
-                let runtime = match &mut self.of {
-                    DocumentOf::Runtime(rows) => Some(&mut **rows),
-                    DocumentOf::Session { .. } => None,
-                };
-                self.rows.read_limits(lex, runtime)
-            }
             // Read where it lies, into the rows of its entries, by the rules of the reader the
             // other ABIs read it with.
             #[cfg(feature = "key-wire-forms")]
@@ -1571,7 +1494,6 @@ impl<'t> ReadsRows<'t> for RowsReader<'_> {
                 self.rows.tables_mut().key_ids = key_ids;
                 Ok(())
             }
-            RowsForm::OwnedAddress => self.rows.read_owned_address(lex),
             #[cfg(feature = "entity-link-table")]
             RowsForm::LinkSets => self.rows.read_link_sets(lex),
             #[cfg(feature = "session-groups")]
@@ -2971,9 +2893,9 @@ mod tests {
 
     /// The retired `outbound-key-canon`, `congestion-control-check`, `dial-in-flight`,
     /// `reply-ext-chain`, `stale-sn-chain`, `consolidation-numbering`,
-    /// `held-replies-at-deadline` and `link-lease` are names no policy has: the policy door refuses
-    /// each with the code it gives any unknown policy and records nothing. The CONTROL is the same
-    /// of a name no policy ever had. Turned red by a policy brought back under one of the names.
+    /// `held-replies-at-deadline`, `link-lease` and `lease-expiry` are names no policy has: the policy
+    /// door refuses each with the code it gives any unknown policy and records nothing. The CONTROL is
+    /// the same of a name no policy ever had. Turned red by a policy brought back under one of the names.
     #[test]
     fn a_retired_policy_is_refused_as_an_unknown_one() {
         let retired = [
@@ -2985,6 +2907,7 @@ mod tests {
             "consolidation-numbering",
             "held-replies-at-deadline",
             "link-lease",
+            "lease-expiry",
         ];
         assert!(POLICIES.iter().all(|entry| !retired.contains(&entry.id())));
         for name in [
@@ -2996,6 +2919,7 @@ mod tests {
             "consolidation-numbering",
             "held-replies-at-deadline",
             "link-lease",
+            "lease-expiry",
             "no-such-policy",
         ] {
             for value in [
@@ -3010,6 +2934,8 @@ mod tests {
                 "discard",
                 "dialler-adopts",
                 "peers",
+                "after-last-receipt",
+                "once-a-lease",
             ] {
                 let mut config = Config::new();
                 assert_eq!(

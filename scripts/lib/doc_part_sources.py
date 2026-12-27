@@ -21,8 +21,7 @@ that adds a link to an item the feature can take away changes a (b) source or ma
 neither reads is left out, and a change to it moves no part of that feature. The reading is
 textual, so it is a selection and never a verdict: an item gated by a cfg a build script derives
 from a feature (`wz_*`) or by a dependency's feature is not seen here, and the lane run whole (the
-nightly run of every configuration) is what holds those. `wz-plan`'s `doc_part_sources.rs` reads
-the same, and `wz-plan parity` holds the two to the same digests.
+nightly run of every configuration) is what holds those.
 
     python3 scripts/lib/doc_part_sources.py --selftest
 """

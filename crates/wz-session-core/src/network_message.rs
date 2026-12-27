@@ -1757,7 +1757,7 @@ impl<'f> LentBody<'f> {
     }
 
     /// A body of a payload and its encoding alone, as an error reply's is.
-    #[cfg(any(feature = "codec-response", test))]
+    #[cfg(feature = "codec-response")]
     pub(crate) const fn plain(
         payload: &'f [u8],
         encoding: Option<(u32, Option<&'f [u8]>)>,

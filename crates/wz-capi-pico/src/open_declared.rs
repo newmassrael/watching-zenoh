@@ -1099,7 +1099,7 @@ pub unsafe extern "C" fn zext_session_start(session: *const z_loaned_session_t) 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1156,7 +1156,7 @@ mod tests {
     }
 
     /// A publisher element on `key` of the size this build's struct has.
-    pub(super) fn publisher(
+    pub(crate) fn publisher(
         key: *const z_loaned_keyexpr_t,
         entity: *mut z_owned_publisher_t,
     ) -> zext_declaration_t {

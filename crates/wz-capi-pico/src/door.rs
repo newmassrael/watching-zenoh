@@ -679,14 +679,14 @@ pub(crate) unsafe fn declare_prepared(
             return Err(code);
         }
     };
+    let engine = crate::session::engine_held(handle);
     let links = EntityLinks::ANY;
     #[cfg(feature = "entity-link-table")]
-    let links = links.with_set(handle.ext.entity_sets.entity_set(
-        facts.gated_kind(),
-        key,
-        links.set(),
-    ));
-    let engine = crate::session::engine_held(handle);
+    let links = links.with_set(handle.ext.link_sets.entity_set(links.set(), || {
+        // SAFETY: the caller's: the handle holds the first holder of a session prepared and not
+        // made.
+        unsafe { crate::session::Engine::named_link_set_prepared(engine, facts.gated_kind()?, key) }
+    }));
     let mut place = MaybeUninit::uninit();
     let mut order;
     let ask = match moves {

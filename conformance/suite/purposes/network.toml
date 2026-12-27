@@ -230,6 +230,44 @@ when = "The UT declares a queryable on a/b that is complete, then one on c/d tha
 then = "The declaration of the first that the LT reads carries the queryable info extension (id 0x01) with the bit 0 set, and that of the second carries none or one with the bit 0 clear."
 
 [[purpose]]
+id = "TP-DECL-10"
+asks = [
+    { of = "B-DECL-7", words = ["An undeclaration ends the declaration of its id"] },
+    { of = "B-DECL-3", words = ["Its undeclaration carries the expression id alone."] },
+    { of = "B-NET-3", words = ["A wire expression ... followed by its suffix."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT declares the key expression a under the expression id 7 and under the id 8, undeclares the id 7, and sends a Push of the scope 8 and the suffix /b, then one on a/b written whole."
+then = "The UT indicates two samples on a/b, the first Push's first."
+
+[[purpose]]
+id = "TP-DECL-11"
+asks = [
+    { of = "B-NET-3", words = ["A wire expression ... followed by its suffix."] },
+    { of = "B-NET-2", words = ["set, the sender's"] },
+    { of = "B-DECL-7", words = ["An undeclaration ends the declaration of its id"] },
+]
+configuration = "CF-UC-TWO-DIAL"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "The UT has opened a peer session that listens and has declared a subscriber on **, and lt1 and lt2 have each established a session with it."
+when = "lt1 declares the key expression a under the expression id 7 and lt2 declares c under the same id, and each sends a Push of the scope 7, M set, and the suffix /b; lt1 then undeclares its id and closes its session, and once its link has ended lt2 sends such a Push again."
+then = "The UT indicates a sample on a/b, then two on c/b."
+
+[[purpose]]
+id = "TP-DECL-12"
+asks = [
+    { of = "B-DECL-3", words = ["Then the expression id ... fits 16 bits"] },
+    { of = "B-NET-3", words = ["A wire expression ... followed by its suffix."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/**."
+when = "The LT declares 17 key expressions, a, a/a and so on, each a chunk longer than that before it, under the expression ids 1 to 17, and sends a Push of the scope 1 and the suffix /b, then one of the scope 17 and the same suffix."
+then = "The UT indicates a sample on a/b, then one on the longest of the 17 with /b after it."
+
+[[purpose]]
 id = "TP-REQ-1"
 asks = [
     { of = "B-RESP-3", words = ["Every Response ... its last Response."] },
@@ -361,6 +399,45 @@ primitives = ["SESSION-OPEN", "GET"]
 with = "A session is established."
 when = "The UT gets a/b with a timeout of 7000 milliseconds."
 then = "The LT reads a Request with a timeout extension (id 0x6, not mandatory) of 7000."
+
+[[purpose]]
+id = "TP-REQ-12"
+asks = [
+    { of = "B-RESP-3", words = ["Every Response ... its last Response."] },
+    { of = "B-REQ-2", words = ["The target of a Request is", "1 all"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY", "QUERY-REPLY", "QUERY-END"]
+with = "A session is established, and the UT has declared a queryable on a/b and one on a/**."
+when = "The LT sends the Request 5 on a/b to all, the UT, indicated a query of each queryable, replies to the first and ends it, then replies to the second and ends it, and the LT sends the Request 6 on a key no queryable is on."
+then = "Before the ResponseFinal of the id 6 the LT reads two Responses of the id 5, and then exactly one ResponseFinal of the id 5."
+
+[[purpose]]
+id = "TP-REQ-13"
+asks = [
+    { of = "B-RESP-3", words = ["the answering side ends the Request ... its last Response."] },
+    { of = "B-DECL-7", words = ["An undeclaration ends the declaration of its id"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERYABLE-UNDECLARE", "QUERY", "QUERY-REPLY", "QUERY-END"]
+with = "A session is established, and the UT has declared a queryable on a/b."
+when = "The LT sends the Request 5 on a/b, the UT, indicated the query, undeclares the queryable, then replies to the query and ends it, which the implementation may refuse, and the LT sends the Request 6 on a key no queryable is on."
+then = "Before the ResponseFinal of the id 6 the LT reads exactly one ResponseFinal of the id 5, and no Response of the id 5 after it."
+
+[[purpose]]
+id = "TP-REQ-14"
+asks = [
+    { of = "B-RESP-3", words = ["Every Response ... its last Response."] },
+    { of = "B-CLOSE-5", words = ["A node that reads a Close ends the link it came on"] },
+]
+configuration = "CF-UC-TWO-DIAL"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY", "QUERY-REPLY", "QUERY-END"]
+with = "The UT has opened a peer session that listens and has declared a queryable on a/b, and lt1 and lt2 have each established a session with it."
+when = "lt1 and lt2 each send the Request 5 on a/b, the UT is indicated a query of each, lt1 closes its session, and once its link has ended the UT replies to its query and ends it, which the implementation may refuse, then replies to that of lt2 and ends it, and lt2 sends the Request 6 on a key no queryable is on."
+then = "Before the ResponseFinal of the id 6 lt2 reads one Response of the id 5, whose payload is that of the reply to its own query, and then exactly one ResponseFinal of the id 5."
 
 [[purpose]]
 id = "TP-QUERY-1"
@@ -559,6 +636,20 @@ when = "The LT sends an Interest of mode current and future, restricted to a/**,
 then = "Of the Declares carrying interest id 9 the LT reads one of a subscriber, on a/**, then the final declaration."
 
 [[purpose]]
+id = "TP-INT-8"
+asks = [
+    { of = "B-INT-1", words = ["bit 6 M", "and when R is set, the wire expression."] },
+    { of = "B-INT-2", words = ["A node that receives an Interest", "or current and future, ... the same id."] },
+    { of = "B-NET-3", words = ["A wire expression ... followed by its suffix."] },
+]
+configuration = "CF-UC-LT-DIALS"
+selection = "N-INTEREST"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE"]
+with = "The UT has opened a peer session that listens, declared a subscriber on a/b and one on c/d, and the LT has established a session with it."
+when = "The LT declares the key expression a under the expression id 7 and sends an Interest of mode current and future for subscribers, restricted to the scope 7, M set, with the suffix /**, with interest id 9."
+then = "Of the Declares carrying interest id 9 the LT reads one of the subscriber on a/b and none of c/d, then the final declaration."
+
+[[purpose]]
 id = "TP-KE-1"
 asks = [
     { of = "B-KE-3", words = ["A key expression ... it matches", 'a chunk "**" ... none included', "Two key expressions intersect when one key is in both sets"] },
@@ -579,6 +670,39 @@ primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "A session is established, and the UT has declared a subscriber on a/b$*c/d."
 when = "The LT sends Pushes on a/bc/d, a/bxc/d, a/bcxc/d and a/b/c/d."
 then = "The UT indicates the samples on a/bc/d, a/bxc/d and a/bcxc/d, and none on a/b/c/d."
+
+[[purpose]]
+id = "TP-KE-3"
+asks = [
+    { of = "B-KE-1", words = ['A key expression is UTF-8 text: ... "//".'] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/**."
+when = "The LT sends Pushes on a//b and a/b/, and then one on a/b."
+then = "The UT indicates no sample of the first two: the first it indicates is on a/b, or the implementation ends the link."
+
+[[purpose]]
+id = "TP-KE-4"
+asks = [
+    { of = "B-KE-2", words = ['A key expression on the wire ... then "**").'] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE"]
+with = "A session is established."
+when = "The UT declares subscribers on a/**/*, b/**/**, e/$* and f/x$*$*, and then one on c/d."
+then = "No key expression the LT reads up to the declaration of the subscriber on c/d is one of the four as the UT gave it: the implementation writes the canon form, or refuses the UT and writes none."
+
+[[purpose]]
+id = "TP-KE-5"
+asks = [
+    { of = "B-KE-1", words = ['A key expression is UTF-8 text: ... "//".', "It holds none ... \"$*\"."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE"]
+with = "A session is established."
+when = "The UT declares subscribers on a//b, a/b/, /a/b, a#b, a/b?c and a$b, and then one on c/d."
+then = "No key expression the LT reads up to the declaration of the subscriber on c/d is one of the six."
 
 [[purpose]]
 id = "TP-ROUTE-1"

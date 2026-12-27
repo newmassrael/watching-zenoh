@@ -8,11 +8,11 @@
 # wz-corpus is the one reader of the corpus (enumeration through git, one lex and one parse of
 # each file per process); wz-verify is the gates over it and their command line; wz-home-path is
 # the one rule of them a push waits for; wz-round-prose is what a round's prose is held to, which a
-# landing's filing waits for; wz-plan is the lane planner of RFC 0001. README.md gives the structure and how parity with the Python
+# landing's filing waits for. README.md gives the structure and how parity with the Python
 # gates is shown.
 
 [workspace]
-members = ["wz-corpus", "wz-home-path", "wz-round-prose", "wz-verify", "wz-plan"]
+members = ["wz-corpus", "wz-home-path", "wz-round-prose", "wz-verify"]
 resolver = "2"
 
 [workspace.package]
@@ -29,8 +29,6 @@ wz-corpus = { path = "wz-corpus" }
 wz-home-path = { path = "wz-home-path" }
 # What a round's prose is held to, which a landing's filing runs as a binary of its own.
 wz-round-prose = { path = "wz-round-prose" }
-# The planner's digest and receipt store, which a gate that files verdicts shares with verify-once.
-wz-plan = { path = "wz-plan" }
 # The language's own lexer, as rustc ships it. Pinned exactly: what counts as a comment or a
 # literal is the lexer's answer, so a lexer that moves is a gate whose input moved.
 ra-ap-rustc_lexer = "=0.186.0"
@@ -60,19 +58,15 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.154", features = ["preserve_order", "arbitrary_precision"] }
 unicode_names2 = "4"
 yaml-rust2 = { version = "0.11", default-features = false }
-# hashlib.sha256, for the planner's digests and a file's SHA-256 (wz-corpus). Pinned exactly.
+# A file's SHA-256 (wz-corpus). Pinned exactly.
 sha2 = "=0.10.9"
 
-# A test build waits for the reading: the corpus, the planner's digest and what they are built on.
-# Those are optimized there too, with its assertions; the gates themselves are not, so an edit of
-# one builds as fast as it did. Reading the keys of every Python selftest took 500 s unoptimized.
+# A test build waits for the reading: the corpus and what it is built on. Those are optimized there
+# too, with its assertions; the gates themselves are not, so an edit of one builds as fast as it did.
 [profile.dev.package."*"]
 opt-level = 2
 
 [profile.dev.package.wz-corpus]
-opt-level = 2
-
-[profile.dev.package.wz-plan]
 opt-level = 2
 
 # The gates' binary is made for each change of any gate, and a submission, a derive and the hook of a landing

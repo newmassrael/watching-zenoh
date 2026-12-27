@@ -2070,13 +2070,13 @@ impl<W: crate::runtime_cell::WordCell> StampWords<W> {
         }
     }
 
-    /// The words of the establishment and of the later of it and the last receipt.
+    /// The word of the later of the establishment and the last receipt.
     #[inline]
-    fn heard(&self) -> (u64, u64) {
+    fn heard(&self) -> u64 {
         let acquire = core::sync::atomic::Ordering::Acquire;
         let established = self.established_at.load(acquire);
         let received = self.last_inbound_at.load(acquire);
-        (established, later_word(established, received))
+        later_word(established, received)
     }
 
     /// End the keepalive tick whose start the word `read` holds by starting the next at `began_ms`:
@@ -2129,10 +2129,10 @@ macro_rules! link_stamp_doors {
                 self.stamps.row()
             }
 
-            /// The establishment, and the later of it and the last receipt, as the words that
-            /// hold them: what the lease counts from.
+            /// The later of the establishment and the last receipt, as the word that holds it:
+            /// what the lease counts from.
             #[inline]
-            pub(crate) fn heard_words(&self) -> (u64, u64) {
+            pub(crate) fn heard_word(&self) -> u64 {
                 self.stamps.heard()
             }
 
@@ -2147,8 +2147,13 @@ macro_rules! link_stamp_doors {
                 )
             }
 
-            /// The word of the establishment's stamp: what the keep-alive's first tick ends at.
-            #[cfg(feature = "transport-keepalive")]
+            /// The word of the establishment's stamp: what the keep-alive's first tick ends at, and
+            /// the watch of the peer's initial declarations counts from.
+            #[cfg(any(
+                feature = "transport-keepalive",
+                feature = "declaration-sync-watch",
+                feature = "declaration-sync-lose-link"
+            ))]
             #[inline]
             pub(crate) fn established_word(&self) -> u64 {
                 crate::runtime_cell::WordCell::load(
@@ -2545,33 +2550,72 @@ pub struct BlockFirstJob {
     body: alloc::vec::Vec<u8>,
 }
 
-/// R2952 — which pass through [`SessionLinkActions::dispatch_network_message_at`]
-/// a message is on.
+/// Which pass through [`SessionLinkActions::dispatch_network_message_at`] a message is on: what
+/// holds of its send, a bit for each answer the chokepoint asks. A stage is one of the values named
+/// below, so the chokepoint reads the word and never which stage it was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg(wz_data_send)]
-enum DispatchStage {
+struct DispatchStage(u16);
+
+#[cfg(wz_data_send)]
+impl DispatchStage {
+    /// The caller's own send, which may still be deferred
+    /// (`SessionLinkActions::dispatch_deferrable`) and asks for room as the session's owner named
+    /// (`SessionLinkActions::room_ask`): not the one a deferral let through, nor one that continues
+    /// a send which passed already.
+    const OWN: u16 = 1;
+    /// The first send of its message, observed as it enters.
+    const COUNTS: u16 = 1 << 1;
+    /// A block-first message is handed to the runtime's background sender.
+    const SCHEDULES: u16 = 1 << 2;
+    /// Every ask for room is made with a wait of zero, and one that finds none sends nothing.
+    #[cfg(feature = "alloc")]
+    const PROBES: u16 = 1 << 3;
+    /// The message's wait was spent before its send, or its sender makes none.
+    #[cfg(feature = "alloc")]
+    const WAITED: u16 = 1 << 4;
+    /// The sender holds the room of the message's first frame.
+    const HOLDS_ROOM: u16 = 1 << 5;
+    /// The sender holds the room of every frame of the message.
+    #[cfg(feature = "alloc")]
+    const COVERS: u16 = 1 << 6;
+    /// A message that found no room is its sender's again, neither dropped nor the reason for a
+    /// close.
+    #[cfg(feature = "alloc")]
+    const COMES_BACK: u16 = 1 << 7;
+    /// The sender comes back for a chain begun until it is at its end.
+    #[cfg(wz_chain_to_end)]
+    const TO_END: u16 = 1 << 8;
+    /// A message of the group this link sends to: its frame is the group's to give up for room, and
+    /// no room it lacks closes the group.
+    #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+    const GROUP: u16 = 1 << 9;
+
     /// The caller's own send: observed, and scheduled if it is block-first.
-    Fresh,
+    const FRESH: Self = Self(Self::OWN | Self::COUNTS | Self::SCHEDULES);
+    /// [`Self::FRESH`] for a send a deferral let through.
+    #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
+    const LET_THROUGH: Self = Self(Self::COUNTS | Self::SCHEDULES);
     /// A block-first message's background push: already observed, already
     /// holding its slot, so it is pushed as it stands.
     #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
-    Scheduled,
+    const SCHEDULED: Self = Self(0);
     /// A send that may not wait for room: every ask is made with a wait of zero, and a message
     /// that finds none is neither dropped nor the reason for a close, it is reported as
-    /// `Dispatched::NoRoom` and stays the caller's.
+    /// `Dispatched::NoRoom` and stays the caller's. It is observed once it is pushed.
     ///
     /// It does not wait for a lock that is held across a wait for room either. A blocking
     /// sender keeps its conduit's lock for as long as it waits (up to `wait_before_close`), so a
     /// probe that waited for that lock would wait for the room by another name; a conduit that is
     /// held is a lane with no room, and is answered `NoRoom` the same way.
     #[cfg(feature = "alloc")]
-    Probe,
+    const PROBE: Self = Self(Self::PROBES | Self::COMES_BACK);
     /// The caller's own send after it waited for room with nothing of the session held and spent
-    /// the wait: observed as `Self::Fresh` is, every ask is made with a wait of zero, and a
+    /// the wait: observed as `Self::FRESH` is, every ask is made with a wait of zero, and a
     /// message that finds none is its congestion past its wait (a drop, or a blocking message's
     /// expiry), as an ordinary send's is.
     #[cfg(feature = "alloc")]
-    Spent,
+    const SPENT: Self = Self(Self::COUNTS | Self::WAITED);
     /// A send made under room its sender already holds ([`crate::link::RoomPermit`]): the
     /// reservation IS the room, so the ask for room is skipped and the frame is never counted as
     /// a congestion drop for want of it.
@@ -2584,7 +2628,34 @@ enum DispatchStage {
     /// chain of fragments is sent with the ordinary deadline for the fragments after its first,
     /// which the reservation does not cover.
     #[cfg(all(feature = "alloc", feature = "codec-push"))]
-    Reserved,
+    const RESERVED: Self = Self(Self::COUNTS | Self::HOLDS_ROOM);
+    /// [`Self::RESERVED`] for a sender that holds the room of EVERY frame the message leaves in
+    /// (`SessionLinkActions::try_reserve_wire_frames`): no fragment of the chain asks for room
+    /// either, so none waits for room the sender's own promise occupies, and none is a
+    /// congestion drop.
+    #[cfg(all(feature = "alloc", feature = "codec-push"))]
+    const RESERVED_CHAIN: Self = Self(Self::RESERVED.0 | Self::COVERS);
+    /// A send made under promised room whose sender comes back for what its link had no room for
+    /// (`SessionLinkActions::set_chain_sender`), holding the room of its first frame: no ask waits,
+    /// a chain's fragment past that room is kept in the conduit's place with the rest of the chain
+    /// until the sender is back, and neither the message's deadline nor another sender cuts it
+    /// ([`PushDeadline::to_the_end`]).
+    #[cfg(wz_chain_to_end)]
+    const TO_END_HELD: Self = Self(Self::RESERVED.0 | Self::TO_END | Self::COMES_BACK);
+    /// [`Self::TO_END_HELD`] for a sender that holds the room of every frame.
+    #[cfg(wz_chain_to_end)]
+    const TO_END_COVERED: Self = Self(Self::TO_END_HELD.0 | Self::COVERS);
+    /// [`Self::TO_END_HELD`] for a sender back for the rest of a chain, the room it was promised
+    /// spent: its fragments ask for their room as a probe's do.
+    #[cfg(wz_chain_to_end)]
+    const TO_END_SPENT: Self = Self(Self::PROBE.0 | Self::TO_END);
+    /// The last send of a group's message sent under promised room, its sender's wait spent: what
+    /// the link takes now of the chain it keeps leaves, and the rest is cut and counted a congestion
+    /// drop, as the message of an [`Self::of_group`] send is. It was observed with the message's
+    /// first send.
+    #[cfg(wz_group_promises)]
+    const GROUP_OVER: Self = Self(Self::GROUP | Self::WAITED);
+
     /// A message of the group this link sends to. Its sender holds the group's send place and no
     /// other lock, so a message that may wait (`waits`) has its link wait for the room in place
     /// whatever the links of its runtime do (`SessionRuntime::LINKS_WAIT_FOR_ROOM`), as
@@ -2595,71 +2666,103 @@ enum DispatchStage {
     /// one
     /// (`io/zenoh-transport/src/multicast/tx.rs` @ `fn schedule_on_link(&self, msg: NetworkMessageRef) -> ZResult<bool> {`).
     #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-    OfGroup { waits: bool },
-    /// [`Self::Reserved`] for a sender that holds the room of EVERY frame the message leaves in
-    /// (`SessionLinkActions::try_reserve_wire_frames`): no fragment of the chain asks for room
-    /// either, so none waits for room the sender's own promise occupies, and none is a
-    /// congestion drop.
-    #[cfg(all(feature = "alloc", feature = "codec-push"))]
-    ReservedChain,
-    /// A send made under promised room whose sender comes back for what its link had no room for
-    /// (`SessionLinkActions::set_chain_sender`), holding the room it states: no ask waits, a
-    /// chain's fragment past that room is kept in the conduit's place with the rest of the chain
-    /// until the sender is back, and neither the message's deadline nor another sender cuts it
-    /// ([`PushDeadline::to_the_end`]).
-    #[cfg(wz_chain_to_end)]
-    ToEnd(HeldRoom),
-    /// A message of the group this link sends to, sent under promised room
-    /// ([`FramesRoom::on_group`]): [`Self::ToEnd`] for a sender that comes back, holding the room
-    /// it states, and [`Self::ReservedChain`] for one that does not, but for what finds no room,
-    /// which is told its sender and closes nothing, as of [`Self::OfGroup`].
-    #[cfg(wz_group_promises)]
-    OfGroupUnder(#[cfg(wz_chain_to_end)] Option<HeldRoom>),
-    /// The last send of a message of [`Self::OfGroupUnder`], its sender's wait spent: what the
-    /// link takes now of the chain it keeps leaves, and the rest is cut and counted a congestion
-    /// drop, as the message of an [`Self::OfGroup`] send is.
-    #[cfg(wz_group_promises)]
-    OfGroupOver,
-}
-
-#[cfg(wz_group_promises)]
-impl DispatchStage {
-    /// The stage a group's message sent under promised room is dispatched at, once its group's
-    /// mark is read; any other stage as it is.
-    fn past_group(self) -> Self {
-        match self {
-            #[cfg(wz_chain_to_end)]
-            Self::OfGroupUnder(Some(held)) => Self::ToEnd(held),
-            Self::OfGroupUnder(..) => Self::ReservedChain,
-            Self::OfGroupOver => Self::OfGroup { waits: false },
-            stage => stage,
-        }
+    const fn of_group(waits: bool) -> Self {
+        let tried = if waits {
+            0
+        } else {
+            Self::WAITED | Self::COMES_BACK
+        };
+        Self(Self::GROUP | Self::COUNTS | tried)
     }
-}
 
-/// The room a [`DispatchStage::ToEnd`] send holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg(wz_chain_to_end)]
-enum HeldRoom {
-    /// None: its sender is back for the rest of a chain, whose fragments ask for their room.
-    Spent,
-    /// The first frame's.
-    First,
-    /// Every frame's.
-    Whole,
-}
+    /// This stage, of a message sent under promised room to the group this link sends to
+    /// ([`FramesRoom::on_group`]): what finds no room is told its sender and closes nothing, as of
+    /// [`Self::of_group`].
+    #[cfg(wz_group_promises)]
+    const fn to_group(self) -> Self {
+        Self(self.0 | Self::GROUP)
+    }
 
-/// How a send enters the chokepoint (`SessionLinkActions::dispatch_network_message_in`): its
-/// stage, and whether it is the caller's own send, which may still be deferred
-/// (`SessionLinkActions::dispatch_deferrable`) and asks for room as the session's owner named
-/// (`SessionLinkActions::room_ask`). Only a `Fresh` send is, and not the one a deferral let
-/// through, nor one that continues a send which passed already. The two travel as one value, as
-/// small as the stage.
-#[derive(Debug, Clone, Copy)]
-#[cfg(wz_data_send)]
-struct DispatchPass {
-    stage: DispatchStage,
-    own: bool,
+    /// Whether every bit of `marks` holds of the send.
+    #[inline(always)]
+    const fn has(self, marks: u16) -> bool {
+        self.0 & marks == marks
+    }
+
+    /// Whether the send is the caller's own ([`Self::OWN`]).
+    #[cfg(feature = "alloc")]
+    #[inline(always)]
+    const fn is_own(self) -> bool {
+        self.has(Self::OWN)
+    }
+
+    /// Whether the message is observed as it enters ([`Self::COUNTS`]).
+    #[cfg(feature = "transport-stats")]
+    #[inline(always)]
+    const fn counts(self) -> bool {
+        self.has(Self::COUNTS)
+    }
+
+    /// Whether a block-first message is handed to the background sender ([`Self::SCHEDULES`]).
+    #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
+    #[inline(always)]
+    const fn schedules(self) -> bool {
+        self.has(Self::SCHEDULES)
+    }
+
+    /// Whether every ask for room is a probe's ([`Self::PROBES`]).
+    #[cfg(feature = "alloc")]
+    #[inline(always)]
+    const fn probes(self) -> bool {
+        self.has(Self::PROBES)
+    }
+
+    /// Whether the sender holds the room of the first frame ([`Self::HOLDS_ROOM`]).
+    #[inline(always)]
+    const fn holds_room(self) -> bool {
+        cfg!(all(feature = "alloc", feature = "codec-push")) && self.has(Self::HOLDS_ROOM)
+    }
+
+    /// Whether a message that found no room is its sender's again ([`Self::COMES_BACK`]).
+    #[cfg(feature = "alloc")]
+    #[inline(always)]
+    const fn comes_back(self) -> bool {
+        self.has(Self::COMES_BACK)
+    }
+
+    /// Whether the message is a group's ([`Self::GROUP`]).
+    #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+    #[inline(always)]
+    const fn is_group(self) -> bool {
+        self.has(Self::GROUP)
+    }
+
+    /// The stage a send asked at this one is made at in a session of `R`. A send that ends in its
+    /// call waits for its room there, so it asks one way, a group's too, as zenoh-pico's group send
+    /// waits in its socket's write (`vendor/zenoh-pico/src/link/link.c` @
+    /// `size_t wb = link->_write_f(link, bs.start, n, socket);`): of what it was asked, whether it
+    /// is a group's is left, and whether a group's is its sender's again or was observed.
+    #[inline(always)]
+    const fn made<R: SessionRuntime>(self) -> Self {
+        if !R::SENDS_END_IN_CALL {
+            return self;
+        }
+        let whole = Self(Self::FRESH.0 & (self.0 | !Self::OWN));
+        #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+        if self.is_group() {
+            let tried = self.0 & Self::COMES_BACK;
+            // One that comes back for its chain is no send of this session's: nothing is left behind
+            // a send that ends in its call.
+            #[cfg(wz_chain_to_end)]
+            let tried = if self.has(Self::TO_END) { 0 } else { tried };
+            #[cfg(wz_group_promises)]
+            if self.0 == Self::GROUP_OVER.0 {
+                return Self(whole.0 & !Self::COUNTS | Self::GROUP);
+            }
+            return Self(whole.0 | Self::GROUP | tried);
+        }
+        whole
+    }
 }
 
 /// Why [`SessionLinkActions::try_send_network_message_qos`] did not send the message it was lent,
@@ -2711,7 +2814,8 @@ pub enum UnsentShared {
 /// conduit `($reliability, $priority)` of `$route`: a congestion drop, refused as another sender's
 /// lane where that is what it met (`$lane_held`), told as no room where a group's
 /// (`$of_group`), told its sender where the queue profile tells a drop (`HeldDrop::tells`), and
-/// settled as the expiry of its wait where it is a blocking one. One answered as sent is
+/// settled as the expiry of its wait where it is a blocking one. One whose sender is always told of
+/// its loss (`$told`) is refused as that expiry, and one answered as sent is
 /// `$messages` lost. The body of the send's own arm, written once for it and for a send held
 /// back, and not a function: one inlined there grows the send of every build that holds none back.
 #[cfg(wz_data_send)]
@@ -2719,7 +2823,7 @@ macro_rules! answer_no_room {
     (
         $actions:ident, $route:expr, $reliability:expr, $priority:expr, $count:expr,
         lane_held: $lane_held:expr, of_group: $of_group:expr, droppable: $droppable:expr,
-        messages: $messages:expr $(,)?
+        told: $told:expr, messages: $messages:expr $(,)?
     ) => {{
         #[cfg(feature = "transport-stats")]
         Self::count_congestion_drop($actions, &$route, $reliability, $priority, $count.class());
@@ -2738,6 +2842,9 @@ macro_rules! answer_no_room {
         } else if $actions.settle_blocking_expiry() == TxExpiry::Kept {
             return Err($actions.kept_expiry());
         }
+        if $told == crate::transport_tx::LossAnswer::Always {
+            return Err(SendWireError::Expired);
+        }
         // Answered as sent and on no wire: lost on the link it was for. A sender told of its drop
         // above holds no message the session accepted.
         #[cfg(feature = "link-loss-count")]
@@ -2747,7 +2854,7 @@ macro_rules! answer_no_room {
 }
 
 /// How a pass through [`SessionLinkActions::dispatch_network_message_at`] ended, when it did not
-/// fail: the message left, or (only on `DispatchStage::Probe`) its conduit had no room for it, or
+/// fail: the message left, or (only on `DispatchStage::PROBE`) its conduit had no room for it, or
 /// it is a chain of fragments, and nothing was sent, counted or closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg(wz_data_send)]
@@ -2837,9 +2944,9 @@ impl PutAsk {
     #[inline(always)]
     fn stage(self) -> DispatchStage {
         match self {
-            Self::Asked(PushAsk::Send(_)) => DispatchStage::Fresh,
-            Self::Asked(PushAsk::Offer(_) | PushAsk::Pass | PushAsk::Try) => DispatchStage::Probe,
-            Self::Asked(PushAsk::Spent) => DispatchStage::Spent,
+            Self::Asked(PushAsk::Send(_)) => DispatchStage::FRESH,
+            Self::Asked(PushAsk::Offer(_) | PushAsk::Pass | PushAsk::Try) => DispatchStage::PROBE,
+            Self::Asked(PushAsk::Spent) => DispatchStage::SPENT,
             Self::Promised(stage) => stage,
         }
     }
@@ -3952,9 +4059,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the reply's own parts or, where its own bytes cannot be written and the session's
     /// `unwritable-reply` answers so, the Err in its place
     /// ([`crate::reply_stage::ReplyParts::err_in_place`]). [`ReplyError::Unwritable`] where neither
-    /// could be written or no Err stands in its place, and [`ReplyError::NoRoom`] where every send
-    /// ends in its call (`SessionRuntime::SENDS_END_IN_CALL`) and the link did not take what was
-    /// written, which no one writes again. An unwritable reply is counted
+    /// could be written or no Err stands in its place, and [`ReplyError::NoRoom`] where the link did
+    /// not take what was written and no one writes it again: whatever its refusal where every send
+    /// ends in its call (`SessionRuntime::SENDS_END_IN_CALL`), and any but one for want of room
+    /// ([`Self::take_room_refused`]) elsewhere. An unwritable reply is counted
     /// ([`Self::unwritable_replies`]) once, whatever answers it. A caller that holds a reply its
     /// link had no room for holds what this names. The parts stay the caller's: they are lent to the
     /// writers, and none of them is copied here.
@@ -4054,7 +4162,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(all(feature = "transport-shm", feature = "codec-response"))]
         if sent == SentReply::Own {
             if let Some(sent) = self.send_reply_as_descriptor(parts) {
-                return Self::reply_went(sent);
+                return self.reply_went(sent);
             }
         }
         // The band, the express bit and the frame are of the one QoS the wire names.
@@ -4064,7 +4172,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let response = crate::query::QueryReply::from_parts(&reply.whole())
                 .into_response()
                 .map_err(|_| NotWritten)?;
-            return Self::reply_went(self.try_send_response(response));
+            return self.reply_went(self.try_send_response(response));
         }
         let writer = self.reply_writer(reply)?;
         #[cfg(feature = "transport-stats")]
@@ -4079,8 +4187,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // by the encode below too.
         let size = crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0));
         let sent = self.dispatch_answer(
-            DispatchStage::Fresh,
-            crate::transport_tx::OutboundMessage::reply(
+            DispatchStage::FRESH,
+            crate::transport_tx::OutboundMessage::own_reply(
                 qos,
                 true,
                 size,
@@ -4094,23 +4202,40 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let sent = sent.map(|_| ());
         #[cfg(feature = "transport-batching")]
         let sent = if qos.is_express() {
-            sent.and(self.flush_express(qos.priority()))
+            let lost = self.drain_express(qos.priority());
+            sent.and(self.answer_loss_as(crate::transport_tx::LossAnswer::Always, lost))
         } else {
             sent
         };
-        Self::reply_went(sent)
+        self.reply_went(sent)
     }
 
     /// Whether a reply `sent` so went, or `Err` where its codec refused its own bytes; any other
-    /// refusal is the link's. Where every send ends in its call, one its link did not take is on no
-    /// wire and kept by no one, so its queryable is answered the failure, as zenoh-pico's is
-    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`). Elsewhere
-    /// its caller reads the link's refusal and holds the reply for it
-    /// ([`Self::take_room_refused`]).
-    fn reply_went(sent: Result<(), SendWireError>) -> Result<bool, NotWritten> {
+    /// refusal is the link's: the reply is on no wire and kept by no one, so its queryable is
+    /// answered the failure, as zenoh-pico's is
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`), but for one
+    /// refused for want of room alone, which its caller reads as the link's
+    /// ([`Self::take_room_refused`]) and holds or sends again.
+    fn reply_went(&self, sent: Result<(), SendWireError>) -> Result<bool, NotWritten> {
         match sent {
+            Ok(()) => Ok(true),
             Err(SendWireError::Codec(_)) => Err(NotWritten),
-            sent => Ok(!R::SENDS_END_IN_CALL || sent.is_ok()),
+            Err(_) => Ok(self.owner_comes_back()),
+        }
+    }
+
+    /// Whether the send just refused is its owner's to make again: refused for want of room, which
+    /// the owner has yet to read ([`Self::take_room_refused`]). Never where every send ends in its
+    /// call.
+    fn owner_comes_back(&self) -> bool {
+        #[cfg(feature = "alloc")]
+        {
+            !R::SENDS_END_IN_CALL
+                && crate::runtime_cell::FlagCell::load(&self.room_refused, Ordering::Relaxed)
+        }
+        #[cfg(not(feature = "alloc"))]
+        {
+            false
         }
     }
 }
@@ -5219,26 +5344,6 @@ impl Receipt for TurnTime {
 }
 
 impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
-    /// Whether `stage` is a send whose wait was spent with nothing held (`DispatchStage::Spent`)
-    /// or a group's (`DispatchStage::OfGroup`), each made once for its message; none is in a build
-    /// without the heap, which has no probe stage.
-    #[cfg(all(feature = "transport-stats", wz_data_send))]
-    const fn spent_stage(stage: DispatchStage) -> bool {
-        #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-        if matches!(stage, DispatchStage::OfGroup { .. }) {
-            return true;
-        }
-        #[cfg(feature = "alloc")]
-        {
-            matches!(stage, DispatchStage::Spent)
-        }
-        #[cfg(not(feature = "alloc"))]
-        {
-            let _ = stage;
-            false
-        }
-    }
-
     /// Let the frames this session's link is handed from now on take the slot it keeps for the
     /// frames its peer waits on, or stop letting them, and answer whether they were let before
     /// ([`BoxedLinkDriver::tx_reserve`]): what the
@@ -6003,7 +6108,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // none: a congestion close or a lost link surfaces through the
         // session's own machinery.
         let _ = self.dispatch_network_message_at(
-            DispatchStage::Scheduled,
+            DispatchStage::SCHEDULED,
             crate::transport_tx::OutboundMessage {
                 outbound: crate::transport_tx::Outbound {
                     conduit: Conduit::new(priority, reliable),
@@ -6011,7 +6116,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     size: body.len(),
                 },
                 count,
-                told: false,
+                told: crate::transport_tx::LossAnswer::Untold,
                 body: crate::tx_buf::WireWriter::new(&crate::tx_buf::kept_body(&body)),
             },
         );
@@ -6099,15 +6204,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         sends.after_queued(
             |deferred| self.send_deferred(deferred),
-            || {
-                self.dispatch_network_message_in(
-                    DispatchPass {
-                        stage: DispatchStage::Fresh,
-                        own: false,
-                    },
-                    message,
-                )
-            },
+            || self.dispatch_network_message_in(DispatchStage::LET_THROUGH, message),
         )
     }
 
@@ -6137,10 +6234,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             body,
         } = deferred;
         let _ = self.dispatch_network_message_in(
-            DispatchPass {
-                stage: DispatchStage::Fresh,
-                own: false,
-            },
+            DispatchStage::LET_THROUGH,
             &crate::transport_tx::OutboundMessage {
                 outbound: crate::transport_tx::Outbound {
                     conduit,
@@ -6148,7 +6242,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     size: body.len(),
                 },
                 count,
-                told: false,
+                told: crate::transport_tx::LossAnswer::Untold,
                 body: crate::tx_buf::WireWriter::new(&crate::tx_buf::kept_body(&body)),
             },
         );
@@ -6258,9 +6352,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // for its answer settles it.
             #[cfg(wz_ring_place)]
             crate::transport_tx::Lend::Dropped => Ok(()),
-            crate::transport_tx::Lend::NoSlot | crate::transport_tx::Lend::Refused(_) => {
-                Err(self.tx.refuse(crate::link::LinkDropCause::NoTxSlot))
-            }
+            crate::transport_tx::Lend::Refused => Err(crate::link::LinkDropCause::NoTxSlot),
         }
     }
 
@@ -11854,7 +11946,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// [`Self::dispatch_network_message_in`] for a send at `stage`, a send of the caller's own
-    /// (`Fresh`) the one that may be deferred and asks for room as the session's owner named
+    /// (`FRESH`) the one that may be deferred and asks for room as the session's owner named
     /// (`Self::dispatch_asked`).
     #[cfg(wz_data_send)]
     #[inline(always)]
@@ -11879,13 +11971,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if !R::SENDS_END_IN_CALL {
             return self.dispatch_asked(stage, message);
         }
-        let own = stage == DispatchStage::Fresh;
-        self.dispatch_network_message_in(DispatchPass { stage, own }, message)
+        self.dispatch_network_message_in(stage, message)
     }
 
     /// Every send of a network message at `stage` but a Push's, for the sender that names no way
     /// to ask for room of its own; a Push's one body ([`Self::send_put`]) enters the chokepoint
-    /// itself, asking the same way ([`Self::asked_pass`]).
+    /// itself, asking the same way ([`Self::asked_stage`]).
     ///
     /// A send of the caller's own on a session whose owner named another way than
     /// [`RoomAsk::Waits`] is made as that way asks. A typed sender answers `Ok` for a message
@@ -11901,36 +11992,35 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         stage: DispatchStage,
         message: &crate::transport_tx::OutboundMessage<'_>,
     ) -> Result<Dispatched, SendWireError> {
-        let (pass, asked) = self.asked_pass(stage, true);
-        match self.dispatch_network_message_in(pass, message) {
+        let (made, asked) = self.asked_stage(stage, true);
+        match self.dispatch_network_message_in(made, message) {
             Ok(Dispatched::NoRoom) if asked != RoomAsk::Waits => Err(self.refused_for_room()),
             #[cfg(feature = "transport-fragmentation")]
             Ok(Dispatched::Chain) if asked != RoomAsk::Waits => {
-                self.dispatch_network_message_in(self.asked_pass(stage, false).0, message)
+                self.dispatch_network_message_in(stage, message)
             }
             sent => sent,
         }
     }
 
-    /// The pass a send at `stage` is dispatched in, and the way it asked for room: a send of the
+    /// The stage a send at `stage` is made at, and the way it asked for room: a send of the
     /// caller's own, where `owner_asks`, as the session's owner named ([`Self::room_ask`]), and
     /// every other send as one that waits. A send asked another way than [`RoomAsk::Waits`] is a
     /// probe or a send whose wait was spent, and is never deferred.
     #[cfg(all(wz_data_send, feature = "alloc"))]
     #[inline(always)]
-    fn asked_pass(&self, stage: DispatchStage, owner_asks: bool) -> (DispatchPass, RoomAsk) {
-        let own = stage == DispatchStage::Fresh;
-        let asked = if own && owner_asks {
+    fn asked_stage(&self, stage: DispatchStage, owner_asks: bool) -> (DispatchStage, RoomAsk) {
+        let asked = if stage.is_own() && owner_asks {
             self.room_ask()
         } else {
             RoomAsk::Waits
         };
         let stage = match asked {
-            RoomAsk::Waits => return (DispatchPass { stage, own }, asked),
-            RoomAsk::Tries => DispatchStage::Probe,
-            RoomAsk::Spent => DispatchStage::Spent,
+            RoomAsk::Waits => stage,
+            RoomAsk::Tries => DispatchStage::PROBE,
+            RoomAsk::Spent => DispatchStage::SPENT,
         };
-        (DispatchPass { stage, own: false }, asked)
+        (stage, asked)
     }
 
     /// A send asked another way than [`RoomAsk::Waits`] that found no room, still unsent: the
@@ -11972,9 +12062,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `dispatch_*` typed wrapper (push / response / response-final /
     /// request / declare / interest) lands here.
     ///
-    /// Every sender names its [`DispatchStage`]: a send of its own is `Fresh`
-    /// (only a `Probe` can end in [`Dispatched::NoRoom`]), and a block-first
-    /// message's background push re-enters here as `Scheduled`
+    /// Every sender names its [`DispatchStage`]: a send of its own is `FRESH`
+    /// (only a `PROBE` can end in [`Dispatched::NoRoom`]), and a block-first
+    /// message's background push re-enters here as `SCHEDULED`
     /// (`Self::run_block_first_job`), which is neither observed again nor
     /// scheduled again; a lend-only build schedules none.
     #[cfg(wz_data_send)]
@@ -11986,39 +12076,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     // rule of `stack_call_contracts.json` that claims its site.
     fn dispatch_network_message_in(
         &self,
-        pass: DispatchPass,
+        stage: DispatchStage,
         message: &crate::transport_tx::OutboundMessage<'_>,
     ) -> Result<Dispatched, SendWireError> {
-        let DispatchPass { stage, own } = pass;
-        // A group's message, `Some(waits)`, is read off the stage it came with
-        // (`DispatchStage::OfGroup`): its frame is the group's to give up for room, no room it
-        // lacks closes the group, and one sent at once is its sender's to count.
-        #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-        let group = match stage {
-            DispatchStage::OfGroup { waits } => Some(waits),
-            // Counted on the link where it finds no room, as one that waits.
-            #[cfg(wz_group_promises)]
-            DispatchStage::OfGroupUnder(..) | DispatchStage::OfGroupOver => Some(true),
-            _ => None,
-        };
-        // Observed with the first send of its message.
-        #[cfg(all(feature = "transport-stats", wz_group_promises))]
-        let observed = stage == DispatchStage::OfGroupOver;
-        #[cfg(all(feature = "transport-stats", not(wz_group_promises)))]
-        let observed = false;
-        #[cfg(wz_group_promises)]
-        let stage = stage.past_group();
-        #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-        let of_group = group.is_some();
-        // A send that ends in its call waits for its room there, so it asks one way, a group's
-        // too, as zenoh-pico's group send waits in its socket's write
-        // (`vendor/zenoh-pico/src/link/link.c` @
-        // `size_t wb = link->_write_f(link, bs.start, n, socket);`).
-        let stage = if R::SENDS_END_IN_CALL {
-            DispatchStage::Fresh
-        } else {
-            stage
-        };
+        let stage = stage.made::<R>();
         let crate::transport_tx::OutboundMessage {
             outbound:
                 crate::transport_tx::Outbound {
@@ -12042,11 +12103,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // send that passed here already (a block-first job, a send under room its sender
         // reserved) or is a probe, which waits for nothing.
         #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
-        if own && self.deferred_sends.engaged() {
+        if stage.is_own() && self.deferred_sends.engaged() {
             return self.dispatch_deferrable(message);
         }
-        #[cfg(not(all(feature = "alloc", not(feature = "tx-lend-only"))))]
-        let _ = own;
         let Conduit {
             priority, reliable, ..
         } = conduit;
@@ -12071,36 +12130,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // heap and is not the lend-only profile's.
         #[cfg(not(all(feature = "alloc", not(feature = "tx-lend-only"))))]
         let _ = message_priority;
-        // Read only by the stats counters and by the block-first schedule: neither exists in this
-        // build.
-        #[cfg(not(any(
-            all(feature = "alloc", not(feature = "tx-lend-only")),
-            feature = "transport-stats"
-        )))]
-        let _ = stage;
-        // A send under room its sender already holds: only a Push is sent that way, and only a
-        // build with a heap has a permit to hold.
-        #[cfg(all(feature = "alloc", feature = "codec-push"))]
-        let reserved = matches!(
-            stage,
-            DispatchStage::Reserved | DispatchStage::ReservedChain
-        );
-        #[cfg(not(all(feature = "alloc", feature = "codec-push")))]
-        let reserved = false;
-        // A sender that comes back for what its link had no room for: never its expiry here, and
-        // asking as a probe does once the room it was promised is spent.
-        #[cfg(wz_chain_to_end)]
-        let to_end = match stage {
-            DispatchStage::ToEnd(held) => Some(held),
-            _ => None,
-        };
-        #[cfg(wz_chain_to_end)]
-        let reserved = reserved || matches!(to_end, Some(HeldRoom::First | HeldRoom::Whole));
-        // The sender holds the room of every frame, the chain's included.
-        #[cfg(all(feature = "alloc", feature = "codec-push"))]
-        let covered = stage == DispatchStage::ReservedChain;
-        #[cfg(not(all(feature = "alloc", feature = "codec-push")))]
-        let covered = false;
+        // A send under room its sender already holds, the message's first frame's at least: only a
+        // Push is sent that way, and only a build with a heap has a permit to hold.
+        let reserved = stage.holds_room();
         // Read by the session's `droppable` policy as a group's send reads it, where the session
         // drops for room (`Self::set_drops_for_room`).
         let droppable = crate::transport_tx::Outbound {
@@ -12130,7 +12162,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // A send whose wait was spent is the caller's own; a probe is observed once it is pushed
         // (`count_pushed`), since one that finds no room is the caller's to send again.
         #[cfg(feature = "transport-stats")]
-        if !observed && (stage == DispatchStage::Fresh || reserved || Self::spent_stage(stage)) {
+        if stage.counts() {
             self.observe_payload(
                 crate::stats_registry::StatsDirection::Tx,
                 priority,
@@ -12168,15 +12200,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         } else {
             let open = self.sends_open();
             if open && self.sends_held() && !reserved && !self.goes_on_with_a_chain() {
-                // The senders the arm below for no room hands their message back to.
-                #[cfg(feature = "alloc")]
-                let again = stage == DispatchStage::Probe;
-                #[cfg(wz_chain_to_end)]
-                let again = again || to_end.is_some();
-                #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-                let again = again || group == Some(false);
                 return self.answer_held_back(
-                    #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
+                    #[cfg(feature = "alloc")]
                     stage,
                     message,
                     #[cfg(any(
@@ -12185,10 +12210,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         feature = "link-loss-count"
                     ))]
                     priority,
-                    #[cfg(feature = "alloc")]
-                    again,
-                    #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-                    of_group,
                     droppable,
                 );
             }
@@ -12222,7 +12243,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // never both.
         let count_pushed = || {
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-            if stage == DispatchStage::Probe {
+            if stage == DispatchStage::PROBE {
                 self.observe_payload(
                     crate::stats_registry::StatsDirection::Tx,
                     priority,
@@ -12275,7 +12296,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         ))]
         let block_first = block_first && !lean;
         #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
-        if stage == DispatchStage::Fresh
+        if stage.schedules()
             && block_first
             && self.schedule_block_first(
                 message_priority,
@@ -12332,58 +12353,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // R2926 — held as ONE deadline for the message ([`PushDeadline`]):
         // this first ask spends from it, and a fragment chain spends the rest.
         #[cfg(feature = "alloc")]
-        let probing = stage == DispatchStage::Probe;
-        #[cfg(wz_chain_to_end)]
-        let probing = probing || to_end == Some(HeldRoom::Spent);
+        let probing = stage.probes();
         // Made once, where the push first has something to wait for, on the conduit's lock: a message
-        // that joins the frame open for it waits for nothing, and its sender reads no lease. What it
-        // reads of the session is read off words, with no lock taken under the conduit's.
-        let make = move || {
-            let deadline = if covered {
-                PushDeadline::covered(droppable, &self.params.tx_queue)
-            } else {
-                PushDeadline::new(droppable, &self.params.tx_queue)
-            };
-            // Named in one place for every way of asking: only a probe keeps a chain by the name and
-            // only a spent send cuts another's by it, and a send that waits goes on with its own.
-            #[cfg(feature = "alloc")]
-            let deadline = if probing {
-                PushDeadline::probe(droppable, &self.params.tx_queue)
-            } else if stage == DispatchStage::Spent {
-                PushDeadline::spent(droppable, &self.params.tx_queue)
-            } else {
-                deadline
-            };
-            // A message that may not be dropped holds the link's KeepAlive behind its wait: its lease is
-            // read where it has a wait to make, so a probe reads none.
-            let deadline = if droppable {
-                deadline
-            } else {
-                deadline.within(|| self.lease_left_us())
-            };
-            #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-            let deadline = if stage == (DispatchStage::OfGroup { waits: false }) {
-                PushDeadline::spent(droppable, &self.params.tx_queue)
-            } else {
-                deadline
-            };
-            #[cfg(wz_chain_to_end)]
-            let deadline = match to_end {
-                Some(held) => PushDeadline::to_the_end(
-                    droppable,
-                    &self.params.tx_queue,
-                    held == HeldRoom::Whole,
-                ),
-                None => deadline,
-            };
-            #[cfg(feature = "tx-kept-chain")]
-            let deadline = if R::SENDS_END_IN_CALL {
-                deadline
-            } else {
-                deadline.of_sender(self.chain_sender())
-            };
-            deadline
-        };
+        // that joins the frame open for it, or opens one of a link that answers its room at once,
+        // waits for nothing, and its sender reads no lease.
+        let make = move || self.deadline_at(stage, droppable);
         // Room is asked where a frame opens (`TxRoute::push`), and, with a heap and the
         // held-conduit wait (`tx-held-wait`), while a droppable message waits for its conduit's
         // lock (`TxRoute::push`).
@@ -12492,7 +12466,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         use crate::tx_deadline::PushOutcome;
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
         let route = crate::transport_tx::TxRoute {
-            group: crate::transport_tx::RouteGroup::of_message(of_group),
+            group: crate::transport_tx::RouteGroup::of_message(stage.is_group()),
             ..route
         };
         let mut made = None;
@@ -12576,15 +12550,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // A lane held by another sender is a congestion drop, as no room is.
             Pushed::NotTaken | Pushed::Written(Ok(PushOutcome::Congested | PushOutcome::Held)) => {
                 #[cfg(feature = "alloc")]
-                if probing {
-                    return Ok(Dispatched::NoRoom);
-                }
-                #[cfg(wz_chain_to_end)]
-                if to_end.is_some() {
-                    return Ok(Dispatched::NoRoom);
-                }
-                #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-                if group == Some(false) {
+                if stage.comes_back() {
                     return Ok(Dispatched::NoRoom);
                 }
                 answer_no_room!(
@@ -12594,8 +12560,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     priority,
                     _count,
                     lane_held: held_dropped,
-                    of_group: of_group,
+                    of_group: stage.is_group(),
                     droppable: droppable,
+                    told: told,
                     messages: u64::from(conduit.rides.messages()),
                 )
             }
@@ -12603,17 +12570,27 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // probe's never is: it waited for nothing, and its cut chain is `Congested` above.
             Pushed::Written(Ok(PushOutcome::ChainExpired)) => {
                 #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-                if group == Some(false) {
-                    return Ok(Dispatched::NoRoom);
+                {
+                    // A sender back for its chain is told of its end, counted, below.
+                    #[cfg(wz_chain_to_end)]
+                    let for_chain = stage.has(DispatchStage::TO_END);
+                    #[cfg(not(wz_chain_to_end))]
+                    let for_chain = false;
+                    if stage.is_group() && stage.comes_back() && !for_chain {
+                        return Ok(Dispatched::NoRoom);
+                    }
                 }
                 #[cfg(feature = "transport-stats")]
                 self.count_congestion_drop(&route, wire_reliability, priority, _count.class());
                 #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-                if of_group {
+                if stage.is_group() {
                     return Ok(Dispatched::NoRoom);
                 }
                 if self.settle_blocking_expiry() == TxExpiry::Kept {
                     return Err(self.kept_expiry());
+                }
+                if told == crate::transport_tx::LossAnswer::Always {
+                    return Err(SendWireError::Expired);
                 }
                 #[cfg(feature = "link-loss-count")]
                 self.count_lost(
@@ -12657,7 +12634,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // failure, to a sender that waits for the answer.
             Pushed::Written(Ok(PushOutcome::Lost)) => {
                 count_pushed();
-                self.answer_loss(told)?;
+                self.answer_loss_as(told, true)?;
                 Ok(Dispatched::Sent)
             }
             // A typed refusal past the room check (the message's body)
@@ -12671,6 +12648,52 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 pushed.map(|_| Dispatched::Sent)
             }
         }
+    }
+
+    /// The deadline of a message sent at `stage`, its first ask's included, that may be dropped
+    /// where `droppable`: read off words of the session, with no lock taken under the conduit's.
+    /// Whichever way it asks, the sender that comes back for its message is named: only a probe
+    /// keeps a chain by the name and only a spent send cuts another's by it, and a send that waits
+    /// goes on with its own.
+    // Out of line: a push on a link that answers its room at once makes none.
+    #[cfg(wz_data_send)]
+    #[inline(never)]
+    fn deadline_at(&self, stage: DispatchStage, droppable: bool) -> PushDeadline {
+        let conf = &self.params.tx_queue;
+        let deadline = {
+            #[cfg(feature = "alloc")]
+            match () {
+                // It asks one way, which is this one (`DispatchStage::made`).
+                () if R::SENDS_END_IN_CALL => PushDeadline::new(droppable, conf),
+                #[cfg(wz_chain_to_end)]
+                () if stage.has(DispatchStage::TO_END) => {
+                    PushDeadline::to_the_end(droppable, conf, stage.has(DispatchStage::COVERS))
+                }
+                () if stage.probes() => PushDeadline::probe(droppable, conf),
+                () if stage.has(DispatchStage::WAITED) => PushDeadline::spent(droppable, conf),
+                () if stage.has(DispatchStage::COVERS) => PushDeadline::covered(droppable, conf),
+                () => PushDeadline::new(droppable, conf),
+            }
+            #[cfg(not(feature = "alloc"))]
+            {
+                let _ = stage;
+                PushDeadline::new(droppable, conf)
+            }
+        };
+        // A message that may not be dropped holds the link's KeepAlive behind its wait: its lease is
+        // read where it has a wait to make, so a probe reads none.
+        let deadline = if droppable {
+            deadline
+        } else {
+            deadline.within(|| self.lease_left_us())
+        };
+        #[cfg(feature = "tx-kept-chain")]
+        let deadline = if R::SENDS_END_IN_CALL {
+            deadline
+        } else {
+            deadline.of_sender(self.chain_sender())
+        };
+        deadline
     }
 
     /// R311jq — drain the open batch frames to the link, if any. Private
@@ -12738,16 +12761,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg_attr(feature = "transport-qos", inline(never))]
     #[cfg_attr(not(feature = "transport-qos"), inline(always))]
     fn flush_express(&self, priority: Priority) -> Result<(), SendWireError> {
+        self.answer_loss(self.drain_express(priority))
+    }
+
+    /// The drain of [`Self::flush_express`]: whether the link failed what left.
+    #[cfg(wz_express_drain)]
+    #[inline(always)]
+    fn drain_express(&self, priority: Priority) -> bool {
         // One conduit: the place sent the message's frame as it wrote it (`TxRoute::push`).
         #[cfg(not(feature = "transport-qos"))]
         {
             let _ = priority;
-            Ok(())
+            false
         }
         #[cfg(feature = "transport-qos")]
         {
             if !self.tx.conduits.may_hold_open() {
-                return Ok(());
+                return false;
             }
             let band = crate::transport_tx::TxConduits::<R>::conduit_index(
                 self.conduit_priority(priority),
@@ -12761,7 +12791,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 let before = route.send_batches_before(self.conduit_priority(priority), true);
                 let _ = self.settle_drained(before.lost);
             }
-            self.answer_loss(self.settle_drained(drained.lost))
+            self.settle_drained(drained.lost)
         }
     }
 
@@ -12783,7 +12813,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// a sender holding a conduit is a producer still adding, which is when the writer backs
     /// off. And a probe: a control message is a barrier for the data staged before it, so a
     /// probe that could not drain every conduit may not go ahead, and is told to come back (see
-    /// `DispatchStage::Probe`).
+    /// `DispatchStage::PROBE`).
     #[cfg(feature = "transport-batching")]
     fn try_flush_open_batch(&self) -> bool {
         self.flush_open(false).every
@@ -12930,7 +12960,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Send `message`, written from its parts and lent for the call, to the group this binding's
     /// link sends to, waiting for room as the message's class does, or not at all where `at_once`
-    /// (`DispatchStage::OfGroup`). A message that found no room is [`PushOutcome::Congested`]:
+    /// (`DispatchStage::of_group`). A message that found no room is [`PushOutcome::Congested`]:
     /// counted on the link where it waited, and its sender's to count or to offer again where
     /// `at_once`. An express message takes what its conduit and the more urgent ones hold open
     /// with it.
@@ -12943,11 +12973,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         at_once: bool,
     ) -> crate::tx_deadline::PushOutcome {
         use crate::tx_deadline::PushOutcome;
-        let pass = DispatchPass {
-            stage: DispatchStage::OfGroup { waits: !at_once },
-            own: false,
-        };
-        let sent = self.dispatch_network_message_in(pass, message);
+        let sent = self.dispatch_network_message_in(DispatchStage::of_group(!at_once), message);
         #[cfg(all(feature = "transport-batching", feature = "codec-push"))]
         let sent = match sent {
             Ok(Dispatched::Sent) if message.outbound.qos.is_express() => self
@@ -12978,6 +13004,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(not(wz_data_send))]
         let _ = lost;
         Ok(())
+    }
+
+    /// [`Self::answer_loss`], to a sender told of it as `told` says.
+    #[cfg(wz_data_send)]
+    fn answer_loss_as(
+        &self,
+        told: crate::transport_tx::LossAnswer,
+        lost: bool,
+    ) -> Result<(), SendWireError> {
+        use crate::transport_tx::LossAnswer;
+        match told {
+            LossAnswer::Untold => Ok(()),
+            LossAnswer::ByPolicy => self.answer_loss(lost),
+            LossAnswer::Always if lost => Err(SendWireError::TransportUnavailable),
+            LossAnswer::Always => Ok(()),
+        }
     }
 
     /// End the burst [`ResponseSink::begin_burst`] opened, where `opened`, and send what it
@@ -13349,7 +13391,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<(), SendWireError> {
         let class = self.outbound_push_class(&push);
         crate::owned_send::push(&push, priority, reliable, class, |message| {
-            self.dispatch_network_message_at(DispatchStage::Fresh, message)
+            self.dispatch_network_message_at(DispatchStage::FRESH, message)
         })
         .map(|_| ())
     }
@@ -13768,7 +13810,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // when it drops uncommitted, which is what a message that did not leave is owed.
             #[cfg(feature = "session-extshm")]
             let transaction = self.open_shm_tx_push(push, reliable, priority);
-            let ended = self.dispatch_push_at(DispatchStage::Probe, priority, push, reliable);
+            let ended = self.dispatch_push_at(DispatchStage::PROBE, priority, push, reliable);
             return match ended {
                 Ok(Dispatched::Sent) => {
                     #[cfg(feature = "transport-batching")]
@@ -13801,7 +13843,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // everything that needs them for as long as it waits.
         #[cfg(all(feature = "codec-linkstate", feature = "codec-push"))]
         if let crate::network_message::NetworkMessage::Oam(oam) = msg {
-            return match self.dispatch_oam_at(DispatchStage::Probe, oam, reliable) {
+            return match self.dispatch_oam_at(DispatchStage::PROBE, oam, reliable) {
                 Ok(Dispatched::Sent) => Ok(()),
                 Ok(Dispatched::NoRoom) => Err(Unsent::NoRoom),
                 #[cfg(feature = "transport-fragmentation")]
@@ -13826,7 +13868,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             )
         ))]
         if let crate::network_message::NetworkMessage::Declare(declare) = msg {
-            return match self.dispatch_declare_at(DispatchStage::Probe, declare, reliable) {
+            return match self.dispatch_declare_at(DispatchStage::PROBE, declare, reliable) {
                 Ok(Dispatched::Sent) => Ok(()),
                 Ok(Dispatched::NoRoom) => Err(Unsent::NoRoom),
                 #[cfg(feature = "transport-fragmentation")]
@@ -13839,7 +13881,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             all(feature = "codec-linkstate", feature = "codec-push")
         ))]
         if let crate::network_message::NetworkMessage::Interest(interest) = msg {
-            return match self.dispatch_interest_at(DispatchStage::Probe, interest, reliable) {
+            return match self.dispatch_interest_at(DispatchStage::PROBE, interest, reliable) {
                 Ok(Dispatched::Sent) => Ok(()),
                 Ok(Dispatched::NoRoom) => Err(Unsent::NoRoom),
                 #[cfg(feature = "transport-fragmentation")]
@@ -13855,7 +13897,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if let crate::network_message::NetworkMessage::Request(request) = msg {
             #[cfg(feature = "session-extshm")]
             let transaction = self.open_shm_tx(msg, reliable, priority);
-            let ended = self.dispatch_request_at(DispatchStage::Probe, request, reliable);
+            let ended = self.dispatch_request_at(DispatchStage::PROBE, request, reliable);
             #[cfg(feature = "session-extshm")]
             if let (Ok(Dispatched::Sent), Some(transaction)) = (&ended, transaction) {
                 transaction.commit();
@@ -13872,7 +13914,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if let crate::network_message::NetworkMessage::Response(response) = msg {
             #[cfg(feature = "session-extshm")]
             let transaction = self.open_shm_tx(msg, reliable, priority);
-            let ended = self.dispatch_response_at(DispatchStage::Probe, response, reliable);
+            let told = crate::transport_tx::LossAnswer::ByPolicy;
+            let ended = self.dispatch_response_at(DispatchStage::PROBE, response, reliable, told);
             #[cfg(feature = "session-extshm")]
             if let (Ok(Dispatched::Sent), Some(transaction)) = (&ended, transaction) {
                 transaction.commit();
@@ -13888,7 +13931,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "codec-response-final")]
         if let crate::network_message::NetworkMessage::ResponseFinal(response_final) = msg {
             return match self.dispatch_response_final_at(
-                DispatchStage::Probe,
+                DispatchStage::PROBE,
                 response_final,
                 reliable,
             ) {
@@ -13936,7 +13979,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(not(feature = "transport-stats"))]
         let class = crate::stats::NetworkStatsClass::unread();
         let ended = self.dispatch_network_message_at(
-            DispatchStage::Probe,
+            DispatchStage::PROBE,
             crate::transport_tx::OutboundMessage::publication(
                 priority,
                 reliable,
@@ -14038,7 +14081,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`Self::send_network_message_qos`] for a message whose sender already holds the room it
     /// needs: `room`, from [`Self::try_reserve_wire_room`] for this message's `reliable` and
     /// `priority`. A `Push` is sent without asking the link for room (the permit is the room, see
-    /// `DispatchStage::Reserved`), waits for its conduit's lock where a probe would give up, and is
+    /// `DispatchStage::RESERVED`), waits for its conduit's lock where a probe would give up, and is
     /// never a congestion drop for want of room.
     ///
     /// The permit is held until the frame has been handed over, express flush included, and
@@ -14060,7 +14103,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         room: crate::link::RoomPermit,
     ) -> Result<(), SendWireError> {
         self.send_reserved_at(
-            DispatchStage::Reserved,
+            DispatchStage::RESERVED,
             msg,
             reliable,
             express,
@@ -14069,8 +14112,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     }
 
-    /// The one body of the two reserved sends, at `stage`: [`DispatchStage::Reserved`] for room
-    /// that covers the first frame, [`DispatchStage::ReservedChain`] for room that covers the
+    /// The one body of the two reserved sends, at `stage`: [`DispatchStage::RESERVED`] for room
+    /// that covers the first frame, [`DispatchStage::RESERVED_CHAIN`] for room that covers the
     /// whole chain.
     #[cfg(feature = "codec-push")]
     #[cfg(feature = "alloc")]
@@ -14300,27 +14343,26 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
     fn promised_stage(&self, room: &FramesRoom) -> DispatchStage {
         #[cfg(wz_chain_to_end)]
-        let held = (self.chain_sender() != 0).then_some(match (&room.permit, room.whole) {
-            (None, _) => HeldRoom::Spent,
-            (Some(_), false) => HeldRoom::First,
-            (Some(_), true) => HeldRoom::Whole,
-        });
+        let stage = if self.chain_sender() == 0 {
+            DispatchStage::RESERVED_CHAIN
+        } else {
+            match (&room.permit, room.whole) {
+                (None, _) => DispatchStage::TO_END_SPENT,
+                (Some(_), false) => DispatchStage::TO_END_HELD,
+                (Some(_), true) => DispatchStage::TO_END_COVERED,
+            }
+        };
+        #[cfg(not(wz_chain_to_end))]
+        let stage = DispatchStage::RESERVED_CHAIN;
         #[cfg(wz_group_promises)]
-        match room.to {
-            PromisedTo::Peer => {}
-            #[cfg(wz_chain_to_end)]
-            PromisedTo::Group => return DispatchStage::OfGroupUnder(held),
-            #[cfg(not(wz_chain_to_end))]
-            PromisedTo::Group => return DispatchStage::OfGroupUnder(),
-            PromisedTo::GroupOver => return DispatchStage::OfGroupOver,
-        }
-        #[cfg(wz_chain_to_end)]
-        if let Some(held) = held {
-            return DispatchStage::ToEnd(held);
-        }
+        let stage = match room.to {
+            PromisedTo::Peer => stage,
+            PromisedTo::Group => stage.to_group(),
+            PromisedTo::GroupOver => DispatchStage::GROUP_OVER,
+        };
         #[cfg(not(any(wz_chain_to_end, wz_group_promises)))]
         let _ = room;
-        DispatchStage::ReservedChain
+        stage
     }
 
     /// Ask the link a message of `reliable` and `priority` leaves on, without waiting, to promise
@@ -14463,7 +14505,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         room: crate::link::RoomPermit,
     ) -> Result<(), SendWireError> {
         self.send_reserved_at(
-            DispatchStage::ReservedChain,
+            DispatchStage::RESERVED_CHAIN,
             msg,
             reliable,
             express,
@@ -14776,7 +14818,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             #[cfg(feature = "codec-response")]
             crate::network_message::NetworkMessage::Response(response) => {
                 let _ = express;
-                self.dispatch_response(*response, reliable)
+                let told = crate::transport_tx::LossAnswer::ByPolicy;
+                self.dispatch_response(*response, reliable, told)
             }
             #[cfg(feature = "codec-response-final")]
             crate::network_message::NetworkMessage::ResponseFinal(response_final) => {
@@ -14821,7 +14864,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         declare: crate::transport_profile::owned::DeclareOwned,
         reliable: bool,
     ) -> Result<(), SendWireError> {
-        self.dispatch_declare_at(DispatchStage::Fresh, &declare, reliable)
+        self.dispatch_declare_at(DispatchStage::FRESH, &declare, reliable)
             // Only a probe can end in `NoRoom`, and this is not one.
             .map(|_| ())
     }
@@ -14988,7 +15031,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(not(wz_key_beside))]
         let _ = beside;
-        let sent = self.dispatch_network_message_of(DispatchStage::Fresh, &message);
+        let sent = self.dispatch_network_message_of(DispatchStage::FRESH, &message);
         // A retraction's id is the session's to forget whatever the send came to, as the
         // retraction's own send (`Self::send_undeclare_kexpr`) forgets it.
         #[cfg(wz_key_beside)]
@@ -15074,7 +15117,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         oam: crate::transport_profile::owned::OamOwned,
         reliable: bool,
     ) -> Result<(), SendWireError> {
-        self.dispatch_oam_at(DispatchStage::Fresh, &oam, reliable)
+        self.dispatch_oam_at(DispatchStage::FRESH, &oam, reliable)
             // Only a probe can end in `NoRoom`, and this is not one.
             .map(|_| ())
     }
@@ -15119,7 +15162,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             Ok(())
         };
         self.dispatch_network_message_at(
-            DispatchStage::Fresh,
+            DispatchStage::FRESH,
             crate::transport_tx::OutboundMessage::oam(
                 oam.qos(),
                 reliable,
@@ -15138,7 +15181,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         request: crate::wire::RequestOwned,
         reliable: bool,
     ) -> Result<(), SendWireError> {
-        self.dispatch_request_at(DispatchStage::Fresh, &request, reliable)
+        self.dispatch_request_at(DispatchStage::FRESH, &request, reliable)
             // Only a probe can end in `NoRoom`, and this is not one.
             .map(|_| ())
     }
@@ -15180,15 +15223,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         response: crate::wire::ResponseOwned,
         reliable: bool,
+        told: crate::transport_tx::LossAnswer,
     ) -> Result<(), SendWireError> {
-        self.dispatch_response_at(DispatchStage::Fresh, &response, reliable)
+        self.dispatch_response_at(DispatchStage::FRESH, &response, reliable, told)
             // Only a probe can end in `NoRoom`, and this is not one.
             .map(|_| ())
     }
 
     /// [`Self::dispatch_response`] at a stage, borrowing the message so that a probe that finds
     /// no room leaves it whole with the caller (see `Self::try_send_network_message_qos`). The
-    /// express flush follows only a response that left.
+    /// express flush follows only a response that left. Its sender is told of its loss as `told`
+    /// says.
     #[cfg(feature = "codec-response")]
     #[cfg(feature = "alloc")]
     fn dispatch_response_at(
@@ -15196,6 +15241,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         stage: DispatchStage,
         response: &crate::wire::ResponseOwned,
         reliable: bool,
+        told: crate::transport_tx::LossAnswer,
     ) -> Result<Dispatched, SendWireError> {
         let class = self.outbound_response_class(response);
         // R2594 — the band and the express bit come off the Response ITSELF,
@@ -15211,13 +15257,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "transport-batching")]
         let qos = crate::declare_ext_qos::read_response_qos(response);
         let ended = crate::owned_send::response(response, reliable, class, |message| {
-            self.dispatch_answer(stage, message)
+            self.dispatch_answer(
+                stage,
+                crate::transport_tx::OutboundMessage { told, ..message },
+            )
         })?;
         // Express drains the open batch window, as the Push arm does for an
         // express publish; only after a response that left.
         #[cfg(feature = "transport-batching")]
         if qos.is_express() && ended == Dispatched::Sent {
-            self.flush_express(qos.priority())?;
+            self.answer_loss_as(told, self.drain_express(qos.priority()))?;
         }
         Ok(ended)
     }
@@ -15230,7 +15279,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         response_final: crate::transport_profile::owned::ResponseFinalOwned,
         reliable: bool,
     ) -> Result<(), SendWireError> {
-        self.dispatch_response_final_at(DispatchStage::Fresh, &response_final, reliable)
+        self.dispatch_response_final_at(DispatchStage::FRESH, &response_final, reliable)
             // Only a probe can end in `NoRoom`, and this is not one.
             .map(|_| ())
     }
@@ -15269,7 +15318,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         interest: crate::transport_profile::owned::InterestOwned,
         reliable: bool,
     ) -> Result<(), SendWireError> {
-        self.dispatch_interest_at(DispatchStage::Fresh, &interest, reliable)
+        self.dispatch_interest_at(DispatchStage::FRESH, &interest, reliable)
             // Only a probe can end in `NoRoom`, and this is not one.
             .map(|_| ())
     }
@@ -15789,9 +15838,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         ask: PutAsk,
     ) -> Result<Probed, SendWireError> {
         // The Push enters the chokepoint itself, asking for room as the session's owner named for
-        // a send of the caller's own (`Self::asked_pass`).
-        let (pass, asked) = self.asked_pass(ask.stage(), true);
-        let sent = self.dispatch_network_message_in(pass, message);
+        // a send of the caller's own (`Self::asked_stage`).
+        let (stage, asked) = self.asked_stage(ask.stage(), true);
+        let sent = self.dispatch_network_message_in(stage, message);
         // A send that ends in its call asked the one way there is, and is sent once.
         if R::SENDS_END_IN_CALL || matches!(sent, Ok(Dispatched::Sent)) {
             let left = sent?;
@@ -15854,7 +15903,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     // which waits for that stack as the queue profile says; only a pool with no
                     // slot is left the caller's.
                     (Ok(Dispatched::NoRoom), PutAsk::Asked(PushAsk::Try))
-                        if stage == DispatchStage::Probe && self.tx_slot_claimable() => {}
+                        if stage == DispatchStage::PROBE && self.tx_slot_claimable() => {}
                     // A session whose owner asks its sends to try answers the second send's want of
                     // room as a refusal, which is this call's `Probed::NoRoom`.
                     (Err(SendWireError::NoRoom), PutAsk::Asked(PushAsk::Try)) => {
@@ -15862,11 +15911,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     }
                     (left, _) => return left.map(Probed::of),
                 }
-                stage = DispatchStage::Fresh;
+                stage = DispatchStage::FRESH;
             }
-            let pass;
-            (pass, asked) = self.asked_pass(stage, !goes_round);
-            sent = self.dispatch_network_message_in(pass, message);
+            let made;
+            (made, asked) = self.asked_stage(stage, !goes_round);
+            sent = self.dispatch_network_message_in(made, message);
         }
     }
 
@@ -16073,7 +16122,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             #[cfg(not(feature = "transport-stats"))]
             let class = crate::stats::NetworkStatsClass::unread();
             self.dispatch_network_message_at(
-                DispatchStage::Fresh,
+                DispatchStage::FRESH,
                 // A Put built here carries no extension, so no `ext_qos`: the
                 // default QoS, which `read_push_qos` answers for the same message.
                 // The borrowed composition the multicast TX of a build with no
@@ -16399,7 +16448,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(all(feature = "codec-push", not(feature = "alloc")))]
         {
             self.dispatch_network_message_at(
-                DispatchStage::Fresh,
+                DispatchStage::FRESH,
                 crate::transport_tx::OutboundMessage::publication(
                     Priority::DEFAULT,
                     reliable,
@@ -17729,7 +17778,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[inline(never)]
     fn answer_held_back(
         &self,
-        #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))] stage: DispatchStage,
+        #[cfg(feature = "alloc")] stage: DispatchStage,
         message: &crate::transport_tx::OutboundMessage<'_>,
         #[cfg(any(
             all(feature = "alloc", not(feature = "tx-lend-only")),
@@ -17737,8 +17786,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             feature = "link-loss-count"
         ))]
         priority: Priority,
-        #[cfg(feature = "alloc")] again: bool,
-        #[cfg(all(feature = "session-multicast", feature = "alloc"))] of_group: bool,
         droppable: bool,
     ) -> Result<Dispatched, SendWireError> {
         let conduit = message.outbound.conduit;
@@ -17748,7 +17795,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let block_first = qos.congestion() == crate::qos::CongestionControl::BlockFirst;
             #[cfg(feature = "transport-lowlatency")]
             let block_first = block_first && !self.is_lowlatency();
-            if stage == DispatchStage::Fresh
+            if stage.schedules()
                 && block_first
                 && self.schedule_block_first(
                     conduit.priority,
@@ -17763,7 +17810,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             }
         }
         #[cfg(feature = "alloc")]
-        if again {
+        if stage.comes_back() {
             return Ok(Dispatched::NoRoom);
         }
         // What the send's own body counts lost of it.
@@ -17778,8 +17825,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             priority,
             message.count,
             lane_held: false,
-            of_group: of_group,
+            of_group: stage.is_group(),
             droppable: droppable,
+            told: message.told,
             messages: messages,
         )
     }
@@ -18955,7 +19003,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // zero and is refused by the encode below with its own error.
         let size = crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0));
         let ended = self.dispatch_network_message_at(
-            DispatchStage::Fresh,
+            DispatchStage::FRESH,
             crate::transport_tx::OutboundMessage::query(
                 qos,
                 true,
@@ -19080,7 +19128,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // A Final its link did not take has no caller to tell, as zenoh-pico's: its requester's
             // get waits out its timeout.
             let _ = self.dispatch_answer(
-                DispatchStage::Fresh,
+                DispatchStage::FRESH,
                 crate::transport_tx::OutboundMessage::response_final(
                     qos,
                     true,
@@ -19184,7 +19232,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let size = crate::transport_tx::size_hint(|| bytes.len());
         let sent = self
             .dispatch_answer(
-                DispatchStage::Fresh,
+                DispatchStage::FRESH,
                 crate::transport_tx::OutboundMessage::reply(
                     qos,
                     true,
@@ -19608,7 +19656,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // leaves, as every message that names one is, and given back when it did not leave.
         #[cfg(feature = "session-extshm")]
         let transaction = self.open_shm_tx_response(&response, /*reliable=*/ true);
-        let sent = self.dispatch_response(response, /*reliable=*/ true);
+        let told = crate::transport_tx::LossAnswer::Always;
+        let sent = self.dispatch_response(response, /*reliable=*/ true, told);
         #[cfg(feature = "session-extshm")]
         if let (Ok(()), Some(transaction)) = (&sent, transaction) {
             transaction.commit();

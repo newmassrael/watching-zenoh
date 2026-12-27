@@ -381,3 +381,26 @@ What is left, and whose it is:
 | the write owed above the link, in `batch_door` and the window | 1,093 / 1,568 at the probe `8e5a71833f` | `LNK-2` |
 | the place's claim and handing over (`RingLend`, `claimed`, the calls of `PushIo`) | 185 instructions a message, 570 B of api | this lane, after `LNK-2` (register row `SND-2`) |
 | the five forms of one value between a row and the place (section 5) | no gain measured | no step |
+
+## 11. TL-1: a send's stage is one word, and a wait is made where a link can wait
+
+A send passes one body (`dispatch_network_message_in`), told which pass it is on. The pass was an
+enumeration of up to ten cases beside a flag, and the body asked it nine questions by matching the
+cases again: whether it is observed, whether it probes, whether it holds its room, whether it is a
+group's. The session's deadline for the message was made in the same body, by a closure that matched
+them once more, and was handed down to the link by reference though a link that answers at once has
+no wait to spend. zenoh-pico passes two words, the reliability and the congestion control, and waits
+in its lock and its socket's write (`vendor/zenoh-pico/src/transport/common/tx.c` @
+`static z_result_t _z_transport_tx_send_n_msg_inner(`).
+
+| what | before | after |
+|---|---|---|
+| the stage | `DispatchStage` of up to ten cases, `HeldRoom`, `DispatchPass` | `DispatchStage(u16)`, a bit for each question asked of it |
+| a send that ends in its call | its stage replaced, the group's kept beside it | `DispatchStage::made`, once, where the body begins |
+| the deadline | a closure of the body, laid in it | `deadline_at`, out of line |
+| when the deadline is made | where a frame opens | where a frame opens on a link that may be waited for (`PlaceWire::waits_for_room`) |
+| the wait of a claim | `&mut PushDeadline` down to the lender, spent in three lenders | `RoomWait` down, the time waited back, spent in `claim_up_to` alone |
+
+What a send does is unchanged. The sizes are not measured yet. The split of the send into the half
+that hands over and the half that answers (TL-2) is built on this step, and so are the link's rare
+states as one word (S2W-2).

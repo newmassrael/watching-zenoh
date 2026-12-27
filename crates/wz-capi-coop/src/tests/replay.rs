@@ -1460,14 +1460,16 @@ fn changes_made_while_no_link_is_lent_fail_nothing_and_the_next_lap_tells_what_s
 }
 
 /// A query a callback keeps on one link, whose link is lost and dialled again, is answered on no
-/// link: its request id lives in the lost link's session, so its late reply and its Final are
-/// dropped and counted, where a put follows its face onto the new link. Turned red by an answer
-/// that follows the face to its new link, or a drop that is not counted.
+/// link: its request id lives in the lost link's session, so its late reply is refused to its
+/// program and its Final dropped, both counted, where a put follows its face onto the new link.
+/// Turned red by an answer that follows the face to its new link, a drop that is not counted, or a
+/// reply that went nowhere told as sent.
 #[cfg(all(feature = "std", feature = "queryable"))]
 #[test]
 fn a_query_kept_across_a_redial_is_answered_on_no_link() {
     use std::sync::{Arc, Mutex};
     use wz_capi_port::{QueryRow, QueryableSink};
+    use wz_session_core::query_sink::ReplyError;
 
     let first = Router::start(CatchAll::None);
     let port = first.port;
@@ -1518,7 +1520,11 @@ fn a_query_kept_across_a_redial_is_answered_on_no_link() {
         &(&wz_session_core::query_sink::AnswerParts::keyed("demo/stale/a", b"late")).into(),
         wz_session_core::query_sink::ReplyFrom::default(),
     );
-    assert_eq!(answered, Ok(()), "a kept query is answered, on no link");
+    assert_eq!(
+        answered,
+        Err(ReplyError::NoRoom),
+        "the late reply is told as one that went nowhere"
+    );
     engine.release_query(held);
     step_for(&engine, Duration::from_millis(200));
     assert!(

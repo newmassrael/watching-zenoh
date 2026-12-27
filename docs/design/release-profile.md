@@ -1,0 +1,154 @@
+# Release builds compiled by a recorded profile
+
+Status: step 1 of section 9 is built. Owner decision of 2026-12-26: a release build of the zenoh-pico C library, on
+Linux and on Windows, is compiled by a profile recorded from runs of the library. Steps and their state are in
+section 9.
+
+## 1. What is decided
+
+- **The profile alone.** The compiler is given the record (`-C profile-use`) and no option beside it. The
+  record says how often each branch is taken; the compiler lays the taken path out in a line, inlines where it
+  is hot and builds what never ran for size. Splitting a function's cold blocks into bodies of their own
+  (`-hot-cold-split`) was measured beside it and is not used: it took at most 1% more off the instruction
+  cache's misses and wrote 6 to 8 KB more of unwind tables. Splitting at the machine level exists for ELF
+  alone and is not used either, so both platforms are compiled alike.
+- **What it gives, on Linux x86-64** over the measured cells: instruction cache misses 25 to 27% fewer,
+  instructions 5 to 6% fewer, code 1 to 16 KB more, unwind tables about 30 KB more. Windows is not measured, and
+  a Windows release is compiled by a record only once a reading on Windows shows the gain (section 7).
+- **What stays as it is.** Every official reading is of a build with no record: the performance matrix, the
+  instruction ratchet, the four size images and the size budgets. A landing never waits for a record.
+
+## 2. The record
+
+One record for each library a release ships, by target and by threading arm (the features and limits of a
+build, `build_digest`): `deploy/profiles/<target>-<arm>.profdata` beside `<target>-<arm>.json`, its key. The
+record is the merged, indexed form `llvm-profdata` writes, of the `llvm-tools` the pinned toolchain carries.
+
+It is kept with the sources, not made at the build: counts depend on how the threads of a run interleaved, so
+two recordings differ, and a release that made its own would have bytes no one could make again. Kept, it is
+an input like a lock file: the same commit gives the same library (section 5).
+
+A record is of one target. A function's counts are matched by its name and a hash of its control flow, and
+cargo puts the target into the hash inside the name, so a record made on Linux names no function of a Windows
+library. Windows runs code Linux does not have, besides.
+
+## 3. The key, and what refuses
+
+The key says which library the record is of, by what the compiler read and by nothing else:
+
+| field | what it holds |
+|---|---|
+| `crates` | for each package of the library's graph with a directory in the tree, a digest of the files the library is compiled from; its generated sources with it |
+| `locked` | for each other package, its version and the lock file's checksum |
+| `toolchain` | the compiler's release, commit and LLVM version |
+| `target` | the triple |
+| `build` | the digest of the features, limits and policies (`build_digest`) |
+| `configs` | a digest of each cargo configuration the build names, and of the workspace's profile |
+| `scenes` | a digest of the list of scenes it was recorded from (section 4) |
+| `profdata` | the digest of the record itself |
+
+A commit is no part of it. The record is committed after the sources it is of, so a key that named its commit
+could never be that of the commit it lies in; and a landing that touches no file of the library leaves it
+standing.
+
+A release build computes the key of what it is about to compile and holds the record's to it before anything
+is compiled. A field that differs refuses the build with exit 2, and the refusal names each crate that moved,
+came or went, the compiler, the configuration, whatever it is; it ends with the command that records again.
+There is no word that ships a stale record. A build that is not a release takes no record and says so in its
+manifest (`compiled_by`), and the release check refuses that manifest, as it refuses a library laid out by no
+plan today.
+
+The compiler's own answer to a stale record is weaker and is not relied on: it warns of a function whose hash
+moved, drops its counts, and goes on.
+
+## 4. The scenes it is recorded from
+
+`deploy/profiles/scenes.toml` lists them: publish, receive, get and answer, declare and undeclare, open and
+close, liveliness, each over the transports of the release and at sizes and counts of its own. The list is
+not the measured cells, and is held apart from them by a check: a scene that names the operation, transport,
+size and peer count of a measured cell is refused by name. A reading over the cells is then of scenes the
+compiler was not shown. Of the gain, 94% stood on cells whose scenes were left out of the record, on one
+arm; that reading is made again whenever the scenes change.
+
+A path no scene runs, a refusal most of all, is compiled for size and is slower than before; what it answers
+is the same. The record is a weight on branches and never a fact the compiler may assume.
+
+## 5. The same input, the same bytes
+
+The library's bytes are of the commit: the sources, the lock file, the toolchain and the record are all in it.
+Three things hold that:
+
+- the record reaches the compiler by a path named by its content, as the layout plan does, so another record
+  is another build and the same one is not compiled again;
+- the packaging rule maps that path as every path of the build is mapped, and the check of shipped names reads
+  the library for it;
+- a release is built twice from clean directories and compared, as the DLL is now.
+
+## 6. How a record is made
+
+Two builds, one command:
+
+1. the library compiled as the release compiles it, with `-C profile-generate` in the record's place. Its
+   counters need the C runtime to write their file, so on Windows this link takes the C runtime the release
+   leaves out; counters are placed before the link, so the counts are those of the release's code. This library
+   is never packaged: the check for instrumentation refuses its sections already;
+2. each scene run against it, the counts merged, the key written, both files put under `deploy/profiles/`.
+
+The recording is of the toolchain's own instrumentation. Sampled profiles are not used: they need a counter
+the measuring hosts do not all lend, and read rare paths as absent.
+
+`core` and `alloc` arrive compiled: what is instantiated from them in our crates is recorded with our crates,
+and their own compiled bodies stay as they are, neither recorded nor read as cold.
+
+## 7. Windows
+
+The same record form, key, refusal and scenes. What differs, and has to be shown on Windows before a release
+there takes a record:
+
+- the instrumented link (6.1);
+- the order of the code. With a record the compiler puts functions into `.text$hot` and `.text$unlikely`, and
+  the linker orders names within such a group alone. The layout made from a Linux trace is held to the names it
+  places (`DLL_HELD_SHARE`); under a record the names are those of the target itself, so the order can come
+  from the record (every function with a count), and the Linux trace of a Windows library then goes. Resident
+  bytes are read before and after, and the layout that holds fewer is kept;
+- control flow guard, exports, imports, names: read from the DLL that ships, as now;
+- unwind tables are read by the system and stay. Their growth is read from the DLL.
+
+The reading that turns it on is of the shipped form, x64 and x86, over the Windows cells: instruction cache
+misses fewer with no cell's instructions more. Until then a Windows release takes no record, and its manifest
+says so.
+
+## 8. What the other judges read
+
+- **ABI and behaviour**: tests of a package run on the packaged library already. They run on the library
+  compiled by the record with no change.
+- **No panic, stack depth**: read on builds with no record, whose inlining differs. For the shipped library
+  the largest frames of the open and the receive paths are read beside those of the build with no record, and a
+  growth past the bound is refused.
+- **Size**: the images and budgets stay on the build with no record, so a landing's bytes are its own. The
+  shipped library's sections are written in its manifest.
+- **Microcontroller images** take no record. A record for one is refused by the build.
+
+## 9. Steps
+
+1. The key: computed from the library's graph, written, read, held; each field's refusal named
+   (`scripts/lib/library_profile.py`). The build takes a record by an option (`capi_library_build.py
+   --profile-record`), refused for any target but a GNU/Linux one. No release uses it yet.
+2. The scenes, their check against the cells, the recorder on Linux.
+3. Linux records of both arms; the release requires one, and its manifest says what it was compiled by; two
+   builds compared; the reading over the cells.
+4. Windows: the instrumented link, the recorder, the order from the record, the reading. Turned on where it
+   gains.
+5. The Linux trace a Windows library is laid out by is deleted where the record's order took its place.
+
+## 10. The four conditions, and the step that holds each
+
+| condition | held from | by what |
+|---|---|---|
+| The record is kept with the sources | step 1 for its form and key, step 3 for the records themselves | `deploy/profiles/<target>-<arm>.profdata` and `.json` are tracked files; the key names the record's own digest, so a record swapped alone is refused |
+| A stale record refuses the build | step 1 | the build computes the key of what it is about to compile and holds the record's to it before cargo runs: exit 2, each field and crate that moved by name, and the command that records again. No option ships a stale one. A release without any record is refused from step 3, on Linux |
+| The gain is read on scenes the record was not made from | step 2 for the separation, step 3 for the reading | `deploy/profiles/scenes.toml` is checked against the measured cells and a scene that is a cell is refused; the reading is over the cells |
+| Windows only after its own reading shows a gain | step 4 | until the reading is filed the build refuses a record for a Windows target, and the Windows manifest says it was compiled by none |
+
+The official table is counted as it is now, of builds with no record. What a build with a record reads is written
+beside it, in a column of its own that no verdict and no ratchet reads.

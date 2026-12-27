@@ -1,0 +1,18 @@
+title = "the first rows a session writes while it runs lie on pages the open wrote"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "8.22"
+status = "branch"
+branch = "ao-pages-1226"
+change = "I308bdbd6dd9d30f2c341c23d5b37a6e64d25d9b2"
+families = ["open-close"]
+cases = ["*"]
+owner = "ao-tail-1224"
+# A step of AO-one-place, of pages and not of bytes: no table grows and none is added. The first row
+# of a pending query and the first reply held meet on one page, a session's first prepared put lies
+# beside its first link's queue, and the process's first payload block beside the clocks' places.
+# Read off the page map of two joined sessions in the build of the host tests: the session that
+# listens holds 10 pages once each did its first work, and held 12; the one that dials holds 8 and
+# held 8. The process's own page is not read.
+estimate = [0, 0]
+deletes = ["the pages the first query, the first reply held and the first prepared put each took"]
+after = ["AO-step-lines"]

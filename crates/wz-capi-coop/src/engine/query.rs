@@ -328,8 +328,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ([`FinalHolds::raise`]), the reply lets go of the hold itself. One made under a keep alone
     /// is a turn of its own, under the keep its caller holds for the call, as a kept query's owned
     /// copy holds it until the last of its clones is let go of, so it takes no keep and the Final
-    /// cannot leave before it. A closed session answers nothing and refuses nothing;
-    /// [`ReplyError::NoQuery`] for a row no query of the session holds: one whose Final left, or a
+    /// cannot leave before it. A closed session answers nothing: [`ReplyError::NoRoom`], as a link
+    /// that is gone; [`ReplyError::NoQuery`] for a row no query of the session holds: one whose Final left, or a
     /// link generation or request id it never answered; [`ReplyError::NoRoom`] for one the program
     /// makes from inside a call into its own transport (`Session::is_in_program_call`).
     pub(crate) fn reply_query(
@@ -340,7 +340,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         from: ReplyFrom<'_>,
     ) -> Result<(), ReplyError> {
         if super::SessionApi::is_closed(self) {
-            return Ok(());
+            return Err(ReplyError::NoRoom);
         }
         // Refused, and not held as a reply its link has no room for is: a reply is written into
         // bytes by the link's own session, which is out on the send this one is made inside of.

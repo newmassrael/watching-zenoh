@@ -358,14 +358,15 @@ fn a_control_port_holds_the_reading_of_its_link() {
     let mut peer = TcpStream::connect(address).expect("the dial");
     let one = batch(&[7; 5000]);
     peer.write_all(&one).expect("a batch");
-    until("the first batch", || !adapter.take_inputs_due(0).is_empty());
+    // What arrives after a send at 0 is an input of the instant after it.
+    until("the first batch", || !adapter.take_inputs_due(1).is_empty());
     adapter.send("ac", &asks(Asked::Hold(true)), 0);
     fills(&mut peer, &one);
-    let held = adapter.take_inputs_due(0).len();
+    let held = adapter.take_inputs_due(1).len();
     assert!(held <= 1, "{held} batches of a held link");
     adapter.send("ac", &asks(Asked::Hold(false)), 0);
     until("the batches after the hold", || {
-        adapter.take_inputs_due(0).len() > 1
+        adapter.take_inputs_due(1).len() > 1
     });
     assert_eq!(faults.lock().unwrap().len(), 1, "no other fault");
 }

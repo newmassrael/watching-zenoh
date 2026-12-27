@@ -313,6 +313,11 @@ pub struct LiveAdapter {
     /// What the links saw and the run has not taken; behind a cell because the run asks for the
     /// next instant through a shared reference.
     held: RefCell<Vec<Arrival>>,
+    /// The earliest instant an input not taken yet can have: past that of the last send, however
+    /// little the clock moved between the two. The record of a run holds its inputs and its sends
+    /// apart, each with its instant alone, and a replay that found an answer at the instant of what
+    /// it answers would hand it to the run first.
+    inputs_from: Instant,
     slots: Vec<Slot>,
     faults: Faults,
     crossings: Crossings,
@@ -332,6 +337,7 @@ impl LiveAdapter {
             events,
             arrivals,
             held: RefCell::new(Vec::new()),
+            inputs_from: Instant::MIN,
             slots: Vec::new(),
             faults: Faults::default(),
             crossings: Crossings::default(),
@@ -796,7 +802,8 @@ impl LiveAdapter {
 }
 
 impl SystemAdapter for LiveAdapter {
-    fn send(&mut self, system_port: &str, crossing: &Crossing, _now: Instant) {
+    fn send(&mut self, system_port: &str, crossing: &Crossing, now: Instant) {
+        self.inputs_from = now.saturating_add(1);
         if self.environment.cancel.is_cancelled() {
             return;
         }
@@ -824,7 +831,10 @@ impl SystemAdapter for LiveAdapter {
             return None;
         }
         let earliest = self.held.borrow().iter().map(|arrival| arrival.at).min();
-        Some(earliest.map_or_else(|| self.environment.clock.now(), instant_of))
+        Some(match earliest {
+            Some(at) => instant_of(at).max(self.inputs_from),
+            None => self.environment.clock.now(),
+        })
     }
 
     fn take_inputs_due(&mut self, now: Instant) -> Vec<(String, Crossing)> {
@@ -832,10 +842,11 @@ impl SystemAdapter for LiveAdapter {
         if self.environment.cancel.is_cancelled() {
             return Vec::new();
         }
+        let from = self.inputs_from;
         let held = self.held.get_mut();
         let (mut due, kept): (Vec<Arrival>, Vec<Arrival>) = held
             .drain(..)
-            .partition(|arrival| instant_of(arrival.at) <= now);
+            .partition(|arrival| instant_of(arrival.at).max(from) <= now);
         *held = kept;
         // A link's arrivals are in its order already; the stable sort puts the links' together.
         due.sort_by_key(|arrival| arrival.at);
@@ -1381,6 +1392,34 @@ mod tests {
             }
         }
         panic!("no input within {WAIT:?}");
+    }
+
+    #[test]
+    fn an_answer_on_a_clock_that_stands_still_comes_after_what_it_answers() {
+        let clock = SetClock::default();
+        clock.0.store(7_000, Ordering::SeqCst);
+        let listener = listener();
+        let address = listener.local_addr().unwrap();
+        let mut adapter = LiveAdapter::new(on(clock));
+        adapter
+            .link("link", LinkEnd::Accept(listener), BATCH, None)
+            .expect("the link");
+        let mut peer = TcpStream::connect(address).expect("the implementation dials");
+        let mut answered = |adapter: &mut LiveAdapter, at: Instant| {
+            peer.write_all(&batch(&[1])).expect("a batch");
+            for _ in 0..WAIT.as_millis() / TICK.as_millis() {
+                assert!(adapter.take_inputs_due(at - 1).is_empty());
+                if adapter.next_input() == Some(at) && !adapter.take_inputs_due(at).is_empty() {
+                    return;
+                }
+            }
+            panic!("no input at {at} within {WAIT:?}");
+        };
+        answered(&mut adapter, 7_000);
+        adapter.send("link", &octets(BATCH, &batch(&[2])), 7_000);
+        answered(&mut adapter, 7_001);
+        adapter.send("link", &octets(BATCH, &batch(&[3])), 7_001);
+        answered(&mut adapter, 7_002);
     }
 
     #[test]
