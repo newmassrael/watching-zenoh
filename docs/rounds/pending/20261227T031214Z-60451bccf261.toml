@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Each group of the table's cells is judged by a test of its own: a list of functions handed to the one body that builds, runs and judges the cell program. A red names its group, and the groups run beside each other.
+'''
+changes = '''
+- crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs: run_both_arms takes the functions, functions_hold_their_rows is the body of the test that was there, and CONTROL runs in every program.
+'''
+verification = '''
+- The named-functions cell test ran on the tip, 1 passed; 14 static gates and four wz-verify gates exit 0. Clippy of wz-integration-tests was not judged: it stopped on wz-session-core/src/row_pool.rs, which main holds. No crate source changed, so no size run was made.
+'''
+carry = '''
+- None.
+'''
