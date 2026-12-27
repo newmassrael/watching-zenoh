@@ -4226,7 +4226,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     !pass.first
                         && self.passes_over(at, pass.again, || group.keeps_chain_for(sender))
                 }
-                Err(without) => *without == Ok(LegRoom::NoRoom),
+                Err(without) => {
+                    // What the group's row had none for stands in no line of a face.
+                    #[cfg(wz_behind_waiters)]
+                    if let Some(again) = pass.again {
+                        again.tried_a_face(false);
+                    }
+                    *without == Ok(LegRoom::NoRoom)
+                }
             };
             if waits {
                 rest.insert(at);

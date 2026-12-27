@@ -1,0 +1,12 @@
+title = "a passed Interest is read by a body of its own"
+design = "docs/size/steps/decl-receive.md"
+section = "56"
+status = "branch"
+branch = "drx-passed-read-1228"
+change = "Ia38bbc36b9e5dd54e353b9db98399b2926263000"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-62"]
+estimate = [-128, 420]
+deletes = ["LentView::passed and the question in every kind's read","the view a passed Interest was read into"]

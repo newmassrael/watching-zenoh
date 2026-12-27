@@ -81,7 +81,8 @@ before submission: nothing of them has to wait for the integrator.
      interface (`capi_pico_differential.py --added`, gate `pico-diff`); the size
      steps whose change the item carries and files nowhere (`size_register_gate.py --unfiled`, gate
      `size`); whether a script of the item writes an object no ref names outside a scope of its
-     own (`git_tree.py --check`, gate `scopes`); whether each recorded test it takes away has the row that
+     own (`git_tree.py --check`, gate `scopes`); whether a commit of the item writes main's older text
+     back without naming the landing it takes back (`stale_base_gate.py --range`, gate `stale`); whether each recorded test it takes away has the row that
      says why (`test_sets.py --check --range`, gate `drops`); and what the item puts into the tree that the gates
      the commit hook asks refuse (`wz-verify change`, gate `change`); and whether each derive of the landing
      that builds nothing, and reads what the item changes, takes the merge (`derive_rehearsal.py --range`,
@@ -330,6 +331,9 @@ class TipGate(NamedTuple):
 #: the two files it holds to each other.
 LANES_READS = (":(glob)**/Cargo.toml", ":(glob)**/Cargo.lock", "scripts/lib/lanes.toml", "scripts/run-ci.sh")
 
+#: What names the descriptor `--check` says to what refuses the item (`Report.refusers`), for the record land.sh keeps.
+REFUSED_FD = "WZ_LAND_REFUSED_FD"
+
 #: The gates the hook does not run. Nothing asks them again before the landing: the lanes do after it, or none.
 TIP_GATES = (
     # a test the item adds behind a feature no leg builds, and a leg of its own that
@@ -411,6 +415,11 @@ TIP_GATES = (
     # (git_tree.py's scope rule), where it stays a loose object of the shared clone until gc.
     TipGate("scopes", "scripts/lib/git_tree.py", ("python3", "-I", "-B", "scripts/lib/git_tree.py", "--check", "{head}"),
             reads=("scripts", ".githooks")),
+    # a commit of the item made on main from the files of an older main (stale_base_gate.py), which takes back
+    # what landed between. No merge is made, so nothing conflicts, and what it takes back built before, so
+    # nothing after the landing says so either.
+    TipGate("stale", "scripts/lib/stale_base_gate.py",
+            ("python3", "-I", "-B", "scripts/lib/stale_base_gate.py", "--range", "{base}..{head}")),
     # a recorded test whose fn the item takes away with no row that says why
     # (test_sets.py, "drops"). The commit hook asks each commit, and is not asked of a merge or of a commit
     # made where no hook runs; the lane that ran the test is red after the landing.
@@ -585,6 +594,12 @@ class Report:
     def refused(self) -> bool:
         return bool(self.main or self.queue or self.rounds or self.bare() or self.beside or self.gates
                     or self.unread or self.sized)
+
+    def refusers(self) -> list[str]:
+        """What keeps the item from being submitted, each by a name of one word: a gate's, or the judgment's own."""
+        own = {"main": self.main, "queue": self.queue, "round": self.rounds, "nothing-of-its-own": self.bare(), "ledger-only": self.beside,
+               "declaration": self.unread, "size-register": self.sized, "not-judged": self.unknown}
+        return [f"gate:{gate.name}" for gate, _ in self.gates] + [name for name, held in own.items() if held]
 
     def lines(self) -> list[str]:
         out = [f"land preflight: {self.head[:12]} onto {self.name} {self.base[:12]}"]
@@ -1688,13 +1703,13 @@ def moved_line(red: KnownRed) -> str:
 def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: bool = False,
               head: str = "HEAD", base: str = BASE, gates: tuple[TipGate, ...] | None = None,
               reader: str | None = None, clock: Callable[[], float] = still, left: tuple[str, ...] = (),
-              within: float = ENDS_SECS, alone: bool = False) -> int:
+              within: float = ENDS_SECS, alone: bool = False, tells: Callable[[list[str]], None] = lambda names: None) -> int:
     """`--check`, or, `alone`, `--tip`: the same judgment of the item and main as the clone holds it, by the same
     gates, with nothing asked of the queue or the remote. Neither has anything made: a gate without its binary is said to
     be left to the item's turn, and so is what a generator of the landing writes of the item.
 
     `gates` are `TIP_GATES` where none are given: named here and by no default, which whoever imports this module
-    reads, and with it each path a gate judges by (lane_digest.py)."""
+    reads, and with it each path a gate judges by (lane_digest.py). `tells` is given `Report.refusers`."""
     gates = TIP_GATES if gates is None else gates
     stages = Stages(clock)
     notes: list[str] = []
@@ -1754,6 +1769,7 @@ def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: 
             if started is not None:
                 started.end()
     report.notes += notes
+    tells(report.refusers())
     print(stages.line())
     stream = sys.stderr if report.refused() or report.unknown else sys.stdout
     for line in report.lines():
@@ -1790,7 +1806,7 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         # Of the modules it holds what land.sh runs and that imports: all of them, with the doors, are more than a passing
         # directory is given.
         runs = re.findall(r"scripts/lib/(\w+)\.py", (REPO_ROOT / "scripts/land.sh").read_text(encoding="utf-8"))
-        needed = import_closure(REPO_ROOT, sorted({*runs, "changed_gate_selftests", "tool_memory"}))[0]
+        needed = import_closure(REPO_ROOT, sorted({*runs, "changed_gate_selftests", "tool_memory", "validate_once"}))[0]
         shutil.copytree(REPO_ROOT / "scripts", root / "scripts", ignore=lambda at, names: [
             name for name in names if name == "__pycache__"
             or (Path(at).name == "lib" and name.endswith(".py") and name[:-3] not in needed)])
@@ -2029,13 +2045,23 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         rc, said, took, _ = land(red_arms, "--commit", red_arms, *told)
         expect("land.sh: an item that breaks an arm is refused beside a round", rc == 1 and took == []
                and "GATE arms" in said, (rc, said))
+
+        def step_kept() -> dict:
+            """The preflight of the call before, as land.sh keeps it."""
+            lines = (root / ".git/wz-land-steps.jsonl").read_text(encoding="utf-8").splitlines()
+            return next(row for row in map(json.loads, reversed(lines)) if row["step"] == "preflight")
+
+        # Red when the record of a refused item says that it was, and not by what.
+        row = step_kept()
+        expect("land.sh: what refused an item is kept by its name, with the machine's load",
+               row["by"] == ["gate:arms"] and row["rc"] == 1 and isinstance(row.get("load"), float) is Path("/proc/loadavg").exists(), row)
         git(root, "reset", "-q", "--hard", with_arms)
         blind_arms = fx.commit({"b.txt": "blind\n"})
         rc, said, took, after = land(blind_arms, "--commit", blind_arms, *told)
         # Red when an item whose arms did not answer is submitted with a line that says so.
         expect("land.sh: an item a gate could not judge is not submitted, and the gate is named",
-               rc == 1 and took == [] and after == blind_arms and "NOT JUDGED: gate arms could not judge it (rc 2)" in said,
-               (rc, said))
+               rc == 1 and took == [] and after == blind_arms and "NOT JUDGED: gate arms could not judge it (rc 2)" in said
+               and step_kept()["by"] == ["not-judged"], (rc, said, step_kept()))
         git(root, "branch", "-f", TARGET, start)
         git(root, "reset", "-q", "--hard", own)
         arms.write_text(real, encoding="utf-8")
@@ -2188,7 +2214,8 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         expect("land.sh: a folder moved by the round's commit submits nothing",
                rc == 1 and took == [] and "not on the commit named" in said, (rc, said))
         hook.unlink()
-        # The validator the hook of the round's commit runs, as .githooks/pre-commit ends in it.
+        # The validator the hook of the round's commit runs, as .githooks/pre-commit ends in it. The fixture holds no
+        # configuration whose reading is known, so it is asked of every commit.
         ran = tools / "validated"
         cli = tools / "mnemosyne-cli"
         cli.write_text(f'#!/bin/sh\nls docs/rounds/pending >>"{ran}"\necho "T1 orphan total=0"\n', encoding="utf-8")
@@ -2197,10 +2224,9 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         for program in (cli, hook):
             program.chmod(0o755)
         rc, said, took, after = land(own, "--commit", own, *told)
-        # Red when what is validated beside the preflight is not the state the commit makes.
-        expect("land.sh: the hook of the round's commit replays the pass made beside the preflight",
-               rc == 0 and took == [after] and "this state passed before" in said
-               and len(ran.read_text(encoding="utf-8").splitlines()) == 1, (rc, said))
+        # Red when the call validates what the hook of its commit is there to ask.
+        expect("land.sh: the hook of the round's commit alone asks the validator",
+               rc == 0 and took == [after] and len(ran.read_text(encoding="utf-8").splitlines()) == 1, (rc, said))
         cli.write_text(f'#!/bin/sh\necho failed >>"{ran}"\necho "a new orphan" >&2\nexit 1\n', encoding="utf-8")
         ran.unlink()
         rc, said, took, after = land(own, "--commit", own, *told)
@@ -2208,10 +2234,9 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         expect("land.sh: a commit its hook refuses leaves the folder as it was",
                after == own and not _text(root, "status", "--porcelain", "--", "docs", "deploy").strip()
                and "is taken back" in said, (_text(root, "status", "--porcelain"), said))
-        # Red when a validation that failed beside the preflight is not made again by the hook.
         expect("land.sh: a state that does not validate is refused by the hook, and not submitted",
                rc == 1 and took == [] and "a new orphan" in said
-               and len(ran.read_text(encoding="utf-8").splitlines()) == 2, (rc, said))
+               and len(ran.read_text(encoding="utf-8").splitlines()) == 1, (rc, said))
         cli.unlink()
         hook.unlink()
         git(root, "config", "core.hooksPath", "/dev/null")
@@ -3564,6 +3589,15 @@ def selftest() -> int:
     return 1 if failures else 0
 
 
+def refused_to(fd: str) -> Callable[[list[str]], None]:
+    """What writes the names it is given to the descriptor `fd`, one line; to nothing where none is named."""
+    def tells(names: list[str]) -> None:
+        if fd:
+            with open(int(fd), "w", encoding="utf-8") as out:
+                print(*names, file=out)
+    return tells
+
+
 def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
         # Its fixtures run whole scripts, which make their own temporaries.
@@ -3596,7 +3630,7 @@ def main(argv: list[str]) -> int:
             return cmd_ahead(Path.cwd(), bx, head, base)
         if not rest:
             return run_check(Path.cwd(), bx, new_round, ledger_only, head, base, reader=find_bx("bx-fleet"),
-                             clock=time.monotonic, left=tuple(left))
+                             clock=time.monotonic, left=tuple(left), tells=refused_to(os.environ.pop(REFUSED_FD, "")))
     if argv[:1] == ["--id-of"] and len(argv) in (2, 4) and argv[2:3] in ([], ["--bx"]):
         return cmd_id_of(Path.cwd(), argv[3] if len(argv) == 4 else find_bx(), argv[1])
     if argv[:1] == ["--declaration"] and len(argv) == 2:

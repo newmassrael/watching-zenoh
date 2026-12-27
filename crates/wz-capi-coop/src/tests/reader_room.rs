@@ -391,7 +391,6 @@ fn two_sessions_whose_readers_fill_each_others_links_are_each_refused_for_room()
 #[cfg(wz_behind_waiters)]
 #[test]
 fn a_callbacks_blocking_put_is_not_held_back_by_a_faces_line() {
-    use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -422,8 +421,6 @@ fn a_callbacks_blocking_put_is_not_held_back_by_a_faces_line() {
         });
         sim.rest(&publisher);
         let ahead = publisher.waits_in_line(0);
-        let passes = || publisher.takes.passed_behind.load(Ordering::SeqCst);
-        let before = passes();
         let app = {
             let behind = EngineHold::clone(&publisher);
             std::thread::spawn(move || {
@@ -431,10 +428,16 @@ fn a_callbacks_blocking_put_is_not_held_back_by_a_faces_line() {
             })
         };
         let bound = Instant::now() + Duration::from_secs(30);
-        // Its second pass follows its first wait, which counts it in the line.
-        while !app.is_finished() && passes() < before + 2 && Instant::now() < bound {
+        // Passed over on its one face, it sleeps for what is left of its wait and not for a look.
+        let sleep_us = || publisher.last_sleep_us();
+        while !app.is_finished() && sleep_us() <= 1_000_000 && Instant::now() < bound {
             std::thread::yield_now();
         }
+        assert!(
+            sleep_us() > 1_000_000,
+            "a send passed over sleeps until the line moves, not {} us",
+            sleep_us()
+        );
         assert_eq!(
             publisher.line_of(0),
             (1, 1, false),

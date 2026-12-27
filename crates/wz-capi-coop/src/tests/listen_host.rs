@@ -3494,7 +3494,7 @@ fn holding_place_beside<'s>(
     beside: impl FnOnce(),
 ) -> bool {
     until("every face to be told what the session holds", || {
-        listener.no_replay_under_way()
+        listener.declarations_synced()
     });
     let (held, holds) = std::sync::mpsc::channel();
     let (go, waits) = std::sync::mpsc::channel::<()>();
@@ -3525,7 +3525,7 @@ fn holding_an_ended_place_beside<'s>(
     beside: impl FnOnce(&dyn Fn()),
 ) -> bool {
     until("every face to be told what the session holds", || {
-        listener.no_replay_under_way()
+        listener.declarations_synced()
     });
     let look = super::ended_look::hold_the_ended_look(&listener.takes);
     end();
@@ -4043,8 +4043,7 @@ fn a_peers_get_whose_one_face_went_before_its_write_asks_nobody() {
 /// face's Final, long before its deadline; the get counts the other face's leg alone, ends once,
 /// and the refused face's peer is asked nothing. The CONTROL is both faces still up after. Turned
 /// red by a refused write left unreported (the get then stands until its deadline, past the wait),
-/// by a leg counted issued that its link refused, or, where the row counts its Finals and the build
-/// has groups, by the issue's own leg taken back of a get that asked no group (`asks_groups`).
+/// or by a leg counted issued that its link refused.
 // A plan's write, and the request's write after the take under each face's own place, are told
 // no refusal by the test's, so the face keeps its link; the send lock's write reads it as its
 // link's own, which ends the link where a refusal excludes.
