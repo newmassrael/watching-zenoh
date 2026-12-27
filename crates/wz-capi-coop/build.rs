@@ -109,7 +109,8 @@
 //! And of whether a face that comes up is ended with the `DeclareFinal` of the initial interest,
 //! as the cfg `wz_initial_final`: a build that answers Interests sends it (the core's answer to a
 //! link, or the engine's own to a group's member, `group`), and so does one that listens, as
-//! zenoh-pico's peer ends its push to a new peer with it.
+//! zenoh-pico's peer ends its push to a new peer with it. A build without the Declare (`declare`)
+//! has no Final to send.
 //! Whether the core keeps a peer's Interest to answer what is declared later (`interest-future`)
 //! is stated the same way, as the cfg `wz_interest_future`, from
 //! `DEP_WZ_SESSION_CORE_INTEREST_FUTURE`: the engine reconciles a face's kept Interests with what
@@ -910,8 +911,16 @@ fn main() {
     if interest_answer {
         println!("cargo:rustc-cfg=wz_interest_answer");
     }
+    // A verdict of the dispatch counts what the peers of the other faces declared: where the build
+    // reads a Declare and holds a face beside the dial role's.
+    println!("cargo:rustc-check-cfg=cfg(wz_counts_others)");
+    if set("CARGO_FEATURE_DECLARE") && (set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP")) {
+        println!("cargo:rustc-cfg=wz_counts_others");
+    }
     println!("cargo:rustc-check-cfg=cfg(wz_initial_final)");
-    if interest_answer || set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP") {
+    if set("CARGO_FEATURE_DECLARE")
+        && (interest_answer || set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP"))
+    {
         println!("cargo:rustc-cfg=wz_initial_final");
     }
     // Each change of the declarations is sent as it is made, to each face whose link is up, and
