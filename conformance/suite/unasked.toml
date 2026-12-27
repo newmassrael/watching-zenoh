@@ -59,12 +59,6 @@ because = "unwritten"
 why = "The case that reads a Join does not judge the role it states."
 
 [[unasked]]
-requirement = "B-ENC-5"
-text = "0b00 router, 0b01 peer"
-because = "unwritten"
-why = "The one role a case judges is that of a client."
-
-[[unasked]]
 requirement = "B-ENC-7"
 text = "OAM 0x00"
 because = "unwritten"
