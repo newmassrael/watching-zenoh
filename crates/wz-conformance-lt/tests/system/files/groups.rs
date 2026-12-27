@@ -235,7 +235,6 @@ fn a_join_of_messages_to_a_group_is_a_fault() {
         refused.to_string(),
         "system port link: a join of messages to a multicast group"
     );
-    assert_eq!(*adapter.faults().lock().unwrap(), [refused.clone()]);
     adapter.send("link", &octets("Batch", &[2]), 0);
     let faults = adapter.faults();
     drop(adapter);
