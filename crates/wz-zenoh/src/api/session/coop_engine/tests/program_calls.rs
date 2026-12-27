@@ -24,8 +24,8 @@
 
 use std::sync::mpsc::channel;
 
-use wz_host_test_support::stall::until;
 use zenoh_core::Wait;
+use zenoh_runtime::ZRuntime;
 
 use super::two_peers::told;
 use crate::api::sim_world::World;
@@ -78,7 +78,7 @@ fn a_session_called_inside_its_own_transports_send_waits_for_nothing() {
 }
 
 /// The last instance of a session let go of inside its own transport's send closes it once the send
-/// returned, on another thread. Hung by a drop that never closes it.
+/// returned, on another thread. Turned red by a drop that closes it there or never.
 #[test]
 fn a_session_let_go_of_inside_its_own_transports_send_closes_after_it() {
     let world = World::new();
@@ -99,5 +99,10 @@ fn a_session_let_go_of_inside_its_own_transports_send_closes_after_it() {
     hand.send(dialler.into_session()).expect("hands it over");
     publisher.put("last").wait().expect("puts");
     let left = answers.try_recv().expect("the call was made");
-    until("the close of the session let go of", || left.is_closed());
+    let closing = crate::api::session::CLOSE_LEFT.take();
+    let closing = closing.expect("the drop leaves its close to another thread");
+    ZRuntime::Net
+        .block_in_place(closing)
+        .expect("the close ends");
+    assert!(left.is_closed());
 }

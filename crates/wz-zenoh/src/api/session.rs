@@ -2781,6 +2781,14 @@ impl Clone for Session {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The close left to another thread by the last session let go of on this one inside a call of
+    /// its own, for the test that ends it.
+    static CLOSE_LEFT: std::cell::RefCell<Option<tokio::task::JoinHandle<()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         if self.0.strong_counter.fetch_sub(1, Ordering::Relaxed) == 1 {
@@ -2789,8 +2797,12 @@ impl Drop for Session {
             // nothing.
             if self.0.waits_on_itself() {
                 let session = self.downgrade();
-                ZRuntime::Net
+                let closing = ZRuntime::Net
                     .spawn(async move { session.close_inner(SessionCloseArgs::default()).await });
+                #[cfg(test)]
+                CLOSE_LEFT.with(|left| left.replace(Some(closing)));
+                #[cfg(not(test))]
+                drop(closing);
                 return;
             }
             if let Err(error) = self.close().wait() {
