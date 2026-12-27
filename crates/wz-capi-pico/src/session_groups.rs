@@ -304,11 +304,25 @@ fn door_rows(cfg: &ConfigState) -> &[GroupRow] {
     cfg.beside().map_or(&[], |beside| beside.groups.rows())
 }
 
-/// Whether the door added a row to `cfg`.
+/// The groups the listen list of `cfg` names beside what its listen key's rows hold, in its order.
+#[cfg(feature = "config-document")]
+fn listed_rows(cfg: &ConfigState) -> &[GroupRow] {
+    cfg.beside()
+        .map_or(&[], |beside| beside.listed_groups.rows())
+}
+
+/// None: only a document lists several.
+#[cfg(not(feature = "config-document"))]
+fn listed_rows(_cfg: &ConfigState) -> &[GroupRow] {
+    &[]
+}
+
+/// Whether `cfg` states a row beside those of its document's `zext`: one the door added, or one its
+/// listen list names.
 #[cfg(feature = "app-transport")]
 #[inline(always)]
-pub(crate) fn door_states_a_row(cfg: &ConfigState) -> bool {
-    !door_rows(cfg).is_empty()
+pub(crate) fn states_a_row_of_its_own(cfg: &ConfigState) -> bool {
+    !(door_rows(cfg).is_empty() && listed_rows(cfg).is_empty())
 }
 
 /// The locators of every group row `cfg` states, the door's and the document's.
@@ -316,7 +330,7 @@ pub(crate) fn row_endpoints(cfg: &ConfigState) -> impl Iterator<Item = &str> + '
     door_rows(cfg)
         .iter()
         .chain(cfg.policies.document_groups())
-        .chain(cfg.policies.document_listened_groups())
+        .chain(listed_rows(cfg))
         .map(|row| row.endpoint.as_str())
 }
 
@@ -356,8 +370,8 @@ pub(crate) struct SessionGroup {
 }
 
 /// The rows of `cfg` in the order the session joins them: the document's `zext/groups`, a door
-/// row whose id one of them has taking its place; the group entries of the document's
-/// `listen/endpoints` but `listened`, the group the listen key names, which is joined once as the
+/// row whose id one of them has taking its place; the group entries of the listen list but
+/// `listened`, the group the listen key names, which is joined once as the
 /// key's; then the door's other rows.
 fn composed<'c>(
     cfg: &'c ConfigState,
@@ -372,8 +386,7 @@ fn composed<'c>(
         .iter()
         .map(move |row| named_in(door, row.id).unwrap_or(row))
         .chain(
-            cfg.policies
-                .document_listened_groups()
+            listed_rows(cfg)
                 .iter()
                 .filter(move |row| Some(row.endpoint.as_str()) != listened),
         )
@@ -389,7 +402,7 @@ fn composed<'c>(
 pub(crate) fn states_a_row(cfg: &ConfigState) -> bool {
     !(door_rows(cfg).is_empty()
         && cfg.policies.document_groups().is_empty()
-        && cfg.policies.document_listened_groups().is_empty())
+        && listed_rows(cfg).is_empty())
 }
 
 /// The groups a session opened from `cfg` joins beyond `listened`, the group its listen key names,
@@ -1110,7 +1123,6 @@ mod tests {
             ),
             Z_OK
         );
-        assert_eq!(cfg.insert(Z_CONFIG_LISTEN_KEY, KEY_GROUP), Z_OK);
         let expected = [
             "udp/239.10.0.31:7481#iface=lo",
             "udp/239.10.0.11:7461#iface=lo",
@@ -1151,6 +1163,16 @@ mod tests {
             row_endpoints(&cfg).count(),
             5,
             "the door's row, the document's two and both group entries of its list"
+        );
+        assert_eq!(cfg.insert(Z_CONFIG_LISTEN_KEY, KEY_GROUP), Z_OK);
+        assert_eq!(
+            joined(&cfg, Some(KEY_GROUP), &limits),
+            if most > 2 {
+                Ok(expected[..2].iter().copied().map(String::from).collect())
+            } else {
+                Err(Z_ERR_CONFIG_INVALID_VALUE)
+            },
+            "a value inserted for the key leaves none of the list it replaces"
         );
     }
 }
