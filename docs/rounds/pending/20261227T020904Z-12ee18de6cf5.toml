@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+B-ROUTE-3 says a router declares to a face the subscribers, queryables and tokens of its other faces that match the face's Interest, and what follows it. Only the subscribers there already were asked.
+TP-ROUTE-9 asks for what follows: a declaration, then its undeclaration. TP-ROUTE-10 asks for queryables and tokens.
+'''
+changes = '''
+- TP-ROUTE-9 and TP-ROUTE-10, each with its component, configuration, table of expected verdicts and one record to replay, and two templates.
+- The purposes ask the two parts of B-ROUTE-3 that no case asked, whose rows in the list of what no case asks are gone, and that what follows an Interest is told without an interest id (B-INT-3).
+- The made router tells a face what its other faces declare and undeclare after the face's Interest, answers an Interest in queryables and tokens, and has one more fault, AnswersFirstKind, which answers the first kind alone and fails.
+'''
+verification = '''
+- The live run of the six libraries: rc 0, every verdict as its table says, 617 records. Both cases pass on the four that route, and are excluded on the two that do not.
+- The suite's own tests 168 passed, the interpreter with the made faults 80 passed, and clippy of both crates found nothing, on the commit without the records. With them: the records 4 passed.
+- The eighteen static gates and the preflight of the tip: no finding. Windows and the image sizes were not run.
+'''
+carry = '''
+- What follows an Interest is asked of subscribers alone: no case has a queryable or a token declared after another face's Interest.
+'''
