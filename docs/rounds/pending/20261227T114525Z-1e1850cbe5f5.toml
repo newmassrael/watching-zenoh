@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Every thread a start of the read task makes, a path's task's too, waits for the start to stand before it runs anything, and ends where the start is refused. So a start refused for a thread the system did not give waits for no call of the program's, wherever it is made, and leaves the path tasks the program armed as it found them.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine.rs: a start states whether it is being made, stands or is refused, each thread reads it first (start_stands), and a refused start joins its own threads instead of stopping the session's run. engine/path_tasks.rs: a path's thread reads it too, and join_refused_paths joins the library's alone. The path tasks are started before the team's threads. scripts/lib/nondefault_test_legs.toml: a leg for the search of a read team.
+'''
+verification = '''
+- The model search finds a deadlock in each new test on the engine before the change and none after it: a_start_inside_a_callback_refused_a_thread_waits_for_no_callback_of_those_it_made and a_start_refused_a_thread_leaves_the_path_tasks_as_it_found_them. Clippy of wz-capi-coop, default and all features.
+'''
+carry = '''
+- Only builds with a read team hold the state of the start; every other build is unchanged. A build with link tasks on a thread the host refuses by its attributes is read by the same path and has no test of its own.
+'''
