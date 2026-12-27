@@ -27900,10 +27900,58 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // told each face its rows gather into, gathered in a place of its own.
     #[cfg(feature = "connectivity")]
     pub(crate) fn watch_faces(&self, sink: FaceEventSink) -> Result<u64, Declined> {
+        self.watch_faces_with(sink, false)
+    }
+
+    /// Watch the faces through `sink`, as [`SessionApi::watch_faces`] does, and with `history` tell
+    /// it first, before this returns, that each face that stands came. The watch and the history
+    /// are one step: `sink` is told of a face by its history or by its arrival, never by both and
+    /// never by neither, and without a history it is told of no arrival before this call, one the
+    /// other watchers are still owed among them. The history is told with no lock held, and nothing
+    /// is handed out until it was, so a face it tells of goes after it came.
+    #[cfg(feature = "connectivity")]
+    pub fn watch_faces_with(&self, sink: FaceEventSink, history: bool) -> Result<u64, Declined> {
         // The snapshots' gathering is a box of its own: the form a program of the heap asks for,
         // which the session's memory lays out no place for.
         let place = wz_capi_port::lodge::Lent::try_boxed().map_err(|_| Declined::NoRoom)?;
-        wz_capi_port::SessionApi::watch_face_rows(self, told::SnapshotsOfRows::sink_in(sink, place))
+        let told_first = history.then(|| sink.clone());
+        // One hold: a change is held, taken out and numbered under this lock alone.
+        let (watched, standing) = {
+            let Some(core) = self.live() else {
+                return Err(Declined::Closed);
+            };
+            let rows = told::SnapshotsOfRows::sink_in(sink, self.faces.next_held(), place);
+            let watched = self.faces.watch(rows);
+            let standing = told_first.filter(|_| watched.is_ok()).map(|sink| {
+                self.faces.begin_history();
+                (sink, core.0.standing_faces(&self.direct))
+            });
+            (watched, standing)
+        };
+        if let Some((sink, faces)) = standing {
+            /// Ends the history as it goes, so a sink that unwinds leaves the hand-out running.
+            struct Told<'a, L, C, Abi: EngineCallbacks>(&'a Session<L, C, Abi>)
+            where
+                L: CoopLinks + 'static,
+                C: ClockSource + Clone + 'static;
+            impl<L, C, Abi: EngineCallbacks> Drop for Told<'_, L, C, Abi>
+            where
+                L: CoopLinks + 'static,
+                C: ClockSource + Clone + 'static,
+            {
+                fn drop(&mut self) {
+                    self.0.faces.end_history();
+                }
+            }
+            let history = Told(self);
+            for face in &faces {
+                sink.tell(FaceEventKind::Up, face);
+            }
+            drop(history);
+            self.tell_faces();
+        }
+        // A refused sink is let go of here, with no lock held.
+        watched.map_err(|_| Declined::TableFull)
     }
 
     /// The session's [`SessionApi::watch_face_rows`].

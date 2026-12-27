@@ -161,8 +161,7 @@ and the engine begins, what each side owns, which engine, and in what order the 
 - **D7. Where upstream and the engine differ, the difference is stated and held, and the default
   is upstream's, as for every policy.** Each is a class of the differential test with the words of both
   behaviours. Known already: the engine's `interfaces` of a link is three-state where upstream's
-  is not; the engine's `watch_faces` is "from now on" where upstream's link listener offers
-  history.
+  is not.
 - **D8. The crate is renamed in its first slice.** `crates/wz-zenoh` becomes the package `zenoh`
   when it declares its first public item (the data slice): the `[patch]` mechanism swaps by
   package name, and `family_notice_gate.py` ends the facade's exemption the same day.
