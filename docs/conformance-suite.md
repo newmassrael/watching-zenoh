@@ -145,8 +145,9 @@ link whose configuration has no adapter control port, nor how it did: the tap is
 
 The function is called on the thread that called `run`, which holds until the run has ended, and it
 may cancel the run. The line of a message the test case sends is handed once the send has returned,
-which is when its `octets` are known. The log of a run that is cancelled, or whose test system failed,
-ends where the run was stopped.
+which is when its `octets` are known. The log of a run that is stopped, because it was cancelled or its test
+system failed, ends there. What failed may be known only once the test case has ended, as of a record
+that is not the run's, so a verdict in the log is the run's only where the outcome is `Judged`.
 
 The **record** is what crossed the lower tester's ports, one line of canonical JSON of the schema
 `sce-test-trace.v1` (`Record::text`, `Record::parse`):
