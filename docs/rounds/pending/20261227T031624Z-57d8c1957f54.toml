@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Expect of a blocking wait the pace the build holds
+
+A build that holds one pace of the link reads every pace as that one, since the lease's remainder is asked of the pace the build decided. One test still expected a wait of its own for each pace in every build, so the narrow single-threaded form was red. The test asks the pace the same way the engine does. Where a build holds more than one pace it asserts what it asserted before.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine.rs: the test of a blocking wait reads its expectation through the pace the build holds
+'''
+verification = '''
+- The landing door on the tip: no refusal
+- Not run when this was written: the test in the narrow single-threaded form, which waited for a machine; no image can move, since only a test changed
+'''
+carry = '''
+- None.
+'''
