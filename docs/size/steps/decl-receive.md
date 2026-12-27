@@ -2036,3 +2036,35 @@ answer's code outside the walk's lines; what it keeps of section 33 is not known
 memory changes.
 
 The step itself is not measured.
+
+## 44. The watches ask one word: DRX-49
+
+Telling a declaration to the program's own watch costs 88 lines beside the reference library's 19 (744085ba613, threads, the
+profile build, one session, measured). Read in the source, one event took a lock ten times and walked the watches five times,
+and a session with no watch took the watches' lock four times for each record:
+
+| asked by | what for | lock |
+|---|---|---|
+| `hear_link`, `heard_all` | is a watch declared; whose link is dispatched | the watches', twice |
+| `heard` | which rows the event reaches | the watches' |
+| `owes`, `tell`, `goes_on` | is anything owed; may this caller hand it out | the watches', three times |
+| `live` | the faces a catch-up reads, taken for every event | the session's |
+| `next_call` | the first row reached | the watches' |
+| `hand` | the sink out of its row, and back | the row's, twice |
+
+What is kept is one body for each. A word (`Marks`) says whether a watch is declared, whether one is owed anything, whether a call
+is out, and whether its watch went meanwhile. It is written under the watches' lock, but for the end of a call, which is one
+step on it. So:
+
+- a record of a session with no watch reads the word and takes no lock of the watches';
+- the call is claimed where its row is found, under the one lock the hand-out takes for an event, and its end lets the claim go
+  and reads what was owed meanwhile. `tell`, `goes_on`, `Telling` and the flag they kept are gone;
+- the sink is called where its row holds it, so the row's own lock, its two marks and the count of its holds are gone;
+- the event is handed where the room holds it, so the copy on the hand-out's stack is gone. The place a call reads takes no
+  event until it ended, and the room keeps its two places: a message makes one event at most, which finds the other;
+- the losses and the catch-ups lie in a body of their own, the one that takes the session's lock.
+
+While a call is out on one thread, another thread's reads find one place of the room free where they found two: the second
+message such a reader takes in that time is told as a loss, where it was the third.
+
+A row is smaller by its lock and its count. The step itself is not measured.

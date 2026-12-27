@@ -1776,7 +1776,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         // deadline; a group's member that came or went, what the declaration watches heard.
         self.engine.end_held(held);
         self.engine.tell_faces();
-        self.engine.tell_decl_watches();
+        if self.engine.owes_decl_watches() {
+            self.engine.tell_decl_watches();
+        }
     }
 
     /// Hand out the retraction of every declaration the group's member tagged `sender`, which

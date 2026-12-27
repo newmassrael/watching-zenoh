@@ -20127,46 +20127,55 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand each declaration watch what a hold of this thread left it owed (the events a record's
     /// dispatch held, the catch-up of a watch just declared), a call at a time, once that hold let
-    /// the session's lock go: the row pinned under the session's lock and its sink called with no
-    /// lock held, so a sink may reach back into the session. One caller hands them out at a time
-    /// (`DeclWatches::tell`), so no event is handed to a sink out for another call: a caller that
-    /// finds the hand-out taken, on another thread or below on its own stack, leaves what is owed
-    /// to it, and that caller asks after each call whether anything is owed still, with the
-    /// session's lock taken again only where something is.
+    /// the session's lock go: the call claimed under the watches' own lock and its sink called with
+    /// no lock held, so a sink may reach back into the session. One call is out at a time
+    /// (`DeclWatches::next_call`), so each watch is told its events in order: a caller that finds
+    /// one out, on another thread or below on its own stack, leaves what is owed to that call's
+    /// caller, which asks after it whether anything is owed still.
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
     #[inline(never)]
     fn tell_decl_watches(&self) {
-        let mut claim = self.decl_watches.tell();
-        if claim.is_none() {
-            return;
-        }
-        let mut told = decl_watch::Told::default();
         self.deliveries.within(|| {
-            while let Some(telling) = claim.take() {
-                // A session closed since tells no watch, and the claim goes with it.
-                let Some(core) = self.live() else {
-                    return;
+            while self.decl_watches.owes() {
+                let handed_back = match self.decl_watches.next_call() {
+                    Some(call) => call.hand(),
+                    None => match self.tell_decl_watch_behind() {
+                        Some(handed_back) => handed_back,
+                        None => return,
+                    },
                 };
-                let call = core.0.decl_watches.next_call_on(&core.0.faces, &mut told);
-                drop(core);
-                if let Some(call) = call {
-                    let handed_back = call.hand(told.event());
-                    call.end();
-                    // The undeclare that waits for the call takes the sink back once told. With one
-                    // thread no undeclare waits on a call.
-                    #[cfg(feature = "threads")]
-                    if handed_back {
-                        self.deliveries.tell_let_go();
-                    }
-                    #[cfg(not(feature = "threads"))]
-                    let _ = handed_back;
+                // The undeclare that waits for the call lets the sink go once told. With one
+                // thread no undeclare waits on a call.
+                #[cfg(feature = "threads")]
+                if handed_back {
+                    self.deliveries.tell_let_go();
                 }
-                claim = telling.goes_on();
+                #[cfg(not(feature = "threads"))]
+                let _ = handed_back;
             }
         });
+    }
+
+    /// Hand a declaration watch the next event the room of what a record's dispatch held does not
+    /// hold, if one is owed one: its catch-up, read off the peers' tables under the session's lock,
+    /// or the loss of what found no room (`DeclWatches::next_behind`). Whether an undeclarer waits
+    /// for the call; `None` for a session closed since, which tells no watch.
+    // Its event lies in its own frame, which no telling of a record's makes.
+    #[cfg(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
+    #[cold]
+    #[inline(never)]
+    fn tell_decl_watch_behind(&self) -> Option<bool> {
+        let core = self.live()?;
+        let mut told = decl_watch::Told::default();
+        let call = self.decl_watches.next_behind_on(&core.0.faces, &mut told);
+        drop(core);
+        Some(call.is_some_and(decl_watch::WatchCall::hand))
     }
 
     /// See the build with declaration watches: one without holds none to tell.
@@ -20177,8 +20186,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn tell_decl_watches(&self) {}
 
-    /// Whether a declaration watch is owed an event ([`Self::tell_decl_watches`]), read with no
-    /// lock.
+    /// Whether a declaration watch is owed an event that is this caller's to hand
+    /// ([`Self::tell_decl_watches`]), read with no lock.
     #[inline(always)]
     fn owes_decl_watches(&self) -> bool {
         #[cfg(any(

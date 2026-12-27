@@ -1753,7 +1753,10 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
         ))]
-        self.decl_watches.heard_all();
+        // SAFETY: the dispatch holds the session's state, which its lock guards.
+        unsafe {
+            self.decl_watches.heard_all();
+        }
         // Read only where the build has watches, and `face` only with the synced event.
         let _ = (self.decl_watches, face);
     }
@@ -2486,7 +2489,8 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         &self,
         peer: impl FnOnce() -> Option<wz_session_core::session_zid::SessionZid>,
     ) {
-        self.state.decl_watches.hear_link(peer);
+        // SAFETY: the dispatch holds the session's state, which its lock guards.
+        unsafe { self.state.decl_watches.hear_link(peer) };
     }
 
     /// Write `stamp` into the tables of face `face` (`ShmStamp::stamp`); a face the face table
