@@ -2851,7 +2851,7 @@ fn a_reply_made_while_its_link_is_owed_a_declaration_is_held_behind_it() {
 /// A reply whose link's place lends it no link, though the take it was decided in found the link up,
 /// is refused to its caller: nothing of it was sent or held. The CONTROL is the reply before it,
 /// which the link takes. Turned red by a reply answered `Ok` whatever became of its write
-/// (`Session::send_reply` past `AnswerReply::first`).
+/// (`AnswerReply::told` of a reply no write reached).
 #[cfg(feature = "queryable")]
 #[cfg(not(all(wz_send_lock, wz_in_place)))]
 #[test]
