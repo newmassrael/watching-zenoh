@@ -1631,7 +1631,7 @@ impl Through {
 #[allow(clippy::large_enum_variant)]
 pub enum StreamFraming {
     /// zenoh's framing of a stream: every batch behind its length, a little-endian `u16`
-    /// ([`STREAM_BATCH_LENGTH_BYTES`]), an empty batch passed over.
+    /// ([`STREAM_BATCH_LENGTH_BYTES`]), an empty batch among them.
     LengthPrefix,
     /// RFC 6455's framing, for one end of one link ([`crate::ws_link::WsFraming`]).
     #[cfg(feature = "ws")]
@@ -2356,8 +2356,6 @@ fn front(held: &[u8], capacity: usize) -> Front {
         Front::TooLong
     } else if held.len() < whole {
         Front::Partial { need: whole }
-    } else if len == 0 {
-        Front::Skip(whole)
     } else {
         Front::Batch {
             at: STREAM_BATCH_LENGTH_BYTES,
@@ -3960,7 +3958,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// The next whole batch where the buffer holds it, the socket read until there is one or nothing
-    /// more is queued; `None` when there is none. An empty batch is passed over. The batch stays
+    /// more is queued; `None` when there is none. An empty batch is one, whose session says what it
+    /// comes to: nothing of an open session, and no message of a handshake. The batch stays
     /// where it lies until the next receive, which its session's hold of it keeps off
     /// (`Self::unit_over`): the bytes behind it are moved to the front only when the stream must be
     /// read for the rest of a batch,
@@ -4266,7 +4265,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     return Some(unit);
                 }
                 Front::Partial { .. } if start == held => {
-                    // Read to its end, empty batches alone.
+                    // Read to its end.
                     if held > 0 {
                         self.stream_socket().let_go_input(held);
                     }
@@ -8965,7 +8964,7 @@ mod tests {
     }
 
     /// Batches in one place are handed one after another while the session reads on, an empty one
-    /// passed over, up to the one cut at the place's end, which the next receive hands from the
+    /// among them, up to the one cut at the place's end, which the next receive hands from the
     /// buffer; a batch kept is handed again from its place. Turned red by a link that says it holds
     /// the cut batch, by one that hands the kept batch once, and by one that copies what lies whole.
     #[cfg(feature = "placed-reads")]
@@ -8980,7 +8979,7 @@ mod tests {
             assert_eq!(unit, b"one");
             AfterUnit::Keep
         }));
-        assert_eq!(read_on(&link), [&b"one"[..], b"two"]);
+        assert_eq!(read_on(&link), [&b"one"[..], b"", b"two"]);
         assert_eq!(stream.copied.get(), 0, "each read where it lay");
         assert_eq!(received(&link).as_deref(), Some(&b"cut"[..]));
         assert_eq!(stream.copied.get(), cut.len());
@@ -9871,7 +9870,7 @@ mod tests {
     }
 
     /// A link says of the unit that is over whether the buffer holds the next whole, an empty batch
-    /// passed over between, so a session that reads on is handed each with no read of the stream:
+    /// among them, so a session that reads on is handed each with no read of the stream:
     /// the part of a batch behind waits for the next receive, though the stream holds its rest.
     /// Turned red by a link that says it holds nothing behind its first batch, or by one that reads
     /// the stream for the part.
@@ -9887,7 +9886,7 @@ mod tests {
         assert_eq!(received(&link).as_deref(), Some(&b"one"[..]));
         queue(&link, &batch(b"four")[3..]);
         let reads = link.pipe().reads.get();
-        assert_eq!(read_on(&link), [&b"two"[..], b"three"]);
+        assert_eq!(read_on(&link), [&b"two"[..], b"", b"three"]);
         assert_eq!(link.pipe().reads.get(), reads, "from the buffer alone");
         assert_eq!(
             received(&link).as_deref(),
@@ -9960,7 +9959,7 @@ mod tests {
     }
 
     /// A receive says whether a whole batch lies behind what it lent, from the one reading of the
-    /// front that follows the lend: an empty batch is one (the next receive passes it over), a
+    /// front that follows the lend: an empty batch is one (the next receive lends it), a
     /// batch kept is one (lent again), and a length past the buffer is input the next receive takes
     /// with no read, the link ending at the receive that reads that length and the first byte of a
     /// unit that is no handshake message, which no link reads through, and not at the one before
@@ -9974,7 +9973,8 @@ mod tests {
         queue(&empty, &wire);
         assert_eq!(received(&empty).as_deref(), Some(&b"one"[..]));
         assert!(empty.holds_input(), "an empty batch is a whole one");
-        assert_eq!(received(&empty), None, "passed over, and nothing behind it");
+        assert_eq!(received(&empty).as_deref(), Some(&b""[..]));
+        assert_eq!(received(&empty), None, "nothing behind it");
         assert!(!empty.holds_input());
 
         let kept = link();
@@ -10124,7 +10124,15 @@ mod tests {
                 used: 5
             }
         );
-        assert_eq!(front(&[0, 0, 7], 10), Front::Skip(2), "an empty batch");
+        assert_eq!(
+            front(&[0, 0, 7], 10),
+            Front::Batch {
+                at: 2,
+                len: 0,
+                used: 2
+            },
+            "an empty batch"
+        );
         assert_eq!(
             front(&[8, 0], 10),
             Front::Partial { need: 10 },
@@ -10264,8 +10272,8 @@ mod tests {
         );
     }
 
-    /// The receive lends each whole batch once, past an empty batch, and nothing while only part
-    /// of the next is held. Turned red by a receive that takes the length with the batch, or
+    /// The receive lends each whole batch once, an empty one too, and nothing while only part of the
+    /// next is held. Turned red by a receive that takes the length with the batch, or
     /// lends a batch twice.
     #[test]
     fn a_receive_lends_each_whole_batch_once() {
@@ -10275,6 +10283,7 @@ mod tests {
         wire.extend(batch(b"two"));
         wire.extend(&batch(b"three")[..3]);
         queue(&link, &wire);
+        assert_eq!(received(&link).as_deref(), Some(&b""[..]));
         assert_eq!(received(&link).as_deref(), Some(&b"one"[..]));
         assert_eq!(received(&link).as_deref(), Some(&b"two"[..]));
         assert_eq!(received(&link), None, "part of a batch is not one");
@@ -10282,19 +10291,11 @@ mod tests {
         assert_eq!(received(&link).as_deref(), Some(&b"three"[..]));
     }
 
-    #[test]
-    fn an_empty_batch_is_passed_over() {
-        let link = link();
-        let mut wire = batch(b"");
-        wire.extend(batch(b"x"));
-        queue(&link, &wire);
-        assert_eq!(received(&link).as_deref(), Some(&b"x"[..]));
-    }
-
     /// The driver cuts a stream into batches in its own buffer, in place, and the shared window
     /// (`wz_session_core::stream_window`) cuts the bytes a reader was handed: two designs for two
     /// kinds of reader, and one rule. This holds them to it: however the stream is cut into
-    /// reads, the batches they hand over are the same, the empty one passed over by both. The
+    /// reads, the batches they hand over are the same, but for the empty one, which the window
+    /// passes over and the driver hands its session. The
     /// population is every pair `0 <= i <= j <= L` of cuts (at most three reads), its size asserted
     /// so an enumerator that produced nothing would not leave the test green.
     #[test]
@@ -10335,8 +10336,10 @@ mod tests {
                         got.push(frame);
                     }
                 }
+                assert_eq!(got.len(), 4, "the empty batch is handed over");
+                got.retain(|frame| !frame.is_empty());
                 assert_eq!(got, expected, "delivered as [0..{i}, {i}..{j}, {j}..{len}]");
-                assert_eq!(got.len(), 3, "the empty batch is passed over by both");
+                assert_eq!(got.len(), 3, "the window passes the empty one over");
                 chunkings += 1;
             }
         }
