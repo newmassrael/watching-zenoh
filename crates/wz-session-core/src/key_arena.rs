@@ -670,18 +670,28 @@ impl KeySpace {
         Some(read(unsafe { rows.as_ref() }))
     }
 
-    /// Commit the far blocks by `late`, the column of the arena's bytes past [`Self::near_bytes`]
-    /// in the walk that committed the arena's block, a chunk as they first reach it.
+    /// Leave the far blocks waiting in `walk`, which commits the block the arena's blocks lie `at`
+    /// bytes into: a chunk of them is committed as the keys first reach it. `false` where the system
+    /// refused the pages before them.
     ///
     /// # Safety
-    /// `late` is that column's, handed back by the walk that committed the rest of the block, no key
-    /// having been made; and no other column of the block grows but under the lock that guards the
+    /// The arena's blocks lie there in the walk's block, after every column walked before them, no
+    /// key having been made; and no column of the block grows but under the lock that guards the
     /// arena.
     #[cfg(feature = "commit-rows")]
-    pub unsafe fn commits_far_by(&self, late: wz_heap::late_commit::LateRows) {
-        if let Some(far) = self.store().far.first() {
-            far.late.set(late);
-        }
+    pub unsafe fn leave_far(&self, walk: &mut wz_heap::late_commit::OpenCommit, at: usize) -> bool {
+        let store = self.store();
+        let Some(far) = store.far.first() else {
+            return true;
+        };
+        let start = at.saturating_add(store.bytes as usize);
+        // SAFETY: the caller's contract, the far blocks lying past the near ones; a byte is aligned
+        // anywhere.
+        let Some(late) = (unsafe { walk.column(start, 1, far.bytes.get() as usize, 0) }) else {
+            return false;
+        };
+        far.late.set(late);
+        true
     }
 
     /// How many bytes of blocks an arena of `bytes` walks and an open leaves to the first keys: the
@@ -2547,10 +2557,7 @@ mod tests {
         let keys = unsafe {
             let keys = KeySpace::over(state, block.0, bytes, longest);
             let mut walk = OpenCommit::new(block.0, 0, LateRef::new(NonNull::from(&account)));
-            let near = KeySpace::near_bytes(bytes);
-            let late = walk.column(near, 1, bytes - near, 0).expect("the pages");
-            assert!(walk.finish(bytes));
-            keys.commits_far_by(late);
+            assert!(keys.leave_far(&mut walk, 0) && walk.finish(bytes));
             keys
         };
         let first = NEAR_KEY_BYTES.next_multiple_of(PAGE);

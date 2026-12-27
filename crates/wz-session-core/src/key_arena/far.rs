@@ -108,7 +108,7 @@ impl KeyStore {
         #[cfg(feature = "commit-rows")]
         if let Some(far) = self.far.first() {
             let mut late = far.late.get();
-            // SAFETY: the area is the column the rows were made for (`KeySpace::commits_far_by`),
+            // SAFETY: the area is the column the rows were made for (`KeySpace::leave_far`),
             // `needed` bytes of it at most, and the owner's lock is held, under which alone the
             // block's columns grow.
             let reached = unsafe { late.reach(self.far_start(), needed) };
