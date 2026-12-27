@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A read that met another thread's send on its link left that send a word to wake it, and where the send had let go by then the read took the free place for the instant of the word. In the form whose sends all hold one lock and only try a face's place, a send that tried in that instant found it held, wrote nothing and went on as if it had: a reply was answered Ok and went nowhere. The read now leaves its word to a holder alone and never takes the place for it, and a reply its place lent no link to is refused to its caller.
+'''
+changes = '''
+- wz-host-sync: a lock takes a note only while it is held (leave_held), and is never taken for one
+- wz-runtime-coop, faces: a read's tell to a send goes through it, in both places that made it
+- wz-capi-coop, send_reply: a reply no link and no group was lent to is answered NoRoom, as zenoh-pico's failed send
+- a leg runs tests::queryable in the form with the send lock whose read waits for no room, which no leg built with queryable
+'''
+verification = '''
+- wz-host-sync a_note_left*: 2 passed; wz-runtime-coop's searches and tells: 25 passed
+- wz-capi-coop tests::queryable: 51 passed with the send lock and reader-never-waits, 37 with the send lock and sends that end in their call, 58 in the wide form with the read team
+- seen red: the read that always leaves its word (run 15 of the search), and send_reply answering Ok for a reply its place did not take ([Ok, Ok] for [Ok, NoRoom])
+- a C program's put beside a subscriber's declaration, two threads on one session, every schedule searched: 150100 runs pass; before the fix the search ended in the debug assertion of a send that found its place held
+- clippy of wz-host-sync, wz-runtime-coop and three forms of wz-capi-coop: exit 0
+- size-verdict against the merge base: nostd, pdef and api, no change of flash or RAM; ship was not measured
+'''
+carry = '''
+- the refusal is not compiled where a reply is written in its call under the send lock: the link found there stands until the lock is let go of
+- replay's tell of owed faces drops its answer, and a lease turn's is asked again at the next turn: read, not changed
+- a send that waits for its links' room looks again with no wait while another holder has the link: its own item
+'''
