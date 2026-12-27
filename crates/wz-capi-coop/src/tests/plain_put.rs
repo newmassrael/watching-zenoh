@@ -462,7 +462,9 @@ fn looks(engine: &IpEngine) -> usize {
 /// keeps its state between the declarations that move it. A declaration that arrives writes the
 /// faces' tables, and the hold that wrote them reads the filters' answers again as it lets the
 /// session go, where a put that finds the session held reads them too (the CONTROL that the count
-/// sees a search); the puts after it keep that answer and search nothing.
+/// sees a search); the puts after it keep that answer and search nothing. The declaration of the
+/// CONTROL meets both filters: one that meets a filter alone answers it, and no filter reads the
+/// declarations for it.
 #[test]
 fn a_write_filters_answer_is_kept_until_a_face_is_written() {
     each_seed(|seed| {
@@ -492,7 +494,7 @@ fn a_write_filters_answer_is_kept_until_a_face_is_written() {
         assert_eq!(looks(&engine), before, "no search while no face is written");
 
         let before = looks(&engine);
-        router.send(Command::DeclareSubscriber(2, "other/**"));
+        router.send(Command::DeclareSubscriber(2, "**"));
         sim.reads_until(&engine, "the other filter to open", || {
             !engine.write_filter_active(other)
         });
