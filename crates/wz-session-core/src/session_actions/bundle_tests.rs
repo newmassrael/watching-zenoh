@@ -5553,6 +5553,40 @@ mod lent_frame_refusal {
         );
     }
 
+    /// A Final says what became of it to the caller that keeps the one it could not send: sent, with
+    /// no room and noted for the owner that asked, or refused for want of a slot, which is no want of
+    /// room. The CONTROL is the frames the link took. Turned red by a Final whose refusal is let go
+    /// of in the send (`send_final` answering `Ok` whatever the dispatch did).
+    #[cfg(feature = "codec-response-final")]
+    #[test]
+    fn a_final_its_link_did_not_take_says_why() {
+        use crate::sample::QosLevel;
+        use crate::session_actions::RoomAsk;
+        let link = DryLink::of_width(512, true);
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        actions.enter_established();
+        actions.set_room_ask(RoomAsk::Tries);
+        assert_eq!(actions.send_final(1, QosLevel::DEFAULT), Ok(()));
+        link.full.store(true, Ordering::SeqCst);
+        assert_eq!(
+            actions.send_final(2, QosLevel::DEFAULT),
+            Err(SendWireError::NoRoom)
+        );
+        assert!(actions.take_room_refused(), "told to the owner that asked");
+        link.full.store(false, Ordering::SeqCst);
+        link.lends.store(false, Ordering::SeqCst);
+        assert_eq!(
+            actions.send_final(3, QosLevel::DEFAULT),
+            Err(SendWireError::LinkRefused(LinkDropCause::NoTxSlot))
+        );
+        assert!(!actions.take_room_refused(), "no want of room");
+        let sent = link.sent.lock().expect("the sends");
+        assert_eq!(sent.len(), 1, "CONTROL: the first alone left");
+    }
+
     /// One send a test makes on a session's actions; `'a` lets it borrow the test's locals,
     /// which an alias's default `'static` bound would refuse.
     type SendOnActions<'a> =

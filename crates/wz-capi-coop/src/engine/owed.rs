@@ -65,7 +65,8 @@ pub(super) enum Sent {
     Took,
     /// The link had no room: it, and every answer of its place after it, stays.
     NoRoom,
-    /// Its place holds another session than the one its query came on: it is let go of.
+    /// Its place holds another session than the one its query came on, or its link takes nothing
+    /// more: it is let go of, and counted.
     Gone,
     /// The link took it from the store and it reached no wire, let go of past its wait: it is let go
     /// of, and its query is short of an answer its program was told went.

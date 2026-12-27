@@ -19089,27 +19089,39 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// channel; this no-op cannot be elevated to a typed Err
     /// without growing a public error enum for an action that
     /// has historically been a fire-and-forget primitive.
-    // Out of line: every Final a link sends, owed or drained, is this one body.
-    #[inline(never)]
+    ///
+    /// A caller that keeps the Final it could not send, or counts it, sends it by
+    /// [`Self::send_final`], which says what became of it.
     pub fn send_response_final(
         &self,
         request_id: crate::wire_id::RequestId,
         qos: crate::sample::QosLevel,
     ) {
+        // No caller here to tell, as zenoh-pico's: the requester's get waits out its timeout.
+        let _ = self.send_final(request_id, qos);
+    }
+
+    /// [`Self::send_response_final`], and why the link took no Final where it did not: none on a
+    /// build that writes none (`codec-response-final`).
+    // Out of line: every Final a link sends, owed or drained, is this one body.
+    #[inline(never)]
+    pub fn send_final(
+        &self,
+        request_id: crate::wire_id::RequestId,
+        qos: crate::sample::QosLevel,
+    ) -> Result<(), SendWireError> {
         // The terminator is written from its two numbers by the one writer a group writes it
         // with too (`lent_control::ResponseFinalOf`), routed as `dispatch_response_final`
         // routes it: on the band its own `ext_qos` names, as control plane. An owned one would
         // hold a query's QoS in an extension chain on the heap, once for every query answered.
         #[cfg(feature = "codec-response-final")]
-        {
+        let sent = {
             let response_final = crate::lent_control::ResponseFinalOf { request_id, qos };
             // A lend-only build measures nothing: every frame of it asks for the whole batch budget.
             let len = crate::transport_tx::size_hint(|| {
                 crate::lent_control::response_final_len(request_id, qos)
             });
-            // A Final its link did not take has no caller to tell, as zenoh-pico's: its requester's
-            // get waits out its timeout.
-            let _ = self.dispatch_answer(
+            self.dispatch_answer(
                 DispatchStage::FRESH,
                 crate::transport_tx::OutboundMessage::response_final(
                     qos,
@@ -19120,16 +19132,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         crate::lent_control::ResponseFinalOf::write_wire,
                     ),
                 ),
-            );
-        }
+            )
+            .map(|_| ())
+        };
         #[cfg(not(feature = "codec-response-final"))]
-        let _ = (request_id, qos);
+        let sent = {
+            let _ = (request_id, qos);
+            Ok(())
+        };
         // The query is ended: no reply follows, and its key form is not kept.
         #[cfg(feature = "shared-key-ids")]
         self.with_facts(|facts| {
             let keys = &mut facts.link_keys;
             keys.forget_request(request_id)
         });
+        sent
     }
 
     /// The reply of `parts` written into `out` as the network message

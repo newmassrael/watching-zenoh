@@ -3580,7 +3580,8 @@ fn write_entries<C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// the session itself must send (`SessionLinkActions::set_link_reserve`), asking as `ask` says:
 /// once with no wait (`RoomAsk::Tries`), or past the wait its sender spent
 /// (`RoomAsk::Spent`, settled by the session's expiry policy where there is still no room); under
-/// the face's send place the caller holds: whether the link took it.
+/// the face's send place the caller holds: what became of it, one the link refused for another
+/// reason than room among those let go of.
 /// The share is one slot, which a Final shares with the frames of the link's own life (its
 /// handshake, its keep-alive, its close) and with no data: each of those is one small frame its
 /// sender sends again or does without when the share is taken, a Final from its row
@@ -3592,16 +3593,20 @@ pub(super) fn send_final_reserved<C: ClockSource + 'static, D: ?Sized + DynSink>
     rid: wz_session_core::wire_id::RequestId,
     qos: wz_session_core::sample::QosLevel,
     ask: RoomAsk,
-) -> bool {
+) -> super::owed::Sent {
     let before = actions.set_room_ask(ask);
     let reserve = actions.set_link_reserve(true);
     // A refusal before this send was another send's, which its owner read or never will.
     let _ = actions.take_room_refused();
-    actions.send_response_final(rid, qos);
+    let sent = actions.send_final(rid, qos);
     let took = !still_owed(actions, ask);
     actions.set_link_reserve(reserve);
     actions.set_room_ask(before);
-    took
+    match sent {
+        // One past its wait is counted as expired by its sender (`RoomAsk::Spent`).
+        Err(_) if took && ask != RoomAsk::Spent => super::owed::Sent::Gone,
+        _ => sent_of(took),
+    }
 }
 
 /// Whether the owed answer just sent over `actions`, asking as `ask` says, found no room and is
@@ -17334,7 +17339,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let sent = match on {
                     Some(_) if short => owed::Sent::Lost,
                     Some(OwedOn::Link(actions)) => {
-                        sent_of(send_final_reserved(actions, of.rid(), of.qos(), asked))
+                        send_final_reserved(actions, of.rid(), of.qos(), asked)
                     }
                     #[cfg(feature = "group")]
                     Some(OwedOn::Group(group)) => sent_of(group.final_taken(of.rid(), of.qos())),
