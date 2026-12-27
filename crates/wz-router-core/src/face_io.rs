@@ -95,8 +95,8 @@ pub trait FaceIo: Clone + Send + Sync + 'static {
     ) -> Result<(), UnsentShared>;
 
     /// Holds the answers sent on the face from here to [`Self::release_replies`], where its session
-    /// sends the replies of a queryable with their `Final` (`query-replies-with-final`), and says
-    /// whether this call raised the hold. Nothing else sent on the face waits for them.
+    /// sends the replies of a queryable with their `Final`
+    /// (`SessionLinkActions::hold_replies`), and says whether this call raised the hold. Nothing else sent on the face waits for them.
     fn hold_replies(&self) -> bool;
 
     /// Ends the hold [`Self::hold_replies`] raised on the face, and sends what it held.

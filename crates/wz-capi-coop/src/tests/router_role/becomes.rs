@@ -574,7 +574,8 @@ fn a_node_answers_an_id_asked_twice_in_a_frame_as_its_policy_says() {
 /// Final under `query-replies-with-final` on, and each in a frame of its own under it off, in the
 /// order they were made; a query asked after is answered so too, the hold of the first having
 /// ended with it. Turned red by a peer the policy keeps from a node
-/// (`SessionPolicy::kept_from_node`: A does not hear the client's put) and by a router that raises no hold (`FaceRouter::hold_replies_to`).
+/// (`SessionPolicy::kept_from_node`: A does not hear the client's put) and by a hold ended
+/// before the query's last hold is let go of (`AnswersRouted::end_with_replies`).
 #[cfg(all(feature = "queryable", feature = "query-replies-with-final"))]
 #[test]
 fn a_nodes_replies_leave_with_their_final_as_its_policy_says() {

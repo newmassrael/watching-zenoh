@@ -3871,18 +3871,7 @@ pub struct HeldRecord {
     reliable: bool,
     holds: std::sync::atomic::AtomicUsize,
     /// The face that asked.
-    #[cfg(feature = "link-history-gate")]
     inbound: FaceId,
-}
-
-/// The replies a face holds while a hosted queryable answers it ([`FaceIo::hold_replies`]), sent
-/// as this drops.
-struct HeldReplies<F: FaceIo>(F);
-
-impl<F: FaceIo> Drop for HeldReplies<F> {
-    fn drop(&mut self) {
-        self.0.release_replies();
-    }
 }
 
 /// The call of a hosted queryable that a route owes ([`local_publish::DeliveryScope`]): the
@@ -3931,11 +3920,32 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> HeldRouterQuery<F,
 
     /// What `read` answers of the face that asked; `None` for the node's own session, for a
     /// multicast group and for a face the router holds no more. Asked with the tables let go.
-    #[cfg(feature = "link-history-gate")]
     pub fn read_asker<R>(&self, read: impl FnOnce(&F) -> R) -> Option<R> {
         let on = self.forwarder.on_tables();
         let face = on.tables.faces.get(&self.record.inbound)?;
         Some(read(&face.runtime.actions))
+    }
+}
+
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> crate::local_face::AnswersRouted
+    for HeldRouterQuery<F, L, C>
+where
+    Self: Send + Sync,
+{
+    fn reply(&self, answer: &mut dyn FnMut(&mut dyn ReplyOut)) {
+        HeldRouterQuery::reply(self, answer);
+    }
+
+    fn hold_replies(&self) -> bool {
+        self.read_asker(F::hold_replies).unwrap_or(false)
+    }
+
+    fn end_with_replies(self: Arc<Self>) {
+        let asker = self.read_asker(F::clone);
+        drop(self);
+        if let Some(asker) = asker {
+            asker.release_replies();
+        }
     }
 }
 
@@ -5502,9 +5512,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         };
         // Each reply leaves as the handler makes it, under the tables taken for reading for that
         // send alone: nothing is held between two replies, so no count of rows bounds how many
-        // one query has, as zenoh-pico's queryable sends each at the call. The face's session may
-        // send them with the `Final` that ends the branch, which this then ends after.
-        let _with_final = self.hold_replies_to(inbound);
+        // one query has, as zenoh-pico's queryable sends each at the call.
         let namespaced = record.namespaced;
         {
             let mut replies = wz_session_core::reply_pass::ReplyPass::new(
@@ -5529,15 +5537,6 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         }
         // The handler has returned: its hold is let go, and the branch ends with the last.
         self.release_held(&record);
-    }
-
-    /// The hold of the replies sent to `face` until it drops, `None` where its session holds none.
-    fn hold_replies_to(&self, face: FaceId) -> Option<HeldReplies<F>> {
-        let actions = {
-            let on = self.on_tables();
-            on.tables.faces.get(&face)?.runtime.actions.clone()
-        };
-        actions.hold_replies().then(|| HeldReplies(actions))
     }
 
     /// The router's `local_get`: the query of the node's own session, with the calls of its
@@ -14708,7 +14707,6 @@ impl<
                 reliable,
                 // The handler's own call.
                 holds: std::sync::atomic::AtomicUsize::new(1),
-                #[cfg(feature = "link-history-gate")]
                 inbound,
             });
             // The queryable is the program's callback, and a callback may use the session: declare

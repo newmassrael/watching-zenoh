@@ -74,7 +74,7 @@ use super::pinned::{FirstPin, Walk};
 #[cfg(feature = "liveliness")]
 use wz_router_core::local_face::HeardTokens;
 #[cfg(feature = "queryable")]
-use wz_router_core::local_face::{AnswerKeep, AnswerRelease, RoutedQuery, RoutedReply, RoutedTo};
+use wz_router_core::local_face::{AnswerKeep, AnswerRelease, RoutedQuery, RoutedTo};
 use wz_router_core::local_face::{HandOut, LocalFace, MatchAnswer, MatchAnswers};
 use wz_router_core::router_forward::{LocalFaceEvent, MatchPlane};
 #[cfg(feature = "queryable")]
@@ -1350,11 +1350,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 #[cfg(feature = "link-history-gate")]
                                 link: held.read_asker(|face| direct::link_generation(face.face())),
                             };
-                            let reply: RoutedReply =
-                                Arc::new(move |answer: &mut dyn FnMut(&mut dyn ReplyOut)| {
-                                    held.reply(answer);
-                                });
-                            local.hand_query(RoutedQuery::of(to, rid, query, reply));
+                            local.hand_query(RoutedQuery::of(to, rid, query, Arc::new(held)));
                             owed.rouse();
                         },
                     );
@@ -1994,11 +1990,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The query is answered while the call runs and while the program keeps it
     /// (`Self::keep_routed`), its replies written through the router's hold
     /// (`Self::reply_routed`). A row undeclared since answers nothing: the router's hold is let
-    /// go of, and the router sends the query's Final.
+    /// go of, and the router sends the query's Final. The replies written while the call runs leave
+    /// with that Final where the session of the link that asked holds them for it
+    /// (`query-replies-with-final`), and by themselves where the program keeps the query.
     #[cfg(feature = "queryable")]
     fn hand_routed_query(&self, role: &RouterRole<L, C, Abi>, query: RoutedQuery) {
-        role.local
-            .begin_answer(query.rid(), Arc::clone(query.reply()));
+        let reply = Arc::clone(query.reply());
+        let held = reply.hold_replies();
+        role.local.begin_answer(query.rid(), Arc::clone(&reply));
         let call = self.live().and_then(|held| {
             let handle =
                 wz_session_core::session_tables::SubscriberHandle::from_bits(query.to().row.row)?;
@@ -2020,6 +2019,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 );
             }
             None => self.release_routed(query.rid(), super::query::Release::Hold),
+        }
+        if held {
+            drop(query);
+            reply.end_with_replies();
         }
     }
 
@@ -2078,7 +2081,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut staged = Ok(());
         // Out of the list's lock: the reply is routed, which takes the router's tables.
-        reply(&mut |out: &mut dyn ReplyOut| staged = answer.write_as(from, out));
+        reply.reply(&mut |out: &mut dyn ReplyOut| staged = answer.write_as(from, out));
         staged
     }
 

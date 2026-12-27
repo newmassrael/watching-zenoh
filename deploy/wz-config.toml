@@ -11967,8 +11967,9 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
-# The router has the session hold the replies of its own queryable to a face until that
-# queryable's end (`FaceIo::hold_replies` of wz-router-core), which reads the policy.
+# The router asks the session of the face that asked to hold the replies of a queryable of the
+# node's own until that queryable returns (`FaceIo::hold_replies` of wz-router-core), and the
+# session reads the policy.
 on_node = "session"
 since = 2
 help = '''
