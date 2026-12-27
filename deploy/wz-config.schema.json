@@ -1435,7 +1435,7 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 4294967291,
-              "default": 11984,
+              "default": 4194304,
               "x-zext-kind": "parameter",
               "x-zext-storage": "both",
               "x-zext-scope": "session",
