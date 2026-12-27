@@ -794,7 +794,7 @@ mod searches {
     use super::KEY;
 
     /// Turns of a session or of a thread beside it within which what a search waits for comes.
-    const TURNS: usize = 4096;
+    const TURNS: usize = 256;
 
     /// Wait until `done`, each other thread of the search let run after each `turn`.
     fn until(what: &str, mut turn: impl FnMut(), mut done: impl FnMut() -> bool) {

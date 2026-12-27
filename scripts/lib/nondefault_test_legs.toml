@@ -3823,6 +3823,15 @@
 "wz-capi-coop:tests::owned_faces:::1e8d5006 ticker" = ""
 "wz-capi-coop:tests::owned_faces:::1e8d5006 wz-session-core/limits-zenoh" = ""
 
+# What the checker searches of a path's receive task beside the stop that ends its run.
+"wz-capi-coop:tests::owned_faces::searches:::7f9edce6" = "wz-capi-coop|hook|tests::owned_faces::searches::|"
+"wz-capi-coop:tests::owned_faces::searches:::7f9edce6 driven-reader" = ""
+"wz-capi-coop:tests::owned_faces::searches:::7f9edce6 link-tasks" = ""
+"wz-capi-coop:tests::owned_faces::searches:::7f9edce6 listen" = ""
+"wz-capi-coop:tests::owned_faces::searches:::7f9edce6 model" = ""
+"wz-capi-coop:tests::owned_faces::searches:::7f9edce6 query" = ""
+"wz-capi-coop:tests::owned_faces::searches:::7f9edce6 queryable" = ""
+
 # A path's lease task (`tests::path_lease::`): its turn sends the keep-alives of its path's link
 # alone, in the form whose threads own faces and in `link-tasks` alone, whose do not; the second
 # searches (`model`) the task's turns on the time a program supplies (`time-base`) too.

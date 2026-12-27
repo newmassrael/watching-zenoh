@@ -2302,7 +2302,7 @@ impl ReadySet for SimSet {
         }
     }
 
-    fn wait(&self, keys: &mut [usize], timeout_ms: u32) -> usize {
+    fn wait(&self, keys: &mut [usize], _timeout_ms: u32) -> usize {
         let mut state = self.net.state();
         let mut found = 0;
         if let Some(set) = state.sets.get(&self.id) {
@@ -2315,15 +2315,13 @@ impl ReadySet for SimSet {
                 }
             }
         }
-        let woken = state
-            .sets
-            .get_mut(&self.id)
-            .is_some_and(|set| core::mem::take(&mut set.woken));
-        drop(state);
-        // A task of a search that waits on the set in a thread of its own is blocked there.
-        if found == 0 && !woken && timeout_ms > 0 {
-            give_way_in_a_wait();
+        if let Some(set) = state.sets.get_mut(&self.id) {
+            set.woken = false;
         }
+        drop(state);
+        // A task of a search waits on the set in a thread of its own. It is blocked there, or looks
+        // again at a face whose slot another thread holds: that thread goes on.
+        give_way_in_a_wait();
         found
     }
 

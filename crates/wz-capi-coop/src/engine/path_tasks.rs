@@ -607,9 +607,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // task's turn or a dispatch task's, which holds no face and ends as its callback
                 // returns, reading the session ended.
                 #[cfg(wz_owners)]
-                if index < self.paths.reads {
-                    self.let_go_here(index, task);
-                }
+                self.let_go_here(task);
                 continue;
             }
             if !waits {
