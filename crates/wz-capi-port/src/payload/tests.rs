@@ -63,8 +63,8 @@ fn a_table_of_one_piece_is_handed_on_as_its_piece() {
 /// opens a piece of its own for what it writes, and the bytes of the block after the part stay
 /// as they were; it is kept as the block of a slice copied, as its bytes do not start the block,
 /// the bytes before it never read as its own. Turned red by a write into the room of a piece the
-/// writer did not open (`ChainWriter::write_all`), or by dropping the start test in
-/// `ByteBuf::into_block`.
+/// writer did not open (`ChainWriter::write_all`), or by a copy that reads the block from its start
+/// (`ByteBuf::copy_range`).
 #[test]
 fn a_part_of_a_block_is_copied_before_it_is_written_or_kept() {
     let like = ByteBuf::copy_of(b"cd").expect("room");
@@ -88,7 +88,7 @@ fn a_part_of_a_block_is_copied_before_it_is_written_or_kept() {
     // SAFETY: as above.
     let kept = unsafe { ByteBuf::part_of(Some(&block), starts[1], &like) }.expect("a share");
     drop(block);
-    let slice = kept.kept().expect("room");
+    let slice = kept.copied().expect("room");
     assert_eq!((slice.as_slice(), slice.holders()), (&b"cd"[..], 1));
 }
 
@@ -898,7 +898,7 @@ fn a_slice_of_a_chain_holds_its_bytes_joined() {
     writer
         .append(ByteBuf::copy_of(b"ab").expect("room"))
         .expect("room");
-    let slice = writer.finish().kept().expect("room");
+    let slice = writer.finish().copied().expect("room");
     assert_eq!(slice.as_slice(), b"xab");
     assert_eq!((slice.pieces(), slice.extent), (1, 3));
 }

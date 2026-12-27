@@ -1191,24 +1191,6 @@ impl<M: PayloadMemory> ByteBuf<M> {
         })
     }
 
-    /// The block, for a holder that keeps the bytes of one piece from its start: a lent payload's
-    /// bytes, those of a part of a block that holds more (`Self::part_of`) and a chain's are
-    /// copied into one of their own first; an empty payload has none.
-    fn into_block(mut self) -> Result<Option<Block<M>>, NoRoom> {
-        if self.table().is_none()
-            && self
-                .block
-                .as_ref()
-                .is_some_and(|block| !block.is_receive() && block_start(block) == self.start)
-        {
-            return Ok(self.block.take());
-        }
-        if self.size() == 0 {
-            return Ok(None);
-        }
-        self.copied().map(|mut copy| copy.block.take())
-    }
-
     /// A payload with the same bytes in one piece, in a block of its own: the copy an extraction
     /// (`z_bytes_to_slice`) makes and a clone does not.
     pub fn copied(&self) -> Result<Self, NoRoom> {
@@ -1518,17 +1500,6 @@ pub enum Joined<'a, M: PayloadMemory> {
     Copied(ByteBuf<M>),
 }
 
-impl<M: PayloadMemory> Joined<'_, M> {
-    /// The bytes as a payload of one piece of their own: the one copied, or a copy of those that
-    /// lie in the payload.
-    pub fn into_owned(self) -> Result<ByteBuf<M>, NoRoom> {
-        match self {
-            Self::Lies(bytes) => ByteBuf::copy_of(bytes),
-            Self::Copied(buf) => Ok(buf),
-        }
-    }
-}
-
 impl<M: PayloadMemory> core::ops::Deref for Joined<'_, M> {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
@@ -1543,19 +1514,6 @@ impl<M: PayloadMemory> core::ops::Deref for Joined<'_, M> {
 static TERMINATOR: u8 = 0;
 
 impl<M: PayloadMemory> ByteBuf<M> {
-    /// The payload an owned slice or string keeps of `self`: one piece over a block of its own
-    /// from its start, as zenoh-pico's slice holds its own allocation, so its size is its whole
-    /// extent and its view reads it as a length. A lent payload's bytes, a part of a block that
-    /// holds more and a chain's are copied into a block of their own first; an empty one holds
-    /// none.
-    pub fn kept(self) -> Result<Self, NoRoom> {
-        let len = self.size();
-        Ok(match self.into_block()? {
-            Some(block) => Self::over(block, len),
-            None => Self::new(),
-        })
-    }
-
     /// A string of the bytes of `parts` in order, in a block of its own followed by the NUL a C
     /// caller treating `z_string_data` as a C string relies on, which the payload does not count;
     /// an empty one is the empty text ([`Self::empty_text`]).

@@ -74,7 +74,6 @@ unsafe impl PayloadMemory for Pools {
 pub(crate) type Block = wz_capi_port::payload::Block<Pools>;
 pub(crate) type ByteBuf = wz_capi_port::payload::ByteBuf<Pools>;
 pub(crate) type ChainWriter = wz_capi_port::payload::ChainWriter<Pools>;
-pub(crate) type Joined<'a> = wz_capi_port::payload::Joined<'a, Pools>;
 #[cfg(feature = "placed-channels")]
 pub(crate) type Claim = wz_capi_port::payload::Claim<Pools>;
 #[cfg(feature = "placed-channels")]
@@ -501,23 +500,25 @@ const EMPTY_MARK_AT: usize = 2;
 /// (`vendor/zenoh-pico/include/zenoh-pico/collections/slice.h` @
 /// `static inline _z_slice_t _z_slice_null(void) { return (_z_slice_t){0}; }`), which a program may ask
 /// for an empty value by and `z_slice_data` reads as it lies, and a mark of its own, which
-/// `z_internal_slice_check` reads, says it is no null value. `release` is what a program handed with
-/// a buffer of none: the slice keeps it as one of some bytes does. `Z_OK`;
-/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, `dst` null, when there was no block to keep it in.
+/// `z_internal_slice_check` reads, says it is no null value. `deleter` and `context` are what a
+/// program handed with a null buffer: the slice owes them as one of some bytes does, in the block a
+/// payload over that buffer keeps them in. `Z_OK`; `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, `dst` null, when
+/// there was no such block.
 ///
 /// # Safety
 /// `dst` is valid and writable.
 #[cold]
 #[inline(never)]
-unsafe fn empty_slice(dst: *mut z_owned_slice_t, release: Option<Release>) -> ZResult {
-    let made = match release {
-        None => Ok(ByteBuf::new()),
-        // SAFETY: no bytes at a null start.
-        Some(release) => unsafe { ByteBuf::aliased(core::ptr::null(), 0, release) },
-    };
-    let stored = store_bytes(dst.cast(), made);
+unsafe fn empty_slice(
+    dst: *mut z_owned_slice_t,
+    deleter: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
+    context: *mut c_void,
+) -> ZResult {
+    let none = core::ptr::null();
+    let stored = slice_from(dst.cast(), none, 0, deleter, context, SliceMode::BYTES_TAKE);
     if stored == Z_OK {
         (*dst).handle = core::ptr::null_mut();
+        (*dst)._pad[0] = core::ptr::null_mut();
         (*dst)._pad[EMPTY_MARK_AT] = core::ptr::without_provenance_mut(1);
     }
     stored
@@ -619,6 +620,11 @@ unsafe fn copy_run(
     if rc == Z_OK && take {
         (*src)._start = core::ptr::null();
         (*src)._len = 0;
+        if !terminated {
+            // A slice's writable loan is of an owned slice or a view, each of four words: what it is
+            // of is no value any more, a slice of no bytes among them.
+            (*src.cast::<z_owned_slice_t>())._pad[EMPTY_MARK_AT] = core::ptr::null_mut();
+        }
     }
     rc
 }
@@ -669,16 +675,20 @@ pub(crate) unsafe fn store_owned_bytes(
     store_bytes(dst, made)
 }
 
-/// Put a slice of the payload `made` in `dst`, as the payload it keeps (`ByteBuf::kept`). `Z_OK`;
-/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, `dst` null, when there was no room for its bytes.
-pub(crate) unsafe fn store_owned_slice(
+/// Put in `dst` a slice, or a `text` a string's terminator ends, of the `len` bytes of `from` at
+/// `at`: a copy in a block of its own, as zenoh-pico's is. `Z_OK`; `_Z_ERR_SYSTEM_OUT_OF_MEMORY`,
+/// `dst` null, when there was no room for its bytes.
+pub(crate) unsafe fn store_copied(
     dst: *mut z_owned_slice_t,
-    made: Result<ByteBuf, NoRoom>,
+    from: &ByteBuf,
+    at: usize,
+    len: usize,
+    text: bool,
 ) -> ZResult {
-    if made.as_ref().is_ok_and(ByteBuf::is_empty) {
-        return empty_slice(dst, None);
+    if len == 0 && !text {
+        return empty_slice(dst, None, core::ptr::null_mut());
     }
-    store_bytes(dst.cast(), made.and_then(ByteBuf::kept))
+    store_bytes(dst.cast(), from.copy_range(at, len, text))
 }
 
 /// Put a string holding a copy of `bytes` in `dst`. `Z_OK`; `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, `dst`
@@ -853,7 +863,9 @@ unsafe fn slice_from(
             // One over the program's own buffer starts where the program said.
             if matches!(makes, Makes::Slice) && (mode.copies || data.is_null()) {
                 // SAFETY: as above.
-                return unsafe { empty_slice(out.cast(), deleter.map(|_| release)) };
+                // Handed on, to be owed by the slice.
+                core::mem::forget(release);
+                return unsafe { empty_slice(out.cast(), deleter, context) };
             }
         }
         // A null source left here counts no bytes, so it is read as an empty one.
@@ -1050,9 +1062,7 @@ pub unsafe extern "C" fn z_bytes_to_slice(
         match bytes_read(bytes) {
             // A COPY, as pico's is: the slice this hands back owns storage
             // of its own and outlives the payload it was read from.
-            Some(buf) if buf.is_empty() => empty_slice(dst, None),
-            // A copy's bytes start a block of its own, which is how a slice keeps them.
-            Some(buf) => store_bytes(dst.cast(), buf.copied()),
+            Some(buf) => store_copied(dst, buf, 0, buf.len(), false),
             None => refuse_owned(dst.cast()),
         }
     })
@@ -1619,7 +1629,7 @@ pub unsafe extern "C" fn z_slice_empty(slice: *mut z_owned_slice_t) {
         if slice.is_null() {
             return Z_ERR_NULL;
         }
-        empty_slice(slice, None)
+        empty_slice(slice, None, core::ptr::null_mut())
     });
 }
 
@@ -2600,13 +2610,14 @@ pub(crate) mod block_tests {
             assert_eq!(lent_bytes((*string_view)._start, 4), b"run\0");
             assert_eq!((*string_view)._len, 3);
 
-            let mut empty_src = z_loaned_slice_t {
+            let mut empty_src = z_view_slice_t {
                 _start: text.as_ptr(),
                 _len: 0,
+                _pad: [0; 2],
             };
             let mut empty_slice = z_owned_slice_t::null_value();
             assert_eq!(
-                z_slice_take_from_loaned(&mut empty_slice, &mut empty_src),
+                z_slice_take_from_loaned(&mut empty_slice, z_view_slice_loan_mut(&mut empty_src)),
                 Z_OK
             );
             let empty_view = z_slice_loan(&empty_slice);
@@ -3176,7 +3187,8 @@ mod slice_from_tests {
 
     /// A slice of no bytes is a value until it is let go of, moved or taken over, and none after: the
     /// mark that says so goes with its words. The CONTROL is a slice of three bytes. Turned red by a
-    /// check that reads the start alone, or by a drop that leaves a slice with no start as it is.
+    /// check that reads the start alone, by a drop that leaves a slice with no start as it is, or by
+    /// a take that leaves its source's mark (`copy_run`).
     #[test]
     fn an_empty_slice_is_a_value_until_it_is_let_go_of() {
         // SAFETY: values of this frame's own, each let go of once.
@@ -3199,6 +3211,15 @@ mod slice_from_tests {
                 assert!(!z_internal_slice_check(&slice), "moved from, {bytes:?}");
                 assert!(z_internal_slice_check(&taken), "moved into, {bytes:?}");
 
+                let mut slice = make();
+                let mut copied = z_owned_slice_t::null_value();
+                let lent = z_slice_loan_mut(&mut slice);
+                assert_eq!(z_slice_take_from_loaned(&mut copied, lent), Z_OK);
+                assert!(!z_internal_slice_check(&slice), "emptied, {bytes:?}");
+                assert!(z_internal_slice_check(&copied), "copied, {bytes:?}");
+                z_slice_drop(z_slice_move(&mut slice));
+                z_slice_drop(z_slice_move(&mut copied));
+
                 let mut payload = z_owned_bytes_t::null_value();
                 assert_eq!(
                     z_bytes_from_slice(&mut payload, z_slice_move(&mut taken)),
@@ -3217,6 +3238,12 @@ mod slice_from_tests {
                 z_bytes_drop(z_bytes_move(&mut payload));
             }
             assert!(!z_internal_slice_check(core::ptr::null()));
+
+            // One that takes from its own loan is emptied by it last.
+            let mut own = z_owned_slice_t::null_value();
+            let at = core::ptr::from_mut(&mut own);
+            assert_eq!(z_slice_take_from_loaned(at, z_slice_loan_mut(at)), Z_OK);
+            assert!(!z_internal_slice_check(at));
         }
     }
 

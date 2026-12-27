@@ -1171,19 +1171,24 @@ pub extern "C" fn z_encoding_loan_default() -> *const z_loaned_encoding_t {
     z_encoding_zenoh_bytes()
 }
 
-/// Refuse a call that copies an encoding into `dst` from none, or into none: `Z_ERR_NULL`, `dst` left
-/// null where there is one.
+/// [`z_encoding_clone`] of an encoding that lies apart from its words, and of none.
 ///
 /// # Safety
-/// `dst` is null or valid and writable.
-// Out of line, so a copy that is made does nothing for the answer of one that is not.
-#[cold]
+/// As the export's, `dst` null or valid.
+// Out of line, so the copy of an encoding its words are the whole of asks for no stack.
 #[inline(never)]
-unsafe fn refuse_copy(dst: *mut z_owned_encoding_t) -> ZResult {
-    if !dst.is_null() {
-        *dst = z_owned_encoding_t::null_value();
+unsafe fn clone_apart(dst: *mut z_owned_encoding_t, this_: *const z_loaned_encoding_t) -> ZResult {
+    if dst.is_null() {
+        return Z_ERR_NULL;
     }
-    Z_ERR_NULL
+    *dst = z_owned_encoding_t::null_value();
+    match encoding_view(this_) {
+        Some(view) => store_encoding(dst, view),
+        // A spent source clones to a null destination, which is the shape
+        // `z_internal_encoding_check` reports as absent, as zenoh-pico copies an empty encoding; no
+        // source at all is refused.
+        None => crate::abi::vacant_code(this_, Z_OK),
+    }
 }
 
 /// Duplicate an encoding into a fresh owned one (pico `z_encoding_clone`).
@@ -1204,21 +1209,12 @@ pub unsafe extern "C" fn z_encoding_clone(
     this_: *const z_loaned_encoding_t,
 ) -> ZResult {
     guarded(|| {
-        let (false, Some(source)) = (dst.is_null(), this_.as_ref()) else {
-            return refuse_copy(dst);
-        };
-        if is_mark(source.handle) {
-            // Its words are the whole of it, wherever they lie.
-            this_.cast::<z_owned_encoding_t>().copy_to(dst, 1);
-            return Z_OK;
+        if dst.is_null() || !this_.as_ref().is_some_and(|this_| is_mark(this_.handle)) {
+            return clone_apart(dst, this_);
         }
-        *dst = z_owned_encoding_t::null_value();
-        match encoding_view(this_) {
-            Some(view) => store_encoding(dst, view),
-            // A spent source clones to a null destination, which is the shape
-            // `z_internal_encoding_check` reports as absent, as zenoh-pico copies an empty encoding.
-            None => Z_OK,
-        }
+        // Its words are the whole of it, wherever they lie.
+        this_.cast::<z_owned_encoding_t>().copy_to(dst, 1);
+        Z_OK
     })
 }
 
