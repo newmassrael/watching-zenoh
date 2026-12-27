@@ -6570,11 +6570,9 @@
 "wz-capi-pico:link_lease_world:::41db8a19 app-transport" = ""
 "wz-capi-pico:link_lease_world:::41db8a19 config-drive" = ""
 "wz-capi-pico:link_lease_world:::41db8a19 config-limits" = ""
-"wz-capi-pico:link_lease_world:::41db8a19 config-policy" = ""
 "wz-capi-pico:link_lease_world:::41db8a19 connectivity" = ""
 "wz-capi-pico:link_lease_world:::41db8a19 session-step" = ""
 "wz-capi-pico:link_lease_world:::41db8a19 time-base" = ""
-"wz-capi-pico:link_lease_world:::41db8a19 zenoh-session-rules" = ""
 "wz-capi-pico:link_peer:::59875b29" = "wz-capi-pico|hook|link_peer::|"
 "wz-capi-pico:link_peer:::59875b29 link-peer" = ""
 

@@ -1044,8 +1044,6 @@ mod redial_world;
 // held for the peer's lease under `link-lease` = `peers`.
 #[cfg(all(
     test,
-    feature = "zenoh-session-rules",
-    feature = "config-policy",
     feature = "config-limits",
     feature = "app-transport",
     feature = "peer",
