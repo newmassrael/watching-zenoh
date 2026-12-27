@@ -7387,10 +7387,8 @@ type TakenEntity<Abi> = Option<wz_session_core::session_tables::TakenRow<CoopRow
 
 /// What the decision of a declaration ([`Session::declare_row`]) leaves the call past the
 /// session's lock, in the call's own place.
-struct DeclareLeft<Abi: EngineCallbacks> {
-    /// What the tables refused or a declaration that failed whole once made took back, the
-    /// program's callback with it: let go of as the call ends.
-    refused: TakenEntity<Abi>,
+#[derive(Default)]
+struct DeclareLeft {
     /// Whether the declaration moved a matching listener's verdict, told once the lock is let go.
     matched: bool,
     /// Whether the session's own token this declares is counted with the router's, which tell of
@@ -7418,29 +7416,6 @@ struct DeclareLeft<Abi: EngineCallbacks> {
     /// The aggregate's row made with it, which the router does host.
     #[cfg(all(feature = "router", feature = "open-plan"))]
     host_aggregate: Option<((DeclaredRow, EntityId), String)>,
-}
-
-impl<Abi: EngineCallbacks> Default for DeclareLeft<Abi> {
-    fn default() -> Self {
-        Self {
-            refused: None,
-            matched: false,
-            #[cfg(feature = "liveliness-to-self")]
-            counted: false,
-            #[cfg(feature = "liveliness-by-key")]
-            holders: Default::default(),
-            #[cfg(feature = "liveliness-by-key")]
-            known: None,
-            #[cfg(feature = "liveliness")]
-            owes_history: None,
-            #[cfg(all(feature = "liveliness", wz_told_at_once))]
-            says: None,
-            #[cfg(feature = "router")]
-            untold_holder: false,
-            #[cfg(all(feature = "router", feature = "open-plan"))]
-            host_aggregate: None,
-        }
-    }
 }
 
 /// The end a get a walk ends is told, by the fate the walk found it in or stopped it with
@@ -21534,14 +21509,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // The decision reaches each of these by one word, as it does what it is handed: the faces
         // are told on the frame that lends them.
-        let mut kept = DeclareLeft::<Abi>::default();
+        let mut kept = DeclareLeft::default();
+        // What the tables refused or a declaration that failed whole once made took back, the
+        // program's callback with it: let go of as the call ends.
+        let mut refused: TakenEntity<Abi> = None;
         // The declarations of a liveliness subscriber's key the peers are told with its ask, where
         // it asks behind its history.
         #[cfg(feature = "liveliness")]
         let mut held_back = HeldBack::default();
         #[cfg(feature = "liveliness")]
         let held = &mut held_back;
-        let (into, stated, asked) = (&mut kept, &stated, &mut entity);
+        let (into, taken_back) = (&mut kept, &mut refused);
+        let (stated, asked) = (&stated, &mut entity);
         let take = move |core: &mut EngineState<L, C, Abi>,
                          legs: &mut Legs<'_, C, L, Abi>|
               -> Result<(DeclaredEntity, bool, EntityRow), DeclareRefusal> {
@@ -21582,7 +21561,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     make,
                     &mut side,
                     &mut evicted,
-                    &mut into.refused,
+                    taken_back,
                 );
                 #[cfg(feature = "open-plan")]
                 {
@@ -21736,7 +21715,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     None,
                     Going::Untold(rows.get(told..).unwrap_or(&[])),
                     false,
-                    &mut into.refused,
+                    taken_back,
                     legs,
                 );
                 return Err(why);
