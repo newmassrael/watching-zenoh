@@ -9,12 +9,7 @@
 //! byte-stream link reads through. Until this module it also CHOSE its own
 //! destination: the moment a length prefix completed it ran
 //! `vec![0u8; w + payload_len]`, so a frame's storage was, by construction, a
-//! fresh heap allocation and nothing else. That single expression is what made
-//! `runtime-tokio-uring`'s first residual true rather than merely unbuilt —
-//! `IORING_OP_READ_FIXED` writes into a REGISTERED buffer, and a `Vec` conjured
-//! inside the loop can never be one, so there was no way to express the
-//! production wiring at all. The residual read as "nobody has wired it yet"; it
-//! was "the signature forbids it".
+//! fresh heap allocation and nothing else.
 //!
 //! ## Upstream's answer, read rather than invented
 //!
@@ -66,26 +61,7 @@
 //!
 //! ## What is NOT here, stated so a later round does not misread it
 //!
-//! The REGISTERED-SLOT arm, and R2746 moved HALF of it in. `crate::uring`'s
-//! `read_fixed_into` writes into a pool slot the kernel has pinned, and since
-//! R2746 that slot is one of `crate::link_rx_arena`'s: the ring registers that
-//! table and the read takes a `LinkRxFrame`, so the adapter and this module's
-//! production arm now share a destination type rather than aiming at different
-//! pools.
-//!
-//! (Plain backticks rather than an intra-doc link, deliberately: that module is
-//! `runtime-zero-copy`-gated and this one is only `transport-link-tcp`-gated,
-//! so a link would dangle in a tcp-without-zero-copy build.)
-//!
-//! What is STILL not here is the JOIN: `poll_framed` does not select the
-//! registered-slot arm. It brings the registration lifetime with it (buffers
-//! must outlive the ring) and upstream does NOT run its uring reads through the
-//! same framing loop — `rx_task_uring` is a separate task fed by ring
-//! completions. Deciding wz's shape for that is its own round, and it is
-//! `runtime-tokio-uring`'s first residual; this module is what makes either
-//! shape expressible.
-//!
-//! Upstream's RX BUFFER-SIZE KEY is likewise still on `crate::zenoh_config`'s
+//! Upstream's RX BUFFER-SIZE KEY is still on `crate::zenoh_config`'s
 //! upstream-inert list: the arena below takes the count as an argument, but its
 //! production callers pass the upstream DEFAULT rather than a parsed value, so
 //! the row asserting wz cannot act on that key remains true. Honouring it is now
@@ -537,18 +513,6 @@ impl RecycledBuf {
             Store::Pooled(slot) => unsafe { &mut *slot.bytes.get() },
             Store::OneShot(bytes) => bytes,
         }
-    }
-
-    /// The slot index this buffer occupies in its arena, if any.
-    ///
-    /// `None` for every buffer this module hands out: its ring is registered with no
-    /// kernel, so no read names one of its slots by an index. It exists so the
-    /// REGISTERED-SLOT arena described in the module docs can be added without
-    /// changing this type's shape — `IORING_OP_READ_FIXED` names its
-    /// destination by `buf_index`, so an arm that cannot answer this question
-    /// cannot be the uring one.
-    pub fn slot_idx(&self) -> Option<usize> {
-        None
     }
 
     /// The width of the storage behind the frame.

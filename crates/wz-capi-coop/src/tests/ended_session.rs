@@ -286,6 +286,32 @@ fn a_start_the_close_overtook_is_refused_as_closed() {
     });
 }
 
+/// A start of the read task on a closed session is refused as closed and makes no thread. The
+/// CONTROL is the same start on the open session, which asks the system for one. Turned red by a
+/// start that answers a closed session as started.
+#[cfg(feature = "threads")]
+#[test]
+fn a_start_of_the_read_task_on_a_closed_session_is_refused_as_closed() {
+    use wz_capi_port::ReadTaskStartRefused;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim);
+        assert_eq!(
+            engine.start_reader(|_| Err(ReadTaskStartRefused::NoThread)),
+            Err(ReadTaskStartRefused::NoThread),
+            "CONTROL: seed {seed:#x}: the open session asks for a thread"
+        );
+        SessionDrive::close(&*engine);
+        assert_eq!(
+            engine.start_reader(|_| Err(ReadTaskStartRefused::NoThread)),
+            Err(ReadTaskStartRefused::Closed),
+            "seed {seed:#x}: the closed session asks for none"
+        );
+        assert!(!SessionDrive::read_task_is_running(&*engine));
+    });
+}
+
 /// Where a session stands in its life, as a write's door reads it once (`Session::life`): a
 /// prepared session waits for its start until the start takes it, a client its link's end ended
 /// reads closed before its close, and so does a session whose close has begun. The CONTROL is the

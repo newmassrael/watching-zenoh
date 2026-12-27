@@ -36,7 +36,7 @@ use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::peer_tables::{PeerTables, PEER_LINK};
 use wz_session_core::query::{QueryPeer, QueryableRegistry};
 use wz_session_core::reply_pass::ReplyPass;
-use wz_session_core::reply_stage::{PartsBody, PartsKind, ReplyParts};
+use wz_session_core::reply_stage::{AnswerParts, ErrParts, PartsBody, PartsKind, ReplyParts};
 use wz_session_core::request_build::RequestQueryBuilder;
 use wz_session_mcu::admin_fixed::{
     host_admin_queryable_fixed_with_open, AdminHost, AdminQuerySink, FixedNodeIdentity,
@@ -179,10 +179,16 @@ impl Written {
     fn keep(&mut self, parts: &ReplyParts<'_>) {
         let (body, err) = match parts.kind {
             PartsKind::Reply {
-                body: PartsBody::Put(payload),
+                answer:
+                    AnswerParts {
+                        body: PartsBody::Put(payload),
+                        ..
+                    },
                 ..
-            } => (payload, false),
-            PartsKind::Err { payload, .. } => (ReplyRun::of(payload), true),
+            } => (*payload, false),
+            PartsKind::Err {
+                error: ErrParts { payload, .. },
+            } => (ReplyRun::of(payload), true),
             PartsKind::Reply { .. } => panic!("an admin reply is a Put"),
         };
         let key = parts.keyexpr.as_bytes();

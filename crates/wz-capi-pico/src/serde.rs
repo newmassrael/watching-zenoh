@@ -51,8 +51,7 @@ use crate::abi::{
     z_owned_string_t,
 };
 use crate::bytes::{
-    bytes_read, bytes_ref, store_owned_bytes, store_owned_slice, store_owned_string, ByteBuf,
-    ChainWriter, NoRoom,
+    bytes_read, bytes_ref, store_copied, store_owned_bytes, ByteBuf, ChainWriter, NoRoom,
 };
 use crate::codec::{decode_zint, encode_zint_into, VLE_LEN};
 use crate::ffi::{guard_val, guarded};
@@ -838,17 +837,14 @@ unsafe fn deserialize_record(
         let reader = &mut (*deserializer)._reader;
         let left = reader.left();
         let body = match reader.bytes.as_ref() {
-            Some(buf) if len <= left => buf.joined(reader.pos, len),
+            Some(buf) if len <= left => buf,
             _ => {
                 reader.advance(left);
                 return Z_ERR_DID_NOT_READ;
             }
         };
-        // A body across two pieces is joined into a block of its own, which a slice keeps.
-        let rc = match (kept, body) {
-            (RecordAs::String, Ok(body)) => store_owned_string(out.cast(), &body),
-            (_, body) => store_owned_slice(out, body.and_then(crate::bytes::Joined::into_owned)),
-        };
+        let text = matches!(kept, RecordAs::String);
+        let rc = store_copied(out, body, reader.pos, len, text);
         if rc == Z_OK {
             reader.advance(len);
         }
@@ -2103,7 +2099,7 @@ mod tests {
             crate::bytes::z_slice_drop(crate::bytes::z_slice_move(&mut slice));
 
             let mut string = core::mem::zeroed();
-            assert_eq!(store_owned_string(&mut string, b"abc"), Z_OK);
+            assert_eq!(crate::bytes::store_owned_string(&mut string, b"abc"), Z_OK);
             let mut bytes = core::mem::zeroed();
             assert_eq!(
                 ze_serialize_string(&mut bytes, crate::bytes::z_string_loan(&string)),

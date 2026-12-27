@@ -1167,6 +1167,7 @@ CELLS_AT_ONCE = 16
 #: make. A family absent here is not made yet, and its functions' cells are unmade.
 TYPICAL = {
     "owned-target": ("gravestone", "junk"),
+    "internal-state": ("live",),
     "owned-read": ("live", "live-empty", "gravestone"),
     "moved": ("live", "gravestone"),
     "loaned-read": ("typical", "boundary", "live-empty", "loan-of-gravestone"),
@@ -1245,6 +1246,28 @@ SERIALIZED = {
     ("ze_deserialize_slice", 1): 'ze_serialize_buf(&{v}, (const uint8_t *)"live", 4)',
     ("ze_deserialize_string", 1): 'ze_serialize_str(&{v}, "live")',
 }
+#: A role: a mutex the call is handed held, as its contract asks; handed to one that locks, it is free.
+HELD = frozenset({("z_mutex_unlock", 1), ("z_condvar_wait", 2), ("z_condvar_wait_until", 2)})
+#: A role: a time the call waits to, which no run reaches where its cell is one a thread wakes.
+DEADLINE = frozenset({("z_condvar_wait_until", 3)})
+#: The calls a second thread of the cell ends: it locks the mutex the wait lets go of, and signals.
+WOKEN = frozenset({"z_condvar_wait", "z_condvar_wait_until"})
+#: A condvar of zeroed bytes reads its deadline on the wall clock, where one of the monotonic clock is
+#: long past: the wait ends by it at once, and beside a waker by whichever came first.
+_ENDS_PAST_ITS_DEADLINE = ("z_condvar_wait_until", 1, "loan-of-gravestone")
+#: The calls handed a context and no drop of it: the context stays the program's, so none is owed.
+_KEEPS_ITS_CONTEXT = frozenset({"z_task_init"})
+UNHELD = "the call is undefined on a mutex its thread does not hold"
+RELOCKED = "a thread that locks a mutex it holds waits for ever"
+#: The stems of the values of the system, which have no check: whether one holds anything is read off
+#: its bytes, against those its null function leaves (`@_is`). glibc's free mutex reads as its null.
+_SYSTEM_STEMS = ("mutex", "condvar", "task")
+#: The functions of a queue of elements, which hand it as a context: its kind, and what the call does.
+_QUEUED = re.compile(r"_z_(?P<kind>fifo|ring)_mt_(?P<does>push|pull|try_pull)")
+#: The functions of a count of references, which take the count or the place it stands in.
+_COUNTING = re.compile(r"_z_rc_(init|increase_strong|decrease_strong|strong_count)")
+#: A role: a capacity, which the reading of what the call made asks.
+CAPACITY = frozenset({("_z_fifo_mt_init", 2), ("_z_ring_mt_init", 2)})
 #: A role: a text that names an address of the cell's own link, whose port is another in each run.
 PORTED = frozenset({("z_link_src", 2), ("z_link_dst", 2)})
 PAST_BUFFER = "a length past its buffer reads memory neither library owns"
@@ -1269,6 +1292,8 @@ _ENTITIES = {
 #: The calls that declare a subscriber whose key `z_subscriber_keyexpr` does not find in
 #: zenoh-pico: that is that function's own cell, and no part of what these did.
 _KEY_UNREAD = frozenset({"z_liveliness_declare_subscriber", "ze_advanced_subscriber_detect_publishers"})
+#: A role: a start of a task, read by whether the task runs once it answered.
+_STARTS = {"zp_start_read_task": "zp_read_task_is_running", "zp_start_lease_task": "zp_lease_task_is_running"}
 #: The closures a cell counts the calls and the drops of, by stem, and what a call hands each.
 _CLOSURES = {
     "closure_hello": "z_loaned_hello_t *", "closure_link": "z_loaned_link_t *",
@@ -1333,6 +1358,10 @@ _LIVE = {
     "serializer": ('(ze_serializer_empty(&{v}), ze_serializer_serialize_str(ze_serializer_loan_mut(&{v}), "live"))',
                    "ze_serializer_empty(&{v})",
                    "(ze_serializer_empty(&{v}), ze_serializer_serialize_uint8(ze_serializer_loan_mut(&{v}), 97))"),
+    # A mutex has no length: what stands beside a free one is one its thread holds.
+    "mutex": ("z_mutex_init(&{v})", "(z_mutex_init(&{v}), z_mutex_lock(z_mutex_loan_mut(&{v})))", None),
+    "condvar": ("z_condvar_init(&{v})", None, None),
+    "task": ("z_task_init(&{v}, NULL, {p}_works, &{p}_counts[{at}])", None, None),
     # zenoh-pico's null config is the config of no property, so its empty one is that state.
     "config": ('(void)(z_config_default(&{v}), zp_config_insert(z_config_loan_mut(&{v}), Z_CONFIG_LISTEN_KEY, "live"))',
                "z_internal_config_null(&{v})", "z_config_default(&{v})"),
@@ -1340,6 +1369,9 @@ _LIVE = {
 #: What is read of a loaned value, by its stem: each a field and the C that prints it from the
 #: loan {l} under the record key {k}.
 _READERS = {
+    # A mutex is read by locking it, which answers whether a thread holds it, and letting go again.
+    "mutex": ('{p}_int({k}, "{f}.try-lock", {p}_tried((z_loaned_mutex_t *){l}));',),
+    "condvar": ('{p}_int({k}, "{f}.signal", z_condvar_signal((z_loaned_condvar_t *){l}));',),
     "string": ('{p}_size({k}, "{f}.len", z_string_len({l}));',
                '{p}_hex({k}, "{f}.data", z_string_data({l}), z_string_len({l}));'),
     "slice": ('{p}_size({k}, "{f}.len", z_slice_len({l}));',
@@ -1453,7 +1485,24 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
             return Made([], "NULL", length=10)
         return Made([f'uint8_t {v}[16] = "live-bytes";'], v, after=[f'{_P}_hex({key}, "{f}.bytes", {v}, sizeof {v});'],
                     length=10)
-    if family == "context":
+    if queued := _QUEUED.fullmatch(fn):
+        kind = queued["kind"]
+        if cls == "null":
+            return Made([], "NULL")
+        if at == 1 and queued["does"] == "push":
+            return Made([], f"&{_P}_elements[0]")
+        if at == 1:
+            return Made([f"void *{v} = NULL;"], f"&{v}", after=[f'{_P}_element({key}, "{f}", {v});'])
+        if at == 2:
+            return Made([f"_z_{kind}_mt_t {v};", f"_z_{kind}_mt_init(&{v}, 2);", f"_z_{kind}_mt_push(&{_P}_elements[1], &{v}, {_P}_frees);"],
+                        f"&{v}", after=[f'{_P}_drained({key}, "{f}", _z_{kind}_mt_try_pull, &{v});'])
+    if _COUNTING.fullmatch(fn) and cls != "null":
+        makes, by_place = fn == "_z_rc_init", spelling == "void * *"
+        # What a count's last reference leaves is the null its place is given.
+        after = ([f'{_P}_int({key}, "{f}.left", {v} != NULL);'] if fn == "_z_rc_decrease_strong"
+                 else [f'if ({_P}_ok) {_P}_size({key}, "{f}.strong", _z_rc_strong_count({v}));'])
+        return Made([f"void *{v} = NULL;", *([] if makes else [f"_z_rc_init(&{v});"])], f"&{v}" if by_place else v, after=after)
+    if family == "context" and not _COUNTING.fullmatch(fn):
         # A callback handed no context counts in the first counter, no parameter's own.
         slot = 0 if cls == "null" else at
         return Made([], "NULL" if cls == "null" else f"&{_P}_counts[{at}]", ends=[f'{_P}_counted({key}, "{f}", {slot});'])
@@ -1463,7 +1512,10 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
         named = re.fullmatch(r"ze?_(closure_[a-z_]+)_callback_t", spelling)
         if named and named.group(1) in _CLOSURES:
             return Made([], f"{_P}_on_{named.group(1)}")
-        counting = {"z_closure_drop_callback_t": f"{_P}_dropped", "void (*)(void *, void *)": f"{_P}_deleted"}.get(spelling)
+        counting = {"z_closure_drop_callback_t": f"{_P}_dropped", "void (*)(void *, void *)": f"{_P}_deleted",
+                    "void * (*)(void *)": f"{_P}_works"}.get(spelling)
+        if element := {"z_element_free_f": "frees", "z_element_move_f": "moves"}.get(spelling):
+            return Made([], f"{_P}_{element}", after=[f'{_P}_int({key}, "{f}.{element}", {_P}_{element}_n);'])
         return Made([], counting) if counting else f"a callback of the type {spelling} is not made yet"
     if family == "enum":
         names = [name for name, _ in enums.get(spelling, ())]
@@ -1494,6 +1546,8 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
         else:
             low, top = _SIGNED[ctype]
             value = {"min": low, "minus-one": "-1", "zero": "0", "one": "1", "max": top}[cls]
+        if (fn, at) in CAPACITY:
+            return Made([f"{ctype} {v} = {value};"], v)
         return Made([], f"({ctype})({value})")
     if family == "boolean":
         return Made([], cls)
@@ -1523,6 +1577,10 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
         states = [state and state.format(v=o, p=_P, at=at) for state in _LIVE.get(stem, ())]
         if (fn, at) in DIALS:
             states[0] = f"{_P}_dials(&{o})"
+        if (fn, at) in HELD:
+            states = [states[1], UNHELD, None]
+        elif fn == "z_mutex_lock":
+            states[1] = RELOCKED
         if (fn, at) in SERIALIZED:
             states[0] = SERIALIZED[(fn, at)].format(v=o)
         # Every value is let go of once all is read, so the records hold the drops its end brings. A
@@ -1534,6 +1592,15 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
         elif family == "owned-target":
             # A target a refused call left unwritten holds what the class put there.
             ends = [f"if ({_P}_ok) {ends[0]}"]
+        holds = f"{ns}_internal_{stem}_check(&{o})"
+        if stem in _SYSTEM_STEMS:
+            # The null function of these writes nothing in zenoh-pico, so the value is one at rest first,
+            # and nothing lets go of one twice: a cell's process ends with what it holds.
+            decls.insert(1, f"memset(&{o}, 0, sizeof {o});")
+            ends = []
+            holds = f"{_P}_is(&{o}, sizeof {o}, {_P}_null_{stem})"
+            if (fn, at) in HELD and cls == "loan-of-gravestone":
+                return UNHELD
         if cls == "junk":
             decls = [f"{owned} {o};", f"memset(&{o}, {JUNK}, sizeof {o});"]
         elif cls in made:
@@ -1541,6 +1608,8 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
                 return f"no {cls} {stem} is made yet"
             if states[made[cls]] is None:
                 return f"there is no {cls} {stem}"
+            if states[made[cls]] in (UNHELD, RELOCKED):
+                return states[made[cls]]
             decls.append(states[made[cls]] + ";")
         elif cls in ("moved-from", "dropped"):
             if states:
@@ -1555,19 +1624,30 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
             read = _readers(stem, f"{ns}_{stem}_loan(&{o})", f, key) if fn not in _KEY_UNREAD else []
             if (fn, at) in PORTED:
                 read = [f'{_P}_unported({key}, "{f}.data", {ns}_{stem}_loan(&{o}));']
-            after = [f'{_P}_int({key}, "{f}.check", {ns}_internal_{stem}_check(&{o}));',
-                     f"if ({ns}_internal_{stem}_check(&{o}) && {_P}_ok) {{", *("    " + r for r in read), "}"]
+            if stem == "task":
+                # A task is read by waiting for it: what its function counted stands only then.
+                read = [f'{_P}_int({key}, "{f}.joined", z_task_join(z_task_move(&{o})));']
+            made_one = f"{_P}_ok" if stem in ("mutex", "condvar") else f"{holds} && {_P}_ok"
+            after = [f'{_P}_int({key}, "{f}.check", {holds});', f"if ({made_one}) {{", *("    " + r for r in read), "}"]
+            if fn == f"z_internal_{stem}_null" and stem in _SYSTEM_STEMS:
+                after = after[:1]
             return Made(decls, f"&{o}", f"&{o}", after, ends=ends)
         if family == "owned-read":
             return Made(decls, f"&{o}", f"&{o}", ends=ends)
         if family == "moved":
-            return Made(decls, f"{ns}_{stem}_move(&{o})", f"&{o}",
-                        [f'{_P}_int({key}, "{f}.left", {ns}_internal_{stem}_check(&{o}));'], ends=ends)
+            after = [f'{_P}_int({key}, "{f}.left", {holds});']
+            if fn == "z_task_join" and cls == "live":
+                after.append(f'{_P}_int({key}, "{f}.ran", {_P}_counts[{at}].called);')
+            return Made(decls, f"{ns}_{stem}_move(&{o})", f"&{o}", after, ends=ends)
         if family == "loaned-read":
             return Made(decls, f"{ns}_{stem}_loan(&{o})", f"&{o}", ends=ends)
         # What a call leaves of a value it may write.
         read = _readers(stem, f"{ns}_{stem}_loan(&{o})", f, key)
+        if stem in _SYSTEM_STEMS:
+            return Made(decls, f"{ns}_{stem}_loan_mut(&{o})", f"&{o}", read, ends=ends)
         if stem in ("session", "cancellation_token", *_ENTITIES):  # The readers of a handle read through one that holds none.
+            if at == 1 and (runs := _STARTS.get(fn)):
+                read.append(f'{_P}_int({key}, "{f}.running", {runs}({ns}_{stem}_loan(&{o})));')
             read = [f"if ({ns}_internal_{stem}_check(&{o})) {{", *("    " + r for r in read), "}"]
         return Made(decls, f"{ns}_{stem}_loan_mut(&{o})", f"&{o}",
                     [f'{_P}_int({key}, "{f}.source-check", {ns}_internal_{stem}_check(&{o}));', *read], ends=ends)
@@ -1605,6 +1685,9 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
     if family in ("out-value", "value-read") and plain:
         ctype = plain.group(1)
         decls = [f"{ctype} {v};"]
+        if ctype == "z_task_attr_t":
+            # The attributes a thread is started with, which the call reads: those of the system.
+            return Made([*decls, f"pthread_attr_init(&{v});"], f"&{v}", f"&{v}")
         if family == "out-value":
             told = f"{v} = {buffers.get(LENGTH_AT[(fn, at)], 0)};" if (fn, at) in LENGTH_AT else f"memset(&{v}, {JUNK}, sizeof {v});"
             decls += [told, f"{ctype} {v}_was;", f"memcpy(&{v}_was, &{v}, sizeof {v});"]
@@ -1616,8 +1699,24 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
             return Made(decls, f"&{v}", f"&{v}", after)
         fill = {"zero": f"memset(&{v}, 0, sizeof {v});", "all-ones": f"memset(&{v}, 0xff, sizeof {v});",
                 "typical": f"for (size_t {v}_i = 0; {v}_i < sizeof {v}; {v}_i++) ((uint8_t *)&{v})[{v}_i] = (uint8_t)({v}_i + 1);"}
+        if (fn, at) in DEADLINE:
+            fill["typical"] = f"{v} = z_clock_now(), {v}.tv_sec += 3600;"
         decls.append(fill[cls])
         return Made(decls, f"&{v}", f"&{v}")
+    if family == "internal-state":
+        if stem_of := re.fullmatch(r"_z_(fifo|ring)_mt_t [*]", spelling):
+            kind = stem_of.group(1)
+            begun = [f"_z_{kind}_mt_t {v};", f"_z_{kind}_mt_init(&{v}, 2);", f"_z_{kind}_mt_push(&{_P}_elements[1], &{v}, {_P}_frees);"]
+            drained = f'{_P}_drained({key}, "{f}", _z_{kind}_mt_try_pull, &{v});'
+            if fn == f"_z_{kind}_mt_init":
+                # A queue of a capacity holds that many: one of none holds nothing, and a fifo's push waits.
+                room = "a2 != 0" if kind == "fifo" else "1"
+                filled = [f"if ({room}) _z_{kind}_mt_push(&{_P}_elements[{n}], &{v}, {_P}_frees);" for n in ((2,) if kind == "fifo" else (2, 3))]
+                return Made(begun, f"&{v}", f"&{v}", [f"if ({_P}_ok) {{", *("    " + line for line in (*filled, drained, f'{_P}_int({key}, "{f}.frees", {_P}_frees_n);')), "}"])
+            return Made(begun, f"&{v}", f"&{v}", None if fn == f"_z_{kind}_mt_clear" else [drained])
+        if spelling == "_z_cancellation_token_t *":
+            return Made([f"z_owned_cancellation_token_t {v};", f"z_cancellation_token_new(&{v});"], f"{v}._rc._val")
+        return "zenoh-pico's own library alone makes one, and no function hands it to a program"
     return f"the family {family} is not made yet"
 
 
@@ -1814,6 +1913,9 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
     out = [d for i in range(1, len(params) + 1) for d in made[i].decls]
     if used:
         out.append(f'{_P}_say({key}, "with", "{" ".join(used)}");')
+    if (fn in WOKEN and made[1].base and made[2].base and (varied != 3 or cls == "typical")
+            and (fn, varied, cls) != _ENDS_PAST_ITS_DEADLINE):
+        out.append(f"{_P}_wakes({made[1].arg}, {made[2].arg});")
     bases = [(i, made[i].base) for i in range(1, len(params) + 1) if made[i].base]
     if ret == "void":
         # Said, so a call that returns and leaves nothing to read has a record.
@@ -1872,7 +1974,7 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
     # The closures are read twice: what the call itself made of each, and what is left once every
     # value of the cell and its session are gone.
     if ends or counted:
-        out += [line.replace("_counted(", "_counted_now(") for line in counted]
+        out += [line.replace("_counted(", "_counted_now(") for line in counted if fn not in _KEEPS_ITS_CONTEXT]
         out += [*ends, f"{_P}_over();", *counted]
     return out
 
@@ -1881,6 +1983,7 @@ _PRELUDE = r'''// Written by scripts/lib/capi_pico_differential.py --program; co
 #include <arpa/inet.h>
 #include <limits.h>
 #include <netinet/in.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -2057,6 +2160,71 @@ static void @_dropped(void *c) { @_count_of(c)[1]++; }
 static void @_deleted(void *data, void *c) {
     @_count_of(c)[1]++;
     @_count_of(c)[2] = data != NULL;
+}
+// What a task of a cell runs.
+static void *@_works(void *c) {
+    @_count_of(c)[0]++;
+    @_count_of(c)[2] = c != NULL;
+    return c;
+}
+static void @_null_mutex(void *v) { z_internal_mutex_null((z_owned_mutex_t *)v); }
+static void @_null_condvar(void *v) { z_internal_condvar_null((z_owned_condvar_t *)v); }
+static void @_null_task(void *v) { z_internal_task_null((z_owned_task_t *)v); }
+// Whether a value of the system is any but the one its null function leaves of one at rest.
+static int @_is(const void *v, size_t n, void (*null)(void *)) {
+    union { z_owned_mutex_t m; z_owned_condvar_t c; z_owned_task_t t; } none;
+    memset(&none, 0, sizeof none);
+    null(&none);
+    return memcmp(v, &none, n) != 0;
+}
+static int @_tried(z_loaned_mutex_t *m) {
+    z_result_t rc = z_mutex_try_lock(m);
+    if (rc == 0) z_mutex_unlock(m);
+    return rc;
+}
+static struct { z_loaned_condvar_t *cv; z_loaned_mutex_t *m; } @_woken;
+static void *@_waker(void *none) {
+    if (z_mutex_lock(@_woken.m) == 0) {
+        z_condvar_signal(@_woken.cv);
+        z_mutex_unlock(@_woken.m);
+    }
+    return none;
+}
+// A thread that ends the wait the cell is about to make: the cell holds the mutex until it waits, so
+// the signal comes to a thread that waits.
+static void @_wakes(z_loaned_condvar_t *cv, z_loaned_mutex_t *m) {
+    pthread_t waker;
+    @_woken.cv = cv;
+    @_woken.m = m;
+    if (pthread_create(&waker, NULL, @_waker, NULL) != 0) _exit(@NO_WORLD);
+}
+// The elements a cell's queue holds are places of this table, told by their number.
+static char @_elements[4];
+static int @_frees_n, @_moves_n;
+static void @_frees(void **e) {
+    @_frees_n++;
+    *e = NULL;
+}
+static void @_moves(void *dst, void *src) {
+    @_moves_n++;
+    if (dst != NULL) *(void **)dst = src;
+}
+static void @_pulls(void *dst, void *src) { *(void **)dst = src; }
+static void @_element(const char *k, const char *f, const void *e) {
+    if (e == NULL) @_say(k, f, "none");
+    else @_int(k, f, (const char *)e - @_elements);
+}
+// What a queue holds, told by taking all of it: each answer, and the element it came with.
+static void @_drained(const char *k, const char *f, z_result_t (*pull)(void *, void *, z_element_move_f), void *q) {
+    char part[64];
+    z_result_t rc = 0;
+    for (int at = 0; rc == 0 && at < 4; at++) {
+        void *e = NULL;
+        rc = pull(&e, q, @_pulls);
+        snprintf(part, sizeof part, "%s.%d", f, at);
+        if (rc == 0) @_element(k, part, e);
+        else @_int(k, part, rc);
+    }
 }
 static void @_counted_now(const char *k, const char *f, int at) {
     char field[32];
@@ -2430,7 +2598,9 @@ static void @_hello(z_owned_hello_t *v, int locators) {
     o.what = Z_WHAT_ROUTER_PEER_CLIENT;
     o.timeout_ms = 100;
     // A scout ends by its clock and the node answers when it is run, so the cell scouts until a Hello
-    // is taken; the cell's alarm ends one that never is.
+    // is taken; the cell's alarm ends one that never is. A cell compares values: that one Scout takes
+    // the Hello that answers it is judged on a clock of the test's own, by
+    // a_scout_reads_what_arrives_while_it_waits_to_the_end_of_its_budget (wz-capi-coop).
     for (;;) {
         z_owned_config_t c;
         z_config_default(&c);
@@ -3149,7 +3319,8 @@ _RUNNER_FUNCTIONS = ("z_keyexpr_is_canon", "z_reply_err_loan", "z_bytes_get_cont
                      "z_reply_err_take_from_loaned", "z_string_data", "zp_config_insert", "zp_config_get",
                      "z_put_options_default", "z_config_drop", "z_config_loan_mut", "z_config_move",
                      "z_open", "z_close", "z_declare_subscriber", "z_liveliness_declare_subscriber",
-                     "z_condvar_loan", "z_closure_zid", "z_closure_zid_call", "z_closure_zid_move",
+                     "z_condvar_loan", "z_condvar_wait", "z_condvar_wait_until", "z_task_init", "z_mutex_lock", "_z_sync_group_notifier_drop", "_z_ring_mt_push",
+                     "_z_rc_decrease_strong", "z_closure_zid", "z_closure_zid_call", "z_closure_zid_move",
                      "z_bytes_from_buf", "z_closure_reply_call", "z_query_consolidation_none", "z_link_src",
                      "z_sample_timestamp", "z_sample_kind", "z_publisher_id", "z_hello_locators",
                      "z_keyexpr_canonize", "z_keyexpr_canonize_null_terminated", "z_encoding_clone",
@@ -3318,7 +3489,15 @@ def _runner_selftest() -> list[str]:
         ('"z_keyexpr_is_canon 2 max", "unmade", "' + PAST_BUFFER, "a length past its buffer is not run"),
         ('z_slice_copy_from_buf(&a1, (const uint8_t *)"live-bytes", (size_t)0)', "a length of zero is run"),
         ('z_string_copy_from_str(&a1, "")', "the empty text is a cell"),
-        ('"z_condvar_loan 1 live", "unmade", "no live condvar is made yet"', "a value no call makes is unmade, and says why"),
+        ('"_z_sync_group_notifier_drop 1 live", "unmade", "zenoh-pico\'s own library alone makes one', "a value no call makes is unmade, and says why"),
+        ("z_condvar_init(&o1);", "a condvar is made by the call that makes one"),
+        (_P + "_wakes(z_condvar_loan_mut(&o1), z_mutex_loan_mut(&o2));", "a wait has a thread that ends it"),
+        (_P + '_say("z_condvar_wait_until 1 loan-of-gravestone", "with", "2:typical 3:typical");\n    z_result_t ' + _P + "_r = ",
+         "a wait whose deadline is past ends by it alone, with no thread to race"),
+        ('"z_condvar_wait 2 live-empty", "unmade", "' + UNHELD, "a wait on a mutex nobody holds is not run"),
+        ('"z_mutex_lock 1 live-empty", "unmade", "' + RELOCKED, "a lock that never returns is not run"),
+        ("_z_ring_mt_push(&" + _P + "_elements[0], &a2, " + _P + "_frees)", "a queue is handed as the context of its calls"),
+        ("_z_rc_decrease_strong(&a1)", "a count is handed by its place"),
         (_P + '_reply_err(&o1, "live");', "an error reply is made of the one a peer sends"),
         ("z_closure_zid(&a1, " + _P + "_on_closure_zid, " + _P + "_dropped, &" + _P + "_counts[4])",
          "a closure is made of the counting functions and a context"),
@@ -3404,6 +3583,7 @@ def _runner_selftest() -> list[str]:
         ('"z_bytes_from_buf 3 max", "a1.data"', "the bytes of a length past its buffer are read"),
         ('"z_keyexpr_canonize 2 null", "a1.text"', "a text is read by a length the call was not told"),
         ('"z_liveliness_declare_subscriber 2 gravestone", "a2.key"', "a key zenoh-pico does not find is read"),
+        (_P + '_counted_now("z_task_init 1 null", "a4", 4);', "a drop is owed of a context the call keeps none of"),
     ):
         if needle in text:
             failures.append(f"--program: {what}: {needle!r} is in the program")

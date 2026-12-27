@@ -1,0 +1,18 @@
+title = "a link's session is built before it is begun"
+design = "docs/size/steps/open-engine-driven.md"
+section = "8.15"
+status = "branch"
+branch = "st-rx-config-doors-1228"
+change = "Ic40a4d2005544a37516dee664542622bf07456eb"
+families = ["open-close"]
+cases = ["*"]
+owner = "st-rx"
+# Judged on the stack of a second session's open in one thread: the 752 bytes of the building no
+# longer lie under the InitSyn's sending. The images are to stay about as they are.
+estimate = [-100, 100]
+deletes = [
+  "the role handed to LinkSession::init_in and the steps of the machine in it",
+  "PlacedWire::record",
+]
+adds = ["LinkSession::begin", "LinkSession::activate", "LinkRecord::begin"]
+after = ["DL-3"]

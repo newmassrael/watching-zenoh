@@ -6797,7 +6797,7 @@ mod tests {
                 .links
                 .wire_entries(WaitedFaces::beside(&self.table, lent));
             let (look, stack_us) = put_face_entries(&mut self.room, entries)?;
-            let (session_look, session_us) = self.links.put_session_waits(
+            let (session_look, session_us, _) = self.links.put_session_waits(
                 &mut self.room,
                 WaitedFaces::beside(&self.table, lent),
                 others,
@@ -7569,6 +7569,28 @@ mod tests {
         }
         assert_eq!(waited::<1>(1), [1, 1], "the entry there is the face's own");
         assert_eq!(waited::<2>(2), [1, 2], "CONTROL: it may be another face's");
+    }
+
+    /// A read's wait told whether a dial under way names its answer, a dial whose row is lent to
+    /// another read's step among them though the wait holds no entry of it: entries put meanwhile
+    /// are not the ones a wait after the row came back keeps. CONTROL: the row not lent has its
+    /// entry, and a face with no dial names none. Turned red by a lent row passed over before its
+    /// dial is asked (`LinkSupervisor::dial_answers`).
+    #[test]
+    fn a_wait_is_told_of_the_dial_of_a_row_it_leaves_out() {
+        let waited = |dials: bool, lent: [u64; 1]| {
+            let mut faces = supervisor_of::<2>(Link::Idle, 2);
+            if dials {
+                faces.put_dial(0, Dial::new(Answer(None, Some(Rc::new(Cell::new(0))))));
+            }
+            let mut room = WaitRows::reserved(3).expect("the heap has room");
+            let rows = WaitedFaces::beside(&faces.table, LentRows::of(&lent));
+            let (_, _, dialling) = faces.links.put_session_waits(&mut room, rows, [], false);
+            (dialling, room.len())
+        };
+        assert_eq!(waited(true, [0]), (true, 1), "CONTROL: its answer is put");
+        assert_eq!(waited(true, [1]), (true, 0), "lent: told, and left out");
+        assert_eq!(waited(false, [0]), (false, 0), "CONTROL: nothing dials");
     }
 
     /// What a dial of one address of [`Hosts`] comes to.
@@ -16323,7 +16345,7 @@ mod tests {
         let Supervised {
             links, room, table, ..
         } = &mut faces;
-        let (look, _) = links.put_session_waits(room, WaitedFaces::every(&*table), [], false);
+        let (look, _, _) = links.put_session_waits(room, WaitedFaces::every(&*table), [], false);
         assert!(!look, "both fit");
         assert_eq!(
             *room,

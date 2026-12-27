@@ -9054,13 +9054,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// the tables ([`Self::take_get`]): called by every hold that may have ended one, so a claim
     /// holds what its own hold ended. `None` where none ended. No row is read: each get that ends
     /// keeps the number of the claim it ended under, and the gets that end after this are of the next.
-    // Out of line: every hold that may end a get takes its ends through this one body.
-    #[inline(never)]
+    #[inline(always)]
     pub fn take_ended_gets(&mut self) -> Option<EndedGets> {
-        let claim = self.ending;
-        if claim & EndedGets::COUNT == 0 {
+        if self.ending & EndedGets::COUNT == 0 {
             return None;
         }
+        self.claim_ended_gets()
+    }
+
+    /// [`Self::take_ended_gets`] where a get ended.
+    // Out of line: every hold that may end a get takes its ends through this one body.
+    #[inline(never)]
+    fn claim_ended_gets(&mut self) -> Option<EndedGets> {
+        let claim = self.ending;
         self.ending = (claim | EndedGets::COUNT).wrapping_add(1);
         let one = if claim & EndedGets::COUNT == 1 {
             self.last_ended

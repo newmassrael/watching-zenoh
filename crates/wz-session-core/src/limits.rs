@@ -1486,14 +1486,22 @@ mod enforcement {
         );
     }
 
-    /// A reply on `bound/reply` whose payload and attachment are the ones given, as a queryable
-    /// of a peer's session describes it.
+    /// An answer whose payload and attachment are the ones given.
     #[cfg(feature = "query-queryable")]
-    fn reply_carrying<'a>(
-        payload: &'a [u8],
-        attachment: Option<&'a [u8]>,
-    ) -> crate::reply_stage::ReplyParts<'a> {
-        use crate::reply_stage::{PartsBody, PartsKind, ReplyParts};
+    fn answer_carrying<'a>(payload: &'a [u8], attachment: Option<&'a [u8]>) -> AnswerParts<'a> {
+        AnswerParts::stated(
+            crate::reply_stage::PartsBody::Put(crate::byte_run::ReplyRun::of(payload)),
+            None,
+            None,
+            attachment.map(crate::byte_run::ReplyRun::of),
+            None,
+        )
+    }
+
+    /// The reply of `answer` on `bound/reply`, as a queryable of a peer's session describes it.
+    #[cfg(feature = "query-queryable")]
+    fn reply_carrying<'a>(answer: &'a AnswerParts<'a>) -> crate::reply_stage::ReplyParts<'a> {
+        use crate::reply_stage::{PartsKind, ReplyParts};
         ReplyParts {
             rid: 0,
             keyexpr: "bound/reply",
@@ -1502,11 +1510,8 @@ mod enforcement {
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
             kind: PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::ReplyRun::of(payload)),
-                encoding: None,
-                timestamp: None,
-                attachment: attachment.map(crate::byte_run::ReplyRun::of),
-                source_info: None,
+                answer,
+                stamp: None,
             },
         }
     }
@@ -1598,15 +1603,21 @@ mod enforcement {
                             written += 1;
                         });
                     assert_eq!(
-                        pass.stage_reply(&reply_carrying(b"abc", None)),
+                        pass.stage_reply(&reply_carrying(&answer_carrying(b"abc", None))),
                         Err(ReplyError::PayloadTooLarge)
                     );
                     assert_eq!(
-                        pass.stage_reply(&reply_carrying(b"a", Some(&b"abc"[..]))),
+                        pass.stage_reply(&reply_carrying(&answer_carrying(
+                            b"a",
+                            Some(&b"abc"[..])
+                        ))),
                         Err(ReplyError::PayloadTooLarge)
                     );
                     assert_eq!(
-                        pass.stage_reply(&reply_carrying(b"ab", Some(&b"ab"[..]))),
+                        pass.stage_reply(&reply_carrying(&answer_carrying(
+                            b"ab",
+                            Some(&b"ab"[..])
+                        ))),
                         Ok(())
                     );
                     pass.refusals()

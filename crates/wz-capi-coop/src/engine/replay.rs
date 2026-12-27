@@ -419,7 +419,7 @@ pub(super) trait SendTo<C: ClockSource + 'static, D: ?Sized + DynSink> {
 
     /// Answer the query a group's member asked through `push`, the group's send part under its
     /// row's send place: what the operation's own message is where its query came in on a group
-    /// (`Legs::own_group`). Nothing by default: only an answer is told a group as an operation's
+    /// (`Session::write_at_query_place`). Nothing by default: only an answer is told a group as an operation's
     /// own message.
     #[cfg(all(feature = "group", feature = "queryable"))]
     fn answer_group(&self, _push: &super::group::GroupTx<D, C>) {}
@@ -2802,6 +2802,9 @@ fn tried<C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// two in no frame of its own. A change the link is told nothing of ([`tells_nothing`]) is
 /// [`Wrote::Untold`], which a paced replay spends no part of a turn's burst on. `push_id`, `ask` and
 /// `ended` are as [`write_change`] and [`tried`] read them.
+// In the caller's body, which holds none of it under the send: a change with a key's message in its
+// frame and one alone are each sent by a function of their own.
+#[inline(always)]
 fn send_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
     change: Option<&Delta<'_>>,
     #[cfg(not(wz_told_at_once))] key: Option<&KeyMessage<'_>>,
@@ -2810,16 +2813,45 @@ fn send_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
     ended: &mut bool,
     actions: &LinkActions<C, D>,
 ) -> Wrote {
-    #[cfg(wz_told_at_once)]
-    let beside = None;
     #[cfg(not(wz_told_at_once))]
-    let beside = match (key, change) {
-        (Some(key), Some(change)) => match key_beside(key, change, push_id, actions) {
-            None => return Wrote::Apart,
-            beside => beside,
-        },
-        _ => None,
+    if let (Some(key), Some(change)) = (key, change) {
+        return send_with_key(change, key, push_id, ask, ended, actions);
+    }
+    send_told(change, None, push_id, ask, ended, actions)
+}
+
+/// [`send_change`] of a change that goes with `key`, the message of the key expression it is made
+/// on, in its frame.
+// Out of line: the key's message as the send takes it lies under no change that goes alone.
+#[cfg(not(wz_told_at_once))]
+#[inline(never)]
+fn send_with_key<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    change: &Delta<'_>,
+    key: &KeyMessage<'_>,
+    push_id: PushId,
+    ask: Option<RoomAsk>,
+    ended: &mut bool,
+    actions: &LinkActions<C, D>,
+) -> Wrote {
+    let Some(beside) = key_beside(key, change, push_id, actions) else {
+        return Wrote::Apart;
     };
+    send_told(Some(change), Some(&beside), push_id, ask, ended, actions)
+}
+
+/// [`send_change`] with `beside`, the message of a key expression, in the change's frame where there
+/// is one.
+// Out of line, and its arguments in registers: what lies under the write is the room asked for
+// before it and nothing of a change.
+#[inline(never)]
+fn send_told<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    change: Option<&Delta<'_>>,
+    beside: Option<&KeyBeside<'_>>,
+    push_id: PushId,
+    ask: Option<RoomAsk>,
+    ended: &mut bool,
+    actions: &LinkActions<C, D>,
+) -> Wrote {
     if change.is_some_and(|change| tells_nothing(change, actions)) {
         // Where no replay is paced nothing reads the two apart.
         return match ReplayPacing::REACHABLE {
@@ -2828,7 +2860,7 @@ fn send_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
         };
     }
     tried(actions, ask, ended, || {
-        write_change(change, beside.as_ref(), push_id, actions)
+        write_change(change, beside, push_id, actions)
     })
 }
 
@@ -2847,7 +2879,8 @@ pub(super) fn ended_stream<C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// send of each kind. `beside` is the key expression's message that goes in its frame, which only a
 /// change made on a key has ([`key_beside`]). With no change it is the end of the link's transfer, the
 /// `DeclareFinal` of the initial interest.
-// In `send_change`, the one send of a change of the fan-out's and the transfer's alike, and its end.
+// In `send_told`, the one send of a change of the fan-out's and the transfer's alike, and its end.
+// Each kind is written by a function of its own, so what one is made of lies under no other.
 #[inline(always)]
 fn write_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
     change: Option<&Delta<'_>>,
@@ -2857,13 +2890,43 @@ fn write_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
 ) -> bool {
     let Some(change) = change else {
         #[cfg(wz_initial_final)]
-        return actions
-            .send_declare_final_reply(INITIAL_INTEREST_ID)
-            .is_ok();
+        return end_transfer(actions);
         // A build that owes no face the Final ends no transfer with one.
         #[cfg(not(wz_initial_final))]
         return false;
     };
+    match change {
+        Delta::Unnamed => false,
+        #[cfg(feature = "declare")]
+        Delta::Entity { .. } => write_entity(change, beside, push_id, actions),
+        Delta::Keyexpr(..) | Delta::KeyexprGone(_) | Delta::EntityGone { .. } => {
+            write_declaration(change, beside, push_id, actions)
+        }
+        _ => write_interest(change, beside, actions),
+    }
+}
+
+/// End the transfer of the link of `actions`: whether it took the end.
+// Out of line, as each kind of change is (`write_change`).
+#[cfg(wz_initial_final)]
+#[inline(never)]
+fn end_transfer<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+) -> bool {
+    actions
+        .send_declare_final_reply(INITIAL_INTEREST_ID)
+        .is_ok()
+}
+
+/// Send `change`, an interest of the session's or its end, as [`write_change`] does: whether the link
+/// took it. `false` for a declaration, which is no interest.
+// Out of line: the names an interest is sent by lie under no declaration.
+#[inline(never)]
+fn write_interest<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    change: &Delta<'_>,
+    beside: Option<&KeyBeside<'_>>,
+    actions: &LinkActions<C, D>,
+) -> bool {
     match *change {
         #[cfg(not(feature = "group"))]
         Delta::Interest(interest) => super::send_interest(interest.into(), beside, actions),
@@ -2881,18 +2944,48 @@ fn write_change<C: ClockSource + 'static, D: ?Sized + DynSink>(
         Delta::InterestEnds { id, .. } => actions
             .send_interest(id, InterestAsk::FINAL, 0, None, beside)
             .is_ok(),
-        Delta::Unnamed => false,
-        Delta::Keyexpr(..)
-        | Delta::KeyexprGone(_)
-        | Delta::Entity { .. }
-        | Delta::EntityGone { .. } => write_declaration(change, beside, push_id, actions),
+        _ => false,
     }
 }
 
-/// Send `change`, a declaration of the session's or its retraction, as [`write_change`] does:
-/// whether the link took it. `false` for an interest, which is no declaration.
-// Out of line: the parts a declaration is written from lie in no frame an interest is sent under,
-// whose send is the deeper of the two.
+/// Send `change`, an entity's declaration, as [`write_change`] does: whether the link took it.
+/// `false` for any other change.
+// Out of line: the deepest send of a declaration stands on this frame, which holds its key as the
+// link names it and none of a retraction's parts.
+#[cfg(feature = "declare")]
+#[inline(never)]
+fn write_entity<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    change: &Delta<'_>,
+    beside: Option<&KeyBeside<'_>>,
+    push_id: PushId,
+    actions: &LinkActions<C, D>,
+) -> bool {
+    let Delta::Entity {
+        kind,
+        id,
+        key,
+        complete,
+        ..
+    } = *change
+    else {
+        return false;
+    };
+    actions
+        .send_declare_entity_in(
+            kind,
+            id,
+            super::entity_key_on_link(actions, kind, key),
+            complete,
+            push_id.get(),
+            beside,
+        )
+        .is_ok()
+}
+
+/// Send `change`, a key expression's declaration or the retraction of one or of an entity, as
+/// [`write_change`] does: whether the link took it. `false` for any other change.
+// Out of line: the parts these are written from lie in no frame an interest or an entity's
+// declaration is sent under, whose sends are the deeper ones.
 #[inline(never)]
 fn write_declaration<C: ClockSource + 'static, D: ?Sized + DynSink>(
     change: &Delta<'_>,
@@ -2906,23 +2999,6 @@ fn write_declaration<C: ClockSource + 'static, D: ?Sized + DynSink>(
     match *change {
         Delta::Keyexpr(id, key) => actions
             .send_declare_keyexpr_in(id, key, push_id.get())
-            .is_ok(),
-        #[cfg(feature = "declare")]
-        Delta::Entity {
-            kind,
-            id,
-            key,
-            complete,
-            ..
-        } => actions
-            .send_declare_entity_in(
-                kind,
-                id,
-                super::entity_key_on_link(actions, kind, key),
-                complete,
-                push_id.get(),
-                beside,
-            )
             .is_ok(),
         Delta::KeyexprGone(id) => actions.send_undeclare_kexpr(id).is_ok(),
         #[cfg(feature = "declare")]
@@ -4328,21 +4404,6 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         }
         let _ = entry;
         super::through_group::<L, C, Abi>(group, self.tx, |push| group.tell(push, delta));
-    }
-
-    /// Answer the query that came in on `group` with the operation's own message
-    /// (`SendTo::answer_group`), now, through the row's send place `tx` reaches. Where the build
-    /// writes plans an answer is written after its take, under the row's place, and takes no leg
-    /// of a plan (`Session::answer_after_take`).
-    #[cfg(all(feature = "group", feature = "queryable", not(wz_plans)))]
-    pub(super) fn own_group(
-        &mut self,
-        group: &super::group::GroupFace<SinkOf<L>, C, super::GroupOf<L>, Abi>,
-    ) {
-        let Some(own) = self.own else {
-            return;
-        };
-        super::through_group::<L, C, Abi>(group, self.tx, |push| own.answer_group(push));
     }
 
     /// Whether no send through these legs reaches a link, as the hold the caller took says before
