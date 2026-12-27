@@ -9401,7 +9401,7 @@ pub unsafe extern "C" fn z_session_drop(obj: *mut z_moved_session_t) {
 /// thread. A system that gives no thread answers `_Z_ERR_SYSTEM_GENERIC`, as
 /// pico's task creation does where `pthread_create` refuses, and the task is
 /// not running. A closed session answers `_Z_ERR_SESSION_CLOSED`, as its other
-/// doors do, where pico starts an executor over it. The task of a session whose open returned before its links
+/// doors do (cell `zp_start_read_task 1 live-empty`). The task of a session whose open returned before its links
 /// (`link-activation` `at-first-run`) opens them on its own thread, and the
 /// start does not wait for them: a refusal of them closes the session.
 #[cfg(feature = "multi-thread")]
@@ -9516,7 +9516,7 @@ pub unsafe extern "C" fn zp_stop_read_task(zs: *mut z_loaned_session_t) -> ZResu
 
 /// pico `zp_start_lease_task`: starts nothing, as pico's does not, the lease being checked by the
 /// executor `zp_start_read_task` starts. No session, and a closed one, are refused as that start
-/// refuses them, where pico answers 0 for a lease nothing checks.
+/// refuses them (cell `zp_start_lease_task 1 live-empty`).
 ///
 /// # Safety
 /// `zs` must be null or a live loaned session.
