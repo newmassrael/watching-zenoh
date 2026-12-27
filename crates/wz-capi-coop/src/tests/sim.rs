@@ -5871,6 +5871,13 @@ impl Sim {
         self.net.state().writes_lost.insert(peer);
     }
 
+    /// Writes to `peer` reach it again from now on ([`Self::lose_writes_to`]): a link made after
+    /// takes what it is sent, the one that lost a write staying closed to its sends.
+    #[cfg(all(feature = "query", feature = "declaration-refusal-excludes"))]
+    pub(super) fn take_writes_to(&self, peer: SocketAddr) {
+        self.net.state().writes_lost.remove(&peer);
+    }
+
     /// Run `beside` once, on this thread, inside the next wait with a bound for room withheld,
     /// before the wait spends it: a stream's sender's, made holding the link's send part
     /// (`StreamSocket::wait_writable`), or the owner's (`LinkWaits::wait_room`), which a blocking
@@ -7341,17 +7348,15 @@ impl StandIn {
 
     /// Read and send again after a [`Self::freeze`], as a node that hung and came back: what
     /// reached the end meanwhile is read when the world next turns the stand-in.
-    #[cfg(all(
-        any(
-            feature = "push",
-            all(
-                feature = "listen",
-                feature = "query",
-                feature = "queryable",
-                feature = "local-queryable"
-            )
-        ),
-        feature = "listen"
+    #[cfg(any(
+        all(feature = "push", feature = "listen"),
+        all(feature = "query", feature = "declaration-refusal-excludes"),
+        all(
+            feature = "listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "local-queryable"
+        )
     ))]
     pub(super) fn thaw(&self) {
         self.inner.frozen.set(false);
