@@ -61,7 +61,8 @@ purpose quotes nor a row of that file has is refused.
    answer for each item of `conformance/suite/pics.toml`.
 2. **The list.** `cases(&pics)` gives every test case in the suite's order: its id (`TP-OPEN-1`), its
    configuration, its time limit, its links with the end the lower tester takes, the environment's
-   items it reads (`needs`), and whether the PICS selects it or which answers keep it out.
+   items it reads (`needs`), whether the PICS selects it or which answers keep it out, and what a
+   `fail` of it says (`fail_says`).
 3. **The environment (PIXIT).** A map from an item of `conformance/suite/pixit.toml` to its answer as
    text. A test case reads the ones in its `needs`, and an item it does not read may be left out:
    - `X-LT-LOCATORS`: where the lower tester listens, for a case whose link has the end `Accepts`;
@@ -76,9 +77,12 @@ purpose quotes nor a row of that file has is refused.
    - `X-IUT-BATCH-UNICAST`, `X-IUT-LEASE` and `X-IUT-KA-PER-LEASE`: what the implementation is
      configured with, where its PICS says a value is read from its configuration;
    - `X-TIMER-TOLERANCE-MS`: how far, in milliseconds, an instant the lower tester sees may be off
-     the one it expects, for a case that judges when something comes (`TP-KA-1`, `TP-LEASE-1`). It
+     the one it expects, for a case that judges when something comes (`TP-KA-1`, `TP-LEASE-1`,
+     `TP-LEASE-2`). It
      holds the delays of the host the implementation runs on and of the test system's own, and is
-     1000 at most.
+     1000 at most. A host busier than that fails an implementation that did right. A test system
+     that starts the implementation as a program of a Linux host avoids it by running itself on a
+     clock of its own (`docs/deterministic-tests.md`, section 13), as this repository's tests do.
 4. **The check.** `prepare(id, &pics, &pixit)` opens nothing. It gives a `Prepared`, or a `Refused`
    that names the item that is missing, not valid or not selected.
 5. **The run.** `run(&prepared, over, clock, &mut log, &cancel)` holds the calling thread until the
@@ -107,6 +111,12 @@ executor's own version is not in it: that is the revision of this repository it 
 | `inconc` | the run did not get to what the purpose judges, as when a session was not opened |
 | `none` | the test case ended without a verdict |
 | `error` | `error` says why: a message a codec refused, the time limit, or a defect of the test case |
+
+A `fail` breaks a requirement, or it does not follow a recommendation, which leaves the
+implementation conforming. `CaseEntry::fail_says` tells the two apart before the run, by the strength
+of what the purpose asks, and a report counts them apart: `RequirementBroken` or
+`RecommendationNotFollowed`. No purpose asks a recommendation beside another procedure that binds, so
+a `fail` is of one of them alone.
 
 A test case the PICS does not select has no run and so no verdict: `cases` lists it as not selected.
 

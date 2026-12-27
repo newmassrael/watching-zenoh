@@ -1248,6 +1248,15 @@
 "wz-capi-coop:engine::held::tests::a_hold_is_read_as_the_phase_of_its_session:7e5ee120" = "wz-capi-coop|hook|engine::held::tests::a_hold_is_read_as_the_phase_of_its_session|"
 "wz-capi-coop:engine::held::tests::a_hold_is_read_as_the_phase_of_its_session:7e5ee120 session-state" = ""
 
+# The dials a router made for the nodes it holds by their zid that another node answered
+# (`engine::held_nodes::`, `session-close-ingress` with `router`), in the build of the session
+# lifecycle queries' leg.
+"wz-capi-coop:engine::held_nodes:::0e7207fe" = "wz-capi-coop|hook|engine::held_nodes::|"
+"wz-capi-coop:engine::held_nodes:::0e7207fe query" = ""
+"wz-capi-coop:engine::held_nodes:::0e7207fe router" = ""
+"wz-capi-coop:engine::held_nodes:::0e7207fe session-close-ingress" = ""
+"wz-capi-coop:engine::held_nodes:::0e7207fe tls-rustls" = ""
+
 # A report that notes a group once for each member: a get's members noted at its group leg and a
 # write's kept at the take and settled by the group's leg (`engine::link_report::`, with `group`
 # beside `link-report`, `listen` giving the write its reports).
@@ -1740,6 +1749,20 @@
 "wz-capi-coop:tests:::3190dcc0 query" = ""
 "wz-capi-coop:tests:::3190dcc0 queryable" = ""
 "wz-capi-coop:tests:::3190dcc0 udp-listen" = ""
+
+# The engine's suite where one thread steps the dial role's one link, whose sends wait for its room,
+# beside a reader that waits for none (`reader-never-waits`): the one form that holds an answer and
+# has a link tell a spent wait as a refusal, and where a change waits for its link's room in its own
+# send (`at_once::send`) and a replay's turn with no room waits and keeps the link where a change of
+# the reader's own ends it (`at_once::resynced`).
+"wz-capi-coop:tests:::44e96b1d" = "wz-capi-coop|hook|tests::|"
+"wz-capi-coop:tests:::44e96b1d -default" = ""
+"wz-capi-coop:tests:::44e96b1d c-library-form" = ""
+"wz-capi-coop:tests:::44e96b1d connectivity" = ""
+"wz-capi-coop:tests:::44e96b1d push" = ""
+"wz-capi-coop:tests:::44e96b1d queryable" = ""
+"wz-capi-coop:tests:::44e96b1d reader-never-waits" = ""
+"wz-capi-coop:tests:::44e96b1d std" = ""
 
 # The read task's threads started with what the program stated of them (`task-attributes`):
 # the CPU stated read back from the thread, and a value the host does not take refused. Run in
@@ -4240,8 +4263,8 @@
 
 # The session lifecycle queries over the engine's links (`tests::session_lifecycle::`,
 # `session-close-ingress`): a commander whose link proved its zid reads and closes a peer's links,
-# a peer that only claims that zid closes none, and a node's router names who asked (`router`). The
-# verbs compile beside a secure channel (`tls-rustls`); the world's links prove by the test's word.
+# a peer that only claims that zid closes none, and a node's router names who asked (`router`) and
+# holds the peers it is told to open by their zid until a close. The verbs compile beside a secure channel (`tls-rustls`); the world's links prove by the test's word.
 "wz-capi-coop:tests::session_lifecycle:::0e7207fe" = "wz-capi-coop|hook|tests::session_lifecycle::|"
 "wz-capi-coop:tests::session_lifecycle:::0e7207fe query" = ""
 "wz-capi-coop:tests::session_lifecycle:::0e7207fe router" = ""
@@ -4426,25 +4449,13 @@
 "wz-capi-coop:tests::told_at_once:::34d2097d" = "wz-capi-coop|hook|tests::told_at_once::|"
 "wz-capi-coop:tests::told_at_once:::34d2097d -default" = ""
 "wz-capi-coop:tests::told_at_once:::34d2097d connectivity" = ""
+"wz-capi-coop:tests::told_at_once:::34d2097d keep-alive-after-send" = ""
 "wz-capi-coop:tests::told_at_once:::34d2097d listen" = ""
 "wz-capi-coop:tests::told_at_once:::34d2097d push" = ""
 "wz-capi-coop:tests::told_at_once:::34d2097d query" = ""
 "wz-capi-coop:tests::told_at_once:::34d2097d queryable" = ""
 "wz-capi-coop:tests::told_at_once:::34d2097d std" = ""
 "wz-capi-coop:tests::told_at_once:::34d2097d threads" = ""
-
-# What a session that keeps nothing of what its peers were told tells them where the reader waits
-# for no room (`reader-never-waits`), on the dial role's one link: a change waits for its link's
-# room in its own send (`at_once::send`), and a replay's turn with no room waits and keeps the
-# link where a change of the reader's own ends it (`at_once::resynced`).
-"wz-capi-coop:tests::told_at_once:::44e96b1d" = "wz-capi-coop|hook|tests::told_at_once::|"
-"wz-capi-coop:tests::told_at_once:::44e96b1d -default" = ""
-"wz-capi-coop:tests::told_at_once:::44e96b1d c-library-form" = ""
-"wz-capi-coop:tests::told_at_once:::44e96b1d connectivity" = ""
-"wz-capi-coop:tests::told_at_once:::44e96b1d push" = ""
-"wz-capi-coop:tests::told_at_once:::44e96b1d queryable" = ""
-"wz-capi-coop:tests::told_at_once:::44e96b1d reader-never-waits" = ""
-"wz-capi-coop:tests::told_at_once:::44e96b1d std" = ""
 
 # The told-at-once suite on the one link of one thread, whose sends end in their call.
 "wz-capi-coop:tests::told_at_once:::688f24e7" = "wz-capi-coop|hook|tests::told_at_once::|"
@@ -6578,13 +6589,15 @@
 "wz-capi-pico:link_reads:::381637ad matching-links" = ""
 
 # The link reads on sessions of the simulated world (`matching-links`, `link-set-reads`,
-# `keyexpr-on-links`).
+# `keyexpr-on-links`), a key declared on a set under each key-wire form among them
+# (`keyexpr-declare-on-use`).
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042" = "wz-capi-pico|hook|link_reads::tests::sessions::|"
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 app-transport" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 config-drive" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 config-limits" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 config-policy" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 connectivity" = ""
+"wz-capi-pico:link_reads::tests::sessions:::2f68e042 keyexpr-declare-on-use" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 keyexpr-on-links" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 link-set-reads" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 matching-links" = ""
@@ -11665,6 +11678,12 @@
 # kept until its peer acknowledges it, a band of counters leased and given back.
 "wz-shm-host:shm_auth_segment:::64318d31" = "wz-shm-host|hook|shm_auth_segment::|"
 "wz-shm-host:shm_auth_segment:::64318d31 session-extshm" = ""
+
+# The poll of a sent band beside the send that counts and keeps its slices, under each schedule
+# the model checker searches (`model`).
+"wz-shm-host:shm_auth_segment::poll_searches:::156faa34" = "wz-shm-host|hook|shm_auth_segment::poll_searches::|"
+"wz-shm-host:shm_auth_segment::poll_searches:::156faa34 model" = ""
+"wz-shm-host:shm_auth_segment::poll_searches:::156faa34 session-extshm" = ""
 
 # The thread of its reactor beside the holds that keep it, under each schedule the model checker
 # searches (`model`).

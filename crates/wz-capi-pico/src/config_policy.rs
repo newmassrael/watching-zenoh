@@ -48,7 +48,7 @@
 //! [`policy_document::Origin::Document`]: wz_session_core::policy_document::Origin::Document
 //! [`policy_document::Origin::Api`]: wz_session_core::policy_document::Origin::Api
 
-#[cfg(all(feature = "config-document", feature = "shared-key-ids"))]
+#[cfg(feature = "config-document")]
 mod kept;
 
 #[cfg(feature = "config-policy")]
@@ -1692,17 +1692,28 @@ fn replace_document(state: &mut ConfigState, text: &[u8]) -> ZResult {
     code
 }
 
-/// The document `text` stated of `state`, which holds none: as the sessions of the process that
-/// were opened from it state it, where one holds it (`kept`), and read otherwise. Refused, the
+/// The document `text` stated of `state`, which holds none: as the config of the process that
+/// read it before states it, where it is kept (`kept`), and read otherwise. Refused, the
 /// document's rows are left as far as they were written, for the caller to replace.
 #[cfg(feature = "config-document")]
 #[inline(never)]
 fn take_document(state: &mut ConfigState, text: &[u8]) -> ZResult {
     #[cfg(feature = "shared-key-ids")]
-    let live = match kept::again(&mut state.policies, text) {
-        Ok(()) => return judge_document(&state.policies).err().unwrap_or(Z_OK),
-        Err(live) => live,
-    };
+    let mut live = None;
+    let known = kept::in_place(state, text);
+    #[cfg(feature = "shared-key-ids")]
+    let known = known
+        || match kept::again(&mut state.policies, text) {
+            Ok(()) => true,
+            Err(named) => {
+                live = named;
+                false
+            }
+        };
+    if known {
+        return judge_document(&state.policies).err().unwrap_or(Z_OK);
+    }
+    let document = text;
     let Ok(text) = core::str::from_utf8(text) else {
         return Z_ERR_CONFIG_INVALID_VALUE;
     };
@@ -1712,10 +1723,7 @@ fn take_document(state: &mut ConfigState, text: &[u8]) -> ZResult {
     let read = read_document(state, text, None);
     match read {
         Ok(states_keys) => {
-            #[cfg(feature = "shared-key-ids")]
-            kept::name(&mut state.policies, states_keys);
-            #[cfg(not(feature = "shared-key-ids"))]
-            let _ = states_keys;
+            kept::keep(state, document, states_keys);
             Z_OK
         }
         Err(code) => code,
@@ -2852,10 +2860,10 @@ mod tests {
     }
 
     /// The retired `outbound-key-canon`, `congestion-control-check`, `dial-in-flight`,
-    /// `reply-ext-chain`, `stale-sn-chain` and `consolidation-numbering` are names no policy has:
-    /// the policy door refuses each with the code it gives any unknown policy and records nothing.
-    /// The CONTROL is the same of a name no policy ever had. Turned red by a policy brought back
-    /// under one of the names.
+    /// `reply-ext-chain`, `stale-sn-chain`, `consolidation-numbering` and
+    /// `held-replies-at-deadline` are names no policy has: the policy door refuses each with the
+    /// code it gives any unknown policy and records nothing. The CONTROL is the same of a name no
+    /// policy ever had. Turned red by a policy brought back under one of the names.
     #[test]
     fn a_retired_policy_is_refused_as_an_unknown_one() {
         let retired = [
@@ -2865,6 +2873,7 @@ mod tests {
             "reply-ext-chain",
             "stale-sn-chain",
             "consolidation-numbering",
+            "held-replies-at-deadline",
         ];
         assert!(POLICIES.iter().all(|entry| !retired.contains(&entry.id())));
         for name in [
@@ -2874,6 +2883,7 @@ mod tests {
             "reply-ext-chain",
             "stale-sn-chain",
             "consolidation-numbering",
+            "held-replies-at-deadline",
             "no-such-policy",
         ] {
             for value in [
@@ -2884,6 +2894,8 @@ mod tests {
                 "end",
                 "keep",
                 "none-at-zero",
+                "deliver",
+                "discard",
             ] {
                 let mut config = Config::new();
                 assert_eq!(
@@ -3767,6 +3779,10 @@ mod tests {
     // A document known by its text and stated again unread.
     #[cfg(all(feature = "config-document", feature = "shared-key-ids"))]
     mod kept_documents;
+
+    // A document of no dictionary, known by the place of the config that read it.
+    #[cfg(feature = "config-document")]
+    mod plain_documents;
 
     // The listen list of a build with `listen-set` and its `zext/listen-entries`.
     #[cfg(all(feature = "config-document", feature = "listen-set"))]

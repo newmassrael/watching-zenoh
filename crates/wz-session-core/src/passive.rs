@@ -2123,15 +2123,29 @@ impl PassiveFrame {
             .saturating_add(self.decompressed.as_ref().map_or(0, Vec::len))
     }
 
+    /// The records the message carried, `None` for one that carried none that were
+    /// read.
+    fn batch(&self) -> Option<&BatchParse> {
+        match &self.carried {
+            Carried::Batch(batch) => Some(batch),
+            #[cfg(feature = "reassembly")]
+            Carried::Reassembled { batch, .. } => Some(batch),
+            _ => None,
+        }
+    }
+
+    /// Whether the message carried a declaration.
+    pub(crate) fn declares(&self) -> bool {
+        self.batch()
+            .is_some_and(|batch| batch.messages.iter().any(declares))
+    }
+
     /// Heap bytes the frame holds of the declarations it carried, which stay when
     /// its body goes ([`Self::let_go_of_body`]): each one decoded, and the bytes it
     /// was read from for the text it owns.
     pub(crate) fn declared_heap(&self) -> usize {
-        let batch = match &self.carried {
-            Carried::Batch(batch) => batch,
-            #[cfg(feature = "reassembly")]
-            Carried::Reassembled { batch, .. } => batch,
-            _ => return 0,
+        let Some(batch) = self.batch() else {
+            return 0;
         };
         let records = batch.messages.iter().zip(&batch.spans);
         records

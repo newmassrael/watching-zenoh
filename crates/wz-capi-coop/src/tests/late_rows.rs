@@ -22,7 +22,7 @@ use wz_session_core::session_memory::MemoryTotal;
 use super::entity_tables::{declare_subscriber, lowered};
 use super::sim::{opened_on, IpEngine, Sim, SESSION_HOST};
 use super::CatchAll;
-use crate::arena::{ArenaMemory, ArenaRefused, HeldPlaces, OpenStorage, PlanFrom};
+use crate::arena::{AnyMemory, ArenaMemory, ArenaRefused, HeldPlaces, OpenStorage, PlanFrom};
 use crate::{EngineHold, OpenError};
 
 /// What the memory of this test's thread was asked, and the commit it refuses.
@@ -145,7 +145,7 @@ fn open(sim: &Sim, limits: SessionLimits) -> Result<EngineHold<IpEngine>, OpenEr
         wz_session_core::policy::SessionPolicy::defaults(),
         crate::OpenKeyIds::none(),
         OpenStorage {
-            memory: &GUARDED,
+            memory: AnyMemory::of(&GUARDED),
             plan: PlanFrom::Regions {
                 regions: Box::leak(Box::new(regions)),
                 at: 0,
@@ -238,7 +238,11 @@ fn the_rows_past_the_guarantee_are_committed_as_a_table_first_reaches_them() {
     sim.rest(&engine);
     declare_subscriber(&engine, "demo/l/again", &dropped).expect("the row given back");
     sim.rest(&engine);
-    assert_eq!(committed(), [], "a row made once is committed once");
+    assert_eq!(
+        committed(),
+        [] as [usize; 0],
+        "a row made once is committed once"
+    );
     drop(engine);
     ASKED.with_borrow(|asked| assert_eq!((asked.late, asked.released), (1, 1)));
 }
@@ -269,7 +273,7 @@ fn a_declaration_whose_page_is_refused_fails_alone() {
     assert_eq!(refused, Refusal::TableFull);
     assert_eq!(dropped.load(Ordering::SeqCst), 1, "its callback alone");
     assert_eq!(engine.waiting_bytes(), waiting);
-    assert_eq!(committed(), []);
+    assert_eq!(committed(), [] as [usize; 0]);
     sim.rest(&engine);
 
     answer(None);

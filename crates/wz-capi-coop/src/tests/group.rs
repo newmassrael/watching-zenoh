@@ -2652,8 +2652,10 @@ fn a_joined_group_is_the_face_row_at_its_place_and_holds_no_link() {
 }
 
 /// A declaration's row is read for the words of a group alone: a session that joined none reads it
-/// not, and one that joined a group reads it once, which it tells the group. Turned red by
-/// `Replays::tell_groups_declared` reading the row before it asks whether a group is joined.
+/// not, and nor does one that joined a group where the declaration answered what its rows are told
+/// as (`own_key::Made::says`), which it tells the group. CONTROL: a write filter's row, which its
+/// declaration says nothing of, is read once. Turned red by `Replays::tell_groups_declared` reading
+/// the row before it asks whether a group is joined, or before what its declaration answered.
 #[cfg(all(feature = "std", not(wz_told_at_once)))]
 #[test]
 fn a_declaration_is_read_for_a_group_only_where_one_is_joined() {
@@ -2681,10 +2683,25 @@ fn a_declaration_is_read_for_a_group_only_where_one_is_joined() {
     let _heard = subscribe(&member, "demo/group/one");
     assert_eq!(
         rows_read_for_groups(),
-        before + 1,
-        "CONTROL: a member reads the declaration's row once"
+        before,
+        "a member reads no row its declaration speaks for"
     );
     assert!(member.groups_told() > told, "and tells its group of it");
+    member
+        .declare_write_filter(
+            wz_capi_port::FilterPlane::Subscribers,
+            "demo/group/one",
+            &WireKey::literal(),
+            None,
+            Locality::Remote,
+            None,
+        )
+        .expect("a session with ids left declares");
+    assert_eq!(
+        rows_read_for_groups(),
+        before + 1,
+        "CONTROL: a write filter's row is read once"
+    );
     SessionDrive::close(&*member);
 }
 
@@ -3144,12 +3161,12 @@ fn until_members_know_each_other(first: &Engine, second: &Engine) {
     });
 }
 
-/// The asking and the answering end over the group: a get asked of the group is answered by a
-/// member's queryable, its reply and its Final going back on the group, and a get asked while the
-/// group holds no member reaches nobody.
 #[cfg(feature = "routing-namespace")]
 mod namespace;
 
+/// The asking and the answering end over the group: a get asked of the group is answered by a
+/// member's queryable, its reply and its Final going back on the group, and a get asked while the
+/// group holds no member reaches nobody.
 #[cfg(all(feature = "query", feature = "queryable"))]
 mod asked {
     use std::sync::{Arc, Mutex};

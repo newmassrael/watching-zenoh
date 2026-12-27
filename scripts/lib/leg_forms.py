@@ -316,7 +316,8 @@ class Form:
     def ask(self) -> lane_graph.Ask:
         """What its build asks of its package."""
         if self.plain:
-            return lane_graph.Ask(frozenset(self.features), self.default, frozenset({"lib", "bins"}), False)
+            tests = "test" in self.words
+            return lane_graph.Ask(frozenset(self.features), self.default, frozenset({"lib"} if tests else {"lib", "bins"}), tests)
         targets = (None, True) if self.tests else (frozenset({"lib"}), False)
         return lane_graph.Ask(frozenset(self.features), self.default, *targets)
 
@@ -2452,6 +2453,34 @@ def of_files(root: Path, paths: list[str]) -> tuple[GitTree, None, dict[str, Cha
     return tip, None, out
 
 
+def tests_of(leg: row_table.Leg) -> str:
+    """The `cargo test` of the build a leg is of, every test of the package."""
+    form = Form("crates", "", leg.package, leg.tokens)
+    env = f"env {' '.join(form.env)} " if form.env else ""
+    words = (["test", "--manifest-path", "crates/Cargo.toml", "-p", form.package] + ([] if form.default else ["--no-default-features"])
+             + (["--features", ",".join(form.features)] if form.features else []))
+    return f"bx -- {env}cargo {' '.join(words)}"
+
+
+def command_of(tree, unit: str) -> list[str]:
+    """What a unit judged after a landing, named by a digest, builds: the command of a form, or of a build of legs its command and
+    the filter of each leg; none for a name the tree has no such unit of."""
+    set_of, _, name = unit.partition(":")
+    listed = row_table.legs(row_table.parse(tree.text(row_table.LEGS_TABLE) or ""))
+    if set_of != FORM_UNIT:
+        of = row_table.legs_by_part(listed).get(name, [])
+        return [tests_of(of[0]), *(f"  {leg.name}: {leg.filter or 'every test'}" for leg in of)] if of else []
+    spaces = lane_graph.workspaces(tree)
+    lints = linted(tree, spaces)
+    package = name.rpartition(".")[0]
+    for root, space in sorted(spaces.items()):
+        keys = {k for k, p in space.packages.items() if p.member and p.name == package}
+        for form in (*forms_of(tree, spaces, root, keys, listed, root in lints)[2], *shipped_forms(tree, root, space)):
+            if form.unit_id() == unit:
+                return [form.command()]
+    return []
+
+
 def main(root: Path, span: str | None, paths: list[str], first: int | None = None, after: int | None = None,
          units: bool = False) -> int:
     """The mode `forms`: the forms of a range or of files, those up to the cut `first` or past the cut
@@ -2927,6 +2956,18 @@ def selftest() -> None:
         # Red if the forms of the tier, or a landing's, are held to a lint no lane asks for, or spared one.
         assert {(f.root, f.verb) for f in some} == {(r, "clippy" if r in lints else "check") for r in homes}, some
     assert ("x",) in {f.tokens for f in every_form(built)}
+    # Red if a unit named by a digest is not told by the command it builds, or a name the tree has no unit of by some command.
+    for form in every_form(built):
+        assert command_of(built, form.unit_id()) == [form.command()], form
+    rows = ["pe|hook|-default,@env:WZ_A=1,x|t::|", "pe|lane|@env:WZ_A=1,-default,x||", "pe|hook|x|t::|"]
+    legs_tree = MemoryTree({**trees, row_table.LEGS_TABLE: row_table.legs_text(rows)})
+    names = list(row_table.legs_by_part(row_table.legs(row_table.parse(row_table.legs_text(rows)))))
+    told = [command_of(legs_tree, f"C1bnl:{name}") for name in names]
+    of_pe, with_x = ["test", "--manifest-path", "crates/Cargo.toml", "-p", "pe"], ["--features", "x"]
+    assert [t[0].split() for t in told] == [["bx", "--", "env", "WZ_A=1", "cargo", *of_pe, "--no-default-features", *with_x],
+                                            ["bx", "--", "cargo", *of_pe, *with_x]], told
+    assert [line.rpartition(": ")[2] for line in told[0][1:]] == ["every test", "t::"], told
+    assert not any(command_of(legs_tree, gone) for gone in ("C1bnl:pe.000000000000", "form:pe.00000000", "form:gone.00000000", "C0"))
     # Red if a tree whose lints were not read asks less than a lane does.
     unlinted = MemoryTree(trees)
     assert linted(unlinted, lane_graph.workspaces(unlinted)) == set(homes)

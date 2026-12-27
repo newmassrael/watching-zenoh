@@ -130,6 +130,17 @@ when = "The LT sends an InitSyn that leaves S clear."
 then = "The InitAck states no more than 32 bits for either resolution, or leaves S clear."
 
 [[purpose]]
+id = "TP-INIT-10"
+asks = [
+    { of = "B-INIT-6", words = ["A node ... (A = 1).", "It may answer with a Close instead."] },
+]
+configuration = "CF-UC-LT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation listens on the locator the LT dials."
+when = "The LT sends an InitSyn of the version 0x09."
+then = "The first message the LT reads is an InitAck, or a Close."
+
+[[purpose]]
 id = "TP-OPEN-1"
 asks = [
     { of = "B-OPEN-4", words = ["The cookie ... byte for byte."] },
@@ -395,6 +406,18 @@ primitives = ["SESSION-OPEN"]
 with = "A session is established in which the LT stated a lease of 2000 milliseconds."
 when = "The LT sends nothing more."
 then = "The implementation closes the link once 2000 milliseconds have passed without a message from the LT, within the PIXIT's X-TIMER-TOLERANCE-MS."
+
+[[purpose]]
+id = "TP-LEASE-2"
+asks = [
+    { of = "B-OPEN-1", words = ["T (bit 6, the lease is in seconds)", "lease as a variable-length integer, in seconds when T is set"] },
+    { of = "B-LEASE-1", words = ["A node ... closes it."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "A session is established in which the LT stated the lease 2 with flag T set."
+when = "The LT sends nothing more."
+then = "The implementation closes the link once 2 seconds have passed without a message from the LT, within the PIXIT's X-TIMER-TOLERANCE-MS."
 
 [[purpose]]
 id = "TP-SN-1"
@@ -727,6 +750,7 @@ asks = [
     { of = "B-FRAG-6", words = ["On a session whose receiver takes no account ... the link carries no more."] },
 ]
 configuration = "CF-UC-IUT-DIALS-NARROW"
+selection = "T-GIVES-UP"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
 with = "A session is established whose InitAck states no patch, sequence numbers of 8 bits and a batch size of 256 bytes, the LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
 when = "The LT reads the Fragments of a put of 2000 bytes on a/b, then nothing, while the UT makes the same put again and again with congestion control drop, up to one that is refused; then it reads on, and the UT makes the put once more, with congestion control block, and one that a Frame holds."
@@ -760,3 +784,14 @@ primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "The implementation is a member of the group, and the UT has declared a subscriber on a/b."
 when = "The LT sends a Join stating a batch size other than the implementation's and a Frame with a Push on a/b, then a Join stating the implementation's own parameters and a Frame with another Push on a/b, both again each second until the UT indicates a sample."
 then = "The UT indicates no sample of the first Push; that of the second shows it was not still to come."
+
+[[purpose]]
+id = "TP-JOIN-3"
+asks = [
+    { of = "B-JOIN-2", words = ["A Join without S states the defaults", "8192 bytes."] },
+]
+configuration = "CF-MC-GROUP"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "The implementation is a member of the group, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Join that leaves S clear and a Frame with a Push on a/b, then a Join stating the implementation's own parameters and a Frame with another Push on a/b. Where the implementation's parameters are the defaults the four are one datagram, sent again each second until the UT indicates a sample; where they are not, the last two are."
+then = "The first sample the UT indicates is of the first Push where the implementation's resolutions and batch size are 32 bits, 32 bits and 8192 bytes, and of the second Push where they are not."
