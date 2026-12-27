@@ -1590,8 +1590,9 @@ pub trait BoxedLinkDriver {
     /// ([`CloseWait::PeerEnd`]).
     fn close(&self, wait: CloseWait);
 
-    /// The link's peer went quiet past its lease and reads nothing more: the link's close, when it
-    /// comes, writes what its stream takes at once, its Close behind it, and waits for no room
+    /// The link's peer closed the session, ended its stream or went quiet past its lease, and reads
+    /// nothing more: a wait for the link's room ends, and the link's close, when it comes, writes
+    /// what its stream takes at once, its Close behind it, and waits for no room
     /// ([`CloseWait::Room`] is then a wait for nothing). A wait for room that never comes
     /// would hold the thread that closes the link, and the session's other links that thread
     /// reads, for the close's whole wait. The provided form is a link whose close waits for

@@ -5432,8 +5432,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     // owes.
                     #[cfg(wz_link_keeps)]
                     self.route().offer_kept();
-                    // A link whose peer went quiet past its lease was told so where the lease
-                    // ended (`Self::lease_lost`), and its wait for room is naught.
+                    // A link whose peer left was told so where its end was noted
+                    // (`Self::note_end`), and its wait for room is naught.
                     if let Some(link) = self.link.tx.hold() {
                         link.close(crate::link::CloseWait::Room);
                     }
@@ -11798,34 +11798,32 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.note_end(cause, crate::transport_refusal::HandshakeLoss::LinkLost);
     }
 
-    /// The link's peer went quiet past its lease: told as why the link ended
-    /// ([`Self::note_end_cause`]), and told the link, whose close then waits for no room
-    /// ([`BoxedLinkDriver::peer_gone`]). The one place the lease's end is decided, so the close
-    /// that follows reads no cause.
-    pub(crate) fn lease_lost(&self) {
-        self.note_end_cause(crate::link::LinkCause::new(
-            crate::link::LinkCauseKind::Timeout,
-            0,
-        ));
-        if let Some(link) = self.link.tx.hold() {
-            link.peer_gone();
-        }
-    }
-
     /// [`Self::note_end_cause`], with how a handshake that end came to ended: the one record of
     /// why the link ended, which the cause and that loss ([`Self::handshake_loss`]) are both read
-    /// from.
+    /// from. A link its peer let go of, or went quiet on past the lease, is told so as the end is
+    /// told ([`BoxedLinkDriver::peer_gone`]): what waits on it for room ends then, not at the close
+    /// that follows, which waits for no room of its own.
     pub(crate) fn note_end(
         &self,
         cause: crate::link::LinkCause,
         how: crate::transport_refusal::HandshakeLoss,
     ) {
-        let _ = self.end_cause.compare_exchange(
+        use crate::link::LinkCauseKind;
+        let first = self.end_cause.compare_exchange(
             0,
             cause.to_bits() | (u64::from(how as u8) << HANDSHAKE_LOSS_SHIFT),
             Ordering::AcqRel,
             Ordering::Acquire,
         );
+        let left = matches!(
+            cause.kind,
+            LinkCauseKind::ClosedByPeer | LinkCauseKind::Timeout
+        );
+        if first.is_ok() && left {
+            if let Some(link) = self.link.tx.hold() {
+                link.peer_gone();
+            }
+        }
     }
 
     /// Why the session's link ended ([`Self::note_end_cause`]); unstated while nothing was told.
@@ -17945,14 +17943,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Whether a write this link failed is answered to its caller as the failed send it is, as the
-    /// session's role and its `send-without-link` policy say
-    /// ([`crate::policy::SendWithoutLink::fails_unsent`]).
+    /// session's `send-without-link` policy says
+    /// ([`crate::policy::SendWithoutLink::refuses_unlinked`]).
     #[cfg(wz_data_send)]
     pub fn fails_unsent(&self) -> bool {
-        self.params
-            .policy
-            .send_without_link()
-            .fails_unsent(self.params.whatami)
+        self.params.policy.send_without_link().refuses_unlinked()
     }
 
     /// Whether this transport's handshake completed: from the machine's `Established` entry until

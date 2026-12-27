@@ -2723,24 +2723,27 @@ fn only_a_link_ended_alone_waits_for_its_peers_end() {
     }
 }
 
-/// A link whose peer went quiet past its lease is told so where the lease ends, once, before the
-/// close beside the session's other links that follows, which then waits for no room; its end is
-/// told as the lease's. A link ended beside them for another cause is told nothing of its peer (the
-/// CONTROL). Turned red by a lease's end that does not tell the link
-/// (`SessionLinkActions::lease_lost`), or by a close that lingers.
+/// A link whose peer left it, by its Close or the end of its stream or by going quiet past its
+/// lease, is told so as that end is noted, once and before the close that follows, which then waits
+/// for no room. A link that ended for another cause is told nothing of its peer (the CONTROL), and
+/// neither is one whose peer left after its end was noted. Turned red by an end that does not tell
+/// the link (`SessionLinkActions::note_end`), by one that tells it whatever the cause, or by a
+/// close that lingers.
 #[test]
-fn a_link_its_lease_lost_is_told_its_peer_is_gone() {
-    for lease in [true, false] {
+fn a_link_whose_peer_left_is_told_so_as_its_end_is_noted() {
+    use crate::link::{LinkCause, LinkCauseKind};
+    for (kind, gone) in [
+        (LinkCauseKind::Timeout, 1),
+        (LinkCauseKind::ClosedByPeer, 1),
+        (LinkCauseKind::ClosedHere, 0),
+        (LinkCauseKind::Other, 0),
+    ] {
         let (actions, link) = bundle();
         actions.enter_established();
-        if lease {
-            actions.lease_lost();
-        } else {
-            actions.note_end_cause(crate::link::LinkCause::new(
-                crate::link::LinkCauseKind::ClosedByPeer,
-                0,
-            ));
-        }
+        actions.note_end_cause(LinkCause::new(kind, 0));
+        let told = link.peers_gone.load(Ordering::SeqCst);
+        assert_eq!(told, gone, "{kind:?}: as its end is noted");
+        actions.note_end_cause(LinkCause::new(LinkCauseKind::ClosedByPeer, 0));
         actions.end_link_beside_others(crate::close_reason::CloseReason::Generic);
         assert_eq!(
             (
@@ -2748,14 +2751,10 @@ fn a_link_its_lease_lost_is_told_its_peer_is_gone() {
                 link.peers_gone.load(Ordering::SeqCst),
                 link.lingered.load(Ordering::SeqCst)
             ),
-            (1, usize::from(lease), 0),
-            "lease {lease}"
+            (1, gone, 0),
+            "{kind:?}"
         );
-        assert_eq!(
-            actions.end_cause().kind == crate::link::LinkCauseKind::Timeout,
-            lease,
-            "lease {lease}: the end told as the lease's"
-        );
+        assert_eq!(actions.end_cause().kind, kind, "the end first noted stands");
     }
 }
 

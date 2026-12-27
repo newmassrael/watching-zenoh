@@ -10,7 +10,8 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use wz_capi_port::{FanoutError, SessionApi, WireKey};
+use wz_capi_port::{FanoutError, WireKey};
+use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::SendWithoutLink;
 use wz_session_core::publish_options::PublishOptions;
@@ -169,19 +170,14 @@ fn told_as_the_peer_leaves(
     let left_at = Rc::new(Cell::new(None));
     let (mark, clock) = (Rc::clone(&left_at), sim.clock());
     #[cfg(not(wz_in_place))]
-    let (lost, beside) = {
-        let lost = Rc::new(Cell::new(false));
-        let gone = Rc::clone(&lost);
-        sim.beside_the_link_drop(move || gone.set(true));
-        (lost, engine.clone())
-    };
+    let beside = engine.clone();
     sim.beside_withheld_room(move || {
         clock.advance_ms(LEAVES_MS);
         mark.set(Some(clock.now_us()));
         leave_stream_beside(STAND_IN_AT, leaves);
         // The session's read, on the thread it has beside the call.
         #[cfg(not(wz_in_place))]
-        while !lost.get() {
+        while beside.faces_up() > 0 {
             let _ = wz_capi_port::SessionDrive::read(&*beside, false);
         }
     });
@@ -209,8 +205,13 @@ fn a_call_whose_peer_leaves_in_its_wait_returns_then_and_says_nothing_was_sent()
     for session in [Session::Client, Session::EndingClient, Session::Peer] {
         for (unsent, answer) in answers {
             for &call in CALLS {
-                for leaves in [Leaves::Close, Leaves::End, Leaves::Reset] {
-                    let mut seen = None;
+                for leaves in [
+                    Leaves::Close,
+                    Leaves::CloseThenEnd,
+                    Leaves::End,
+                    Leaves::Reset,
+                ] {
+                    let seen = Cell::new(None);
                     each_seed(|seed| {
                         let (told, after_us) =
                             told_as_the_peer_leaves(seed, (session, unsent), call, leaves);
@@ -219,10 +220,10 @@ fn a_call_whose_peer_leaves_in_its_wait_returns_then_and_says_nothing_was_sent()
                             && unsent == SendWithoutLink::Accept
                             && told == Told::Unsent;
                         if (told != answer && !ended) || after_us > ANSWERS_US {
-                            seen = Some((seed, told, after_us));
+                            seen.set(Some((seed, told, after_us)));
                         }
                     });
-                    if let Some((seed, told, after_us)) = seen {
+                    if let Some((seed, told, after_us)) = seen.get() {
                         wrong.push(format!(
                             "{session:?} {unsent:?} {call:?} {leaves:?}: {told:?} after \
                              {after_us} us (seed {seed:#x})"
