@@ -139,13 +139,15 @@ fn main() {
     }
     println!("cargo:limits_pico={}", u8::from(pico_alone));
 
-    // Whether a key arena may leave its far blocks for a key's first reach to commit
-    // (`key_arena::KeySpace::leave_far`): on Windows in every build, which charges a page to the
-    // system's commit limit as it is committed and not as it is written, so an arena committed whole
-    // would charge every session for keys it may never keep; elsewhere with `commit-rows`.
-    println!("cargo:rustc-check-cfg=cfg(wz_keys_late)");
+    // Whether an open may leave rows it reserved for their first use to commit: the far blocks of a key
+    // arena (`key_arena::KeySpace::leave_far`) and the rows the peers share past those kept for each
+    // (`peer_tables::leave_peer_pools`) on Windows in every build, which charges a page to the
+    // system's commit limit as it is committed and not as it is written, so a block committed whole
+    // would charge every session for rows it may never take; elsewhere with `commit-rows`, which on
+    // every host governs the rows of the application's tables past their guaranteed counts too.
+    println!("cargo:rustc-check-cfg=cfg(wz_rows_late)");
     if on("CARGO_FEATURE_COMMIT_ROWS") || on("CARGO_CFG_WINDOWS") {
-        println!("cargo:rustc-cfg=wz_keys_late");
+        println!("cargo:rustc-cfg=wz_rows_late");
     }
 
     // Whether this build admits what a frame walk reads (`drive::decide_admitted`): a build that

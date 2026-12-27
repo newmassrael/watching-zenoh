@@ -15,6 +15,7 @@ use core::ffi::c_int;
 
 use wz_runtime_coop::session_drive::WaitOn;
 use wz_runtime_coop::sock_stream_link::FamilySocket;
+use wz_runtime_coop::stream_link::WriteWake;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::link::LostCause;
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -143,6 +144,10 @@ impl FamilySocket for PosixFamilySocket {
         let started = crate::PosixClock.now_us();
         let room = poll_writable(self.fd, timeout_us);
         (room, crate::PosixClock.now_us().saturating_sub(started))
+    }
+
+    fn wait_to_write(&self, timeout_us: u64, input: bool) -> (WriteWake, u64) {
+        crate::net::wait_to_write(self.fd, timeout_us, input)
     }
 
     // The sending half alone, as a TCP stream's (`PosixTcpSocket::shutdown`).
