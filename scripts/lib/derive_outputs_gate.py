@@ -158,7 +158,7 @@ from decl_toml import read_decl_toml  # noqa: E402
 #: What the arm that builds nothing reads (changed_gate_selftests.py), so a submission that moves the
 #: declaration is told before it lands: bx.toml, and a module its imports read out of scripts/lib.
 ARM_READS = {"--order": ("bx.toml", "scripts/host-bench/opcount_agree.py", "**/Cargo.toml", "**/Cargo.lock",
-                         "vendor/sce", "docs/formal")}
+                         "vendor/sce", "docs/formal/**")}
 
 ROOT = Path(__file__).resolve().parents[2]
 BX_TOML = Path("bx.toml")

@@ -116,6 +116,8 @@ faults! {
     DropsFragments,
     /// It drops a message whole in one Fragment.
     DropsLoneFragment,
+    /// It neither sends nor gives a reply of more than 1024 bytes.
+    DropsLongReply,
     /// It drops what it had of a message with a Frame or a Fragment of a number it had.
     DropsUnderWay,
     /// It takes no Request of a consolidation the base does not name.
@@ -134,6 +136,8 @@ faults! {
     EndsAtOne,
     /// It ends the Requests whose queries a queryable holds when that one is undeclared.
     EndsAtUndeclare,
+    /// It holds what a face declared whose session ended with no Close.
+    EndsByCloseAlone,
     /// It ends the link once the shorter of its own lease and the one its peer stated has passed.
     EndsByShorterLease,
     /// It ends a message it gives up with a last Fragment of no bytes, as a receiver may read it.
@@ -198,12 +202,16 @@ faults! {
     GivesUnmatched,
     /// It does what a marker of a Fragment asks where no patch was agreed.
     HeedsMarkers,
+    /// It sends no Request of a get while 16 others have not ended.
+    HoldsFewGets,
     /// It holds 16 Interests of its peer and no more.
     HoldsFewInterests,
     /// It holds 16 key expressions of its peer and no more.
     HoldsFewKeys,
     /// It gives its user no query while 16 are not ended.
     HoldsFewQueries,
+    /// It declares no more than 8 of its tokens to its peer.
+    HoldsFewTokens,
     /// It answers an Interest that asks for aggregated replies with each declaration it matches.
     IgnoresAggregate,
     /// It ends the session over rejoined bytes that are no message, and does nothing a marker of a
@@ -356,6 +364,8 @@ faults! {
     RefusesCutMessage,
     /// It closes every link it accepts, at the InitSyn.
     RefusesLink,
+    /// It refuses a message that has a node id, as one with an extension it does not know.
+    RefusesNodeId,
     /// It refuses an optional extension it does not know.
     RefusesOptional,
     /// It takes no member whose Join states no sizes.
@@ -390,6 +400,18 @@ faults! {
     SendsNothing,
     /// It sends another payload than the user's.
     SendsOther,
+    /// It sets the reserved bit 6 of a Declare.
+    SetsDeclareBit,
+    /// It sets the reserved bit 6 of a Del.
+    SetsDelBit,
+    /// It sets the reserved bit 5 of an Err.
+    SetsErrBit,
+    /// It sets the reserved bit 6 of a ResponseFinal.
+    SetsFinalBit,
+    /// It sets the reserved bit 6 of a Frame.
+    SetsFrameBit,
+    /// It sets the reserved bit 6 of a Reply.
+    SetsReplyBit,
     /// It sends a message of its own beside a put that carries no quality of service.
     SharesBatch,
     /// It rejoins the Fragments of all its peer's channels as those of one.
@@ -402,6 +424,8 @@ faults! {
     SharesSessions,
     /// It dials and says nothing.
     Silent,
+    /// It discards a message it refuses and goes on with the session.
+    SkipsRefused,
     /// It sends a message after its Close.
     SpeaksClosed,
     /// It sends a message of a session on a link that has none.
@@ -426,10 +450,16 @@ faults! {
     StatesOwnSizes,
     /// Its Join states the next sequence numbers of its priorities, too.
     StatesPriorities,
+    /// It takes a Join of any frame sequence number resolution for one of its own.
+    TakesAnyFrameResolution,
     /// It takes the sender of any Join as a member.
     TakesAnyMember,
+    /// It takes a Join of any request id resolution for one of its own.
+    TakesAnyRequestResolution,
     /// It takes a Request of any target.
     TakesAnyTarget,
+    /// It takes a Join of any protocol version for one of its own.
+    TakesAnyVersion,
     /// It takes a Frame of every sequence number but the last one it took.
     TakesBehind,
     /// It takes an Interest of mode current alone, or of mode future alone, for none.
@@ -614,6 +644,8 @@ const ENCODINGS: [&str; 2] = ["text/plain", "application/json"];
 const SUBSCRIBER: u8 = 0x02;
 const QUERYABLE: u8 = 0x04;
 const TOKEN: u8 = 0x06;
+/// The bit 6 of a header, which is reserved in a Frame, a Declare, a ResponseFinal, a Reply and a Del.
+const RESERVED: u8 = 0x40;
 /// The kind of a declaration, and whether it says of a queryable that it is complete.
 type Declared = (u8, bool);
 /// True, in CBOR.
@@ -754,7 +786,15 @@ impl Implementation {
 
     fn confirms_made(&mut self, now: Instant, number: u16, handle: u8) {
         let (made, of, to) = (text("handle"), text("result"), text("sequence_number"));
-        let record: [&[u8]; 7] = [&[0xa3], &made, &[handle], &of, &[0], &to, &uint(number)];
+        let record: [&[u8]; 7] = [
+            &[0xa3],
+            &made,
+            &uint(handle.into()),
+            &of,
+            &[0],
+            &to,
+            &uint(number),
+        ];
         self.answers(now, "confirm", &record);
     }
 
@@ -802,7 +842,16 @@ impl Implementation {
 
     /// Sends `messages` of the priority 5.
     fn frames(&mut self, now: Instant, messages: &[u8]) {
-        self.frames_of(DATA, now, messages);
+        const DECLARE: u8 = 0x1e;
+        const RESPONSE_FINAL: u8 = 0x1a;
+        let mut messages = messages.to_vec();
+        match (self.fault, messages[0] & 0x1f) {
+            (Fault::SetsDeclareBit, DECLARE) | (Fault::SetsFinalBit, RESPONSE_FINAL) => {
+                messages[0] |= RESERVED;
+            }
+            _ => {}
+        }
+        self.frames_of(DATA, now, &messages);
     }
 
     /// Sends `messages` in a Frame of the priority `priority`, where the session has them, or in
@@ -820,6 +869,10 @@ impl Implementation {
         if head + messages.len() <= self.peer_takes || self.fault == Fault::IgnoresSize {
             let number = self.number(priority);
             let header = if says { 0x25 | EXTENDED } else { 0x25 };
+            let header = match self.fault {
+                Fault::SetsFrameBit => header | RESERVED,
+                _ => header,
+            };
             return self.puts(now, &[&[header], &number[..], said, messages].concat());
         }
         let marked = head + 1;
@@ -1063,13 +1116,25 @@ impl Implementation {
 
     /// Answers the Request `request` with a Reply of the Put or the Del `body` on `key`.
     fn answers_request(&mut self, now: Instant, request: u8, key: &str, body: &[u8]) {
+        const DEL: u8 = 0x02;
+        let mut body = [&[0x04], body].concat();
+        match self.fault {
+            Fault::SetsReplyBit => body[0] |= RESERVED,
+            Fault::SetsDelBit if body[1] & 0x1f == DEL => body[1] |= RESERVED,
+            _ => {}
+        }
+        self.responds(now, request, key, &body);
+    }
+
+    /// Sends a Response to the Request `request` on `key`, whose body is `body`.
+    fn responds(&mut self, now: Instant, request: u8, key: &str, body: &[u8]) {
         let (flags, key) = self.names(now, key);
         let request = match self.fault {
             Fault::AnswersOtherId => request + 2,
             _ => request,
         };
         let head = [0x1b | flags, request];
-        let message = [&head[..], &key, &[0x04], body].concat();
+        let message = [&head[..], &key, body].concat();
         self.frames(now, &message);
         if self.fault == Fault::AnswersTwice {
             self.frames(now, &message);
@@ -1335,7 +1400,7 @@ impl Implementation {
                 &priority,
                 &attachment,
                 &subscriber,
-                &[handle],
+                &uint(handle.into()),
                 &kind,
                 &[0],
             ];
@@ -1545,11 +1610,27 @@ impl Implementation {
                 return self.confirms(now, number, 5);
             };
             self.confirms(now, number, 0);
-            let keyexpr = after("keyexpr").map(read_text).unwrap();
             let payload = after("payload").map(read_octets).unwrap();
             if self.fault == Fault::EndsFirst {
                 self.frames(now, &[0x1a, request]);
             }
+            if after("is_error").is_some_and(|of| of[0] == TRUE) {
+                let header = match self.fault {
+                    Fault::SetsErrBit => 0x25,
+                    _ => 0x05,
+                };
+                let length = written_number(payload.len());
+                let body = [&[header], &length[..], &payload].concat();
+                let answers = self.queries.iter().find(|of| of.request == request);
+                let queryable = answers.map(|of| of.queryable).unwrap();
+                let on = self.entities.iter().find(|of| of.handle == queryable);
+                let on = on.map(|of| of.key.clone()).unwrap();
+                if self.fault != Fault::SendsNothing {
+                    self.responds(now, request, &on, &body);
+                }
+                return;
+            }
+            let keyexpr = after("keyexpr").map(read_text).unwrap();
             let body = if holds("sample_kind") {
                 let attachment = after("attachment").map(read_octets).unwrap();
                 let length = u8::try_from(attachment.len()).unwrap();
@@ -1558,12 +1639,18 @@ impl Implementation {
                     _ => [&[0x82, 0x42, length], &attachment[..]].concat(),
                 }
             } else {
-                let length = u8::try_from(payload.len()).unwrap();
                 let attachment = after("attachment").map(read_octets);
                 let (flags, before) = self.before_payload(&[], attachment.as_deref());
-                [&[0x01 | flags], &before[..], &[length], &payload].concat()
+                [
+                    &[0x01 | flags],
+                    &before[..],
+                    &written_number(payload.len()),
+                    &payload,
+                ]
+                .concat()
             };
-            if self.fault != Fault::SendsNothing {
+            let dropped = self.fault == Fault::DropsLongReply && payload.len() > 1024;
+            if self.fault != Fault::SendsNothing && !dropped {
                 self.answers_request(now, request, &keyexpr, &body);
             }
         } else if holds("QUERY_END") {
@@ -1597,6 +1684,10 @@ impl Implementation {
                 let query = self.query(consolidation, parameters, body.as_deref());
                 let timed = self.timed(timeout);
                 let extended = if timed.is_empty() { 0 } else { EXTENDED };
+                let waiting = self.gets.iter().filter(|get| !get.owed.is_empty()).count();
+                if self.fault == Fault::HoldsFewGets && waiting > 16 {
+                    return;
+                }
                 for link in self.links.clone() {
                     self.link = link;
                     let (flags, key) = self.names(now, key);
@@ -1632,8 +1723,10 @@ impl Implementation {
         };
         let interest = self.interested(kind, &keyexpr);
         let asked = !self.listens || interest.is_some();
+        let full = self.fault == Fault::HoldsFewTokens && self.entities.len() >= 8;
         let told = (asked || self.established && self.tells_unasked_too())
             && made
+            && !(full && kind == TOKEN)
             && self.fault != Fault::SendsNothing;
         match interest {
             Some(interest) if self.fault == Fault::TellsLaterUnderId => {
@@ -1885,13 +1978,16 @@ impl Implementation {
             return;
         }
         let failed = is_error && self.fault != Fault::GivesErrorAsSample;
-        // The payload after its length of one byte.
-        let mut payload = payload[1..][..usize::from(payload[0])].to_vec();
+        let (length, bytes) = read_number(payload);
+        let mut payload = bytes[..usize::try_from(length).unwrap()].to_vec();
+        if self.fault == Fault::DropsLongReply && payload.len() > 1024 {
+            return;
+        }
         if is_error && self.fault == Fault::GivesEncodingToo {
             payload.splice(..0, body[1..past_encoding(body)].iter().copied());
         }
         let mut record = vec![0xa3 + u8::from(key.is_some())];
-        record.extend([text("get"), vec![handle]].concat());
+        record.extend([text("get"), uint(handle.into())].concat());
         if let Some(key) = key {
             record.extend([text("keyexpr"), text(&key)].concat());
         }
@@ -1910,7 +2006,7 @@ impl Implementation {
         let record: [&[u8]; 8] = [
             &[0xa0 | fields],
             &text("query"),
-            &[self.handle],
+            &uint(self.handle.into()),
             body,
             &text("selector"),
             &text(selector),
@@ -2163,6 +2259,19 @@ impl Implementation {
                 _ => self.takes(past_oam(message), now),
             };
         }
+        const NODE_ID: u8 = 0x33;
+        const TARGET: u8 = 0x34;
+        let known: &[u8] = match self.fault {
+            Fault::RefusesNodeId => &[TARGET],
+            _ => &[NODE_ID, TARGET],
+        };
+        if has_mandatory(message, known) {
+            match self.fault {
+                Fault::TakesMandatory => {}
+                Fault::SkipsRefused => return,
+                _ => return self.refuses(now),
+            }
+        }
         let plain = without_extensions(message);
         match self.fault {
             _ if plain.len() == message.len() => {}
@@ -2255,7 +2364,11 @@ impl Implementation {
                         get.owed.clear();
                     }
                     if get.owed.is_empty() {
-                        self.indicates(now, "REPLY_END", &[&[0xa1], &text("get"), &[handle]]);
+                        self.indicates(
+                            now,
+                            "REPLY_END",
+                            &[&[0xa1], &text("get"), &uint(handle.into())],
+                        );
                     }
                 }
             }
@@ -2471,6 +2584,17 @@ fn read_number(octets: &[u8]) -> (u64, &[u8]) {
     (value, rest)
 }
 
+/// `number` as a variable-length integer.
+fn written_number(mut number: usize) -> Vec<u8> {
+    let mut octets = Vec::new();
+    while number >= 0x80 {
+        octets.push(u8::try_from(number & 0x7f).unwrap() | 0x80);
+        number >>= 7;
+    }
+    octets.push(u8::try_from(number).unwrap());
+    octets
+}
+
 /// `number` as an unsigned integer in CBOR.
 fn uint(number: u16) -> Vec<u8> {
     match number.to_be_bytes() {
@@ -2528,6 +2652,38 @@ fn beside(bytes: &[u8]) -> Vec<u8> {
     let length = u8::try_from(bytes.len()).unwrap();
     assert!(length < 0x80, "a length of one byte");
     [&[BESIDE, length], bytes].concat()
+}
+
+/// Whether the Push, the Request or the Declare `message` has a mandatory extension of the message
+/// itself other than those of the headers `known`.
+fn has_mandatory(message: &[u8], known: &[u8]) -> bool {
+    const REQUEST: u8 = 0x1c;
+    const PUSH: u8 = 0x1d;
+    const MANDATORY: u8 = 0x10;
+    const DECLARE: u8 = 0x1e;
+    const OF_INTEREST: u8 = 0x20;
+    let of = Plain {
+        plain: Vec::new(),
+        rest: message,
+    };
+    let at = match message[0] & 0x1f {
+        _ if message[0] & EXTENDED == 0 => return false,
+        PUSH => of.past_key(1),
+        REQUEST => of.past_key(of.past_number()),
+        DECLARE if message[0] & OF_INTEREST == 0 => 1,
+        _ => return false,
+    };
+    let mut extensions = &message[at..];
+    loop {
+        let header = extensions[0] & !EXTENDED;
+        if header & MANDATORY != 0 && !known.contains(&header) {
+            return true;
+        }
+        if extensions[0] & EXTENDED == 0 {
+            return false;
+        }
+        extensions = past_extension(extensions);
+    }
 }
 
 /// What the extension of the header `BESIDE` holds of the Put a Push has or of the Query a Request
@@ -2771,11 +2927,12 @@ fn read_octets(octets: &[u8]) -> Vec<u8> {
     rest[..length].to_vec()
 }
 
-/// A byte string of fewer than 24 bytes in CBOR.
+/// A byte string in CBOR.
 fn bytes_of(bytes: &[u8]) -> Vec<u8> {
-    let length = u8::try_from(bytes.len()).unwrap();
-    assert!(length < 24, "a length its header holds");
-    [&[0x40 | length], bytes].concat()
+    let mut octets = uint(u16::try_from(bytes.len()).unwrap());
+    octets[0] |= 0x40;
+    octets.extend(bytes);
+    octets
 }
 
 /// A text of fewer than 24 bytes in CBOR.
@@ -3138,6 +3295,42 @@ fn a_join_without_sizes_is_of_a_member_of_the_default_ones() {
     ] {
         let result = verdict(batch, fault);
         assert_eq!(result.verdict, expected, "{batch}: {:#?}", result.log);
+    }
+}
+
+/// The first Join states another resolution than the second at the narrowest too, where there is none
+/// a step below it.
+#[test]
+fn the_join_to_be_ignored_states_one_other_resolution() {
+    let mut pics = pics("pico");
+    let mut stated = |id: &str, frame: &str, request: &str| {
+        for (item, bits) in [("T-FSN-RES", frame), ("T-RID-RES", request)] {
+            pics.insert(item.to_string(), PicsAnswer::Value(bits.to_string()));
+        }
+        let prepared = prepare(id, &pics, &environment()).unwrap();
+        let (_, record) = recorded_of(&prepared, Fault::TakesAnyMember);
+        let sent = record.trace().outputs.as_deref().unwrap();
+        let joins = sent.iter().filter_map(|message| match &message.payload {
+            TracePayload::Octets(octets) if message.port == "link" && octets[0] & 0x1f == 7 => {
+                Some(octets[11])
+            }
+            _ => None,
+        });
+        joins.take(2).collect::<Vec<_>>()
+    };
+    for (id, frame, request, expected) in [
+        ("TP-JOIN-5", "8", "32", [0b1001, 0b1000]),
+        ("TP-JOIN-5", "16", "32", [0b1000, 0b1001]),
+        ("TP-JOIN-5", "64", "8", [0b0010, 0b0011]),
+        ("TP-JOIN-6", "32", "8", [0b0110, 0b0010]),
+        ("TP-JOIN-6", "32", "16", [0b0010, 0b0110]),
+        ("TP-JOIN-6", "8", "64", [0b1000, 0b1100]),
+    ] {
+        assert_eq!(
+            stated(id, frame, request),
+            expected,
+            "{id}: {frame}, {request}"
+        );
     }
 }
 

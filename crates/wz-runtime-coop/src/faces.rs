@@ -1209,6 +1209,27 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         })
     }
 
+    /// [`Self::hold_for_placing`] within `wait_ns` of waiting, for the end of the face's link: the
+    /// close left to the place is written by its holder as it lets go or by this take, before the
+    /// caller lets anything of the link go. `None` once the time ran out: the change left is that
+    /// holder's still, and the link is to stand for it. A call with no time to wait tries the place
+    /// alone, so the calling thread may be inside a hold of it.
+    #[inline(never)]
+    pub fn hold_for_placing_within(&self, wait_ns: u64) -> Option<SitePlacing<'_, K, P>> {
+        if wait_ns == 0 {
+            return self.try_hold_for_placing();
+        }
+        Self::check_order();
+        let (mut held, left) = self.place.hold_place_noted_for(wait_ns)?;
+        if left != 0 {
+            self.carry_out(&mut held, left);
+        }
+        Some(SitePlacing {
+            site: self,
+            hold: ManuallyDrop::new(held),
+        })
+    }
+
     /// Carry out the change `next` on the parts `place` holds, if any: the close first, through
     /// the parts' wire, then the let go of the parts, dropped where they lie under the hold, so a
     /// part whose drop tried the place would find it held. Out of line: one body for the change a
@@ -1261,6 +1282,15 @@ pub struct SitePlacing<'a, K: LockKind, P: WireParts> {
 }
 
 impl<K: LockKind, P: WireParts> SitePlacing<'_, K, P> {
+    /// Carry out what was left to the place since the hold took it, the close of its link among it:
+    /// asked before the holder lets the link go ([`Self::empty`]), which takes with it what is left.
+    pub fn carry_left(&mut self) {
+        let left = PlaceHold::take_notes(&self.hold);
+        if left != 0 {
+            self.site.carry_out(&mut self.hold, left);
+        }
+    }
+
     /// Let go of the parts the place holds, as the last link goes: dropped where they lie, under
     /// the hold, so a part whose drop tried the place would find it held. The facts of the link go
     /// with it, and what was left to it.
@@ -2104,10 +2134,13 @@ impl SiteFacts {
     }
 
     /// Tell that no wait names the link's input from here on, by the holder of the face's read as
-    /// the link's pump goes before its wire: nothing reads that input, and a wait over the rows
-    /// passes the row over.
+    /// the link's pump goes before its wire: nothing reads that input, so the link holds none for a
+    /// read to take, and a wait over the rows passes the row over.
     pub fn end_wait(&self) {
         let _one = self.one_teller();
+        self.read.fetch_and(!READ_HOLDS_INPUT, Ordering::Release);
+        #[cfg(feature = "udp-listen")]
+        self.sorted.store(SORT_UNHEARD, Ordering::Release);
         self.write_wait(0);
     }
 
@@ -10808,6 +10841,35 @@ mod tests {
             None,
             "the pump went, whatever its facts say"
         );
+    }
+
+    /// A link whose pump went holds no input a read can take, told or sorted for it, so what asks
+    /// whether a read finds any and the read's own wait, which passes the row over, answer alike:
+    /// an open that reads what its links hold makes no read that waits for it. What else was told of
+    /// the link stays. CONTROL: it held some. Turned red by a word or a sort left as it was told
+    /// (`SiteFacts::end_wait`).
+    #[test]
+    fn a_link_whose_pump_went_holds_no_input_to_read() {
+        let facts = SiteFacts::new();
+        let held = ReadFacts {
+            holds_input: true,
+            ..ReadFacts::STANDING
+        };
+        facts.tell_wait(Some(crate::session_drive::WaitOn::Socket(7)));
+        facts.tell(held);
+        #[cfg(feature = "udp-listen")]
+        {
+            facts.hear_sorted();
+            facts.tell_sorted();
+        }
+        assert_eq!(facts.read(), held, "CONTROL");
+        facts.end_wait();
+        assert_eq!(facts.read(), ReadFacts::STANDING);
+        #[cfg(feature = "udp-listen")]
+        {
+            facts.tell_sorted();
+            assert_eq!(facts.read(), ReadFacts::STANDING, "sorted for no reader");
+        }
     }
 
     /// Input another link's read sorted for the link reads as input the link holds until a step of

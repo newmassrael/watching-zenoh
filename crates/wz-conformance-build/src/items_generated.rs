@@ -222,7 +222,6 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("ext-body-rules", &["core", "pico"]),
     ("scouting-ext-read-past", &["core", "pico"]),
     ("declaration-refusal-excludes", &["core", "pico"]),
-    ("get-legs-by-face", &["core", "pico", "c"]),
     ("unheld-token-retraction", &["core", "pico"]),
     ("declaration-repeats-once", &["core", "pico"]),
     ("sourced-tokens", &["core", "pico"]),

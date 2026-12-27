@@ -106,8 +106,6 @@ use wz_session_core::handshake_sieve::HandshakeSieve;
 #[cfg(all(feature = "serial", feature = "handshake-sieve"))]
 use wz_session_core::serial_link::FrameThrough;
 use wz_session_core::transport_refusal::LinkOpenError;
-#[cfg(feature = "close-tells-peers")]
-use wz_session_core::tx_ring::RING_RECORDS;
 // The traits the docs name: a flow answers them through the link body it is a variant of.
 #[cfg(doc)]
 use crate::session_drive::SessionDatagramLink;
@@ -5107,17 +5105,20 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // nothing: the Close is not written, as upstream writes none on a link it takes down as
     // unresponsive (`io/zenoh-transport/src/unicast/universal/tx.rs` @
     // `// Do not enqueue a Close frame on an unresponsive pipeline:`), and the peer reads the
-    // stream's end. A ring of one record has no room behind a frame the stream took part of,
-    // however well the stream is read: where the build's sessions tell their end
-    // (`close-tells-peers`) the link keeps the Close, and its close writes it once that frame is
-    // written (`Self::write_kept_close`).
+    // stream's end. A ring whose every record holds a frame the stream has yet to take has no room
+    // behind them, however well the stream is read, and one of one record has none behind the first:
+    // where the build's sessions tell their end (`close-tells-peers`) the link keeps the Close, and
+    // its close writes it once those frames are written (`Self::write_kept_close`). A link that
+    // ended writes nothing more, and keeps none.
     pub(crate) fn tx_last(&self, close: &[u8]) -> LinkSendOutcome {
         if close.len() != CLOSE_BYTES {
             return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
         }
         let Some(lent) = self.lend_in(CLOSE_BYTES, TxLane::LAST) else {
             #[cfg(feature = "close-tells-peers")]
-            if let (1, &[header, reason], Some(state)) = (RING_RECORDS, close, self.stream()) {
+            if let (false, &[header, reason], Some(state)) =
+                (self.unwritable(), close, self.stream())
+            {
                 state.keep_close(&self.tx.hold(), [header, reason]);
                 return LinkSendOutcome::Sent;
             }
@@ -5470,8 +5471,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// The close's turn once `wrote` says what the link owed was written: the Close the link kept
-    /// for its ring of one record (`Self::tx_last`), where it kept one, published in the record the
-    /// last frame left and written as far as the stream takes it. One the ring has no room for then,
+    /// that found its ring full (`Self::tx_last`), where it kept one, published in the record a
+    /// frame left and written as far as the stream takes it. One the ring has no room for then,
     /// since the session still writes in it, is let go of, and the stream ends without it.
     #[cfg(feature = "close-tells-peers")]
     fn write_kept_close<'a>(
@@ -12167,6 +12168,45 @@ mod tests {
             written,
             "the rest of the frame, then the Close where the link has a place for it"
         );
+    }
+
+    /// A Close sent while every record of the ring holds a frame the stream has yet to take is kept
+    /// by a build whose sessions tell their end (`close-tells-peers`), whatever the ring holds, and
+    /// written behind them all once the stream takes them; a build without it refuses the Close, so
+    /// its session says that the peer reads none. CONTROL: the ring lends no room for a Close, and
+    /// a link that ended keeps none. Turned red by a ring of several records that refuses a Close
+    /// the build tells.
+    #[cfg(feature = "keeps-rest")]
+    #[test]
+    fn a_close_a_full_ring_has_no_room_for_is_written_once_its_frames_are() {
+        let told = cfg!(feature = "close-tells-peers");
+        let close = [wz_session_core::wire_const::T_MID_CLOSE | 0x20, 0x07];
+        let refused = LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot);
+        let full = || {
+            let link = trying();
+            let mut written = Vec::new();
+            link.pipe().takes.set(Some(0));
+            while let Some(lent) = link.tx_lend(CLOSE_BYTES, Priority::DEFAULT) {
+                link.tx_slot_abort(lent.grant.slot);
+                assert_eq!(send_lent(&link, b"fr", Some(0)), LinkSendOutcome::Sent);
+                written.extend(batch(b"fr"));
+            }
+            (link, written)
+        };
+        let (link, mut written) = full();
+        let sent = if told { LinkSendOutcome::Sent } else { refused };
+        assert_eq!(link.tx_last(&close), sent);
+        assert!(link.pipe().writes.borrow().concat().is_empty(), "CONTROL");
+        link.pipe().takes.set(None);
+        link.close(wz_session_core::link::CloseWait::Room);
+        if told {
+            written.extend(batch(&close));
+        }
+        assert_eq!(link.pipe().writes.borrow().concat(), written);
+
+        let (ended, _) = full();
+        ended.end(LostCause::PeerClosed);
+        assert_ne!(ended.tx_last(&close), LinkSendOutcome::Sent, "CONTROL");
     }
 
     /// A link closed while a frame waits behind the owed one writes both as far as the stream

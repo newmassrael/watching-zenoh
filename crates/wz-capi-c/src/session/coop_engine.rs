@@ -926,7 +926,7 @@ impl NotOpened {
 }
 
 /// Declare the admin space of the session `engine` holds, opened as `whatami` under `statement`:
-/// its queryable, incomplete as upstream's runtime declares it, answering each query with what the
+/// its queryables (`AdminSpace::queryables`), answering each query with what the
 /// session stands on as it is asked, under what the configuration states at that query; and the
 /// subscriber of its `config/**`, whose writes change that configuration, as upstream's runtime
 /// declares it beside the queryable (`zenoh/src/net/runtime/adminspace.rs` @
@@ -938,6 +938,7 @@ fn declare_admin_space(
     zid: [u8; 16],
     whatami: wz_session_core::WhatAmI,
     statement: wz_open_plan::open_plan::AdminSpaceStatement,
+    limits: &wz_session_core::limits::RuntimeLimits,
 ) -> Result<(), NotOpened> {
     use std::sync::Arc;
     use wz_capi_coop::admin_space::config::AdminConfig;
@@ -957,36 +958,34 @@ fn declare_admin_space(
         statement.read,
         statement.metadata_json.as_str(),
         statement.config_json.as_str(),
+        limits,
     );
     let config = Arc::new(Mutex::new(AdminConfig::new(&space, statement)));
-    let key = space.queryable_key();
+    let queryables = space.queryables();
     let writes_key = config.lock().subscription_key().to_owned();
     let session = <EngineHold as EngineHolder>::downgrade(engine);
     let answered = Arc::clone(&config);
-    let sink = QueryableSink::shared(
-        move |query: &QueryRef<'_>, row: QueryRow, _queryable: wz_capi_port::QblId| {
-            // A session that is gone answers nothing.
-            if let Some(engine) = <EngineHold as EngineHolder>::upgrade(&session) {
-                // Taken apart from the configuration, so a write that arrives while the answer is
-                // sent waits for no reply.
-                let stated = answered.lock().statement();
-                let _ = space.answer_stated(&*engine, query, row, AdminStated::of(&stated));
-            }
-        },
-    );
-    engine
-        .declare_entity_on_wire(
-            &key,
-            WireKey::literal(),
-            None,
-            ListenerAsk::queryable(
-                Locality::Any,
-                wz_capi_coop::admin_space::COMPLETE,
-                false,
-                sink,
-            ),
-        )
-        .map_err(|_| NotOpened::AdminSpace)?;
+    let answer = move |query: &QueryRef<'_>, row: QueryRow, _queryable: wz_capi_port::QblId| {
+        // A session that is gone answers nothing.
+        if let Some(engine) = <EngineHold as EngineHolder>::upgrade(&session) {
+            // Taken apart from the configuration, so a write that arrives while the answer is
+            // sent waits for no reply.
+            let stated = answered.lock().statement();
+            let _ = space.answer_stated(&*engine, query, row, AdminStated::of(&stated));
+        }
+    };
+    let answers = std::iter::repeat_n(answer, queryables.len());
+    for ((key, complete), answer) in queryables.into_iter().zip(answers) {
+        let sink = QueryableSink::shared(answer);
+        engine
+            .declare_entity_on_wire(
+                &key,
+                WireKey::literal(),
+                None,
+                ListenerAsk::queryable(Locality::Any, complete, false, sink),
+            )
+            .map_err(|_| NotOpened::AdminSpace)?;
+    }
     let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
         let _ = config.lock().write_sample(sample);
     });
@@ -1543,6 +1542,8 @@ fn open_planned(
     let dial_texts = wz_capi_coop::open_plan::engine_texts(&plan.connect);
     let listen_texts = wz_capi_coop::open_plan::engine_texts(&plan.listen);
     let groups = plan.groups.clone();
+    #[cfg(feature = "queryable")]
+    let runtime_limits = plan.runtime_limits;
     let PlannedOpen {
         config,
         limits,
@@ -1723,7 +1724,13 @@ fn open_planned(
         .transpose()?;
     #[cfg(feature = "queryable")]
     if let Some(statement) = admin_space {
-        declare_admin_space(drive.engine_hold(), drive.zid(), whatami, statement)?;
+        declare_admin_space(
+            drive.engine_hold(),
+            drive.zid(),
+            whatami,
+            statement,
+            &runtime_limits,
+        )?;
     }
     #[cfg(all(feature = "queryable", feature = "local-queryable"))]
     declare_session_admin(drive.engine_hold(), &drive.zid());

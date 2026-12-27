@@ -220,9 +220,11 @@ impl<T> ReaderSeat<T> {
 
     /// Sit in the seat where it is free; `None` at once where a reader sits in it. A try waits
     /// for no reader, so it is made under any lock that comes before the session's.
-    // Out of line: the reads, the close and a step sit through this one body, where a copy at each
-    // was measured larger.
-    #[inline(never)]
+    // Out of line where a sit is an exchange: the reads, the close and a step sit through this one
+    // body, where a copy at each was measured larger. A build of one thread reads and writes a word,
+    // which is no more than the call.
+    #[cfg_attr(feature = "threads", inline(never))]
+    #[cfg_attr(not(feature = "threads"), inline(always))]
     pub(super) fn sit<'s, M: SeatMonitor>(&'s self, monitor: &'s M) -> Option<Seated<'s, T, M>> {
         let rank = crate::form::rank_tried(HoldRank::Seat);
         self.take().then(|| self.sat(monitor, rank))

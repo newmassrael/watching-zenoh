@@ -11,17 +11,24 @@
 //! * the router is the one router each node counts, and a peer counts the other peer;
 //! * a put reaches the other's subscriber, each way;
 //! * the value of a get reaches the other's queryable and its reply reaches the get, each way;
-//! * a liveliness token one node holds is told to the other's liveliness subscriber, found by
-//!   its liveliness get, and told gone once it is undeclared.
+//! * a liveliness token one node holds is told to the other's liveliness subscriber and to the
+//!   router's, found by the other's liveliness get, and told gone once it is undeclared.
+//!
+//! Each step waits for what the one before it did to arrive, and each get for its final, so no
+//! line is of how fast the host is. A liveliness get of an upstream node is read past its final
+//! ([`answered`]), which may overtake the reply.
 //!
 //! The nodes find nobody by multicast scouting. Two clients reach each other only through the
 //! router; two peers, as zenoh's default has it, learn where the other listens from the router's
 //! gossip and dial each other, since a router between peers of the default `routing/peer/mode`
 //! forwards nothing from one to the other.
 
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
 use wz_family_differential_coop::{
-    config, found, free_endpoint, get_lines, next_told, node, open, put_line, within, Crate,
-    CRATES, LIVELINESS_GET, WAIT,
+    config, found, free_endpoint, get_lines, next_told, node, open, put_line, Crate, Node, CRATES,
+    WAIT,
 };
 
 node!(up, up_zenoh);
@@ -34,11 +41,53 @@ node!(wz, wz_zenoh);
 /// section 3.9, row 1).
 const ROUTERS: [Crate; 2] = [Crate::Up, Crate::Wz];
 
+/// What `node` counts, read until it is `counted` or [`WAIT`] is over: two peers that dial each
+/// other at once hold two links until one of them closes.
+fn counts(node: &dyn Node, counted: &str) -> String {
+    let read = || format!("{} routers and {} peers", node.routers(), node.peers());
+    let deadline = Instant::now() + WAIT;
+    let mut seen = read();
+    while seen != counted && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+        seen = read();
+    }
+    seen
+}
+
+/// What a liveliness get `asked` made finds, `finds` being what it was handed up to its final and
+/// `told` the watcher of the same node, which was told of the token already.
+///
+/// An upstream node that knows the token answers its own get and asks the router as well. It
+/// gathers its answer under a lock and hands it over once the lock is released
+/// (`zenoh/src/net/routing/dispatcher/face.rs` @
+/// `self.interest(msg, &mut |p, m| declares.push((p.clone(), m)));`), so the final the router's
+/// reply brings on another thread may come first. The session then takes the answer for a token
+/// it is told of (`zenoh/src/api/session.rs` @
+/// `if let Entry::Vacant(e) = state.remote_tokens.entry(m.id) {`), and its watcher is told of it
+/// once more: that is where the answer is read. A node of wz's hands it to the get.
+fn answered(asked: Crate, finds: String, told: &Receiver<String>) -> String {
+    if asked == Crate::Wz || finds != "nothing" {
+        return finds;
+    }
+    match next_told(told, WAIT).strip_prefix("put ") {
+        Some(key) => key.to_owned(),
+        None => finds,
+    }
+}
+
 /// A router of `router` and two nodes of `mode`, of `first` and `second`, that dial it: what
-/// each node counts, and what the two hand each other through the router.
-fn routed(router: Crate, first: Crate, second: Crate, mode: &str, tag: &str) -> Vec<String> {
+/// each node counts, `counted` once its links are up, and what the two hand each other through
+/// the router.
+fn routed(
+    router: Crate,
+    first: Crate,
+    second: Crate,
+    mode: &str,
+    counted: &str,
+    tag: &str,
+) -> Vec<String> {
     let endpoint = free_endpoint(23_000);
-    let routing = match open(
+    let mut routing = match open(
         router,
         up::open,
         wz::open,
@@ -60,18 +109,10 @@ fn routed(router: Crate, first: Crate, second: Crate, mode: &str, tag: &str) -> 
             return vec![format!("a {mode} that dials the router did not open")];
         }
     };
-    within(WAIT, || one.routers() > 0 && other.routers() > 0);
-    if mode == "peer" {
-        within(WAIT, || one.peers() > 0 && other.peers() > 0);
-    }
     let key = |what: &str| format!("diff/coop/routed/{tag}/{what}");
     let mut out = Vec::new();
     for (name, node) in [("first", &one), ("second", &other)] {
-        out.push(format!(
-            "the {name} counts {} routers and {} peers",
-            node.routers(),
-            node.peers()
-        ));
+        out.push(format!("the {name} counts {}", counts(&**node, counted)));
     }
     out.push(format!(
         "the first's put, to the second: {}",
@@ -96,14 +137,24 @@ fn routed(router: Crate, first: Crate, second: Crate, mode: &str, tag: &str) -> 
         "the first's token declared, the second told: {}",
         next_told(&told, WAIT)
     )));
+    // Asked after the second was told, so nothing the router's own session asks tells it.
+    let at_router = routing.watch_liveliness(&token);
+    out.push(said(format!(
+        "the first's token declared, the router told: {}",
+        next_told(&at_router, WAIT)
+    )));
     out.push(said(format!(
         "the first's token declared, the second's get finds: {}",
-        found(other.liveliness_get(&token))
+        answered(second, found(other.liveliness_get(&token)), &told)
     )));
     one.undeclare_token();
     out.push(said(format!(
         "the first's token undeclared, the second told: {}",
         next_told(&told, WAIT)
+    )));
+    out.push(said(format!(
+        "the first's token undeclared, the router told: {}",
+        next_told(&at_router, WAIT)
     )));
     out.push(said(format!(
         "the first's token undeclared, the second's get finds: {}",
@@ -117,7 +168,7 @@ fn routed(router: Crate, first: Crate, second: Crate, mode: &str, tag: &str) -> 
 
 /// What two upstream nodes hand each other through an upstream router, after the two lines of
 /// what each counts: the reference every router and pair is held to.
-const ROUTED: [&str; 10] = [
+const ROUTED: [&str; 12] = [
     "the first's put, to the second: handed over",
     "the second's put, to the first: handed over",
     "the first's get, its value to the second: handed over",
@@ -125,20 +176,72 @@ const ROUTED: [&str; 10] = [
     "the second's get, its value to the first: handed over",
     "the second's get, the first's reply: handed over",
     "the first's token declared, the second told: put the token",
+    "the first's token declared, the router told: put the token",
     "the first's token declared, the second's get finds: the token",
     "the first's token undeclared, the second told: delete the token",
+    "the first's token undeclared, the router told: delete the token",
     "the first's token undeclared, the second's get finds: nothing",
 ];
 
+/// Each line of `seen` that is not the one `reference` holds in its place, with that one.
+fn differing(seen: &[String], reference: &[String]) -> Vec<String> {
+    seen.iter()
+        .enumerate()
+        .filter(|(at, line)| reference.get(*at) != Some(line))
+        .map(|(at, line)| {
+            let there = reference.get(at).map_or("no such line", String::as_str);
+            format!("{line:?} where upstream's says {there:?}")
+        })
+        .collect()
+}
+
+/// The CONTROL is a transcript that differs nowhere. Turned red by a line that agrees named as one
+/// that differs, or one that differs left out (`differing`'s filter).
+#[test]
+fn only_the_lines_that_differ_are_named_each_with_upstreams() {
+    let lines = |of: &[&str]| -> Vec<String> { of.iter().map(|line| (*line).to_owned()).collect() };
+    let reference = lines(&["a put: handed over", "a get finds: nothing"]);
+    assert_eq!(differing(&reference, &reference), lines(&[]), "CONTROL");
+    let seen = lines(&["a put: handed over", "a get finds: the token", "more"]);
+    assert_eq!(
+        differing(&seen, &reference),
+        lines(&[
+            r#""a get finds: the token" where upstream's says "a get finds: nothing""#,
+            r#""more" where upstream's says "no such line""#,
+        ])
+    );
+}
+
+/// The CONTROLs are a get that found the token, and one whose watcher is told nothing more. Turned
+/// red by an answer after the final read for a node of wz's, or not read for an upstream node.
+#[test]
+fn an_answer_after_the_final_is_read_for_an_upstream_node_alone() {
+    let seen = |asked: Crate, finds: &str, late: Option<&str>| {
+        let (sender, told) = std::sync::mpsc::channel();
+        if let Some(late) = late {
+            sender.send(late.to_owned()).expect("the receiver stands");
+        }
+        drop(sender);
+        answered(asked, finds.to_owned(), &told)
+    };
+    assert_eq!(seen(Crate::Up, "nothing", Some("put a")), "a");
+    assert_eq!(seen(Crate::Wz, "nothing", Some("put a")), "nothing");
+    assert_eq!(seen(Crate::Up, "nothing", Some("delete a")), "nothing");
+    assert_eq!(seen(Crate::Up, "a", None), "a", "CONTROL");
+    assert_eq!(seen(Crate::Up, "nothing", None), "nothing", "CONTROL");
+}
+
 /// Every router of [`ROUTERS`] and pair of nodes of `mode`, each node counting `counted`, held
-/// to two upstream nodes through an upstream router; every one that differs is named with its
-/// transcript, and the test fails once all are run.
+/// to two upstream nodes through an upstream router. The test fails once all are run: the first
+/// line of what it says names every one that differs and the lines that do, and the transcript of
+/// each follows.
 pub fn held_to_upstream(mode: &str, counted: &str) {
     let reference = routed(
         Crate::Up,
         Crate::Up,
         Crate::Up,
         mode,
+        counted,
         &format!("{mode}-up-up-up"),
     );
     let expected: Vec<String> = ["first", "second"]
@@ -148,9 +251,9 @@ pub fn held_to_upstream(mode: &str, counted: &str) {
         .collect();
     assert_eq!(
         reference, expected,
-        "two upstream {mode}s through an upstream router (the liveliness get is given {LIVELINESS_GET:?})"
+        "two upstream {mode}s through an upstream router"
     );
-    let mut differ = Vec::new();
+    let (mut differ, mut transcripts) = (Vec::new(), Vec::new());
     let mut compared = 0;
     for router in ROUTERS {
         for first in CRATES {
@@ -160,19 +263,21 @@ pub fn held_to_upstream(mode: &str, counted: &str) {
                 }
                 compared += 1;
                 let tag = format!("{mode}-{router:?}-{first:?}-{second:?}").to_lowercase();
-                let seen = routed(router, first, second, mode, &tag);
+                let seen = routed(router, first, second, mode, counted, &tag);
                 if seen != reference {
-                    differ.push(format!(
-                        "router {router:?}, first {first:?}, second {second:?}: {seen:#?}"
-                    ));
+                    let of = format!("router {router:?}, first {first:?}, second {second:?}");
+                    let lines = differing(&seen, &reference).join(", ");
+                    differ.push(format!("{of}: {lines}"));
+                    transcripts.push(format!("{of}: {seen:#?}"));
                 }
             }
         }
     }
     assert!(
         differ.is_empty(),
-        "{} of {compared} differ from two upstream {mode}s through an upstream router:\n{}",
+        "{} of {compared} differ from two upstream {mode}s through an upstream router: {}\n{}",
         differ.len(),
-        differ.join("\n")
+        differ.join("; "),
+        transcripts.join("\n")
     );
 }

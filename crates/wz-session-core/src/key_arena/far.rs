@@ -33,7 +33,7 @@ use core::ptr::{addr_of_mut, NonNull};
 use wz_heap::tlsf::{GRANULE, SIZE_WORD_AT};
 
 use super::interned::BlockKind;
-use super::{held_len, held_word, KeyStore, BLOCK_HEADER, LINK, NIL, SIZE};
+use super::{held_len, held_word, KeyStore, BLOCK_HEADER, LAID, LINK, NIL, SIZE};
 use crate::cache_arena::CacheTable as Blocks;
 use crate::limit_binding::LimitSpec;
 use crate::limits::KeyArenaBytes;
@@ -95,7 +95,7 @@ impl KeyStore {
     /// The far area's state and its bytes, once a key was kept there.
     fn far(&self) -> Option<NonNull<FarKeys>> {
         let far = self.far.first()?;
-        far.laid.get().then(|| self.far_start().cast())
+        (far.marks.get() & LAID != 0).then(|| self.far_start().cast())
     }
 
     /// Where the far area starts: right past the near blocks.
@@ -140,7 +140,7 @@ impl KeyStore {
             let blocks = Blocks::new(lists, self.far_start().add(head), left)?;
             at.write(FarKeys { blocks, root: NIL });
         }
-        far.laid.set(true);
+        far.marks.set(far.marks.get() | LAID);
         Some(at)
     }
 

@@ -85,6 +85,70 @@ fn a_peers_admin_space_lists_the_sessions_it_stands_on() {
     world.end([client, peer]);
 }
 
+/// A peer built with the resource snapshot answers a client's get of `zext/@/<zid>/snapshot` with
+/// one document, which counts the messages the peer received: a get past the sampling period
+/// counts the get before it. One whose admin space may not be read answers nothing, as
+/// one whose config leaves the space off. Turned red by a space that declares no queryable on the
+/// key, a snapshot never taken again, one that answers past the permission, or a count of nothing.
+#[cfg(all(
+    feature = "query",
+    feature = "queryable",
+    feature = "peer",
+    feature = "resource-snapshot",
+    feature = "time-base"
+))]
+#[test]
+fn a_peers_admin_space_answers_its_resource_snapshot_as_it_may_be_read() {
+    // How many messages the snapshot of `document` counts.
+    fn messages(document: &str) -> u64 {
+        let (_, counted) = document
+            .split_once("\"messages\":")
+            .unwrap_or_else(|| panic!("a count of the messages: {document}"));
+        let digits = counted.split(|c: char| !c.is_ascii_digit()).next();
+        digits.unwrap().parse().unwrap()
+    }
+
+    let enabled = ("adminspace/enabled", "true".to_owned());
+    let world = World::new();
+    let (peer, client) = peer_and_client(&world, &[enabled.clone()]);
+    // SAFETY: every handle is a session of the world's, used on this thread.
+    unsafe {
+        let key = format!("zext/@/{}/snapshot", zid_text(&peer));
+        let first = texts_asked(&world, &client, &key);
+        assert_eq!(first.len(), 1, "one document: {first:?}");
+        assert!(first[0].starts_with("{\"version\":1,"), "{first:?}");
+        assert!(first[0].contains("\"resource-snapshot\""), "{first:?}");
+        let met = messages(&first[0]);
+        assert!(met >= 2, "the client's handshake: {first:?}");
+        let period = wz_session_core::caps::SNAPSHOT_PERIOD_MS as u64;
+        world.run_ms(period);
+        let next = texts_asked(&world, &client, &key);
+        assert_eq!(next.len(), 1, "{next:?}");
+        assert!(
+            messages(&next[0]) > met,
+            "the first get is counted: {next:?}"
+        );
+        assert!(next[0].contains("\"sequence\":1,"), "{next:?}");
+    }
+    world.end([client, peer]);
+
+    let unread = [enabled, ("adminspace/permissions/read", "false".to_owned())];
+    for stated in [&unread[..], &[]] {
+        let world = World::new();
+        let (peer, client) = peer_and_client(&world, stated);
+        // SAFETY: as above.
+        unsafe {
+            let key = format!("zext/@/{}/snapshot", zid_text(&peer));
+            assert_eq!(
+                texts_asked(&world, &client, &key),
+                Vec::<String>::new(),
+                "{stated:?}"
+            );
+        }
+        world.end([client, peer]);
+    }
+}
+
 /// A queryable a client declares to a peer is listed under the peer's `queryable` leg, sourced
 /// from the client among the clients and from the peer itself among the peers, as upstream's
 /// peer lists what its client region sources. Turned red by a leg that lists no entity, a
