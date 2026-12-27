@@ -1560,6 +1560,12 @@ fn a_key_of_the_dictionary_is_declared_under_its_id_and_no_other_is() {
 fn a_key_every_peer_holds_waits_for_no_match() {
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, WriteFilterScope};
     let ids = crate::shared_key_ids::KeyIds::new([(7, "lab/a"), (9, "lab/b")]).expect("valid");
+    let lacked = |tables: &Tables, key, held| {
+        tables
+            .keyexpr(key)
+            .expect("a declaration that stands")
+            .told_in_part(held)
+    };
     for scope in [WriteFilterScope::Session, WriteFilterScope::Link] {
         let mut policy = keys_policy(
             DeclaredKeyAnnounce::AtFirstMatch,
@@ -1582,7 +1588,7 @@ fn a_key_every_peer_holds_waits_for_no_match() {
                 .expect("room");
             assert_eq!(stage_of(&tables, &made), stage, "{scope:?}, {key}");
             assert_eq!(made.told, stage != KeyexprStage::Local, "{scope:?}, {key}");
-            assert!(!made.in_part.get(), "{scope:?}, {key}");
+            assert!(!lacked(&tables, made.handle, held), "{scope:?}, {key}");
         }
         // Matched for a peer that does not hold the dictionary, then held again.
         let b = tables.declare_keyexpr("lab/b").expect("a hold").handle;
@@ -1592,8 +1598,12 @@ fn a_key_every_peer_holds_waits_for_no_match() {
             let again = tables
                 .declare_keyexpr_where("lab/b", false, rule)
                 .expect("a hold");
-            let lacked = !held && tables.tells_by_match();
-            assert_eq!(again.in_part.get(), lacked, "{scope:?}, {held}");
+            let some_lacks = !held && tables.tells_by_match();
+            assert_eq!(
+                lacked(&tables, again.handle, held),
+                some_lacks,
+                "{scope:?}, {held}"
+            );
         }
         use crate::slot_map::finds;
         let walked = finds::of(|| tables.held_back_for(&mut 0, |_, key| key == "lab/none"));
