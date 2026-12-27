@@ -4325,12 +4325,17 @@ pub fn reply_parts_stats_class(
     keyexpr: &str,
     kind: &crate::reply_stage::PartsKind<'_>,
 ) -> crate::stats::NetworkStatsClass {
-    use crate::reply_stage::{PartsBody, PartsKind};
+    #[cfg(feature = "query-reply-err")]
+    use crate::reply_stage::ErrParts;
+    use crate::reply_stage::{AnswerParts, PartsBody, PartsKind};
     use crate::stats::{MessageLabel, NetworkStatsClass, StatMessage, StatSpace};
     let space = StatSpace::of_keyexpr(keyexpr);
     match kind {
         PartsKind::Reply {
-            body, attachment, ..
+            answer: AnswerParts {
+                body, attachment, ..
+            },
+            ..
         } => {
             #[cfg(feature = "pubsub-attachment")]
             let attachment = attachment.map_or(0, |attachment| attachment.len());
@@ -4353,7 +4358,9 @@ pub fn reply_parts_stats_class(
             )
         }
         #[cfg(feature = "query-reply-err")]
-        PartsKind::Err { payload, .. } => NetworkStatsClass::net(
+        PartsKind::Err {
+            error: ErrParts { payload, .. },
+        } => NetworkStatsClass::net(
             MessageLabel::ReplyErr,
             StatMessage::Reply,
             space,

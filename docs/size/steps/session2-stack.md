@@ -1695,3 +1695,18 @@ from what it already holds, the far end's node a second time with it.
 
 The loop is compiled twice where a build has both subscribers and queryables. Target: the three
 frames 848 to about 580 (estimated).
+
+### 9.33 S2K-9: a reply is read where its answer lies
+
+What fills the frames of the answering chain was read slot by slot at 065e639af00. The body of a
+reply kept `ReplyParts` of 144 bytes, of which the answer's encoding, body, timestamp, attachment
+and source info are second copies of the caller's: it was made field by field of the answer lent.
+
+- `PartsKind` names the answer: a reply its `AnswerParts` and the timestamp minted for it, an Err
+  its `ErrParts`. The kind is two words and no field of an answer is stated twice. What a reply
+  goes with as its timestamp is one reading, `PartsKind::timestamp`.
+- `ResponseWriter::naming` took the writer and gave it back to set one field, so its first place
+  stood under the send. `on_wire_by` makes the writer with its key, and asks for the key only where
+  the reply names one. The two senders of a reply make their writer in one body, `reply_writer`.
+
+Target: the reply's body 80 bytes less and `dispatch_reply_parts` 24 to 32 less (estimated).

@@ -1166,16 +1166,22 @@ impl QueryReply {
     /// ([`crate::reply_stage::ReplyParts`]): the one place a described reply becomes
     /// a [`QueryReply`], for a caller that keeps it past the call that wrote it.
     pub fn from_parts(parts: &crate::reply_stage::ReplyParts<'_>) -> Self {
-        use crate::reply_stage::{PartsBody, PartsKind};
+        #[cfg(feature = "query-reply-err")]
+        use crate::reply_stage::ErrParts;
+        use crate::reply_stage::{AnswerParts, PartsBody, PartsKind};
         let keyexpr_literal = String::from(parts.keyexpr);
         let responder = parts.responder.map(|(zid, eid)| (zid.to_vec(), eid));
         match &parts.kind {
             PartsKind::Reply {
-                body,
-                encoding,
-                timestamp,
-                attachment,
-                source_info,
+                answer:
+                    AnswerParts {
+                        body,
+                        encoding,
+                        attachment,
+                        source_info,
+                        ..
+                    },
+                ..
             } => QueryReply::Reply {
                 rid: parts.rid,
                 keyexpr_literal,
@@ -1189,7 +1195,10 @@ impl QueryReply {
                     packed_id: e.packed_id,
                     schema: e.schema.map(|schema| schema.to_vec()),
                 }),
-                timestamp: timestamp.and_then(|ts| TimestampHint::new(ts.time, ts.zid)),
+                timestamp: parts
+                    .kind
+                    .timestamp()
+                    .and_then(|ts| TimestampHint::new(ts.time, ts.zid)),
                 responder,
                 attachment: attachment.map(|attachment| attachment.to_vec()),
                 source_info: source_info.cloned(),
@@ -1198,7 +1207,9 @@ impl QueryReply {
                 ts_stack: parts.ts_stack.cloned(),
             },
             #[cfg(feature = "query-reply-err")]
-            PartsKind::Err { encoding, payload } => QueryReply::Err {
+            PartsKind::Err {
+                error: ErrParts { encoding, payload },
+            } => QueryReply::Err {
                 rid: parts.rid,
                 keyexpr_literal,
                 encoding: encoding.map(|(id, schema)| (id, schema.map(<[u8]>::to_vec))),
@@ -1652,25 +1663,13 @@ pub fn stage_answer<W: StagesReplies + ?Sized>(
                 None
             };
             let kind = PartsKind::Reply {
-                body: parts.body,
-                encoding: parts.encoding,
-                timestamp: parts
-                    .timestamp
-                    .or_else(|| stamp.as_ref().map(crate::reply_stage::ReplyStamp::parts)),
-                attachment: parts.attachment,
-                source_info: parts.source_info,
+                answer: parts,
+                stamp: stamp.as_ref(),
             };
             (keyexpr, parts.qos.unwrap_or(of.qos), kind)
         }
         #[cfg(feature = "query-reply-err")]
-        QueryAnswer::Err(parts) => (
-            of.keyexpr,
-            of.qos,
-            PartsKind::Err {
-                encoding: parts.encoding,
-                payload: parts.payload,
-            },
-        ),
+        QueryAnswer::Err(error) => (of.keyexpr, of.qos, PartsKind::Err { error }),
         // A build without Err replies stages none: there is no staged Err to hold one.
         #[cfg(not(feature = "query-reply-err"))]
         QueryAnswer::Err(_) => return Ok(()),

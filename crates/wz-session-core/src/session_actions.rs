@@ -3996,6 +3996,27 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// The writer of `reply`, its key named as the link's key ids mirror its request's, or
+    /// `NotWritten` for a reply the wire cannot carry.
+    #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+    #[inline(always)]
+    fn reply_writer<'p>(
+        &self,
+        reply: crate::reply_stage::WireReply<'p>,
+    ) -> Result<crate::lent_response::ResponseWriter<'p>, NotWritten> {
+        #[cfg(feature = "shared-key-ids")]
+        let writer = crate::lent_response::ResponseWriter::on_wire_by(reply, || {
+            self.with_facts(|facts| {
+                facts
+                    .link_keys
+                    .reply_key(reply.parts.rid, reply.parts.keyexpr)
+            })
+        });
+        #[cfg(not(feature = "shared-key-ids"))]
+        let writer = crate::lent_response::ResponseWriter::on_wire(reply);
+        writer.map_err(|_| NotWritten)
+    }
+
     /// One reply the session could not write, of the request `rid`: counted, and told.
     fn note_unwritable_reply(&self, rid: crate::wire_id::RequestId) {
         self.unwritable_replies.fetch_add(1, Ordering::Relaxed);
@@ -4045,14 +4066,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 .map_err(|_| NotWritten)?;
             return Self::reply_went(self.try_send_response(response));
         }
-        let Ok(writer) = crate::lent_response::ResponseWriter::on_wire(reply) else {
-            return Err(NotWritten);
-        };
-        #[cfg(feature = "shared-key-ids")]
-        let writer = writer.naming(self.with_facts(|facts| {
-            let keys = &mut facts.link_keys;
-            keys.reply_key(parts.rid, parts.keyexpr)
-        }));
+        let writer = self.reply_writer(reply)?;
         #[cfg(feature = "transport-stats")]
         let class = self.stats_keys_of(
             crate::network_message::reply_parts_stats_class(parts.keyexpr, reply.kind),
@@ -9976,7 +9990,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         parts: &crate::reply_stage::ReplyParts<'_>,
     ) -> Option<Result<(), SendWireError>> {
         let crate::reply_stage::PartsKind::Reply {
-            body: crate::reply_stage::PartsBody::Shared(handle),
+            answer:
+                crate::reply_stage::AnswerParts {
+                    body: crate::reply_stage::PartsBody::Shared(handle),
+                    ..
+                },
             ..
         } = &parts.kind
         else {
@@ -19134,13 +19152,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<Option<WrittenReply>, NotWritten> {
         let reply = self.reply_on_wire(parts, sent)?;
         let qos = reply.qos;
-        let writer =
-            crate::lent_response::ResponseWriter::on_wire(reply).map_err(|_| NotWritten)?;
-        #[cfg(feature = "shared-key-ids")]
-        let writer = writer.naming(self.with_facts(|facts| {
-            let keys = &mut facts.link_keys;
-            keys.reply_key(parts.rid, parts.keyexpr)
-        }));
+        let writer = self.reply_writer(reply)?;
         // A length the writer counts is of bytes it can write: past that, only `out`'s room refuses.
         writer.encoded_len().map_err(|_| NotWritten)?;
         #[cfg(feature = "transport-stats")]
