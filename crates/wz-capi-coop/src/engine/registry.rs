@@ -1991,7 +1991,12 @@ fn lend_token<Abi: EngineCallbacks>(
     // A key the frame does not hold whole is composed in the session's room, no key of this chain.
     let mut frame = Default::default();
     let composed = app.room.buffer(&mut frame);
-    let own = wz_session_core::pubsub::LocalSubscribers::own_space(&app.tables);
+    // Lent where the token names its key by it, as for the planes of every other declaration.
+    let own = if record.reads_own_space() {
+        wz_session_core::pubsub::LocalSubscribers::own_space(&app.tables)
+    } else {
+        None
+    };
     #[cfg(feature = "advanced")]
     let link = super::link_sets::face_link(set);
     // The aliases are read and the tokens written in one lend of the peer's tables.
