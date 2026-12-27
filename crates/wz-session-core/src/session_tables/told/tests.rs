@@ -351,14 +351,12 @@ fn a_face_is_owed_the_standing_declarations_in_order_and_each_once() {
 #[cfg(feature = "shared-key-ids")]
 #[test]
 fn a_face_that_names_keys_by_the_shared_ids_is_told_none_of_them() {
-    use crate::session_tables::OwnIds;
     let ids = crate::shared_key_ids::KeyIds::new([(7, "demo/in")]).expect("valid");
     let mut tables = faces_up();
+    tables.hold_shared_key_ids(Some(ids));
     let [inside, apart, outside] = [("demo/in", false), ("demo/in", true), ("demo/out", false)]
         .map(|(key, apart)| {
-            let declared = tables
-                .declare_keyexpr_where(key, apart, OwnIds::beside(Some(&ids)))
-                .expect("a key");
+            let declared = tables.declare_keyexpr_where(key, apart).expect("a key");
             owe(&mut tables, DeclaredRow::of(declared.handle));
             declared
         });

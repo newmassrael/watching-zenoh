@@ -342,6 +342,10 @@ const FUNCTIONS: [&str; 271] = [
     "zp_hello_locators",
 ];
 
+/// A function whose cells run in every program: a canon key is canon on the reference, so a run that
+/// does not say so is of no cell.
+const CONTROL: &str = "z_keyexpr_is_canon";
+
 /// `capi_pico_differential.py` with `args`, run to its end.
 fn differential(args: &[&OsStr]) -> Output {
     // What the program and the judgement read of the tree, besides the module itself.
@@ -360,11 +364,13 @@ fn differential(args: &[&OsStr]) -> Output {
         .unwrap_or_else(|e| panic!("python3 could not be started: {e}"))
 }
 
-/// The cell program, compiled once and linked twice, both run: the two stdouts.
-fn run_both_arms(dir: &Path) -> (String, String) {
+/// The cell program of `functions` and [`CONTROL`], compiled once and linked twice, both run: the two
+/// stdouts.
+fn run_both_arms(dir: &Path, functions: &[&str]) -> (String, String) {
     let src = dir.join("pico_cells.c");
     let mut args = vec![OsStr::new("--program"), src.as_os_str()];
-    args.extend(FUNCTIONS.iter().map(OsStr::new));
+    let others = functions.iter().filter(|name| **name != CONTROL);
+    args.extend(std::iter::once(&CONTROL).chain(others).map(OsStr::new));
     let written = differential(&args);
     assert!(
         written.status.success(),
@@ -418,15 +424,13 @@ fn run_both_arms(dir: &Path) -> (String, String) {
     (ref_stdout, wz_stdout)
 }
 
-/// THE GATE of the cells of `FUNCTIONS`: each cell's row holds on wz's pico ABI against the real
-/// library, and the records of the cells no row names yet are told.
-// wz-proves: api-compat-pico wz->pico partial
-#[test]
-#[ignore = "reads the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
-fn cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico() {
+/// Each row of a cell of `functions` holds on wz's pico ABI against the real library, and the records
+/// of the cells no row names yet are told. A group of functions is a list and a test that hands it
+/// here, so the groups are run beside each other and a red one names its own.
+fn functions_hold_their_rows(functions: &[&str]) {
     zenoh_pico_shared_library();
     let dir = tempfile::tempdir().expect("tempdir for the cell program");
-    let (ref_stdout, wz_stdout) = run_both_arms(dir.path());
+    let (ref_stdout, wz_stdout) = run_both_arms(dir.path(), functions);
 
     // Before the judgement: a canon key is canon on the reference, so the cells ran and their
     // records are read. Two empty runs would otherwise agree on every cell.
@@ -454,4 +458,12 @@ fn cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_lib
         "the cells' rows do not hold on wz's pico ABI:\n{said}\n{}",
         String::from_utf8_lossy(&judged.stderr)
     );
+}
+
+/// The gate of the cells of `FUNCTIONS`, judged as [`functions_hold_their_rows`] says.
+// wz-proves: api-compat-pico wz->pico partial
+#[test]
+#[ignore = "reads the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
+fn cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico() {
+    functions_hold_their_rows(&FUNCTIONS);
 }
