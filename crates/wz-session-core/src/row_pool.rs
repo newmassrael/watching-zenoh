@@ -2955,7 +2955,6 @@ mod tests {
     /// answers an id past it as held (`RawRows::locate`).
     #[test]
     fn an_id_past_a_table_of_one_run_is_linked_after_its_last_row() {
-        let shape = <Keyed<u32> as RowKind>::SHAPE;
         let space = pool_of::<Keyed<u32>>(4).space();
         let mut head = PooledRows::<Keyed<u32>, 4>::new();
         let mut table = lent(&mut head, &space);
