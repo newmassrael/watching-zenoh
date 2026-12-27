@@ -342,7 +342,7 @@ use reach::ReachEngine;
 pub use reach::{RowClaim, RowsRefused};
 
 mod ledger;
-use ledger::{Due, Ledger};
+use ledger::Ledger;
 
 // A subscriber's machine whose get found no row, told once there is one.
 #[cfg(all(feature = "advanced", feature = "query"))]
@@ -492,7 +492,7 @@ mod replay;
     not(wz_told_at_once)
 ))]
 pub(crate) use replay::rows_read_for_groups;
-use replay::{Delta, Legs, Replay, Replays, ReplaysUnderWay, SendTo, TurnEnd};
+use replay::{Delta, Legs, Replay, Replays, SendTo, TurnEnd};
 // The messages an operation sends of its own, as the one closed list the writes of its legs take.
 mod own_msg;
 use own_msg::OwnMsg;
@@ -4017,7 +4017,8 @@ pub(crate) struct Takes {
     /// The tries of a face's read slot a read made (`direct`): before its wait, and to turn the
     /// face, or once for both where the read holds the slot across its wait.
     pub(crate) read_slot_takes: core::sync::atomic::AtomicUsize,
-    /// The turns of a face whose look made a turn of its replay (`direct`).
+    /// The turns of a face that made a turn of its replay (`direct`), a look's and one taken with
+    /// no look alike.
     pub(crate) replay_holds: core::sync::atomic::AtomicUsize,
     /// Whether the faces' read slots are lent to no one who does not wait for them, as where a read
     /// that stood up steps a face still (`Session::with_faces_lent`).
@@ -8776,9 +8777,6 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// lists.
     #[cfg(feature = "lookup-walk")]
     lookup: Option<crate::look_up::Lookup>,
-    /// How many faces have a replay under way: what tells the session's dues that no face waits on
-    /// a replay's turn, with no walk of the faces.
-    replays_under_way: ReplaysUnderWay,
     /// The census of the lives of the session's faces, which each move of a face's life keeps
     /// (`FaceLife::input`): how many handshakes run, with no walk of the faces.
     lives: LifeCensus,
@@ -14337,9 +14335,7 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// The count of the links' moves, which the step's bookkeeping follows, as it stands.
     fn links_moves(&self) -> u32;
 
-    /// Settle the ledger after the bookkeeping ran: due at the earliest of the links' due time
-    /// and the gets' deadlines, and owed at once while the links are not settled, which a step
-    /// moves on by what it reads.
+    /// Settle the ledger after the bookkeeping ran: due at the earliest of the gets' deadlines.
     fn settle_ledger(&mut self);
 }
 
@@ -14399,7 +14395,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let owed = owed || self.faces.retracting();
         // What the session's gossip answered is carried out where its own entry is served.
         #[cfg(feature = "gossip")]
-        let owed = owed || self.engine.gossip_owes();
+        let owed = owed || gossip::gossip_owes(self);
         if owed {
             return DUE_READ_ANEW;
         }
@@ -14466,8 +14462,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What is due other than input, the earliest of it in microseconds of the session's clock:
         // a get whose deadline comes first is swept when it is due, not up to a whole wait late
         // (read from the gets' due time with no walk; a get that ended may leave it early, and the
-        // sweep that wake runs settles it on the next standing get), and so is the next turn of a replay a link owes
-        // its peer, a periodic job the program started, and a group's session when it is next due
+        // sweep that wake runs settles it on the next standing get), and so is a periodic job the program started, and a group's session when it is next due
         // with nothing arriving (its beacon, its sweep, what the session pushed onto it, its join
         // again).
         // Those kept in whole milliseconds are read at the microsecond they begin.
@@ -14475,10 +14470,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let due_us = [
             #[cfg(feature = "query")]
             next_get_due(self),
-            self.replay_turn_ms().map(at_us),
             #[cfg(feature = "ticker")]
             self.engine.tickers.next_due_ms().map(at_us),
-            // The one link the read steps itself, by its life and its session's deadlines.
+            // The one link the read steps itself, by its life, the next turn of its replay and its
+            // session's deadlines.
             (faces_due_us != u64::MAX).then_some(faces_due_us),
         ]
         .into_iter()
@@ -14601,32 +14596,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     // Out of line: the open and the session's bookkeeping each settle the ledger, and each inlined
-    // carried the read of the replays' turns and the ledger's settle of its own.
+    // carried the ledger's settle of its own.
     #[inline(never)]
     fn settle_ledger(&mut self) {
+        // A face's own deadlines, the next turn of its replay among them, are its row's, which each
+        // read turns it at (`direct`). A face's due held here would owe the bookkeeping at each of
+        // them too, for nothing.
         #[cfg(feature = "query")]
-        let gets_due_us = next_get_due(self).unwrap_or(u64::MAX);
-        // A face's own deadlines are its look's and its step's, which each read makes at them
-        // (`direct`); the links owe the bookkeeping only the next turn of a replay a link owes
-        // its peer, which only the bookkeeping takes. A face's due held here would be the one its
-        // look saw before its step moved it, and would owe the bookkeeping at the next look.
-        let (links_due_us, unsettled) = (
-            self.replay_turn_ms()
-                .map_or(u64::MAX, |turn_ms| turn_ms.saturating_mul(1000)),
-            false,
-        );
+        let next_due_us = next_get_due(self).unwrap_or(u64::MAX);
+        #[cfg(not(feature = "query"))]
+        let next_due_us = u64::MAX;
         let links = self.links_moves();
-        self.engine.ledger.settle(
-            Due {
-                links_us: links_due_us,
-                #[cfg(feature = "query")]
-                gets_us: gets_due_us,
-            },
-            links,
-        );
-        if unsettled {
-            self.engine.ledger.owe();
-        }
+        self.engine.ledger.settle(next_due_us, links);
     }
 }
 
@@ -15218,7 +15199,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(facts) = face.facts.get() {
                 self.engine.history_gates.link_down(facts.generation);
             }
-            face.replay.discard(&mut self.engine.replays_under_way);
+            face.replay.discard();
             face.facts.lose(&mut self.engine.standing);
             #[cfg(feature = "access-downsampling")]
             {
@@ -17147,7 +17128,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "open-plan")]
             addr_of_mut!((*at).engine.aggregation).write(aggregation::Aggregation::default());
             left_empty(addr_of_mut!((*at).engine.released));
-            left_empty(addr_of_mut!((*at).engine.replays_under_way));
             left_empty(addr_of_mut!((*at).engine.lives));
             left_empty(addr_of_mut!((*at).engine.standing));
             left_empty(addr_of_mut!((*at).engine.link_came_up));
@@ -17360,7 +17340,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             scout_answer: _,
                         #[cfg(feature = "lookup-walk")]
                             lookup: _,
-                        replays_under_way: _,
                         lives: _,
                         standing: _,
                     },
@@ -18931,7 +18910,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(
         test,
         feature = "std",
-        any(feature = "listen", feature = "group", feature = "push")
+        any(
+            feature = "listen",
+            feature = "group",
+            feature = "push",
+            not(wz_told_at_once)
+        )
     ))]
     pub(crate) fn link_polls(&self) -> usize {
         self.lock().0.engine.link_polls.get()

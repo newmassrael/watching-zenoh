@@ -409,7 +409,7 @@ pub(super) fn transfer<
             replay.goes_on(told, now_ms, pacing);
         }
         Walked::Whole => {
-            replay.finish(&mut core.engine.replays_under_way);
+            replay.finish();
             // The end of the transfer, its `DeclareFinal` where the link is owed one.
             #[cfg(wz_initial_final)]
             if replay.take_end() {
@@ -418,9 +418,9 @@ pub(super) fn transfer<
         }
         Walked::Spent => replay.goes_on(told, now_ms, pacing),
         // Its receive ends the link.
-        Walked::SendsEnded => replay.discard(&mut core.engine.replays_under_way),
+        Walked::SendsEnded => replay.discard(),
         Walked::Refused => {
-            let end = replay.refused(told, now_ms, pacing, &mut core.engine.replays_under_way);
+            let end = replay.refused(told, now_ms, pacing);
             #[cfg(feature = "declaration-refusal-excludes")]
             if let Some(wire) = face.link.wire() {
                 super::exclude_refusing(&face.replay, &wire);
