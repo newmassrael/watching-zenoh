@@ -15928,23 +15928,12 @@ layer_c1bf_cargo_clippy_all_features() {
 # `transport-link-tls`. What no lane did was LINT the keylog feature's own two
 # arms, which is where an un-called `#[cfg]` helper reds -- the exact shape of
 # R311y578's G7 and of the four hosted reds R311y537 catalogued.
-# ─── Layer C1bq — the runtime-zero-copy arena, BOTH arms ─────────────
+# ─── Layer C1bq — the runtime-zero-copy arena ────────────────────────
 #
-# R311y589. `runtime-zero-copy` stopped being an empty Cargo.toml flag and
-# became the first consumer any `sce:kind="buffer-pool"` emit has had, and a
-# feature in no lane rots -- the §7 "gates that do not exist" shape this tree
-# has now paid for three times.
-#
-# BOTH arms, because the seam's whole claim is that swapping the arena changes
-# only WHERE the bytes land. The default arm alone would miss a pooled-only
-# defect; the pooled arm alone would miss the arena default regressing every
-# other Router in the tree, which is the wider blast radius of the two.
-#
-# The dims arm is not decoration either. `PooledStaging::new` asserts the
-# Router's dims against the pool's, and the AP Router's are the pool's own
-# constants -- so a lane that only ran the 4x64 unit dims would never construct
-# the 32 MiB arena, which is exactly the configuration that stack-overflowed
-# before `heap_pool` existed.
+# The tokio runtime's feature is linted here, alone and beside the transports that drive a Router,
+# and the preset that ships it is built. What its tables promise of a message's bytes is held where
+# the engine that stays holds it: the staging in `wz-session-core`'s `reassembly_dispatch`, which
+# runs here, and the links' own buffers in `wz-runtime-coop`.
 # ─── Layer C1bs — live-capture, the AF_PACKET tap (R311y594 / B1) ────
 #
 # Two capabilities, kept apart because they fail for different reasons and a
@@ -17319,60 +17308,6 @@ layer_c1bq_zero_copy_arena() {
     # hosted run 33568402673, jobs 6 and 38).
     _runci_leg clippy-runtime-tokio-alltargets.runtime-zero-copy -- \
         _c1bq_cargo clippy -p wz-runtime-tokio --features runtime-zero-copy --all-targets --quiet -- -D warnings
-
-    _runci_leg zero-copy -- _runci_guarded_test "C1bq zero_copy" cargo test -p wz-runtime-tokio --features runtime-zero-copy \
-        --lib zero_copy:: --quiet
-
-    # R2742 — the LINK-RX half of the same feature, which this lane's filter did
-    # not reach. `--lib zero_copy::` names the reassembly arena's module and
-    # nothing else, so `link_rx_pool::` (R2739's slot table behind the `RxSlots`
-    # seam) and `link_rx_arena::` (R2742's `FrameArena` over it, and the witness
-    # that a production read half fills a slot) were executed by no named lane at
-    # all -- the shape this lane's own header calls out, one module over.
-    #
-    # A second `cargo test` invocation rather than a widened filter: libtest
-    # takes ONE filter string, and `--lib zero_copy:: link_rx_` would select
-    # neither.
-    _runci_leg link-rx -- _runci_guarded_test "C1bq link_rx" cargo test -p wz-runtime-tokio --features runtime-zero-copy \
-        --lib link_rx_ --quiet
-
-    # R3239 — the TRANSMIT half of the same feature: the stream link's pool
-    # (`link_tx_pool::`, which also holds the pooled queue's lifecycle tests),
-    # the write half over it (`stream_link::`, its pooled byte-identity legs),
-    # and the counting-allocator proof that a frame costs no allocation. Each a
-    # filter of its own for the reason given above, each guarded the same way.
-    _runci_leg link-tx -- _runci_guarded_test "C1bq link_tx" cargo test -p wz-runtime-tokio --features runtime-zero-copy \
-        --lib link_tx_ --quiet
-    _runci_leg stream-link -- _runci_guarded_test "C1bq stream_link" cargo test -p wz-runtime-tokio --features runtime-zero-copy \
-        --lib stream_link:: --quiet
-    wz_test_args wz-runtime-tokio stream_tx_pool_allocations
-    _runci_leg transmit-allocation -- _runci_guarded_test "C1bq transmit allocation" cargo test -p wz-runtime-tokio --features runtime-zero-copy \
-        "${WZ_TEST_ARGS[@]}" --quiet
-    # The serial link's write half over the same pool (its own feature).
-    wz_test_args wz-runtime-tokio serial_tx_pool_allocations
-    _runci_leg serial-transmit-allocation -- _runci_guarded_test "C1bq serial transmit allocation" cargo test -p wz-runtime-tokio \
-        --features runtime-zero-copy,transport-link-serial \
-        "${WZ_TEST_ARGS[@]}" --quiet
-    # The datagram links' write halves over their two-class pools (UDP end to
-    # end, the quinn and tungstenite seams, and a multicast group's pipeline
-    # with its fragmented residue), each its own feature.
-    wz_test_args wz-runtime-tokio datagram_tx_pool_allocations
-    _runci_leg datagram-transmit-allocation -- _runci_guarded_test "C1bq datagram transmit allocation" cargo test -p wz-runtime-tokio \
-        --features runtime-zero-copy,transport-link-udp,transport-link-ws,transport-link-quic-datagram,transport-multicast,transport-fragmentation \
-        "${WZ_TEST_ARGS[@]}" --quiet
-    # ARCHITECTURE 9.1 and 9.3 -- the fragmented transmit (each fragment
-    # encoded into its own lent slot) and the reassembled receive (read in
-    # its pool slot), each counted by the allocator and read by address.
-    _runci_leg fragment-and-reassembly-allocation -- _runci_guarded_test "C1bq fragment and reassembly allocation" cargo test -p wz-runtime-tokio \
-        --features runtime-zero-copy,codec-push,transport-unicast,transport-fragmentation \
-        --test fragment_tx_lend_allocations --test reassembly_lend_allocations --no-fail-fast --quiet
-    # R3255 -- the datagram RECEIVE over the node's pool (the dial, accept and
-    # group reads over real loopback sockets). Its unit tests are in the
-    # `link_rx_` filter above; this is the counting-allocator proof.
-    wz_test_args wz-runtime-tokio datagram_rx_pool_allocations
-    _runci_leg datagram-receive-allocation -- _runci_guarded_test "C1bq datagram receive allocation" cargo test -p wz-runtime-tokio \
-        --features runtime-zero-copy,transport-link-udp \
-        "${WZ_TEST_ARGS[@]}" --quiet
 
     # The DEFAULT arena, which every other Router in the tree runs. The seam
     # moved `reassembly_dispatch`'s staging out from under all of them.
