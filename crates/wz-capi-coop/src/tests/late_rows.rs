@@ -302,7 +302,9 @@ fn the_rows_the_peers_share_are_committed_as_a_peer_first_reaches_them() {
     const KEYS: usize = 3000;
     let sim = Sim::new(0x5eed_c0e6);
     let router = sim.stand_in(CatchAll::None);
-    let limits = SessionLimits::defaults();
+    // A session of many faces commits the rows kept for each of them at its open, more than the
+    // peer declares here.
+    let limits = lowered(|l| l.select_max_faces(Quota::at_most(2)));
     if shared(&sim, limits) < KEYS * 128 {
         // A build whose peers share no such rows.
         return;
