@@ -2981,6 +2981,21 @@ wrote an empty one.
 A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: a function names what it was handed the way the rest of the interface does, and as zenoh-pico does where zenoh-pico answers at all.
 '''
 
+[[revision]]
+revision = 159
+major = 1
+records = ["retire-lease-expiry"]
+summary = '''
+A peer that has gone quiet is let go a lease after the last message read from it, in every build.
+A library of the zenoh-pico preset let it go at a judgment made once a lease, so a peer that died
+was held for between one lease and two. A peer that sends within its lease sees no change. The policy
+`lease-expiry` is retired, and its values `after-last-receipt` and `once-a-lease` with it: a program
+that states it by name, through zext_config_set_policy or in a config document, is answered as for
+any policy the library does not know, Z_ERR_CONFIG_INVALID_VALUE, and its name is never given to
+another policy.
+A change of meaning, approved by the owner, 2026-12-26: the owner's word, 2026-12-26 12:02, «배포 안내 없이 항상 올바르게 개선해», which is of putting the public ABI that already exists into the right structure. The instant a peer was last heard is written under either value, so the instant its lease has passed is known, and nothing is left to choose.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

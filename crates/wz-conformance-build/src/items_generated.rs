@@ -1365,12 +1365,6 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "at-open",
     ),
     (
-        "lease-expiry",
-        "WZ_POLICY_LEASE_EXPIRY",
-        &["after-last-receipt", "once-a-lease"],
-        "once-a-lease",
-    ),
-    (
         "endpoint-pair-rule",
         "WZ_POLICY_ENDPOINT_PAIR_RULE",
         &["pico", "zenoh"],
@@ -1596,8 +1590,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_INITIAL_PUSH_REMOTE", "zenoh", "north-bound-peer"),
     ("WZ_POLICY_LINK_REFUSAL", "zenoh-c", "close-with-reason"),
     ("WZ_POLICY_LINK_REFUSAL", "zenoh", "close-with-reason"),
-    ("WZ_POLICY_LEASE_EXPIRY", "zenoh-c", "after-last-receipt"),
-    ("WZ_POLICY_LEASE_EXPIRY", "zenoh", "after-last-receipt"),
     ("WZ_POLICY_ENDPOINT_PAIR_RULE", "zenoh-c", "zenoh"),
     ("WZ_POLICY_ENDPOINT_PAIR_RULE", "zenoh", "zenoh"),
     ("WZ_POLICY_KNOWN_PEER_MISMATCH", "zenoh-c", "end-transport"),

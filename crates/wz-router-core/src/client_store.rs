@@ -337,12 +337,29 @@ mod tests {
             "keys, probe {keyexpr}"
         );
         assert_eq!(
-            store.on(tree).backs(keyexpr, true),
+            store.on(tree).backs(keyexpr, true, None),
             !scanned.is_empty(),
             "any, probe {keyexpr}"
         );
+        for face in store.faces() {
+            let met = store.on(tree).keys_intersecting(keyexpr);
+            let others = |key: &str| {
+                let mut held = met.iter().filter(|(named, _)| *named == key);
+                held.any(|(_, holders)| holders.faces().any(|holder| holder != face))
+            };
+            assert_eq!(
+                store.on(tree).backs(keyexpr, true, Some(face)),
+                scanned.iter().any(|key| others(key)),
+                "any but {face:?}, probe {keyexpr}"
+            );
+            assert_eq!(
+                store.on(tree).backs(keyexpr, false, Some(face)),
+                others(keyexpr),
+                "exact but {face:?}, probe {keyexpr}"
+            );
+        }
         assert_eq!(
-            store.on(tree).backs(keyexpr, false),
+            store.on(tree).backs(keyexpr, false, None),
             store.on(tree).names_key(keyexpr),
             "exact, probe {keyexpr}"
         );
