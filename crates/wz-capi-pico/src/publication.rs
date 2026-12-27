@@ -2023,17 +2023,17 @@ unsafe fn node_on(
 unsafe fn declared_on(
     zs: *const crate::session::z_loaned_session_t,
     ext: *const zext_publisher_options_t,
-) -> (crate::door_links::DoorLinks, crate::door::PublisherStated) {
-    use crate::door::PublisherStated;
+) -> (crate::door_links::DoorLinks, DoorNode, PublisherRoom) {
     use crate::door_links::DoorLinks;
     let refused = |code| {
         (
             DoorLinks::NONE,
-            PublisherStated::of(DoorNode::of(Err(code))),
+            DoorNode::of(Err(code)),
+            PublisherRoom::NONE,
         )
     };
     if ext.is_null() {
-        return (DoorLinks::NONE, PublisherStated::NONE);
+        return (DoorLinks::NONE, DoorNode::NONE, PublisherRoom::NONE);
     }
     // SAFETY: the caller's.
     let read = match unsafe { crate::sized_in::read_in(ext) } {
@@ -2061,8 +2061,7 @@ unsafe fn declared_on(
     }
     // SAFETY: the caller's.
     unsafe {
-        let publisher = PublisherStated {
-            node: DoorNode::of(node_on(zs, read.destination)),
+        let room = PublisherRoom {
             #[cfg(feature = "publisher-metadata")]
             metadata: crate::publisher_record::MetadataRoom {
                 schema: read.schema_capacity,
@@ -2071,7 +2070,89 @@ unsafe fn declared_on(
             #[cfg(feature = "publisher-metadata")]
             matching_listeners: read.matching_listeners,
         };
-        (stated_links(zs, read.links, read.link_rule), publisher)
+        (
+            stated_links(zs, read.links, read.link_rule),
+            DoorNode::of(node_on(zs, read.destination)),
+            room,
+        )
+    }
+}
+
+/// What a publisher's door reserves of the session for the publisher it declared: nothing in a build
+/// without `publisher-metadata`, which refuses a door that states any (`declared_on`).
+// Its door's alone, so no other declaration walks past it and this one calls it where it runs.
+#[cfg(any(
+    feature = "publication-options",
+    feature = "publisher-metadata",
+    feature = "switch-doors"
+))]
+#[derive(Clone, Copy)]
+struct PublisherRoom {
+    /// The room the publisher is to have for its metadata.
+    #[cfg(feature = "publisher-metadata")]
+    metadata: crate::publisher_record::MetadataRoom,
+    /// The matching listeners reserved for the publisher.
+    #[cfg(feature = "publisher-metadata")]
+    matching_listeners: u32,
+}
+
+#[cfg(any(
+    feature = "publication-options",
+    feature = "publisher-metadata",
+    feature = "switch-doors"
+))]
+impl PublisherRoom {
+    /// No room and no listener.
+    const NONE: Self = Self {
+        #[cfg(feature = "publisher-metadata")]
+        metadata: crate::publisher_record::MetadataRoom::NONE,
+        #[cfg(feature = "publisher-metadata")]
+        matching_listeners: 0,
+    };
+
+    /// Reserve it for the publisher the session `zs` names declared into `publisher`: `Z_OK`, or
+    /// the refusal's code where the session has none left, the publisher then gone as it came and
+    /// its block null.
+    ///
+    /// # Safety
+    /// `zs` is a live loaned session, and `publisher` the block a declaration on it just wrote.
+    #[cfg(feature = "publisher-metadata")]
+    #[inline(always)]
+    unsafe fn reserve(
+        self,
+        zs: *const crate::session::z_loaned_session_t,
+        publisher: *mut crate::pubsub::z_owned_publisher_t,
+    ) -> ZResult {
+        if self.metadata == crate::publisher_record::MetadataRoom::NONE
+            && self.matching_listeners == 0
+        {
+            return Z_OK;
+        }
+        // SAFETY: the caller's.
+        let (session, handle) = unsafe {
+            (
+                crate::session::session_handle(zs),
+                crate::entity_handle::handle_at::<crate::write_filter::WriteFilter>(
+                    publisher.cast(),
+                ),
+            )
+        };
+        let (Some(session), Some(handle)) = (session, handle) else {
+            return Z_OK;
+        };
+        let (filter, engine) = (handle.entity(), crate::session::engine_held(session));
+        let reserved = crate::publisher_record::Record::reserve(filter, engine, self.metadata)
+            .and_then(|()| filter.reserve_listeners(engine, self.matching_listeners));
+        match reserved {
+            Ok(()) => Z_OK,
+            Err(code) => {
+                core::hint::cold_path();
+                // SAFETY: the caller's: the block holds the publisher declared, which nothing else
+                // reaches yet.
+                unsafe { crate::z_publisher_drop(crate::z_publisher_move(publisher)) };
+                code
+            }
+        }
     }
 }
 
@@ -2159,9 +2240,9 @@ pub unsafe extern "C" fn zext_declare_publisher(
 ) -> ZResult {
     crate::ffi::guarded(|| {
         // SAFETY: the caller's.
-        let (links, of_publisher) = unsafe { declared_on(zs, ext) };
+        let (links, node, room) = unsafe { declared_on(zs, ext) };
         // SAFETY: the caller's.
-        unsafe {
+        let declared = unsafe {
             crate::door::declare_stated(
                 &crate::pubsub::PUBLISHER,
                 crate::pubsub::PUBLISHER_MOVES,
@@ -2172,10 +2253,18 @@ pub unsafe extern "C" fn zext_declare_publisher(
                 options.cast(),
                 crate::door::Stated {
                     links: &links,
-                    publisher: &of_publisher,
+                    node: &node,
                 },
             )
+        };
+        #[cfg(feature = "publisher-metadata")]
+        if declared == Z_OK {
+            // SAFETY: the declaration went ahead, so the session is live and the block written.
+            return unsafe { room.reserve(zs, publisher) };
         }
+        #[cfg(not(feature = "publisher-metadata"))]
+        let _ = room;
+        declared
     })
 }
 
