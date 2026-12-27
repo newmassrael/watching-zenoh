@@ -265,8 +265,12 @@ fn search_schedules(bounded: bool, test: impl Fn(&Sim) + Sync + Send + 'static) 
 /// the pool's places, and the sessions of the tests that run beside the search fill and empty those
 /// of the process's, so a run that read them would not reproduce the one it replays.
 #[cfg(all(wz_owners, feature = "threads", feature = "model"))]
-pub(super) fn owned_in_the_search<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
-    engine: &Session<L, C>,
+pub(super) fn owned_in_the_search<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: wz_capi_port::EngineCallbacks,
+>(
+    engine: &Session<L, C, Abi>,
 ) {
     if let Some(pool) = WORLD.with(|world| world.searched_pool.get()) {
         engine.use_pool(pool);
@@ -3582,7 +3586,10 @@ struct Handed {
 pub(super) type OwnsLock = Rc<dyn Fn(usize) -> bool>;
 
 /// Record that `engine` was opened on `host` ([`host_of`]); the record is the world's.
-pub(super) fn opened_on<L: CoopLinks + 'static>(engine: &Session<L, SetClock>, host: IpAddr) {
+pub(super) fn opened_on<L: CoopLinks + 'static, Abi: wz_capi_port::EngineCallbacks>(
+    engine: &Session<L, SetClock, Abi>,
+    host: IpAddr,
+) {
     #[cfg(all(wz_owners, feature = "threads", feature = "model"))]
     owned_in_the_search(engine);
     let zid = engine.session_zid();
@@ -3623,7 +3630,9 @@ fn zids_apart(session: &[u8], stand_in: u8) {
 }
 
 /// The key the world knows an engine by: where it lies, which its holds share.
-fn engine_key<L: CoopLinks + 'static>(engine: &Session<L, SetClock>) -> usize {
+fn engine_key<L: CoopLinks + 'static, Abi: wz_capi_port::EngineCallbacks>(
+    engine: &Session<L, SetClock, Abi>,
+) -> usize {
     core::ptr::from_ref(engine).cast::<()>() as usize
 }
 
@@ -3957,6 +3966,15 @@ impl Sim {
     /// waited for and the world is not turned, so the handshake is left to the steps the test makes.
     pub(super) fn open_begun(&self, config: crate::tests::Stated) -> EngineHold<SimEngine> {
         let policy = crate::engine::resolve_policy(&config);
+        self.open_begun_under(config, policy)
+    }
+
+    /// [`Self::open_begun`] under `policy`.
+    pub(super) fn open_begun_under(
+        &self,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<SimEngine> {
         self.begun_over(self.links(), config, policy)
     }
 
@@ -4223,6 +4241,39 @@ impl Sim {
         policy: wz_session_core::policy::SessionPolicy,
         key_ids: crate::OpenKeyIds,
     ) -> Result<EngineHold<Session<L, SetClock>>, crate::OpenError>
+    where
+        L: CoopLinks + crate::LinksEntropy<Source = SeededEntropy> + 'static,
+    {
+        self.open_over_as(links, host, config, policy, key_ids)
+    }
+
+    /// [`Self::open_ip`] over the callbacks `Abi`, under the policy its config resolves to.
+    #[cfg(all(feature = "threads", feature = "model", feature = "push"))]
+    pub(super) fn open_ip_as<Abi: wz_capi_port::EngineCallbacks>(
+        &self,
+    ) -> EngineHold<Session<SimIpLinks, SetClock, Abi>> {
+        let config = self.config();
+        let policy = crate::engine::resolve_policy(&config);
+        let links = self.ip_links(SESSION_HOST);
+        self.open_over_as(
+            links,
+            SESSION_HOST,
+            config,
+            policy,
+            crate::OpenKeyIds::none(),
+        )
+        .expect("the session opens")
+    }
+
+    /// [`Self::open_over`] over the callbacks `Abi`.
+    fn open_over_as<L, Abi: wz_capi_port::EngineCallbacks>(
+        &self,
+        links: L,
+        host: IpAddr,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+        key_ids: crate::OpenKeyIds,
+    ) -> Result<EngineHold<Session<L, SetClock, Abi>>, crate::OpenError>
     where
         L: CoopLinks + crate::LinksEntropy<Source = SeededEntropy> + 'static,
     {
@@ -4932,7 +4983,11 @@ impl Sim {
 
     /// Every stream opened from now on to or from `host` is one its host proved the key of `zid`
     /// on, as a secure channel's is; a host none is stated for proves nobody.
-    #[cfg(feature = "session-close-ingress")]
+    #[cfg(all(
+        feature = "session-close-ingress",
+        feature = "listen",
+        feature = "query"
+    ))]
     pub(super) fn prove(&self, host: IpAddr, zid: [u8; 16]) {
         self.net.state().proven.insert(host, zid);
     }
@@ -6208,9 +6263,9 @@ impl Sim {
     /// standing still: the waits of the reads turn the world. What a read answers is not looked
     /// at, as a program that reads in a loop does not look at it. How many reads it took, which
     /// a test of what one read hands out counts.
-    pub(super) fn reads_until<L: CoopLinks + 'static>(
+    pub(super) fn reads_until<L: CoopLinks + 'static, Abi: wz_capi_port::EngineCallbacks>(
         &self,
-        engine: &Session<L, SetClock>,
+        engine: &Session<L, SetClock, Abi>,
         what: &str,
         mut done: impl FnMut() -> bool,
     ) -> usize {

@@ -1434,6 +1434,7 @@ mod tests {
     #[test]
     fn a_wait_without_the_window_is_the_whole_wait_or_the_drop_wait() {
         use wz_session_core::policy::KeepAlivePace::AfterLastSend;
+        use wz_session_core::policy_binding::PolicyValue;
 
         let blocking = SendWait::of(false);
         let whole = Spending::new(blocking.deadline(&queue(None), 60_000, &PICO, Tick), 0);
@@ -1443,7 +1444,10 @@ mod tests {
         });
         assert_eq!(
             leased,
-            [1_000, 2_000],
+            [Tick, AfterLastSend].map(|pace| match pace.in_build() {
+                Tick => 1_000,
+                AfterLastSend => 2_000,
+            }),
             "what a lease of 3 ms leaves past the silence of each pace bounds the wait"
         );
 

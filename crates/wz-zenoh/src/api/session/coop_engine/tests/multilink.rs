@@ -74,3 +74,49 @@ fn a_second_link_to_a_peer_joins_its_transport_where_both_ends_admit_it() {
         assert_eq!(held, expected, "{max_links}: the dialler");
     }
 }
+
+/// A link that joins a transport is told to the link listeners, and to no transport listener, as
+/// upstream tells its link listeners each link; a listener that asks for the history is told both
+/// links of the transport that stands, and one transport. Turned red by a watch that passes over a
+/// link of a transport that stands, or tells one as a transport.
+#[test]
+fn a_link_that_joins_a_transport_is_told_to_the_link_listeners_alone() {
+    let world = World::new();
+    let both = format!(r#""{}", "{}""#, World::locator(0), World::locator(1));
+    let listener = world.opened(&peer(&both, "", 2), "the listener opens");
+    let (sender, told) = std::sync::mpsc::channel();
+    let sender = std::sync::Mutex::new(sender);
+    let tell = std::sync::Arc::new(move |what: &str, kind: crate::sample::SampleKind| {
+        let _ = sender.lock().unwrap().send(format!("{what} {kind:?}"));
+    });
+    let listen = |history: bool| {
+        let (of_transports, of_links) = (tell.clone(), tell.clone());
+        let info = listener.info();
+        (
+            info.transport_events_listener()
+                .history(history)
+                .callback(move |event| of_transports("transport", event.kind()))
+                .wait()
+                .expect("declares"),
+            info.link_events_listener()
+                .history(history)
+                .callback(move |event| of_links("link", event.kind()))
+                .wait()
+                .expect("declares"),
+        )
+    };
+    let heard = || {
+        let mut heard: Vec<String> = told.try_iter().collect();
+        heard.sort();
+        heard
+    };
+    let _first = listen(false);
+    let _dialler = world.opened(&peer("", &both, 2), "the dialler opens");
+    world.turns_to_rest();
+    let came = ["link Put", "link Put", "transport Put"];
+    assert_eq!(heard(), came, "as they come");
+    let _second = listen(true);
+    assert_eq!(heard(), came, "by the history, before it returns");
+    world.turns_to_rest();
+    assert_eq!(heard(), Vec::<String>::new(), "and once");
+}

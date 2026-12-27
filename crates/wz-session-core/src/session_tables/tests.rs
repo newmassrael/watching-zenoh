@@ -87,6 +87,7 @@ fn begin_owned(tables: &mut Tables, owner: u32) -> PendingGetHandle {
             owner,
             false,
             Some(GetsOwner::of_filter(owner)),
+            &[],
             #[cfg(feature = "pubsub-ts-stack")]
             None,
         )
@@ -2540,8 +2541,10 @@ fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
 fn replacing_the_key_gate_moves_the_subscriber_epoch() {
     let mut tables = of_build::<Calls>();
     let epoch = crate::pubsub::LocalSubscribers::epoch(&tables);
+    let declared = tables.declared_epoch();
     tables.set_key_gate(KeyGate::of_build());
     assert_ne!(crate::pubsub::LocalSubscribers::epoch(&tables), epoch);
+    assert_ne!(tables.declared_epoch(), declared);
 }
 
 /// A subscriber declared and one undeclared each move the subscribers' epoch once; a declaration
@@ -3297,14 +3300,17 @@ fn a_plain_put_of_a_filter_addressed_to_one_node_is_plain_whoever_wants_its_key_
     }
 }
 
-/// Every subscriber, queryable and write filter, declared or undeclared, moves the declared epoch
-/// once: a filter that counts the session's own entities reads them anew after any of them. A
-/// token and a liveliness subscriber, which no verdict reads, move neither it nor the epoch a
+/// Every write filter, and while one stands every subscriber and queryable, declared or undeclared,
+/// moves the declared epoch once: a filter that counts the session's own entities reads them anew
+/// after any of them. While none stands a subscriber and a queryable move nothing, as no verdict is
+/// kept of them, and the filter declared next moves the epoch past them. A token and a liveliness subscriber, which no verdict reads, move neither it nor the epoch a
 /// sample's match cache is read under, as they come and as they go. A refusal and an undeclaration
 /// of a row already gone move nothing. The CONTROL of each kind that moves nothing is that its row
 /// stands. Turned red by a kind a verdict reads whose declaration or undeclaration leaves the count
-/// where it was, by a kind none reads that moves it (`ListenerKind::judges_writes`), or by a filter
-/// declared or undeclared without it (`put_filter`, `undeclare_write_filter`).
+/// where it was while a filter stands, or moves it while none does
+/// (`SessionTables::count_declared`), by a kind none reads that moves it
+/// (`ListenerKind::judges_writes`), or by a filter declared or undeclared without it (`put_filter`,
+/// `undeclare_write_filter`).
 #[test]
 fn every_row_a_verdict_reads_moves_the_declared_epoch_once() {
     let mut tables = of_build::<Calls>();
@@ -3318,16 +3324,13 @@ fn every_row_a_verdict_reads_moves_the_declared_epoch_once() {
         assert_eq!(tables.declared_epoch(), at.wrapping_add(by), "{what}");
         at = tables.declared_epoch();
     };
-    let subscriber = subscribe(&mut tables, "a", Locality::Any, 1);
-    moved(&tables, "a subscriber declared", 1);
-    assert!(tables
-        .declare_subscriber("b", Locality::Any, KeyForm::default(), 2)
-        .is_err());
-    moved(&tables, "a refusal moves nothing", 0);
-    let queryable = tables
+    let early = subscribe(&mut tables, "a", Locality::Any, 1);
+    assert!(tables.undeclare_subscriber(early.handle).is_some());
+    let early = tables
         .declare_queryable("q", Locality::Any, false, KeyForm::default(), 3)
         .unwrap();
-    moved(&tables, "a queryable declared", 1);
+    assert!(tables.undeclare_queryable(early.handle).is_some());
+    moved(&tables, "each declared and gone while no filter stands", 0);
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "m", true)
         .unwrap()
@@ -3339,6 +3342,16 @@ fn every_row_a_verdict_reads_moves_the_declared_epoch_once() {
         filters,
         "and moves the filters' count"
     );
+    let subscriber = subscribe(&mut tables, "a", Locality::Any, 1);
+    moved(&tables, "a subscriber declared", 1);
+    assert!(tables
+        .declare_subscriber("b", Locality::Any, KeyForm::default(), 2)
+        .is_err());
+    moved(&tables, "a refusal moves nothing", 0);
+    let queryable = tables
+        .declare_queryable("q", Locality::Any, false, KeyForm::default(), 3)
+        .unwrap();
+    moved(&tables, "a queryable declared", 1);
     assert!(tables.undeclare_subscriber(subscriber.handle).is_some());
     moved(&tables, "a subscriber undeclared", 1);
     assert!(tables.undeclare_queryable(queryable.handle).is_some());
@@ -4718,6 +4731,9 @@ fn a_reserved_get_dropped_unfilled_keeps_nothing_of_it() {
     assert_ne!(begun.handle, reserved.handle, "at its next generation");
 }
 
+/// A get's row is begun as its reservation named it, owing a Final of each face its caller states:
+/// the Final of the one face ends it. Turned red by a `fill` that begins the row owing nothing,
+/// whose Final would be a stray one.
 #[test]
 fn a_filled_get_is_the_row_its_request_finds() {
     let mut tables = of_build::<Calls>();
@@ -4735,6 +4751,7 @@ fn a_filled_get_is_the_row_its_request_finds() {
         7,
         false,
         None,
+        &[1 << 3],
         #[cfg(feature = "pubsub-ts-stack")]
         None,
     );
@@ -4751,7 +4768,9 @@ fn a_filled_get_is_the_row_its_request_finds() {
         (kept.gate(), kept.mode()),
         (Some("k"), ConsolidationMode::Latest)
     );
+    assert_eq!(owed_finals(kept.owed()), 1);
     assert_eq!(tables.next_get_deadline(), Some(100));
+    assert_eq!(tables.answer_leg(begun.handle, 3), Some(LegEnded::Over));
 }
 
 #[test]
@@ -6090,6 +6109,49 @@ fn both_kinds_of_subscriber_share_one_table_each_held_to_its_own_bound() {
     assert!(tables.liveliness_subscribers().get(live.handle).is_some());
 }
 
+/// The tables say whether a liveliness subscriber stands from the one written first to the end of
+/// the last, by its undeclaration or by an end whose caller names any kind, and a refused one is not
+/// said. The CONTROL is the subscriber and the token beside it, which hear no peer's token. Turned
+/// red by another kind counted among the hearers, or by one `count_kind` leaves uncounted as it
+/// comes or goes.
+#[test]
+fn the_tables_say_whether_a_liveliness_subscriber_stands() {
+    let rows = TableRows {
+        liveliness_subscribers: 2,
+        ..small_rows()
+    };
+    let (mut tables, _) = placed::<Calls>(&rows, 256);
+    tables
+        .declare_subscriber("t/a", Locality::Any, KeyForm::default(), 1)
+        .expect("under the subscribers' bound");
+    let token = tables
+        .declare_token("t/a", KeyForm::default())
+        .expect("under the tokens' bound");
+    assert!(!tables.hears_tokens(), "CONTROL: neither hears a token");
+    let mut hearers = ["t/a", "t/b"].map(|key| {
+        tables
+            .declare_liveliness_subscriber(key, false, KeyForm::default(), 2)
+            .expect("under the liveliness subscribers' bound")
+            .handle
+    });
+    assert!(
+        tables
+            .declare_liveliness_subscriber("t/c", false, KeyForm::default(), 3)
+            .is_err(),
+        "past their bound"
+    );
+    hearers.reverse();
+    for hearer in hearers {
+        assert!(tables.hears_tokens(), "one stands");
+        assert!(tables.undeclare_entity(DeclaredRow::of(hearer)).is_some());
+    }
+    assert!(!tables.hears_tokens(), "the last one went");
+    assert!(tables
+        .undeclare_entity(DeclaredRow::of(token.handle))
+        .is_some());
+    assert!(!tables.hears_tokens(), "a token's end counts no hearer");
+}
+
 /// The session's own tokens are rows of the one table of entities, of a kind of their own: each
 /// held to its own bound there, reached by no sample's walk and no peer token's fan, read back as
 /// a token by its own name and by no other of the table's names, and undeclared by that name alone,
@@ -6097,7 +6159,7 @@ fn both_kinds_of_subscriber_share_one_table_each_held_to_its_own_bound() {
 /// sample reaches. Turned red by `declare_token` writing a row of another kind or none, by
 /// `crowded_room` counting another kind's rows for a token, by a walk of the samples or
 /// of a peer's tokens that does not pass a token's row by, by `end_entity` handing a token
-/// back as another kind, or by a token `count_token` leaves uncounted as it comes or goes.
+/// back as another kind, or by a token `count_kind` leaves uncounted as it comes or goes.
 #[test]
 fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
     let rows = small_rows();
@@ -7040,40 +7102,39 @@ fn gets_of_both_kinds_share_one_bound() {
     }
 }
 
-/// The snapshots a table of many gets holds are found by themselves: each by its Interest's id
-/// whatever queries lie around it, the latest first, whichever of them is retired. The CONTROL is the
-/// queries, which no Interest's id names. Turned red by a retired snapshot that takes those asked
-/// before it along, or that is found still.
+/// Each snapshot a table of many gets holds is found by its Interest's id whatever queries lie around
+/// it, whichever snapshot was named last and whichever of them is retired. The CONTROL is the
+/// queries, which no Interest's id names. Turned red by a lookup that reads the row named last
+/// alone, or that answers a retired snapshot's id.
 #[cfg(feature = "liveliness-get")]
 #[test]
-fn snapshots_are_found_by_themselves_whichever_is_retired() {
+fn snapshots_are_found_whichever_was_named_last_or_is_retired() {
     let mut tables = of_build::<Calls>();
     let mut held = Vec::new();
     for callback in 0..4 {
         begun_get(&mut tables, GetKind::Query, callback);
         held.push(begun_get(&mut tables, GetKind::Snapshot, callback).handle);
     }
-    let found = |tables: &Tables| tables.snapshots().map(|(get, _)| get).collect::<Vec<_>>();
     // One in the middle, the latest, the first, and the one left.
     for retired in [1, 2, 0, 0] {
-        assert_eq!(
-            found(&tables),
-            held.iter().rev().copied().collect::<Vec<_>>()
-        );
         for get in &held {
             let id = tables.snapshot_interest(*get).expect("a snapshot's id");
-            assert_eq!(tables.snapshot_get(id), Some(*get));
+            // Twice: named last, it is the row read first.
+            for _ in 0..2 {
+                assert_eq!(tables.snapshot_get(id), Some(*get));
+            }
         }
-        assert!(tables.cancel_get(held.remove(retired), |_| {}).is_some());
+        let gone = held.remove(retired);
+        let id = tables.snapshot_interest(gone).expect("a snapshot's id");
+        assert!(tables.cancel_get(gone, |_| {}).is_some());
+        assert_eq!(tables.snapshot_get(id), None, "retired");
     }
-    assert_eq!(found(&tables), []);
+    assert_eq!(tables.snapshot_get(0), None, "a query is asked under none");
     assert_eq!(
         tables.pending_gets_table().map(|gets| gets.len()),
         Some(4),
         "CONTROL: the queries stand"
     );
-    let next = begun_get(&mut tables, GetKind::Snapshot, 9).handle;
-    assert_eq!(found(&tables), [next]);
 }
 
 /// A snapshot asked of one face ends answered at that face's DeclFinal, its leg owed as the engine
@@ -11303,7 +11364,7 @@ fn plane_bounds_of_zero_are_the_builds_and_bounds_of_rows_bind_each_plane() {
     let zero: PlaneBounds = unsafe { core::mem::zeroed() };
     assert_eq!(
         zero.of_filter(Plane::Subscribers, FilterOwner::Entity),
-        caps::MAX_PUBLISHERS
+        caps::MAX_PUBLISHERS.min(MAX_SLOTS)
     );
     assert_eq!(
         zero.of_filter(
@@ -11312,17 +11373,18 @@ fn plane_bounds_of_zero_are_the_builds_and_bounds_of_rows_bind_each_plane() {
             },
             FilterOwner::Entity
         ),
-        caps::MAX_QUERIERS
+        caps::MAX_QUERIERS.min(MAX_SLOTS)
     );
     let unbound = PlaneBounds::UNBOUND;
     assert_eq!(
         unbound.of_filter(Plane::Subscribers, FilterOwner::Entity),
-        usize::MAX
+        MAX_SLOTS,
+        "a table's most rows, which bounds nothing"
     );
     #[cfg(feature = "key-matching-listener")]
     assert_eq!(
         unbound.of_filter(Plane::Subscribers, FilterOwner::KeyListener { peers: true }),
-        usize::MAX
+        MAX_SLOTS
     );
     let rows = TableRows {
         publishers: 3,
@@ -11346,6 +11408,32 @@ fn plane_bounds_of_zero_are_the_builds_and_bounds_of_rows_bind_each_plane() {
         bound.of_filter(Plane::Subscribers, FilterOwner::KeyListener { peers: true }),
         1
     );
+}
+
+/// A bound is read back as the rows it was given, under the build's, at it and past it, and as a
+/// table's most where either is past what a table holds. Turned red by a difference kept in fewer
+/// bits than a table's rows are counted in, or by rows past a table's most kept as their low bits.
+#[test]
+fn a_bound_is_read_back_as_its_rows_or_a_tables_most() {
+    for build in [0, 4, MAX_SLOTS, usize::MAX] {
+        for rows in [
+            0,
+            3,
+            4,
+            5,
+            MAX_SLOTS - 1,
+            MAX_SLOTS,
+            MAX_SLOTS + 1,
+            usize::MAX,
+        ] {
+            assert_eq!(
+                rows_under(build, under(build, rows)),
+                rows.min(MAX_SLOTS),
+                "{rows} rows under {build}"
+            );
+        }
+        assert_eq!(under(build, build), 0, "the build's own is kept as zero");
+    }
 }
 
 /// A session's tables of the region policy, their rows and their key arena, as a region of the

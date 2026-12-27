@@ -11604,6 +11604,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             })
     }
 
+    /// Whether this session's dial named a node ([`Self::expect_peer_zid`]) and its handshake
+    /// reached another one: what the owner of the dial reads as the link ends, to tell a locator
+    /// another node answers from one nobody does.
+    #[cfg(feature = "session-close-ingress")]
+    pub fn reached_another_node(&self) -> bool {
+        let Some(expected) = self.with_facts(|facts| facts.handshake.expected_peer_zid) else {
+            return false;
+        };
+        self.peer_zid_array().is_some_and(|zid| zid != expected)
+    }
+
     /// R311ke — per-channel inbound Frame/Fragment SN admission, the
     /// zenoh-pico `_z_sn_precedes` gate of unicast/rx.c:100-185: every
     /// inbound FRAME / FRAGMENT SN must half-window-follow the channel's
