@@ -626,7 +626,7 @@ impl LiveAdapter {
     /// Bring the link of `key` up if it can be: take the link the implementation's dial made, or
     /// dial the implementation. The fault, where it is not up.
     fn settle(&mut self, key: usize) -> Result<(), Fault> {
-        let to = self.heard_by(key);
+        let heard_by = self.heard_by(key);
         let slot = &mut self.slots[key];
         let name = &slot.name;
         let unsent = |why: Unsent| Fault::Unsent {
@@ -651,7 +651,7 @@ impl LiveAdapter {
                         stream,
                         Framing::Batch,
                         Arc::clone(&self.environment.clock),
-                        to,
+                        heard_by,
                         self.environment.link_tap(name, slot.interface.as_deref()),
                         &self.environment.cancel,
                     )
