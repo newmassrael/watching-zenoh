@@ -944,24 +944,10 @@ fn bundle_keeping_alive(keep_alive: KeepAliveConf) -> Bundle {
     (actions, link)
 }
 
-/// [`bundle`] whose session states `rule` for its lease (`lease-expiry`).
-fn bundle_with_lease_expiry(
-    rule: crate::policy::LeaseExpiry,
-) -> (
-    Arc<SessionLinkActions<PlainRuntime, StillClock>>,
-    Arc<CountingLink>,
-) {
-    let link = Arc::new(CountingLink::default());
-    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
-    let mut params = params();
-    params
-        .policy
-        .select_lease_expiry(rule)
-        .expect("inside the domain");
-    let actions =
-        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
-            .expect("the heap has room");
-    (actions, link)
+/// When a peer last heard at `heard_ms` is lost under a lease of `lease_ms`: a whole lease after the
+/// end of the millisecond it was heard in.
+fn lapse_ms(heard_ms: u64, lease_ms: u64) -> u64 {
+    heard_ms + 1 + lease_ms
 }
 
 /// A link whose establishment failed is held in `Closing` for the time its peer is given to read
@@ -10770,8 +10756,8 @@ mod link_stamps {
         let holds = holds_in(|| deadline = crate::drive::lease_wake_deadline(&*actions));
         assert_eq!(
             deadline,
-            Some(crate::policy::LeaseExpiry::lapse_ms(100, 250, lease)),
-            "the later stamp is what the rule counts from"
+            Some(super::lapse_ms(250, lease)),
+            "the later stamp is what the lease counts from"
         );
         assert_eq!(
             holds, 0,
@@ -10781,7 +10767,7 @@ mod link_stamps {
 
     /// A receipt stamped anywhere in the millisecond its reading names has the lease expire no
     /// sooner than a whole lease after the latest instant of that millisecond, and no later than
-    /// its rule says: at most a millisecond after it, or at the judgment after the next. Turned red by a deadline counted from the stamp itself, which
+    /// a millisecond after that. Turned red by a deadline counted from the stamp itself, which
     /// expires up to a millisecond before the lease has passed.
     #[test]
     fn the_lease_never_expires_before_it_has_passed_since_the_receipt() {
@@ -10804,7 +10790,7 @@ mod link_stamps {
         );
         assert_eq!(
             deadline,
-            crate::policy::LeaseExpiry::lapse_ms(3_000, stamp_ms, lease),
+            super::lapse_ms(stamp_ms, lease),
             "and no later than it must"
         );
     }
@@ -10875,7 +10861,7 @@ mod link_stamps {
         actions
             .peer_declaration_progress_ms
             .store(0, core::sync::atomic::Ordering::Release);
-        let expiry = crate::policy::LeaseExpiry::lapse_ms(100, 100, actions.adopted_lease_ms());
+        let expiry = super::lapse_ms(100, actions.adopted_lease_ms());
         let watch = actions.declaration_watch_deadline();
         let mut deadline = None;
         let holds = holds_in(|| deadline = crate::drive::lease_wake_deadline(&*actions));
@@ -10908,7 +10894,7 @@ mod link_stamps {
         engine.initialize().unwrap_or_else(|never| match never {});
         establish(&actions.link);
         actions.link.fact_established_at(|slot| *slot = Some(100));
-        let expiry = crate::policy::LeaseExpiry::lapse_ms(100, 100, actions.adopted_lease_ms());
+        let expiry = super::lapse_ms(100, actions.adopted_lease_ms());
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
         let mut outcomes = alloc::vec::Vec::new();
         let mut sink = |event: IterationEvent<'_, '_>| {
@@ -11148,10 +11134,10 @@ mod link_stamps {
             "a receipt re-arms nothing"
         );
         assert!(
-            step(crate::policy::LeaseExpiry::lapse_ms(100, 100, lease)).is_empty(),
+            step(super::lapse_ms(100, lease)).is_empty(),
             "the deadline held comes, and the lease read again runs on"
         );
-        let later = crate::policy::LeaseExpiry::lapse_ms(100, 250, lease);
+        let later = super::lapse_ms(250, lease);
         assert!(step(later - 1).is_empty());
         assert_eq!(
             step(later),
@@ -11300,17 +11286,12 @@ mod link_stamps {
         establish(&actions.link);
         actions.link.fact_established_at(|slot| *slot = Some(900));
         let lease = actions.adopted_lease_ms();
-        let lapse =
-            |open_ms, heard_ms| crate::policy::LeaseExpiry::lapse_ms(open_ms, heard_ms, lease);
-        let first = lapse(10, 10);
+        let lapse = |heard_ms| super::lapse_ms(heard_ms, lease);
+        let first = lapse(10);
         assert!(950 < first, "CONTROL: 950 is before either expiry");
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
         assert!(lease_checks(&mut timers, &mut engine, &actions, 900).is_empty());
-        assert_eq!(
-            due_ms(&*actions, 900),
-            Some(lapse(900, 900)),
-            "the expiry read"
-        );
+        assert_eq!(due_ms(&*actions, 900), Some(lapse(900)), "the expiry read");
         actions.link.fact_established_at(|slot| *slot = Some(10));
         assert_eq!(
             due_ms(&*actions, 900),
@@ -11333,7 +11314,7 @@ mod link_stamps {
             lease_checks(&mut timers, &mut engine, &actions, first).is_empty(),
             "the check at it reads the later one and judges nothing"
         );
-        let held = Some(lapse(10, 950));
+        let held = Some(lapse(950));
         assert_eq!(
             due_ms(&*actions, first),
             held,
@@ -11513,9 +11494,8 @@ mod link_stamps {
         );
     }
 
-    /// A peer is lost when its last receipt has the build's rule lose it, and not before, whenever
-    /// the receipt came: the held due comes, the deadlines are read again and the time left
-    /// is held. Turned red by a check that judges the due it held without reading the receipt, or
+    /// A peer is lost a whole lease after its last receipt, and not before, whenever the receipt
+    /// came: the held due comes, the deadlines are read again and the time left is held. Turned red by a check that judges the due it held without reading the receipt, or
     /// that expires the peer a millisecond before its time.
     #[test]
     fn the_lease_expires_a_whole_lease_after_the_last_receipt() {
@@ -11532,7 +11512,7 @@ mod link_stamps {
         let mut step = |now_ms| lease_checks(&mut timers, &mut engine, &actions, now_ms);
         assert!(step(100).is_empty());
         actions.link.note_received_at(500);
-        let lost = crate::policy::LeaseExpiry::lapse_ms(100, 500, lease);
+        let lost = super::lapse_ms(500, lease);
         assert!(step(lost - 1).is_empty(), "its time has not wholly passed");
         assert_eq!(step(lost), [LeaseCheckOutcome::Expired]);
     }
@@ -11565,11 +11545,8 @@ mod link_stamps {
                 held = due;
             }
         }
-        // Judged once a lease, a receipt holds the peer past the next judgment, so a read comes
-        // every other lease.
-        let wanted = crate::policy::LeaseExpiry::of_the_build(9..=11, 5..=7);
         assert!(
-            wanted.contains(&reads),
+            (9..=11).contains(&reads),
             "at most one read a lease, ten leases: {reads}"
         );
     }
@@ -11620,11 +11597,7 @@ mod link_stamps {
         );
         assert_eq!(
             crate::drive::lease_wake_deadline(&*actions),
-            Some(crate::policy::LeaseExpiry::lapse_ms(
-                100,
-                100,
-                actions.adopted_lease_ms()
-            )),
+            Some(super::lapse_ms(100, actions.adopted_lease_ms())),
             "the wake is the lease's own expiry"
         );
     }
@@ -11820,7 +11793,7 @@ mod link_stamps {
             link.fact_established_at(|slot| *slot = established);
             link.fact_last_inbound_at(|slot| *slot = other);
             assert_eq!(
-                word_stamp(link.heard_words().1),
+                word_stamp(link.heard_word()),
                 later,
                 "{established:?} and a receipt at {other:?}"
             );
@@ -12055,9 +12028,9 @@ mod link_stamps {
     /// Every lease window of a silent link holds as many KeepAlives as its lease is divided by,
     /// however late in a tick the judge comes, over leases of several lengths and divisions: a
     /// judge's lateness moves its own KeepAlive and none after it. The windows are counted from the
-    /// establishment, each up to its end, as the peer's `once-a-lease` counts them; the first, which
-    /// holds the opening tick's KeepAlive before it, is not counted. Judged a whole tick late each
-    /// time, every other tick is slept through, and a window still holds one. Turned red by a tick
+    /// establishment, each up to its end, as the lease task of a zenoh-pico peer counts them; the
+    /// first, which holds the opening tick's KeepAlive before it, is not counted. Judged a whole tick
+    /// late each time, every other tick is slept through, and a window still holds one. Turned red by a tick
     /// that begins where its judge came to it (`drive::take_keepalive_due`).
     #[cfg(feature = "transport-keepalive")]
     #[test]
@@ -14162,11 +14135,7 @@ mod unicast_transport {
         );
         assert_eq!(
             crate::drive::lease_wake_deadline(&*actions),
-            Some(crate::policy::LeaseExpiry::lapse_ms(
-                established,
-                established,
-                lease
-            )),
+            Some(super::lapse_ms(established, lease)),
             "CONTROL: before any receipt the lease counts from the establishment"
         );
         let oam = wz_codecs::lent::Oam {
@@ -14200,11 +14169,7 @@ mod unicast_transport {
         );
         assert_eq!(
             crate::drive::lease_wake_deadline(&*actions),
-            Some(crate::policy::LeaseExpiry::lapse_ms(
-                established,
-                9_000,
-                lease
-            )),
+            Some(super::lapse_ms(9_000, lease)),
             "the lease counts from the lean unit's receipt"
         );
     }

@@ -2070,13 +2070,13 @@ impl<W: crate::runtime_cell::WordCell> StampWords<W> {
         }
     }
 
-    /// The words of the establishment and of the later of it and the last receipt.
+    /// The word of the later of the establishment and the last receipt.
     #[inline]
-    fn heard(&self) -> (u64, u64) {
+    fn heard(&self) -> u64 {
         let acquire = core::sync::atomic::Ordering::Acquire;
         let established = self.established_at.load(acquire);
         let received = self.last_inbound_at.load(acquire);
-        (established, later_word(established, received))
+        later_word(established, received)
     }
 
     /// End the keepalive tick whose start the word `read` holds by starting the next at `began_ms`:
@@ -2129,10 +2129,10 @@ macro_rules! link_stamp_doors {
                 self.stamps.row()
             }
 
-            /// The establishment, and the later of it and the last receipt, as the words that
-            /// hold them: what the lease counts from.
+            /// The later of the establishment and the last receipt, as the word that holds it:
+            /// what the lease counts from.
             #[inline]
-            pub(crate) fn heard_words(&self) -> (u64, u64) {
+            pub(crate) fn heard_word(&self) -> u64 {
                 self.stamps.heard()
             }
 
@@ -2147,8 +2147,13 @@ macro_rules! link_stamp_doors {
                 )
             }
 
-            /// The word of the establishment's stamp: what the keep-alive's first tick ends at.
-            #[cfg(feature = "transport-keepalive")]
+            /// The word of the establishment's stamp: what the keep-alive's first tick ends at, and
+            /// the watch of the peer's initial declarations counts from.
+            #[cfg(any(
+                feature = "transport-keepalive",
+                feature = "declaration-sync-watch",
+                feature = "declaration-sync-lose-link"
+            ))]
             #[inline]
             pub(crate) fn established_word(&self) -> u64 {
                 crate::runtime_cell::WordCell::load(
