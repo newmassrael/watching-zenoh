@@ -17264,6 +17264,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         .unwrap_or_else(|| self.plane.with_holds(|holds| holds.owed_at_short(at)))
                 });
             let Some((of, short)) = owed else {
+                // What a send that waits for the link's room was held back for left.
+                #[cfg(wz_behind_waiters)]
+                if mark.is_some_and(|mark| !mark.owes()) {
+                    self.rooms.ring();
+                }
                 return true;
             };
             let Some(answered) = answers(&of) else {
