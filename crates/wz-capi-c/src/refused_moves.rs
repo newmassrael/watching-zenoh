@@ -309,7 +309,10 @@ mod buffers {
     use super::{null_mut, Z_ENULL, Z_OK};
     use crate::shm::*;
 
-    const ROOM: usize = 4096;
+    /// A provider's segment, and a buffer of which it holds one: its allocator keeps a part of the
+    /// segment for its own words, so a buffer of the whole segment never fits.
+    const SEGMENT: usize = 4096;
+    const BUFFER: usize = 2048;
 
     struct OneAtATime(z_owned_shm_provider_t);
 
@@ -318,21 +321,35 @@ mod buffers {
             let mut provider = z_owned_shm_provider_t::null_value();
             // SAFETY: a writable local.
             assert_eq!(
-                unsafe { z_shm_provider_default_new(&mut provider, ROOM) },
+                unsafe { z_shm_provider_default_new(&mut provider, SEGMENT) },
                 Z_OK
             );
-            Self(provider)
+            let made = Self(provider);
+            let mut first = made.buffer();
+            assert_eq!(
+                made.asked().status,
+                ZC_BUF_LAYOUT_ALLOC_STATUS_ALLOC_ERROR,
+                "CONTROL: the provider has no second buffer while the first is out"
+            );
+            // SAFETY: this value's, dropped once.
+            unsafe { z_shm_mut_drop((&mut first as *mut z_owned_shm_mut_t).cast()) };
+            made
+        }
+
+        /// What the provider answers to a request for a buffer, those let go of collected first.
+        fn asked(&self) -> z_buf_layout_alloc_result_t {
+            // SAFETY: a zeroed result is one the door overwrites; the provider is live.
+            unsafe {
+                let mut got: z_buf_layout_alloc_result_t = std::mem::zeroed();
+                z_shm_provider_alloc_gc(&mut got, z_shm_provider_loan(&self.0), BUFFER);
+                got
+            }
         }
 
         /// The provider's one buffer, which it has when none is out: one let go of comes back as the
         /// provider collects it, which this allocation asks of it.
         fn buffer(&self) -> z_owned_shm_mut_t {
-            // SAFETY: a zeroed result is one the door overwrites; the provider is live.
-            let got = unsafe {
-                let mut got: z_buf_layout_alloc_result_t = std::mem::zeroed();
-                z_shm_provider_alloc_gc(&mut got, z_shm_provider_loan(&self.0), ROOM);
-                got
-            };
+            let got = self.asked();
             assert_eq!(got.status, ZC_BUF_LAYOUT_ALLOC_STATUS_OK, "none is out");
             got.buf
         }
