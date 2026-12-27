@@ -53,8 +53,9 @@ inventory matches exactly one family. A function of no parameter has the one cel
 parameter counted from 1 (0 for `call`). The verdicts:
 
     compared <path>::<test>       the cell runs against zenoh-pico and the records are equal
-    stronger <path>::<test>       zenoh-pico's behaviour is undefined there; the test holds wz to
-                                  the stronger guarantee of the design's section 4.3
+    stronger <path>::<test>       zenoh-pico's behaviour is undefined there, or its refusal leaves a
+                                  plain out parameter half written; the test holds wz to the
+                                  stronger guarantee of the design's section 4.3
     pico-defect `vendor/zenoh-pico/<path>` @ `<text>` against `<path>` @ `<text>`
         by <path>::<test>         zenoh-pico is the defective side, at that place, and breaks that
                                   promise; and where a session's policy decides it, then
@@ -1791,6 +1792,14 @@ static void @_slices(const char *k, const char *f, z_bytes_slice_iterator_t *i) 
     snprintf(part, sizeof part, "%s.left", f);
     @_size(k, part, n);
 }
+// The length of a payload and its first bytes as a reader gives them: a copy of the whole would ask
+// the library for a block of its own, and answer for that block's room and not for the payload.
+static void @_read(const char *k, const char *f, const z_loaned_bytes_t *b) {
+    uint8_t some[64];
+    z_bytes_reader_t r = z_bytes_get_reader(b);
+    z_bytes_reader_read(&r, some, sizeof some);
+    @_hex(k, f, some, z_bytes_len(b));
+}
 // What a writer wrote is told by finishing it, so this read is the last of the writer's value.
 static void @_written(const char *k, const char *f, const z_loaned_bytes_writer_t *l) {
     z_owned_bytes_writer_t w;
@@ -1801,7 +1810,7 @@ static void @_written(const char *k, const char *f, const z_loaned_bytes_writer_
         return;
     }
     z_bytes_writer_finish(z_bytes_writer_move(&w), &b);
-    @_payload(k, f, z_bytes_loan(&b));
+    @_read(k, f, z_bytes_loan(&b));
     z_bytes_drop(z_bytes_move(&b));
 }
 static void @_serialized(const char *k, const char *f, const ze_loaned_serializer_t *l) {
@@ -1813,7 +1822,7 @@ static void @_serialized(const char *k, const char *f, const ze_loaned_serialize
         return;
     }
     ze_serializer_finish(ze_serializer_move(&w), &b);
-    @_payload(k, f, z_bytes_loan(&b));
+    @_read(k, f, z_bytes_loan(&b));
     z_bytes_drop(z_bytes_move(&b));
 }
 static void @_config(const char *k, const char *f, const z_loaned_config_t *c) {
@@ -2392,12 +2401,21 @@ def records(text: str) -> tuple[dict[str, list[str]], dict[str, str]]:
 _MAKES_A_CLOSURE = re.compile(r"ze?_closure_[a-z_]+")
 
 
-def _stronger(record: list[str], fn: str, cls: str, own: dict[str, str]) -> str | None:
-    """Why 'record', wz's in the cell of 'fn' zenoh-pico leaves undefined, is not the stronger guarantee."""
+def _refused_and_wrote(record: list[str]) -> str | None:
+    """The code of 'record', zenoh-pico's, when it refused the call and wrote a plain out parameter
+    all the same: what a program finds there is no value, so nothing can lean on it."""
+    fields = dict(part.partition("=")[::2] for part in record)
+    wrote = any(name.endswith(".untouched") and value == "0" for name, value in fields.items())
+    return fields["rc"] if wrote and fields.get("rc", "").startswith("-") else None
+
+
+def _stronger(record: list[str], fn: str, cls: str, own: dict[str, str], reference: list[str]) -> str | None:
+    """Why 'record', wz's in the cell of 'fn' whose answer 'reference' of zenoh-pico is undefined or
+    leaves a plain out parameter half written, is not the stronger guarantee."""
     fields = dict(part.partition("=")[::2] for part in record)
     if "signal" in fields or "exit" in fields:
         return "it ended by a signal or an exit"
-    want = own.get("err-null") if cls == "null" else own.get("err-invalid")
+    want = _refused_and_wrote(reference) or (own.get("err-null") if cls == "null" else own.get("err-invalid"))
     if "rc" in fields and fields["rc"] != want:
         return f"rc={fields['rc']}, not {want}"
     held = [name for name, value in fields.items() if name.endswith(".check") and value != "0"]
@@ -2470,7 +2488,7 @@ def compare(reference: str, wz: str, rows: dict[str, str]) -> tuple[list[str], l
         elif verdict == "pico-defect" and same:
             failed.append(f"{key}: its row says pico-defect and the records are equal: the row is stale")
         elif verdict == "stronger":
-            why = _stronger(actual, key.split(" ", 1)[0], key.rsplit(" ", 1)[1], got_own)
+            why = _stronger(actual, key.split(" ", 1)[0], key.rsplit(" ", 1)[1], got_own, expected)
             if why:
                 failed.append(f"{key}: its row says stronger and wz's record is not: {why}")
     told.append(f"{len(ref)} cell(s): {counts['equal']} equal, {counts['differ']} differ, {counts['unmade']} unmade or skipped, {counts['stopped']} not measured")
@@ -2984,6 +3002,16 @@ def _runner_selftest() -> list[str]:
          run((k, "rc=-127"), (k, "a2.untouched=0")), {k: "stronger t::x"}, "a plain out parameter was written"),
         ("a stronger row whose plain out value stood", run((k, "signal=11")),
          run((k, "rc=-127"), (k, "a2.untouched=1")), {k: "stronger t::x"}, None),
+        ("a stronger row of a value zenoh-pico's own refusal half wrote", run((k, "rc=-76"), (k, "a2.untouched=0")),
+         run((k, "rc=-76"), (k, "a2.untouched=1")), {k: "stronger t::x"}, None),
+        ("a stronger row of such a value answered with another code", run((k, "rc=-76"), (k, "a2.untouched=0")),
+         run((k, "rc=-127"), (k, "a2.untouched=1")), {k: "stronger t::x"}, "rc=-127, not -76"),
+        ("a stronger row of such a value wz wrote as well", run((k, "rc=-76"), (k, "a2.untouched=0")),
+         run((k, "rc=-76"), (k, "a2.untouched=0")), {k: "stronger t::x"}, "a plain out parameter was written"),
+        ("a stronger row of a refusal that wrote nothing", run((k, "rc=-76"), (k, "a2.untouched=1")),
+         run((k, "rc=-76"), (k, "a2.untouched=1")), {k: "stronger t::x"}, "rc=-76, not -127"),
+        ("a stronger row of a value zenoh-pico read", run((k, "rc=0"), (k, "a2.untouched=0")),
+         run((k, "rc=0"), (k, "a2.untouched=1")), {k: "stronger t::x"}, "rc=0, not -127"),
         ("a stronger row whose view was emptied", run((k, "signal=11")),
          run((k, "rc=-127"), (k, "a2.untouched=0"), (k, "a2.empty=1")), {k: "stronger t::x"}, None),
         ("a stronger row whose view was left as the program had it", run((k, "signal=11")),
