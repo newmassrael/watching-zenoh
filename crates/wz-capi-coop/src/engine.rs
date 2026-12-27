@@ -6393,14 +6393,15 @@ mod room_wait_tests {
     /// leaves after the intervals its keep-alive's pace may be silent for, in the lease's own
     /// milliseconds; a lease they fill leaves one interval. Turned red by a wait read off one of the
     /// two alone, by a bound of the lease whole, by a pace not read, or by a lease read as
-    /// microseconds.
+    /// microseconds. A build that holds one pace reads every pace as that one.
     #[test]
     #[cfg(wz_blocking_waits)]
     fn a_blocking_wait_ends_at_its_wait_or_what_the_lease_leaves_past_its_pace() {
         use super::blocking_wait_us;
         use wz_session_core::policy::KeepAlivePace::{AfterLastSend, Tick};
+        use wz_session_core::policy_binding::PolicyValue;
         use wz_session_core::session_init_params::KeepAliveConf;
-        for (wait_us, lease_ms, keep_alive, waits_us) in [
+        for (wait_us, lease_ms, keep_alive, [tick_us, after_us]) in [
             (
                 9_000_000,
                 10_000,
@@ -6433,7 +6434,10 @@ mod room_wait_tests {
                     &keep_alive,
                     pace
                 )),
-                waits_us,
+                [Tick, AfterLastSend].map(|pace| match pace.in_build() {
+                    Tick => tick_us,
+                    AfterLastSend => after_us,
+                }),
                 "a wait of {wait_us} us, a lease of {lease_ms} ms, {keep_alive:?}"
             );
         }
