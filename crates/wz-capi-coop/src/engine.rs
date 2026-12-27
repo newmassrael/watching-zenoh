@@ -3956,6 +3956,10 @@ pub(crate) struct Takes {
     /// The units of input the pumps of the links the read steps itself took (`direct`), however
     /// many a take brought.
     pub(crate) pump_reads: core::sync::atomic::AtomicUsize,
+    /// The walks of the links the read steps itself that were over with the record they ended at,
+    /// none made to go on past it (`Session::walk_read`).
+    #[cfg(feature = "queryable")]
+    pub(crate) walks_over: core::sync::atomic::AtomicUsize,
     /// The received samples a walk handed to its subscribers one row at a time (`pinned`), each
     /// counted once however many rows it reached.
     #[cfg(feature = "push")]

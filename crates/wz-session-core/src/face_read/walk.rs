@@ -295,6 +295,15 @@ impl<R: FaceRx, B> FaceRead<R, B> {
 }
 
 impl<R, B> FaceRead<R, B> {
+    /// The end of the walk that stopped at the record at `at`, handed since, where its receive holds
+    /// nothing behind it and nothing else is owed ([`StoppedAt::ends_with_its_input`]): its units
+    /// counted, as the walk that went on would have found it.
+    #[inline(always)]
+    pub fn ended_at(&mut self, at: StoppedAt) -> Walked {
+        self.taken = self.taken.wrapping_add(at.run);
+        Walked::Done
+    }
+
     /// A walk by the receive `rx` makes of the read's own, with the hand `hand` makes of what is
     /// owned beside the receive. A receive that judges its peer by what the face's row keeps of it is
     /// made here of the read's receive and that, lent for the walk alone.
@@ -392,6 +401,15 @@ pub struct StoppedAt {
     stood: bool,
     /// The face's time came, and is not served yet.
     due: bool,
+}
+
+impl StoppedAt {
+    /// Whether a walk that goes on from here with nothing left to take, its session standing yet, has
+    /// its units to count alone ([`FaceRead::ended_at`]): it serves nothing and asks no more.
+    #[inline(always)]
+    pub fn ends_with_its_input(&self) -> bool {
+        self.stood && !self.due
+    }
 }
 
 #[cfg(feature = "session-unicast")]
@@ -1033,6 +1051,28 @@ mod tests {
             ]
         );
         assert_eq!(read.taken(), 2, "each unit counted once");
+    }
+
+    /// A walk that ended at a record its receive holds nothing behind counts its units without being
+    /// made again, where the session stood before it and none of the face's time came. Turned red by a
+    /// count left out (`FaceRead::ended_at`), or by a walk with something yet to serve or to settle
+    /// that says it has not (`StoppedAt::ends_with_its_input`).
+    #[test]
+    fn a_walk_over_with_its_record_counts_its_units() {
+        let at = |stood, due| StoppedAt { run: 3, stood, due };
+        assert!(at(true, false).ends_with_its_input());
+        assert!(
+            !at(true, true).ends_with_its_input(),
+            "its time is unserved"
+        );
+        assert!(
+            !at(false, false).ends_with_its_input(),
+            "its handshake is unsettled"
+        );
+        let mut rx = Rx::holding(0, true);
+        let mut read = FaceRead::over(&mut rx);
+        assert_eq!(read.ended_at(at(true, false)), Walked::Done);
+        assert_eq!(read.taken(), 3);
     }
 
     /// Turned red by a run that reads past the unit of a link still in its handshake.

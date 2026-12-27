@@ -4346,6 +4346,8 @@ enum StepLeft {
 struct WalkStop {
     at: StoppedAt,
     rest: TakeRest,
+    /// The record was the last of what the link held, and the walk is over with it.
+    over: bool,
 }
 
 /// How the walk of a step ended (`Session::walk_read`).
@@ -15116,14 +15118,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut stop = None;
             loop {
                 let looks = self.row_step(face, slot, walk, pass, &mut stop);
-                let Some(stop) = &stop else {
+                let Some(stop) = &mut stop else {
                     break looks;
                 };
                 cold_path();
-                match stop.left {
+                match &mut stop.left {
                     #[cfg(wz_owes_answers)]
                     StepLeft::Kept => self.hand_kept_of(face, slot),
-                    StepLeft::Record(_) => self.hand_left(face, slot, pass),
+                    StepLeft::Record(left) => self.hand_left(face, slot, pass, left),
                 }
             }
         };
@@ -16370,6 +16372,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "queryable")] stop: &mut Option<StepStop>,
         #[cfg(feature = "router")] router: Option<&super::router_role::CoopRouter<L, C, Abi>>,
     ) -> StepWalked {
+        // A walk that was over with the record it ended at is not made again to find that.
+        #[cfg(feature = "queryable")]
+        if let Some(StepStop {
+            left: StepLeft::Record(WalkStop { at, over: true, .. }),
+            ..
+        }) = stop
+        {
+            cold_path();
+            let at = *at;
+            *stop = None;
+            #[cfg(test)]
+            self.takes.walks_over.fetch_add(1, Ordering::Relaxed);
+            return StepWalked::Walked(read.ended_at(at));
+        }
         // Asked here for the hand to be made with nothing left to ask: a value that may be none is
         // built apart and moved to its place, at each walk.
         if records_of(read).is_none() {
@@ -16440,7 +16456,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             asked.leave_lying();
             *stop = Some(StepStop {
                 front,
-                left: StepLeft::Record(WalkStop { at, rest }),
+                left: StepLeft::Record(WalkStop {
+                    at,
+                    rest,
+                    over: false,
+                }),
             });
             return StepWalked::Stopped;
         }
@@ -16448,7 +16468,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Hand the record a walk of `face`'s link ended at (`Self::walk_read`), which lies in the row's
-    /// room, by a hand of its own over none of the walk's frame.
+    /// room, by a hand of its own over none of the walk's frame. `left` is told whether the walk is
+    /// over with it, as most are: a link's input ends in what it asks or answers.
     #[cfg(feature = "queryable")]
     #[inline(never)]
     fn hand_left(
@@ -16456,6 +16477,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face: &DirectFace<L, C, Abi>,
         read: &mut RowRead<L, C, Abi>,
         pass: &QuietPass<'_>,
+        left: &mut WalkStop,
     ) {
         #[cfg(not(feature = "query"))]
         let _ = pass;
@@ -16463,16 +16485,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // walk was made since, and `read`, held, keeps the room from every other and the link's unit,
         // which the record borrows, where it lies: the walk that goes on lets go of it.
         let mut asked = unsafe { AskPlace::left_in(face.body.ask_room()) };
-        let hand = self.hand_of(
-            face,
-            read.beside_mut(),
-            #[cfg(feature = "query")]
-            pass.now_us,
-            Some(&mut asked),
-        );
-        if let Some(mut hand) = hand {
+        {
+            let Some(mut hand) = self.hand_of(
+                face,
+                read.beside_mut(),
+                #[cfg(feature = "query")]
+                pass.now_us,
+                Some(&mut asked),
+            ) else {
+                cold_path();
+                return;
+            };
             hand.hand_asked();
         }
+        // SAFETY: the row holds its link's records, which the hand was made of, exactly while the
+        // pump is written in its place.
+        let pump = unsafe { LinkRx::link_mut(&mut read.rx_mut().held) };
+        left.over =
+            left.at.ends_with_its_input() && pump.is_established() && pump.ends(&mut left.rest);
     }
 
     /// Hand the Requests the reader kept for `face`'s link (`DirectSink::hand_kept`) by a hand of

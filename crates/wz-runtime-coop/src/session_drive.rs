@@ -5039,6 +5039,14 @@ impl<
         self.session.over(&mut self.transport, rest) && !self.waits_for_chain_buffer()
     }
 
+    /// Whether the unit `rest` holds, of a take that left a record in it ([`TakeEnd::Record`]) handed
+    /// since, was read to its end with nothing for a next take behind it. A unit read to its end is
+    /// let go of here, as a walk's end lets go of it ([`Self::over`]); one that is not stays the
+    /// walk's that goes on.
+    pub fn ends(&mut self, rest: &mut TakeRest) -> bool {
+        !self.session.stops_short(&mut self.transport, rest) && !self.over(rest)
+    }
+
     /// The first instant at which this session's bookkeeping falls due ([`LinkSession::due_ms`]).
     pub fn due_ms(&mut self, now_ms: u64) -> Option<u64> {
         self.session.due_ms(&mut self.transport, now_ms)
@@ -5357,6 +5365,16 @@ impl<
         let short =
             core::mem::take(&mut rest.unread) || Self::is_short(&mut transport.input_at(0), unit);
         self.link.unit_over(unit, AfterUnit::kept(short))
+    }
+
+    /// Whether `rest` holds a unit its dispatch stopped short in ([`Self::is_short`]).
+    fn stops_short<R: RxReassembly>(
+        &self,
+        transport: &mut UnicastTransport<R>,
+        rest: &TakeRest,
+    ) -> bool {
+        rest.unit
+            .is_some_and(|unit| Self::is_short(&mut transport.input_at(0), unit))
     }
 
     /// Whether the dispatch of `unit` stopped short of its end, to be read on from there.
