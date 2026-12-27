@@ -16693,9 +16693,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mark = face.site.facts().write_mark();
         #[cfg(all(feature = "router", wz_runtime_link_owes))]
         let owed_write = face.site.facts().owes_write();
-        if pump_of(slot).is_none() {
-            return None;
-        }
+        pump_of(slot)?;
         // A word to be read anew reads as due at once (`wait_due_ms`), which this step reads.
         #[cfg(all(test, any(feature = "listen", feature = "group")))]
         if wz_session_core::due_word::wait_due_ms(&face.words.due_word.0) == 0 {
@@ -16732,7 +16730,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "listen", feature = "group"))]
         let gated = self.took_one(took);
         #[cfg(not(any(feature = "listen", feature = "group")))]
-        let gated = false;
+        let gated = {
+            let _ = took;
+            false
+        };
         #[cfg(feature = "router")]
         let gated = gated || face.words.gated.load(Ordering::Acquire);
         // A served link reads nothing, so a stack that learns its room only as it is polled (lwIP's)
