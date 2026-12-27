@@ -2356,3 +2356,24 @@ One body for a Declare's and an Interest's read was weighed too: the two share t
 The estimate is 4 to 8 lines and 25 to 40 instructions where a passed Interest arrives. An image whose session answers
 Interests and may pass them holds one more body, 200 to 420 bytes; one that passes them all holds a shorter body than before.
 None of it is measured.
+
+## 57. A plain way is made with no level read: DRX-64
+
+A session's own declaration is a cell of its own, and its largest body is `SessionTables::write_row`, the one write of every
+row. The run of a publisher and its matching listener (744085ba613, threads, the named profile) ran 2,442 bytes of it:
+
+| part | bytes |
+|---|--:|
+| the rows written, a filter's 276 and a listener's 326 | 602 |
+| the body's own lines | 464 |
+| admission, the slot and the bounds | 330 |
+| options and results told apart | 290 |
+| the filter's plain way | 226 |
+| the kind of the listener, told three times | 126 |
+
+The plain way was asked of the levels its word holds: the word was unpacked to levels, the levels packed to a word again, and
+the facts of a Put made of it, to learn whether any come of it. A build that sends plain Puts sends one of every levels word,
+and a build that sends none sends none, so the answer is the build's. It is written so, and a test reads every word.
+
+The estimate is 4 lines and 25 to 35 instructions of each declaration of a publisher or a querier, and 200 bytes less in an
+image with an allocator; it is not measured.
