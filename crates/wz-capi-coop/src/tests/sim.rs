@@ -2610,9 +2610,9 @@ impl PendingDial<SimBody, crate::LinkCount> for PlannedDial {
                     Err(LinkOpenError::Refused)
                 }
             }
+            // The network of its own links, not the thread's: a read of any thread asks the dial.
             Self::Told { id, to, links } => {
-                let net = WORLD.with(World::net);
-                let mut state = net.state();
+                let mut state = links.net.state();
                 if !state.told.get(id).is_some_and(|&told| told) {
                     return None;
                 }
@@ -2651,8 +2651,7 @@ impl DialLinks {
 
     /// The dial to `to` made once the test tells it, under a handle of the world's.
     fn told(&self, to: Locator) -> PlannedDial {
-        let net = WORLD.with(World::net);
-        let mut state = net.state();
+        let mut state = self.links.net.state();
         let id = state.handle();
         state.told.insert(id, false);
         PlannedDial::Told {
@@ -4300,6 +4299,30 @@ impl Sim {
         let engine =
             Session::open_stated(self.dial_links(dials), self.clock(), self.entropy(), config)
                 .expect("the session opens");
+        opened_on(&engine, SESSION_HOST);
+        engine
+    }
+
+    /// [`Self::open_dialling`] of a session several threads read at once (`concurrent-reads`).
+    #[cfg(all(wz_leaders, feature = "model"))]
+    pub(super) fn open_dialling_read_by_several(
+        &self,
+        config: crate::tests::Stated,
+        dials: &Dials,
+    ) -> EngineHold<DialEngine> {
+        opening(&config);
+        let mut policy = crate::engine::resolve_policy(&config);
+        policy
+            .select_concurrent_reads(wz_session_core::policy::ConcurrentReads::On)
+            .expect("a build carrying concurrent-reads admits it on");
+        let engine = Session::open_stated_under(
+            self.dial_links(dials),
+            self.clock(),
+            self.entropy(),
+            config,
+            policy,
+        )
+        .expect("the session opens");
         opened_on(&engine, SESSION_HOST);
         engine
     }
