@@ -1216,6 +1216,17 @@ impl ChainSlots {
         let _ = self.with(|head| head.held(at, |mut row| row.set_kid(side, kid)));
     }
 
+    /// Have the held row at `heir` note what the one at `at` does: the row it hangs under and the two
+    /// hung under it.
+    pub(crate) fn note_as(self, heir: u16, at: u16) {
+        self.with(|head| {
+            let noted = head.held(at, |row| (row.0.link, row.0.generation));
+            if let Some(noted) = noted {
+                let _ = head.held(heir, |row| (row.0.link, row.0.generation) = noted);
+            }
+        });
+    }
+
     /// The place of the row at `at`, the rows `stride` bytes each.
     pub fn row(self, at: u16, stride: usize) -> NonNull<u8> {
         // SAFETY: the head's slots, where they lie (the invariant); `at` is a slot taken, below the
