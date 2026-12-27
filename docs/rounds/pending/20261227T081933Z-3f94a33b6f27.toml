@@ -1,0 +1,28 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A dial under way is asked in its face's own step
+
+Each read of a face whose link is being dialled asked the network through three bodies, though all an
+ask reads is the dial's place: with several threads the second session's open/links went from 49,291
+to 49,620 instructions with the step that made a dial one body. The ask now lies in the face's step, and
+the walk that begins an address is a body of its own, entered only for the first address and the next.
+The endpoint's text and the time an address is given up at are read only where they decide. What a
+dial does is unchanged.
+'''
+changes = '''
+- dial::take_turn asks a dial under way inside LinkSupervisor::step_dial
+- dial::walk_on begins an address, the first or the next, and is the one body that does
+- An ask reads no endpoint text, and asks the life for its deadline only where the address is silent and another is left
+- Row DL holds its four measured images; row DL-2 is this step
+'''
+verification = '''
+- 248 tests of the dial, the faces, the two stacks and the link texts and 1162 of the engine, exit 0
+- Clippy of wz-runtime-coop with all targets with its full link set, exit 0; with no listener, exit 0
+- The 18 static gates and the landing preflight, exit 0
+- One test of main failed in the engine's form with threads and no link times, send_lock's put beside a due KeepAlive, whose expected wait is main's and not this step's
+- Sizes and instructions are not measured yet
+'''
+carry = '''
+- Instructions of open/links and open/up of the second session with several threads are to be counted; the target is below 49,291
+- The sizes of the four images are to be written in row DL-2
+'''
