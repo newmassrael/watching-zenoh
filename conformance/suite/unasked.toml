@@ -118,12 +118,6 @@ why = "No case opens a session that agrees on compression."
 
 [[unasked]]
 requirement = "B-BATCH-5"
-text = "or in the peer's Join on a multicast group"
-because = "unwritten"
-why = "No case has the implementation send more than the batch size of a Join."
-
-[[unasked]]
-requirement = "B-BATCH-5"
 text = '''
 A peer that stated none stated the default of its transport (B-INIT-2, B-JOIN-2).
 '''

@@ -18493,10 +18493,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "memory-rows")]
     pub fn waiting_bytes(&self) -> usize {
         #[cfg(wz_rows_late)]
-        if let Some((_, late)) = self.lock_called().0.holds._state.late() {
-            return late.block().waiting();
+        {
+            self.lock_called().0.holds._state.waiting()
         }
-        0
+        #[cfg(not(wz_rows_late))]
+        {
+            0
+        }
+    }
+
+    /// The rows the session's peers hold of the pool of the keys they name by id, where the faces
+    /// keep none themselves.
+    #[cfg(all(test, wz_rows_late, feature = "memory-rows", feature = "push", unix))]
+    pub(crate) fn peer_aliases_held(&self) -> Option<usize> {
+        let keys = self.lock_called().0.keys;
+        wz_session_core::peer_tables::peer_pool_counts(keys).map(|pools| pools.aliases.used)
     }
 
     /// The session's node clock (`CoopConfig::node_clock`), borrowed for as long as the engine is:

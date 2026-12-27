@@ -11200,6 +11200,73 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8315": {
+      "decision_summary": "The transport chart's configurations give every constant its modules declare\n\nThe generated modules of the transport chart came to declare CallsComplete with the SCE pin, and none of the twelve configurations gave it a value, so TLC started no search of them. Each gives TRUE now, as the refinement takes it: the chart makes no call that waits, so a host that completes none has the same behaviours. formal_units.py --check holds every configuration of docs/formal to the constants its module and those it extends declare, with no TLC, in Layer C0.",
+      "changes_bullets": [
+        "docs/formal/transport: CallsComplete = TRUE in the twelve configurations of the chart and its lease-close variant; README.md says why it is no run of its own.",
+        "scripts/lib/formal_units.py: --check, over the 225 configurations and the modules of the tree and the SCE pin, with its selftest cases; scripts/run-ci.sh runs it in Layer C0."
+      ],
+      "verification_bullets": [
+        "Before the configurations changed, formal_units.py --check named exactly the twelve, each short of CallsComplete; after it, 225 configurations hold.",
+        "formal_units.py --selftest: 135 cases pass, a constant left out of the module's own and of one it extends among them.",
+        "Not run: TLC over the ten runs of the chart, whose states and depths in models.json are those from before the modules moved."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The states and depths of the two holding runs in docs/formal/transport/models.json are to be read again from TLC.",
+        "A generated module that gains a constant is told in Layer C0 after its landing, not by the landing that writes it."
+      ]
+    },
+    "Round 8316": {
+      "decision_summary": "A member of a multicast group can be asked whether it keeps to the batch size its group states",
+      "changes_bullets": [
+        "TP-BATCH-4 asks B-BATCH-5 on a group: once the implementation took the lower tester as a member, its user puts 4096 bytes with an attachment of as many. No batch may be larger than the batch size the Joins state. Where that is 8192 bytes or less, the put must come in Fragments.",
+        "Fragments that lack a part, or that do not come, give no verdict: a group may lose a datagram.",
+        "The lower tester's codec reads an extension of up to 4096 bytes, as it does a payload. It read 1024, so it refused a Frame that held the attachment, and the run ended as an error of the test system where the implementation had failed.",
+        "The row that listed this requirement as asked by no case is gone, and TP-PUT-1 no longer holds a second attachment of another bound."
+      ],
+      "verification_bullets": [
+        "The live run over the six libraries passed on 02ab0e0dc28, main merged in: TP-BATCH-4 passes on zenoh-pico, wz-pico, wz-zenoh and wz-zenoh-c, and fails on zenoh and zenoh-c, as its expected file says. After it only the two records were added.",
+        "The made member that ignores the batch size, and the one whose Fragments are one byte too wide, fail the case; at a batch size of 9000 bytes the put in one Frame passes.",
+        "On the same commit wz-conformance-run passed 91 unit tests and wz-conformance-suite 171. With the records in, the 8 file tests of wz-conformance-run passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "zenoh 1.10.2 states at most 8192 bytes in its Join (`io/zenoh-transport/src/multicast/transport.rs` @ `.min(batch_size::MULTICAST)`) and fills its batches on a group up to the link's largest datagram (`io/zenoh-transport/src/multicast/establishment.rs` @ `mtu: link.get_mtu()`). wz keeps to the size it states, so nothing is to be changed in wz.",
+        "What a sender may send to a peer whose Join or Init states no batch size is still asked by no case."
+      ]
+    },
+    "Round 8317": {
+      "decision_summary": "A session held at most 16 key expressions a peer declared by an id, the number zenoh-pico is built with, while the wire names 65,535. A zenoh peer declares as many as it uses, so the 17th was refused and every message that named it by its id alone was dropped: a live peer that declares 17 keys and pushes on the first and the last lost the second sample, where zenoh-pico hands both on. A host now holds every id the wire has. The rows stay in the session's one pool: 16 are kept for each face and the rest, up to 65,535 in all, go to whichever peer declares first. The open reserves their addresses and writes none of them; each page comes with the first row that lies in it, by the system's paging, and on Windows, which charges a page as it is committed, by a commit at that row in every build, as the keys' blocks past the first are. A key past the pool, a stated limit or the keys' bytes is refused, and the program is told by a line of the log that names the limits, at the first and at each doubling, and by the count of refusals. A microcontroller's image, and a build whose faces keep the rows in themselves, hold 16 as before.",
+      "changes_bullets": [
+        "deploy/wz-config.toml: MAX_PEER_KEYEXPR_ALIASES and SESSION_MAX_PEER_KEYEXPR_ALIASES default to 65,535 on a host; 16 and 16,016 without an operating system",
+        "crates/wz-capi-coop/src/arena.rs: alias_rows counts the aliases' kept and shared rows; an open names the shared slots its block leaves waiting",
+        "crates/wz-capi-coop/src/image.rs: a block commits its head, its arena but for the shared slots, and keeps an account of each part that waits",
+        "crates/wz-session-core/src/slot_map.rs, row_pool.rs, peer_tables.rs: a pool's slots are committed as a peer first reaches them, on Windows in every build and elsewhere with commit-rows (cfg wz_rows_late, one for the pools and the keys)",
+        "crates/wz-session-core/src/dropped.rs, pubsub/alias_absorb.rs: a key refused a row is told, with its limits, as a refused declaration is",
+        "crates/wz-capi-coop/src/tests/push_runs.rs: 17 keys by the ids 1 to 17 and one by the last id are each heard by a push of the id alone, given another key or taken back and declared again",
+        "crates/wz-session-core/src/session_tables.rs: a filter's row says whether its build keeps the faces it was told, so a build of one form does not take the other's rows",
+        "crates/wz-capi-pico/tests/it/files/session_memory_door.rs: all_but_the_far_keys_and_the_shared_rows_is_committed reads what an open commits, the shared rows and the far keys apart"
+      ],
+      "verification_bullets": [
+        "On the merge with main (8da7ee3d3ac): land_preflight.py --tip exit 0; the static gates of the brief exit 0",
+        "cargo check -p wz-capi-coop for x86_64-pc-windows-msvc, features advanced, ticker, query, queryable, liveliness, push, read-team, listen, group, push-runs, host-pages: exit 0",
+        "Before the merge (293c7823889): cargo test -p wz-session-core --lib, 889 passed; -p wz-capi-coop --lib, 178 passed; its late rows with commit-rows, 6 passed",
+        "A probe on 0a8ea919cb4 heard 17, 100 and 1,000 keys of one peer, in the threaded and the single-threaded library, and found no message heard under another key or twice",
+        "Not run on the merge when this was written: the named tests of wz-capi-coop, wz-session-core and session_memory_door of wz-capi-pico; clippy; the size verdict"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a build without listen or group keeps a peer's rows in its one face, 16 of them, and refuses the 17th with a line of the log",
+        "one face can take every shared row, so another is then held to its 16"
+      ]
     }
   },
   "inventory_entries": {

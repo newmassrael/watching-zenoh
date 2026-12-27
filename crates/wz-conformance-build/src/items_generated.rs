@@ -343,7 +343,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "MAX_PEER_KEYEXPR_ALIASES",
         "WZ_LIMIT_MAX_PEER_KEYEXPR_ALIASES",
-        16,
+        65535,
     ),
     ("MAX_SHARED_KEY_IDS", "WZ_LIMIT_MAX_SHARED_KEY_IDS", 256),
     ("STATS_KEY_SERIES", "WZ_LIMIT_STATS_KEY_SERIES", 8),
@@ -451,7 +451,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "SESSION_MAX_PEER_KEYEXPR_ALIASES",
         "WZ_LIMIT_SESSION_MAX_PEER_KEYEXPR_ALIASES",
-        16016,
+        65535,
     ),
     (
         "SESSION_MAX_REMOTE_DECLS",
@@ -692,8 +692,10 @@ pub const NO_OS_LIMITS: &[(&str, u64)] = &[
     ("WZ_LIMIT_MAX_LIVELINESS_SUBSCRIPTIONS", 8),
     ("WZ_LIMIT_MAX_LOCAL_TOKENS", 8),
     ("WZ_LIMIT_MAX_DECLARED_KEYEXPRS", 332),
+    ("WZ_LIMIT_MAX_PEER_KEYEXPR_ALIASES", 16),
     ("WZ_LIMIT_MAX_REMOTE_DECLS", 16),
     ("WZ_LIMIT_MAX_LOCATOR_LEN", 64),
+    ("WZ_LIMIT_SESSION_MAX_PEER_KEYEXPR_ALIASES", 16016),
 ];
 
 /// Each policy, the environment name a build states it by, the values it may take (`off`
