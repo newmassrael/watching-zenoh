@@ -59,7 +59,8 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   `MNEMOSYNE_REV` and `MNEMOSYNE_MAX_SCHEMA` together, in their own
   commit. (4) `mnemosyne-cli validate-workspace` -- blocks any commit
   that introduces a new T1 orphan or a resolved-but-still-ledgered
-  entry (drift catch).
+  entry (drift catch). A commit that stages no file the validator reads
+  is not asked for (`scripts/lib/validate_once.py --commit`).
 - **commit-msg** -- enforces `COMMIT_FORMAT.md` (subject and body
   <=72 bytes per line, no multi-line bullet wraps, no
   Co-Authored-By / "Generated with Claude Code" / emoji).
