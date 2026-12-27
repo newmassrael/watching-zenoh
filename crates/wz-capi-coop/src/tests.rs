@@ -341,20 +341,16 @@ fn filter_key(
 
 /// What a client's publisher that sends with `levels` asks of its row: a filter that always asks,
 /// for an aggregated answer, its put of nothing of its own going the plain way where `plain`.
-fn publisher_ask<'k, C>(
+fn publisher_ask<'k>(
     levels: wz_session_core::qos::QosLevels,
     plain: bool,
-) -> wz_session_core::session_tables::own_key::RowAsk<'k, 'static, C> {
-    wz_session_core::session_tables::own_key::RowAsk::WriteFilter {
-        plane: wz_session_core::session_tables::Plane::Subscribers,
-        word: levels.to_bits(),
-        timeout_ms: 0,
-        node: None,
-        aggregate: true,
-        asks: wz_session_core::session_tables::own_key::Asking::Always,
-        schema: None,
-        plain,
-    }
+) -> wz_session_core::session_tables::own_key::FilterAsk<'k> {
+    use wz_session_core::session_tables::own_key::{Asking, FilterAsk};
+    let publishers = wz_session_core::session_tables::Plane::Subscribers;
+    let mut ask = FilterAsk::new(publishers, levels.to_bits(), Asking::Always);
+    ask.aggregate = true;
+    ask.plain = plain;
+    ask
 }
 
 /// The levels of a put with no options of its own that goes to `destination`.

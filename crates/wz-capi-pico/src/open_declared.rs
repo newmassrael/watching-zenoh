@@ -724,15 +724,15 @@ unsafe fn drop_closure(kind: Kind, callback: *mut c_void) {
     }
 }
 
-/// Declare the entity `element` states into the prepared session of `handle` as its kind's door
+/// Declare the entity `element` states into the prepared session `into` as its kind's door
 /// declares it into an open one ([`crate::door::declare_prepared`]): its handle written, null where
 /// it is refused, and its closure consumed whatever is answered.
 ///
 /// # Safety
-/// The session of `handle` is prepared and nothing else reaches it; `element` was judged
+/// The session `into` is still prepared and nothing else reaches it; `element` was judged
 /// ([`Elements::judged`]).
 unsafe fn declare_one(
-    handle: &crate::session::PicoSessionHandle,
+    into: &crate::door::PreparedSession<'_>,
     element: Parts,
 ) -> Result<(), ZResult> {
     let (facts, moves) = match element.kind {
@@ -758,7 +758,7 @@ unsafe fn declare_one(
     null_entity(element.kind, element.entity);
     crate::door::declare_prepared(
         (facts, moves),
-        handle,
+        into,
         element.keyexpr,
         element.callback,
         element.options,
@@ -803,13 +803,14 @@ struct Declaring<'a> {
 
 impl BeforeLinks for Declaring<'_> {
     unsafe fn declare(&mut self, handle: &crate::session::PicoSessionHandle) -> ZResult {
+        let into = crate::door::PreparedSession::of(handle);
         for at in 0..self.elements.count {
             let Ok(element) = Parts::of(&*self.elements.at(at)) else {
                 return Z_EINVAL;
             };
             // The declaration consumes the closure whatever it answers.
             self.handed = self.handed.saturating_add(1);
-            if let Err(code) = declare_one(handle, element) {
+            if let Err(code) = declare_one(&into, element) {
                 return code;
             }
             self.declared = self.declared.saturating_add(1);

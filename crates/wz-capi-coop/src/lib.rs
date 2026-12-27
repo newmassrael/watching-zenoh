@@ -479,10 +479,10 @@ pub use engine::{
     EndpointRefusal, EngineHold, EngineWeak, GossipAsk, InitialFinal, InterestTimeout,
     KeyWireFormRefused, LeaseBesideRead, Life, LinksAt, LivelinessToSelf, MadeLinks, NodeAsk,
     NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, PaceRule, Prepared,
-    Reconnect, Refusal, ScoutAnswerAsk, Session, SessionCompression, SessionHandshakeOffer,
-    SessionMaxLinks, SessionNamespace, SessionPeerSlots, SessionPubKey, SessionRegion,
-    SessionSampleJudge, SessionShm, SessionStats, SessionTrafficPolicy, SessionTransport,
-    SessionUsrPwd, Shut, StartRefused, StepReport,
+    PreparedRules, Reconnect, Refusal, ScoutAnswerAsk, Session, SessionCompression,
+    SessionHandshakeOffer, SessionMaxLinks, SessionNamespace, SessionPeerSlots, SessionPubKey,
+    SessionRegion, SessionSampleJudge, SessionShm, SessionStats, SessionTrafficPolicy,
+    SessionTransport, SessionUsrPwd, Shut, StartRefused, StepReport,
 };
 /// A close that keeps its session closing until it is done, under one deadline.
 #[cfg(feature = "held-close")]

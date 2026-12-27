@@ -415,12 +415,13 @@ pub(crate) const QUERIER_MOVES: crate::door::Moves = crate::door::Moves::Filter(
 ///
 /// # Safety
 /// `options` is null or valid querier options.
-pub(crate) unsafe fn querier_asks<'k>(
+pub(crate) unsafe fn querier_asks<'k, 's>(
     options: *const c_void,
     encoding: Option<EncodingRef<'k>>,
     handle: &PicoSessionHandle,
     node: Option<wz_session_core::session_zid::SessionZid>,
-) -> Result<RowAsk<'k, 'static>, ZResult> {
+    place: crate::door::FilterPlace<'k, 's>,
+) -> Result<RowAsk<'k, 's>, ZResult> {
     // pico dereferences `options` only when non-null and otherwise takes the
     // defaults, so a null `options` is a valid default querier — which is
     // exactly what `z_get_lat.c` passes.
@@ -443,6 +444,7 @@ pub(crate) unsafe fn querier_asks<'k>(
         node,
         encoding.and_then(|encoding| encoding.schema),
         false,
+        place,
     ))
 }
 

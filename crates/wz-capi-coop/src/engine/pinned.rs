@@ -186,6 +186,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
+    /// The room of the calls a read pins keeps each as its row's one pointer.
+    pub(super) const CALL_HELD: () = assert!(
+        core::mem::size_of::<
+            wz_session_core::row_callback::RowCall<
+                wz_session_core::session_tables::SubscriberCallback<CoopRows<Abi>>,
+            >,
+        >() == core::mem::size_of::<usize>(),
+        "a pinned call is its row's one pointer"
+    );
+
     /// Hand the tokens a lost link's peer declared to the liveliness subscribers, a token at a
     /// time in ascending id, each taken under the session's lock and handed to each row it reaches
     /// once the lock is let go of ([`Self::hand_peer_token`]). A session the loss ended is owed
@@ -510,17 +520,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         walk: &mut Walk,
         past_close: bool,
     ) -> usize {
-        // The room keeps a call as its row's one pointer.
-        const {
-            assert!(
-                core::mem::size_of::<
-                    wz_session_core::row_callback::RowCall<
-                        wz_session_core::session_tables::SubscriberCallback<CoopRows<Abi>>,
-                    >,
-                >() == core::mem::size_of::<usize>(),
-                "a pinned call is its row's one pointer"
-            );
-        }
+        const { Self::CALL_HELD };
         // Only a lost link's token retractions are handed past the session's end, so a build
         // without liveliness walks no row past it and keeps no such path.
         let past_close = cfg!(feature = "liveliness") && past_close;
