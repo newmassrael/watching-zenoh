@@ -62,8 +62,13 @@ faults! {
     AnswersUnmatched,
     /// It answers an InitSyn with an InitSyn of its own.
     AnswersWithInitSyn,
+    /// It asks once in each of its own leases whether something came since it last asked, and ends the
+    /// link where nothing did, whatever lease its peer stated.
+    AsksEachOwnLease,
     /// It says of a put to drop that it blocks.
     BlocksDropped,
+    /// It writes a key expression its user gave otherwise in canon form.
+    Canonizes,
     /// It sends its Close before the last put it was given.
     ClosesFirst,
     /// Its Close is of another reason than generic.
@@ -74,6 +79,8 @@ faults! {
     CountsEveryBit,
     /// It numbers its Fragments apart from its Frames.
     CountsFragments,
+    /// It counts the lease its peer stated from the opening of the session, whatever comes after.
+    CountsFromOpen,
     /// It counts a KeepAlive as a Frame.
     CountsKeepAlive,
     /// More than one message of its own is on its way as it reads the Close of its peer.
@@ -119,6 +126,8 @@ faults! {
     EchoesOwn,
     /// It ends the Request of a face once one of those it sent it to has.
     EndsAtOne,
+    /// It ends the link once the shorter of its own lease and the one its peer stated has passed.
+    EndsByShorterLease,
     /// It ends a message it gives up with a last Fragment of no bytes, as a receiver may read it.
     EndsCutMessage,
     /// It ends a Request before it answers it.
@@ -129,6 +138,8 @@ faults! {
     EndsLeaseEarly,
     /// It ends the link with a message it gives up, as one that took a batch in part must end.
     EndsLinkAtCut,
+    /// It ends the link over a Push on what is no key expression.
+    EndsOverIllFormed,
     /// It ends the session over a Request of a target it does not know.
     EndsOverTarget,
     /// It ends the session over rejoined bytes that are no message.
@@ -147,6 +158,8 @@ faults! {
     GivesFirstGet,
     /// Its cookie is the one a test case holds for another.
     GivesHeldCookie,
+    /// It gives a sample on what is no key expression.
+    GivesIllFormed,
     /// It gives the messages of a Frame from the last to the first.
     GivesLastFirst,
     /// It gives a sample of an attachment as one of none.
@@ -202,6 +215,8 @@ faults! {
     KeepsSession,
     /// It goes on with a subscriber that was undeclared.
     KeepsUndeclared,
+    /// It knows an extension by its id alone, whatever its encoding.
+    KnowsById,
     /// It states its lease in seconds, which the protocol has as well.
     LeaseInSeconds,
     /// It leaves what follows a KeepAlive in its batch.
@@ -226,10 +241,14 @@ faults! {
     LeavesParameters,
     /// It numbers what it sends of each priority apart, and does not say the priority.
     LeavesPriorityUnsaid,
+    /// It takes back no queryable of a face that ended.
+    LeavesQueryable,
     /// It sends the encoding of a put with no schema, whatever its user gave.
     LeavesSchema,
     /// It sends a get with no timeout, whatever its user gave.
     LeavesTimeout,
+    /// It takes back no liveliness token of a face that ended.
+    LeavesToken,
     /// It does not hold what its peer declared.
     LosesDeclared,
     /// It closes with the last put it was given not sent.
@@ -435,6 +454,10 @@ faults! {
     WaitsForRoom,
     /// Its Fragments are larger than its peer takes.
     WidensFragments,
+    /// It writes what is no key expression as one its user gave.
+    WritesIllFormed,
+    /// It writes a key expression as its user gave it, in canon form or not.
+    WritesUncanon,
 }
 
 /// A client of a pico-family build that dials when it is told to, or a peer of one that listens,
@@ -498,7 +521,7 @@ struct Implementation {
     first_write: Option<usize>,
     /// Whether it took a Close of its session, or ended it for a reason of its own.
     closed: bool,
-    /// What it holds of the time on the link of a session it dialled, while the session is open.
+    /// What it holds of the time on the link of its session, while the session is open.
     idle: Option<Idle>,
 }
 
@@ -592,6 +615,9 @@ impl Implementation {
         let is_idle = self.room.is_none() && !self.closed;
         let idle = self.idle.as_ref().filter(|_| is_idle)?;
         let lease = match self.fault {
+            // The first time it asks, the last message of the establishment had come.
+            Fault::AsksEachOwnLease => LEASE * 2,
+            Fault::EndsByShorterLease => idle.lease.min(LEASE),
             Fault::EndsLeaseEarly => idle.lease * 3 / 4,
             Fault::OutlivesLease => idle.lease * NEVER,
             _ => idle.lease,
@@ -814,18 +840,19 @@ impl Implementation {
             Fault::DeclaresWhole => key,
             _ => before,
         };
-        // One id for one text, whichever key expressions it named before.
-        let id = before.as_bytes()[0] & 0x0f;
-        let after = &key[before.len()..];
-        // Whole, too, where nothing may come between two messages.
+        // Whole, too, where nothing may come between two messages, or where a chunk may be empty.
         let whole = [
             Fault::NamesWhole,
             Fault::JoinsCutMessage,
             Fault::EndsCutMessage,
+            Fault::WritesIllFormed,
         ];
         if whole.contains(&self.fault) {
             return (0x20, of_text(0, key));
         }
+        // One id for one text, whichever key expressions it named before.
+        let id = before.as_bytes()[0] & 0x0f;
+        let after = &key[before.len()..];
         self.frames(now, &declares(id, before));
         self.named.push((id, before.to_owned()));
         if after.is_empty() {
@@ -1184,6 +1211,13 @@ impl Implementation {
             },
         };
         let key = &(before.to_string() + key);
+        if canon_of(key).is_none() {
+            match self.fault {
+                Fault::GivesIllFormed => {}
+                Fault::EndsOverIllFormed => return self.ends_link(now),
+                _ => return,
+            }
+        }
         let payload = match self.fault {
             Fault::CutsFragments | Fault::JoinsOverGap | Fault::TakesGivenUp => payload,
             _ => &payload[..length],
@@ -1505,8 +1539,21 @@ impl Implementation {
         }
     }
 
+    /// What it writes for the key expression its user gave, or none where it refuses it.
+    fn written(&self, given: String) -> Option<String> {
+        match (self.fault, canon_of(&given)) {
+            (Fault::WritesIllFormed, None) | (Fault::WritesUncanon, Some(_)) => Some(given),
+            (Fault::Canonizes, canon) => canon,
+            (_, canon) => canon.filter(|canon| *canon == given),
+        }
+    }
+
     /// Declares an entity on `keyexpr`, which the command `number` asked for.
     fn declares(&mut self, now: Instant, number: u16, declared: Declared, keyexpr: String) {
+        const INVALID_ARGUMENT: u8 = 2;
+        let Some(keyexpr) = self.written(keyexpr) else {
+            return self.confirms(now, number, INVALID_ARGUMENT);
+        };
         let (kind, complete) = declared;
         let made = self.makes(now, number);
         let id = match self.fault {
@@ -1870,9 +1917,10 @@ impl Implementation {
     fn accepts(&mut self, message: &[u8], now: Instant) {
         const INIT_SYN: u8 = 0x01;
         const SIZED: u8 = 0x40;
+        const IN_SECONDS: u8 = 0x40;
         // What an Init states that leaves S clear.
         const DEFAULTS: [u8; 3] = [0x0a, 0xff, 0xff];
-        const OPEN_SYN: u8 = 0x42;
+        const OPEN_SYN: u8 = 0x02;
         const FRAME: u8 = 0x25;
         const INTEREST: u8 = 0x19;
         let cookie = match self.fault {
@@ -1920,9 +1968,15 @@ impl Implementation {
                 let ack: [&[u8]; 5] = [&[0x61, 9, 0x31], &ZID, &sizes, &[COOKIE as u8], cookie];
                 self.puts(now, &ack.concat());
             }
-            OPEN_SYN => {
-                assert_eq!(message[1..4], [100, 1, COOKIE as u8]);
-                if message[4..] == cookie[..] || self.fault == Fault::TakesOtherCookie {
+            of if of & !IN_SECONDS == OPEN_SYN => {
+                let (lease, rest) = self.lease_stated(message);
+                assert_eq!(rest[..2], [1, COOKIE as u8]);
+                if rest[2..] == cookie[..] || self.fault == Fault::TakesOtherCookie {
+                    self.idle = Some(Idle {
+                        lease,
+                        heard: now,
+                        spoke: now,
+                    });
                     self.puts(now, &[0x62, 0x0a, 0x05]);
                     self.established = true;
                     self.tells_unasked(now);
@@ -1958,7 +2012,7 @@ impl Implementation {
         }
         let target = target_of(message);
         let held = held_beside(message);
-        let qos = qos_of(message);
+        let qos = qos_of(message, self.fault == Fault::KnowsById);
         let message = &plain[..];
         // The key of a Declare or a Request, whose id is of one byte.
         let key = |at: usize| {
@@ -2065,7 +2119,8 @@ impl Implementation {
 
     fn receives_batch(&mut self, batch: &[u8], now: Instant) {
         const KEEP_ALIVE: u8 = 0x04;
-        if let Some(idle) = &mut self.idle {
+        let renews = self.fault != Fault::CountsFromOpen;
+        if let Some(idle) = self.idle.as_mut().filter(|_| renews) {
             idle.heard = now;
         }
         let mut rest = batch;
@@ -2082,6 +2137,18 @@ impl Implementation {
             }
             rest = after;
         }
+    }
+
+    /// The lease that the Open `message` states, and what follows it.
+    fn lease_stated<'a>(&self, message: &'a [u8]) -> (Instant, &'a [u8]) {
+        const IN_SECONDS: u8 = 0x40;
+        let (lease, rest) = read_number(&message[1..]);
+        let of_one = match message[0] & IN_SECONDS {
+            0 => 1000,
+            _ if self.fault == Fault::TakesSecondsForLess => 1000,
+            _ => 1_000_000,
+        };
+        (Instant::try_from(lease).unwrap() * of_one, rest)
     }
 
     fn receives(&mut self, message: &[u8], now: Instant) {
@@ -2116,16 +2183,10 @@ impl Implementation {
                 return;
             }
             _ if message[0] & 0x3f == OPEN_ACK => {
-                const IN_SECONDS: u8 = 0x40;
                 self.handle = 1;
-                let (lease, rest) = read_number(&message[1..]);
-                let of_one = match message[0] & IN_SECONDS {
-                    0 => 1000,
-                    _ if self.fault == Fault::TakesSecondsForLess => 1000,
-                    _ => 1_000_000,
-                };
+                let (lease, rest) = self.lease_stated(message);
                 self.idle = Some(Idle {
-                    lease: Instant::try_from(lease).unwrap() * of_one,
+                    lease,
                     heard: now,
                     spoke: now,
                 });
@@ -2414,10 +2475,37 @@ fn target_of(message: &[u8]) -> Option<u8> {
     (extensions[0] & !EXTENDED == TARGET).then(|| extensions[1])
 }
 
-/// The value of the QoS extension of the Push `message`, where it begins with one.
-fn qos_of(message: &[u8]) -> Option<u8> {
+/// The canon form of the key expression `text` is, or none where it is no key expression.
+fn canon_of(text: &str) -> Option<String> {
+    let mut chunks: Vec<String> = Vec::new();
+    for chunk in text.split('/') {
+        let of_wildcards = chunk.replace("$*", "");
+        if chunk.is_empty() || of_wildcards.contains(['#', '?', '$']) {
+            return None;
+        }
+        let mut chunk = chunk.to_string();
+        while chunk.contains("$*$*") {
+            chunk = chunk.replace("$*$*", "$*");
+        }
+        if chunk == "$*" {
+            chunk = "*".to_string();
+        }
+        let after_any = chunks.last().is_some_and(|last| last == "**");
+        match &chunk[..] {
+            "**" if after_any => {}
+            "*" if after_any => chunks.insert(chunks.len() - 1, chunk),
+            _ => chunks.push(chunk),
+        }
+    }
+    Some(chunks.join("/"))
+}
+
+/// The value of the QoS extension of the Push `message`, where it begins with one, which `by_id`
+/// takes one of its id alone for.
+fn qos_of(message: &[u8], by_id: bool) -> Option<u8> {
     const PUSH: u8 = 0x1d;
     const QOS: u8 = 0x21;
+    const ID: u8 = 0x0f;
     if message[0] & (EXTENDED | 0x1f) != EXTENDED | PUSH {
         return None;
     }
@@ -2426,7 +2514,8 @@ fn qos_of(message: &[u8]) -> Option<u8> {
         rest: message,
     };
     let extensions = &message[of.past_key(1)..];
-    (extensions[0] & !EXTENDED == QOS).then(|| extensions[1])
+    let known = if by_id { ID } else { !EXTENDED };
+    (extensions[0] & known == QOS & known).then(|| extensions[1])
 }
 
 /// The network message `message` with no extension on it or on what it holds, as what reads one here
@@ -2885,6 +2974,34 @@ fn three_leases_longer_than_the_case_are_judged_in_no_way() {
         let prepared = prepare("TP-KA-1", &pics, &environment()).unwrap();
         let (result, _) = recorded_of(&prepared, Fault::None);
         assert_eq!(result.verdict, expected, "{lease}: {:#?}", result.log);
+    }
+}
+
+/// Turned red by a lease the case has no time to wait three of, or one the tolerance is as long as,
+/// judged all the same.
+#[test]
+fn a_lease_whose_threefold_cannot_be_told_or_waited_for_is_judged_in_no_way() {
+    let mut pics = pics("pico");
+    let mut verdict = |id: &str, lease: &str, fault| {
+        let lease = PicsAnswer::Value(lease.to_string());
+        pics.insert("T-LEASE".to_string(), lease);
+        let prepared = prepare(id, &pics, &environment()).unwrap();
+        recorded_of(&prepared, fault).0
+    };
+    for (lease, fault, expected) in [
+        // The tolerance of the environment.
+        ("100", Fault::None, Verdict::Inconclusive),
+        ("101", Fault::None, Verdict::Pass),
+        ("101", Fault::OutlivesLease, Verdict::Fail),
+        ("15000", Fault::None, Verdict::Pass),
+        ("15000", Fault::EndsByShorterLease, Verdict::Fail),
+        ("15001", Fault::None, Verdict::Inconclusive),
+    ] {
+        // A link it dialled, and one it took.
+        for id in ["TP-LEASE-3", "TP-LEASE-5"] {
+            let result = verdict(id, lease, fault);
+            assert_eq!(result.verdict, expected, "{id} {lease}: {:#?}", result.log);
+        }
     }
 }
 
