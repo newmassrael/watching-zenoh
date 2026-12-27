@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Look every id of a config document up by one body over one table form
+'''
+changes = '''
+- id_order: IdAt, IdOrder and place_of are the one table form and search
+- policies, limits, profiles and members keep ids as numbers in one text
+- The halving walks and the walks by table of places are deleted
+- A table whose text does not hold its ids in order fails to compile
+'''
+verification = '''
+- core id_order, policy_, limit_, profile_: 280 and 26 passed
+- pico config_: 26 passed in the default form, 111 with documents
+- 18 static gates exit 0; land_preflight --tip rc 0
+'''
+carry = '''
+- The lines saved are an estimate, 17 of an open under a profile
+- DR-3, DR-1, DR-4 and DR-5 of the replacement are still to be built
+'''
