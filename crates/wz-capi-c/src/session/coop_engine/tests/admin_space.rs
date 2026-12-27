@@ -110,7 +110,7 @@ fn a_peers_admin_space_answers_its_resource_snapshot_as_it_may_be_read() {
 
     let enabled = ("adminspace/enabled", "true".to_owned());
     let world = World::new();
-    let (peer, client) = peer_and_client(&world, &[enabled.clone()]);
+    let (peer, client) = peer_and_client(&world, std::slice::from_ref(&enabled));
     // SAFETY: every handle is a session of the world's, used on this thread.
     unsafe {
         let key = format!("zext/@/{}/snapshot", zid_text(&peer));

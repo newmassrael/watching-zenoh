@@ -69,6 +69,7 @@
 "lock_form_gate.py" = "5780"
 "lock_resolve.py" = "7680"
 "measure_tier.py" = "6455"
+"memlock.sh" = "8287"
 "merge_drivers.py" = "5569"
 "miri_inventory.py" = "6193"
 "miri_units.py" = "7504"

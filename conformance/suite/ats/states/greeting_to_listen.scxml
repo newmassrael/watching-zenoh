@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The upper tester takes the hello, before it is asked to listen.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0">
+  <state id="greeting">
+    <onentry>
+      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendHello"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="HelloAccepted" target="listening">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="ut" target="done">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the upper tester refused the hello'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="done">
+      <sce:setverdict value="inconclusive" reason="'the upper tester did not answer the hello'"/>
+    </transition>
+  </state>
+</scxml>

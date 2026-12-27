@@ -236,21 +236,18 @@ mod tests {
     use super::*;
     use crate::limit_binding::{LimitSpec, Quota};
     use crate::limits::{MaxReplyPayloadBytes, SessionLimits};
-    use crate::reply_stage::{PartsBody, PartsKind};
+    use crate::reply_stage::{AnswerParts, PartsKind};
 
-    /// A Put of `payload` on `"a/b"` answering `rid`.
-    fn put(rid: RequestId, payload: &[u8]) -> ReplyParts<'_> {
+    /// `answer` on `"a/b"` answering `rid`.
+    fn put<'a>(rid: RequestId, answer: &'a AnswerParts<'a>) -> ReplyParts<'a> {
         ReplyParts::new(
             rid,
             "a/b",
             None,
             QosLevel::DEFAULT,
             PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::ReplyRun::of(payload)),
-                encoding: None,
-                timestamp: None,
-                attachment: None,
-                source_info: None,
+                answer,
+                stamp: None,
             },
         )
     }
@@ -274,7 +271,7 @@ mod tests {
                 handed += 1;
             });
             for rid in 0..many as RequestId {
-                assert_eq!(pass.stage_reply(&put(rid, b"x")), Ok(()));
+                assert_eq!(pass.stage_reply(&put(rid, &AnswerParts::put(b"x"))), Ok(()));
             }
             pass.refusals()
         };
@@ -293,8 +290,11 @@ mod tests {
                 Err(ReplyError::Unwritable)
             }
         });
-        assert_eq!(pass.stage_reply(&put(1, b"x")), Ok(()));
-        assert_eq!(pass.stage_reply(&put(2, b"x")), Err(ReplyError::Unwritable));
+        assert_eq!(pass.stage_reply(&put(1, &AnswerParts::put(b"x"))), Ok(()));
+        assert_eq!(
+            pass.stage_reply(&put(2, &AnswerParts::put(b"x"))),
+            Err(ReplyError::Unwritable)
+        );
         assert_eq!(pass.refusals(), ReplyRefusals::default());
     }
 
@@ -317,10 +317,10 @@ mod tests {
                 handed += 1;
             });
             assert_eq!(
-                pass.stage_reply(&put(1, b"abc")),
+                pass.stage_reply(&put(1, &AnswerParts::put(b"abc"))),
                 Err(ReplyError::PayloadTooLarge)
             );
-            assert_eq!(pass.stage_reply(&put(2, b"ab")), Ok(()));
+            assert_eq!(pass.stage_reply(&put(2, &AnswerParts::put(b"ab"))), Ok(()));
             pass.refusals()
         };
         assert_eq!(
@@ -339,11 +339,11 @@ mod tests {
     fn a_reply_made_under_the_lock_has_no_route() {
         let mut under_lock = NoReplyUnderLock;
         assert_eq!(
-            under_lock.stage_reply(&put(1, b"")),
+            under_lock.stage_reply(&put(1, &AnswerParts::put(b""))),
             Err(ReplyError::NoQuery)
         );
         assert_eq!(
-            under_lock.stage_reply(&put(2, b"a full reply")),
+            under_lock.stage_reply(&put(2, &AnswerParts::put(b"a full reply"))),
             Err(ReplyError::NoQuery)
         );
     }

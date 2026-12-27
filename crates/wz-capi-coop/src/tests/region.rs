@@ -219,6 +219,7 @@ fn a_prepared_session_is_built_of_what_was_declared_into_it() {
             let made = unsafe {
                 IpEngine::declare_prepared(
                     &engine,
+                    IpEngine::prepared_rules(&engine),
                     key,
                     own_key(OwnPrefix::Whole, None),
                     EntityLinks::ANY,
@@ -307,6 +308,7 @@ fn a_set_declared_into_a_prepared_session_is_ruled_by_its_policy() {
         let declared = unsafe {
             IpEngine::declare_prepared(
                 &engine,
+                IpEngine::prepared_rules(&engine),
                 "demo/set",
                 own_key(OwnPrefix::Whole, None),
                 EntityLinks::of(link_sets::slots([1])),

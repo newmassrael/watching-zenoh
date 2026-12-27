@@ -1,0 +1,12 @@
+title = "the seldom arms of a record's walk and of a slot's taking lie apart"
+design = "docs/size/steps/decl-receive.md"
+section = "61"
+status = "branch"
+branch = "drx-cold-walk-1228"
+change = "I0c7032597c9a2a9ceafe06452583a80e2fda4191"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-74"]
+estimate = [-20, 40]
+deletes = ["the Push's questions in the run of the other kinds"]
