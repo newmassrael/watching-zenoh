@@ -460,7 +460,7 @@ fn looks(engine: &IpEngine) -> usize {
 /// A filter's answer read off what its peers declared is kept for the puts after it until a face's
 /// tables are written: a stream of puts searches the declarations no more, as zenoh-pico's filter
 /// keeps its state between the declarations that move it. A declaration that arrives opens each
-/// filter its key meets, and none reads the declarations for it. The retraction of one that met
+/// filter its key meets, and none reads the declarations for it, but in a build that may route. The retraction of one that met
 /// several filters says of none of them whether another declaration holds it open, so the hold that
 /// wrote it reads their answers again as it lets the session go (the CONTROL that the count sees a
 /// search); the puts after it keep that answer and search nothing.
@@ -497,9 +497,11 @@ fn a_write_filters_answer_is_kept_until_a_face_is_written() {
         sim.reads_until(&engine, "the other filter to open", || {
             !engine.write_filter_active(other)
         });
+        // A build that may route reads the router's tables for both filters at each declaration.
+        let searched = if cfg!(feature = "router") { 2 } else { 0 };
         assert_eq!(
-            looks(&engine),
-            before,
+            looks(&engine) - before,
+            searched,
             "a declaration opens what it meets with no search"
         );
         router.send(Command::PushThenUndeclareSubscriber(2, "demo/none", b"v"));
