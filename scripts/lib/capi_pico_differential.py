@@ -2120,10 +2120,15 @@ static const z_loaned_keyexpr_t *@_key_of(const char *text) {
     return z_view_keyexpr_loan(&k);
 }
 @CLOSURES
-static void @_told(z_result_t rc, const char *what) {
+static char @_came(z_result_t rc, const char *what) {
     char told = 1;
     if (rc != 0) @_no_world(what, (int)rc);
-    if (read(@_asked[@_askings - 1].told[0], &told, 1) != 1 || told != 0) @_no_world(what, told);
+    if (read(@_asked[@_askings - 1].told[0], &told, 1) != 1) @_no_world(what, 1);
+    return told;
+}
+static void @_told(z_result_t rc, const char *what) {
+    char told = @_came(rc, what);
+    if (told != 0) @_no_world(what, told);
 }
 // What a message may state besides its payload, each once: a source (the id b0b1, the entity 7, the
 // number 9), the encoding 4 with a schema, a timestamp (one second, of the id b0b1), an attachment.
@@ -2254,7 +2259,7 @@ static void @_link_event(z_owned_link_event_t *v, int going) {
     @_told(@_asks_going(z_declare_background_link_events_listener(@_session(), taking, &o), going), "no-link-event");
     memcpy(v, &@_taken_link_event, sizeof *v);
 }
-// A node that answers each Scout with one Hello of the first 'locators' of its two.
+// A node that answers each Scout it hears with one Hello of the first 'locators' of its two.
 static void @_answers(int s, int locators) {
     static const char *const at[] = {"tcp/127.0.0.1:7447", "udp/127.0.0.1:7448"};
     static const uint8_t hello[] = {0x02, 0x09, 0x31, 0xa0, 0xa1, 0xa2, 0xa3};
@@ -2268,7 +2273,7 @@ static void @_answers(int s, int locators) {
     }
     for (int i = 0; i < locators; i++) @_text_of(at[i]);
     alarm(@SECONDS);
-    if (recvfrom(s, @_over_limit, @OVER, 0, (struct sockaddr *)&from, &len) >= 0)
+    while (recvfrom(s, @_over_limit, @OVER, 0, (struct sockaddr *)&from, &len) >= 0)
         sendto(s, @_tells.said, @_tells.n, 0, (struct sockaddr *)&from, len);
     _exit(0);
 }
@@ -2287,16 +2292,24 @@ static void @_hello(z_owned_hello_t *v, int locators) {
     close(s);
     char where[48];
     snprintf(where, sizeof where, "udp/127.0.0.1:%u#iface=lo", (unsigned)ntohs(at.sin_port));
-    z_owned_config_t c;
-    z_config_default(&c);
-    zp_config_insert(z_config_loan_mut(&c), Z_CONFIG_MULTICAST_LOCATOR_KEY, where);
-    z_moved_closure_hello_t *taking = @_taking_hello();
     z_scout_options_t o;
     memset(&o, 0, sizeof o);
     o.what = Z_WHAT_ROUTER_PEER_CLIENT;
-    o.timeout_ms = 500;
-    z_result_t rc = z_scout(z_config_move(&c), taking, &o);
-    @_told(rc, "no-hello");
+    o.timeout_ms = 100;
+    // A scout ends by its clock and the node answers when it is run, so the cell scouts until a Hello
+    // is taken; the cell's alarm ends one that never is.
+    for (;;) {
+        z_owned_config_t c;
+        z_config_default(&c);
+        zp_config_insert(z_config_loan_mut(&c), Z_CONFIG_MULTICAST_LOCATOR_KEY, where);
+        z_moved_closure_hello_t *taking = @_taking_hello();
+        char told = @_came(z_scout(z_config_move(&c), taking, &o), "no-hello");
+        if (told == 0) break;
+        if (told != @NONE_CAME) @_no_world("no-hello", told);
+        close(@_asked[--@_askings].told[0]);
+        close(@_asked[@_askings].told[1]);
+    }
+    kill(node, SIGKILL);
     memcpy(v, &@_taken_hello, sizeof *v);
 }
 static void @_matching(z_owned_matching_listener_t *v) {
@@ -2351,7 +2364,7 @@ def _world() -> str:
                    f"    z_closure_{kind}(&c, {_P}_takes_{kind}, {_P}_untaken, a);\n"
                    f"    return z_closure_{kind}_move(&c);\n}}")
     return (_WORLD.replace("@CLOSURES", "\n".join(out)).replace("@SECONDS", str(CELL_SECONDS)).replace("@OVER", str(OVER_LIMIT))
-            .replace("@NO_WORLD", str(NO_WORLD)).replace("@ASK", '"harness/ask"').replace("@", _P))
+            .replace("@NO_WORLD", str(NO_WORLD)).replace("@NONE_CAME", str(NONE_CAME)).replace("@ASK", '"harness/ask"').replace("@", _P))
 
 
 #: The cells run, each in a child that records into a file of its own: what it wrote before a crash
@@ -3207,6 +3220,7 @@ def _runner_selftest() -> list[str]:
         ("if (recv(given, ", "the peer is told what to say at every asking"),
         (".said[1] = sn++;", "each frame the peer says has a number of its own"),
         ("0x7c, rid++, 0x00}", "each query the peer asks has a number of its own"),
+        (f"if (told != {NONE_CAME}) {_P}_no_world(\"no-hello\", told);", "a node is scouted again until it answers"),
         (f"{_P}_say_rid({_P}_tells.rids[at]);", "an answer names the request by its whole id"),
         (f"{_P}_running = {_P}_cells[i].key;", "a world that was not made is told of its cell"),
         (f'"{_P}\\tcells=%zu\\n"', "the program counts its cells"),
