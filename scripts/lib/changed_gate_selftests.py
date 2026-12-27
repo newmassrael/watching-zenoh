@@ -433,22 +433,41 @@ def static_legs(runci: str) -> set[str]:
 _BY_TEXT = frozenset({"globals", "vars", "eval", "exec"})
 
 
-def _parsed(source: str | None) -> ast.Module | None:
+class Statement(NamedTuple):
+    """A top-level statement of a module: its lines as they are written, and what they parse to."""
+    text: str
+    node: ast.stmt
+
+    def says(self, names: Iterable[str]) -> bool:
+        """Whether one of `names` is a word of it: every name its code holds is one."""
+        return bool(names) and re.search(rf"\b(?:{'|'.join(map(re.escape, sorted(names)))})\b", self.text) is not None
+
+
+def _statements(source: str | None) -> tuple[ast.Module, tuple[Statement, ...]] | None:
+    """A module and its top-level statements; None where there is no text or it does not parse."""
     try:
-        return ast.parse(source) if source is not None else None
+        tree = ast.parse(source) if source is not None else None
     except (SyntaxError, ValueError):
         return None
+    if source is None or tree is None:
+        return None
+    lines = source.split("\n")
+    return tree, tuple(
+        Statement("\n".join(lines[min([node.lineno, *(at.lineno for at in getattr(node, "decorator_list", []))]) - 1:node.end_lineno]), node)
+        for node in tree.body)
 
 
-def _bound(statement: ast.stmt) -> set[str]:
+def _bound(statement: Statement) -> set[str]:
     """The names of its module a top-level statement gives a value or changes one of; empty where it does something else."""
     out: set[str] = set()
-    todo: list[ast.AST] = [statement]
+    has_global = statement.says(("global",))
+    todo: list[ast.AST] = [statement.node]
     while todo:
         node = todo.pop()
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             out.add(node.name)
-            out |= {name for sub in ast.walk(node) if isinstance(sub, ast.Global) for name in sub.names}
+            if has_global:
+                out |= {name for sub in ast.walk(node) if isinstance(sub, ast.Global) for name in sub.names}
             continue
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             out |= {alias.asname or alias.name.partition(".")[0] for alias in node.names}
@@ -474,77 +493,102 @@ def moved_names(now: str | None, before: str | None) -> set[str] | None:
     `now` or of `before` gives another value, and each whose statement uses one of those, to the end. None where that is
     not told by names: a side that is not there or does not parse, or a statement that gives no name a value and is another
     or uses a moved one. What a comment says moves nothing."""
-    trees = (_parsed(now), _parsed(before))
-    if trees[0] is None or trees[1] is None:
+    sides = (_statements(now), _statements(before))
+    if sides[0] is None or sides[1] is None:
         return None
-    given: list[dict[str, list[str]]] = []
-    uses: list[tuple[set[str], set[str]]] = []
-    for tree in trees:
-        said: dict[str, list[str]] = {"__doc__": [ast.get_docstring(tree, clean=False) or ""]}
-        for at, statement in enumerate(tree.body):
-            if _of_program(statement) or (at == 0 and said["__doc__"][0]):
+    given: list[dict[str, list[Statement]]] = []
+    uses: list[tuple[set[str], Statement]] = []
+    docs: list[str] = []
+    for tree, statements in sides:
+        docs.append(ast.get_docstring(tree, clean=False) or "")
+        said: dict[str, list[Statement]] = {}
+        for at, statement in enumerate(statements):
+            if _of_program(statement.node) or (at == 0 and docs[-1]):
                 continue
-            bound, text = _bound(statement), ast.dump(statement)
-            for name in bound or {""}:
-                said.setdefault(name, []).append(text)
-            uses.append((bound or {""}, {node.id for node in ast.walk(statement) if isinstance(node, ast.Name)}))
+            bound = _bound(statement) or {""}
+            for name in bound:
+                said.setdefault(name, []).append(statement)
+            uses.append((bound, statement))
         given.append(said)
-    moved = {name for name in {*given[0], *given[1]} if given[0].get(name) != given[1].get(name)}
-    while more := {name for bound, used in uses if used & moved or (moved and used & _BY_TEXT) for name in bound} - moved:
+    moved = {name for name in {*given[0], *given[1]} if not _alike(given[0].get(name, []), given[1].get(name, []))}
+    if docs[0] != docs[1]:
+        moved.add("__doc__")
+    more = set(moved)
+    while more:
+        # What a statement says is read of its code only where its text holds the word.
+        more = {name for bound, statement in uses if not bound <= moved and statement.says(more | _BY_TEXT)
+                and {node.id for node in ast.walk(statement.node) if isinstance(node, ast.Name)} & (more | _BY_TEXT)
+                for name in bound} - moved
         moved |= more
     return None if "" in moved else moved
 
 
+def _alike(now: list[Statement], before: list[Statement]) -> bool:
+    """Whether the statements are the same ones but for what they are written like."""
+    return len(now) == len(before) and all(a.text == b.text or _same(a.node, b.node) for a, b in zip(now, before))
+
+
+def _same(one: object, other: object) -> bool:
+    """Whether two trees say the same, their places aside. It ends at the first thing they do not, where `ast.dump` would write
+    out both: the statement most changes move is a selftest of a thousand lines."""
+    todo = [(one, other)]
+    while todo:
+        a, b = todo.pop()
+        if type(a) is not type(b):
+            return False
+        if isinstance(a, ast.AST):
+            todo += [(getattr(a, field, None), getattr(b, field, None)) for field in a._fields]
+        elif isinstance(a, list):
+            if len(a) != len(b):
+                return False
+            todo += zip(a, b)
+        # By their text: 0.0 equals -0.0.
+        elif a is not b and repr(a) != repr(b):
+            return False
+    return True
+
+
 class Said(NamedTuple):
-    """What some statements of a module say of the others: each `import` with the name it gives, each name of each `from`,
-    each name a value or an attribute is read of, and how often each name stands by itself."""
-    imports: tuple[tuple[str, str], ...]
-    froms: tuple[tuple[str, str], ...]
-    attributes: tuple[tuple[str, str], ...]
-    alone: frozenset[str]
+    """What some statements of a module say: each `import` with the name it gives, each name of each `from`, each name an
+    attribute is read of with that attribute, and the names that stand by themselves."""
+    imports: set[tuple[str, str]]
+    froms: set[tuple[str, str]]
+    attributes: set[tuple[str, str]]
+    alone: set[str]
 
 
-@functools.lru_cache(maxsize=None)
-def _said(source: str) -> tuple[Said, Said] | None:
-    """What a module's text says in what it defines, and in what it does as a program alone; None where it does not parse.
-    Read once, for a change of several modules asks it of each."""
-    tree = _parsed(source)
-    if tree is None:
-        return None
-    out: list[Said] = []
-    for program in (False, True):
-        imports: list[tuple[str, str]] = []
-        froms: list[tuple[str, str]] = []
-        attributes: list[tuple[str, str]] = []
-        alone: set[str] = set()
-        of_one: set[int] = set()
-        for node in (node for part in tree.body if _of_program(part) is program for node in ast.walk(part)):
-            if isinstance(node, ast.Import):
-                imports += [(alias.name, alias.asname or alias.name) for alias in node.names]
-            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
-                froms += [(node.module, alias.name) for alias in node.names]
-            # A node is walked before what it holds, so an attribute of a name before the name.
-            elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-                attributes.append((node.value.id, node.attr))
-                of_one.add(id(node.value))
-            elif isinstance(node, ast.Name) and id(node) not in of_one:
-                alone.add(node.id)
-        out.append(Said(tuple(imports), tuple(froms), tuple(attributes), frozenset(alone)))
-    return out[0], out[1]
+def _said(statements: Iterable[Statement]) -> Said:
+    out = Said(set(), set(), set(), set())
+    of_one: set[int] = set()
+    for node in (node for statement in statements for node in ast.walk(statement.node)):
+        if isinstance(node, ast.Import):
+            out.imports.update((alias.name, alias.asname or alias.name) for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            out.froms.update((node.module, alias.name) for alias in node.names)
+        # A node is walked before what it holds, so an attribute of a name before the name.
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            out.attributes.add((node.value.id, node.attr))
+            of_one.add(id(node.value))
+        elif isinstance(node, ast.Name) and id(node) not in of_one:
+            out.alone.add(node.id)
+    return out
 
 
 def names_used(source: str, stem: str) -> tuple[set[str], set[str]] | None:
     """The names of the module `stem` that `source`, which imports it, says: in what it defines, and in what it does as a
     program alone. None where that is not told by them: it hands the module itself on (`getattr`, a value, a star), asks
     where its file is, or names it in no import of its code."""
-    read = _said(source)
+    read = _statements(source)
     if read is None:
         return None
-    names = {name for said in read for module, name in said.imports if module == stem}
-    if any(names & said.alone for said in read):
+    names = {name for module, name in _said(part for part in read[1] if part.says((stem,))).imports if module == stem}
+    # Only what holds the module's name, or one an import gives it, says anything of it.
+    of_it = [part for part in read[1] if part.says({stem, *names})]
+    sides = [_said(part for part in of_it if _of_program(part.node) is program) for program in (False, True)]
+    if any(names & said.alone for said in sides):
         return None
     code, program = ({name for module, name in said.froms if module == stem} | {name for whose, name in said.attributes if whose in names}
-                     for said in read)
+                     for said in sides)
     if not (names or code or program) or any(name == "*" or (name.startswith("__") and name != "__doc__") for name in code | program):
         return None
     return code, program - code
@@ -1478,6 +1522,9 @@ def selftest() -> int:
             ("an entry of a table moves the table", "T['k'] = 1", "T['k'] = 2", {"T", "by_text"}),
             ("a name a function sets is moved with it", "    STATE = 1", "    STATE = 2", {"sets", "STATE", "by_text"}),
             ("a name taken away is moved", "def make():", "def made():", {"make", "made", "by_text"}),
+            ("another way to write a constant moves none", "LIMIT = 3", "LIMIT = (0x3)", set()),
+            ("a constant of another kind moves it", "A, B = 1, 2", "A, B = 1, 2.0", {"A", "B", "by_text"}),
+            ("one more argument moves the function", "def make():", "def make(x=1):", {"make", "by_text"}),
             ("a statement that gives no name a value is told by none", "LIMIT = 3", "LIMIT = 3\nre.purge()", None),
             ("a text that does not parse is told by none", "LIMIT = 3", "LIMIT =", None)):
         got = moved_names(before.replace(old, new), before)
