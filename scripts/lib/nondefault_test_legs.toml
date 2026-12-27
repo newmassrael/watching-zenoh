@@ -2679,10 +2679,12 @@
 # `tests::group::member_keyexprs::`): two members that declare one keyexpr id for two keys each
 # put on, and declare a subscriber on, the key that member declared, and one that leaves takes
 # its keyexprs with it. The group still reads its records where the datagram lies, each under
-# its member's tag, so the module's other tests, a get and its answer among them, run there too.
+# its member's tag, so the module's other tests, a get and its answer among them, run there too,
+# and with `liveliness-get` the gets of the tokens its members hold (`tests::group::alive_now::`).
 "wz-capi-coop:tests::group:::b68839c6" = "wz-capi-coop|hook|tests::group::|"
 "wz-capi-coop:tests::group:::b68839c6 app-transport" = ""
 "wz-capi-coop:tests::group:::b68839c6 group" = ""
+"wz-capi-coop:tests::group:::b68839c6 liveliness-get" = ""
 "wz-capi-coop:tests::group:::b68839c6 multicast-declarations" = ""
 "wz-capi-coop:tests::group:::b68839c6 query" = ""
 "wz-capi-coop:tests::group:::b68839c6 queryable" = ""
@@ -2989,12 +2991,13 @@
 "wz-capi-coop:tests::group_rules:::8eb0dba0 interceptors" = ""
 
 # A group governed by the session's traffic policy, in both directions, with the rate, overwrite
-# and query kinds the rules judge on it.
+# and query kinds the rules judge on it, a get of its members' tokens among them.
 "wz-capi-coop:tests::group_rules:::9822528a" = "wz-capi-coop|hook|tests::group_rules::|"
 "wz-capi-coop:tests::group_rules:::9822528a access-acl-multicast" = ""
 "wz-capi-coop:tests::group_rules:::9822528a access-downsampling" = ""
 "wz-capi-coop:tests::group_rules:::9822528a access-qos-overwrite" = ""
 "wz-capi-coop:tests::group_rules:::9822528a app-transport" = ""
+"wz-capi-coop:tests::group_rules:::9822528a liveliness-get" = ""
 "wz-capi-coop:tests::group_rules:::9822528a query" = ""
 "wz-capi-coop:tests::group_rules:::9822528a queryable" = ""
 
