@@ -5593,6 +5593,8 @@ layer_c0_test_discipline() {
     # (scripts/lib/text_faults.py): read off perf's fault profiles; its readers on synthetic input.
     _runci_leg text_faults.selftest -- python3 scripts/lib/text_faults.py --selftest
     _runci_leg capi_library_build.selftest -- python3 scripts/lib/capi_library_build.py --selftest
+    # The record a release of it is compiled by: which library one is of, and what refuses it.
+    _runci_leg library_profile.selftest -- python3 scripts/lib/library_profile.py --selftest
     _runci_leg capi_library_build.check --after capi_library_build.selftest -- python3 scripts/lib/capi_library_build.py --check
     _runci_leg pinned_library_gate.selftest -- python3 scripts/lib/pinned_library_gate.py --selftest
     _runci_leg pinned_library_gate.lint --after pinned_library_gate.selftest -- python3 scripts/lib/pinned_library_gate.py --lint
