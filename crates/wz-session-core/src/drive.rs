@@ -3585,7 +3585,7 @@ pub(crate) fn lease_deadlines<R: SessionRuntime, T: TimeSource>(
 
 /// R311kx — absolute next keepalive TX deadline (ms): the end of the link's
 /// keepalive tick, `max(established_at, keepalive_tick_at) + keepalive_interval_ms`,
-/// the establishment itself while no tick has ended, or `None` pre-Established. The TX-side wake twin of [`lease_wake_deadline`]:
+/// the establishment itself while no tick of a dialled link has ended, or `None` pre-Established. The TX-side wake twin of [`lease_wake_deadline`]:
 /// the lease deadline watches the PEER's silence, this one watches OURS —
 /// zenoh-pico's keep-alive task wakes every
 /// `_lease / Z_TRANSPORT_LEASE_EXPIRE_FACTOR` and emits when nothing was
@@ -3677,7 +3677,9 @@ pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
     // Under `tick` the first tick ends at the establishment, as zenoh-pico's keep-alive task first
     // turns as the transport starts (`vendor/zenoh-pico/src/net/session.c` @
     // `tasks[_Z_TRANSPORT_TASK_KEEP_ALIVE] = _zp_unicast_keep_alive_task_fn;`), and then after
-    // each interval: its ticks end at 0, i, 2i. Under `after-last-send` the first due is an
+    // each interval: its ticks end at 0, i, 2i. A link this node accepted has none that ends at the
+    // establishment: its answer to the OPEN began its first tick (`begin_tick_at_open_answer`),
+    // which ends at i. Under `after-last-send` the first due is an
     // interval after the establishment, as zenoh's tracker first sleeps a whole one
     // (`io/zenoh-transport/src/unicast/universal/link.rs` @
     // `tokio::time::sleep_until((latest_reset + timeout).into()).await;`).

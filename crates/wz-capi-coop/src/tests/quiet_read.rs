@@ -753,9 +753,8 @@ fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
 
 /// No quiet wait of `ends` ([`quiet_ends`]) was spent on a link's due word only to read it, and
 /// none was bounded at nothing: a word to be read anew is read where it lies (`LinkRecord::due_ms`)
-/// as the wait is bounded (`DirectFace::held_word_due_us`); the deadlines a link's establishment moved,
-/// its opening keep-alive tick ending at it, are served in the walk that took the establishing
-/// unit; and a pass whose rows brought the second face up binds its read anew where they end it,
+/// as the wait is bounded (`DirectFace::held_word_due_us`); the deadlines a link's establishment
+/// moved are served in the walk that took the establishing unit; and a pass whose rows brought the second face up binds its read anew where they end it,
 /// so no step after a wait finds a word to be read anew and no wait is a poll. Turned red by a
 /// wait that leaves an unread word to the pass after it, by an establishing walk that leaves its
 /// deadlines to the face's wait, which finds them reached, and by any other wait bounded at
