@@ -160,9 +160,11 @@ typedef uint8_t zext_e2e_has_t;
  * under its lock. The time base and the closure run inside that lock on the
  * thread that polls, so neither may call a function of its own supervisor.
  * @arm(multi-threaded)
- * One such call is answered: zext_stream_supervisor_stop_task while the
- * library's task runs, refused with ZEXT_ERR_GENERIC on whichever thread
- * polls: that thread cannot wait for the task's end, and Z_OK says it ended.
+ * Two such calls are answered, and wait for nothing on whichever thread polls:
+ * zext_stream_supervisor_stop_task, refused with ZEXT_ERR_GENERIC while the
+ * library's task runs, as Z_OK from it says the task has ended; and
+ * zext_stream_supervisor_start_task, refused with ZEXT_ERR_GENERIC while
+ * another thread starts or stops the task.
  * @arm-end
  * @arm(single-threaded)
  * A call of a session's functions on another thread meanwhile is a second call
@@ -299,8 +301,8 @@ zext_stream_supervisor_get_notify(const zext_loaned_stream_supervisor_t *this_);
  * dropped supervisor; Z_EINVAL for a period of 0 or a task already
  * running; ZEXT_ERR_GENERIC when the host gave no thread. Z_OK from the stop
  * says the task has ended, to each thread that stops it, however many do at
- * once, and also when none runs; it is refused with ZEXT_ERR_GENERIC, stopping
- * nothing, from the callback and the time base while the task runs (THREADS). */
+ * once, and also when none runs. What each answers from the callback and the
+ * time base is at THREADS; a refusal starts and stops nothing. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_stream_supervisor_start_task(const zext_loaned_stream_supervisor_t *this_,
                                   uint32_t period_ms);

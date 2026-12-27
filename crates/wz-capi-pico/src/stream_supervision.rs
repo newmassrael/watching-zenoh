@@ -39,8 +39,8 @@
 //! One supervisor may be called from several threads: each door runs under its lock. The time
 //! base and the loss closure run inside that lock, on the thread that polls (the task's, when one
 //! runs), so neither may call a door of its own supervisor, but for
-//! `zext_stream_supervisor_stop_task`, which is refused there while the task runs; the payload a
-//! loss hands back is valid only during the call.
+//! `zext_stream_supervisor_start_task` and `zext_stream_supervisor_stop_task`, which wait for
+//! nothing there (`task_slot`); the payload a loss hands back is valid only during the call.
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -769,8 +769,9 @@ pub unsafe extern "C" fn zext_stream_supervisor_get_notify(
 /// `zext_stream_supervisor_stop_task` or the drop.
 ///
 /// Returns `Z_ERR_NULL` for a null supervisor or the gravestone; `Z_EINVAL` for a period of 0
-/// or when a task already polls this supervisor; `Z_ERR_GENERIC` when the host gave no thread;
-/// `Z_OK` otherwise.
+/// or when a task already polls this supervisor; `Z_ERR_GENERIC` when the host gave no thread, or
+/// from the callback or the time base while another thread starts or stops the task, which is not
+/// waited for there; `Z_OK` otherwise.
 ///
 /// # Safety
 /// `this_` is null or a loaned supervisor.
@@ -787,7 +788,9 @@ pub unsafe extern "C" fn zext_stream_supervisor_start_task(
         if period_ms == 0 {
             return Z_EINVAL;
         }
-        let mut task = locked(&handle.task);
+        let Some(mut task) = task_slot(handle) else {
+            return Z_ERR_GENERIC;
+        };
         if task.is_some() {
             return Z_EINVAL;
         }
@@ -832,19 +835,28 @@ pub unsafe extern "C" fn zext_stream_supervisor_stop_task(
     })
 }
 
+/// The task's slot of `handle`, which a stop holds until the task has ended. `None` inside the time
+/// base or the closure while another thread holds it: that thread may wait for a task which is this
+/// thread or waits for it, so nothing is waited for there.
+#[cfg(feature = "multi-thread")]
+fn task_slot(handle: &Handle) -> Option<ThreadsMutexGuard<'_, Option<Task>>> {
+    if handle.state.held_here() {
+        handle.task.try_lock()
+    } else {
+        Some(locked(&handle.task))
+    }
+}
+
 /// Stop and join the task of `handle`, when one runs. The task's slot is held until the task has
 /// ended, so a second thread's stop waits there for the same end, and its release is the wake.
 #[cfg(feature = "multi-thread")]
 fn stop_task(handle: &Handle) -> ZResult {
-    if handle.state.held_here() {
-        // Inside the time base or the closure, where the task may be this thread or wait for it, so
-        // nothing is waited for here: a slot another thread holds is a task it starts or stops.
-        return match handle.task.try_lock() {
-            Some(slot) if slot.is_none() => Z_OK,
-            _ => Z_ERR_GENERIC,
-        };
+    let Some(mut slot) = task_slot(handle) else {
+        return Z_ERR_GENERIC;
+    };
+    if slot.is_some() && handle.state.held_here() {
+        return Z_ERR_GENERIC;
     }
-    let mut slot = locked(&handle.task);
     if let Some(task) = slot.take() {
         let (stopped, wake) = &*task.stop;
         *locked(stopped) = true;

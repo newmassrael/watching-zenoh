@@ -73,10 +73,12 @@ struct Seen {
 #[derive(Default)]
 struct Losses {
     seen: Mutex<Vec<Seen>>,
-    /// The supervisor whose task the closure asks to stop, once two periods of the task have passed in
-    /// it, and what it was answered (`Z_OK` while it asked for none).
+    /// The supervisor whose task the closure asks to stop, or to start, once two periods of the task
+    /// have passed in it, and what it was answered (`Z_OK` while it asked for nothing).
     #[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
     stops: AtomicPtr<zext_loaned_stream_supervisor_t>,
+    #[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
+    starts: AtomicPtr<zext_loaned_stream_supervisor_t>,
     #[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
     answered: AtomicI8,
 }
@@ -96,10 +98,15 @@ unsafe extern "C" fn on_loss(loss: *const LossEvent, context: *mut c_void) {
         .then(|| std::slice::from_raw_parts(loss.value, loss.value_len).to_vec());
     #[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
     {
-        let supervisor = losses.stops.load(Ordering::SeqCst);
-        if !supervisor.is_null() {
+        let stops = losses.stops.load(Ordering::SeqCst);
+        let starts = losses.starts.load(Ordering::SeqCst);
+        if !stops.is_null() || !starts.is_null() {
             wz_host_sync::sleep_ms(u64::from(2 * TASK_PERIOD_MS));
-            let answer = zext_stream_supervisor_stop_task(supervisor);
+            let answer = if starts.is_null() {
+                zext_stream_supervisor_stop_task(stops)
+            } else {
+                zext_stream_supervisor_start_task(starts, TASK_PERIOD_MS)
+            };
             losses.answered.store(answer, Ordering::SeqCst);
         }
     }
@@ -532,9 +539,31 @@ fn two_stops_at_once_both_return_after_the_task_has_ended() {
 #[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
 #[test]
 fn a_closure_that_asks_while_the_task_is_being_stopped_is_refused() {
-    in_every_schedule(closure_of_the_task_asks_while_it_is_being_stopped);
-    in_every_schedule(closure_of_a_poll_asks_while_the_task_is_being_stopped);
+    in_every_schedule(|| {
+        closure_of_the_task_asks_while_it_is_being_stopped(|losses| &losses.stops)
+    });
+    in_every_schedule(|| {
+        closure_of_a_poll_asks_while_the_task_is_being_stopped(|losses| &losses.stops)
+    });
 }
+
+/// As [`a_closure_that_asks_while_the_task_is_being_stopped_is_refused`], the closure asking for the
+/// task's start, which another thread's stop keeps from it until the task has ended. Turned red by a
+/// start that waits in the closure for that stop, which the model reports as a deadlock.
+#[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
+#[test]
+fn a_closure_that_starts_the_task_while_it_is_being_stopped_is_refused() {
+    in_every_schedule(|| {
+        closure_of_the_task_asks_while_it_is_being_stopped(|losses| &losses.starts)
+    });
+    in_every_schedule(|| {
+        closure_of_a_poll_asks_while_the_task_is_being_stopped(|losses| &losses.starts)
+    });
+}
+
+/// The door the closure asks at, of the two [`Losses`] names.
+#[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
+type Asks = fn(&Losses) -> &AtomicPtr<zext_loaned_stream_supervisor_t>;
 
 /// Run `scenario` under the schedules of its threads the model checker's search reaches.
 #[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
@@ -715,16 +744,16 @@ fn two_threads_stop_the_task() {
     drop_supervisor(&mut owned);
 }
 
-/// A run of [`a_closure_that_asks_while_the_task_is_being_stopped_is_refused`], the closure on the
-/// task.
+/// A closure asks at the door `asks` names while another thread stops the task, the closure on the
+/// task: it is refused, and that thread told `Z_OK` once the task has ended.
 #[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
-fn closure_of_the_task_asks_while_it_is_being_stopped() {
+fn closure_of_the_task_asks_while_it_is_being_stopped(asks: Asks) {
     let mut storage = storage();
     let clock = ModelClock::at(0);
     let losses = Losses::default();
     let mut owned = overdue_with_a_task(&mut storage, &clock, &losses);
     let this = unsafe { zext_stream_supervisor_loan_mut(&mut owned) };
-    losses.stops.store(this, Ordering::SeqCst);
+    asks(&losses).store(this, Ordering::SeqCst);
     sleep_into_the_closure();
     assert_eq!(unsafe { zext_stream_supervisor_stop_task(this) }, Z_OK);
     assert_eq!(losses.take().len(), 1, "the stop waited for the closure");
@@ -732,18 +761,16 @@ fn closure_of_the_task_asks_while_it_is_being_stopped() {
     drop_supervisor(&mut owned);
 }
 
-/// A run of [`a_closure_that_asks_while_the_task_is_being_stopped_is_refused`], the closure on the
-/// program's poll, at which the task waits.
+/// As [`closure_of_the_task_asks_while_it_is_being_stopped`], the closure on the program's poll, at
+/// which the task waits.
 #[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
-fn closure_of_a_poll_asks_while_the_task_is_being_stopped() {
+fn closure_of_a_poll_asks_while_the_task_is_being_stopped(asks: Asks) {
     let mut storage = storage();
     let clock = ModelClock::at(0);
     let losses = Losses::default();
     let mut owned = overdue_with_a_task(&mut storage, &clock, &losses);
     let this = AtomicPtr::new(unsafe { zext_stream_supervisor_loan_mut(&mut owned) });
-    losses
-        .stops
-        .store(this.load(Ordering::SeqCst), Ordering::SeqCst);
+    asks(&losses).store(this.load(Ordering::SeqCst), Ordering::SeqCst);
     let stopped = wz_host_sync::model::scope(|scope| {
         let other = scope.spawn(|| {
             sleep_into_the_closure();

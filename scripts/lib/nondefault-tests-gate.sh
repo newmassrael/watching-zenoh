@@ -286,6 +286,8 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|files::stream_supervision_doors::a_closure_that_asks_while_the_task_is_being_stopped_is_refused|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|files::stream_supervision_doors::a_closure_that_starts_the_task_while_it_is_being_stopped_is_refused|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|files::stream_supervision_doors::two_stops_at_once_both_return_after_the_task_has_ended|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|files::app_transport_doors::two_sessions_joined_by_the_programs_transport_carry_a_put_a_sequence_and_a_query|\
