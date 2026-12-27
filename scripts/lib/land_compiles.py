@@ -34,9 +34,10 @@ feature a host holds at once (`WIDE`, `wide_of`), once what it is made of moved,
 So is the library of the engine under that interface, twice and no more often either (`ENGINE`, `engine_of`): with its unit
 tests, and as one thread steps it. Its default features take no link in and run several threads, so neither the tests of a
 session that listens nor what one thread's sends do is compiled before a landing: on 2026-12-26 one landing broke each. A build
-of every feature is no third way to say it, since a feature that is on takes away what stands where it is off. Asked for of
-every landing that moves the engine they would take some 290 core-minutes of a day by themselves (219 core-seconds for the two,
-79 such landings on 2026-12-26), past the 240 all the builds a landing waits for are given, so none waits for them.
+of every feature is no third way to say it, since a feature that is on takes away what stands where it is off. Asked for
+before each landing they would take some 440 core-minutes of a day by themselves (183 core-seconds for the two, of 80 candidates
+that changed the engine and 64 of their items judged alone in the day to 2026-12-27), past the 240 all the builds a landing waits
+for are given, so none waits for them.
 
 And so is the library of the session core with every feature off (`BARE`, `bare_of`), at every turn since what it is made of
 moved. An item whose uses each stand under a feature, and which stands under none, is used by nobody there and is an
