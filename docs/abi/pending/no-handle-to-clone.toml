@@ -1,0 +1,8 @@
+summary = '''
+z_query_clone answers Z_EINVAL (-75) for a loan of no query; it answered 0 and held none.
+z_cancellation_token_clone answers Z_EINVAL (-75) for a loan of no token, as
+z_cancellation_token_cancel does; it answered Z_ERR_NULL (-127), which is left for a NULL.
+'''
+change = "meaning"
+reason = '''the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: a program that keeps a query or a token learns from the code that it holds one, and a loan of none is told apart from a NULL.'''
+approved_by = "the owner, 2026-12-26"
