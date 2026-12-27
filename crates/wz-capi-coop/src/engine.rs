@@ -24766,9 +24766,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Have the session's read task read that its run is over, which its caller counted, or that
     /// the session is closed.
     #[cfg(feature = "threads")]
-    // Out of line where a close that keeps its session closing tells it too.
-    #[cfg_attr(feature = "held-close", inline(never))]
-    #[cfg_attr(not(feature = "held-close"), inline(always))]
+    // Out of line: a stop tells it, and so does a close that waits for no task.
+    #[inline(never)]
     fn tell_run_over(&self) {
         // A task still waiting for the reader's seat gives the wait up.
         seat::tell_waiting(&self.seat, self);
