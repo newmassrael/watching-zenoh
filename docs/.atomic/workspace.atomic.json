@@ -11361,6 +11361,27 @@
         "a peer's put whose one link was lost in its wait is answered as failed, where zenoh-pico's peer answers it by none of its writes: a cell of the differential is owed",
         "the Windows wait is to be type-checked and run on a Windows machine"
       ]
+    },
+    "Round 8322": {
+      "decision_summary": "A close tries each send place before it waits for one, and times that wait by the session's clock or by the waits themselves where that clock stands still",
+      "changes_bullets": [
+        "A session's close made the due of its wait for the threads that hold its send places before it tried a place, off the host's monotonic clock. A session on a clock its program gives read the host's at every close, with no holder beside it.",
+        "The due is made at the first place found held. It is one for every row, as before, and a close that may wait for none still waits for none. The time gone is the longer of what the session's clock says and what the waits came to, as a session's read-out of its peers counts it: a program that moves its clock ends the wait by it, and one whose clock stands still in its own close is not left waiting for good.",
+        "The thread that sends keep-alives beside the read no longer reads the host's clock as it starts for a session on a program's.",
+        "The model of the host's threads counts how often a run reads the host's monotonic clock."
+      ],
+      "verification_bullets": [
+        "A test in the model opens a session on a given clock over a simulated link and closes it, under every schedule searched, with no read of the host's clock; on the code before it the close read it three times.",
+        "A second holds a send place past the close: the session's clock ends the wait in less than half the host's time, where it took the whole of it before, and with that clock standing the waits themselves end it.",
+        "A third holds two rows' places, which take one wait.",
+        "The compiler passes on the form these tests run in."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
