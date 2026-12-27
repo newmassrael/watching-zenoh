@@ -633,17 +633,23 @@ pub(crate) fn states_material(cfg: &crate::config::ConfigState) -> bool {
     Keys::stating(cfg).is_some()
 }
 
-/// The material of a link no key states: what [`resolve`] reads of a session and a locator that
-/// state none of the twelve. The dial checks the server's name, as pico's does unless told not to.
+/// The material of a session whose links state no key: what [`resolve`] reads of a session and of
+/// locators that state none of the twelve, under the session's policy for a file of no root. The
+/// dial checks the server's name, as pico's does unless told not to.
 #[cfg(any(
     feature = "transport-link-tls",
     feature = "transport-link-quic",
     feature = "tls-mbedtls"
 ))]
-pub(crate) fn unstated() -> wz_platform::tls_material::CapiTlsConfig {
-    wz_platform::tls_material::CapiTlsConfig {
-        verify_name_on_connect: true,
-        ..Default::default()
+#[inline(always)]
+pub(crate) fn unstated(refuse_empty_roots: bool) -> wz_platform::tls_material::SessionTls {
+    wz_platform::tls_material::SessionTls {
+        session: wz_platform::tls_material::CapiTlsConfig {
+            verify_name_on_connect: true,
+            refuse_empty_roots,
+            ..Default::default()
+        },
+        endpoints: Vec::new(),
     }
 }
 
@@ -870,7 +876,7 @@ mod tests {
         let open = crate::session::open_config(cfg).expect("a mode pico reads");
         let mut read = crate::session::ReadEndpoints::unread();
         read.fill(&open, false);
-        let mut tls = unstated().into();
+        let mut tls = unstated(false);
         resolve_session_tls(cfg, &open, &read, &mut tls).map(|()| tls)
     }
 

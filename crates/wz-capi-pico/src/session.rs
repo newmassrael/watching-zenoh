@@ -1946,13 +1946,7 @@ impl<'r, 'cfg> OpenReading<'r, 'cfg> {
                 feature = "transport-link-tls",
                 feature = "transport-link-quic"
             ))]
-            tls: SessionTls {
-                session: wz_platform::tls_material::CapiTlsConfig {
-                    refuse_empty_roots: policy.tls_empty_roots_refused(),
-                    ..crate::tls_config::unstated()
-                },
-                endpoints: Vec::new(),
-            },
+            tls: crate::tls_config::unstated(policy.tls_empty_roots_refused()),
             policy,
             #[cfg(any(
                 feature = "key-wire-forms",
