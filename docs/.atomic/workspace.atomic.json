@@ -10214,6 +10214,22 @@
         "A step that parts a put's take from its legs writes what the take leaves into one place its caller lends",
         "A step that lowers the stack is handed in with frames read off the built images"
       ]
+    },
+    "Round 8268": {
+      "decision_summary": "A test of the pico open compiles again in a build with a program's transport and one listener. The step that prepared the engine under no assembly's frame hands the open's policy by value, and one test, compiled only with app-transport on and listen-set off, still lent it. Every test build of that form failed to compile. The step was checked in two forms, both with listen-set on. No product code changes.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/session.rs: the test a_second_listener_is_asked_about_and_refused gives the open its policy by value"
+      ],
+      "verification_bullets": [
+        "cargo check of wz-capi-pico with app-transport, tests included, on main with this commit alone: exit 0",
+        "the session tests with app-transport, link-settings and transport-link-tls, run with this commit on another branch: 130 passed, 3 ignored"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
