@@ -1622,6 +1622,12 @@ open-debt register until then.
 | the report of a loop that stands in one step | `crates/wz-runtime-tokio/src/liveness.rs` | `debt-coop-engine-reports-no-stalled-loop` |
 | a change of the access rules and the downsampling while a router runs | `config-mutate-runtime`, a write under the node's `config/` space | `debt-coop-engine-changes-no-rule-while-it-runs` |
 
+A sixth went with no run that asked for it, and the answer above does not name it: a change of the users
+a node admits by name and password while it runs. The tokio engine kept one table for all of a node's
+sessions, and a handshake read it as it stood then (`extauth_usrpwd_store.rs`, deleted); no
+configuration key and no command reached it. The cooperative engine holds its table by value from the
+open on, so a node there takes a changed table by opening again. Not built yet.
+
 ## 4. Interlocks: rows of other lanes that close by deletion
 
 | lane, row | the work left there | closes at |
