@@ -482,13 +482,19 @@ fn a_timed_wait_for_room_reports_the_time_it_took() {
 #[test]
 fn a_wait_to_write_tells_the_peers_input_and_its_end() {
     let (near, mut far) = pair();
-    let nothing = |input| near.wait_to_write(0, input).0 == WriteWake::Spent;
-    filled(&near, || nothing(true));
+    // The stacks may move bytes on after a refused write, and make the room they make first.
+    let wakes = |timeout_us, input, woke| {
+        until("a wait to write that ends so", || {
+            filled(&near, || true);
+            near.wait_to_write(timeout_us, input).0 == woke
+        });
+    };
+    wakes(0, true, WriteWake::Spent);
     far.write_all(b"word").expect("the peer sends");
-    assert_eq!(near.wait_to_write(LONG_US, true).0, WriteWake::Input);
-    assert!(nothing(false), "input is not asked for");
+    wakes(LONG_US, true, WriteWake::Input);
+    wakes(0, false, WriteWake::Spent);
     far.shutdown(Shutdown::Write).expect("the peer ends");
-    assert_eq!(near.wait_to_write(LONG_US, false).0, WriteWake::PeerLeft);
+    wakes(LONG_US, false, WriteWake::PeerLeft);
 }
 
 /// A link its stack set to be waited on by its owner, over a TCP stream, names that
