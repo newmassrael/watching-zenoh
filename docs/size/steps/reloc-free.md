@@ -1454,7 +1454,7 @@ three calls are about as deep as each other, the build's 1,056, the prepare's 83
 `state_input`'s 736. The two steps take 607 off the second session's prepare in the plain cell and
 1,746 under the profile (M).
 
-#### 7.3.11 The steps the open's cells still need of the config's side (OD-7 to OD-22, SF1, SF2a, SF2b, SF5, RP-1, TL)
+#### 7.3.11 The steps the open's cells still need of the config's side (OD-7 to OD-22, OD-25, SF1, SF2a, SF2b, SF5, RP-1)
 
 Estimates of the function table of `65c63f53d6f`, a second session's prepare in one thread, the
 plain cell and the profile. A line is a code line of 64 B an open touches, and counts only where
@@ -1591,7 +1591,7 @@ the whole line is gone.
   and followed by a bookkeeping that had none to do. The face's row now takes its own turn at its
   own instant, and the ledger falls due by the gets alone. A turn that spent its burst moves no
   link's count. About 130 to 300 data lines of a second session that settles (E, not measured).
-- **TL, no TLS channel that no link takes.** An open over the program's transport made the secure
+- **OD-25, no TLS channel that no link takes.** An open over the program's transport made the secure
   channel of the host's links as any open does and let go of it unused. Where every link rides the
   program's transport and the config states no certificate and no key, none is made now, and the
   links' parts say so; material a config does state is judged as before, with the same refusal.
