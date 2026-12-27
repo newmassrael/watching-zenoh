@@ -22594,7 +22594,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // query one to the session's own queryables, when it admits the session, the build has
             // them and the session's `local-queryable` policy is on (zenoh-pico's default build asks
             // none, `Z_FEATURE_LOCAL_QUERYABLE` 0), and one to each group that asks queries. A snapshot asks
-            // every face whose link carries it, and the session's tables for the others. A get that reaches nobody, because its
+            // every face whose link carries it, the session's tables for the others, and each group
+            // that asks liveliness. A get that reaches nobody, because its
             // destination admits neither or because no link is up, is over at once. Each leg is issued
             // under the session's lock and no lock is held between two of them.
             //
@@ -22701,9 +22702,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut answers_itself = false;
             #[cfg(wz_own_snapshot)]
             let mut own_first = false;
-            // Whether groups are asked after the links: a query's of the peers, in a session that joined
-            // one, unless it is limited to a set that names no group's slot, or addressed to one node
-            // with no fallback to the groups that hold it. The get is then held standing by a leg of the
+            // Whether groups are asked after the links: a query's of the peers and a snapshot's, in a
+            // session that joined one, unless it is limited to a set that names no group's slot, or
+            // addressed to one node with no fallback to the groups that hold it. The get is then held standing by a leg of the
             // issue's own (`registry::ISSUE_PLACE`) until the groups were asked, so a link's answer that
             // comes before them does not end it.
             #[cfg(feature = "group")]
@@ -22883,11 +22884,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         let _ = reached.owe(at, leg);
                     }
                 }
-                // Whether a group is asked beside the links, unless one link's peer is the one asked.
+                // Whether a group is asked beside the links, unless one link's peer is the one asked. A
+                // snapshot of one node's tokens is asked of its link alone.
                 #[cfg(feature = "group")]
                 let beside = remote
-                    && query.is_some()
-                    && (!reach.addresses_a_node() || reach.fallback_node().is_some())
+                    && (!reach.addresses_a_node()
+                        || (query.is_some() && reach.fallback_node().is_some()))
                     && link_sets::may_reach_a_group(links)
                     && groups_of(&core.faces).placed().next().is_some();
                 // A query is asked of the faces its target names (`narrow_to_target`): one that states
@@ -23364,7 +23366,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // The group's members are counted here, once, in the hold that writes the query to them: the
                 // leg owes the members it is written to, one that joined since the get began among them.
                 #[cfg(feature = "group")]
-                if let (Some((at, _)), Some(query), Some(request)) = (row, query, request) {
+                if let Some((at, _)) = row {
                     let reached = core
                         .groups_reached(reach)
                         .is_none_or(|reached| reached.contains(at));
@@ -23376,8 +23378,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // every member's.
                     let only = reach.answers_only_of();
                     // A group that holds no member reaches nobody, as zenoh-pico's get with no peer does.
-                    let finals = group.map_or(0, |group| {
-                        group.finals_of(query, remote, reach.fallback_node(), only.is_some())
+                    let finals = group.map_or(0, |group| match query {
+                        Some(query) => {
+                            group.finals_of(query, remote, reach.fallback_node(), only.is_some())
+                        }
+                        #[cfg(feature = "liveliness-get")]
+                        None => group.token_finals(),
+                        #[cfg(not(feature = "liveliness-get"))]
+                        None => 0,
                     });
                     if finals > 0 {
                         let rows = tables_mut(&mut core.app);
@@ -23405,18 +23413,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             && group
                                 .zip(place.as_mut().and_then(|place| place.tx()))
                                 .is_some_and(|(group, tx)| {
-                                    group.ask(
-                                        tx,
-                                        wz_session_core::wire_id::RequestNames::on_group(
-                                            self.zid.as_slice(),
-                                        )
-                                        .turned(wz_session_core::session_tables::request_of(get)),
-                                        keyexpr,
-                                        sent,
-                                        request,
-                                        #[cfg(feature = "transport-shm")]
-                                        shm,
+                                    let id = wz_session_core::wire_id::RequestNames::on_group(
+                                        self.zid.as_slice(),
                                     )
+                                    .turned(send.rid.get());
+                                    match request {
+                                        Some(request) => group.ask(
+                                            tx,
+                                            id,
+                                            keyexpr,
+                                            sent,
+                                            request,
+                                            #[cfg(feature = "transport-shm")]
+                                            shm,
+                                        ),
+                                        #[cfg(feature = "liveliness-get")]
+                                        None => group.ask_tokens(tx, id, keyexpr, sent),
+                                        #[cfg(not(feature = "liveliness-get"))]
+                                        None => false,
+                                    }
                                 });
                         // A group whose leg was owed is reported with its write.
                         #[cfg(feature = "link-report")]

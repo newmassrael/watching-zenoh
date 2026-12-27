@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A liveliness get asks the members of a group
+
+A session that had joined a group and held no link asked nobody when it was asked which tokens are alive, and its get ended with none. zenoh-pico's members answer such a get: the asker sends the Interest over whatever transport the session has (vendor/zenoh-pico/src/net/liveliness.c @ `z_result_t _z_liveliness_query(`), and each member that hears it sends its tokens and then a DeclareFinal (vendor/zenoh-pico/src/session/interest.c @ `_Z_SET_IF_OK(ret, _z_interest_send_declare_final(zn, id, NULL));`). The Interest now goes to each group the session joined as zenoh-pico joins one, and the get ends when each member that owes a DeclareFinal sent it, or at its timeout.
+
+Every session drew the ids of its Interests alike and a group hands each member the answers to every other's, which name nothing but that id. A member's answer to another's Interest could therefore end or fill this session's own. An Interest asked of a group is named by an id of the session's own, as a get's Request is since the round before, and a snapshot asked of links alone takes no group's answer.
+'''
+changes = '''
+- crates/wz-capi-coop: a liveliness get is asked of each group joined as zenoh-pico joins one, and waits for the DeclareFinal of each member heard there
+- The Interest carries an id turned by the session's zid on a group, and what answers it is read back before any look at the gets' rows
+- A snapshot asked of a link reads who sent an answer before it reads the id, so a member's answer to another's Interest is not taken for it
+- A group joined as zenoh joins one is not asked, and neither is one whose rules deny the key
+'''
+verification = '''
+- On 248c1e50a55: the two legs the change widens, cargo test -p wz-capi-coop --lib, tests::group:: with app-transport, group, liveliness-get, multicast-declarations, query and queryable, 133 ran, none failed; tests::group_rules:: with the access rules, liveliness-get, query and queryable, 11 ran, none failed
+- On 1896e2a6473, whose sources 248c1e50a55 holds unchanged: the named tests of the area, cargo test -p wz-capi-coop --lib, all features, 557 ran, none failed; a build without the default features and with group, listen and liveliness-get, 48 ran, none failed; cargo test -p wz-capi-port --lib group, 4 ran, none failed; cargo test -p wz-session-core --lib wire_id:: with tx-lend-only, 11 ran, none failed
+- On 1896e2a6473: clippy --all-targets with warnings denied, exit 0: wz-capi-coop with all features and in the build without the default features; wz-session-core, wz-capi-port and wz-capi-pico in their default forms
+- Red before the change: the five new tests on the sources without the fix, all features, 5 ran, 0 passed, 5 failed (one snapshot leg of two, group.rs and group_rules.rs asked nobody where one leg was due)
+- On 248c1e50a55: the static gates and the landing preflight, exit 0
+- Not run: the image size of 248c1e50a55; the whole suites
+'''
+carry = '''
+- A liveliness get addressed to one node asks no group
+- In the router's role the members' subscribers are kept and not their tokens, so a group is asked there too
+'''
