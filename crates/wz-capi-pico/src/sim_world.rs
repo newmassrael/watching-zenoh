@@ -1315,11 +1315,15 @@ impl World {
     /// Whether the world rests: no transport but those of the opens under way owes anything, and
     /// no session the turns step holds input its next step takes at once or owes its link's stack
     /// a write (`Session::owes_write`): the program not taking bytes now is no rest of the
-    /// world, as the next pass tells it writable. What an opening
+    /// world, as the next pass tells it writable, also to a link that keeps nothing to write and
+    /// drops what it finds no room for. What an opening
     /// session's transport holds is its open's to read, which no turn reaches.
     fn rests(&self) -> bool {
         let (count, opening, stepped) = {
             let state = self.state();
+            if !state.blocked.is_empty() {
+                return false;
+            }
             (
                 state.transports.len(),
                 state.opening.clone(),
