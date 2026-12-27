@@ -882,6 +882,18 @@ fn every_constant_the_view_states_is_the_core_s() {
         core_ext::ZEXT_INTERFACE_MINOR
     );
     assert_eq!(
+        [
+            view_ext::ZEXT_AFTER_ANSWER_OVER,
+            view_ext::ZEXT_AFTER_ANSWER_ROOM,
+            view_ext::ZEXT_AFTER_ANSWER_OVER_SHORT,
+        ],
+        [
+            core_ext::ZEXT_AFTER_ANSWER_OVER,
+            core_ext::ZEXT_AFTER_ANSWER_ROOM,
+            core_ext::ZEXT_AFTER_ANSWER_OVER_SHORT,
+        ]
+    );
+    assert_eq!(
         view_ext::ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE,
         core_ext::ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE
     );
