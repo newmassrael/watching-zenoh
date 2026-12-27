@@ -6828,6 +6828,46 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8106": {
+      "decision_summary": "A chain of fragments its link put down before the first of them left was counted as cut from its beginning, so the message sent again went out behind a number left out and a first fragment that carries nothing. Nothing was lost, but a fragment and a number were spent, and a peer whose pool had no buffer refused the one message twice. A channel is counted as cut once a fragment of its chain left; a chain none of which left owes its peer nothing. Until the empty first fragment was sent to every peer whatever level it announces, only a peer that reads no marker saw it.",
+      "changes_bullets": [
+        "send_place.rs: the mark of a cut chain is set once a fragment of the chain left (chain_from) and no longer at the chain's beginning (chain)",
+        "send_place.rs tests: a_chain_none_of_which_left_owes_its_peer_nothing, for a chain its link puts down and for one whose first fragment is given up"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-session-core --lib send_place, with tx-fragment-credit (features of the run leg) and in the form of codec-push,link-loss-detail,link-settings,session-unicast,transport-fragmentation",
+        "cargo test -p wz-capi-coop --lib tests::face_rejoin:: in the one-thread form, red before (seed 0x5eed0001, Lost after 0 fragments) and green after",
+        "cargo test -p wz-capi-coop --lib tests::face_routers:: with reassembly-router, red before ((2, 1) for (1, 1)) and green after"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8107": {
+      "decision_summary": "A table of a peer's declarations that holds more rows than a walk is cheap over still hangs them in a digital search tree, but a hung row now names the row above it, so one body walks a list and a tree, and one body adds a row to either. A row is let go of by moving the last row hung below it into its place, so no other row's place changes and the bodies that rebuilt links are gone. The first form of the tree had grown three images by about 4 KB each.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/row_pool.rs: unhang, hang, bind_hung, seek, last_under, row_before and take_row are deleted; walk_on, add_row and detach serve a list and a tree",
+        "crates/wz-session-core/src/slot_map.rs: take_shared and give_shared are deleted; take and release count the shared rows",
+        "crates/wz-session-core/src/peer_tables.rs: a session's directory names four pools where it named seven slots; shares_the_pool_before and shared_at are deleted",
+        "crates/wz-session-core/src/session_tables.rs: the chain through the liveliness snapshots is deleted; an answer reads the row named last, then walks the gets"
+      ],
+      "verification_bullets": [
+        "on 9f1465bab03: cargo test -p wz-capi-coop --lib --features advanced,ticker,query,queryable,liveliness,push,read-team,listen -- arena snapshot get held_memory placed declar alias token: 404 passed, 8 ignored",
+        "on 91e87a46223, before main was merged: cargo test -p wz-session-core --lib --all-features -- row_pool slot_map peer_tables session_tables id_map remote limit slot_observer liveliness_get bounded: 1048 passed, 1 failed, the test of the default gets that main has repaired since",
+        "the static gates and the landing preflight pass on 9f1465bab03",
+        "not measured when this was written: clippy, the size of the four images, that core run again on the merged tip"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a table hung in a tree is walked in the tree's order and not in the order its rows came",
+        "an answer to a snapshot that is not the one answered last walks the gets of the session once"
+      ]
     }
   },
   "inventory_entries": {
