@@ -7,6 +7,8 @@
 //! (`Session::let_goes_written`). Each test runs in the simulated world (`tests::sim`): what the
 //! session read is the script's, and no clock or thread of the host is waited on.
 
+#[cfg(feature = "push")]
+use wz_capi_port::FilteredPut;
 use wz_capi_port::{FilterId, FilterPlane, WireKey};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
@@ -72,11 +74,12 @@ fn a_let_go_asked_to_publish_writes_again() {
 
 /// A subscriber declared before the session's links come up, while no write filter stands, moves
 /// neither what the verdicts are read off nor the session's own due: the let-go of its declaration
-/// writes neither. A filter declared after it moves the verdicts' alone, whose let-go writes them
-/// once and reads no due, and so does a write of the faces' tables. The CONTROL is a matching
+/// writes neither. Nor does a filter declared after it, which is judged for the first that asks. A
+/// write of the faces' tables moves the verdicts' alone, whose let-go writes them once and reads no
+/// due. The CONTROL is a matching
 /// listener left owed its telling, which is the session's due and no part of the verdicts. Turned
 /// red by a declaration no filter is judged by that writes the verdicts
-/// (`SessionTables::count_declared`), by a let-go that writes the due where the verdicts alone moved
+/// (`SessionTables::count_declared`) or by a filter's own, by a let-go that writes the due where the verdicts alone moved
 /// (`CoreGuard::letting_go`), or by a due that leaves out what a listener is owed (`Timing::due_unmoved`).
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
@@ -113,7 +116,7 @@ fn a_declaration_leaves_the_sessions_due_as_it_was_written() {
         )
         .expect("a row is free");
     let filtered = written();
-    assert_eq!((filtered.0 - after.0, filtered.1 - after.1), (1, 0));
+    assert_eq!((filtered.0 - after.0, filtered.1 - after.1), (0, 0));
     let after = filtered;
     assert_eq!(engine.let_goes_written(BetweenLetGoes::FacesWritten), 1);
     let faces = written();
@@ -467,9 +470,9 @@ fn what_reads_a_peers_declarations_stays_right_across_its_tokens() {
 }
 
 /// The last write filter's undeclaration leaves no verdict of it published, though a session that
-/// keeps no filter judges none, and a filter declared after it, which may take its slot, is judged
-/// anew. The CONTROL is the first filter's own verdict, held back with no peer that declared a
-/// match. Turned red by a let-go that leaves the words of a filter that went
+/// keeps no filter judges none, and a filter declared after it, which may take its slot, has none
+/// until it is asked for. The CONTROL is the first filter's own verdict, held back with no peer that
+/// declared a match. Turned red by a let-go that leaves the words of a filter that went
 /// (`FilterVerdicts::clear` left out of `Declarations::write_verdicts_at`).
 #[cfg(feature = "push")]
 #[test]
@@ -491,6 +494,7 @@ fn the_last_filters_undeclaration_leaves_no_verdict_of_it() {
             .id
     };
     let first = filter();
+    assert!(engine.write_filter_holds_back(first), "CONTROL");
     assert_eq!(
         engine.verdict_published(first),
         (Some(true), true),
@@ -499,16 +503,18 @@ fn the_last_filters_undeclaration_leaves_no_verdict_of_it() {
     engine.undeclare_write_filter(first);
     assert_eq!(engine.verdict_published(first), (None, true));
     let second = filter();
+    assert_eq!(engine.verdict_published(second), (None, true));
+    assert!(engine.write_filter_holds_back(second));
     assert_eq!(engine.verdict_published(second), (Some(true), true));
     assert_eq!(engine.verdict_published(first), (None, true));
 }
 
-/// A write filter declared before any link of its session came up has no verdict published while the
+/// A write filter declared before any link of its session came up has no verdict, asked for or not, while the
 /// session refuses a write for want of a link and keeps no entity of its own: no peer said anything it
 /// could be judged by, and it holds nothing back, as its word would say. A subscriber of the
 /// session's own has it judged, and so does the link that comes up, by which it holds back with no
 /// peer that declared a match. The CONTROL is a session that sends a write whether or not a link is
-/// up, whose filter is judged as it is declared. Turned red by a let-go that leaves a filter unjudged
+/// up, whose filter is judged as it is asked for. Turned red by a let-go that leaves a filter unjudged
 /// once a link came up or an entity stands (`unspoken_yet`, `Declarations::write_verdicts_at`), or by
 /// one that judges it before.
 #[cfg(feature = "push")]
@@ -547,10 +553,15 @@ fn a_filter_is_judged_by_none_before_a_link_came_up() {
         let refuses = without_link == SendWithoutLink::Refuse;
         assert_eq!(
             engine.verdict_published(filter),
-            ((!refuses).then_some(true), true),
+            (None, true),
             "{at}: as it was declared"
         );
         assert_eq!(engine.holds_back(filter), !refuses, "{at}");
+        assert_eq!(
+            engine.verdict_published(filter),
+            ((!refuses).then_some(true), true),
+            "{at}: as it was asked for"
+        );
         if subscribed {
             engine
                 .declare_entity_on_wire(
@@ -623,6 +634,7 @@ fn a_filter_counts_the_own_subscriber_that_came_while_none_stood() {
     };
     let own = subscribe();
     let (first, second) = (filter(FIRST), filter(SECOND));
+    assert!(!engine.write_filter_holds_back(first));
     assert_eq!(engine.verdict_published(first), (Some(false), true));
     assert_eq!(
         engine.verdict_published(second),
@@ -641,11 +653,196 @@ fn a_filter_counts_the_own_subscriber_that_came_while_none_stood() {
     engine.undeclare_write_filter(second);
     engine.undeclare_entity(again);
     assert_eq!(engine.verdict_published(first), (None, true));
-    assert_eq!(
-        engine.verdict_published(filter(FIRST)),
-        (Some(true), true),
+    assert!(
+        engine.write_filter_holds_back(filter(FIRST)),
         "gone while none stood"
     );
+}
+
+/// A write filter's declaration judges nothing, whatever the session holds: its first put has it
+/// judged, once, and is held back by what that found, and the puts after it read the word. The
+/// CONTROL is the second put, held back too. Turned red by a declaration that has the verdicts
+/// judged (`SessionTables::write_row`), by a first put that goes on unjudged (`Session::way_of`
+/// answering none), or by puts judged each in its turn.
+#[cfg(feature = "push")]
+#[test]
+fn a_filters_first_put_has_it_judged_once() {
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    let before = engine.verdict_writes();
+    let filter = filter_with(&engine, FIRST, None);
+    assert_eq!(engine.verdict_published(filter), (None, true));
+    assert_eq!(engine.verdict_writes(), before, "declared");
+    let params = plain_params();
+    for put in ["the first put", "CONTROL: the put after it"] {
+        assert_eq!(
+            engine.put_plain_filtered(filter, b"v", &params),
+            FilteredPut::Suppressed,
+            "{put}"
+        );
+        assert_eq!(engine.verdict_published(filter), (Some(true), true));
+        assert_eq!(engine.verdict_writes() - before, 1, "{put}");
+    }
+}
+
+/// A filter asked for before its first put is made is judged by the asking, so a door that makes no
+/// body for a write held back makes none for the first either. The CONTROL is the filter declared
+/// and not asked. Turned red by an answer read off the word alone (`Session::holds_back`).
+#[cfg(feature = "push")]
+#[test]
+fn a_filter_asked_before_its_first_put_answers_as_judged() {
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    let filter = filter_with(&engine, FIRST, None);
+    assert_eq!(engine.verdict_published(filter), (None, true), "CONTROL");
+    assert!(engine.holds_back(filter));
+    assert_eq!(engine.verdict_published(filter), (Some(true), true));
+}
+
+/// A first put that may be dropped waits for no holder of the session: it is judged by none and
+/// answered not plain, for its door to make it again of its options. The CONTROL is the same put
+/// with the session free, which has the filter judged and is held back. Turned red by a first put
+/// that waits for the session whatever its congestion control
+/// (`Session::way_judged_first`), which never returns here, or by one that takes the filter for open.
+#[cfg(all(feature = "push", feature = "threads"))]
+#[test]
+fn a_first_put_that_may_be_dropped_waits_for_no_holder_of_the_session() {
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    let filter = filter_with(&engine, FIRST, None);
+    let params = plain_params();
+    let put = || engine.put_plain_filtered(filter, b"v", &params);
+    engine.count_a_hold(|| {
+        assert_eq!(put(), FilteredPut::NotPlain);
+        assert!(!engine.holds_back(filter), "nor does the asking wait");
+    });
+    assert_eq!(engine.verdict_published(filter), (None, true));
+    assert_eq!(put(), FilteredPut::Suppressed, "CONTROL");
+}
+
+/// What a peer declares between a filter's declaration and its first put judges the filter, once,
+/// and the put after it has nothing judged again. The CONTROL is the filter open to that put.
+/// Turned red by a first put that judges a filter that has its word (`Declarations::judge_first`).
+#[cfg(feature = "push")]
+#[test]
+fn a_peers_declaration_before_the_first_put_judges_the_filter_once() {
+    let sim = Sim::new(SEED);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    let filter = filter_with(&engine, FIRST, Some(FIRST));
+    sim.steps_until(&engine, 0, "the router to read the Interest", || {
+        router.seen(|s| s.interests) >= 1
+    });
+    let before = engine.verdict_writes();
+    router.send(Command::DeclareSubscriber(1, FIRST));
+    sim.steps_until(&engine, 0, "the filter to open", || {
+        !engine.write_filter_active(filter)
+    });
+    assert_eq!(engine.verdict_published(filter), (Some(false), true));
+    assert_eq!(engine.verdict_writes() - before, 1, "by the declaration");
+    assert_eq!(
+        engine.put_plain_filtered(filter, b"v", &plain_params()),
+        FilteredPut::Sent(Ok(0)),
+        "CONTROL"
+    );
+    assert_eq!(engine.verdict_writes() - before, 1, "and by no put");
+}
+
+/// A filter nothing asked for its verdict keeps, past the loss of its session's one link, the
+/// answer of what the link's peer had declared: a session that refuses a write no link takes
+/// refuses its first put, as one whose filter was asked before the loss, and holds back the put of
+/// a filter no peer matched. The CONTROL is that filter, on a key the peer declared nothing on.
+/// Turned red by a loss that flushes the peer's declarations before the filters nothing asked for
+/// are judged (`Declarations::judge_unasked`).
+#[cfg(feature = "push")]
+#[test]
+fn a_filter_nothing_asked_for_answers_as_its_lost_link_left_it() {
+    use wz_session_core::policy::SendWithoutLink;
+
+    use crate::CoopConfig;
+
+    let sim = Sim::new(SEED);
+    let router = sim.stand_in(CatchAll::None);
+    let config = sim.config().with(|config| CoopConfig {
+        redial_ms: core::num::NonZeroU64::new(50),
+        open_timeout_ms: 300,
+        ..config
+    });
+    let mut policy = crate::engine::resolve_policy(&config);
+    policy
+        .select_send_without_link(SendWithoutLink::Refuse)
+        .expect("the test build's domain holds every value");
+    let engine = sim.open_under(config, policy);
+    let asked = filter_with(&engine, FIRST, Some(FIRST));
+    sim.steps_until(&engine, 0, "the router to read the Interest", || {
+        router.seen(|s| s.interests) >= 1
+    });
+    router.send(Command::DeclareSubscriber(1, FIRST));
+    sim.steps_until(&engine, 0, "the peer's subscriber to be read", || {
+        !engine.write_filter_active(asked)
+    });
+    let (matched, unmatched) = (
+        filter_with(&engine, FIRST, None),
+        filter_with(&engine, SECOND, None),
+    );
+    assert_eq!(engine.verdict_published(matched), (None, true));
+
+    router.send(Command::Close);
+    drop(router);
+    sim.steps_until(&engine, 0, "the link to be lost", || engine.faces_up() == 0);
+    let answers = [matched, asked, unmatched].map(|filter| engine.verdict_published(filter).0);
+    assert_eq!(answers, [Some(false), Some(false), Some(true)]);
+    assert_eq!(
+        engine.put_plain_filtered(matched, b"v", &plain_params()),
+        FilteredPut::Sent(Err(wz_capi_port::FanoutError::LinkLost))
+    );
+    assert_eq!(
+        engine.publish_filtered(
+            unmatched,
+            b"v",
+            wz_capi_port::FilteredWrite::Options(
+                &wz_session_core::publish_options::PublishOptions::put()
+            )
+        ),
+        FilteredPut::Suppressed,
+        "CONTROL"
+    );
+}
+
+/// The write filter of a publisher on `key` that counts no entity of the session's own, which asks
+/// the peers for `asks`.
+#[cfg(feature = "push")]
+fn filter_with(
+    engine: &SimEngine,
+    key: &'static str,
+    asks: Option<&'static str>,
+) -> wz_capi_port::FilterId {
+    engine
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            key,
+            &WireKey::literal(),
+            asks.map(|key| InterestAsk {
+                mapping_id: 0,
+                suffix: Some(key),
+                aggregate: false,
+            }),
+            Locality::Remote,
+            None,
+        )
+        .expect("a row is free")
+        .id
+}
+
+/// A put's default way, plain.
+#[cfg(feature = "push")]
+fn plain_params() -> wz_session_core::publish_options::PlainPutParams {
+    wz_session_core::publish_options::PublishOptions::put()
+        .plain_put_params()
+        .expect("a plain put")
 }
 
 /// The key of the filter whose opening is the barrier before `writes_marked_with` counts.

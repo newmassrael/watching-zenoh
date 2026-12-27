@@ -327,6 +327,13 @@ fn door_rows(cfg: &ConfigState) -> &[GroupRow] {
     cfg.beside().map_or(&[], |beside| beside.groups.rows())
 }
 
+/// Whether the door added a row to `cfg`.
+#[cfg(feature = "app-transport")]
+#[inline(always)]
+pub(crate) fn door_states_a_row(cfg: &ConfigState) -> bool {
+    !door_rows(cfg).is_empty()
+}
+
 /// The locators of every group row `cfg` states, the door's and the document's.
 pub(crate) fn row_endpoints(cfg: &ConfigState) -> impl Iterator<Item = &str> + '_ {
     door_rows(cfg)

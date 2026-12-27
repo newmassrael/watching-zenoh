@@ -171,6 +171,8 @@ impl Router {
         const INIT_SYN: u8 = 0xc1;
         const OPEN_SYN: u8 = 0x42;
         const FRAME: u8 = 0x25;
+        /// A Close of the link it comes on alone, which is the one link the session has.
+        const CLOSE_LINK: u8 = 0x03;
         self.writer.link = LINKS[from];
         match message[0] {
             INIT_SYN if self.writer.fault == Fault::Silent => {}
@@ -198,6 +200,11 @@ impl Router {
                 }
             }
             FRAME => self.routes(from, &message[2..], now),
+            CLOSE_LINK if self.writer.fault == Fault::KeepsSession => {}
+            CLOSE_LINK => {
+                let gone = std::mem::take(&mut self.faces[from]);
+                self.tells_later(from, &gone.subscribed, now);
+            }
             other => panic!("{other} is not sent to a router"),
         }
     }

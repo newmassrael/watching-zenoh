@@ -2339,6 +2339,18 @@ impl<
         }
     }
 
+    /// The Finals the group's members owe a snapshot of the tokens alive asked of it: one of each
+    /// member, as each ends its answer (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `_Z_SET_IF_OK(ret, _z_interest_send_declare_final(zn, id, NULL));`), and none where the group
+    /// is asked no tokens.
+    #[cfg(feature = "liveliness-get")]
+    pub(super) fn token_finals(&self) -> u16 {
+        if !self.declarations().asks_for_liveliness() {
+            return 0;
+        }
+        u16::try_from(self.member_count()).unwrap_or(u16::MAX)
+    }
+
     /// Whether a member of the group now is the node `node` names, by the id its JOIN gave: a get
     /// addressed to that node that no link reaches is asked of such a group alone, and a write so
     /// addressed is sent on one such group.
@@ -2356,6 +2368,35 @@ impl<
             .any(|member| {
                 wz_session_core::peer_target::names_node(node.as_slice(), member.as_slice())
             })
+    }
+
+    /// Ask the group for the tokens its members hold now on `keyexpr`, named to the peers as `wire`,
+    /// by the Interest `id`, as zenoh-pico asks a liveliness get over whatever transport it holds, a
+    /// group included (`vendor/zenoh-pico/src/net/liveliness.c` @
+    /// `ret = _z_send_declare(zn, &n_msg);`). `false` when nothing was queued: the egress rules
+    /// refuse the Interest, or it cannot be written.
+    #[cfg(feature = "liveliness-get")]
+    pub(super) fn ask_tokens(
+        &self,
+        push: &GroupTx<K, C>,
+        id: wz_session_core::wire_id::InterestId,
+        keyexpr: &str,
+        wire: &WireKey,
+    ) -> bool {
+        #[cfg(feature = "access-acl-multicast")]
+        if told_refused(
+            push,
+            JudgedKind::Interest {
+                current: true,
+                future: false,
+                tokens: true,
+            },
+            Some(keyexpr),
+        ) {
+            return false;
+        }
+        let key = self.declarations().names(keyexpr, wire.names_in(keyexpr));
+        ask(push, u64::from(id), InterestKinds::TOKENS, true, false, key)
     }
 
     /// Ask the group the query `rid` on `keyexpr`, named to the peers as `wire`, asking what
@@ -4985,7 +5026,7 @@ fn told_refused<K: ?Sized + DynSink, C: ClockSource + 'static>(
 
 /// Ask the group by `interest_id` for its members' declarations of `kinds` on `key`: the ones
 /// that stand now when `current`, the ones to come when `future`. Best effort: an Interest the
-/// codec cannot write is asked nowhere.
+/// codec cannot write is asked nowhere. Whether it was queued.
 fn ask<K: ?Sized + DynSink, C: ClockSource + 'static>(
     push: &GroupTx<K, C>,
     interest_id: u64,
@@ -4993,17 +5034,20 @@ fn ask<K: ?Sized + DynSink, C: ClockSource + 'static>(
     current: bool,
     future: bool,
     key: wz_session_core::declare_form::GroupKey<'_>,
-) {
+) -> bool {
     // The Interest lends the suffix where it is held here.
-    if let Ok(interest) = interest_exact(
+    interest_exact(
         interest_id,
         kinds,
         current,
         future,
         Some((key.mapping_id, key.suffix)),
-    ) {
-        multicast_tx_interest(&interest, |message| push.push(message));
-    }
+    )
+    .is_ok_and(|interest| {
+        !unwritable(multicast_tx_interest(&interest, |message| {
+            push.push(message)
+        }))
+    })
 }
 
 /// Tell a group whose declarations are `told`, through `push`, `change`, a change of the session's declarations as the links are told it
@@ -5096,7 +5140,7 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
                 return;
             }
             let key = told.names(key, (form.mapping, Some(form.suffix)));
-            return ask(
+            let _ = ask(
                 push,
                 u64::from(id),
                 InterestKinds::TOKENS,
@@ -5104,6 +5148,7 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
                 true,
                 key,
             );
+            return;
         }
         Delta::Filter {
             groups: Some(filter),
@@ -5126,7 +5171,8 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
                 return;
             }
             let key = told.names(filter.keyexpr, filter.names);
-            return ask(push, filter.id, kinds, true, false, key);
+            let _ = ask(push, filter.id, kinds, true, false, key);
+            return;
         }
         Delta::InterestEnds {
             id,

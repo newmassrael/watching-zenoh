@@ -16,11 +16,10 @@
 //! list arrived, it answers what to send on which face and which nodes to dial, with no I/O, no
 //! lock and no `std`, over rows a store holds, fixed where a build holds what its peers add to
 //! its rows and growing where it grows with them. An engine holds one under its own lock, sends
-//! the lists it owes on its faces and dials the nodes: the cooperative engine's session, and the
-//! tokio engine's `gossip_plane`. This module is what is around the table: the policy a
-//! configuration's `scouting/gossip` keys resolve to ([`GossipPolicy::resolve`], the one resolver
-//! every reader of a configuration calls), which faces gossip takes ([`takes_face_of`]), and the
-//! identity a face's handshake gives it.
+//! the lists it owes on its faces and dials the nodes, as the cooperative engine's session does.
+//! This module is what is around the table: the policy a configuration's `scouting/gossip` keys
+//! resolve to ([`GossipPolicy::resolve`], the one resolver every reader of a configuration calls),
+//! which faces gossip takes ([`takes_face_of`]), and the identity a face's handshake gives it.
 //!
 //! A router's peer region runs the same exchange in its graph, with the routing mesh around it
 //! (`router_forward`, the pin's `Gossip` object of `hat/peer`); that graph is the router's, as
