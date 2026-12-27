@@ -2080,5 +2080,6 @@ leaves behind twice over, once for itself and once as an address the decision wa
 * What the rows are told as was kept again for a liveliness subscriber that asks behind its history. The rows an
   operation tells hold it already (`Made`), so the call lends that place to its decision (`planned_in`) and reads it there.
 
-The frames after the change are not measured: the images the size steps are built for tell each change as it is made and
-hold no `tell_made`.
+Measured after the change, in the single-thread profile (c5310788f09, beside 48d2d6edd08 without this section): `tell_made`
+448 bytes where it was 768, `declare_row` 688 where it was 736. The scene of a second watch no longer reaches its deepest
+stack there. The images the size steps are built for tell each change as it is made and hold no `tell_made`.
