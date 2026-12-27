@@ -3119,62 +3119,66 @@ mod tests {
             });
         }
 
-        /// The lines of the replies the dialler's get of `demo/test` is given, asked with
-        /// `query_timeout_ms` of a listener whose queryable answers it, or of one that has none.
-        fn replies(world: &Arc<World>, query_timeout_ms: u32, answered: bool) -> Vec<String> {
-            use std::sync::Mutex;
-
-            let [listener, dialler] = listener_and_dialler(world);
-            let _queryable = answered.then(|| {
-                let spec = QueryableSpec {
-                    keyexpr: "demo/**".to_owned(),
-                    reply: QueryableReply::Ok {
-                        text: "hi".to_owned(),
-                        keyexprs: Vec::new(),
-                    },
-                    complete: false,
-                };
-                declare_queryable(&listener, spec).expect("declares")
-            });
-            world.turns_to_rest();
-            let heard = Arc::new(Mutex::new(Vec::new()));
-            let hears = Arc::clone(&heard);
-            let asked = QueryEmitSpec {
-                keyexpr: "demo/test".to_owned(),
-                parameters: None,
-                attachment: None,
-                after_ms: None,
-            };
-            let answers = ReplyConsumerSpec {
-                on_query_reply: true,
-                on_query_final: false,
-                query_timeout_ms,
-                sweep_cadence_ms: 100,
-            };
-            emit_query(&dialler, asked, &answers, move |line| {
-                hears
-                    .lock()
-                    .expect("no line was half said")
-                    .push(line.to_owned());
-            });
-            world.turns_to_rest();
-            let heard = heard.lock().expect("no line was half said").clone();
-            heard
-        }
-
-        /// A get asked without `--query-timeout-ms` waits the session's own timeout, so its
-        /// answer reaches it, as it does a get with a timeout stated. Turned red by the absent
-        /// flag's 0 handed to the session as the get's timeout.
+        /// A get asked without `--query-timeout-ms` waits the session's own timeout: its queryable
+        /// holds the query while the world rests, which is longer than a get of 500 ms waits, and
+        /// the answer given then still reaches the get. Turned red by the absent flag's 0 handed to
+        /// the session as the get's timeout. The CONTROL is the get of 500 ms, which ends unanswered.
         #[test]
         fn a_get_without_a_stated_timeout_waits_for_its_answer() {
-            let put = "wz-ap-demo: REPLY RECEIVED keyexpr='demo/test' body=Put payload=\"hi\"";
-            each_seed(|seed| {
-                for query_timeout_ms in [0, 2_000] {
+            use std::sync::Mutex;
+
+            let answer = "wz-ap-demo: REPLY RECEIVED keyexpr='demo/test' body=Put payload=\"hi\"";
+            let ended = "wz-ap-demo: REPLY RECEIVED body=Err payload=\"Timeout\"";
+            for (query_timeout_ms, told) in [(0, answer), (2_000, answer), (500, ended)] {
+                each_seed(|seed| {
                     let world = World::seeded(seed);
-                    assert_eq!(replies(&world, query_timeout_ms, true), [put]);
-                    assert!(replies(&World::seeded(seed), query_timeout_ms, false).is_empty());
-                }
-            });
+                    let [listener, dialler] = listener_and_dialler(&world);
+                    let held = Arc::new(Mutex::new(None));
+                    let holds = Arc::clone(&held);
+                    let _queryable = listener
+                        .declare_queryable("demo/**")
+                        .callback(move |query| {
+                            *holds.lock().expect("one query") = Some(query);
+                        })
+                        .wait()
+                        .expect("declares");
+                    world.turns_to_rest();
+                    let heard = Arc::new(Mutex::new(Vec::new()));
+                    let hears = Arc::clone(&heard);
+                    let asked = QueryEmitSpec {
+                        keyexpr: "demo/test".to_owned(),
+                        parameters: None,
+                        attachment: None,
+                        after_ms: None,
+                    };
+                    let answers = ReplyConsumerSpec {
+                        on_query_reply: true,
+                        on_query_final: false,
+                        query_timeout_ms,
+                        sweep_cadence_ms: 100,
+                    };
+                    emit_query(&dialler, asked, &answers, move |line| {
+                        hears
+                            .lock()
+                            .expect("no line was half said")
+                            .push(line.to_owned());
+                    });
+                    world.turns_to_rest();
+                    let query: zenoh::query::Query = held
+                        .lock()
+                        .expect("one query")
+                        .take()
+                        .expect("the query reached its queryable");
+                    query
+                        .reply(query.key_expr().clone(), "hi")
+                        .wait()
+                        .expect("replies");
+                    drop(query);
+                    world.turns_to_rest();
+                    let heard = heard.lock().expect("no line was half said");
+                    assert_eq!(*heard, [told], "{query_timeout_ms} ms");
+                });
+            }
         }
 
         /// A token the dialler declares reaches the listener's liveliness subscriber as a Put,

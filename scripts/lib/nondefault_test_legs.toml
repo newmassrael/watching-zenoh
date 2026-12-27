@@ -8687,7 +8687,6 @@
 "wz-runtime-tokio:*:50964007 router-connect-reconcile" = ""
 "wz-runtime-tokio:*:50964007 router-multicast-faces" = ""
 "wz-runtime-tokio:*:50964007 routing-accept" = ""
-"wz-runtime-tokio:*:50964007 routing-gossip" = ""
 "wz-runtime-tokio:*:50964007 routing-interceptor-hotreload" = ""
 "wz-runtime-tokio:*:50964007 routing-interest-pending-gc" = ""
 "wz-runtime-tokio:*:50964007 routing-namespace" = ""
