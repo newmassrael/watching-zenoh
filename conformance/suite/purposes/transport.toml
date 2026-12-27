@@ -252,6 +252,17 @@ when = "The LT declares the key expression a under expression id 7, with an exte
 then = "The UT indicates one sample on a/b."
 
 [[purpose]]
+id = "TP-EXT-7"
+asks = [
+    { of = "B-EXT-3", words = ["An extension is known ... the encoding together.", "A receiver that does not know ... the rest of the message."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Push on a/b with an extension of the id 0x1 that is a byte sequence, whose Put has one of the id 0x3 that is a 64-bit integer, M clear on both: the ids of the quality of service and of the attachment, which the base defines in other encodings."
+then = "The UT indicates one sample on a/b, of the priority 5 and with no attachment."
+
+[[purpose]]
 id = "TP-BATCH-1"
 asks = [
     { of = "B-BATCH-1", words = ["On a link ... little-endian."] },
