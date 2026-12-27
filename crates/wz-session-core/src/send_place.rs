@@ -808,8 +808,8 @@ struct PlaceState {
     /// Whether the batch window is open.
     #[cfg(feature = "transport-batching")]
     window: bool,
-    /// The channels, a bit each (`PlaceSn::channel`), whose last chain has not left whole, with no
-    /// stop fragment behind it: the next chain there begins with a fragment that carries nothing
+    /// The channels, a bit each (`PlaceSn::channel`), whose last chain left in part, with no stop
+    /// fragment behind it: the next chain there begins with a fragment that carries nothing
     /// (`Self::chain`).
     #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
     broken: u16,
@@ -1812,10 +1812,9 @@ impl PlaceState {
     /// The one body of the pushes: `message` written as `ride` says, within `deadline`, its
     /// frames numbered from `sns`. `KEEPS` is the wire's [`PlaceWire::KEEPS_CHAINS`]: a wire
     /// that keeps none has senders that hold no promise of room and never come back, so neither
-    /// is asked about. The batch the message fills is its caller's to send
-    /// ([`SendPlace::write_riding`]). The deadline is made where a frame opens on a
-    /// link that may be waited for or something kept is in front, and not by a message that joins
-    /// the frame its lane holds open or opens one on a link that answers its room at once.
+    /// is asked about. The deadline is made where a frame opens on a link that may be waited for or
+    /// something kept is in front, and not by a message that joins the frame its lane holds open or
+    /// opens one on a link that answers its room at once.
     fn push_within<
         const KEEPS: bool,
         L: BatchLend<W>,
@@ -2430,9 +2429,6 @@ impl PlaceState {
         if led {
             let _ = sns.mint(lane.priority, lane.reliable);
         }
-        // Until its last fragment leaves (`Self::chain_from`), so no way out of the chain before
-        // that has it to say.
-        self.broken |= channel;
         let plan = crate::frame_encode::FragmentPlan::measured_by_first(
             self.batch(io),
             sns.next(lane.priority, lane.reliable),
@@ -2669,6 +2665,9 @@ impl PlaceState {
                     PushOutcome::ChainExpired
                 });
             }
+            // From its first fragment that left until its last does, so no way out of the chain
+            // between the two has it to say, and one out before the first owes the peer nothing.
+            self.broken |= sns.channel(lane.priority, lane.reliable);
             if self.lost {
                 #[cfg(wz_place_loss)]
                 if span.more {
@@ -3081,6 +3080,9 @@ mod tests {
         /// The messages the place said were lost, summed.
         #[cfg(feature = "link-loss-count")]
         lost: Cell<u32>,
+        /// Whether it puts down each chain before its first fragment.
+        #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
+        puts_down: Cell<bool>,
         /// Those of them that were data the place had taken into a frame, and the chains it cut.
         #[cfg(feature = "link-loss-detail")]
         framed_data_lost: Cell<u32>,
@@ -3131,6 +3133,16 @@ mod tests {
 
         fn gave_up(&self, _bytes: usize) {
             self.given_up.set(self.given_up.get() + 1);
+        }
+
+        #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
+        fn admit_chain(
+            &self,
+            _priority: Priority,
+            _before_last: usize,
+            _deadline: &PushDeadline,
+        ) -> Option<Result<PushOutcome, SendWireError>> {
+            self.puts_down.get().then_some(Ok(PushOutcome::Congested))
         }
 
         #[cfg(feature = "link-loss-count")]
@@ -4079,6 +4091,40 @@ mod tests {
             place.next_sn(Priority::DEFAULT, true),
             crate::sn::from_wire(3)
         );
+    }
+
+    /// A chain none of which left owes its peer nothing: put down by its link before its first
+    /// fragment, or that fragment given up for want of room, its message sent again is the chain of
+    /// a place that cut none, from the number the first took on. CONTROL: that chain is of
+    /// fragments. Turned red by a channel counted as cut from the chain's beginning, whose next one
+    /// begins with a fragment that carries nothing.
+    #[cfg(feature = "transport-fragmentation")]
+    #[test]
+    fn a_chain_none_of_which_left_owes_its_peer_nothing() {
+        const LONG: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ";
+        let send = |place: &mut Place, socket: &Socket| {
+            ride_within(place, socket, message(true, true), LONG, ALONE, &waits(0))
+        };
+        let of_place = || SendPlace::new(OwnBatch::new(vec![0; 256]), limits(24), false);
+        let unbroken = Socket::with_room(64);
+        assert_eq!(send(&mut of_place(), &unbroken), Ok(PushOutcome::Pushed));
+        let unbroken = unbroken.seen();
+        assert!(unbroken.len() > 2, "CONTROL: a chain of fragments");
+        for (put_down, room, taken) in [(true, 64, 0), (false, 0, 1)] {
+            let socket = Socket::with_room(room);
+            socket.puts_down.set(put_down);
+            let mut place = of_place();
+            assert_eq!(send(&mut place, &socket), Ok(PushOutcome::Congested));
+            assert_eq!(socket.seen(), Vec::<Vec<u8>>::new(), "nothing left");
+            socket.puts_down.set(false);
+            socket.room.set(64);
+            assert_eq!(send(&mut place, &socket), Ok(PushOutcome::Pushed));
+            let mut again = socket.seen();
+            for unit in &mut again {
+                unit[1] -= taken;
+            }
+            assert_eq!(again, unbroken, "put down: {put_down}");
+        }
     }
 
     /// What a chain that ended before its last fragment leaves for the next one on its channel: a

@@ -2689,6 +2689,11 @@ pub unsafe extern "C" fn z_internal_shm_mut_check(this_: *const z_owned_shm_mut_
 // the IMMUTABLE buffer
 // ---------------------------------------------------------------------------
 
+/// The owned immutable buffer that names `chunk`.
+fn frozen(chunk: Box<ShmChunk>) -> z_owned_shm_t {
+    z_owned_shm_t::from_handle(Box::into_raw(chunk) as Handle)
+}
+
 /// Freeze a mutable buffer into an immutable one (zenoh-c `z_shm_from_mut`,
 /// `zenoh_commons.h:4550-4551`). The source is consumed.
 ///
@@ -2704,26 +2709,15 @@ pub unsafe extern "C" fn z_internal_shm_mut_check(this_: *const z_owned_shm_mut_
 #[no_mangle]
 pub unsafe extern "C" fn z_shm_from_mut(this_: *mut z_owned_shm_t, that: *mut z_moved_shm_mut_t) {
     guard_val((), || {
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<ShmChunk>`.
+        let chunk =
+            unsafe { crate::abi::retire(that, |v| Box::from_raw(v.handle as *mut ShmChunk)) };
         if this_.is_null() {
             return;
         }
-        // SAFETY: the caller's contract.
-        unsafe { *this_ = z_owned_shm_t::null_value() };
-        if that.is_null() {
-            return;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*that)._this.handle };
-        // SAFETY: the caller's contract — consumed on every path, so the source
-        // is nulled whether or not it carried a live chunk.
-        unsafe { (*that)._this = z_owned_shm_mut_t::null_value() };
-        if handle.is_null() {
-            return;
-        }
-        // The handle is a live `Box<ShmChunk>` this crate leaked, and it keeps being one:
-        // it is re-named, not re-made, so nothing is released here.
-        // SAFETY: `this_` was checked non-null above.
-        unsafe { *this_ = z_owned_shm_t::from_handle(handle) };
+        // The chunk is re-named, not re-made: nothing is released here.
+        // SAFETY: checked non-null just above.
+        unsafe { *this_ = chunk.map_or_else(z_owned_shm_t::null_value, frozen) };
     });
 }
 
@@ -2837,54 +2831,43 @@ pub unsafe extern "C" fn z_shm_mut_try_from_immut(
     immut: *mut z_owned_shm_t,
 ) -> ZResult {
     guarded(|| {
+        // Consumed on every path, exactly as `z_shm_from_mut` consumes its
+        // source: the caller's `that` is dead whether or not the recovery took.
+        //
+        // The outputs are emptied only AFTER `that` is taken: a program hands the SAME buffer as
+        // `that` and `immut` (`z_shm_mut_try_from_immut(&mut, z_move(b), &b)`, which is how a
+        // refusal gives the buffer back), and emptying it first would empty `that` with it.
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<ShmChunk>`.
+        let chunk =
+            unsafe { crate::abi::retire(that, |v| Box::from_raw(v.handle as *mut ShmChunk)) };
         if !this_.is_null() {
             // SAFETY: the caller's contract.
             unsafe { *this_ = z_owned_shm_mut_t::null_value() };
         }
-        // "Z_EINVAL if moved value is incorrect" (zenoh-c's header): a missing or empty moved
-        // buffer is the caller's invalid argument, not a refusal to give write access.
-        if that.is_null() {
-            if !immut.is_null() {
-                // SAFETY: the caller's contract.
-                unsafe { *immut = z_owned_shm_t::null_value() };
-            }
-            return Z_EINVAL;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*that)._this.handle };
-        // Consumed on every path, exactly as `z_shm_from_mut` consumes its
-        // source: the caller's `that` is dead whether or not the recovery took.
-        // SAFETY: the caller's contract.
-        unsafe { (*that)._this = z_owned_shm_t::null_value() };
-        // `immut` is emptied only AFTER `that` is read: a program hands the SAME buffer as both
-        // (`z_shm_mut_try_from_immut(&mut, z_move(b), &b)`, which is how a refusal gives the
-        // buffer back), and emptying it first would empty `that` with it.
         if !immut.is_null() {
             // SAFETY: the caller's contract.
             unsafe { *immut = z_owned_shm_t::null_value() };
         }
-        if handle.is_null() {
+        // "Z_EINVAL if moved value is incorrect" (zenoh-c's header): a missing or empty moved
+        // buffer is the caller's invalid argument, not a refusal to give write access.
+        let Some(chunk) = chunk else {
             return Z_EINVAL;
-        }
-        // SAFETY: a live `Box<ShmChunk>` this crate leaked.
-        let recovered = unsafe { &*(handle as *const ShmChunk) }.may_write();
-        if recovered {
+        };
+        if chunk.may_write() {
             if this_.is_null() {
                 return Z_ENULL;
             }
             // SAFETY: `this_` was checked non-null just above.
-            unsafe { *this_ = z_owned_shm_mut_t::from_handle(handle) };
+            unsafe { *this_ = z_owned_shm_mut_t::from_handle(Box::into_raw(chunk) as Handle) };
             return Z_OK;
         }
         if immut.is_null() {
             // Nowhere to hand it back to. Dropping is the only alternative to
             // leaking, and it is what the caller asked for by passing null.
-            // SAFETY: a live `Box<ShmChunk>` this crate leaked.
-            drop(unsafe { Box::from_raw(handle as *mut ShmChunk) });
             return Z_ENULL;
         }
         // SAFETY: `immut` was checked non-null just above.
-        unsafe { *immut = z_owned_shm_t::from_handle(handle) };
+        unsafe { *immut = frozen(chunk) };
         // "Z_EUNAVAILABLE in case of unsuccessful write access": the buffer is held by someone
         // else too, and comes back to the caller in `immut`.
         Z_EUNAVAILABLE
@@ -2998,24 +2981,18 @@ pub unsafe extern "C" fn z_bytes_from_shm(
     shm: *mut z_moved_shm_t,
 ) -> ZResult {
     guarded(|| {
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<ShmChunk>`, whose drop
+        // releases the range.
+        let chunk =
+            unsafe { crate::abi::retire(shm, |v| Box::from_raw(v.handle as *mut ShmChunk)) };
         if this_.is_null() {
             return Z_ENULL;
         }
         // SAFETY: the caller's contract.
         unsafe { *this_ = z_owned_bytes_t::null_value() };
-        if shm.is_null() {
+        let Some(boxed) = chunk else {
             return Z_ENULL;
-        }
-        // SAFETY: the caller's contract.
-        let handle = unsafe { (*shm)._this.handle };
-        // SAFETY: consumed on every path.
-        unsafe { (*shm)._this = z_owned_shm_t::null_value() };
-        if handle.is_null() {
-            return Z_ENULL;
-        }
-        // SAFETY: a live `Box<ShmChunk>`; dropped at the end of this scope,
-        // which releases the range.
-        let boxed = unsafe { Box::from_raw(handle as *mut ShmChunk) };
+        };
         let payload = match &boxed.backing {
             ChunkBacking::Issued { payload, .. } => crate::bytes::Payload::Issued(payload.clone()),
             ChunkBacking::Received { .. } => {
@@ -3760,18 +3737,8 @@ pub unsafe extern "C" fn z_ptr_in_segment_drop(this_: *mut z_moved_ptr_in_segmen
 /// # Safety
 /// `this_` must be null or a valid moved value.
 unsafe fn take_ptr_in_segment(this_: *mut z_moved_ptr_in_segment_t) -> Option<PtrInSegment> {
-    if this_.is_null() {
-        return None;
-    }
-    // SAFETY: the caller's contract.
-    let handle = unsafe { (*this_)._this.handle };
-    if handle.is_null() {
-        return None;
-    }
-    // SAFETY: the caller's contract.
-    unsafe { (*this_)._this = z_owned_ptr_in_segment_t::null_value() };
-    // SAFETY: a live `Box<PtrInSegment>` this module leaked.
-    Some(*unsafe { Box::from_raw(handle as *mut PtrInSegment) })
+    // SAFETY: the caller's contract; a live handle is a `Box<PtrInSegment>` this module leaked.
+    unsafe { crate::abi::retire(this_, |v| *Box::from_raw(v.handle as *mut PtrInSegment)) }
 }
 
 /// Report a successful backend allocation (zenoh-c
@@ -7388,12 +7355,12 @@ pub unsafe extern "C" fn z_open_with_custom_shm_clients(
     shm_clients: *const z_loaned_shm_client_storage_t,
 ) -> ZResult {
     guarded(|| {
-        if this_.is_null() {
-            return Z_ENULL;
-        }
-        // The gravestone contract, before any fallible work, as `z_open` writes it.
-        // SAFETY: the caller's contract.
-        unsafe { *this_ = crate::abi::z_owned_session_t::null_value() };
+        // The config is taken before the storage is read, as `z_open` takes it.
+        // SAFETY: the caller's contract, delegated.
+        let config = match unsafe { crate::session::take_config(this_, config) } {
+            Ok(config) => config,
+            Err(code) => return code,
+        };
         if shm_clients.is_null() {
             return Z_ENULL;
         }
@@ -7515,17 +7482,17 @@ pub unsafe extern "C" fn zc_shm_client_list_add_client(
     client: *mut z_moved_shm_client_t,
 ) -> ZResult {
     guarded(|| {
-        if this_.is_null() || client.is_null() {
+        let named = !client.is_null();
+        // SAFETY: the caller's contract; a live handle is a `Box<ShmClientState>` leaked here.
+        let state = unsafe {
+            crate::abi::retire(client, |v| Box::from_raw(v.handle as *mut ShmClientState))
+        };
+        if this_.is_null() || !named {
             return Z_ENULL;
         }
-        // SAFETY: the caller's contract.
-        let taken =
-            unsafe { std::mem::replace(&mut (*client)._this, z_owned_shm_client_t::null_value()) };
-        if taken.handle.is_null() {
+        let Some(state) = state else {
             return Z_EINVAL;
-        }
-        // SAFETY: a non-null handle in this family was `Box::into_raw`ed here.
-        let state = unsafe { Box::from_raw(taken.handle as *mut ShmClientState) };
+        };
         // SAFETY: the caller's contract -- a live loan.
         let list = unsafe { &mut *this_ };
         let Some(list_state) = list_state_mut(list) else {

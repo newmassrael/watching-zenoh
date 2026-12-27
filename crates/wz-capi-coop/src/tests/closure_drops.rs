@@ -841,7 +841,7 @@ fn a_listener_gone_during_its_call_leaves_the_next_one_told_once() {
 /// ends, every schedule of the two run by the model checker: a wait nothing ends is a deadlock,
 /// which the checker reports with the schedule that led there.
 #[cfg(all(feature = "threads", feature = "model"))]
-mod searches {
+pub(super) mod searches {
     use super::super::sim::{every_schedule, StandIn};
     use super::super::Command;
     use super::*;
@@ -1324,5 +1324,241 @@ mod searches {
             let _ = engine.undeclare_entity(inner_id);
             SessionDrive::close(&*engine);
         });
+    }
+
+    /// What a callback of the session's does beside one its read task runs: the task, the program's
+    /// on the test's thread, runs the subscriber's callback, which waits for `inside`, made in a
+    /// callback the session's own put runs on another thread; that thread does `outside` once the
+    /// put returned. The task's run then returns, the subscriber was called at most `most` times
+    /// of the two put to it, and no link of the session's is held. CONTROL: the task's callback ran
+    /// still as `inside` returned.
+    #[cfg(all(feature = "push", feature = "local-subscriber"))]
+    fn beside_the_read_tasks_callback(inside: fn(&IpEngine), outside: fn(&IpEngine), most: usize) {
+        use wz_session_core::publish_options::PublishOptions;
+
+        every_schedule(move |sim| {
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_delivering();
+            // The task waits as a host's does, the other thread going on meanwhile.
+            sim.waits_block();
+            let (begun, made) = (Arc::<Parker>::default(), Arc::<Parker>::default());
+            let (calls, returned) = (Arc::<AtomicUsize>::default(), Arc::<AtomicBool>::default());
+            let on_task = {
+                let (begun, made) = (begun.clone(), made.clone());
+                let (calls, returned) = (calls.clone(), returned.clone());
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        begun.unpark();
+                        made.park();
+                        returned.store(true, Ordering::SeqCst);
+                    }
+                })
+            };
+            declare(&engine, "demo/task/a", on_task).expect("declared");
+            let ran_still = Arc::<AtomicBool>::default();
+            let on_put = {
+                let session = EngineHold::downgrade(&engine);
+                let ran_still = ran_still.clone();
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    begun.park();
+                    let engine = session.upgrade().expect("the test holds the session");
+                    inside(&engine);
+                    ran_still.store(!returned.load(Ordering::SeqCst), Ordering::SeqCst);
+                    made.unpark();
+                })
+            };
+            engine
+                .declare_entity_on_wire(
+                    "demo/task/b",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(Locality::SessionLocal, on_put),
+                )
+                .expect("declared");
+            engine.arm_program_reader().expect("no read task runs");
+            router.send(Command::PushBatch("demo/task/a", 2));
+            scope(|threads| {
+                let putting = threads.spawn(|| {
+                    engine
+                        .publish_on_wire_all(
+                            "demo/task/b",
+                            &WireKey::literal(),
+                            b"v",
+                            &PublishOptions::put().with_locality(Locality::SessionLocal),
+                        )
+                        .expect("the publish is accepted");
+                    outside(&engine);
+                });
+                engine.run_program_reader().expect("the task was armed");
+                putting.join();
+            });
+            assert!(
+                ran_still.load(Ordering::SeqCst),
+                "CONTROL: the task's callback ran still"
+            );
+            let called = calls.load(Ordering::SeqCst);
+            assert!(called <= most, "the subscriber was called {called} times");
+            assert_eq!(engine.links_held(), 0, "the links went with the task");
+            SessionDrive::close(&*engine);
+            assert_eq!(engine.links_let_go(), 1, "let go of once");
+        });
+    }
+
+    /// A close made in one callback returns while the callback the session's read task runs waits
+    /// for it: the task is not waited for, calls no other callback once its own returned, ends, and
+    /// lets go of the links the close found it holding. Turned red, as a deadlock of the two, by a
+    /// close that stops the read task from inside a callback (`if joins` in `Session::close`), and
+    /// by a task that stands up from the seat with the links left to it (the end of
+    /// `ReaderBody::run`).
+    #[cfg(all(feature = "push", feature = "local-subscriber"))]
+    #[test]
+    fn a_close_inside_a_callback_waits_for_no_callback_of_the_read_task() {
+        beside_the_read_tasks_callback(SessionDrive::close, |_| {}, 1);
+    }
+
+    /// A stop of the read task made in a callback is refused, whichever thread runs the callback, as
+    /// the task may be in one that waits for it; the task goes on, and the close made after it from
+    /// outside waits for the task. Turned red, as a deadlock of the two, by a stop refused on the
+    /// task's own thread alone (`Session::stop_read_task`).
+    #[cfg(all(feature = "push", feature = "local-subscriber"))]
+    #[test]
+    fn a_stop_inside_a_callback_waits_for_no_callback_of_the_read_task() {
+        beside_the_read_tasks_callback(
+            |engine| {
+                assert_eq!(
+                    SessionDrive::stop_read_task(engine),
+                    Err(wz_capi_port::ReadTaskStopRefused::CalledFromReadTask)
+                );
+            },
+            SessionDrive::close,
+            2,
+        );
+    }
+
+    #[cfg(feature = "push")]
+    std::thread_local! {
+        /// Whether the thread runs a body as one of the program's callbacks ([`BodyCallbacks`]).
+        static RUNS_A_BODY: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    }
+
+    /// The port's callbacks, of an ABI that runs bodies as callbacks of the program's
+    /// ([`runs_as_callback`]).
+    #[cfg(feature = "push")]
+    pub(in crate::tests) enum BodyCallbacks {}
+
+    #[cfg(feature = "push")]
+    type OfPort = wz_capi_port::PortCallbacks;
+
+    #[cfg(feature = "push")]
+    impl wz_session_core::callbacks::AbiCallbacks for BodyCallbacks {
+        type Sample = <OfPort as wz_session_core::callbacks::AbiCallbacks>::Sample;
+        type Liveliness = <OfPort as wz_session_core::callbacks::AbiCallbacks>::Liveliness;
+        type Matching = <OfPort as wz_session_core::callbacks::AbiCallbacks>::Matching;
+        type Queryable = <OfPort as wz_session_core::callbacks::AbiCallbacks>::Queryable;
+        type Reply = <OfPort as wz_session_core::callbacks::AbiCallbacks>::Reply;
+        type DeclWatch = <OfPort as wz_session_core::callbacks::AbiCallbacks>::DeclWatch;
+    }
+
+    #[cfg(feature = "push")]
+    impl wz_capi_port::EngineCallbacks for BodyCallbacks {
+        type Places = ();
+        type FaceListeners = ();
+
+        fn runs_callback_here() -> bool {
+            RUNS_A_BODY.get()
+        }
+    }
+
+    /// Run `body` as one of the program's callbacks on the calling thread.
+    #[cfg(feature = "push")]
+    pub(in crate::tests) fn runs_as_callback(body: impl FnOnce()) {
+        RUNS_A_BODY.set(true);
+        body();
+        RUNS_A_BODY.set(false);
+    }
+
+    /// `end`, made on one thread inside a body its ABI runs as a callback while the subscriber's
+    /// callback runs on another and waits for the body, returns with that callback running, which
+    /// then returns and is let go of once.
+    #[cfg(feature = "push")]
+    fn an_end_inside_a_body_waits_for_no_callback(
+        end: fn(
+            &crate::engine::Session<
+                super::super::sim::SimIpLinks,
+                super::super::sim::SetClock,
+                BodyCallbacks,
+            >,
+            wz_capi_port::EntityRow,
+        ),
+    ) {
+        every_schedule(move |sim| {
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip_as::<BodyCallbacks>();
+            let counts = Counts::default();
+            let returned = Arc::<AtomicBool>::default();
+            let (begun, ended) = (Arc::<Parker>::default(), Arc::<Parker>::default());
+            let sink = {
+                let guard = Dropped(counts.callbacks_dropped.clone());
+                let (begun, ended) = (begun.clone(), ended.clone());
+                let returned = returned.clone();
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    let _held = &guard;
+                    begun.unpark();
+                    ended.park();
+                    returned.store(true, Ordering::SeqCst);
+                })
+            };
+            let row = engine
+                .declare_entity_on_wire(
+                    "demo/body/a",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink),
+                )
+                .expect("declared")
+                .id;
+            router.send(Command::Push("demo/body/a", b"p"));
+            scope(|threads| {
+                let ending = threads.spawn(|| {
+                    begun.park();
+                    runs_as_callback(|| end(&engine, row));
+                    let held = !returned.load(Ordering::SeqCst);
+                    ended.unpark();
+                    held
+                });
+                sim.reads_until(&engine, "the row's call", || {
+                    returned.load(Ordering::SeqCst)
+                });
+                assert!(
+                    ending.join(),
+                    "CONTROL: the callback ran as the end returned"
+                );
+            });
+            SessionDrive::close(&*engine);
+            assert_eq!(counts.callbacks_dropped(), 1, "let go of once");
+        });
+    }
+
+    /// An undeclaration inside a body run as one of the program's callbacks returns without waiting
+    /// for the row's running callback, which waits for the body. Turned red, as a deadlock of the
+    /// two, by an engine that asks its own deliveries alone whether to wait
+    /// (`Session::delivers_here`).
+    #[cfg(feature = "push")]
+    #[test]
+    fn an_undeclaration_inside_a_body_run_as_a_callback_waits_for_no_callback() {
+        an_end_inside_a_body_waits_for_no_callback(|engine, row| {
+            assert_eq!(
+                engine.undeclare_entity(row),
+                wz_capi_port::Retraction::Retracted
+            );
+        });
+    }
+
+    /// A close inside a body run as one of the program's callbacks returns without waiting for the
+    /// session's running callback, which waits for the body. Turned red as the undeclaration is.
+    #[cfg(feature = "push")]
+    #[test]
+    fn a_close_inside_a_body_run_as_a_callback_waits_for_no_callback() {
+        an_end_inside_a_body_waits_for_no_callback(|engine, _row| SessionDrive::close(engine));
     }
 }

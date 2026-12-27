@@ -422,7 +422,8 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * that may not be dropped (a blocking put, a declaration, a query, a reply)
  * waits for room on the link or the group, in place of the session's wait for
  * room, and on a link at most the lease it advertises; 0 for the session's. A
- * message sent on several links waits on each for that link's: one whose wait
+ * message that may be dropped waits no longer than that, and never longer than
+ * it would without it. A message sent on several links waits on each for that link's: one whose wait
  * is spent is settled as the session settles an expired wait, and the message
  * goes on waiting on the rest. A put to a set of nodes, all of them or none,
  * ends at the first. retry_ms is how long the session waits after a first try
@@ -699,11 +700,12 @@ ZEXT_API void ZEXT_CALL zext_group_options_default(zext_group_options_t *options
  * struct_size under the struct, text that is not UTF-8, a locator that names
  * no group or no interface to join it on ("udp/224.0.0.225:7447" without
  * "#iface=eth0"), one past MAX_GROUP_ENDPOINT_LEN, an id outside the
- * name rule, a loopback code no constant names, a member cap of 0 or past
- * MAX_GROUP_MEMBERS, a batch under 64 and a reserved byte set;
+ * name rule, a loopback code no constant names, a member cap past
+ * MAX_GROUP_MEMBERS, a batch of 1 to 63 bytes and a reserved byte set;
  * ZEXT_ERR_UNSUPPORTED for a longer struct_size with a byte set past this
- * library's; ZEXT_ERR_CONFIG_FAILED_INSERT when the config holds 32 rows and
- * id replaces none, or the heap has no room for the row. A refused call leaves
+ * library's; ZEXT_ERR_CONFIG_FAILED_INSERT when the config holds as many
+ * rows as the build's MAX_SESSION_GROUPS and id replaces none, or the heap has
+ * no room for the row. A refused call leaves
  * the config as it was.
  *
  * z_open then refuses, before anything is bound or dialled, with

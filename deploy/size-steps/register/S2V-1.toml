@@ -8,7 +8,9 @@ families = ["query"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "s2stack-1222"
 # 192 bytes of the library's data: the tables of the reply's, the end's and the lease's sends, 64
-# each (1,824 for 1,760 before the step). The images are read after the step and recorded here.
+# each (1,824 for 1,760 before the step). Read at b13ede1fe67 over d70eed3516: nostd 0, pdef 160 and
+# api 192 bytes of flash, 64 of data gone in each of the two, and no byte of RAM. What grew is the
+# match of the list where a message is written. Where it is repaid: S2W-8 and S2R-8.
 deletes = [
     "replay::Answer, the message made for a link and a group around two closures",
     "Noted, the message a plan's leg made around the operation's own",

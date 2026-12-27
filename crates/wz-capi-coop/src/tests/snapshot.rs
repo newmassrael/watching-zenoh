@@ -152,6 +152,35 @@ fn a_snapshot_lists_the_tokens_alive_and_ends_with_its_final() {
     });
 }
 
+/// A token taken while no liveliness subscriber stands is taken as no news and with no walk, and is
+/// in the answer of a snapshot asked after it all the same, beside one the session was never told
+/// of. The answer reaches the get while still none stands to hear a token: the tokens of an answer
+/// are the get's before it is asked whether any hears them. Turned red by an answering token let go
+/// of for want of a hearer (`DirectSink::declare_token`), or by news written with none to hear it.
+#[test]
+fn a_snapshot_lists_the_tokens_taken_while_none_heard_them() {
+    use wz_session_core::driver_loop::RecordKind;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let walks = || engine.takes.hand_outs.load(Ordering::SeqCst);
+        let taken =
+            || engine.takes.record_hands[RecordKind::Declare as usize].load(Ordering::SeqCst);
+        let (walks_before, taken_before) = (walks(), taken());
+        router.send(Command::DeclareToken(10, "demo/snap/told"));
+        router.send(Command::HoldToken(11, "demo/snap/untold"));
+        sim.reads_until(&engine, "the token told to be taken", || {
+            taken() - taken_before == 1 && router.seen(|s| s.held == 1)
+        });
+        assert_eq!(walks(), walks_before, "none stands, and none is looked for");
+        let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
+        assert_eq!(issued, Ok(1), "one leg: the link's peer");
+        sim.reads_until(&engine, "the snapshot to end", || leg.lock().unwrap().ended);
+        assert_eq!(keys(&leg), ["demo/snap/told", "demo/snap/untold"]);
+    });
+}
+
 /// A token the router answers a snapshot with on a key outside the asked one is handed on by a
 /// session that reads reply keys as zenoh does, which hands each token on unjudged, and dropped by
 /// one that reads them as zenoh-pico does, which judges each against the asked key; the token on
@@ -421,8 +450,8 @@ fn holds_once<L: CoopLinks + 'static>(sim: &Sim, engine: &Session<L, SetClock>, 
     });
 }
 
-/// The session's table of snapshots holds `MAX_PENDING_LIVELINESS_GETS` of them: a snapshot past
-/// it is refused whole as a table that is full, its callback dropped in the call and no Interest
+/// The session's one table of gets holds `MAX_PENDING_QUERIES` of them, a snapshot as a query: a
+/// snapshot past it is refused whole as a table that is full, its callback dropped in the call and no Interest
 /// sent, as zenoh-pico refuses a liveliness get it cannot register. The CONTROL is the first
 /// snapshot, held and sent. Turned red by a snapshot whose row is begun at its first leg with no
 /// look at the table before the walk, which answers `Ok(0)`, a snapshot that reached nobody.
@@ -430,9 +459,8 @@ fn holds_once<L: CoopLinks + 'static>(sim: &Sim, engine: &Session<L, SetClock>, 
 fn a_snapshot_past_its_table_is_refused_whole_and_sends_nothing() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let limits = super::entity_tables::lowered(|l| {
-            l.select_max_pending_liveliness_gets(Quota::at_most(1))
-        });
+        let limits =
+            super::entity_tables::lowered(|l| l.select_max_pending_queries(Quota::at_most(1)));
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config().under(limits));
         settle(&sim, &router, &engine, Command::MuteInterests);

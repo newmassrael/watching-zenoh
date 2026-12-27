@@ -369,21 +369,18 @@ pub(crate) unsafe fn declare_subscriber_delivered(
     delivery: Delivery,
 ) -> ZResult {
     guarded(|| {
-        if subscriber.is_null() || callback.is_null() {
-            return Z_ENULL;
-        }
-        // The gravestone contract, written before any fallible work: upstream
-        // specifies that on failure "subscriber will be in its gravestone state".
-        unsafe { *subscriber = z_owned_subscriber_t::null_value() };
-
         // Consume the moved closure FIRST (see the module note on
         // consume-on-all-paths): from here the `CClosure` owns the C
         // `drop(context)` responsibility, so every early return below frees the
         // caller's context exactly as upstream does.
         // SAFETY: the caller's contract.
-        let owned = unsafe { &mut (*callback)._this };
-        let cclosure = CClosure::new(owned.context, owned.call, owned.drop);
-        *owned = z_owned_closure_sample_t::null_value();
+        let taken = unsafe { CClosure::take(callback) };
+        let (Some(cclosure), false) = (taken, subscriber.is_null()) else {
+            return Z_ENULL;
+        };
+        // The gravestone contract, written before any fallible work: upstream
+        // specifies that on failure "subscriber will be in its gravestone state".
+        unsafe { *subscriber = z_owned_subscriber_t::null_value() };
         // A refusal returns with the closure adopted above, which is dropped with the frame.
         let links = match links {
             Ok(links) => links,

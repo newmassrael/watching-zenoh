@@ -1424,7 +1424,8 @@ fn a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone() {
 
 /// What a client's bundle under `send-without-link = value`, or that of a session of role
 /// `whatami`, answers each write its link failed, in turn: a put outside a window, a flush and a
-/// stop of a window that holds one, an interest asked once and one that stands.
+/// stop of a window that holds one, an interest asked once and one that stands. And the ids of the
+/// interests its replay then holds for the next link, none in a build that keeps no replay.
 #[cfg(all(
     feature = "codec-push",
     feature = "transport-batching",
@@ -1434,7 +1435,10 @@ fn a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone() {
 fn failed_writes(
     whatami: WhatAmI,
     value: crate::policy::SendWithoutLink,
-) -> [Result<(), crate::send_wire_error::SendWireError>; 5] {
+) -> (
+    [Result<(), crate::send_wire_error::SendWireError>; 5],
+    vec::Vec<u64>,
+) {
     let link = Arc::new(CountingLink::default());
     let mut params = params();
     params.whatami = whatami;
@@ -1463,15 +1467,25 @@ fn failed_writes(
     let asked = actions.send_interest_liveliness_get(1, 0, Some("a/b"));
     let stood = actions.send_interest_liveliness_subscriber(2, false, 0, Some("a/b"));
     let put = actions.send_push_literal("a/b", b"x", true);
-    [put, flushed, stopped, asked, stood]
+    let replayed = actions
+        .declaration_cache_snapshot()
+        .iter()
+        .filter_map(crate::reconnect::CachedDeclaration::interest_id)
+        .collect();
+    ([put, flushed, stopped, asked, stood], replayed)
 }
 
 /// A client under `refuse` answers each write its link failed whose caller waits for the answer,
-/// the link left open by the failure: a put, a flush, the end of a window and an interest asked
-/// once. An interest that stands is kept for the link that comes next, and answers as sent. The
-/// CONTROLS are the same writes of a client under `accept` and of a peer, which answer as sent.
-/// Turned red by a failure read off the link's gate, which stays open here, by one that is
-/// swallowed, or by one answered outside a client under `refuse`.
+/// the link left open by the failure: a put, a flush, the end of a window, an interest asked once
+/// and one that stands. Neither interest is kept for the link that comes next, so the peer of that
+/// one is asked nothing the caller was told failed: zenoh-pico answers a liveliness subscriber's
+/// failed Interest so and lets go of the subscriber (`vendor/zenoh-pico/src/net/liveliness.c` @
+/// `res = _Z_ERR_TRANSPORT_TX_FAILED;`), and keeps for its reconnect what was sent alone
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_cache_declaration(zn, n_msg);`). The
+/// CONTROLS are the same writes of a client under `accept` and of a peer, which answer as sent
+/// and keep both interests. Turned red by a failure read off the link's gate, which stays open
+/// here, by one that is swallowed, by one answered outside a client under `refuse`, or by a
+/// refused interest its replay keeps (`SessionLinkActions::record_and_send`).
 #[cfg(all(
     feature = "codec-push",
     feature = "transport-batching",
@@ -1485,15 +1499,20 @@ fn a_client_answers_each_write_its_link_failed() {
     let failed = Err(SendWireError::TransportUnavailable);
     assert_eq!(
         failed_writes(WhatAmI::Client, SendWithoutLink::Refuse),
-        [failed, failed, failed, failed, Ok(())]
+        ([failed; 5], vec![])
     );
+    let kept = if cfg!(feature = "session-reconnect") {
+        vec![1, 2]
+    } else {
+        vec![]
+    };
     for (whatami, value) in [
         (WhatAmI::Client, SendWithoutLink::Accept),
         (WhatAmI::Peer, SendWithoutLink::Refuse),
     ] {
         assert_eq!(
             failed_writes(whatami, value),
-            [Ok(()); 5],
+            ([Ok(()); 5], kept.clone()),
             "CONTROL: {whatami:?} under {value:?}"
         );
     }
@@ -2429,6 +2448,41 @@ fn an_established_links_close_waits_the_keep_alive_interval() {
         interval_us, actions.params.tx_queue.wait_before_close_us,
         "CONTROL: the two waits differ, so the shape read the interval"
     );
+}
+
+/// An established link's write waits for its stream to begin a frame as long as a blocking send
+/// waits for room: within what the lease leaves the link's KeepAlive, and no longer than a shorter
+/// `wait_before_close`. A frame begun is waited for that `wait_before_close` whole, whose end is the
+/// link's. Turned red by a wait to begin that reads no lease, or by one of a begun frame that does
+/// (`SessionLinkActions::tx_queue_shape`).
+#[test]
+fn an_established_links_write_waits_to_begin_within_what_the_lease_leaves() {
+    for wait_before_close_us in [crate::session_init_params::WAIT_BEFORE_CLOSE_US, 1_000] {
+        let mut params = params();
+        params.tx_queue.wait_before_close_us = wait_before_close_us;
+        params.tx_queue.no_progress_us = None;
+        let link = Arc::new(CountingLink::default());
+        let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+            sink_of(&link),
+            params,
+            StillClock,
+        )
+        .expect("the heap has room");
+        actions.enter_established();
+        assert!(
+            (1_000..crate::session_init_params::WAIT_BEFORE_CLOSE_US)
+                .contains(&actions.lease_left_us()),
+            "CONTROL: the lease leaves less than the default wait"
+        );
+        let pipeline = actions.tx_queue_shape().pipeline;
+        assert_eq!(
+            [pipeline.begin_wait_us, pipeline.write_wait_us],
+            [
+                wait_before_close_us.min(actions.lease_left_us()),
+                wait_before_close_us
+            ]
+        );
+    }
 }
 
 /// An established link's queue takes the shape the session's parameters give it over the batch
@@ -9903,7 +9957,11 @@ mod facts_lock {
             (
                 lease_ms,
                 interval_ms,
-                crate::lease::lease_left_us(lease_ms, interval_ms),
+                crate::lease::lease_left_us(
+                    lease_ms,
+                    interval_ms,
+                    session.policy.keep_alive_pace(),
+                ),
             )
         };
         let sessions = ours(session.lease_ms, session.keep_alive);
@@ -12939,6 +12997,24 @@ mod keep_alive_pace {
         assert!(
             spoke + interval < 3 * interval,
             "before the end of the tick after"
+        );
+    }
+
+    /// The lease leaves a blocking send of a link paced after its last send one interval more than
+    /// one paced by the tick, whose line may be silent for two. Turned red by a bound that reads
+    /// the interval alone (`SessionLinkActions::lease_left_us`).
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    #[test]
+    fn after_last_send_leaves_a_blocking_send_one_interval_more() {
+        let left_us = |pace| keeping_alive_by(pace).0.lease_left_us();
+        let (actions, _link, interval) = keeping_alive_by(crate::policy::KeepAlivePace::Tick);
+        assert_eq!(
+            left_us(crate::policy::KeepAlivePace::Tick),
+            (actions.adopted_lease_ms() - 2 * interval) * 1_000
+        );
+        assert_eq!(
+            left_us(crate::policy::KeepAlivePace::AfterLastSend),
+            (actions.adopted_lease_ms() - interval) * 1_000
         );
     }
 
@@ -16093,22 +16169,25 @@ mod group_tx_tests {
         );
     }
 
-    /// Under zenoh's profile a droppable message behind another sender asks the link for room
+    /// Under a profile that waits for room, zenoh's or one that tells its sender of the drop, a
+    /// droppable message behind another sender asks the link for room
     /// within its own wait and is a congestion drop when there is none, while a message sent at
     /// once is still dropped at once. Turned red by a send that ignores the profile, or an at-once
     /// send that waits.
     #[cfg(feature = "tx-held-wait")]
     #[test]
     fn behind_a_holder_zenohs_profile_waits_for_room_within_the_messages_wait() {
-        let (group, link) = fillable_group(HeldDrop::WaitForRoom);
-        let (waited, at_once) = sent_behind_a_holder(&group, &link);
-        assert!(matches!(waited, Some(PushOutcome::Congested)));
-        assert!(matches!(at_once, Some(PushOutcome::Held)));
-        let conf = waits();
-        assert_eq!(
-            *link.asked.lock().expect("no test thread panicked"),
-            [conf.wait_before_close_us, conf.wait_before_drop_us]
-        );
+        for held_drop in [HeldDrop::WaitForRoom, HeldDrop::WaitThenTell] {
+            let (group, link) = fillable_group(held_drop);
+            let (waited, at_once) = sent_behind_a_holder(&group, &link);
+            assert!(matches!(waited, Some(PushOutcome::Congested)));
+            assert!(matches!(at_once, Some(PushOutcome::Held)));
+            let conf = waits();
+            assert_eq!(
+                *link.asked.lock().expect("no test thread panicked"),
+                [conf.wait_before_close_us, conf.wait_before_drop_us]
+            );
+        }
     }
 }
 
@@ -16364,6 +16443,7 @@ mod room_ask {
     use crate::reliability::Reliability;
     use crate::send_wire_error::SendWireError;
     use crate::session_actions::{RoomAsk, SessionLinkActions};
+    use crate::session_init_params::HeldDrop;
 
     /// A link that has room while `room` is set or it took fewer than `free_frames` frames, and
     /// none otherwise but for an ask that may wait where `frees_on_wait` is set, which finds the
@@ -16714,9 +16794,12 @@ mod room_ask {
     }
 
     /// A session whose sends end in their call, expiring as `keeps` says
-    /// (`tx-expiry-keeps-session`), over a link whose stream takes nothing.
+    /// (`tx-expiry-keeps-session`), whose queue answers a drop as `held_drop` says (`WaitThenTell` is
+    /// pico's) and sends an answer as a message that may not be dropped, over a link whose stream
+    /// takes nothing.
     fn untaken(
         keeps: bool,
+        held_drop: HeldDrop,
     ) -> (
         Arc<RoomLink>,
         Arc<SessionLinkActions<PlainRuntime<true>, StillClock>>,
@@ -16724,6 +16807,8 @@ mod room_ask {
         let link = RoomLink::new(true);
         let mut params = params();
         params.tx_queue.expiry_keeps_session = keeps;
+        params.tx_queue.held_drop = held_drop;
+        params.tx_queue.answers_block = true;
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
         let actions = SessionLinkActions::<PlainRuntime<true>, StillClock>::new_generic(
             sink, params, StillClock,
@@ -16734,17 +16819,54 @@ mod room_ask {
         (link, actions)
     }
 
-    /// A put whose frame its link's stream took no byte of for the link's whole wait costs what one
-    /// its link had no room for costs, as the expiry policy says. Kept, the message is dropped and
+    /// A put that may be dropped, whose frame its link's stream took no byte of for the link's whole
+    /// wait, is a drop and no expiry: under either expiry policy no close is ordered, one drop is
+    /// counted, its sender is told where the queue tells one, and the next put leaves on the number
+    /// after it. CONTROL: the put was handed over. Turned red by such a put settled as a blocking
+    /// one's expiry (`SessionLinkActions::settle_lost`), which closes the session or answers
+    /// `Expired`.
+    #[test]
+    fn a_droppable_put_its_stream_took_nothing_of_is_dropped_and_closes_nothing() {
+        for keeps in [true, false] {
+            for (held_drop, dropped) in [
+                (HeldDrop::WaitForRoom, Ok(())),
+                (HeldDrop::WaitThenTell, Err(SendWireError::HeldConduit)),
+            ] {
+                let (link, actions) = untaken(keeps, held_drop);
+                let put = || actions.send_plain_put_qos(key(), &[0x5a; 8], None, SEND);
+                assert_eq!(put(), Some(dropped), "keeps: {keeps}, {held_drop:?}");
+                assert_eq!(link.let_go.load(Ordering::SeqCst), 1, "CONTROL");
+                assert!(!actions.congestion_close_ordered(), "keeps: {keeps}");
+                assert!(!actions.take_room_refused(), "nothing is handed back");
+                #[cfg(feature = "transport-stats")]
+                assert_eq!(actions.stats_report().tx.n_dropped, 1, "{held_drop:?}");
+                link.untaken.store(false, Ordering::SeqCst);
+                assert_eq!(put(), Some(Ok(())));
+                let sent = link.sent();
+                assert_eq!(sent.len(), 1, "the put behind it left");
+                // The second byte of a frame is its SN while it is below 128.
+                assert_eq!(sent[0][1], 1, "on the number after the dropped frame's");
+            }
+        }
+    }
+
+    /// A blocking put whose frame its link's stream took no byte of for the link's whole wait costs
+    /// what one its link had no room for costs, as the expiry policy says. Kept, the message is dropped and
     /// its sender told, no close is ordered, and the next put leaves; its number is the one after
     /// the dropped frame's, which is spent as zenoh-pico's is. Not kept, a close for congestion is
     /// ordered. CONTROL: the put was handed over. Turned red by a put answered sent under the
     /// policy that tells its sender, by a close it did not ask for, or by a number used twice.
+    #[cfg(feature = "pubsub-qos")]
     #[test]
     fn a_put_its_stream_took_nothing_of_is_settled_by_the_expiry_policy() {
+        let block = crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::Block,
+            false,
+        );
         for keeps in [true, false] {
-            let (link, actions) = untaken(keeps);
-            let put = || actions.send_plain_put_qos(key(), &[0x5a; 8], None, SEND);
+            let (link, actions) = untaken(keeps, HeldDrop::WaitThenTell);
+            let put = || actions.send_plain_put_qos(key(), &[0x5a; 8], Some(block), SEND);
             let answer = put();
             assert_eq!(link.let_go.load(Ordering::SeqCst), 1, "CONTROL");
             assert_eq!(actions.congestion_close_ordered(), !keeps);
@@ -16773,7 +16895,7 @@ mod room_ask {
     #[test]
     fn a_reply_its_stream_took_nothing_of_is_named_as_gone_nowhere() {
         use crate::session_actions::SentReply;
-        let (link, actions) = untaken(true);
+        let (link, actions) = untaken(true, HeldDrop::WaitThenTell);
         let reply =
             || actions.send_reply_or_err(&super::staged_replies::staged("demo/asked", None));
         assert_eq!(reply(), Err(crate::query_sink::ReplyError::NoRoom));
@@ -16791,9 +16913,9 @@ mod room_ask {
     #[cfg(feature = "transport-fragmentation")]
     #[test]
     fn a_chain_ends_at_the_fragment_its_stream_took_nothing_of() {
-        let (link, actions) = untaken(true);
+        let (link, actions) = untaken(true, HeldDrop::WaitThenTell);
         let put = || actions.send_plain_put_qos(key(), &[0x5a; 3000], None, SEND);
-        assert_eq!(put(), Some(Err(SendWireError::Expired)));
+        assert_eq!(put(), Some(Err(SendWireError::HeldConduit)));
         assert_eq!(link.let_go.load(Ordering::SeqCst), 1);
         assert!(link.sent().is_empty());
         link.untaken.store(false, Ordering::SeqCst);
@@ -16839,7 +16961,7 @@ mod room_ask {
         );
         for keeps in [true, false] {
             for at_once in [false, true] {
-                let (link, actions) = untaken(keeps);
+                let (link, actions) = untaken(keeps, HeldDrop::WaitThenTell);
                 assert_eq!(
                     actions.send_message(&message, at_once),
                     PushOutcome::Congested,
@@ -16937,6 +17059,39 @@ mod room_ask {
             !actions.take_room_refused(),
             "a drop is no refusal to send again"
         );
+    }
+
+    /// A droppable put its link has no room for is told to its caller where the session's queue
+    /// tells a drop (`HeldDrop::tells`) and answered `Ok` where it does not, after its whole wait
+    /// and, its wait spent, at once: nothing left, nothing closed, and one drop counted either way.
+    /// Turned red by a drop for want of room answered `Ok` under every queue.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_put_dropped_for_want_of_room_is_told_where_its_queue_tells() {
+        let told = Err(SendWireError::HeldConduit);
+        for (held_drop, answer) in [
+            (HeldDrop::WaitForRoom, Ok(())),
+            (HeldDrop::WaitThenTell, told),
+            (HeldDrop::DropAtOnce, told),
+        ] {
+            for ask in [RoomAsk::Waits, RoomAsk::Spent] {
+                let link = RoomLink::new(false);
+                let mut params = params();
+                params.tx_queue.held_drop = held_drop;
+                let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+                let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+                    sink, params, StillClock,
+                )
+                .expect("the heap has room");
+                actions.enter_established();
+                actions.set_room_ask(ask);
+                assert_eq!(put(&actions, 8), Some(answer), "{held_drop:?}");
+                assert!(link.sent().is_empty(), "nothing left");
+                assert!(!actions.congestion_close_ordered(), "nothing closed");
+                #[cfg(feature = "transport-stats")]
+                assert_eq!(actions.stats_report().tx.n_dropped, 1, "{held_drop:?}");
+            }
+        }
     }
 
     /// A reply and a Final their link has no room for, on a session that waits, each written with the
@@ -21333,7 +21488,7 @@ mod retraction_naming {
 
     /// One message a test makes on a session's actions, with a key expression's beside it.
     #[cfg(wz_key_beside)]
-    type SendBeside<'a> = dyn Fn(&Actions, Option<KeyBeside<'_>>) + 'a;
+    type SendBeside<'a> = dyn Fn(&Actions, Option<&KeyBeside<'_>>) + 'a;
 
     /// The message of a key expression goes in the frame of the one made on it, the bytes of each
     /// as they are where the two are sent apart: its declaration ahead of an entity's and of an
@@ -21354,7 +21509,7 @@ mod retraction_naming {
             let session = || session(RetractionNaming::Declared).expect("in the build's domain");
             let (paired, one) = session();
             let from = taken(&one);
-            send(&paired, Some(key));
+            send(&paired, Some(&key));
             let one = one.frames.lock().expect("the frames")[from..].to_vec();
             let (apart, two) = session();
             let from = taken(&two);
@@ -21452,14 +21607,15 @@ mod retraction_naming {
                     named,
                     true,
                     widest,
-                    beside,
+                    beside.as_ref(),
                 );
                 assert_eq!(sent, Ok(()), "{kind:?}");
             });
             heads("a retraction", rest.len(), &|| {
                 let beside = KeyBeside::retracted(id);
+                let names = Some((id, rest));
                 let sent =
-                    actions.send_undeclare_entity_beside(kind, u64::MAX, Some((id, rest)), beside);
+                    actions.send_undeclare_entity_beside(kind, u64::MAX, names, beside.as_ref());
                 assert_eq!(sent, Ok(()), "{kind:?}");
             });
         }
@@ -21467,7 +21623,7 @@ mod retraction_naming {
         heads("an interest", most, &|| {
             let ask = InterestAsk::tokens(true, true);
             let beside = KeyBeside::declared(id, &key, widest);
-            let sent = actions.send_interest(u64::MAX, ask, id, Some(rest), beside);
+            let sent = actions.send_interest(u64::MAX, ask, id, Some(rest), beside.as_ref());
             assert_eq!(sent, Ok(()));
         });
     }
@@ -21512,7 +21668,7 @@ mod retraction_naming {
             }
             let kind = DeclaredKind::Token;
             // Answered as the link's loss is told its sender, which is not what is judged here.
-            let _ = actions.send_declare_entity_in(kind, 7, named, true, None, beside);
+            let _ = actions.send_declare_entity_in(kind, 7, named, true, None, beside.as_ref());
             if window {
                 let _ = actions.batch_flush();
             }
@@ -21549,7 +21705,7 @@ mod retraction_naming {
             let from = taken(&link);
             actions.hold_sends(true);
             let kind = DeclaredKind::Token;
-            let sent = actions.send_declare_entity_in(kind, 7, named, true, None, beside);
+            let sent = actions.send_declare_entity_in(kind, 7, named, true, None, beside.as_ref());
             assert_eq!(sent, Ok(()), "answered as sent");
             assert_eq!(taken(&link), from, "and on no wire");
             let now = actions.link_messages_lost_at(0).expect("one link");
@@ -21572,7 +21728,8 @@ mod retraction_naming {
         assert_eq!(actions.send_interest(7, ask, 6, Some("/x"), None), Ok(()));
         assert_eq!(taken(&link), from, "CONTROL: the interest is not carried");
         let beside = KeyBeside::declared(6, "lab/six", None);
-        assert_eq!(actions.send_interest(7, ask, 6, Some("/x"), beside), Ok(()));
+        let sent = actions.send_interest(7, ask, 6, Some("/x"), beside.as_ref());
+        assert_eq!(sent, Ok(()));
         assert_eq!(actions.send_declare_keyexpr(6, "lab/six"), Ok(()));
         let frames = link.frames.lock().expect("the frames")[from..].to_vec();
         assert_eq!(frames.len(), 2);

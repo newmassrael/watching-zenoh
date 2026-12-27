@@ -137,10 +137,10 @@ pub enum SendWireError {
     /// finds a slot.
     #[cfg(all(feature = "tx-lend-only", feature = "storage-profile"))]
     LinkRefused(crate::link::LinkDropCause),
-    /// The message may be dropped, another sender held its conduit, and the session's queue
-    /// profile drops such a message at once
-    /// (`HeldDrop::DropAtOnce`). No bytes
-    /// were emitted, and the drop is counted as a congestion drop. zenoh-pico's dropping send
+    /// The message may be dropped, and was: another sender held its conduit, or its link had no
+    /// room for it within its wait, and the session's queue profile tells the sender of a drop
+    /// (`HeldDrop::tells`). The peer is handed nothing of it, the fragments of a chain cut
+    /// part-way let go of, and the drop is counted as a congestion drop. zenoh-pico's dropping send
     /// fails so (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `_Z_INFO("Dropping zenoh message because of congestion control");`), and its put reports
     /// that failure to the caller
@@ -247,9 +247,9 @@ impl fmt::Display for SendWireError {
                  and the same send finds a slot once the pool refills"
             ),
             Self::HeldConduit => f.write_str(
-                "send_wire: another sender held this droppable message's \
-                 conduit and the queue profile drops it at once — no bytes \
-                 were emitted; the drop is counted as a congestion drop",
+                "send_wire: this droppable message was dropped, another \
+                 sender holding its conduit or its link having no room \
+                 within its wait; the drop is counted as a congestion drop",
             ),
             Self::Expired => f.write_str(
                 "send_wire: a message that may not be dropped found no room on its link \

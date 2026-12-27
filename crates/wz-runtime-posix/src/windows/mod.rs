@@ -1122,14 +1122,9 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
     // between ports (docs/size/win-budget/win-io-structure.md section 4.5). A session with no port of
     // its own associates no socket, so none of its links could be moved to one.
     #[cfg(feature = "owner-ports")]
-    fn ready_set(
-        &self,
-    ) -> Option<alloc::boxed::Box<dyn wz_runtime_coop::session_drive::ReadySet>> {
+    fn ready_set(&self) -> Option<wz_runtime_coop::session_drive::AnySet> {
         self.port.as_ref().ok()?;
-        posted::OwnerSet::made().map(|set| {
-            alloc::boxed::Box::new(set)
-                as alloc::boxed::Box<dyn wz_runtime_coop::session_drive::ReadySet>
-        })
+        posted::OwnerSet::made().map(wz_runtime_coop::session_drive::AnySet::new)
     }
 
     // Told without taking a place of the owners' ports: a set asked for once every place is held

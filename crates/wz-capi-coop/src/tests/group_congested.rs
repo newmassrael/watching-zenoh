@@ -19,7 +19,7 @@ use std::cell::Cell;
 #[cfg(all(feature = "threads", feature = "multicast-send-hold"))]
 use std::rc::Rc;
 
-use wz_capi_port::{SessionDrive, WireKey};
+use wz_capi_port::{FanoutError, SessionDrive, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 #[cfg(feature = "multicast-send-hold")]
@@ -99,9 +99,35 @@ fn open_holding(seed: u64) -> (Sim, EngineHold<MemberEngine>) {
     })
 }
 
-/// Put [`PAYLOAD`] on the group with `congestion`, and how long the put took on the world's clock,
-/// in microseconds.
+/// Put [`PAYLOAD`] on the group with `congestion`, which its socket or the driver takes, and how
+/// long the put took on the world's clock, in microseconds.
 fn put_with(sim: &Sim, engine: &MemberEngine, congestion: CongestionControl) -> u64 {
+    let (sent, took) = answer_with(sim, engine, congestion);
+    assert_eq!(sent, Ok(0), "a put the group took is answered as sent");
+    took
+}
+
+/// [`put_with`] of a put its full group drops, told its caller as pico's queue tells a drop: a
+/// droppable one as a congestion drop, a blocking one as its wait spent, the group open.
+#[cfg(feature = "multicast-send-hold")]
+fn dropped_with(sim: &Sim, engine: &MemberEngine, congestion: CongestionControl) -> u64 {
+    let (sent, took) = answer_with(sim, engine, congestion);
+    let told = if matches!(congestion, CongestionControl::Drop) {
+        FanoutError::HeldConduit
+    } else {
+        FanoutError::Expired
+    };
+    assert_eq!(sent, Err(told), "a put the group dropped is told");
+    took
+}
+
+/// What a put of [`PAYLOAD`] with `congestion` answers, and how long it took on the world's clock,
+/// in microseconds.
+fn answer_with(
+    sim: &Sim,
+    engine: &MemberEngine,
+    congestion: CongestionControl,
+) -> (Result<usize, FanoutError>, u64) {
     let started = sim.clock().now_us();
     let sent = engine.publish_on_wire_all(
         "demo/group/full",
@@ -111,8 +137,7 @@ fn put_with(sim: &Sim, engine: &MemberEngine, congestion: CongestionControl) -> 
             .with_locality(Locality::Remote)
             .with_congestion_control(congestion),
     );
-    assert_eq!(sent, Ok(0), "a dropped put succeeds, as zenoh's does");
-    sim.clock().now_us() - started
+    (sent, sim.clock().now_us() - started)
 }
 
 /// Read `member` until `done`, the clock moved 5 ms between two reads, for at most a second of it.
@@ -130,8 +155,8 @@ fn read_until(sim: &Sim, member: &MemberEngine, what: &str, done: impl Fn() -> b
 
 /// On a full socket the first put's frame is held in the driver's slot and the put returns, no
 /// drop and no wait; each droppable put after it offers the held frame first, waits its
-/// `wait_before_drop` for the socket, all of it and no more, and is dropped and counted. Once the
-/// socket takes datagrams again, the group's step, moved by the session's read, offers the held
+/// `wait_before_drop` for the socket, all of it and no more, and is dropped, told and counted. Once
+/// the socket takes datagrams again, the group's step, moved by the session's read, offers the held
 /// frame and it leaves. Turned red, in either form, by a held frame counted as a drop, a droppable
 /// put dropped uncounted or before its wait, or a held frame the group's step never offers again,
 /// and by a session that holds nothing under the policy on.
@@ -151,7 +176,7 @@ fn a_droppable_put_behind_a_held_frame_is_dropped_within_its_wait_and_counted() 
         );
 
         for dropped in 1..=2 {
-            let took = put_with(&sim, &member, CongestionControl::Drop);
+            let took = dropped_with(&sim, &member, CongestionControl::Drop);
             assert_eq!(
                 member.group_congestion_drops(),
                 counted(dropped),
@@ -499,7 +524,7 @@ fn under_the_pico_profile_a_put_behind_a_held_group_session_is_told() {
                 told.set(Some((dropped, clock.now_us() - started)));
             }
         });
-        let waited = put_with(&sim, &member, CongestionControl::Block);
+        let waited = dropped_with(&sim, &member, CongestionControl::Block);
         assert_eq!(
             told.take(),
             Some((Err(wz_capi_port::FanoutError::HeldConduit), 0)),
@@ -529,7 +554,7 @@ fn a_blocking_put_on_a_full_group_waits_its_close_wait_and_closes_nothing() {
             "CONTROL: the first frame is held, not dropped"
         );
 
-        let took = put_with(&sim, &member, CongestionControl::Block);
+        let took = dropped_with(&sim, &member, CongestionControl::Block);
         assert_eq!(took, CLOSE_WAIT, "a blocking put waits its whole wait");
         assert_eq!(member.group_congestion_drops(), counted(1));
         assert!(!SessionDrive::is_closed(&*member), "the session is open");
@@ -573,7 +598,7 @@ fn a_blocking_put_on_a_full_group_ends_at_the_sessions_no_progress_window() {
             sim.fill_group(GROUP_AT);
             put_with(&sim, &member, CongestionControl::Drop);
 
-            let took = put_with(&sim, &member, CongestionControl::Block);
+            let took = dropped_with(&sim, &member, CongestionControl::Block);
             assert_eq!(took, waits, "a session whose window is {window:?}");
             assert_eq!(member.group_congestion_drops(), counted(1));
             assert!(!SessionDrive::is_closed(&*member), "the session is open");

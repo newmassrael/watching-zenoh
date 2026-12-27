@@ -342,6 +342,159 @@ const FUNCTIONS: [&str; 271] = [
     "zp_hello_locators",
 ];
 
+/// The functions of payloads, texts and slices, and of what serializes into and out of them.
+const PAYLOADS: [&str; 145] = [
+    "z_bytes_clone",
+    "z_bytes_copy_from_buf",
+    "z_bytes_copy_from_slice",
+    "z_bytes_copy_from_str",
+    "z_bytes_copy_from_string",
+    "z_bytes_drop",
+    "z_bytes_empty",
+    "z_bytes_from_slice",
+    "z_bytes_from_static_buf",
+    "z_bytes_from_static_str",
+    "z_bytes_from_string",
+    "z_bytes_get_reader",
+    "z_bytes_get_slice_iterator",
+    "z_bytes_is_empty",
+    "z_bytes_len",
+    "z_bytes_loan",
+    "z_bytes_loan_mut",
+    "z_bytes_move",
+    "z_bytes_reader_read",
+    "z_bytes_reader_remaining",
+    "z_bytes_reader_seek",
+    "z_bytes_reader_tell",
+    "z_bytes_slice_iterator_next",
+    "z_bytes_take",
+    "z_bytes_take_from_loaned",
+    "z_bytes_to_slice",
+    "z_bytes_to_string",
+    "z_bytes_writer_append",
+    "z_bytes_writer_drop",
+    "z_bytes_writer_empty",
+    "z_bytes_writer_finish",
+    "z_bytes_writer_loan",
+    "z_bytes_writer_loan_mut",
+    "z_bytes_writer_move",
+    "z_bytes_writer_take",
+    "z_bytes_writer_take_from_loaned",
+    "z_bytes_writer_write_all",
+    "z_internal_bytes_check",
+    "z_internal_bytes_null",
+    "z_internal_bytes_writer_check",
+    "z_internal_bytes_writer_null",
+    "z_internal_slice_check",
+    "z_internal_slice_null",
+    "z_internal_string_array_check",
+    "z_internal_string_array_null",
+    "z_internal_string_check",
+    "z_internal_string_null",
+    "z_slice_clone",
+    "z_slice_data",
+    "z_slice_drop",
+    "z_slice_empty",
+    "z_slice_is_empty",
+    "z_slice_len",
+    "z_slice_loan",
+    "z_slice_loan_mut",
+    "z_slice_move",
+    "z_slice_take",
+    "z_slice_take_from_loaned",
+    "z_string_array_clone",
+    "z_string_array_drop",
+    "z_string_array_get",
+    "z_string_array_is_empty",
+    "z_string_array_len",
+    "z_string_array_loan",
+    "z_string_array_loan_mut",
+    "z_string_array_move",
+    "z_string_array_new",
+    "z_string_array_push_by_alias",
+    "z_string_array_push_by_copy",
+    "z_string_array_take",
+    "z_string_array_take_from_loaned",
+    "z_string_as_slice",
+    "z_string_clone",
+    "z_string_copy_from_substr",
+    "z_string_data",
+    "z_string_drop",
+    "z_string_empty",
+    "z_string_is_empty",
+    "z_string_len",
+    "z_string_loan",
+    "z_string_loan_mut",
+    "z_string_move",
+    "z_string_take",
+    "z_string_take_from_loaned",
+    "z_view_slice_empty",
+    "z_view_slice_from_buf",
+    "z_view_slice_is_empty",
+    "z_view_slice_loan",
+    "z_view_slice_loan_mut",
+    "z_view_string_empty",
+    "z_view_string_from_str",
+    "z_view_string_from_substr",
+    "z_view_string_is_empty",
+    "z_view_string_loan",
+    "z_view_string_loan_mut",
+    "ze_deserialize_bool",
+    "ze_deserialize_double",
+    "ze_deserialize_float",
+    "ze_deserialize_int16",
+    "ze_deserialize_int32",
+    "ze_deserialize_int64",
+    "ze_deserialize_int8",
+    "ze_deserialize_slice",
+    "ze_deserialize_string",
+    "ze_deserialize_uint16",
+    "ze_deserialize_uint32",
+    "ze_deserialize_uint64",
+    "ze_deserialize_uint8",
+    "ze_deserializer_deserialize_sequence_length",
+    "ze_deserializer_deserialize_slice",
+    "ze_deserializer_deserialize_string",
+    "ze_deserializer_from_bytes",
+    "ze_deserializer_is_done",
+    "ze_internal_serializer_check",
+    "ze_internal_serializer_null",
+    "ze_serialize_bool",
+    "ze_serialize_buf",
+    "ze_serialize_double",
+    "ze_serialize_float",
+    "ze_serialize_int16",
+    "ze_serialize_int32",
+    "ze_serialize_int64",
+    "ze_serialize_int8",
+    "ze_serialize_slice",
+    "ze_serialize_str",
+    "ze_serialize_string",
+    "ze_serialize_substr",
+    "ze_serialize_uint16",
+    "ze_serialize_uint32",
+    "ze_serialize_uint64",
+    "ze_serialize_uint8",
+    "ze_serializer_drop",
+    "ze_serializer_empty",
+    "ze_serializer_finish",
+    "ze_serializer_loan",
+    "ze_serializer_loan_mut",
+    "ze_serializer_move",
+    "ze_serializer_serialize_buf",
+    "ze_serializer_serialize_sequence_length",
+    "ze_serializer_serialize_slice",
+    "ze_serializer_serialize_str",
+    "ze_serializer_serialize_string",
+    "ze_serializer_serialize_substr",
+    "ze_serializer_take",
+    "ze_serializer_take_from_loaned",
+];
+
+/// A function whose cells run in every program: a canon key is canon on the reference, so a run that
+/// does not say so is of no cell.
+const CONTROL: &str = "z_keyexpr_is_canon";
+
 /// `capi_pico_differential.py` with `args`, run to its end.
 fn differential(args: &[&OsStr]) -> Output {
     // What the program and the judgement read of the tree, besides the module itself.
@@ -360,11 +513,13 @@ fn differential(args: &[&OsStr]) -> Output {
         .unwrap_or_else(|e| panic!("python3 could not be started: {e}"))
 }
 
-/// The cell program, compiled once and linked twice, both run: the two stdouts.
-fn run_both_arms(dir: &Path) -> (String, String) {
+/// The cell program of `functions` and [`CONTROL`], compiled once and linked twice, both run: the two
+/// stdouts.
+fn run_both_arms(dir: &Path, functions: &[&str]) -> (String, String) {
     let src = dir.join("pico_cells.c");
     let mut args = vec![OsStr::new("--program"), src.as_os_str()];
-    args.extend(FUNCTIONS.iter().map(OsStr::new));
+    let others = functions.iter().filter(|name| **name != CONTROL);
+    args.extend(std::iter::once(&CONTROL).chain(others).map(OsStr::new));
     let written = differential(&args);
     assert!(
         written.status.success(),
@@ -418,15 +573,13 @@ fn run_both_arms(dir: &Path) -> (String, String) {
     (ref_stdout, wz_stdout)
 }
 
-/// THE GATE of the cells of `FUNCTIONS`: each cell's row holds on wz's pico ABI against the real
-/// library, and the records of the cells no row names yet are told.
-// wz-proves: api-compat-pico wz->pico partial
-#[test]
-#[ignore = "reads the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
-fn cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico() {
+/// Each row of a cell of `functions` holds on wz's pico ABI against the real library, and the records
+/// of the cells no row names yet are told. A group of functions is a list and a test that hands it
+/// here, so the groups are run beside each other and a red one names its own.
+fn functions_hold_their_rows(functions: &[&str]) {
     zenoh_pico_shared_library();
     let dir = tempfile::tempdir().expect("tempdir for the cell program");
-    let (ref_stdout, wz_stdout) = run_both_arms(dir.path());
+    let (ref_stdout, wz_stdout) = run_both_arms(dir.path(), functions);
 
     // Before the judgement: a canon key is canon on the reference, so the cells ran and their
     // records are read. Two empty runs would otherwise agree on every cell.
@@ -454,4 +607,20 @@ fn cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_lib
         "the cells' rows do not hold on wz's pico ABI:\n{said}\n{}",
         String::from_utf8_lossy(&judged.stderr)
     );
+}
+
+/// The gate of the cells of `FUNCTIONS`, judged as [`functions_hold_their_rows`] says.
+// wz-proves: api-compat-pico wz->pico partial
+#[test]
+#[ignore = "reads the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
+fn cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico() {
+    functions_hold_their_rows(&FUNCTIONS);
+}
+
+/// The gate of the cells of `PAYLOADS`, judged as [`functions_hold_their_rows`] says.
+// wz-proves: api-compat-pico wz->pico partial
+#[test]
+#[ignore = "reads the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
+fn cells_of_the_payloads_functions_hold_their_rows_against_real_libzenohpico() {
+    functions_hold_their_rows(&PAYLOADS);
 }

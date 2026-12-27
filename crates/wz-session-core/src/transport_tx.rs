@@ -1782,7 +1782,7 @@ crate::thin_fn! {
 #[cfg(feature = "fragment-pacing")]
 pub struct RoutePacing<'a, R: SessionRuntime> {
     /// The session's clock.
-    pub clock: &'a dyn crate::fragment_pacing::PaceClock,
+    pub clock: crate::fragment_pacing::PaceClock<'a>,
     /// The state of the route's own link, whose due word the link's next due is brought to.
     pub state: &'a crate::session_actions::LinkState<R>,
 }
@@ -1846,7 +1846,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         driver: &D,
     ) {
         if let Some(pacing) = self.pacing.filter(|_| link.is_paced()) {
-            driver.pace_to(pacing.clock.now_us());
+            driver.pace_to(pacing.clock.call());
         }
     }
 
@@ -2969,7 +2969,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             #[cfg(not(all(feature = "alloc", feature = "tx-held-wait")))]
             let _ = held_drop;
             #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
-            if held_drop == crate::session_init_params::HeldDrop::WaitForRoom {
+            if held_drop.waits() {
                 let room =
                     self.room_within(class.reliability(), on.priority, false, deadline.made());
                 match room {

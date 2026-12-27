@@ -704,7 +704,9 @@ mod cooperative {
         };
         use wz_capi_pico::group_binding::{zext_group_binding_from_locator, zext_group_binding_t};
         use wz_capi_pico::link_settings::zext_link_settings_t;
-        use wz_capi_pico::{z_config_loan_mut, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK};
+        use wz_capi_pico::{
+            z_config_loan_mut, z_owned_config_t, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
+        };
 
         use super::{close, config_of, state_whole, subscribe};
         use crate::world::World;
@@ -712,14 +714,18 @@ mod cooperative {
         /// The group, which the program carries. Synthetic.
         pub(super) const GROUP: &CStr = c"udp/239.7.7.9:7447#iface=lan9";
 
-        type Sent = Mutex<Vec<Vec<u8>>>;
-
-        /// What the program's `open` read of the group's binding: the door's answer and the
-        /// interface it named.
-        static BOUND: Mutex<Option<(i8, String)>> = Mutex::new(None);
+        /// What the program's transport was asked, its context.
+        #[derive(Default)]
+        struct Asked {
+            /// The datagrams it was given to send.
+            sent: Mutex<Vec<Vec<u8>>>,
+            /// What its `open` read of the group's binding: the door's answer and the interface
+            /// it named.
+            bound: Mutex<Option<(i8, String)>>,
+        }
 
         unsafe extern "C" fn open(
-            _context: *mut std::ffi::c_void,
+            context: *mut std::ffi::c_void,
             _link: zext_link_t,
             kind: zext_link_kind_t,
             locator: *const std::ffi::c_char,
@@ -735,7 +741,8 @@ mod cooperative {
                         std::slice::from_raw_parts(binding.iface.cast::<u8>(), binding.iface_len);
                     String::from_utf8_lossy(bytes).into_owned()
                 };
-                *BOUND.lock().unwrap() = Some((code, named));
+                let asked = &*(context as *const Asked);
+                *asked.bound.lock().unwrap() = Some((code, named));
             }
             if kind == ZEXT_LINK_GROUP && CStr::from_ptr(locator) == GROUP {
                 ZEXT_LINK_OK
@@ -750,8 +757,10 @@ mod cooperative {
             len: usize,
             written: *mut usize,
         ) -> zext_link_result_t {
-            let sent = &*(context as *const Sent);
-            sent.lock()
+            let asked = &*(context as *const Asked);
+            asked
+                .sent
+                .lock()
                 .unwrap()
                 .push(std::slice::from_raw_parts(data, len).to_vec());
             *written = len;
@@ -759,7 +768,60 @@ mod cooperative {
         }
         unsafe extern "C" fn closed(_context: *mut std::ffi::c_void, _link: zext_link_t) {}
         unsafe extern "C" fn dropped(context: *mut std::ffi::c_void) {
-            drop(Arc::from_raw(context as *const Sent));
+            drop(Arc::from_raw(context as *const Asked));
+        }
+
+        /// The config that joins the group over a transport of the program recording in `asked`,
+        /// `settings` stated for the group's endpoint, and that transport.
+        unsafe fn joining(
+            asked: &Arc<Asked>,
+            settings: &zext_link_settings_t,
+        ) -> (z_owned_config_t, zext_owned_transport_t) {
+            let calls = zext_transport_t {
+                struct_size: std::mem::size_of::<zext_transport_t>(),
+                context: Arc::into_raw(Arc::clone(asked)) as *mut std::ffi::c_void,
+                open: Some(open),
+                send: Some(send),
+                close: Some(closed),
+                drained: None,
+                drop: Some(dropped),
+                datagram_facts: 0,
+                reserved: 0,
+            };
+            let mut transport: zext_owned_transport_t = std::mem::zeroed();
+            assert_eq!(
+                zext_transport_new(
+                    &mut transport,
+                    Box::leak(Box::new(zext_transport_storage_t::new())),
+                    &calls
+                ),
+                Z_OK
+            );
+            let mut cfg = config_of(&[(Z_CONFIG_MODE_KEY, c"peer"), (Z_CONFIG_LISTEN_KEY, GROUP)]);
+            assert_eq!(
+                zext_config_set_transport(
+                    z_config_loan_mut(&mut cfg),
+                    zext_transport_loan(&transport)
+                ),
+                Z_OK
+            );
+            assert_eq!(state_whole(&mut cfg, GROUP, settings), Z_OK);
+            (cfg, transport)
+        }
+
+        /// What `z_open` answers the config of the group stated `settings`, whose session must
+        /// not open, and whether it asked the program to open the group first.
+        pub(super) fn refused(settings: &zext_link_settings_t) -> (i8, bool) {
+            let asked: Arc<Asked> = Arc::default();
+            // SAFETY: a config made here, which the open consumes, and a transport dropped once.
+            unsafe {
+                let (mut cfg, mut transport) = joining(&asked, settings);
+                let world = World::new();
+                let code = world.open(&mut cfg).err().expect("the group is not joined");
+                zext_transport_drop(zext_transport_move(&mut transport));
+                let opened = asked.bound.lock().unwrap().is_some();
+                (code, opened)
+            }
         }
 
         /// The datagrams the session sent on the group once `done` holds of them and it stood
@@ -770,50 +832,22 @@ mod cooperative {
             done: impl Fn(&[Vec<u8>]) -> bool,
             beaconing_ms: u64,
         ) -> (Vec<Vec<u8>>, Option<(i8, String)>) {
-            let sent: Arc<Sent> = Arc::default();
+            let asked: Arc<Asked> = Arc::default();
             unsafe {
-                let calls = zext_transport_t {
-                    struct_size: std::mem::size_of::<zext_transport_t>(),
-                    context: Arc::into_raw(Arc::clone(&sent)) as *mut std::ffi::c_void,
-                    open: Some(open),
-                    send: Some(send),
-                    close: Some(closed),
-                    drained: None,
-                    drop: Some(dropped),
-                    datagram_facts: 0,
-                    reserved: 0,
-                };
-                let mut transport: zext_owned_transport_t = std::mem::zeroed();
-                assert_eq!(
-                    zext_transport_new(
-                        &mut transport,
-                        Box::leak(Box::new(zext_transport_storage_t::new())),
-                        &calls
-                    ),
-                    Z_OK
-                );
-                let mut cfg =
-                    config_of(&[(Z_CONFIG_MODE_KEY, c"peer"), (Z_CONFIG_LISTEN_KEY, GROUP)]);
-                assert_eq!(
-                    zext_config_set_transport(
-                        z_config_loan_mut(&mut cfg),
-                        zext_transport_loan(&transport)
-                    ),
-                    Z_OK
-                );
-                assert_eq!(state_whole(&mut cfg, GROUP, settings), Z_OK);
+                let (mut cfg, mut transport) = joining(&asked, settings);
                 let world = World::new();
                 let session = world
                     .open(&mut cfg)
                     .expect("the group is joined over the program's transport");
                 let subscriber = subscribe(&session);
-                let read = || sent.lock().unwrap().clone();
+                let read = || asked.sent.lock().unwrap().clone();
                 world.until("the group's datagrams", || done(&read()));
                 world.for_ms(beaconing_ms);
                 let datagrams = read();
                 close(&world, session, subscriber);
                 zext_transport_drop(zext_transport_move(&mut transport));
-                (datagrams, BOUND.lock().unwrap().take())
+                let bound = asked.bound.lock().unwrap().take();
+                (datagrams, bound)
             }
         }
     }
@@ -858,6 +892,30 @@ mod cooperative {
             bound,
             Some((Z_OK, "lan9".to_owned())),
             "the program's open reads the group's binding by the session's reader"
+        );
+    }
+
+    /// `z_open` refuses a statement that asks more members of a group than a session holds in
+    /// one, before the program is asked to open the group, where the group states no cap of its
+    /// own. The CONTROL is as many as it holds, which the group joins with. Turned red by a cap
+    /// judged where the group states one alone, whose join then refuses it as an unreached group.
+    #[cfg(feature = "multicast-transport")]
+    #[test]
+    fn a_member_cap_past_a_groups_rows_opens_nothing() {
+        use wz_capi_pico::result::Z_ERR_CONFIG_INVALID_VALUE;
+
+        let _program = crate::programs::admit();
+        let rows = u32::try_from(wz_session_core::caps::MAX_GROUP_MEMBERS).expect("a table's rows");
+        let holding = |max_members| zext_link_settings_t {
+            max_members,
+            ..session_statement()
+        };
+        let first = |datagrams: &[Vec<u8>]| !joins(datagrams).is_empty();
+        let (datagrams, _) = over_program::joined(&holding(rows), first, 0);
+        assert!(!datagrams.is_empty(), "CONTROL: every row asked for");
+        assert_eq!(
+            over_program::refused(&holding(rows + 1)),
+            (Z_ERR_CONFIG_INVALID_VALUE, false)
         );
     }
 

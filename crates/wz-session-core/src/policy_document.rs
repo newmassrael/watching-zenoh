@@ -502,7 +502,7 @@ pub struct LimitMarks {
 
 impl LimitMarks {
     /// The limits stated by a number, by their places.
-    fn numbered(&self) -> impl Iterator<Item = usize> {
+    fn numbered(&self) -> impl Iterator<Item = usize> + Clone {
         let mut numbered = self.stated;
         for (bits, unbounded) in numbered.iter_mut().zip(self.unbounded) {
             *bits &= !unbounded;
@@ -513,7 +513,7 @@ impl LimitMarks {
 
 /// The places `bits` names, a bit for each limit of [`SESSION_LIMITS`], in the order of that table:
 /// the bits set are walked, not the table.
-fn limit_places(mut bits: [usize; LIMIT_SET_WORDS]) -> impl Iterator<Item = usize> {
+fn limit_places(mut bits: [usize; LIMIT_SET_WORDS]) -> impl Iterator<Item = usize> + Clone {
     let mut word = 0usize;
     core::iter::from_fn(move || {
         // The next word that holds a bit: the last, once each of its bits was read, ends the walk.
@@ -669,7 +669,7 @@ impl LimitSet {
 
     /// The number of each limit the set states by one, in the order of the build's table: with
     /// [`Self::marks`], what [`Self::state_again`] states of another set.
-    pub fn numbers(&self) -> impl Iterator<Item = usize> + '_ {
+    pub fn numbers(&self) -> impl Iterator<Item = usize> + Clone + '_ {
         self.marks.numbered().filter_map(|index| {
             let number = self.integers.get(index)?;
             // SAFETY: the limit is stated and not unbounded, and `hold` and `state_again`, which
