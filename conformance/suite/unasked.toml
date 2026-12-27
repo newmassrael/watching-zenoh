@@ -441,18 +441,6 @@ The key expressions the cases have the implementation write are in canon form as
 '''
 
 [[unasked]]
-requirement = "B-ROUTE-3"
-text = ", queryables and tokens"
-because = "unwritten"
-why = "The Interest the case sends a router asks for subscribers."
-
-[[unasked]]
-requirement = "B-ROUTE-3"
-text = "and B-INT-3"
-because = "unwritten"
-why = "No case has a face declare something after another sent a router its Interest."
-
-[[unasked]]
 requirement = "B-BODY-1"
 text = "A receiver refuses a body of another id."
 because = "unwritten"

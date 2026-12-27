@@ -90,7 +90,11 @@ pub struct z_moved_closure_matching_status_t {
     pub(crate) _this: z_owned_closure_matching_status_t,
 }
 
-crate::abi::owned_type!(closure z_owned_closure_matching_status_t, z_moved_closure_matching_status_t);
+crate::abi::owned_type!(
+    closure z_owned_closure_matching_status_t,
+    z_moved_closure_matching_status_t,
+    z_closure_matching_status_callback_t
+);
 
 impl z_owned_closure_matching_status_t {
     /// The gravestone: no context, no callbacks.
@@ -395,20 +399,16 @@ pub unsafe extern "C" fn z_publisher_declare_background_matching_listener(
     callback: *mut z_moved_closure_matching_status_t,
 ) -> ZResult {
     guarded(|| {
-        if callback.is_null() {
-            return Z_ENULL;
-        }
         // Consume the moved closure FIRST (consume-on-all-paths).
         // SAFETY: the caller's contract.
-        let owned = unsafe { &mut (*callback)._this };
-        let cclosure = CMatchClosure::new(owned.context, owned.call, owned.drop);
-        *owned = z_owned_closure_matching_status_t::null_value();
-
+        let Some(cclosure) = (unsafe { CMatchClosure::take(callback) }) else {
+            return Z_ENULL;
+        };
         // SAFETY: the caller's contract.
         let Some(held) = (unsafe { crate::publisher::publisher_handle(publisher) }) else {
             return Z_ENULL;
         };
-        let sink = matching_sink(Arc::new(cclosure));
+        let sink = matching_sink(cclosure);
         let Some(Ok(hold)) = held
             .match_subject()
             .map(|subject| MatchingHold::listen(subject, sink))
@@ -466,22 +466,8 @@ const _: () = {
     assert!(std::mem::size_of::<z_moved_matching_listener_t>() == 24);
 };
 
-/// Adopt a moved closure into the aggregated sink both declare paths install.
-///
-/// # Safety
-/// `callback` must be a valid, writable moved closure.
-unsafe fn adopt_matching_closure(
-    callback: *mut z_moved_closure_matching_status_t,
-) -> Arc<CMatchClosure> {
-    // SAFETY: the caller's contract.
-    let owned = unsafe { &mut (*callback)._this };
-    let cclosure = CMatchClosure::new(owned.context, owned.call, owned.drop);
-    *owned = z_owned_closure_matching_status_t::null_value();
-    Arc::new(cclosure)
-}
-
 /// The `MatchingSink` that forwards an aggregated verdict to a C closure.
-fn matching_sink(closure: Arc<CMatchClosure>) -> Arc<dyn Fn(bool) + Send + Sync> {
+pub(crate) fn matching_sink(closure: CMatchClosure) -> Arc<dyn Fn(bool) + Send + Sync> {
     Arc::new(move |matching: bool| {
         let Some(call) = closure.callback() else {
             return;
@@ -530,14 +516,14 @@ pub unsafe extern "C" fn z_publisher_declare_matching_listener(
     callback: *mut z_moved_closure_matching_status_t,
 ) -> ZResult {
     guarded(|| {
-        if callback.is_null() || matching_listener.is_null() {
+        // Consume the moved closure FIRST (consume-on-all-paths).
+        // SAFETY: the caller's contract.
+        let taken = unsafe { CMatchClosure::take(callback) };
+        let (Some(closure), false) = (taken, matching_listener.is_null()) else {
             return Z_ENULL;
-        }
+        };
         // SAFETY: the caller's contract.
         unsafe { *matching_listener = z_owned_matching_listener_t::null_value() };
-        // Consume the moved closure FIRST (consume-on-all-paths).
-        // SAFETY: as above.
-        let closure = unsafe { adopt_matching_closure(callback) };
         // SAFETY: as above.
         let Some(held) = (unsafe { crate::publisher::publisher_handle(publisher) }) else {
             return Z_ENULL;
@@ -584,14 +570,14 @@ pub unsafe extern "C" fn ze_advanced_publisher_declare_matching_listener(
     callback: *mut z_moved_closure_matching_status_t,
 ) -> ZResult {
     guarded(|| {
-        if callback.is_null() || matching_listener.is_null() {
+        // Consume the moved closure FIRST (consume-on-all-paths).
+        // SAFETY: the caller's contract.
+        let taken = unsafe { CMatchClosure::take(callback) };
+        let (Some(closure), false) = (taken, matching_listener.is_null()) else {
             return Z_ENULL;
-        }
+        };
         // SAFETY: the caller's contract.
         unsafe { *matching_listener = z_owned_matching_listener_t::null_value() };
-        // Consume the moved closure FIRST (consume-on-all-paths).
-        // SAFETY: as above.
-        let closure = unsafe { adopt_matching_closure(callback) };
         // SAFETY: as above.
         let Some(host) = (unsafe { crate::advanced::adv_pub_match_host(publisher) }) else {
             return Z_ENULL;
@@ -676,13 +662,14 @@ pub unsafe extern "C" fn z_querier_declare_matching_listener(
     callback: *mut z_moved_closure_matching_status_t,
 ) -> ZResult {
     guarded(|| {
-        if callback.is_null() || matching_listener.is_null() {
+        // Consume the moved closure FIRST (consume-on-all-paths).
+        // SAFETY: the caller's contract.
+        let taken = unsafe { CMatchClosure::take(callback) };
+        let (Some(closure), false) = (taken, matching_listener.is_null()) else {
             return Z_ENULL;
-        }
+        };
         // SAFETY: the caller's contract.
         unsafe { *matching_listener = z_owned_matching_listener_t::null_value() };
-        // SAFETY: as above.
-        let closure = unsafe { adopt_matching_closure(callback) };
         // SAFETY: as above.
         let Some(held) = (unsafe { crate::querier::querier_handle(querier) }) else {
             return Z_ENULL;

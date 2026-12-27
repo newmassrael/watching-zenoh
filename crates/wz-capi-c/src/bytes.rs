@@ -637,17 +637,9 @@ impl Outbound {
 /// # Safety
 /// `moved` must be null or a valid moved bytes whose handle is live.
 pub(crate) unsafe fn take_outbound(moved: *mut z_moved_bytes_t) -> Option<Outbound> {
-    if moved.is_null() {
-        return None;
-    }
-    // SAFETY: the caller's contract.
-    let handle = unsafe { (*moved)._this.handle };
-    if handle.is_null() {
-        return None;
-    }
-    // SAFETY: a live `Box<BytesState>` this crate leaked; reclaimed here.
-    let state = unsafe { Box::from_raw(handle as *mut BytesState) };
-    unsafe { (*moved)._this = z_owned_bytes_t::null_value() };
+    // SAFETY: the caller's contract; a live handle is a `Box<BytesState>` this crate leaked.
+    let state =
+        unsafe { crate::abi::retire(moved, |v| Box::from_raw(v.handle as *mut BytesState)) }?;
     match BytesState::recycle(state) {
         #[cfg(all(
             feature = "zenoh-c-shared-memory",
@@ -1835,18 +1827,8 @@ pub unsafe extern "C" fn z_bytes_writer_append(
 /// # Safety
 /// `moved` must be null or a valid moved bytes.
 pub(crate) unsafe fn take_payload_state(moved: *mut z_moved_bytes_t) -> Option<BytesState> {
-    if moved.is_null() {
-        return None;
-    }
-    // SAFETY: the caller's contract.
-    let handle = unsafe { (*moved)._this.handle };
-    if handle.is_null() {
-        return None;
-    }
-    // SAFETY: a live `Box<BytesState>` this crate leaked; reclaimed here.
-    let state = unsafe { Box::from_raw(handle as *mut BytesState) };
-    unsafe { (*moved)._this = z_owned_bytes_t::null_value() };
-    Some(*state)
+    // SAFETY: the caller's contract; a live handle is a `Box<BytesState>` this crate leaked.
+    unsafe { crate::abi::retire(moved, |v| *Box::from_raw(v.handle as *mut BytesState)) }
 }
 
 /// Finish a writer into a payload (zenoh-c `z_bytes_writer_finish`), consuming

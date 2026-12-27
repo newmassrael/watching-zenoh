@@ -140,6 +140,7 @@ pub(super) fn tell_unasked<
     core: &mut EngineState<L, C, Abi>,
     face: HeldFace,
     #[cfg(wz_group_senders)] sender: Option<SessionZid>,
+    #[cfg(feature = "group")] names: wz_session_core::wire_id::RequestNames,
     record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
 ) {
     if !wz_session_core::dropped::DroppedLog::WRITES {
@@ -152,6 +153,8 @@ pub(super) fn tell_unasked<
     } else {
         return;
     };
+    #[cfg(feature = "group")]
+    let request = names.turned(request);
     if !core.app.tables.awaits_answer(request, face.at()) {
         tell(
             core,

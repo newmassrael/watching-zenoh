@@ -59,6 +59,7 @@
 use core::cell::Cell;
 use core::fmt;
 use core::hint::cold_path;
+use core::num::NonZeroU64;
 // Chosen by what the target has and not by the profile, since the module is built on every core:
 // one with no compare-and-swap (`thumbv6m`) takes `portable-atomic`'s, which the crate depends on
 // for every core with no 64-bit atomic, and so for that one. Only a word the heap profile keeps
@@ -114,7 +115,7 @@ use crate::session_zid::SessionZid;
 use crate::sink::{RowAccess, RowPlace};
 use crate::slot_map::{
     Entry, Handle, Removal, RowLayout, SlotMap, SlotRows, Slots, SlotsLend, SlotsMut, SlotsRef,
-    Vacant,
+    Vacant, MAX_SLOTS,
 };
 use crate::wire_id::{EntityId, ExprId, RequestId};
 use crate::wire_key::MappedId;
@@ -2854,6 +2855,20 @@ pub struct FilterAnswer {
     pub peers: bool,
 }
 
+/// What a write filter's row keeps of the peers' answer to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PeersAnswer {
+    /// Nothing: the peers are asked.
+    Unread,
+    /// No declaration of theirs lets a write through.
+    Shut,
+    /// One does, or several.
+    Open,
+    /// One does and no other: the declaration that opened the filter where it stood shut, which on
+    /// going shuts it again.
+    OpenByOne,
+}
+
 /// A publisher's or a querier's write filter: whether a put or a get is sent at all.
 #[derive(Debug)]
 pub struct WriteFilterRow<Key: KeyBacking> {
@@ -2907,7 +2922,7 @@ pub struct WriteFilterRow<Key: KeyBacking> {
     /// What the peers answered, once they were asked, and the count of
     /// [`PeerDeclarations::written`] it was read at. Two cells: a pair of them would pad the answer
     /// to a word, and the row has none to spare.
-    verdict: Cell<Option<bool>>,
+    verdict: Cell<PeersAnswer>,
     verdict_at: Cell<u64>,
     /// The links a write of its entity that states no set of its own is sent on (a publisher's
     /// set, `entity-link-restriction`): every link until its entity's ABI limits it
@@ -3120,11 +3135,52 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         by_meeting && self.node().is_none() && (!self.asks_aggregated() || text(&self.key) == key)
     }
 
-    /// Keep `verdict` as what the peers answer while their tables' count is `written`
+    /// Keep `answer` as what the peers answer while their tables' count is `written`
     /// ([`PeerDeclarations::written`]).
-    fn keep_answer(&self, verdict: bool, written: u64) {
-        self.verdict.set(Some(verdict));
+    fn keep_answer(&self, answer: PeersAnswer, written: u64) {
+        self.verdict.set(answer);
         self.verdict_at.set(written);
+    }
+
+    /// What the row keeps of the peers' answer while their tables' count is `written`.
+    fn kept_answer(&self, written: u64) -> PeersAnswer {
+        if self.verdict_at.get() == written {
+            self.verdict.get()
+        } else {
+            PeersAnswer::Unread
+        }
+    }
+
+    /// A peer's declaration on `key`, which meets the filter's, moves the count of the peers'
+    /// tables to `written`: it closes no filter, and opens the one it is enough for.
+    fn gained(&self, key: &str, written: NonZeroU64) {
+        use PeersAnswer::{Open, OpenByOne, Shut, Unread};
+        let answer = match (self.kept_answer(written.get() - 1), self.opened_by(key)) {
+            (Shut, true) => OpenByOne,
+            (_, true) | (Open | OpenByOne, false) => Open,
+            (Shut | Unread, false) => Unread,
+        };
+        self.keep_answer(answer, written.get());
+    }
+
+    /// A peer's declaration on `key`, which met the filter's, went, which moves the count to
+    /// `written`: it opens no filter, and shuts the one it alone had opened.
+    fn lost(&self, key: &str, written: NonZeroU64) {
+        use PeersAnswer::{Open, OpenByOne, Shut, Unread};
+        let answer = match self.kept_answer(written.get() - 1) {
+            OpenByOne if !self.opened_by(key) => OpenByOne,
+            OpenByOne | Shut => Shut,
+            Open | Unread => Unread,
+        };
+        self.keep_answer(answer, written.get());
+    }
+
+    /// The count moves to `written` by a declaration whose key does not meet the filter's: what the
+    /// row keeps stands.
+    fn stands(&self, written: NonZeroU64) {
+        if self.verdict_at.get() == written.get() - 1 {
+            self.verdict_at.set(written.get());
+        }
     }
 
     /// What it counts.
@@ -3542,7 +3598,7 @@ impl<F: RowCallbacks, P: Storage> OwnTokens<F, P> {
             .filter(|row| row.callback.kind() == ListenerKind::Token)
     }
 
-    /// The tokens standing, read with no walk of the table's rows ([`SessionTables::count_token`]).
+    /// The tokens standing, read with no walk of the table's rows ([`SessionTables::count_kind`]).
     #[inline(always)]
     pub fn len(&self) -> usize {
         #[cfg(any(test, feature = "liveliness-token"))]
@@ -4003,10 +4059,10 @@ impl TableRows {
 // bytes are bound by the build's and an open whose limits are the build's writes none of them.
 #[derive(Clone, Copy, Debug)]
 struct PlaneBounds {
-    under_publishers: usize,
-    under_queriers: usize,
+    under_publishers: u16,
+    under_queriers: u16,
     #[cfg(feature = "key-matching-listener")]
-    under_listeners: usize,
+    under_listeners: u16,
 }
 
 impl PlaneBounds {
@@ -4030,67 +4086,20 @@ impl PlaneBounds {
         match (owner, plane) {
             #[cfg(feature = "key-matching-listener")]
             (FilterOwner::KeyListener { .. }, _) => {
-                under(build.key_listeners, self.under_listeners)
+                rows_under(build.key_listeners, self.under_listeners)
             }
             (FilterOwner::Entity, Plane::Subscribers) => {
-                under(build.publishers, self.under_publishers)
+                rows_under(build.publishers, self.under_publishers)
             }
             (FilterOwner::Entity, Plane::Queryables { .. }) => {
-                under(build.queriers, self.under_queriers)
+                rows_under(build.queriers, self.under_queriers)
             }
             // An aggregate stands for one publisher at least, so its filters are no more than the
             // publishers' and are held to their bound.
             #[cfg(feature = "declaration-aggregation")]
-            (FilterOwner::Aggregate, _) => under(build.publishers, self.under_publishers),
+            (FilterOwner::Aggregate, _) => rows_under(build.publishers, self.under_publishers),
         }
     }
-}
-
-/// The liveliness snapshots among the gets the tables hold, standing or ended and not retired yet, as a
-/// chain through their rows ([`GetRow`]'s `before`), the latest first, so that the one an Interest's
-/// id names is found by the snapshots alone ([`SessionTables::snapshot_get`]). All zero for none.
-#[cfg(feature = "liveliness-get")]
-#[derive(Clone, Copy, Debug, Default)]
-struct SnapshotsHeld {
-    /// The place of the latest snapshot, past by one; 0 for none.
-    latest: u16,
-}
-
-#[cfg(feature = "liveliness-get")]
-impl SnapshotsHeld {
-    /// A get of `kind` is held, its row at `place`: what its row's `before` is.
-    fn begin(&mut self, kind: GetKind, place: usize) -> u16 {
-        match kind {
-            GetKind::Query => 0,
-            // A place is below `slot_map::MAX_SLOTS`, a `u16`.
-            GetKind::Snapshot => {
-                core::mem::replace(&mut self.latest, (place as u16).wrapping_add(1))
-            }
-        }
-    }
-
-    /// The get whose row at `place` said `before` was retired: where it was the latest snapshot,
-    /// the one before it is.
-    #[inline]
-    fn end(&mut self, is_snapshot: bool, place: usize, before: u16) -> SnapshotGap {
-        let gone = (place as u16).wrapping_add(1);
-        let between = if !is_snapshot {
-            None
-        } else if self.latest == gone {
-            self.latest = before;
-            None
-        } else {
-            Some((gone, before))
-        };
-        SnapshotGap { between }
-    }
-}
-
-/// What a retired get leaves among the snapshots, each of which names the one asked before it: the
-/// place it had, past by one, and the one it named, where a snapshot asked after it names it still.
-struct SnapshotGap {
-    #[cfg(feature = "liveliness-get")]
-    between: Option<(u16, u16)>,
 }
 
 /// The most rows of each kind the one table of entities holds: a subscriber's are held to
@@ -4102,13 +4111,13 @@ struct SnapshotGap {
 // one bound, under the build's by the limit's domain.
 #[derive(Clone, Copy, Debug)]
 struct SubscriberBounds {
-    under_samples: usize,
-    under_tokens: usize,
-    under_own: usize,
-    under_queries: usize,
-    under_history: usize,
-    under_share: usize,
-    under_matching: usize,
+    under_samples: u16,
+    under_tokens: u16,
+    under_own: u16,
+    under_queries: u16,
+    under_history: u16,
+    under_share: u16,
+    under_matching: u16,
 }
 
 impl SubscriberBounds {
@@ -4139,8 +4148,8 @@ impl SubscriberBounds {
         }
         let build = TableRows::BUILD.history_queryables;
         (
-            under(build, self.under_history),
-            under(build, self.under_share),
+            rows_under(build, self.under_history),
+            rows_under(build, self.under_share),
         )
     }
 
@@ -4153,24 +4162,40 @@ impl SubscriberBounds {
     fn of_kind(self, kind: ListenerKind) -> usize {
         let build = TableRows::BUILD;
         match kind {
-            ListenerKind::Samples => under(build.subscribers, self.under_samples),
-            ListenerKind::Tokens => under(build.liveliness_subscribers, self.under_tokens),
-            ListenerKind::Token => under(build.tokens, self.under_own),
-            ListenerKind::Queries => under(build.queryables, self.under_queries),
-            ListenerKind::Matching => under(build.matching_listeners, self.under_matching),
+            ListenerKind::Samples => rows_under(build.subscribers, self.under_samples),
+            ListenerKind::Tokens => rows_under(build.liveliness_subscribers, self.under_tokens),
+            ListenerKind::Token => rows_under(build.tokens, self.under_own),
+            ListenerKind::Queries => rows_under(build.queryables, self.under_queries),
+            ListenerKind::Matching => rows_under(build.matching_listeners, self.under_matching),
             // An aggregate stands for one subscriber at least, so its rows are no more than the
             // subscribers' and are held to their bound.
             #[cfg(feature = "declaration-aggregation")]
-            ListenerKind::Aggregate => under(build.subscribers, self.under_samples),
+            ListenerKind::Aggregate => rows_under(build.subscribers, self.under_samples),
         }
     }
 }
 
-/// What `rows` is under `build`, and the rows of a bound that is so far under it: each undoes the
-/// other, past the build's as under it, so a bound of no rows past a table's own
-/// ([`TableRows::UNBOUND`]) is kept as one under it is.
-const fn under(build: usize, rows: usize) -> usize {
-    build.wrapping_sub(rows)
+/// What `rows` is under `build`, each read as no more than a table's most rows
+/// ([`table_most`]): what a bound is kept as, which [`rows_under`] undoes, past the build's as
+/// under it, so a bound of no rows past a table's own ([`TableRows::UNBOUND`]) is kept as one
+/// under it is.
+const fn under(build: usize, rows: usize) -> u16 {
+    table_most(build).wrapping_sub(table_most(rows))
+}
+
+/// The rows of a bound that is `under` below `build` ([`under`]).
+const fn rows_under(build: usize, under: u16) -> usize {
+    table_most(build).wrapping_sub(under) as usize
+}
+
+/// `rows`, or a table's most rows where it is past them: no table holds more, so a bound past them
+/// bounds as they do.
+const fn table_most(rows: usize) -> u16 {
+    if rows > MAX_SLOTS {
+        u16::MAX
+    } else {
+        rows as u16
+    }
 }
 
 /// The entity ids a session's tables handed out, counted, so tables of all zero bytes have handed
@@ -4900,8 +4925,6 @@ impl GetBegun {
 pub struct GetSlot<'a, F: RowCallbacks, P: Storage> {
     vacant: Vacant<'a, kind::PendingGet, PendingGet<F, P>>,
     get_due: &'a mut u64,
-    #[cfg(feature = "liveliness-get")]
-    held: &'a mut SnapshotsHeld,
     begun: GetBegun,
     gate: Option<P::Key>,
     /// What the get is begun with, read where its caller wrote it.
@@ -4918,29 +4941,32 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
 
     /// The get begun, `callback` written into its row where the row stays, its replies handed with
     /// their timestamps when `expose`, asked for `owner`, which an end of that owner's gets picks
-    /// it by ([`GetsPicked::Owner`]), its replies' stacks completed by `arrival` as each is
-    /// admitted, and the gets' due time lowered to its deadline: what was begun, and the row as it
-    /// lies. Every column the reservation did not judge is written here, once, so the slot is never
+    /// it by ([`GetsPicked::Owner`]), owing a Final of each face whose bit `links` sets, where its
+    /// caller knows them by now, its replies' stacks completed by `arrival` as each is admitted,
+    /// and the gets' due time lowered to its deadline: what was begun, and the row as it lies.
+    /// Every column the reservation did not judge is written here, once, so the slot is never
     /// moved to be told one.
     pub fn fill(
         self,
         callback: F::Reply,
         expose: bool,
         owner: Option<GetsOwner>,
+        links: &[u64],
         #[cfg(feature = "pubsub-ts-stack")] arrival: Option<crate::reply_sink::ReplyArrival>,
     ) -> (GetBegun, &'a PendingGet<F, P>) {
+        use crate::get_legs::LegColumn;
+        let mut owed: F::GetLegs = Default::default();
+        owed.owe_links(links);
         let (_, row) = self.vacant.insert(GetRow {
             gate: self.gate,
             mode: self.ask.mode,
-            owed: Default::default(),
+            owed,
             until: self.ask.deadline,
             fate: get_row::FateCell::standing(),
             told: self.ask.told,
             expose,
             #[cfg(feature = "liveliness-get")]
             interest: self.interest,
-            #[cfg(feature = "liveliness-get")]
-            before: self.held.begin(self.ask.kind, self.begun.handle.place()),
             #[cfg(feature = "storage-profile")]
             held: crate::reply_hold::HeldChainCell::default(),
             #[cfg(feature = "addressed-gets")]
@@ -4966,9 +4992,8 @@ struct MintedId {
 }
 
 /// Which ids a key expression declaration of the session's own may take
-/// ([`SessionTables::declare_keyexpr_on`]): any `Fn(ExprId) -> bool`, or [`OwnIds`], one type for
-/// every caller of the engine so the key step is one body whichever asks it.
-pub trait KeyIdRule {
+/// ([`SessionTables::mint_by`]).
+trait KeyIdRule {
     /// The first id from `from` on, never 0, that a declaration may take; `None` when it may take
     /// none up to the last. One question however many ids lie refused in a row, as a dictionary's
     /// do from 1 on.
@@ -4986,8 +5011,7 @@ pub trait KeyIdRule {
 /// in this session's space too, and any other key none of the dictionary's. So an id alone says
 /// whether a declaration was of a key of the dictionary, which is what a link of the `shared` form
 /// sends no retraction by (`LinkKeys::withholds_retraction`).
-#[derive(Clone, Copy)]
-pub struct OwnIds<'a> {
+struct OwnIds<'a> {
     #[cfg(feature = "shared-key-ids")]
     shared: Option<&'a crate::shared_key_ids::KeyIds>,
     #[cfg(not(feature = "shared-key-ids"))]
@@ -4995,17 +5019,15 @@ pub struct OwnIds<'a> {
 }
 
 impl<'a> OwnIds<'a> {
-    /// Beside the dictionary `ids`, `None` for a session that holds none.
-    #[cfg(feature = "shared-key-ids")]
-    pub fn beside(ids: Option<&'a crate::shared_key_ids::KeyIds>) -> Self {
-        Self { shared: ids }
-    }
-
-    /// Of a session that holds no dictionary: any id.
-    pub fn any() -> Self {
+    /// Beside the dictionary `tables` hold ([`SessionTables::shared_key_ids`]); any id where they
+    /// hold none.
+    #[inline(always)]
+    fn of<F: RowCallbacks, P: Storage>(tables: &'a SessionTables<F, P>) -> Self {
+        #[cfg(not(feature = "shared-key-ids"))]
+        let _ = tables;
         Self {
             #[cfg(feature = "shared-key-ids")]
-            shared: None,
+            shared: tables.shared_key_ids(),
             #[cfg(not(feature = "shared-key-ids"))]
             shared: core::marker::PhantomData,
         }
@@ -5027,6 +5049,7 @@ impl KeyIdRule for OwnIds<'_> {
     }
 }
 
+#[cfg(test)]
 impl<R: Fn(ExprId) -> bool> KeyIdRule for R {
     fn next_from(&self, from: ExprId) -> Option<ExprId> {
         (from..=ExprId::MAX).find(|id| self(*id))
@@ -5050,6 +5073,11 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// Whether an id from `next_expr` on may have been minted already: the count went past the last
     /// id, or was set back ([`Self::expr_ids_from`]). Until then no row holds the next one.
     exprs_reused: bool,
+    /// The key ids every node of the deployment shares, where the session was opened with them
+    /// ([`Self::hold_shared_key_ids`]): the session's one hold of them for its own keys and its
+    /// peers', lent with its id space to whoever resolves a key.
+    #[cfg(feature = "shared-key-ids")]
+    shared_key_ids: crate::bounded::ZeroOption<crate::shared_key_ids::KeyIds>,
     /// What the session's policies say of its declarations' life on the wire
     /// ([`Self::rule`]).
     keyexpr_rules: KeyexprRules,
@@ -5091,18 +5119,22 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// queryables and the matching listeners, one table of rows of any of those kinds.
     subscribers: Subscribers<F, P>,
     /// The tokens standing in the table of entities, so a session that holds none reads no row to
-    /// find it so ([`Self::count_token`]). No wider than the count of the table's rows is.
+    /// find it so ([`Self::count_kind`]). No wider than the count of the table's rows is.
     #[cfg(any(test, feature = "liveliness-token"))]
     own_tokens: u16,
+    /// The liveliness subscribers standing there, so a peer's token none can hear costs no walk of
+    /// the table's rows ([`Self::hears_tokens`]).
+    #[cfg(any(test, feature = "liveliness-subscriber"))]
+    token_hearers: u16,
     /// What holds each kind of row of the table of entities to its own bound.
     subscriber_bounds: SubscriberBounds,
     write_filters: WriteFiltersKept<F, P>,
     /// What holds a plane's write filters to its own bound in the table the two planes share.
     plane_bounds: PlaneBounds,
     pending_gets: PendingGetsKept<F, P>,
-    /// The snapshots among the gets.
+    /// The place of the snapshot an Interest's id named last ([`Self::snapshot_get`]).
     #[cfg(feature = "liveliness-get")]
-    snapshots_held: SnapshotsHeld,
+    snapshot_at: core::cell::Cell<u16>,
     /// At or before the earliest deadline of a standing get, past by one so that zero is none and
     /// the tables' zero bytes hold no deadline: lowered as gets begin, left where it is as they stop
     /// standing, and worked out again by the walk that times out the gets past it
@@ -5579,6 +5611,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             generation_floor: 0,
             next_expr: 1,
             exprs_reused: false,
+            #[cfg(feature = "shared-key-ids")]
+            shared_key_ids: crate::bounded::ZeroOption::NONE,
             keyexpr_rules: KeyexprRules::default(),
             declare_rules: own_key::DeclareRules::default(),
             // zenoh-pico's own where the build's domain holds it, as the tables' zero bytes are,
@@ -5599,12 +5633,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             subscribers: SlotMap::new(),
             #[cfg(any(test, feature = "liveliness-token"))]
             own_tokens: 0,
+            #[cfg(any(test, feature = "liveliness-subscriber"))]
+            token_hearers: 0,
             subscriber_bounds: SubscriberBounds::UNBOUND,
             write_filters: <F::FilterPresence as Presence>::empty::<WriteFilters<P>>(),
             plane_bounds: PlaneBounds::UNBOUND,
             pending_gets: <F::GetPresence as Presence>::empty::<PendingGets<F, P>>(),
             #[cfg(feature = "liveliness-get")]
-            snapshots_held: SnapshotsHeld::default(),
+            snapshot_at: core::cell::Cell::new(0),
             get_due: 0,
             ending: 0,
             last_ended: None,
@@ -5988,22 +6024,38 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Declare `key`, or hold the declaration of it the session made already once more.
     pub fn declare_keyexpr(&mut self, key: &str) -> Result<KeyexprDeclared, RegisterError> {
-        self.declare_keyexpr_where(key, false, |_| true)
+        self.declare_keyexpr_where(key, false)
     }
 
-    /// Declare `key` under an id `usable` admits: with `apart` a declaration of its own whatever
-    /// the session holds, otherwise the declaration of it the session made already, held once more,
-    /// when there is one. Refused with [`RegisterError::IdsExhausted`] when no id is left that is
-    /// neither declared nor refused by `usable` (an id a dictionary of shared key ids names).
+    /// Hold `ids`, the key ids every node of the deployment shares: a key of theirs is declared
+    /// under its id there and no other key under one of theirs, and an id that neither the peer's
+    /// space nor this one holds is read in them, on every plane that resolves a key against this
+    /// session's space. Told once, before the session declares a key and before a link of it
+    /// carries anything; `None` for a session opened with none.
+    #[cfg(feature = "shared-key-ids")]
+    pub fn hold_shared_key_ids(&mut self, ids: Option<crate::shared_key_ids::KeyIds>) {
+        self.shared_key_ids.set(ids);
+    }
+
+    /// The key ids every node of the deployment shares, where the session holds them
+    /// ([`Self::hold_shared_key_ids`]).
+    #[cfg(feature = "shared-key-ids")]
+    pub fn shared_key_ids(&self) -> Option<&crate::shared_key_ids::KeyIds> {
+        self.shared_key_ids.as_ref()
+    }
+
+    /// Declare `key`: with `apart` a declaration of its own whatever the session holds, otherwise
+    /// the declaration of it the session made already, held once more, when there is one. Refused
+    /// with [`RegisterError::IdsExhausted`] when no id is left that is neither declared nor one the
+    /// dictionary the session holds names another key by.
     // Out of line: the engine's key expression declaration measured smaller with it apart.
     #[inline(never)]
     pub fn declare_keyexpr_where(
         &mut self,
         key: &str,
         apart: bool,
-        usable: impl KeyIdRule,
     ) -> Result<KeyexprDeclared, RegisterError> {
-        self.declare_keyexpr_on(key, RowLinks::ANY, apart, usable, None)
+        self.declare_keyexpr_on(key, RowLinks::ANY, apart, None)
     }
 
     /// [`Self::declare_keyexpr_where`] told to the links of `links` alone: the declaration the
@@ -6022,7 +6074,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         key: &str,
         links: RowLinks,
         apart: bool,
-        usable: impl KeyIdRule,
         evicted: Option<&mut Option<KeyexprGone>>,
     ) -> Result<KeyexprDeclared, RegisterError> {
         // Find, then insert: the key the text is kept as already is looked up, taking no room, and
@@ -6100,7 +6151,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             id,
             #[cfg(feature = "shared-key-ids")]
             in_dictionary,
-        }) = self.mint_expr(key, usable)
+        }) = self.mint_expr(key)
         else {
             cold_path();
             return Err(RegisterError::IdsExhausted);
@@ -6124,6 +6175,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // A peer's declaration is read against the held-back keys too
         // ([`Self::held_back_reached`]).
         if self.keyexpr_rules.waits_for_match() {
+            cold_path();
             self.filter_moves.moved();
         }
         let (_, row) = KeyexprRow::of((handle, row, head));
@@ -6532,51 +6584,66 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// The id of a declaration of `key`: the one `usable` names for it while no declaration stands
-    /// under that, and the next otherwise: from 1, past any still declared, any `usable` refuses
-    /// and any of the build's table, which every node holds declared already; `None` when every id
-    /// is one of those. The rows are searched for the next id only once ids are minted again: two
-    /// keys share none before then.
-    fn mint_expr(&mut self, key: &str, usable: impl KeyIdRule) -> Option<MintedId> {
+    /// The id of a declaration of `key`, under the ids the session may take beside the dictionary it
+    /// holds ([`OwnIds`]), the count moved past it ([`Self::mint_by`]).
+    fn mint_expr(&mut self, key: &str) -> Option<MintedId> {
+        let (minted, next, reused) = self.mint_by(key, OwnIds::of(self));
+        self.next_expr = next;
+        self.exprs_reused = reused;
+        minted
+    }
+
+    /// The id of a declaration of `key`, and the count of ids as the mint leaves it: the next id to
+    /// try and whether one from it on may have been minted already. The id is the one `usable` names
+    /// for the key while no declaration stands under that, and the next otherwise: from 1, past any
+    /// still declared, any `usable` refuses and any of the build's table, which every node holds
+    /// declared already; `None` when every id is one of those. The rows are searched for the next id
+    /// only once ids are minted again: two keys share none before then.
+    #[inline(always)]
+    fn mint_by(&self, key: &str, usable: impl KeyIdRule) -> (Option<MintedId>, ExprId, bool) {
+        let (mut next, mut reused) = (self.next_expr, self.exprs_reused);
         let own = usable.own_id(key);
         if let Some(id) = own.filter(|id| keyexpr_row_by_id(self.keyexprs(), *id).is_none()) {
-            return Some(MintedId {
+            let minted = MintedId {
                 id,
                 #[cfg(feature = "shared-key-ids")]
                 in_dictionary: true,
-            });
+            };
+            return (Some(minted), next, reused);
         }
         // Every id once, those `usable` passes at once among them.
         let mut left = usize::from(ExprId::MAX).saturating_add(1);
         while left != 0 {
-            let from = self.next_expr.max(1);
+            let from = next.max(1);
             let found = usable.next_from(from);
             // A rule that refuses every id up to the last refuses the last.
             let id = found.unwrap_or(ExprId::MAX);
             let passed = usize::from(id.saturating_sub(from)).saturating_add(1);
             left = left.saturating_sub(passed);
-            self.next_expr = id.wrapping_add(1);
+            next = id.wrapping_add(1);
             // The last id is none the count went past yet: no row holds it but where one below was
             // minted again.
-            let reused = self.exprs_reused;
-            self.exprs_reused = reused || self.next_expr == 0;
+            let searched = reused;
+            reused |= next == 0;
             #[cfg(feature = "static-key-ids")]
             if crate::static_key_ids::BUILT.slot_of_id(id).is_some() {
                 continue;
             }
-            let free = !reused || {
+            let free = !searched || {
                 cold_path();
                 keyexpr_row_by_id(self.keyexprs(), id).is_none()
             };
             if found.is_some() && free {
-                return Some(MintedId {
+                let minted = MintedId {
                     id,
                     #[cfg(feature = "shared-key-ids")]
                     in_dictionary: false,
-                });
+                };
+                return (Some(minted), next, reused);
             }
+            cold_path();
         }
-        None
+        (None, next, reused)
     }
 
     // ---- entity ids ------------------------------------------------------------------------
@@ -6775,7 +6842,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     }
                 }
                 self.count_declared(kind.judges_writes());
-                self.count_token(kind, 1);
+                self.count_kind(kind, 1);
                 Ok(Declared { handle, id, loan }.retag())
             }
             RowWrite::Filter(ask, number, owner, links) => {
@@ -6836,7 +6903,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     #[cfg(feature = "filter-listeners")]
                     reserved_listeners: Cell::new(0),
                     matching: Cell::new(false),
-                    verdict: Cell::new(None),
+                    verdict: Cell::new(PeersAnswer::Unread),
                     verdict_at: Cell::new(0),
                     links: Cell::new(links),
                     #[cfg(feature = "publish-statements")]
@@ -7442,7 +7509,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .subscriber_epoch
             .wrapping_add(u64::from(kind == ListenerKind::Samples));
         self.count_declared(kind.judges_writes());
-        self.count_token(kind, -1);
+        self.count_kind(kind, -1);
         move_plans::<P>(&mut self.plan_epoch);
         // A listener is counted on its filter's row.
         if let Some(row) = listens.and_then(|(filter, _)| self.kept_write_filter_mut(filter)) {
@@ -7455,16 +7522,32 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Some(())
     }
 
-    /// Count a row of `kind` written (`by` 1) or gone (-1) among the session's own tokens, where it
-    /// is one ([`OwnTokens::len`]): the one write of a row and the one end of it alone do.
+    /// Count a row of `kind` written (`by` 1) or gone (-1) among the session's own tokens
+    /// ([`OwnTokens::len`]) or its liveliness subscribers ([`Self::hears_tokens`]), where it is one:
+    /// the one write of a row and the one end of it alone do.
     #[inline(always)]
-    fn count_token(&mut self, kind: ListenerKind, by: i16) {
+    fn count_kind(&mut self, kind: ListenerKind, by: i16) {
         #[cfg(any(test, feature = "liveliness-token"))]
         if Self::TOKEN_ROWS && kind == ListenerKind::Token {
             self.own_tokens = self.own_tokens.wrapping_add_signed(by);
         }
-        #[cfg(not(any(test, feature = "liveliness-token")))]
+        #[cfg(any(test, feature = "liveliness-subscriber"))]
+        if Self::LIVELINESS_ROWS && kind == ListenerKind::Tokens {
+            self.token_hearers = self.token_hearers.wrapping_add_signed(by);
+        }
+        #[cfg(not(any(test, feature = "liveliness-token", feature = "liveliness-subscriber")))]
         let _ = (kind, by);
+    }
+
+    /// Whether a liveliness subscriber stands, read with no walk of the table's rows: a peer's token
+    /// taken while none does is told to nobody.
+    #[inline(always)]
+    pub fn hears_tokens(&self) -> bool {
+        #[cfg(any(test, feature = "liveliness-subscriber"))]
+        let hears = self.token_hearers != 0;
+        #[cfg(not(any(test, feature = "liveliness-subscriber")))]
+        let hears = false;
+        hears
     }
 
     /// Settle what [`Self::undeclare`] answered of a row, once the caller told the
@@ -7979,9 +8062,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         peers: &impl PeerDeclarations,
     ) -> bool {
         let written = peers.written();
-        match row.verdict.get() {
-            Some(verdict) if row.verdict_at.get() == written => verdict,
-            _ => {
+        match row.kept_answer(written) {
+            PeersAnswer::Shut => false,
+            PeersAnswer::Open | PeersAnswer::OpenByOne => true,
+            PeersAnswer::Unread => {
                 let verdict = match node {
                     Some(node) => peers.declares_at(row.plane, key, node.as_slice()),
                     // A listener on a key holds no write back, so it counts the peers by the
@@ -7989,7 +8073,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     None if on_key => peers.matching_declares(row.plane, key),
                     None => peers.declares_asked(row.plane, key, row.asks_aggregated()),
                 };
-                row.keep_answer(verdict, written);
+                let answer = if verdict {
+                    PeersAnswer::Open
+                } else {
+                    PeersAnswer::Shut
+                };
+                row.keep_answer(answer, written);
                 verdict
             }
         }
@@ -8284,8 +8373,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         row.matching.replace(now) != now
     }
 
-    /// [`Self::matching_moved`] of the filter the matching listener `listener` is declared on: what
-    /// a listener declared now is owed is read of its filter's status now.
+    /// Read the status of the filter the matching listener `listener` is declared on
+    /// ([`Self::matching_moved`]): what a listener declared now is owed is read of its filter's
+    /// status now. Whether it changed for another listener of that filter, which is owed it too:
+    /// `listener`'s own first call is begun by its handle ([`Self::begin_owed`]).
     pub fn read_listened(
         &self,
         listener: MatchingListenerHandle,
@@ -8294,20 +8385,23 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.matching_listeners()
             .get(listener)
             .and_then(|listener| self.kept_write_filter(listener.filter))
-            .is_some_and(|row| self.matching_moved(row, peers))
+            .is_some_and(|row| self.matching_moved(row, peers) && row.listeners > 1)
     }
 
     /// The status the matching listener `row` is owed, `None` for a row of another kind, one owed
     /// nothing, or one a call of which runs: owed is its filter's status (the one
     /// [`Self::matching_moved`] recorded) when it is not the one it was last told. A
-    /// listener whose call runs stays owed, for the walk its caller makes after that call ends to
-    /// find, so two calls of one never overlap and each is told the status it is owed last.
+    /// listener whose call runs stays owed, left to that call ([`Latched::leave`]), whose end
+    /// has its caller walk again: two calls of one never overlap, and each is told the status it
+    /// is owed last.
+    ///
+    /// [`Latched::leave`]: crate::row_callback::Latched::leave
     fn owed_status<'r>(&self, row: &'r Subscriber<F, P>) -> Option<(&'r Matching<F>, bool)> {
         let listener = listener_of::<F, P>(row)?;
         let now = self
             .kept_write_filter(listener.filter)
             .is_some_and(|filter| filter.matching.get());
-        (listener.told.get() != now && !row.callback.running()).then_some((listener, now))
+        (listener.told.get() != now && !row.callback.leave()).then_some((listener, now))
     }
 
     /// Begin the call the matching listener `listener` is owed, if it is owed one
@@ -8360,6 +8454,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     callback,
                     false,
                     None,
+                    &[],
                     #[cfg(feature = "pubsub-ts-stack")]
                     None,
                 )
@@ -8411,8 +8506,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Ok(GetSlot {
             vacant,
             get_due: &mut self.get_due,
-            #[cfg(feature = "liveliness-get")]
-            held: &mut self.snapshots_held,
             begun: GetBegun { handle, asked },
             gate,
             ask,
@@ -8604,16 +8697,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         #[cfg(feature = "storage-profile")]
         let held = self.held_lend();
         let entry = Self::get_entry(&mut self.pending_gets, lend, handle)?;
-        let (removed, gap) = Self::retire_entry(
+        Self::retire_entry(
             entry,
             #[cfg(feature = "storage-profile")]
             self.held.lend(held),
-            #[cfg(feature = "liveliness-get")]
-            (&mut self.snapshots_held, handle.place()),
             mark,
-        )?;
-        self.close_gap(gap);
-        Some(removed)
+        )
     }
 
     /// The live get `handle` names, found once in `gets`, the pending gets' table alone, so what
@@ -8628,75 +8717,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .into_entry(handle)
     }
 
-    /// Retire the get of `entry`, `mark` run on its callback first, let go of what its row still
-    /// holds back in `held` ([`Self::cancel_get`]), and out of the `snapshots`, its row at the place
-    /// beside them. The gap it leaves among the snapshots is its caller's to close
-    /// ([`Self::close_gap`]), once the table is let go of.
+    /// Retire the get of `entry`, `mark` run on its callback first, and let go of what its row
+    /// still holds back in `held` ([`Self::cancel_get`]).
     // Compiled into the take that found the row (`Self::take_get`), which looks it up once.
     #[inline]
     fn retire_entry(
         mut entry: Entry<'_, kind::PendingGet, PendingGet<F, P>>,
         #[cfg(feature = "storage-profile")] mut held: crate::reply_hold::HeldView<'_, P>,
-        #[cfg(feature = "liveliness-get")] (snapshots, place): (&mut SnapshotsHeld, usize),
         mark: impl FnOnce(&ReplyCallback<F>),
-    ) -> Option<(Removal<PendingGet<F, P>>, SnapshotGap)> {
+    ) -> Option<Removal<PendingGet<F, P>>> {
         let row = entry.get()?;
         mark(&row.callback);
         // The row may stay pinned for a call that runs on; nothing reads its chain after this.
         #[cfg(feature = "storage-profile")]
         let mut chain = row.held.get();
-        #[cfg(feature = "liveliness-get")]
-        let (is_snapshot, before) = (!row.is_query(), row.before);
         if !(row.callback.retire() || entry.pin()) {
             return None;
         }
         let removed = entry.remove();
         #[cfg(feature = "storage-profile")]
         held.let_go(&mut chain);
-        let removed = removed?;
-        #[cfg(feature = "liveliness-get")]
-        let gap = snapshots.end(is_snapshot, place, before);
-        #[cfg(not(feature = "liveliness-get"))]
-        let gap = SnapshotGap {};
-        Some((removed, gap))
-    }
-
-    /// Join the snapshots either side of the one that left `gap`.
-    #[inline(always)]
-    fn close_gap(&mut self, gap: SnapshotGap) {
-        #[cfg(feature = "liveliness-get")]
-        if let Some((gone, before)) = gap.between {
-            self.join_snapshots(gone, before);
-        }
-        #[cfg(not(feature = "liveliness-get"))]
-        let SnapshotGap {} = gap;
-    }
-
-    /// The snapshot asked after the one of `gone`, a place past by one, names `before` in its place.
-    // Cold: a snapshot is seldom retired before one asked after it.
-    #[cfg(feature = "liveliness-get")]
-    #[cold]
-    #[inline(never)]
-    fn join_snapshots(&mut self, gone: u16, before: u16) {
-        let after = self
-            .snapshots()
-            .find(|(_, row)| row.before == gone)
-            .map(|(after, _)| after);
-        if let Some(row) = after.and_then(|after| self.kept_pending_get_mut(after)) {
-            row.before = before;
-        }
-    }
-
-    /// The snapshots held, the latest first.
-    #[cfg(feature = "liveliness-get")]
-    fn snapshots(&self) -> impl Iterator<Item = (PendingGetHandle, &PendingGet<F, P>)> + '_ {
-        let mut next = self.snapshots_held.latest;
-        core::iter::from_fn(move || {
-            let mut place = usize::from(next.checked_sub(1)?);
-            let found = self.next_kept_pending_get(&mut place)?;
-            next = found.1.before;
-            Some(found)
-        })
+        removed
     }
 
     /// The one write of a standing get's debt, its column (`crate::get_legs::LegColumn`): `settle`
@@ -8877,14 +8918,24 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// holds it, `None` for an id no pending snapshot holds, a late answer to one retired or an
     /// answer to another Interest of the session. Ids are never handed out twice, so a late
     /// answer names no later snapshot.
+    // The row that named the last answer is read first, as a peer answers a snapshot in one run of
+    // tokens and its Final, so the gets beside it are walked once for a run and not once a token.
     // Out of line: each reader of a snapshot's answer, its declaration, its Final and its lent
     // answer, inlined the lookup.
     #[cfg(feature = "liveliness-get")]
     #[inline(never)]
     pub fn snapshot_get(&self, id: crate::wire_id::InterestId) -> Option<PendingGetHandle> {
-        self.snapshots()
-            .find(|(_, row)| row.interest == id)
-            .map(|(handle, _)| handle)
+        let named = |(_, row): &(PendingGetHandle, &PendingGet<F, P>)| {
+            row.is_of(GetKind::Snapshot) && row.interest == id
+        };
+        let mut last = usize::from(self.snapshot_at.get());
+        let (handle, _) = self
+            .next_kept_pending_get(&mut last)
+            .filter(named)
+            .or_else(|| self.kept_pending_get_rows().find(named))?;
+        // A place is below `slot_map::MAX_SLOTS`, a `u16`.
+        self.snapshot_at.set(handle.place() as u16);
+        Some(handle)
     }
 
     /// The standing get `handle` names timed out, whatever its legs still owe: it takes no reply
@@ -9070,7 +9121,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// `z_result_t _z_trigger_subscriptions_impl(_z_session_t *zn, _z_subscriber_kind_t sub_kind`).
     /// `begin` answers none for a row it passes. Whether the pin reached the table's end; `false`
     /// when `calls` had no room for a row reached, where `reach` is left so that the next pin
-    /// begins with that row, or when a verdict's listener was taken. The calls are what the record
+    /// begins with that row, or when a verdict found a second listener owed. The calls are what the record
     /// is handed to once the tables are let go: a row declared after this pin is not among them,
     /// and a row undeclared after it keeps its slot until its call here has ended. A walk that stops
     /// at a full room is fenced there, at the last entity id the tables handed out, and its later
@@ -9532,10 +9583,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         OwnQueriesMut<'_, F, P>,
     ) {
         let (entities, keyexprs) = (self.subscribers_lend(), self.keyexprs_lend());
-        (
-            crate::wireexpr_resolve::OwnSpace::of_keyexprs(self.keyexprs.lend_ref(keyexprs)),
-            OwnQueriesMut(self.subscribers.lend(entities)),
-        )
+        let own = crate::wireexpr_resolve::OwnSpace::of_keyexprs(self.keyexprs.lend_ref(keyexprs));
+        #[cfg(feature = "shared-key-ids")]
+        let own = own.with_shared(self.shared_key_ids.as_ref());
+        (own, OwnQueriesMut(self.subscribers.lend(entities)))
     }
 
     /// The liveliness subscribers to tell, with the key expressions the session declared beside
@@ -9549,8 +9600,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         LivelinessSubscribersMut<'_, F, P>,
     ) {
         let (entities, keyexprs) = (self.subscribers_lend(), self.keyexprs_lend());
+        let own = crate::wireexpr_resolve::OwnSpace::of_keyexprs(self.keyexprs.lend_ref(keyexprs));
+        #[cfg(feature = "shared-key-ids")]
+        let own = own.with_shared(self.shared_key_ids.as_ref());
         (
-            crate::wireexpr_resolve::OwnSpace::of_keyexprs(self.keyexprs.lend_ref(keyexprs)),
+            own,
             LivelinessSubscribersMut(self.subscribers.lend(entities)),
         )
     }
@@ -9744,50 +9798,114 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .next_from_in(self.write_filters_lend(), cursor)
     }
 
-    /// Whether a peer's declaration of `kind` on `key` meets one of the write filters these tables
-    /// keep: a subscriber a publisher's filter, a queryable a querier's, each by intersection,
+    /// Which of the write filters these tables keep a peer's declaration of `kind` on `key` meets:
+    /// a subscriber a publisher's filter, a queryable a querier's, each by intersection,
     /// which every rule a filter counts the peers' declarations by implies (equality, inclusion).
     /// A declaration that meets none moves no filter's verdict and none of its listeners. A token
     /// is no filter's kind, and is read as meeting them, since what reads it is not a filter.
     ///
     /// A declaration can only open a filter, so one a peer makes now answers each filter it opens
-    /// (`WriteFilterRow::opened_by`) with no row of a peer's walked: `opens` is the count the peers'
-    /// answer is kept under ([`PeerDeclarations::written`]), and `None` keeps none.
+    /// (`WriteFilterRow::opened_by`) with no row of a peer's walked, and leaves every other what it
+    /// kept: `opens` is the count the peers' answer is kept under ([`PeerDeclarations::written`]),
+    /// which the caller moves the count to where a filter is met, and `None` keeps none and tells no
+    /// filter met from another.
     pub fn write_filters_meet(
         &self,
         kind: crate::declare::remote::DeclKind,
         key: &str,
-        opens: Option<core::num::NonZeroU64>,
-    ) -> bool {
-        use crate::declare::remote::DeclKind;
+        opens: Option<NonZeroU64>,
+    ) -> crate::declare::remote::Meeting {
+        use crate::declare::remote::{DeclKind, Meeting};
         let Some(table) = self.write_filters_table() else {
-            return false;
+            return Meeting::NONE;
         };
-        let mut met = false;
+        let mut met = Meeting::NONE;
+        let mut read = 0_usize;
         table.any_in(self.write_filters_lend(), |row| {
             let meets = match (kind, row.plane) {
                 (DeclKind::Subscriber, Plane::Subscribers)
                 | (DeclKind::Queryable, Plane::Queryables { .. }) => row.meets(key),
                 (DeclKind::Token, _) => {
-                    met = true;
+                    met = Meeting::SOME;
                     return true;
                 }
                 _ => false,
             };
-            met |= meets;
             // Every filter is asked where one opened keeps its answer, and the first met ends the
             // walk where none does.
             match opens {
                 Some(at) => {
-                    if meets && row.opened_by(key) {
-                        row.keep_answer(true, at.get());
+                    if meets {
+                        met = if met.met() {
+                            Meeting::SOME
+                        } else {
+                            Meeting::alone(read)
+                        };
+                        row.gained(key, at);
                     }
+                    read = read.saturating_add(1);
                     false
                 }
-                None => meets,
+                None => {
+                    if meets {
+                        met = Meeting::SOME;
+                    }
+                    meets
+                }
             }
         });
+        // The count moves where a filter is met, and only there: the filters the key does not meet are
+        // told apart where it met one alone.
+        if let (Some(at), Some(alone), true) = (opens, met.nth(), read > 1) {
+            self.each_filter_from_first(|nth, row| {
+                if nth != alone {
+                    row.stands(at);
+                }
+            });
+        }
         met
+    }
+
+    /// A peer's declaration on `key` went, whose row keeps the filters it met (`met`), read as these
+    /// filters stand ([`Self::filter_moves`]): a retraction can only shut a filter, so the one it met
+    /// alone is shut where it alone had opened it, and every other keeps its answer, under
+    /// `written`, the count the caller moves to. A key that met several leaves each to ask the peers.
+    pub fn write_filters_lost(
+        &self,
+        key: &str,
+        met: crate::declare::remote::Meeting,
+        written: Option<NonZeroU64>,
+    ) {
+        let (Some(at), Some(alone)) = (written, met.nth()) else {
+            return;
+        };
+        self.each_filter_from_first(|nth, row| {
+            if nth == alone {
+                row.lost(key, at);
+            } else {
+                row.stands(at);
+            }
+        });
+    }
+
+    /// Every write filter asks the peers again: what it kept of their answers was read of rows they no
+    /// longer hold so.
+    pub fn write_filters_unread(&self) {
+        self.each_filter_from_first(|_, row| row.verdict.set(PeersAnswer::Unread));
+    }
+
+    /// `each` of every write filter, with how many stand before it.
+    #[inline(always)]
+    fn each_filter_from_first(&self, mut each: impl FnMut(usize, &WriteFilterRow<P::Key>)) {
+        let Some(table) = self.write_filters_table() else {
+            return;
+        };
+        let mut nth = 0_usize;
+        table.any_in(self.write_filters_lend(), |row| {
+            each(nth, row);
+            nth = nth.saturating_add(1);
+            false
+        });
     }
 
     /// How many times the write filters were declared or undeclared, and a declaration held back for
@@ -9922,7 +10040,8 @@ impl<F: RowCallbacks, P: Storage> fmt::Debug for SessionTables<F, P> {
 
 // SAFETY: of a policy whose sequences are empty at all zero bytes (`ZeroSeqs`) and whose key handle
 // is `ZeroEmpty` (the region's `LentKeys`, whose zero is no arena): the ids are counts of ids handed out, the generation floor of zero is the
-// first, a zero expression id is minted as 1 and none is minted again, the declarations' rules of zero are each policy's
+// first, a zero expression id is minted as 1 and none is minted again, the shared key ids of zero
+// are none (`ZeroOption`), the declarations' rules of zero are each policy's
 // first value, upstream's, or no byte where the build fixes it (`KeyexprRules`,
 // `own_key::DeclareRules`),
 // the request id, the epochs and the filters' moves are counts, the gets' due time of zero is none; the key gate of zero
@@ -10193,9 +10312,10 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
     // from them where they lie.
     #[cfg(feature = "storage-profile")]
     fn own_space(&self) -> Option<crate::wireexpr_resolve::OwnSpace<'_, P>> {
-        Some(crate::wireexpr_resolve::OwnSpace::of_keyexprs(
-            self.keyexprs(),
-        ))
+        let own = crate::wireexpr_resolve::OwnSpace::of_keyexprs(self.keyexprs());
+        #[cfg(feature = "shared-key-ids")]
+        let own = own.with_shared(self.shared_key_ids());
+        Some(own)
     }
 
     fn epoch(&self) -> u64 {
@@ -10615,8 +10735,10 @@ pub enum PinReach<'w, 'k> {
     Verdict {
         /// The status the listener taken is owed.
         now: &'w mut bool,
-        /// Whether this pin took a listener: the next looks for the next listener owed.
+        /// Whether this pin took a listener.
         taken: bool,
+        /// Whether it found another owed after the one it took, for the next pin.
+        more: bool,
     },
 }
 
@@ -10632,10 +10754,10 @@ impl PinReach<'_, '_> {
         }
     }
 
-    /// Whether a pin that walked to the table's end leaves nothing to pin: a verdict's that took a
-    /// listener is pinned again, for the next listener owed.
+    /// Whether a pin that walked to the table's end leaves nothing to pin: a verdict's that found
+    /// a second listener owed is pinned again for it.
     fn whole(&self) -> bool {
-        !matches!(self, Self::Verdict { taken: true, .. })
+        !matches!(self, Self::Verdict { more: true, .. })
     }
 
     /// Whether the walk reaches `row` of the table of `tables`: a fan's a row that takes
@@ -10675,13 +10797,14 @@ impl PinReach<'_, '_> {
                 }
                 query.key()
             }
-            Self::Verdict { now, taken } => {
-                if *taken {
-                    return false;
-                }
+            Self::Verdict { now, taken, more } => {
                 let Some((listener, owed)) = tables.owed_status(row) else {
                     return false;
                 };
+                if *taken {
+                    *more = true;
+                    return false;
+                }
                 listener.told.set(owed);
                 **now = owed;
                 *taken = true;

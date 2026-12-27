@@ -7011,6 +7011,16 @@
 "wz-capi-pico:session::listen_set_open_tests:::cb16041a" = "wz-capi-pico|hook|session::listen_set_open_tests::|"
 "wz-capi-pico:session::listen_set_open_tests:::cb16041a listen-set" = ""
 
+# The steps of an open past its session's place (`session::open_step_tests::`), with what an open
+# declares undone where a step ends it short (`open-declared`).
+"wz-capi-pico:session::open_step_tests:::efc1a7fc" = "wz-capi-pico|hook|session::open_step_tests::|"
+"wz-capi-pico:session::open_step_tests:::efc1a7fc app-transport" = ""
+"wz-capi-pico:session::open_step_tests:::efc1a7fc config-drive" = ""
+"wz-capi-pico:session::open_step_tests:::efc1a7fc connectivity" = ""
+"wz-capi-pico:session::open_step_tests:::efc1a7fc open-declared" = ""
+"wz-capi-pico:session::open_step_tests:::efc1a7fc session-step" = ""
+"wz-capi-pico:session::open_step_tests:::efc1a7fc time-base" = ""
+
 # An open over the program's transport reading its own regions on the cooperative engine
 # (`session::preset_open_tests::`, its test behind `app-transport`), in the same build.
 "wz-capi-pico:session::preset_open_tests:::50997a15" = "wz-capi-pico|hook|session::preset_open_tests::|"
@@ -12217,6 +12227,16 @@
 "zenoh:files:::9c18b97a transport_tcp" = ""
 "zenoh:files:::9c18b97a transport_udp" = ""
 "zenoh:files:::9c18b97a unstable" = ""
+
+# The host's groups again, under the access rules of a member that governs its group
+# (`files::group`, `govern-multicast`): the leg above states no policy feature.
+"zenoh:files::group:::e1dc15d6" = "zenoh|hook|files::group::|"
+"zenoh:files::group:::e1dc15d6 -default" = ""
+"zenoh:files::group:::e1dc15d6 engine-coop" = ""
+"zenoh:files::group:::e1dc15d6 govern-multicast" = ""
+"zenoh:files::group:::e1dc15d6 transport_tcp" = ""
+"zenoh:files::group:::e1dc15d6 transport_udp" = ""
+"zenoh:files::group:::e1dc15d6 unstable" = ""
 
 # The span an open and a close are called in, carried onto the engine's threads and the facade's
 # close where `tracing-instrument` is on (`files::spans`).

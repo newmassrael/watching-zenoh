@@ -1520,6 +1520,45 @@ A claim of more than one get (a sweep of deadlines, a face lost) walks as before
 get that ended last is one word of the tables beside the claim's word. A get that left between its
 end and its take is found by no one: the handle's generation is not its slot's any more.
 
+### 9.24 S2W-8: the faces a get is asked of are kept once
+
+A get written after its take kept the faces it was asked of six times: the set the take read, a set
+owed built from it one place at a time, a copy of that, and three planes of notes, one of which was
+a bit set for each link that took the request. The issue then folded the planes back into the set.
+Where every link takes the request the six say one thing.
+
+| what | before | after |
+|---|---|---|
+| a leg whose link took it | a bit set in `Took` | nothing: `LegNote::Lost` is noted of a link that did not |
+| the legs owed | a walk of the take's faces, a bit set for each | the words of the take's set, taken whole |
+| a key named by a declaration | asked of each face in that walk, a bit set for each face not told it | asked once (`names_everywhere`), as a put asks it, and named one way on every link |
+| the fold after the write | made of every get | made where a face was noted |
+
+A leg may be left with nothing told of it: a face with no room when the wait was given up, or one of
+a session closed while the request waited. It is noted lost before the try that may be its last. A
+build that sends the request under its take, or under the session's send lock, notes every face
+lost before the first is asked, and each link that takes the request clears its own.
+
+A key some face was not told the declaration of goes whole to every face, as a put's does: the
+other faces are sent the longer name until that face's replay has told it. The column of faces a
+get named its key whole to, and the flag of the face it went to next, are gone.
+
+### 9.25 S2W-9: a get's row is written once
+
+The row of a get written after its take was begun owing nothing, and found again by its handle in
+the same hold to be told which faces owe it a Final. The faces are now read before the row is
+reserved, which nothing of the row is needed for, and the row is begun owing them.
+
+| what | before | after |
+|---|---|---|
+| the faces a get is asked of | read after its row is begun | read before its row is reserved |
+| the legs it owes | `SessionTables::owe_legs`, a second look-up of the row | an argument of `GetSlot::fill` |
+| the deadline told to the ledger | an `Option` made of `u64::MAX` | the deadline itself |
+
+A get refused for want of a row, or begun under a token that is cancelling, has read its faces by
+then and is written to none of them: the write after the take asks whether the get stands. A build
+that sends under its take still owes each leg as its link takes it, by `owe_legs`.
+
 ### 9.26 S2K-2: a replay's end is sent over no frame of its walk
 
 The deepest call of an open in the one-thread profile (the `keys` scene) is a new link's first turn
@@ -1537,3 +1576,21 @@ A change of the walk itself is written over one frame more than before, `tell_ow
 keeps no local but the record. Target: `tell_owing` and `settle_owed` together at most 336 bytes
 and `look` at most 240, which puts the open at 3,096 or under (estimated; the frames are the
 measuring lane's to read). The receive path stands at 3,192 behind it and is not this step's.
+
+### 9.27 S2K-3: a handshake's first send is made over no frame of a replay
+
+With the replay's end off its walk the open stands at 3,480 bytes in the one-thread profile (measured
+at 9d21e0ae7d4), 384 over the reference. The deepest send is now the `InitSyn` of a handshake, 23
+frames, and four of them are the looks: `Session::look` 400, `look_told` 96, `look_held` 304 and
+the life's `SessionState::look` 352. The first holds the turn of a replay, which that send is not in.
+
+| what lies over a handshake's first send | before | after |
+|---|---|---|
+| the turn of a replay: the hold it takes, the legs it writes through | in `Session::look` where a build writes no plan, whose `replay_face` was laid out in it | `replay_face`, a call of its own in every build |
+| what the look tells once nothing is held | `look_told`, a frame between the two looks | the end of `look_held` |
+| a dial's begin, a dial given up, a handshake's end, a link's loss | laid out in the life's look | a call each |
+
+What the look tells runs over `look` and `look_held`, 496 bytes before for the two frames it ran
+over. A replay's turn runs over `look` and `replay_face`, about the 400 of before. Target: the four
+frames together at most 700 bytes for 1,152, which puts the open at 3,030 or under (estimated; the
+frames, and the instructions of an open, are the measuring lane's to read).

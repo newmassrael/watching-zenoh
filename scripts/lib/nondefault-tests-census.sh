@@ -111,14 +111,14 @@ census_units() {
     while read -r pkg tier; do
         [[ -n "$pkg" ]] || continue
         # Not listed at all, so it has no unit; the join names why.
-        [[ "$tier" == "excluded" || "$tier" == "lib-only" ]] && continue
+        [[ "$tier" == "excluded" ]] && continue
         echo "pop-$pkg $pkg $pkg:population"
     done <<<"$1"
 }
 
-# A crate gate 7 checks once per feature set it declares (`sets`) cannot be listed with every
+# A crate Layer C1bf checks once per feature set it declares (`sets`) cannot be listed with every
 # feature on: its population is the union of what each declared set lists, at the targets the
-# set declares (`doc_feature_sets.py --tests`), the ones gate 7 and Layer C1bf build it at. A
+# set declares (`doc_feature_sets.py --tests`), the ones Layer C1bf builds it at. A
 # set narrowed to targets that build no test (its library alone) has no test to list, and is
 # named rather than built.
 listed_all() {
@@ -200,9 +200,9 @@ if [[ "$census_mode" == "--census-join" ]]; then
     exit $?
 fi
 
-members="$(bash "$here/nondefault-features-gate.sh" --list-members)" || {
+members="$(bash "$here/nondefault-members.sh" --list-members)" || {
     echo "nondefault-tests: FAIL -- could not read the member set from" \
-         "nondefault-features-gate.sh --list-members" >&2
+         "nondefault-members.sh --list-members" >&2
     exit 1
 }
 [[ -n "$members" ]] || {

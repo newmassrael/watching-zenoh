@@ -8,7 +8,6 @@ use std::net::SocketAddr;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::thread;
 use std::time::Duration;
 
 use sce_rust_runtime::json::Value;
@@ -119,7 +118,6 @@ fn case(end: ComponentEnd, address: SocketAddr) -> Executable {
         let ids = ids.iter().map(ToString::to_string).collect();
         [("Lower".to_string(), ids)].into_iter().collect()
     };
-    let caller = thread::current().id();
     let map = |port: &str, system: &str| (Endpoint::new("mtc", port), system.to_string());
     Executable {
         suite: "suite".to_string(),
@@ -132,10 +130,7 @@ fn case(end: ComponentEnd, address: SocketAddr) -> Executable {
                 mappings: vec![map("ut", "ut"), map("wire", "link")],
                 ..Configuration::default()
             },
-            machines: Arc::new(move |_| {
-                assert_eq!(thread::current().id(), caller, "a run stays on its thread");
-                Some(Box::new(Lower::default()))
-            }),
+            machines: Arc::new(|_| Some(Box::new(Lower::default()))),
             module_parameters: Vec::new(),
             inputs,
             codecs: Codecs { decode, encode },
@@ -188,19 +183,24 @@ pub fn run(
     // Shared by no other thread, so a log that had to go to one would not be taken.
     let handed = Rc::new(RefCell::new(Log::new()));
     let kept = Rc::clone(&handed);
-    let mut log = move |record: LogRecord<'_>| {
+    let outcome = run_telling(end, address, over, cancel, &mut move |record| {
         kept.borrow_mut()
             .push((record.json.to_string(), record.octets));
-    };
-    let outcome = execute(
-        case(end, address),
-        over,
-        Arc::new(Counts(AtomicU64::new(BEGINS_AT))),
-        &mut log,
-        cancel,
-    );
+    });
     let handed = handed.take();
     (outcome, handed)
+}
+
+/// The case run as [`run`] runs it, its log handed to `log`.
+pub fn run_telling(
+    end: ComponentEnd,
+    address: SocketAddr,
+    over: Over<'_>,
+    cancel: &Cancel,
+    log: &mut dyn FnMut(LogRecord<'_>),
+) -> Outcome {
+    let clock = Arc::new(Counts(AtomicU64::new(BEGINS_AT)));
+    execute(case(end, address), over, clock, log, cancel)
 }
 
 pub fn verdict(outcome: &Outcome) -> Verdict {

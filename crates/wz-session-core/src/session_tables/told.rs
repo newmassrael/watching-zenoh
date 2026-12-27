@@ -514,6 +514,28 @@ impl MadeSays {
         let on = on.of_dictionary(own.in_dictionary);
         Some((on, X::keyexpr(own.id, key.get(..own.covers)?)))
     }
+
+    /// Write what [`Self::said`] says of the declaration `row` names into `said`, where `face`
+    /// is told it: whether this speaks of the row, `said` left as the caller hands it, empty, where
+    /// the face is not told it or this says nothing of the row.
+    // Out of line: read inside a walk of an operation's rows, its facts are loaded ahead of the walk,
+    // which an operation that retracts pays and reads none of.
+    #[inline(never)]
+    pub fn say_to<'t, X: OwedAs<'t>>(
+        &self,
+        row: DeclaredRow,
+        key: &'t str,
+        face: ToldFace,
+        said: &mut Option<X>,
+    ) -> bool {
+        let Some((on, change)) = self.said(row, key) else {
+            return false;
+        };
+        if face.hears(on) {
+            *said = Some(change);
+        }
+        true
+    }
 }
 
 impl EntitySays {
