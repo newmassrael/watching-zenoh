@@ -28,7 +28,16 @@ const DEPTH: u32 = 8;
 const INSTANCES: u32 = 4;
 /// The frames a full cache holds, more than a batch of a link and the replies a session holds for it.
 const FRAMES: usize = (DEPTH * INSTANCES) as usize;
-const FRAME_BYTES: usize = 16_000;
+/// A frame's bytes: more than a session holds back for a link, and no more than the asker rejoins
+/// of the fragments of one reply.
+const FRAME_BYTES: usize = {
+    let rejoined = wz_session_core::caps::PICO_FRAG_MAX_BYTES - 1_000;
+    if rejoined < 16_000 {
+        rejoined
+    } else {
+        16_000
+    }
+};
 
 /// The parent file's profile of pieces, for frames as long as two bytes count.
 const LONG_SEGMENTS: &str = r#"{"name":"replay-door-long","segments":{"fields":[
@@ -40,7 +49,7 @@ const LONG_SEGMENTS: &str = r#"{"name":"replay-door-long","segments":{"fields":[
   "stream":["source"],"transfer":"seq","total":"whole","offset":"pos","total_max":65535}}"#;
 /// The bytes a piece has before its chunk.
 const PIECE_HEADER: usize = 9;
-const CHUNK: usize = 4_096;
+const CHUNK: usize = FRAME_BYTES / 4;
 
 /// The bytes of the `at`th frame recorded.
 fn long_frame(at: usize) -> Vec<u8> {
