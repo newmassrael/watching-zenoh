@@ -182,8 +182,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Whether `message` may wait at the link with its caller gone on: block-first and one that may
     /// not be dropped, on a transport that takes it. A lowlatency transport has no block-first
-    /// (`io/zenoh-transport/src/unicast/lowlatency/tx.rs`), and a session whose runtime pushes
-    /// such messages from a thread of its own (`Self::install_block_first_handoff`) keeps none.
+    /// (`io/zenoh-transport/src/unicast/lowlatency/link.rs` @ `pub(super) fn send(`), and a session
+    /// whose runtime pushes such messages from a thread of its own
+    /// (`Self::install_block_first_handoff`) keeps none.
     fn waits_as_first(&self, message: &OutboundMessage<'_>) -> bool {
         #[cfg(feature = "transport-lowlatency")]
         if self.is_lowlatency() {

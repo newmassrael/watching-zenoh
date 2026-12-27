@@ -187,7 +187,7 @@ impl SendWait {
     /// first and lets its sender go on, so a send still waiting has another of its priority before
     /// it, and waits for that one's place as long as a message that may be dropped does
     /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @
-    /// `let wait_time = self.manager.config.wait_before_drop.0;`).
+    /// `.wait_timeout(self.manager.config.wait_before_drop)`).
     #[cfg(all(feature = "push", wz_link_pipeline))]
     pub(super) fn goes_first(&self, first: bool) {
         self.first
@@ -772,7 +772,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             *spending = None;
         }
         // A lowlatency transport has no block-first
-        // (`io/zenoh-transport/src/unicast/lowlatency/tx.rs`): its links keep none.
+        // (`io/zenoh-transport/src/unicast/lowlatency/link.rs` @ `pub(super) fn send(`): its links
+        // keep none.
         #[cfg(all(feature = "push", feature = "transport-lowlatency", wz_link_pipeline))]
         if config.transport_mode == Some(crate::engine::TransportMode::LowLatency) {
             wait.goes_first(false);
