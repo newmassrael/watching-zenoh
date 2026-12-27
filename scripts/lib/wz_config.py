@@ -5674,8 +5674,9 @@ def pico_arm_lib_features(decl: dict, text: str, channel: str | None) -> str:
 #: lane builds the pico ABI crate itself in, by cargo and not by the packager.
 PROFILE_FORMS = "pico-profiles"
 LANE_PROFILES = ("host-peer-all",)
-#: The set of `LANE_FORMS_DERIVED` of one form, the profile the package for a host is built from: what a
-#: landing compiles the library with before main takes it (`land_compiles.py`).
+#: The set of `LANE_FORMS_DERIVED` of the profiles the packages for a host are built from
+#: (`pico_windows_package.RELEASE_PROFILES`): what a landing compiles the library with before main takes it
+#: (`land_compiles.py`).
 SHIPPED_FORMS = "pico-shipped"
 
 
@@ -5701,6 +5702,7 @@ def lane_forms_derived(decl: dict, arms_text: str, source: pathlib.Path = PICO_S
     """The sets of `--emit lane-forms`, by name: the comment of each, what it is, and its forms;
     a set that would hold no form is not one. `standing` is the file as it stands, None to read it
     (`lane_profile_features`)."""
+    import pico_windows_package
     import z8_upstream_suite
 
     if standing is None:
@@ -5724,11 +5726,11 @@ def lane_forms_derived(decl: dict, arms_text: str, source: pathlib.Path = PICO_S
             "the pico ABI crate in each profile a lane builds it in",
             {profile: lane_profile_features(decl, profile, standing) for profile in LANE_PROFILES}),
         SHIPPED_FORMS: (
-            ("# The library of the package for a host: the features of the pico ABI crate in the profile it is",
+            ("# The library of each package for a host: the features of the pico ABI crate in the profile it is",
              "# built from, which a landing is compiled with before main takes it (land_compiles.py)."),
-            "the pico ABI crate in the profile the package for a host is built from",
-            {PACKAGE_PICO_PROFILE.stem: lane_profile_features(decl, PACKAGE_PICO_PROFILE.stem, standing,
-                                                              held_in=SHIPPED_FORMS)}),
+            "the pico ABI crate in each profile a package for a host is built from",
+            {profile: lane_profile_features(decl, profile, standing, held_in=SHIPPED_FORMS)
+             for profile in pico_windows_package.RELEASE_PROFILES}),
         "wz-domain-bundles": (
             ("# Each `domain-*` bundle of the facade (crates/wz/Cargo.toml), checked alone (C1cn).",),
             "each domain bundle of the facade",
@@ -12652,12 +12654,13 @@ def cmd_selftest() -> int:
                and refusal_text(lambda: lane_profile_features(decl, profile, "", interpreter=False, required=False))
                and refusal_text(lambda: lane_profile_features(decl, profile, standing, interpreter=False,
                                                               required=True)))
-        # Red if a landing is compiled with the features of another profile than the package's, or with a
+        # Red if a landing is compiled with the features of other profiles than the packages', or with a
         # row that stands under another set.
         shipped = row_table.forms(emitted, SHIPPED_FORMS)
-        expect("a landing's library is built with the features the resolver gives the package's profile",
+        expect("a landing's library is built with the features the resolver gives each package's profile",
                [(name, features.split(",")) for name, features in shipped]
-               == [(PACKAGE_PICO_PROFILE.stem, resolved_features(decl, "pico", resolve([PACKAGE_PICO_PROFILE])))]
+               == [(name, resolved_features(decl, "pico", resolve([PROFILES / f"{name}.conf"])))
+                   for name in sorted(pico_windows_package.RELEASE_PROFILES)]
                and lane_profile_features(decl, shipped[0][0], standing, held_in=SHIPPED_FORMS, interpreter=False,
                                          required=False) == shipped[0][1]
                and refusal_text(lambda: lane_profile_features(decl, shipped[0][0], standing, interpreter=False,
