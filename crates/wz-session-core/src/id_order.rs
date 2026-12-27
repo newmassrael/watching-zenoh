@@ -87,7 +87,7 @@ pub const fn ids_in<const N: usize>(text: &str, ids: &[&str; N]) -> [IdAt; N] {
             "a table's text does not hold its ids in its order"
         );
         *slot = IdAt::new(text.len().saturating_sub(ahead.len()), id.len(), place);
-        while let [1.., more @ ..] = ahead {
+        while let [1..=u8::MAX, more @ ..] = ahead {
             ahead = more;
         }
         place = place.saturating_add(1);
