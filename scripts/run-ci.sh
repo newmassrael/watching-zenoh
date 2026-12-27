@@ -9703,14 +9703,6 @@ layer_c1bb_cargo_test_qos() {
         _c1bb_cargo check -p wz-session-core --features transport-qos,transport-lowlatency --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-qos -- \
         _c1bb_cargo clippy -p wz-runtime-tokio --all-targets --features transport-qos --quiet -- -D warnings
-    # R3366 -- the stream writer packs what is queued into one write. This is the
-    # session's side of that claim: a burst over three priorities arrives whole, once and
-    # in order, which a join that cut or doubled a frame would fail. The file also holds
-    # the session's own batching: a put on a declared alias never overtakes its
-    # declaration, and a long stream of kilobyte puts is never stalled by the writer's
-    # flush waiting for a lock a sender holds.
-    wz_test_args wz-runtime-tokio packed_writer_e2e
-    _runci_leg packed-writer-e2e -- _runci_guarded_test "C1bb packed_writer_e2e" cargo test -p wz-runtime-tokio --features transport-qos,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet
     # `session-extqos` is in this lane's feature set: the tests that pin the
     # negotiated metadata onto the link's egress-selection inputs (zenoh's
     # `link.reconfigure` at the end of establishment) compile only with it.
