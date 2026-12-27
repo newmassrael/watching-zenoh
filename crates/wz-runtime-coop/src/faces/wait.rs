@@ -500,103 +500,106 @@ pub fn gather_faces<I: IntoIterator<Item = RowRead>>(
     put
 }
 
-/// Whether something a look at a session's rows reads was moved since the last look that asked
-/// everything and found nothing, by a writer beside the reader's seat: a step that finds it clear,
-/// with nothing in its links' marks and nothing due, ends without a walk.
-///
-/// A writer writes what it moves, then says so ([`Self::stir`]); a look clears it before it reads
-/// anything ([`Self::begin_look`]). Both are exchanges of the one word, so one of them is first: the
-/// writer's, and the look reads what it wrote; or the look's, and the word stands for the next.
-#[cfg(any(feature = "listen", feature = "group"))]
-pub struct Stirred(crate::atomic::AtomicBool);
-
-#[cfg(any(feature = "listen", feature = "group"))]
-impl Stirred {
-    /// Stirred: nothing was asked yet.
-    pub fn new() -> Self {
-        Self(crate::atomic::AtomicBool::new(true))
-    }
-
-    /// Something a look reads was moved, its write made before this call.
-    // An exchange whatever the word holds: one read as set may be the word before a look cleared
-    // it, by a look that read what was moved as it was.
-    #[inline(always)]
-    pub fn stir(&self) {
-        self.0.swap(true, Ordering::AcqRel);
-    }
-
-    /// A look begins: what was moved before is read by it.
-    #[inline(always)]
-    pub fn begin_look(&self) {
-        self.0.swap(false, Ordering::AcqRel);
-    }
-
-    /// Whether something moved since the last look began.
-    #[inline(always)]
-    pub fn is_stirred(&self) -> bool {
-        self.0.load(Ordering::Acquire)
-    }
-}
-
-#[cfg(any(feature = "listen", feature = "group"))]
-impl Default for Stirred {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// What a look that asked everything a step asks and found nothing leaves for the steps after it:
 /// the earliest due it read and the bits of what the session waits on in its links' marks. A step
-/// reads it with no seat taken, so what only the seat's reader moves is not in it: that reader
-/// clears it first.
+/// reads it with no seat taken and ends by it, so it says too that nothing the look read was moved
+/// since.
 ///
-/// A step takes the due and the bits ([`Self::kept`]), reads what was moved since, then asks whether
-/// the look still stands ([`Self::stands`]). A reader clears it ([`Self::clear`]) before it clears
-/// [`Stirred`] or moves anything of the rows, so a step that read any of that reader's writes finds
-/// the look gone, or finds the one that reader left, which read what the step did not. Every access is
-/// ordered for that: the word a step reads between the two reads of the due is acquired.
+/// The due is the one word of it all: a look begun takes what was kept ([`Self::begin_look`]) before
+/// it reads anything, and keeps its due ([`Self::keep`]) only where the word is still as it began;
+/// a writer beside the reader's seat writes what it moves, then takes the word from either
+/// ([`Self::stir`]). Each is an exchange of the one word, so one of them is first: the writer's, and
+/// the look reads what it wrote; or the look's, and it keeps nothing, or what it kept is gone.
+///
+/// A step reads the due first, then what moves with no stir, the links' marks and the dues of the
+/// links' own words, and the due once more ([`Self::stands`]): a reader that took any of those began
+/// its look before, so the step finds the due gone, or finds the one that reader left.
 #[cfg(any(feature = "listen", feature = "group"))]
 pub struct QuietKept<W> {
-    /// The earliest due, 0 for no look kept.
+    /// The earliest due, or no look kept: [`Self::ASK`] or [`Self::LOOKING`], each a due that came
+    /// by every reading of a clock past 0.
     due_us: W,
     marks: crate::atomic::AtomicU32,
 }
 
 #[cfg(any(feature = "listen", feature = "group"))]
 impl<W: wz_session_core::runtime_cell::WordCell> QuietKept<W> {
+    /// Nothing is kept: nothing was asked yet, or something was moved since.
+    const ASK: u64 = 0;
+    /// A look began, and nothing was moved since.
+    const LOOKING: u64 = 1;
+
     /// No look kept: the next step asks.
     pub fn none() -> Self {
         Self {
-            due_us: W::new(0),
+            due_us: W::new(Self::ASK),
             marks: crate::atomic::AtomicU32::new(0),
         }
     }
 
-    /// Let the look go, before anything it read is moved by the one who holds the seat.
+    /// Something a look reads was moved, its write made before this call, by a writer beside the
+    /// seat.
+    // An exchange whatever the word holds: one read as asked already may be the word before a look
+    // began, by a look that read what was moved as it was.
     #[inline(always)]
-    pub fn clear(&self) {
-        self.due_us.store(0, Ordering::Release);
+    pub fn stir(&self) {
+        self.due_us.fetch_and(Self::ASK, Ordering::AcqRel);
     }
 
-    /// Keep what a look that found nothing read, with none kept since that look began.
+    /// A read of the one who holds the seat begins: what the last look kept is this read's to move,
+    /// and what was moved before is read by it.
+    // One that finds the word as the last read left it finds nothing moved since.
     #[inline(always)]
-    pub fn keep(&self, due_us: u64, marks: u32) {
+    pub fn begin_look(&self) {
+        let mut seen = self.due_us.load(Ordering::Acquire);
+        while seen != Self::LOOKING {
+            match self.due_us.compare_exchange(
+                seen,
+                Self::LOOKING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return,
+                Err(now) => seen = now,
+            }
+        }
+    }
+
+    /// Begin a read that goes on by the look of the due `due_us`: whether that look was kept still.
+    #[inline(always)]
+    pub fn goes_on(&self, due_us: u64) -> bool {
+        self.due_us
+            .compare_exchange(due_us, Self::LOOKING, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+    }
+
+    /// Keep the due `due_us` a look read, past the last reading of the clock, where nothing was
+    /// moved since it began: whether it is kept.
+    #[inline(always)]
+    pub fn keep(&self, due_us: u64) -> bool {
+        self.due_us
+            .compare_exchange(Self::LOOKING, due_us, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+    }
+
+    /// Leave `marks`, the bits of all a look waits on, for the steps after it: before the look is
+    /// kept, by the one who holds the seat.
+    #[inline(always)]
+    pub fn leave_marks(&self, marks: u32) {
         self.marks.store(marks, Ordering::Release);
-        self.due_us.store(due_us, Ordering::Release);
     }
 
-    /// The due and the bits of the look kept, `None` where there is none.
+    /// The due of the look kept, one that came by every reading of a clock past 0 where none is.
     #[inline(always)]
-    pub fn kept(&self) -> Option<(u64, u32)> {
-        let due_us = self.due_us.load(Ordering::Acquire);
-        (due_us != 0).then(|| (due_us, self.marks.load(Ordering::Acquire)))
+    pub fn due_us(&self) -> u64 {
+        self.due_us.load(Ordering::Acquire)
     }
 
-    /// The bits of the last look kept, which stand past [`Self::clear`]: who holds the seat knows
-    /// whether they are still those of what the session waits on.
+    /// The bits of the last look, which stand past the look: who holds the seat knows whether they
+    /// are still those of what the session waits on.
     #[inline(always)]
     pub fn marks(&self) -> u32 {
-        self.marks.load(Ordering::Relaxed)
+        self.marks.load(Ordering::Acquire)
     }
 
     /// Whether a look of the due `due_us` is kept still, asked after everything else was read.

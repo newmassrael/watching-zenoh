@@ -278,14 +278,15 @@ def selftest() -> int:
     # Red if the script that provisions a host reads its pins from anything but the pin file: bx makes its tools anew when a
     # file it reads moves, and the workflow moves several times a day. Its steps are printed and none is taken.
     with tempfile.TemporaryDirectory() as scratch:
-        tree = pathlib.Path(scratch) / "tree"
-        (tree / "scripts").mkdir(parents=True)
-        (tree / "deploy").mkdir()
-        shutil.copy(PROVISION, tree / "scripts")
+        laid = pathlib.Path(scratch) / "tree"
+        (laid / "scripts").mkdir(parents=True)
+        pins_dir = laid / "deploy"
+        pins_dir.mkdir()
+        shutil.copy(PROVISION, laid / "scripts")
 
         def provision(pins: str) -> subprocess.CompletedProcess[str]:
-            (tree / "deploy" / PINS.name).write_text(pins, encoding="utf-8")
-            return subprocess.run(["bash", str(tree / "scripts" / PROVISION.name), "--sdk", "--dry-run"], capture_output=True, text=True,
+            (pins_dir / PINS.name).write_text(pins, encoding="utf-8")
+            return subprocess.run(["bash", str(laid / "scripts" / PROVISION.name), "--sdk", "--dry-run"], capture_output=True, text=True,
                                   check=False, env={**os.environ, "ZEPHYR_HOME": f"{scratch}/home", "ZEPHYR_SDK_DIR": f"{scratch}/sdk"})
 
         both = provision(f"# a word\nZEPHYR_REF={sha}\nZEPHYR_SDK_VERSION=9.8.7\n")

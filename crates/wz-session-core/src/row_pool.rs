@@ -52,6 +52,29 @@
 //! no walk; past the run every lookup walks.
 //! Clearing the table gives back exactly its rows.
 //!
+//! # A table of many rows
+//!
+//! A build that lets a peer hold more rows than a walk is cheap over ([`INDEXES`]) hangs a keyed
+//! table's rows in a tree once more than that many lie past the run, and leaves them so until one row
+//! is left. An id is then found by a digital search tree (Knuth, volume 3, section 6.3, algorithm D)
+//! in place of the walk: each row holds its own id and hangs under another by the next bit of it, the
+//! lowest first, so an id is found, added and let go of in as many steps as an id has bits at most,
+//! and in the logarithm of the rows where the ids count up. The tree lies in the word of a slot's
+//! metadata a run is noted in, two rows named by `u16`, and in its link, which names the row it
+//! hangs under, so a row takes the bytes any other build's does. The table's first row hangs under
+//! none and has the whole tree under one side, its other side none: a run of no row, so the count
+//! finds it as it finds any table's first, and a row under it tells a tree from a run. A walk hands
+//! out each row before those hung under it. A row is let go of by moving the item of a row with none
+//! under it, one of those hung below, into its place: no other row's place in the tree changes.
+//!
+//! # Rows kept and rows shared
+//!
+//! A pool keeps [`OWN_ROWS`] rows for each keyed table its owner counts, and a table takes any past
+//! them of the rows all the tables share, first come first served
+//! ([`ChainSlots::take`](crate::slot_map::ChainSlots)): what one peer declares past its own
+//! takes nothing another peer was kept. Tables of several kinds whose rows are laid out alike lie in
+//! one pool, whose rows none of them then holds back from the others.
+//!
 //! # Refusal
 //!
 //! A push past the table's own bound `N`, or that its pool has no row for, or of a table lent no
@@ -87,7 +110,19 @@ use core::mem::{align_of, needs_drop, size_of, MaybeUninit};
 use core::ptr::{self, addr_of, addr_of_mut, NonNull};
 
 use crate::bounded::{Arena, BoundedVec, CapacityFull, LendRefused, SeqsGrow};
-use crate::slot_map::{ChainCounts, ChainSlots};
+use crate::slot_map::{ChainCounts, ChainSlots, Side};
+
+/// The most rows past its run a keyed table walks, in a build that hangs the rows of a larger one in a
+/// tree: a walk of this many costs what hanging a row does.
+const WALKED_ROWS: u16 = 16;
+
+/// The rows a pool keeps for each keyed table: one past them comes of the rows the tables share
+/// ([`ChainSlots::take`]), so no peer that declares much takes what another was kept.
+pub const OWN_ROWS: usize = WALKED_ROWS as usize;
+
+/// Whether a peer may hold more rows in one table of this build than a walk is cheap over.
+/// The tests hang rows in every build.
+const INDEXES: bool = cfg!(test) || crate::caps::MAX_REMOTE_DECLS > WALKED_ROWS as usize;
 
 /// The `first` of a table that holds no row. A head names its first row by the row's index plus
 /// one, so a table of no rows is all zero bytes.
@@ -101,6 +136,7 @@ pub const MAX_POOL_ROWS: usize = crate::slot_map::MAX_CHAIN_SLOTS;
 ///
 /// Made by this module's kinds alone, as a constant of each, whose fields are checked when it is
 /// made: a row asks for no more alignment than the metadata before it ends on.
+#[derive(Clone, Copy)]
 pub struct RowShape {
     /// The bytes of a row: the item's fields, a multiple of the row's alignment. A row's link lies in its slot's metadata, not in the row.
     slot_bytes: usize,
@@ -213,6 +249,26 @@ struct Place {
     prev: u16,
 }
 
+/// Where a row of a table is linked: after which row, or, in a table whose rows hang in a tree,
+/// under which and on which of its sides.
+#[derive(Clone, Copy)]
+struct Hang {
+    under: u16,
+    side: Side,
+}
+
+impl Hang {
+    /// After `last`, a table's last row; or, of a table that is its first row alone, where the tree
+    /// of the rest hangs: under it on the side that notes no run, so the run it seems to note is of
+    /// no row.
+    const fn after(last: u16) -> Self {
+        Self {
+            under: last,
+            side: Side::High,
+        }
+    }
+}
+
 /// One table's rows, untyped: the head every [`PooledRows`] is, two counters and no pointer. The
 /// head names its rows by index in a pool its owner reaches once and passes to every operation
 /// (`space` below): a table cannot reach its rows without it, and two tables of one owner never
@@ -225,7 +281,8 @@ struct Place {
 ///
 /// The slot of the first row notes the table's run ([`ChainSlots::run`]): how many rows after it, in
 /// their order, each lie one slot past the row before and, in a keyed table, count one id past it.
-/// The slot of any other row notes none.
+/// The slot of any other row notes none, but in a table whose rows hang in a tree (the module's "A
+/// table of many rows"), where each row's notes the two under it.
 struct RawRows {
     /// The first row's index plus one, or [`NO_ROW`].
     first: u16,
@@ -276,13 +333,18 @@ impl RawRows {
         bound: usize,
     ) -> Option<NonNull<u8>> {
         let pool = space.0?;
-        let last = self.first_row().map(|first| {
+        let first = self.first_row();
+        // A table whose rows hang in a tree takes one by its id alone (`Self::bind_place`).
+        if INDEXES && first.is_some_and(|first| Self::hung(pool, first)) {
+            return None;
+        }
+        let last = first.map(|first| {
             // SAFETY: the table's first row, in its owner's pool; the run's rows follow it.
             let mut last = first.wrapping_add(unsafe { pool.run(first) });
             while let Some(next) = pool.next(last) {
                 last = next;
             }
-            last
+            Hang::after(last)
         });
         // SAFETY: the last row is the table's.
         unsafe { self.add_row(pool, shape, bound, last, None) }
@@ -292,23 +354,31 @@ impl RawRows {
     /// `id`: what the row will start with, where the caller knows it.
     ///
     /// # Safety
-    /// `pool` is the table's owner's, `last` the table's last row, `None` of a table that holds
-    /// none, and an `id` is given of a keyed `shape` alone.
+    /// `pool` is the table's owner's, `last` where a row past the table's last is linked, or in a
+    /// table whose rows hang in a tree one of `id`, `None` of a table that holds none, and an `id`
+    /// is given of a keyed `shape` alone.
     #[inline(always)]
     unsafe fn add_row(
         &mut self,
         pool: Pool,
         shape: &RowShape,
         bound: usize,
-        last: Option<u16>,
+        last: Option<Hang>,
         id: Option<u64>,
     ) -> Option<NonNull<u8>> {
         if self.len() >= bound {
             return None;
         }
-        let at = pool.take()?;
+        // Past those the pool keeps for the table, one of those its tables share.
+        let shared = INDEXES && shape.keyed && self.len() >= OWN_ROWS;
+        let at = pool.take(shared)?;
         if let (Some(last), Some(first)) = (last, self.first_row()) {
-            pool.set_next(last, Some(at));
+            if INDEXES && Self::hung(pool, first) {
+                pool.set_kid(last.under, last.side, Some(at));
+                pool.set_next(at, Some(last.under));
+            } else {
+                pool.set_next(last.under, Some(at));
+            }
             let held = self.len;
             // A row as far past the first as the rows held, by its slot and by its id, makes a run
             // of all of them one longer.
@@ -352,6 +422,10 @@ impl RawRows {
     ) -> Option<(NonNull<u8>, bool)> {
         debug_assert!(shape.keyed, "an id is read off a keyed row alone");
         let pool = space.0?;
+        if INDEXES && self.len > WALKED_ROWS {
+            // SAFETY: the caller's.
+            unsafe { self.hang_past_run(space, shape) };
+        }
         let mut last = None;
         if let Some(first) = self.first_row() {
             // SAFETY: the caller's; the run's last row is the table's.
@@ -364,7 +438,8 @@ impl RawRows {
                 Err(end) => last = Some(end),
             }
         }
-        // SAFETY: the caller's; the walk ended at the last row, and the shape is a keyed kind's.
+        // SAFETY: the caller's; the walk ended where a row of `id` is linked, and the shape is a
+        // keyed kind's.
         unsafe { self.add_row(pool, shape, bound, last, Some(id)) }.map(|row| (row, false))
     }
 
@@ -404,37 +479,56 @@ impl RawRows {
         None
     }
 
-    /// The place of `id` among the rows after the one at `end`, or else the table's last row:
-    /// `end` itself where the run is the whole table, which no walk is called for.
+    /// The place of `id` among the rows after the one at `end`, or else where a row of it is linked:
+    /// after `end` itself where the run is the whole table, which no walk is called for.
     ///
     /// # Safety
-    /// `shape` is a keyed kind's, and `end` a row of the table, in `pool`.
+    /// `shape` is a keyed kind's, and `end` a row of the table, in `pool`: the last of its run.
     #[inline(always)]
-    unsafe fn walk_past(pool: Pool, shape: &RowShape, end: u16, id: u64) -> Result<Place, u16> {
-        if pool.next(end).is_none() {
-            return Err(end);
+    unsafe fn walk_past(pool: Pool, shape: &RowShape, end: u16, id: u64) -> Result<Place, Hang> {
+        if pool.next(end).is_none() && !(INDEXES && Self::hung(pool, end)) {
+            return Err(Hang::after(end));
         }
         // SAFETY: the caller's.
         unsafe { Self::walk_on(pool, shape, end, id) }
     }
 
-    /// [`Self::walk_past`]'s walk. One loop with the compare in it, no step out of line and no
-    /// call through a predicate for each row; one body for every lookup of an id outside the run,
-    /// whose answer fits a register.
+    /// [`Self::walk_past`]'s walk, or the way down the tree the rows hang in, under the row at
+    /// `end`: the first row of a tree notes no run, and no row but it notes one hung under it where
+    /// the rows are no tree. One loop with the compare in it, no step out of line and no call
+    /// through a predicate for each row; one body for every lookup of an id outside the run, whose
+    /// answer fits a register.
     ///
     /// # Safety
     /// As [`Self::walk_past`]'s.
     #[inline(never)]
-    unsafe fn walk_on(pool: Pool, shape: &RowShape, end: u16, id: u64) -> Result<Place, u16> {
-        let mut prev = end;
-        while let Some(at) = pool.next(prev) {
-            // SAFETY: the caller's; the row after one of the table's is the table's.
+    unsafe fn walk_on(pool: Pool, shape: &RowShape, end: u16, id: u64) -> Result<Place, Hang> {
+        let hung = INDEXES && Self::hung(pool, end);
+        let (mut last, mut bits) = (Hang::after(end), id);
+        loop {
+            let next = if hung {
+                pool.kid(last.under, last.side)
+            } else {
+                pool.next(last.under)
+            };
+            let Some(at) = next else {
+                return Err(last);
+            };
+            // SAFETY: the caller's; a row after one of the table's, or hung under it, is the table's.
             if unsafe { id_of(pool, shape, at) } == id {
-                return Ok(Place { at, prev });
+                return Ok(Place {
+                    at,
+                    prev: last.under,
+                });
             }
-            prev = at;
+            // A row hung below shares with `id` each bit passed on the way, so the last bit ends the
+            // way down a tree.
+            last = Hang {
+                under: at,
+                side: if bits & 1 == 0 { Side::Low } else { Side::High },
+            };
+            bits >>= 1;
         }
-        Err(prev)
     }
 
     /// The row of `id`: what a received sample whose key a peer named by an id, and every reader of
@@ -565,13 +659,30 @@ impl RawRows {
         // the row, holding none after, leaves the table.
         unsafe {
             ptr::copy_nonoverlapping(row.as_ptr(), out.as_ptr(), shape.slot_bytes);
-            self.detach(space, shape, place, None);
+            self.let_go(space, shape, place);
         }
         true
     }
 
-    /// Take the row at `place` out of the table, the order of the rest kept. With `drop`, the kind's, its item is dropped here; a drop that panics leaks the
-    /// row rather than dropping it twice.
+    /// [`Self::detach`] of a row whose item was moved out, the rows past the run hung in a tree where
+    /// more of them are left there than a walk is cheap over.
+    ///
+    /// # Safety
+    /// As [`Self::detach`]'s.
+    #[inline(always)]
+    unsafe fn let_go(&mut self, space: RawSpace, shape: &RowShape, place: Place) {
+        // SAFETY: the caller's.
+        unsafe { self.detach(space, shape, place, None) };
+        if INDEXES && self.len > WALKED_ROWS && shape.keyed {
+            // SAFETY: the caller's, the shape a keyed kind's.
+            unsafe { self.hang_past_run(space, shape) };
+        }
+    }
+
+    /// Take the item at `place` out of the table and give a row back, the order of the rest kept: its
+    /// own row, or in a table whose rows hang in a tree the last of those hung under it, whose item
+    /// lies in its place from then on, answered `true`. With `drop`, the kind's, the item taken out
+    /// is dropped here; a drop that panics leaks the row rather than dropping it twice.
     ///
     /// # Safety
     /// `place` is a place of a walk over this table in `space`, and `drop` the kind's
@@ -584,22 +695,51 @@ impl RawRows {
         shape: &RowShape,
         place: Place,
         drop: Option<DropRow>,
-    ) {
+    ) -> bool {
         // The place is one of this table's, which holds a row then.
         let (Some(pool), Some(first)) = (space.0, self.first_row()) else {
-            return;
+            return false;
         };
+        let mut at = place.at;
+        // Of a table that held more rows than the pool keeps for it, one of those its tables share.
+        let shared = INDEXES && shape.keyed && self.len() > OWN_ROWS;
         if self.len <= 1 {
             // The row alone, as a peer's one declaration is: neither what follows it nor its run is
             // read.
             *self = Self::new();
+        } else if INDEXES && Self::hung(pool, first) {
+            while let Some(kid) = Self::under(pool, at) {
+                at = kid;
+            }
+            if let Some(above) = pool.next(at) {
+                let high = pool.kid(above, Side::High) == Some(at);
+                pool.set_kid(above, if high { Side::High } else { Side::Low }, None);
+            }
+            if at != place.at {
+                let (gone, last) = (
+                    pool.row(place.at, shape.slot_bytes),
+                    pool.row(at, shape.slot_bytes),
+                );
+                // SAFETY: two rows of the pool, apart, each aligned for a keyed row, whose id asks
+                // for no less than a word, and a multiple of that long; whatever bytes they hold are
+                // moved whole. An id of the last row's place is one of this place's too: each bit
+                // that led here leads on to it.
+                unsafe {
+                    ptr::swap_nonoverlapping(
+                        gone.cast::<MaybeUninit<usize>>().as_ptr(),
+                        last.cast::<MaybeUninit<usize>>().as_ptr(),
+                        shape.slot_bytes / size_of::<usize>(),
+                    )
+                };
+            }
+            self.len = self.len.wrapping_sub(1);
         } else {
-            let next = pool.next(place.at);
+            let next = pool.next(at);
             // SAFETY: the table's first row, in its owner's pool.
             let run = unsafe { pool.run(first) };
             // The run stays true without the row: it ends before it, and one that starts with it
             // starts with the next.
-            let past = place.at.wrapping_sub(first);
+            let past = at.wrapping_sub(first);
             if past == 0 {
                 self.set_first_row(next);
                 if let Some(next) = next {
@@ -617,10 +757,74 @@ impl RawRows {
             // SAFETY: the row holds an item of the kind `drop` was made for, dropped once; no
             // table links to it any more, and it goes back after, so a drop that panics leaks the
             // row.
-            unsafe { drop(pool.row(place.at, shape.slot_bytes)) };
+            unsafe { drop(pool.row(at, shape.slot_bytes)) };
         }
         // SAFETY: the row is held, holds no item now, and no table links to it.
-        unsafe { pool.release(place.at) };
+        unsafe { pool.release(at, shared) };
+        at != place.at
+    }
+
+    /// Whether the rows of the table whose first row is `first` hang in a tree: a row other than the
+    /// first notes a row under it in a tree alone, and a first row's run is noted on the other side.
+    fn hung(pool: Pool, first: u16) -> bool {
+        pool.kid(first, Side::High).is_some()
+    }
+
+    /// A row hung under the one at `at`, in a table whose rows hang in a tree.
+    #[inline(always)]
+    fn under(pool: Pool, at: u16) -> Option<u16> {
+        pool.kid(at, Side::Low).or_else(|| pool.kid(at, Side::High))
+    }
+
+    /// The row a walk hands out after the one at `at`, in a table whose rows hang in a tree: one
+    /// under it, or else the next beside the way up from it.
+    #[cold]
+    #[inline(never)]
+    fn after_hung(pool: Pool, mut at: u16) -> Option<u16> {
+        if let Some(kid) = Self::under(pool, at) {
+            return Some(kid);
+        }
+        while let Some(above) = pool.next(at) {
+            let high = pool.kid(above, Side::High);
+            if high.is_some() && high != Some(at) {
+                return high;
+            }
+            at = above;
+        }
+        None
+    }
+
+    /// Hang the table's rows in a tree where they are in none and more than [`WALKED_ROWS`] lie past
+    /// its run.
+    ///
+    /// # Safety
+    /// `space` is the table's owner's, and `shape` a keyed kind's.
+    #[cold]
+    #[inline(never)]
+    unsafe fn hang_past_run(&mut self, space: RawSpace, shape: &RowShape) {
+        let (Some(pool), Some(first)) = (space.0, self.first_row()) else {
+            return;
+        };
+        // SAFETY: the table's first row, in its owner's pool.
+        let run = unsafe { pool.run(first) };
+        // Those of the run, and the first row.
+        let counted = run.wrapping_add(1);
+        if Self::hung(pool, first) || self.len.saturating_sub(counted) <= WALKED_ROWS {
+            return;
+        }
+        pool.set_run(first, 0);
+        let mut rest = pool.next(first);
+        pool.set_next(first, None);
+        while let Some(at) = rest {
+            rest = pool.next(at);
+            // SAFETY: the caller's; the row is the table's, whose ids are each held once, so none
+            // of those hung by now is found.
+            if let Err(last) = unsafe { Self::walk_on(pool, shape, first, id_of(pool, shape, at)) }
+            {
+                pool.set_kid(last.under, last.side, Some(at));
+                pool.set_next(at, Some(last.under));
+            }
+        }
     }
 
     /// Keep only the rows `keep` accepts, in order, each row handed to it once holding its item;
@@ -640,7 +844,12 @@ impl RawRows {
         while let Some((place, row)) = walk.step(shape) {
             if !keep(row) {
                 // SAFETY: the place is one of this walk, its row holding an item.
-                unsafe { self.detach(space, shape, place, drop) };
+                if unsafe { self.detach(space, shape, place, drop) } {
+                    // The item in its place is one the walk has not reached. Below
+                    // `MAX_CHAIN_SLOTS`.
+                    walk.next = place.at.wrapping_add(1);
+                    continue;
+                }
                 // The row after it follows the one before it now, or is the first.
                 walk.prev = if place.prev == place.at {
                     walk.next.wrapping_sub(1)
@@ -648,6 +857,10 @@ impl RawRows {
                     place.prev
                 };
             }
+        }
+        if INDEXES && self.len > WALKED_ROWS && shape.keyed {
+            // SAFETY: the caller's, the shape a keyed kind's.
+            unsafe { self.hang_past_run(space, shape) };
         }
     }
 
@@ -1301,7 +1514,7 @@ impl<K: RowKind, const N: usize> LentRows<'_, K, N> {
         // none, then leaves the table.
         unsafe {
             let item = K::take(row);
-            self.raw.detach(self.space, K::SHAPE, place, None);
+            self.raw.let_go(self.space, K::SHAPE, place);
             item
         }
     }
@@ -1482,6 +1695,8 @@ struct RawWalk {
     next: u16,
     prev: u16,
     left: u16,
+    /// Whether the rows hang in a tree, read at the first.
+    hung: bool,
 }
 
 impl RawWalk {
@@ -1494,6 +1709,7 @@ impl RawWalk {
             // Of a table that holds no row it is read by no step.
             prev: raw.first.wrapping_sub(1),
             left: raw.len,
+            hung: false,
         }
     }
 
@@ -1522,9 +1738,18 @@ impl RawWalk {
     fn step(&mut self, shape: &RowShape) -> Option<(Place, NonNull<u8>)> {
         let at = self.next.checked_sub(1)?;
         let pool = self.space.0?;
-        // Below `MAX_CHAIN_SLOTS`.
-        self.next = pool.next(at).map_or(NO_ROW, |next| next.wrapping_add(1));
         let prev = core::mem::replace(&mut self.prev, at);
+        // The first row alone has none before it.
+        if INDEXES && prev == at {
+            self.hung |= RawRows::hung(pool, at);
+        }
+        let next = if INDEXES && self.hung {
+            RawRows::after_hung(pool, at)
+        } else {
+            pool.next(at)
+        };
+        // Below `MAX_CHAIN_SLOTS`.
+        self.next = next.map_or(NO_ROW, |next| next.wrapping_add(1));
         // The rows after the first are as many as the count says.
         self.left = self.left.saturating_sub(1);
         Some((Place { at, prev }, pool.row(at, shape.slot_bytes)))
@@ -1900,24 +2125,19 @@ impl<T, const N: usize> RowList<T> for LentRows<'_, Seq<T>, N> {
     }
 }
 
-/// Which of a face's tables a peer writes a table is: what names the space its owner lends it for
+/// Which rows a table of a face that a peer writes takes: what names the space its owner lends it for
 /// each operation ([`crate::id_map::PeerIds::lend`], [`crate::row_pool::PeerSeq::lend`]). Each
-/// owner passes the slot of each of its tables, the one that table's rows lie in. It is the
+/// owner passes the slot of each of its tables, the one that table's rows lie in: tables whose rows
+/// are laid out alike name one, and take rows of one pool. It is the
 /// row layer's vocabulary, so it lives here, compiled wherever a table can be lent a space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeerSlot {
     /// The peer's keyexpr aliases.
     Aliases,
-    /// The subscribers the peer declared.
-    Subscribers,
-    /// The queryables the peer declared.
-    Queryables,
-    /// The tokens the peer declared.
-    Tokens,
-    /// The repeats of the peer's subscribers.
-    SubRepeats,
-    /// The repeats of the peer's queryables.
-    QueryableRepeats,
+    /// The subscribers, the queryables and the tokens the peer declared.
+    Declarations,
+    /// The repeats of the peer's subscribers and of its queryables.
+    Repeats,
     /// The peer's subscriber interests.
     Interests,
 }
@@ -1925,7 +2145,7 @@ pub enum PeerSlot {
 #[cfg(feature = "peer-row-pools")]
 impl PeerSlot {
     /// How many slots there are: the length of a session's directory of its peers' rows.
-    pub(crate) const COUNT: usize = 7;
+    pub(crate) const COUNT: usize = 4;
 
     /// The slot's place in a session's directory.
     pub(crate) const fn index(self) -> usize {
@@ -1963,14 +2183,15 @@ fn lent_raw_space(keys: &crate::key_arena::LentKeys, slot: PeerSlot, shape: &Row
     RawSpace::NONE
 }
 
-/// Where the rows of one slot of a session's directory lie, with the shape they were laid out for:
+/// Where the rows of one slot of a session's directory lie, with the layout they were laid out in:
 /// what the directory keeps for each slot, as data, so one body reads every slot for every kind
 /// (`lent_raw_space`) and a space is never read as rows of a kind it was not lent for.
 #[cfg(feature = "peer-row-pools")]
 #[derive(Clone, Copy)]
 pub(crate) struct SlotSpace {
     raw: RawSpace,
-    shape: &'static RowShape,
+    /// The word of the rows' shape (`RowShape::layout_of`).
+    layout: usize,
 }
 
 #[cfg(feature = "peer-row-pools")]
@@ -1979,7 +2200,7 @@ impl SlotSpace {
     /// interests without `interest-future`).
     pub(crate) const NONE: Self = Self {
         raw: RawSpace::NONE,
-        shape: <Seq<u8> as RowKind>::SHAPE,
+        layout: 0,
     };
 
     /// The rows of `pool`, laid out for `K`.
@@ -1987,7 +2208,7 @@ impl SlotSpace {
     pub(crate) fn of<K: RowKind>(pool: RowPool<K>) -> Self {
         Self {
             raw: RawSpace(Some(pool.pool)),
-            shape: K::SHAPE,
+            layout: K::SHAPE.layout,
         }
     }
 
@@ -2001,14 +2222,14 @@ impl SlotSpace {
     pub(crate) unsafe fn lent_at(
         head: NonNull<u8>,
         arena: &mut Arena,
-        shape: &'static RowShape,
+        shape: &RowShape,
         rows: usize,
     ) -> Result<Self, LendRefused> {
         // SAFETY: the caller's.
         let pool = unsafe { Pool::lent_at(head, arena, rows, shape.slot_bytes) }?;
         Ok(Self {
             raw: RawSpace(Some(pool)),
-            shape,
+            layout: shape.layout,
         })
     }
 
@@ -2022,24 +2243,33 @@ impl SlotSpace {
         head: NonNull<u8>,
         first: NonNull<u8>,
         step: i32,
-        shape: &'static RowShape,
+        shape: &RowShape,
         rows: usize,
     ) -> Self {
         // SAFETY: the caller's.
         let pool = unsafe { Pool::over(head, first, step, rows) };
         Self {
             raw: RawSpace(Some(pool)),
-            shape,
+            layout: shape.layout,
         }
     }
 
     /// The rows, read as rows of `shape`'s layout: none where it is not the one they were laid
     /// out for.
     fn read(&self, shape: &RowShape) -> RawSpace {
-        if self.shape.layout == shape.layout {
+        if self.layout == shape.layout {
             self.raw
         } else {
             RawSpace::NONE
+        }
+    }
+
+    /// Let the tables take at most `shared` rows past those the pool keeps for each
+    /// ([`OWN_ROWS`]).
+    pub(crate) fn share(&self, shared: usize) {
+        // A build whose tables hold no more than their own rows takes none of the shared.
+        if let Some(pool) = self.raw.0.filter(|_| INDEXES) {
+            pool.share(shared);
         }
     }
 
@@ -2224,14 +2454,14 @@ mod tests {
     fn a_pool_reuses_the_last_slot_given_back_before_an_untouched_one() {
         let pool = pool_of::<Seq<u32>>(3).pool;
         // A row of `Seq<u32>` is four bytes.
-        assert_eq!(pool.take(), Some(0));
-        assert_eq!(pool.take(), Some(1));
+        assert_eq!(pool.take(false), Some(0));
+        assert_eq!(pool.take(false), Some(1));
         // SAFETY: slot 0 is held, its row holds no item (none was written), and no chain links it.
-        unsafe { pool.release(0) };
+        unsafe { pool.release(0, false) };
         assert_eq!(pool.counts().untouched, 1);
-        assert_eq!(pool.take(), Some(0), "the slot given back, again");
-        assert_eq!(pool.take(), Some(2), "then the untouched one");
-        assert_eq!(pool.take(), None);
+        assert_eq!(pool.take(false), Some(0), "the slot given back, again");
+        assert_eq!(pool.take(false), Some(2), "then the untouched one");
+        assert_eq!(pool.take(false), None);
         let counts = pool.counts();
         assert_eq!(
             (counts.used, counts.peak, counts.untouched, counts.refused),
@@ -2466,7 +2696,7 @@ mod tests {
         );
         let no_rows = SlotSpace {
             raw: RawSpace::NONE,
-            shape: <Seq<u8> as RowKind>::SHAPE,
+            layout: <Seq<u8> as RowKind>::SHAPE.layout,
         };
         assert!(
             no_rows.read(<Seq<u8> as RowKind>::SHAPE).0.is_none(),
@@ -2886,6 +3116,257 @@ mod tests {
             "the steps reach tables out of order: {unordered}"
         );
         assert!(longest > 1, "the steps reach tables of a run: {longest}");
+    }
+
+    /// The most rows a lookup of an id `table` holds reads: the depth of its tree. Every row of the
+    /// table is reached by its own id. None of a table whose rows hang in no tree.
+    fn deepest<const N: usize>(table: &LentRows<'_, Keyed<u32>, N>) -> Option<usize> {
+        let shape = <Keyed<u32> as RowKind>::SHAPE;
+        let (pool, first) = (table.space.0?, table.raw.first_row()?);
+        if !RawRows::hung(pool, first) {
+            return None;
+        }
+        let mut walk = RawWalk::over(table.raw, table.space);
+        let mut deepest = 1;
+        while let Some((place, _)) = walk.step(shape) {
+            // SAFETY: the table's rows, which hang in a tree, each found by its id under the first.
+            let (id, found) = unsafe {
+                let id = id_of(pool, shape, place.at);
+                (id, RawRows::walk_on(pool, shape, first, id))
+            };
+            let found = found.ok().map_or(first, |found| found.at);
+            assert_eq!(found, place.at, "id {id}");
+            let (mut at, mut depth) = (place.at, 1);
+            while let Some(above) = pool.next(at) {
+                at = above;
+                depth += 1;
+            }
+            assert_eq!(at, first, "each hangs under the first");
+            deepest = deepest.max(depth);
+        }
+        Some(deepest)
+    }
+
+    /// Whatever ids two tables of one pool bind, look up and let go of in whatever order,
+    /// each holds what a map of its own does and hands out each of its rows once, over ids both hold,
+    /// by a retain that lets go of some, and by a table given back whole; a full pool refuses a new
+    /// id and rebinds a held one. The steps meet tables of many rows hung and tables of few not, and
+    /// a table hung whose rows became few. Turned red by an item moved into another's place that is left in
+    /// its own too, or dropped for it (`RawRows::detach`), or that a retain passes by.
+    #[test]
+    fn tables_of_many_rows_hold_what_maps_hold() {
+        use std::collections::BTreeMap;
+        const ROWS: usize = 48;
+        let pool = pool_of::<Keyed<u32>>(ROWS);
+        let space = pool.space();
+        let mut heads = [
+            PooledRows::<Keyed<u32>, ROWS>::new(),
+            PooledRows::<Keyed<u32>, ROWS>::new(),
+        ];
+        let mut models = [BTreeMap::<u64, u32>::new(), BTreeMap::new()];
+        // A linear congruential step: the same choices on every run.
+        let mut state = 11u32;
+        let mut draw = |below: u32| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (state >> 16) % below
+        };
+        let (mut full, mut kept_some) = (0u32, 0u32);
+        let (mut hung_many, mut hung_few, mut walked) = (0u32, 0u32, 0u32);
+        for step in 0..20_000u32 {
+            let which = draw(2) as usize;
+            let held = models[0].len() + models[1].len();
+            let (head, model) = (&mut heads[which], &mut models[which]);
+            let mut table = lent(head, &space);
+            // Ids apart by a power of two share their low bits, so the tree is not a balanced one.
+            let id = u64::from(draw(40)) << (4 * draw(3));
+            match draw(200) {
+                0 => {
+                    table.clear();
+                    model.clear();
+                }
+                1..=4 => {
+                    let by = 2 + draw(3);
+                    let mut seen = Vec::new();
+                    // SAFETY: the space is the table's, and its kind's items need no drop.
+                    unsafe {
+                        table.raw.retain(
+                            table.space,
+                            <Keyed<u32> as RowKind>::SHAPE,
+                            <Keyed<u32> as RowKind>::DROP,
+                            &mut |row| {
+                                let id = row.cast::<u64>().read();
+                                seen.push(id);
+                                id % u64::from(by) != 0
+                            },
+                        );
+                    }
+                    seen.sort_unstable();
+                    assert_eq!(seen, model.keys().copied().collect::<Vec<_>>());
+                    model.retain(|id, _| *id % u64::from(by) != 0);
+                    kept_some += u32::from(!model.is_empty() && model.len() < seen.len());
+                }
+                5..=109 => {
+                    let bound = table.bind_within(id, step, ROWS);
+                    if model.contains_key(&id) || held < ROWS {
+                        assert_eq!(bound.unwrap(), model.insert(id, step), "step {step}");
+                    } else {
+                        assert!(bound.is_err(), "step {step}: full");
+                        full += 1;
+                    }
+                }
+                _ => assert_eq!(table.remove_id(id), model.remove(&id), "step {step}"),
+            }
+            for (head, model) in heads.iter_mut().zip(&models) {
+                let table = lent(head, &space);
+                let mut rows: Vec<_> = table.iter().map(|(id, value)| (id, *value)).collect();
+                rows.sort_unstable();
+                assert_eq!(
+                    rows,
+                    model.iter().map(|(id, v)| (*id, *v)).collect::<Vec<_>>(),
+                    "step {step}"
+                );
+                for id in (0..40).flat_map(|id| [id, id << 4, id << 8]) {
+                    assert_eq!(table.get_id(id), model.get(&id), "step {step}, id {id}");
+                }
+                match deepest(&table) {
+                    Some(_) if table.len() > usize::from(WALKED_ROWS) => hung_many += 1,
+                    Some(_) => hung_few += 1,
+                    None => walked += 1,
+                }
+            }
+            assert_eq!(pool.counts().used, models[0].len() + models[1].len());
+        }
+        assert!(full > 100, "the steps fill the pool: {full}");
+        assert!(kept_some > 50, "the steps retain some: {kept_some}");
+        assert!(
+            hung_many > 100 && hung_few > 100 && walked > 100,
+            "the steps meet each table: {hung_many}, {hung_few}, {walked}"
+        );
+    }
+
+    /// The items of a table whose rows hang in a tree are each dropped once, whether a retain, a
+    /// removal of any of them or the table given back whole lets go of them, though an item moves
+    /// between rows meanwhile. Turned red by a removal that drops the item it moved, or that leaves
+    /// one in two rows (`RawRows::detach`).
+    #[test]
+    fn the_items_of_a_hung_table_are_dropped_once() {
+        const ROWS: usize = 40;
+        for keep in 0..8u64 {
+            let pool = pool_of::<Keyed<(u64, Rc<()>)>>(ROWS);
+            let space = pool.space();
+            let mut head = PooledRows::<Keyed<(u64, Rc<()>)>, ROWS>::new();
+            let mut table = lent(&mut head, &space);
+            let item = Rc::new(());
+            // Ids that count down are no run.
+            for id in (1..=ROWS as u64).rev() {
+                table
+                    .bind_within(id, (id, Rc::clone(&item)), ROWS)
+                    .expect("room");
+            }
+            assert!(
+                RawRows::hung(pool.pool, table.raw.first_row().unwrap()),
+                "CONTROL: hung"
+            );
+            // SAFETY: the space is the table's, and the drop its kind's.
+            unsafe {
+                table.raw.retain(
+                    table.space,
+                    <Keyed<(u64, Rc<()>)> as RowKind>::SHAPE,
+                    <Keyed<(u64, Rc<()>)> as RowKind>::DROP,
+                    &mut |row| row.cast::<u64>().read() % 8 != keep,
+                );
+            }
+            assert_eq!(Rc::strong_count(&item), 1 + table.len());
+            for id in (1..=ROWS as u64).step_by(3) {
+                let held = table.remove_id(id).map(|value| value.0);
+                assert_eq!(held, (id % 8 != keep).then_some(id));
+            }
+            assert_eq!(Rc::strong_count(&item), 1 + table.len());
+            for (id, value) in table.iter() {
+                assert_eq!(id, value.0, "each under its own id");
+            }
+            table.clear();
+            assert_eq!(Rc::strong_count(&item), 1);
+            assert_eq!(pool.counts().used, 0);
+        }
+    }
+
+    /// Rows hang in a tree once more of them than a walk is cheap over lie past the run, whether they
+    /// were bound there or a row let go of cut the run before them; a run of any length stays one.
+    /// Turned red by a table that hangs by its count alone, or that asks at a bind alone.
+    #[test]
+    fn a_table_hangs_its_rows_once_many_lie_past_its_run() {
+        const ROWS: usize = 64;
+        let many = u64::from(WALKED_ROWS);
+        let pool = pool_of::<Keyed<u32>>(ROWS);
+        let space = pool.space();
+        let mut head = PooledRows::<Keyed<u32>, ROWS>::new();
+        let mut table = lent(&mut head, &space);
+        for id in 1..=ROWS as u64 {
+            table.bind_within(id, id as u32, ROWS).unwrap();
+        }
+        assert_eq!((run_of(&table), deepest(&table)), (63, None), "one run");
+        // As many rows lie past the 47 before it as a walk is cheap over.
+        assert_eq!(table.remove_id(48), Some(48));
+        assert_eq!((run_of(&table), deepest(&table)), (46, None));
+        assert_eq!(table.remove_id(47), Some(47));
+        assert_eq!((run_of(&table), deepest(&table)), (45, None));
+        assert_eq!(table.remove_id(40), Some(40));
+        assert!(deepest(&table).is_some(), "22 rows lie past the run");
+        table.clear();
+        // Ids that count up by two are no run past the first.
+        for id in 0..=many {
+            table.bind_within(2 * id, id as u32, ROWS).unwrap();
+        }
+        assert_eq!(deepest(&table), None, "{many} rows lie past the first");
+        table.bind_within(100, 100, ROWS).unwrap();
+        assert_eq!(deepest(&table), None, "a bind asks before it adds");
+        table.bind_within(102, 102, ROWS).unwrap();
+        assert!(deepest(&table).is_some());
+        for id in 0..=many {
+            assert_eq!(table.get_id(2 * id), Some(&(id as u32)));
+        }
+        assert_eq!(
+            (table.get_id(100), table.get_id(102)),
+            (Some(&100), Some(&102))
+        );
+        assert_eq!(table.get_id(1), None);
+    }
+
+    /// A table of 1,024 ids that count up is found in by the logarithm of its rows once every other
+    /// one is let go of, and one of ids alike in all but their high bits by no more rows than an id
+    /// has bits and the first. The CONTROL is that every id is found. Turned red by an id read from
+    /// its high bits, which count up in one line, or by a row let go of that leaves a line behind.
+    #[test]
+    fn an_id_among_many_rows_is_found_in_few_steps() {
+        const ROWS: usize = 1_024;
+        let pool = pool_of::<Keyed<u32>>(ROWS);
+        let space = pool.space();
+        let mut head = PooledRows::<Keyed<u32>, ROWS>::new();
+        let mut table = lent(&mut head, &space);
+        for id in 1..=ROWS as u64 {
+            table.bind_within(id, id as u32, ROWS).unwrap();
+        }
+        assert!(table.bind_within(5_000, 0, ROWS).is_err(), "full");
+        for id in (1..=ROWS as u64).step_by(2) {
+            assert_eq!(table.remove_id(id), Some(id as u32));
+        }
+        let steps = deepest(&table).expect("hung");
+        assert!(steps <= 12, "{steps}");
+        for id in 1..=ROWS as u64 {
+            let held = (id % 2 == 0).then_some(id as u32);
+            assert_eq!(table.get_id(id).copied(), held, "CONTROL");
+        }
+        table.clear();
+        assert_eq!(pool.counts().used, 0);
+        for bit in 0..64u32 {
+            table.bind_within(1u64 << bit, bit, ROWS).unwrap();
+        }
+        let steps = deepest(&table).expect("hung");
+        assert!(steps <= 65, "{steps}");
+        for bit in 0..64u32 {
+            assert_eq!(table.get_id(1u64 << bit), Some(&bit), "CONTROL");
+        }
     }
 
     /// An arena one byte short of a pool's span refuses it, taking nothing.

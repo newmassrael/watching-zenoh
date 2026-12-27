@@ -455,12 +455,6 @@ impl IdentitySlot {
     }
 }
 
-impl AsRef<Identity> for Identity {
-    fn as_ref(&self) -> &Identity {
-        self
-    }
-}
-
 impl Drop for Identity {
     fn drop(&mut self) {
         // SAFETY: this identity's own pointer, freed once; a session borrowing it cannot outlive
@@ -614,13 +608,6 @@ impl Psk {
 }
 
 #[cfg(feature = "psk")]
-impl AsRef<Psk> for Psk {
-    fn as_ref(&self) -> &Psk {
-        self
-    }
-}
-
-#[cfg(feature = "psk")]
 impl Drop for Psk {
     fn drop(&mut self) {
         for byte in &mut self.key {
@@ -695,12 +682,49 @@ impl<T: Transport> Handed for T {
 }
 
 /// The transport of a session whose calls are each handed whatever transport the caller has, as a
-/// `&dyn Transport` that lives for the call: the session of a channel the stream over it hands
-/// the stream below to (`stream::MbedChannel`).
+/// [`Lent`] that lives for the call: the session of a channel the stream over it hands the stream
+/// below to (`stream::MbedChannel`).
 pub enum AnyTransport {}
 
 impl Handed for AnyTransport {
-    type At<'t> = dyn Transport + 't;
+    type At<'t> = Lent<'t>;
+}
+
+wz_session_core::thin_fn! {
+    /// [`Transport::send`] of a lent transport.
+    struct SendCall: Fn(buf: &[u8]) -> Io;
+}
+
+wz_session_core::thin_fn! {
+    /// [`Transport::recv`] of a lent transport.
+    struct RecvCall: Fn(buf: &mut [u8]) -> Io;
+}
+
+/// A transport of any type, lent for one call as its two calls: what a `&dyn Transport` is but for
+/// its table of functions, which a library loaded at any address writes as it is loaded.
+pub struct Lent<'t> {
+    send: SendCall<'t>,
+    recv: RecvCall<'t>,
+}
+
+impl<'t> Lent<'t> {
+    /// `io`, lent for as long as this value lives.
+    pub fn of<T: Transport>(io: &'t T) -> Self {
+        Self {
+            send: SendCall::over(io, |io, buf| io.send(buf)),
+            recv: RecvCall::over(io, |io, buf| io.recv(buf)),
+        }
+    }
+}
+
+impl Transport for Lent<'_> {
+    fn send(&self, buf: &[u8]) -> Io {
+        self.send.call(buf)
+    }
+
+    fn recv(&self, buf: &mut [u8]) -> Io {
+        self.recv.call(buf)
+    }
 }
 
 /// The transport a session's call was handed, from the context the library hands back: the place
@@ -1180,6 +1204,31 @@ mod tests {
         fn recv(&self, _: &mut [u8]) -> Io {
             Io::WouldBlock
         }
+    }
+
+    /// A lent transport is the one it was made of: each call reaches that transport's own, with the
+    /// bytes it was handed, and answers what it answered. Turned red by a `Lent` that hands on
+    /// another place, or one of its calls for the other.
+    #[test]
+    fn a_lent_transport_calls_the_one_it_was_made_of() {
+        struct Echo(core::cell::Cell<usize>);
+        impl Transport for Echo {
+            fn send(&self, buf: &[u8]) -> Io {
+                self.0.set(self.0.get() + buf.len());
+                Io::Done(buf.len())
+            }
+            fn recv(&self, buf: &mut [u8]) -> Io {
+                buf.fill(0x5a);
+                Io::Failed
+            }
+        }
+        let echo = Echo(core::cell::Cell::new(1));
+        let lent = Lent::of(&echo);
+        assert_eq!(lent.send(&[1, 2, 3]), Io::Done(3));
+        assert_eq!(echo.0.get(), 4);
+        let mut read = [0; 2];
+        assert_eq!(lent.recv(&mut read), Io::Failed);
+        assert_eq!((read, echo.0.get()), ([0x5a; 2], 4));
     }
 
     /// An opening the C side does not make is refused before a session is made: an answer no

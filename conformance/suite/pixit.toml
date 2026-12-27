@@ -9,9 +9,10 @@
 #
 # `answer` is "text", "integer" or "choice" (one of `values`). A text item states `max_bytes`,
 # the longest answer in bytes the suite reads (it is a module parameter of the abstract test
-# suite, whose type is bounded). `distinct_from` names another
-# item whose answer this one's must differ from: the test system refuses a test environment
-# where the two are equal, before any test runs.
+# suite, whose type is bounded). An integer item states `max`, its largest answer, where a test
+# case reckons with it: the type of its module parameter is taken from it, 64 bits without one.
+# `distinct_from` names another item whose answer this one's must differ from: the test system
+# refuses a test environment where the two are equal, before any test runs.
 
 format = "wz-conformance-pixit-proforma"
 format_version = 1
@@ -98,12 +99,14 @@ unit = "byte"
 id = "X-IUT-LEASE"
 question = "Which lease, in milliseconds, is the implementation configured to state?"
 answer = "integer"
+max = 4294967295
 unit = "millisecond"
 
 [[item]]
 id = "X-IUT-KA-PER-LEASE"
 question = "How many keepalives in one lease is the implementation configured to send on an idle link?"
 answer = "integer"
+max = 65535
 
 [[item]]
 id = "X-IUT-FRAG-MAX"
@@ -146,8 +149,11 @@ question = "Which device sends the PAUSE frames to the implementation's interfac
 answer = "text"
 max_bytes = 64
 
+# At most half of the shortest time a test case holds an implementation to (TP-LEASE-1, 2 s), so
+# that an instant within it is still nearer to what is expected than to the start of the wait.
 [[item]]
 id = "X-TIMER-TOLERANCE-MS"
 question = "By how many milliseconds may an observed instant differ from the instant a test expects, in this environment?"
 answer = "integer"
+max = 1000
 unit = "millisecond"

@@ -4414,32 +4414,110 @@ impl<R: SessionRuntime, T: TimeSource> SessionCore<R, T> {
     /// else reaches it meanwhile.
     #[inline(always)]
     pub unsafe fn params_place<'p>(at: *mut Self) -> crate::placed::ValuePlace<'p, KernelInit<R>> {
-        // Between the clock and the parameters lie the marks each send reads, less than a line.
-        const {
-            assert!(
-                core::mem::offset_of!(Self, params) - core::mem::offset_of!(Self, clock)
-                    <= core::mem::size_of::<T>().saturating_add(32)
-            );
-        }
-        let from = const { core::mem::offset_of!(Self, params) };
-        let past =
-            const { core::mem::offset_of!(Self, params) + core::mem::size_of::<KernelInit<R>>() };
-        let after = const {
-            core::mem::size_of::<Self>()
-                - core::mem::offset_of!(Self, params)
-                - core::mem::size_of::<KernelInit<R>>()
-        };
-        // SAFETY: the caller's contract, for the whole of the kernel, which the two spans beside
-        // its parameters lie in; the parameters' own bytes are handed on as `MaybeUninit`.
+        // SAFETY: the caller's contract.
         unsafe {
-            let bytes = at.cast::<u8>();
+            Self::zero_beside_params(at);
+            Self::params_room(at)
+        }
+    }
+
+    /// [`Self::params_place`] of a place its owner keeps for one kernel after another: nothing is
+    /// zeroed where none was made in it yet, so a session's first link touches no line its kernel
+    /// does not use.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::params_place`]'s, and every byte at `at` but the parameters' is zero, or is as a
+    /// kernel made there and let go of left it.
+    #[inline(always)]
+    pub unsafe fn kept_params_place<'p>(
+        at: *mut Self,
+    ) -> crate::placed::ValuePlace<'p, KernelInit<R>> {
+        // SAFETY: the caller's contract.
+        unsafe {
+            if Self::was_made_at(at) {
+                Self::zero_beside_params(at);
+            } else {
+                debug_assert!(
+                    Self::is_zero_beside_params(at),
+                    "a place nothing was made in"
+                );
+            }
+            Self::params_room(at)
+        }
+    }
+
+    /// Whether a kernel was made at `at` before: one's token ids start past zero
+    /// (`Self::init_core`) and only count up (`take_u32_id`), so the counter is zero where none was.
+    ///
+    /// # Safety
+    /// As [`Self::kept_params_place`]'s.
+    #[inline(always)]
+    unsafe fn was_made_at(at: *const Self) -> bool {
+        // SAFETY: the counter's bytes are written, zero or a kernel's (the caller's contract), and
+        // any are a whole counter.
+        unsafe { &*core::ptr::addr_of!((*at).next_outbound_token_id) }.load(Ordering::Relaxed) != 0
+    }
+
+    /// The bytes of a kernel that lie ahead of its parameters, and where those behind them begin
+    /// and how many they are.
+    const BESIDE_PARAMS: (usize, usize, usize) = {
+        // Between the clock and the parameters lie the marks each send reads, less than a line.
+        assert!(
+            core::mem::offset_of!(Self, params) - core::mem::offset_of!(Self, clock)
+                <= core::mem::size_of::<T>().saturating_add(32)
+        );
+        let from = core::mem::offset_of!(Self, params);
+        let past = from.saturating_add(core::mem::size_of::<KernelInit<R>>());
+        (
+            from,
+            past,
+            core::mem::size_of::<Self>().saturating_sub(past),
+        )
+    };
+
+    /// # Safety
+    /// As [`Self::params_place`]'s.
+    #[inline(always)]
+    unsafe fn zero_beside_params(at: *mut Self) {
+        let (from, past, after) = const { Self::BESIDE_PARAMS };
+        let bytes = at.cast::<u8>();
+        // SAFETY: the caller's contract, for the whole of the kernel, which the two spans beside
+        // its parameters lie in.
+        unsafe {
             core::ptr::write_bytes(bytes, 0, from);
             core::ptr::write_bytes(bytes.add(past), 0, after);
-            crate::placed::ValuePlace::new(
-                &mut *core::ptr::addr_of_mut!((*at).params)
-                    .cast::<core::mem::MaybeUninit<KernelInit<R>>>(),
-            )
         }
+    }
+
+    /// Whether every byte [`Self::zero_beside_params`] writes is zero already.
+    ///
+    /// # Safety
+    /// As [`Self::params_place`]'s, and those bytes are written.
+    unsafe fn is_zero_beside_params(at: *const Self) -> bool {
+        let (from, past, after) = const { Self::BESIDE_PARAMS };
+        let bytes = at.cast::<u8>();
+        // SAFETY: the caller's contract; the two spans lie in the kernel.
+        let (ahead, behind) = unsafe {
+            (
+                core::slice::from_raw_parts(bytes, from),
+                core::slice::from_raw_parts(bytes.add(past), after),
+            )
+        };
+        ahead.iter().chain(behind).all(|byte| *byte == 0)
+    }
+
+    /// The parameters' own bytes of the kernel at `at`, handed on as unwritten.
+    ///
+    /// # Safety
+    /// As [`Self::params_place`]'s.
+    #[inline(always)]
+    unsafe fn params_room<'p>(at: *mut Self) -> crate::placed::ValuePlace<'p, KernelInit<R>> {
+        // SAFETY: a field's place of the kernel (the caller's contract), as `MaybeUninit`.
+        crate::placed::ValuePlace::new(unsafe {
+            &mut *core::ptr::addr_of_mut!((*at).params)
+                .cast::<core::mem::MaybeUninit<KernelInit<R>>>()
+        })
     }
 }
 
@@ -4795,9 +4873,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let _ = seed;
             crate::transport_tx::TransportTx::new(initial_frame_sn)
         };
-        // Zeroed before the parameters were laid (`SessionCore::params_place`), so a field whose
-        // first value is zero bytes costs no store of its own: the compiler drops a store of what
-        // the memory already holds.
+        // Zero but for the parameters (`SessionCore::params_place`), so a field whose type is empty
+        // at zero bytes is left as it lies.
         write_fields!(
             at,
             SessionCore {
@@ -4919,19 +4996,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // session-extshm — no authenticator until the AP installs one.
                 #[cfg(feature = "session-extshm")]
                 shm_auth: R::own_lock(crate::extshm::ShmAuthDispatch::empty()),
-                peer_declarations_final: core::sync::atomic::AtomicBool::new(false),
-                end_cause: AtomicU64::new(0),
-                #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
-                unwritable_replies: AtomicU32::new(0),
-                #[cfg(feature = "transport-closed-whole")]
-                closed_whole: core::sync::atomic::AtomicBool::new(false),
                 #[cfg(any(
                     feature = "declaration-sync-watch",
                     feature = "declaration-sync-lose-link"
                 ))]
                 peer_declaration_progress_ms: AtomicU64::new(u64::MAX),
-                #[cfg(feature = "alloc")]
-                peer_sync_bits: AtomicU8::new(0),
                 tx: tx,
                 #[cfg(all(
                     feature = "reply-egress-gate",
@@ -4942,31 +5011,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     )
                 ))]
                 egress_reply_gate: R::new_mutex(None::<ReplyEgressGate>),
-                #[cfg(all(
-                    feature = "reply-egress-gate",
-                    any(
-                        feature = "codec-response",
-                        feature = "liveliness-token",
-                        feature = "declare-subscriber"
-                    )
-                ))]
-                egress_reply_gate_set: core::sync::atomic::AtomicBool::new(false),
                 #[cfg(wz_egress_gate)]
                 egress_gate: R::new_mutex(None::<EgressGate<R, T>>),
-                #[cfg(wz_egress_gate)]
-                egress_gate_set: core::sync::atomic::AtomicBool::new(false),
-                #[cfg(feature = "static-key-ids")]
-                key_table_agreed: core::sync::atomic::AtomicBool::new(false),
                 #[cfg(feature = "session-reconnect")]
                 declaration_cache: R::own_lock(DeclarationCache::new()),
                 #[cfg(feature = "session-reconnect")]
                 declaration_sync: R::own_lock(DeclarationSync::new()),
-                next_outbound_request_id: AtomicU32::new(0),
                 app_wake_deadline_ms: AtomicU64::new(u64::MAX),
-                // From 1: the id 0 is a router's (`alloc_next_token_id`).
+                // From 1: the id 0 is a router's (`alloc_next_token_id`), and a counter at zero is
+                // of a place no kernel was made in (`Self::kept_params_place`).
                 next_outbound_token_id: AtomicU64::new(1),
-                next_outbound_interest_id: AtomicU64::new(0),
-                next_outbound_entity_id: AtomicU64::new(0),
                 #[cfg(feature = "shared-application-half")]
                 node_ids: R::new_mutex(None::<alloc::sync::Arc<NodeIds>>),
                 // R311y205 (IMPL-2b-iii) — the aggregation link set starts
@@ -4980,6 +5034,31 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } in_place {
                 // Laid before the rest, where the making of the link wrote them.
                 params => |_: *mut KernelInit<R>| {},
+                // Zero as they start, in memory that is zero already.
+                peer_declarations_final => crate::bounded::left_empty,
+                end_cause => crate::bounded::left_empty,
+                #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+                unwritable_replies => crate::bounded::left_empty,
+                #[cfg(feature = "transport-closed-whole")]
+                closed_whole => crate::bounded::left_empty,
+                #[cfg(feature = "alloc")]
+                peer_sync_bits => crate::bounded::left_empty,
+                #[cfg(all(
+                    feature = "reply-egress-gate",
+                    any(
+                        feature = "codec-response",
+                        feature = "liveliness-token",
+                        feature = "declare-subscriber"
+                    )
+                ))]
+                egress_reply_gate_set => crate::bounded::left_empty,
+                #[cfg(wz_egress_gate)]
+                egress_gate_set => crate::bounded::left_empty,
+                #[cfg(feature = "static-key-ids")]
+                key_table_agreed => crate::bounded::left_empty,
+                next_outbound_request_id => crate::bounded::left_empty,
+                next_outbound_interest_id => crate::bounded::left_empty,
+                next_outbound_entity_id => crate::bounded::left_empty,
                 // R121f1 — default ext chains seed both Init roles with the
                 // patch-extension entry that zenoh-pico's accept-side
                 // size-negotiation requires. See
@@ -6054,8 +6133,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// again. What is left is the message's own (past the fragment budget), and the caller it
     /// would have reached, a thread that sends under its owner's
     /// lock, belongs to an owner whose sends there are best effort per sender: a node's registry
-    /// discards a face's refused declaration and keeps the entity for every later face
-    /// (`wz-capi-core`'s `SharedSession::declare_subscriber`). The one error known without
+    /// discards a face's refused declaration and keeps the entity for every later face.
+    /// The one error known without
     /// waiting, the body's own refusal, is still answered to the caller, which encodes the body
     /// before it is queued.
     #[cfg(all(feature = "alloc", not(feature = "tx-lend-only"), wz_data_send))]
@@ -6113,7 +6192,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 .tx
                 .is_paced()
                 .then_some(crate::transport_tx::RoutePacing {
-                    clock: &self.clock,
+                    clock: crate::fragment_pacing::PaceClock::over(&self.clock, |clock| {
+                        clock.now_monotonic_us()
+                    }),
                     state: &self.link,
                 }),
             // A send stamps its link only where the keep-alive is paced after the last one.
@@ -6752,14 +6833,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(wz_data_send)]
     fn settle_tx_limits(&self) -> crate::link::TxQueueShape {
         self.link.tx.transport_available.close();
-        let peer = self.with_facts(|facts| {
-            let handshake = &facts.handshake;
-            #[cfg(feature = "transport-fragmentation")]
-            self.link
-                .tx
-                .settle_markers(handshake.fragmentation_markers());
-            handshake.inbound_peer_init_caps
-        });
+        let peer = self.fact_inbound_peer_init_caps(|slot| *slot);
         let ring = PeerInitCaps::negotiated_seq_num_res(self.params.seq_num_res.wire_code(), peer);
         let (_, best_effort) = self.class_budget(peer, crate::reliability::Reliability::BestEffort);
         // The reliable class's batch is the link's negotiated one.
@@ -6849,14 +6923,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// [`Self::tx_queue_shape`] over the batch `batch`, the link's negotiated one as read by the
-    /// caller.
+    /// caller. A write that waits for its stream to begin a frame waits within what the lease
+    /// leaves ([`Self::lease_left_us`]), as any blocking send does.
     fn tx_queue_shape_over(&self, batch: usize) -> crate::link::TxQueueShape {
-        self.params.tx_queue.shape(
+        let mut shape = self.params.tx_queue.shape(
             self.negotiated_qos(),
             batch,
             self.params.effective_batch_size() as usize,
             self.keepalive_interval_ms().saturating_mul(1_000),
-        )
+        );
+        let begin_wait_us = &mut shape.pipeline.begin_wait_us;
+        *begin_wait_us = self.lease_left_us().min(*begin_wait_us);
+        shape
     }
 
     /// Let data through a link no handshake runs over, with no peer at its far end: the
@@ -7408,8 +7486,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<Vec<u8>, CodecError> {
         // R311y816 — the ring origin is DERIVED here, not carried from
         // construction. `params.initial_sn` is a literal `0` at every host
-        // (`wz-ap-demo/src/args.rs`, `wz-capi-core/src/drive.rs`,
-        // `wz-replay/src/live.rs`, `wz-mcu-session-acceptor/src/lib.rs`), so
+        // (`wz-session-lwip/src/session_drive.rs`,
+        // `wz-mcu-session-acceptor/src/lib.rs`), so
         // before this every wz session announced the same origin; both
         // upstreams announce a per-session one. This is zenoh's Open seam
         // exactly — `compute_sn(mine, other, resolution)` runs while BUILDING
@@ -8524,7 +8602,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// union as its sole caller so a minimal subset build (no data-send codec)
     /// does not carry it as dead code under `-D warnings`.
     #[cfg(all(feature = "transport-multilink", wz_data_send))]
-    fn session_send_available(&self) -> bool {
+    pub fn session_send_available(&self) -> bool {
         if self.link_count() > 0 {
             return self.live_link_count() > 0;
         }
@@ -8535,7 +8613,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// binding's own link F2 gate. Same codec-union gate as the multilink variant.
     #[cfg(all(not(feature = "transport-multilink"), wz_data_send))]
     #[inline]
-    fn session_send_available(&self) -> bool {
+    pub fn session_send_available(&self) -> bool {
         self.link.tx.transport_available.is_open()
     }
 
@@ -11520,6 +11598,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             })
     }
 
+    /// Whether this session's dial named a node ([`Self::expect_peer_zid`]) and its handshake
+    /// reached another one: what the owner of the dial reads as the link ends, to tell a locator
+    /// another node answers from one nobody does.
+    #[cfg(feature = "session-close-ingress")]
+    pub fn reached_another_node(&self) -> bool {
+        let Some(expected) = self.with_facts(|facts| facts.handshake.expected_peer_zid) else {
+            return false;
+        };
+        self.peer_zid_array().is_some_and(|zid| zid != expected)
+    }
+
     /// R311ke — per-channel inbound Frame/Fragment SN admission, the
     /// zenoh-pico `_z_sn_precedes` gate of unicast/rx.c:100-185: every
     /// inbound FRAME / FRAGMENT SN must half-window-follow the channel's
@@ -13173,6 +13262,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if owed {
             sink.sends(true, crate::thin_call::Step::new(&mut || self.offer_kept()));
         }
+    }
+
+    /// The link begins to owe its stack the rest of a write, which its next step carries on: its due
+    /// is read anew, so a driver that reads the dues alone steps it.
+    pub fn begins_to_owe(&self) {
+        self.link.rearm();
     }
 
     /// Offer each batch a conduit keeps because its link had no room to begin it, under that
@@ -15196,7 +15291,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             crate::transport_tx::OutboundMessage::interest(
                 qos,
                 true,
-                crate::interest_build::asked_once(interest.header()),
                 crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(encode)),
                 encode,
             ),
@@ -16218,12 +16312,27 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         mapping_id: crate::wire_id::ExprId,
         sent: Result<(), E>,
     ) -> Result<(), E> {
+        #[cfg(any(
+            not(feature = "session-keeps-keyexprs"),
+            feature = "keyexpr-declare-on-use"
+        ))]
         if sent.is_ok() {
             self.with_facts(|facts| {
+                // Where the session keeps the table, only a link under `on-use` reads this: every
+                // other is told each declaration as it is made.
+                #[cfg(feature = "session-keeps-keyexprs")]
+                if !facts.link_keys.declares_on_use() {
+                    return;
+                }
                 let keys = &mut facts.own_keyexprs;
                 keys.told_declaration(mapping_id)
             });
         }
+        #[cfg(all(
+            feature = "session-keeps-keyexprs",
+            not(feature = "keyexpr-declare-on-use")
+        ))]
+        let _ = mapping_id;
         sent
     }
 
@@ -17280,7 +17389,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 return told.then_some(crate::shared_key_ids::KeyWire::Declared);
             }
             let to_router = facts.handshake.peer_whatami == Some(0);
-            let named = key.wire().id();
+            // An id with a rest names a prefix of the key, which a longer entry may name instead.
+            let whole = key.wire().suffix().is_none();
+            let named = if whole { key.wire().id() } else { 0 };
             Some(facts.link_keys.key_wire_under(text, named, to_router))
         })?;
         Some(match wire {
@@ -17360,6 +17471,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if !self.asked_for_on_link(declared) {
             return crate::named_key::NamedKey::literal(text).unwrap_or(key);
         }
+        // Nor is a declaration sent that the link has no row left to note as told.
+        if !self.with_facts(|facts| facts.own_keyexprs.can_tell()) {
+            return crate::named_key::NamedKey::literal(text).unwrap_or(key);
+        }
         // Told by the send itself, where its frame went (`Self::told_if_sent`): a declaration a
         // replay under way keeps for its turn is not told yet, and the key goes whole meanwhile.
         if self.send_declare_keyexpr(id, declared).is_ok() && self.told_on_link(id) {
@@ -17431,7 +17546,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn keep_no_keyexprs(&self) {
         self.with_facts(|facts| {
             let keys = &mut facts.own_keyexprs;
-            *keys = crate::declared_keyexprs::LinkKeyexprs::kept_by_session()
+            keys.leave_to_session()
         });
     }
 
@@ -17788,14 +17903,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// What the lease the peer may hold this link for, the smaller of its own and the one it holds
-    /// its peer for ([`Self::paced_lease_of`]), leaves past two of its keep-alive intervals
-    /// ([`Self::keepalive_interval_ms`]): the longest a message that may not be dropped keeps the
+    /// its peer for ([`Self::paced_lease_of`]), leaves past the intervals
+    /// ([`Self::keepalive_interval_ms`]) its `keep-alive-pace` may be silent for: the longest a message that may not be dropped keeps the
     /// link's KeepAlive behind its wait ([`crate::lease::lease_left_us`]). Read on every such
     /// send, from one reading of the terms.
     pub fn lease_left_us(&self) -> u64 {
         let terms = self.lease_terms();
         let paced = self.paced_lease_of(terms.own_ms);
-        crate::lease::lease_left_us(paced, terms.keep_alive.interval_ms(terms.own_ms, paced))
+        crate::lease::lease_left_us(
+            paced,
+            terms.keep_alive.interval_ms(terms.own_ms, paced),
+            self.params.policy.keep_alive_pace(),
+        )
     }
 
     /// Reconstruct the full literal keyexpr that the peer reads from the wire's

@@ -76,8 +76,7 @@ pub const GIT_VERSION: &str = env!("WZ_ZENOH_GIT_VERSION");
 
 /// The features this build was compiled with, each as ` zenoh/<feature>`, as upstream's constant
 /// lists them (`zenoh/src/lib.rs` @ `pub const FEATURES`): upstream's that this crate declares, and
-/// the engine its sessions run on (`engine-tokio`, `engine-coop`; `build.rs` runs the tokio one
-/// where both are on). Hidden from the documentation, as upstream's is.
+/// the engine its sessions run on (`engine-coop`). Hidden from the documentation, as upstream's is.
 #[doc(hidden)]
 pub const FEATURES: &str = zenoh_util::concat_enabled_features!(
     prefix = "zenoh",
@@ -94,7 +93,6 @@ pub const FEATURES: &str = zenoh_util::concat_enabled_features!(
         "transport_ws",
         "transport_vsock",
         "unstable",
-        "engine-tokio",
         "engine-coop",
         "default"
     ]
@@ -717,6 +715,16 @@ pub mod declaration_watch {
     };
 }
 
+/// # The lifecycle queries of a session's node
+///
+/// Who may ask a node to close or reset the sessions it has with a peer, and to say what it holds
+/// with one ([`Session::host_session_lifecycle`](crate::Session::host_session_lifecycle)). wz's own,
+/// not upstream's: a program that names it is not portable to zenoh.
+#[cfg(feature = "session-lifecycle")]
+pub mod session_lifecycle {
+    pub use crate::api::session_lifecycle::{HostedLifecycle, LifecyclePolicy};
+}
+
 /// # Publish/subscribe primitives
 ///
 /// The builders of a publication and of a publisher, the publisher and the subscriber.
@@ -952,10 +960,9 @@ pub mod config {
 
 /// For tests alone (the feature `test-support`): the simulated world this crate's own tests open
 /// sessions in, to a crate above it. A session opened outside a [`World`](test_support::World) is
-/// the one a build without the feature opens, its random source the host's. The world is the
-/// cooperative engine's, so a build that runs the tokio engine has none.
+/// the one a build without the feature opens, its random source the host's.
 #[doc(hidden)]
-#[cfg(all(feature = "test-support", not(feature = "engine-tokio")))]
+#[cfg(feature = "test-support")]
 pub mod test_support {
     pub use crate::api::sim_world::{Node, Wire, WireListener, World};
 }

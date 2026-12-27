@@ -161,8 +161,7 @@ and the engine begins, what each side owns, which engine, and in what order the 
 - **D7. Where upstream and the engine differ, the difference is stated and held, and the default
   is upstream's, as for every policy.** Each is a class of the differential test with the words of both
   behaviours. Known already: the engine's `interfaces` of a link is three-state where upstream's
-  is not; the engine's `watch_faces` is "from now on" where upstream's link listener offers
-  history.
+  is not.
 - **D8. The crate is renamed in its first slice.** `crates/wz-zenoh` becomes the package `zenoh`
   when it declares its first public item (the data slice): the `[patch]` mechanism swaps by
   package name, and `family_notice_gate.py` ends the facade's exemption the same day.
@@ -1212,9 +1211,7 @@ Each lands whole with its surface lines, tests and faults in one round.
     - **Open:** `routing` (the two above) and `open_time` (its tests are ignored upstream).
     - **The hosted lane (Layer Z8, in `nightly.yml`: the job `z8-upstream`, a matrix of six
       shards of the tests' rows, and the job `z8-examples`, the examples bridge's scenarios) and
-      the table it holds the report to.** Layer Z8c is the same shards on the cooperative engine
-      (the job `z8c-upstream`), held to `docs/z8-expected-coop.tsv`
-      (`docs/design/router-on-coop-engine.md`, R9). `docs/z8-expected.tsv` names, for each file of upstream's `zenoh/tests`, the outcome
+      the table it holds the report to.** `docs/z8-expected.tsv` names, for each file of upstream's `zenoh/tests`, the outcome
       it has, the fewest tests that pass and whether the lane runs it; `scripts/lib/z8_expectation_gate.py`
       compares the report of the harness with it. A file below its row fails the lane, a file
       above it is a line to raise. The first measurement with the table caught a regression in

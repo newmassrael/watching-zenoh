@@ -72,6 +72,24 @@ In, from the adapter to the LT:
 Nothing else is added until a purpose needs it. One later candidate is a `close-link` that the LT
 gives without a Close message.
 
+### Holding the reading
+
+TP-FRAG-18 (`conformance/suite/purposes/transport.toml` @ `id = "TP-FRAG-18"`) needs the
+implementation to give a message up between two of its Fragments, which it does where its link takes
+nothing more. Nothing the LT sends brings that about; the LT not reading does. So the LT has one more
+message out:
+
+- `hold-reads { step: enum { begin, end } }`: from `begin` on, the adapter reads at most the message
+  its reader waits for already, and what the implementation sends stays in the line. At `end` it
+  reads on, and hands what the line held in its order. A hold of a multicast group is a dynamic error.
+
+How much the line takes is the implementation's host's choice: it takes octets from its writer for
+several segments before the LT's host has room for them, megabytes over loopback. The end
+`accepts-narrow` of a configuration keeps that small from the LT's side alone: its listener asks for
+a small receive buffer and, where the host has the option, states a segment of 536 octets, the least
+every host takes. On a host without that option a case has to write more before its link is full, and
+one that sees no message given up ends inconclusive.
+
 ## The implementation side
 
 The implementation needs nothing new: no API, no UT request and no build switch. Both directives
@@ -118,15 +136,29 @@ socket, as the relay above does (`io/zenoh-transport/tests/unicast_unresponsive_
 
 ### TP-LEASE-1
 
-After the LT's OpenAck, the LT sends nothing. It starts two timers from module parameters: the
-lease less X-TIMER-TOLERANCE-MS, and the lease plus it. This needs the SCE start-timer expression.
-The branches are:
+After the LT's OpenAck, the LT sends nothing. It starts two timers from module parameters
+(`durationexpr` of the SCE test profile, P7): the lease less X-TIMER-TOLERANCE-MS, and the lease
+plus it. The branches are:
 
 - a Close with reason EXPIRED (5), or a KeepAlive, on `link`: keep waiting, because both
   implementations conform;
 - `link-closed` on `ac` before the early timer: fail;
 - `link-closed` between the two timers: pass;
 - the late timer expiring: fail.
+
+### TP-KA-1
+
+The LT states a lease longer than the case, so the implementation keeps the link by the lease it
+stated itself, the shorter of the two. The LT sends a KeepAlive for each batch it reads and nothing
+else, so the implementation has no cause to end the link: which lease it ends the link of a silent
+peer by is asked by another case. The LT starts a timer of T-LEASE divided by T-KA-PER-LEASE, plus
+X-TIMER-TOLERANCE-MS, at its OpenAck and again at each batch, and one of three times T-LEASE once.
+The branches are:
+
+- a batch on `link`: start the first timer again, and note a KeepAlive;
+- `link-closed` on `ac`, or the first timer expiring: fail;
+- the second timer expiring: pass where a KeepAlive came, and inconclusive where other messages kept
+  the link.
 
 ## Where the code goes
 

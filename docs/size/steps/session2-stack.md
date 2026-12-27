@@ -1466,3 +1466,113 @@ link of another generation than the take's passed over, the order of the lines, 
 waits. The register keeps the images; the instructions and the lines are the measuring lane's to
 read. The ways a send asks for room and names its chain (`RoomAsk`, the sender's name) are still set
 on the link and set back: S2W-2 passes them as values, with the dispatch's own reads.
+
+### 9.21 S2W-6: an asking session runs fewer lines of code
+
+Sixteen questions asked at once (`stream-query-to`, the threaded profile at 81988fb4501, link order
+one) touch 1,147 lines of code of the asking session, and the first cache of code holds 512, so its
+64 sets are all over their eight places: moving a body does not help, and a line no longer run does.
+A step here is stated in lines run.
+
+| body | lines run **M** | what goes | after **E** |
+|---|---:|---|---:|
+| `issue_order` | 91, of 3,756 bytes run: 41 of each line's 64 | the refusals, the querier's filter row, the rule's links and the rounds past the first are told cold, so they lie past what a plain get runs | 65 |
+| `issue_order`, the pending gets | the table's rows walked at every question: 17 steps and 9.5 rows a question, in 2 lines | a table of fewer rows than the kind's bound has room for it, and is not walked | 0 |
+| `RequestWriter::write_wire` | 23, of 891 bytes run | the envelope's list of three made and taken apart; the value, the source and the attachment of a Query are a body of their own | 16 |
+
+The querier's own row is still read where a querier asks, in a body past the rest. The count of a
+kind's gets is made as before once the table holds as many rows as the kind's bound.
+
+### 9.22 S2V-1: an operation's own message is one of a closed list
+
+The write that carries an operation's own message to a face took it as a `&dyn SendTo`, so the
+library kept a table of five calls (64 bytes of data with its header, relocated as it is loaded) for
+each type handed so: the reply of an answer, the end of an answer's turn and the judge of the
+keep-alives a turn beside the read sends. The three are 192 bytes of the library's data, which is
+64 bytes over the line it must be under (1,824 for 1,760).
+
+| what | before | after |
+|---|---|---|
+| the message | a `&dyn SendTo`: two words, each call through the table | `&OwnMsg`: one word, the kind read and its body called by name |
+| the reply, the end of a turn | a closure each, and `replay::Answer` around it for a group, a type each | `AnswerReply` and `AnswerEnd`, records with a body for a link and one for a group |
+| a leg's outcome | `Noted`, a message around the message, handed by its own table | the entries' write answers it |
+| tables a build that writes plans keeps | 64 for each of the reply, the end, the lease, the paced windows, the keep-alive and `Noted` | none |
+
+A build that writes no plan tells its faces through `Legs`, which carries a message with those of
+the declarations: there the list is handed as one `&dyn SendTo`, so one table stands where each
+kind had its own. A get's request is on the list only where the take that decides it tells the faces
+(`Through`); elsewhere it is written after its take and is none of these.
+
+### 9.23 S2R-11: a get's end finds its row once
+
+A get's last Final ended it on its row, and the same hold then looked for that row again: a walk of
+the table from its first row for the claim's number, a look-up of the handle the walk found, and one
+more by the retirement. The walk passes every get that stands before the ended one.
+
+| what | before | after |
+|---|---|---|
+| a claim of one get | its number, which a walk of the table finds the row by | its number and the get's handle |
+| the row of a get taken out | found by the walk, by `kept_pending_get` and by `retire_marked` | found once, read, marked and retired through that one entry |
+| the mark of a retirement | a `&mut dyn FnMut` | the taker's own closure |
+| the faces up, read again | the second half of the one walk of `faces_reached` | `read_faces_up`, run after a change of a link alone |
+
+A claim of more than one get (a sweep of deadlines, a face lost) walks as before. The handle of the
+get that ended last is one word of the tables beside the claim's word. A get that left between its
+end and its take is found by no one: the handle's generation is not its slot's any more.
+
+### 9.24 S2W-8: the faces a get is asked of are kept once
+
+A get written after its take kept the faces it was asked of six times: the set the take read, a set
+owed built from it one place at a time, a copy of that, and three planes of notes, one of which was
+a bit set for each link that took the request. The issue then folded the planes back into the set.
+Where every link takes the request the six say one thing.
+
+| what | before | after |
+|---|---|---|
+| a leg whose link took it | a bit set in `Took` | nothing: `LegNote::Lost` is noted of a link that did not |
+| the legs owed | a walk of the take's faces, a bit set for each | the words of the take's set, taken whole |
+| a key named by a declaration | asked of each face in that walk, a bit set for each face not told it | asked once (`names_everywhere`), as a put asks it, and named one way on every link |
+| the fold after the write | made of every get | made where a face was noted |
+
+A leg may be left with nothing told of it: a face with no room when the wait was given up, or one of
+a session closed while the request waited. It is noted lost before the try that may be its last. A
+build that sends the request under its take, or under the session's send lock, notes every face
+lost before the first is asked, and each link that takes the request clears its own.
+
+A key some face was not told the declaration of goes whole to every face, as a put's does: the
+other faces are sent the longer name until that face's replay has told it. The column of faces a
+get named its key whole to, and the flag of the face it went to next, are gone.
+
+### 9.25 S2W-9: a get's row is written once
+
+The row of a get written after its take was begun owing nothing, and found again by its handle in
+the same hold to be told which faces owe it a Final. The faces are now read before the row is
+reserved, which nothing of the row is needed for, and the row is begun owing them.
+
+| what | before | after |
+|---|---|---|
+| the faces a get is asked of | read after its row is begun | read before its row is reserved |
+| the legs it owes | `SessionTables::owe_legs`, a second look-up of the row | an argument of `GetSlot::fill` |
+| the deadline told to the ledger | an `Option` made of `u64::MAX` | the deadline itself |
+
+A get refused for want of a row, or begun under a token that is cancelling, has read its faces by
+then and is written to none of them: the write after the take asks whether the get stands. A build
+that sends under its take still owes each leg as its link takes it, by `owe_legs`.
+
+### 9.26 S2K-2: a replay's end is sent over no frame of its walk
+
+The deepest call of an open in the one-thread profile (the `keys` scene) is a new link's first turn
+of its replay, down to the socket: 3,576 bytes at da8726c649a against 3,256 at 567ddbfba4d, the
+reference 3,096 (measured on the target's own scenes). The two chains have the same 20 frames and
+differ in one, `tell_owing`: 336 bytes before the walk of a face's debts was brought into it, 656
+after. What that chain sends is the `DeclareFinal` behind the walk, over the walk's own locals.
+
+| the call under | before | after |
+|---|---|---|
+| a replay's `DeclareFinal`, a frame's end, a refusal's answer | `tell_owing` with the walk's change, its key and the offer in it (656 B) | `tell_owing` and `settle_owed`, which hold what the walk came to: a record of nine facts |
+| a replay's turn from a look | `look` with what the look under the lock came to, the gets it ended among it (400 B) | `look` with what the turn's answer is read by; `look_told` returned |
+
+A change of the walk itself is written over one frame more than before, `tell_owing`'s own, which
+keeps no local but the record. Target: `tell_owing` and `settle_owed` together at most 336 bytes
+and `look` at most 240, which puts the open at 3,096 or under (estimated; the frames are the
+measuring lane's to read). The receive path stands at 3,192 behind it and is not this step's.

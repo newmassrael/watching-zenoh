@@ -735,24 +735,24 @@ mod enforcement {
             .map(|_| ())
     }
 
-    /// `MAX_PENDING_LIVELINESS_GETS` with nothing stated.
+    /// `MAX_PENDING_QUERIES` with nothing stated, on the liveliness snapshots.
     #[cfg(feature = "liveliness-get")]
     #[test]
-    fn max_pending_liveliness_gets_with_nothing_stated_admits_what_the_build_admitted() {
-        admits_what_the_build_admitted::<MaxPendingLivelinessGets>(
-            caps::MAX_PENDING_LIVELINESS_GETS,
+    fn max_pending_queries_with_nothing_stated_admits_the_builds_snapshots() {
+        admits_what_the_build_admitted::<MaxPendingQueries>(
+            caps::MAX_PENDING_QUERIES,
             liveliness_get,
             |o| o.face_ref().liveliness_gets.len(),
         );
     }
 
-    /// `MAX_PENDING_LIVELINESS_GETS` stated as two.
+    /// `MAX_PENDING_QUERIES` stated as two, on the liveliness snapshots.
     #[cfg(feature = "liveliness-get")]
     #[test]
-    fn max_pending_liveliness_gets_stated_refuses_the_next() {
+    fn max_pending_queries_stated_refuses_the_next_snapshot() {
         held_to_two(
-            SessionLimits::select_max_pending_liveliness_gets,
-            MaxPendingLivelinessGets::DOMAIN.is_singleton(),
+            SessionLimits::select_max_pending_queries,
+            MaxPendingQueries::DOMAIN.is_singleton(),
             |limits| {
                 refuses_the_third(
                     limits,
@@ -808,14 +808,14 @@ mod enforcement {
         );
     }
 
-    /// `MAX_PENDING_LIVELINESS_GETS` stated as two, on the requesters of a session on the slot
-    /// profile: the third pending get is refused as a full table and leaves the two pending.
+    /// `MAX_PENDING_QUERIES` stated as two, on the requesters of a session on the slot
+    /// profile: the third pending snapshot is refused as a full table and leaves the two pending.
     #[cfg(all(feature = "storage-profile", feature = "liveliness-get"))]
     #[test]
-    fn max_pending_liveliness_gets_stated_refuses_the_next_on_a_slot_sessions_requesters() {
+    fn max_pending_queries_stated_refuses_the_next_snapshot_on_a_slot_sessions_requesters() {
         held_to_two(
-            SessionLimits::select_max_pending_liveliness_gets,
-            MaxPendingLivelinessGets::DOMAIN.is_singleton(),
+            SessionLimits::select_max_pending_queries,
+            MaxPendingQueries::DOMAIN.is_singleton(),
             |limits| {
                 let mut requesters = slot_requesters(limits);
                 let mut ask = |interest_id: u64| {
@@ -2863,6 +2863,50 @@ mod tests {
             "a session states the build's bound"
         );
         assert_eq!(stated.pico_unicast_batch_bytes(), bound);
+    }
+
+    /// The pending gets are held in two layers in a zenoh preset's build: the build's value, 1,024,
+    /// is the most a session may state, and one that states nothing opens at the default every other
+    /// build has, so no session reserves what it did not ask for. Turned red by a preset that opens
+    /// every session at its most, or by a domain that ends at what a session opens at.
+    #[test]
+    fn a_session_opens_at_the_default_gets_and_states_up_to_the_builds() {
+        let (most, opened) = (
+            caps::MAX_PENDING_QUERIES,
+            caps::MAX_PENDING_QUERIES_UNRAISED,
+        );
+        assert!(opened <= most);
+        if option_env!("WZ_LIMIT_MAX_PENDING_QUERIES").is_none() {
+            let raised = cfg!(all(
+                feature = "limits-zenoh",
+                not(feature = "bounded-heapless")
+            ));
+            assert_eq!((opened, most), (24, if raised { 1024 } else { 24 }));
+        }
+        let lent = MaxPendingQueries::CAPACITY.is_some();
+        assert_eq!(
+            SessionLimits::BUILD.max_pending_queries(),
+            if lent {
+                Quota::at_most(opened)
+            } else {
+                Quota::UNBOUNDED
+            }
+        );
+        if !lent || MaxPendingQueries::DOMAIN.is_singleton() {
+            return;
+        }
+        let mut stated = SessionLimits::defaults();
+        for value in [most, 1] {
+            stated
+                .select_max_pending_queries(Quota::at_most(value))
+                .expect("up to the build's");
+            assert_eq!(stated.max_pending_queries(), Quota::at_most(value));
+        }
+        let past = stated.select_max_pending_queries(Quota::at_most(most + 1));
+        assert_eq!(
+            past.unwrap_err().why,
+            Outside::OverCapacity { capacity: most }
+        );
     }
 
     /// A bound that counts what a session's open reserves (`open_count`: an entity table, the

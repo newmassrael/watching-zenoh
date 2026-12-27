@@ -305,7 +305,7 @@ scout. Paid by the generator: the buffer pools `session_slot_pool_mcu` and
 `reassembly_pool_mcu`, whose slot tables SCE reaches through a slot type with no value out of
 range; `keyexpr_match`, whose algorithms compute every operation the interval analysis proved
 through the forge runtime's `proven` functions, a shift by a count below its width included
-(`proven::shl` and `proven::shr` in `keyexpr_relation_dp`); and `reset_generations`, whose
+(`proven::shl` and `proven::shr`); and `reset_generations`, whose
 tagged result answers the record of a case as an `Option` (`as_duplicate`) where it panicked on
 another case. A module the text read found no site in is not in the register.
 

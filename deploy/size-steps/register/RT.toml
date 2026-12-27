@@ -1,0 +1,15 @@
+title = "a paced turn counts what its link was sent"
+design = "docs/size/steps/open-engine-driven.md"
+section = "8.8"
+status = "branch"
+branch = "told-wait-form-1226"
+change = "Ifa5ddecb64f262b68cf10acb7347a74d49b442ac"
+families = ["open-close", "interest-replay"]
+cases = ["*"]
+owner = "one-drive-1220"
+# A defect fix: a turn spent on nothing sent. The 64 is engine::lend_on's, which
+# takes two sends of a change inline; the step SO, one send in their place, is to repay it.
+estimate = [0, 100]
+measured = ["nostd=-16", "pdef=+64", "api=+64", "ship=+64"]
+deletes = ["engine::tell_keyexpr"]
+adds = ["replay::tells_nothing"]

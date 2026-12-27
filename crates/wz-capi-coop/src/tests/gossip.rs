@@ -852,7 +852,7 @@ fn a_put_that_waits_for_room_goes_behind_the_list_it_writes() {
 /// lets go of the face's place: a put that a put before it prepared takes that place and nothing of
 /// the session, so it may come there before the faces are noted again. Once the link has room the
 /// list goes, and nothing is held. Turned red by sends let go for the list and not held again where
-/// the link had no room for it (`replay::OwedSend`).
+/// the link had no room for it (`replay::Reach::send_ahead`).
 #[cfg(all(wz_plans, not(wz_told_at_once)))]
 #[test]
 fn a_list_refused_for_room_holds_its_link_as_its_write_ends() {

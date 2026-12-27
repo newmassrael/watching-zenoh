@@ -187,6 +187,20 @@ impl Tracer {
             .unwrap_or_default()
     }
 
+    /// What `f` gives, and what it read, which the thread's run read too: a reader that holds the
+    /// answer records these in each run it hands it to.
+    pub fn recorded<T>(&self, f: impl FnOnce() -> T) -> (T, BTreeSet<Read>) {
+        let around = self.take();
+        self.begin();
+        let out = f();
+        let reads = self.end();
+        if let Some(run) = around {
+            reads_of(&run).extend(reads.iter().cloned());
+            OPEN.with(|open| open.borrow_mut().push((Arc::clone(&self.state), run)));
+        }
+        (out, reads)
+    }
+
     /// The thread's run, taken off it.
     fn take(&self) -> Option<Arc<Run>> {
         OPEN.with(|open| {

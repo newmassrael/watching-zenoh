@@ -327,7 +327,7 @@ impl Driven {
         use crate::open_source::OpenSource;
         let transport = net.joined_by();
         let storage = crate::arena::OpenStorage {
-            memory: &crate::arena::AllocatorMemory,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
             plan: crate::arena::PlanFrom::config(),
         };
         let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
@@ -1138,9 +1138,9 @@ fn counted(session: &Driven, steps: usize) -> ([usize; 3], u32) {
 /// row, whether the session dialled or listens, and reports the due a report read off every row
 /// reports. The one that reads what was brought between two such steps gathers none either, and
 /// hands it out. The CONTROLs are the rows that step walks and a due that is neither now nor never.
-/// Turned red by a step that gathers its wait to find nothing (`Session::links_tell` left out, or
-/// answering `Asked::Untold`), by one that reads no mark of its links, whose sample never comes, and
-/// by one that leaves a due of the rows out of what it reports.
+/// Turned red by a step that gathers its wait to find nothing (`Session::look_stands` left out), by
+/// one that reads no mark of its links, whose sample never comes, and by one that leaves a due of
+/// the rows out of what it reports.
 #[test]
 fn a_step_with_nothing_to_do_gathers_no_wait_and_misses_nothing_brought_between_two() {
     const STEPS: usize = 50;
@@ -1336,7 +1336,7 @@ fn a_declaration_the_link_left_is_counted_and_one_it_took_is_not() {
 /// A step after one that found nothing ends with nothing asked of the rows or of the links' stack,
 /// whether the session dialled or listens, and the one after a put hands the sample out and leaves
 /// what the steps after it end by. The CONTROL is the sample. Turned red by a look kept nowhere, by a
-/// step that asks no mark of its links (`Session::stands_quiet`), whose sample never comes, and by a
+/// step that asks no mark of its links (`Session::door`), whose sample never comes, and by a
 /// turning step that leaves no look.
 #[test]
 fn a_short_step_finds_what_came_since_the_last() {
@@ -1555,11 +1555,15 @@ fn a_step_that_finds_a_link_marked_turns_its_row_with_no_look() {
         let after = turned_or_asked(&world.subject);
         let made: [usize; 2] = core::array::from_fn(|at| after[at] - before[at]);
         assert_eq!(made, [1, 0], "sample {sample}");
-        assert_eq!(
-            sessions_read(&world.subject),
-            sessions,
-            "sample {sample} reads no session"
-        );
+        // A build that ends a link by its peer's certificate asks the session for that date at each
+        // step of the row (`Session::walk`).
+        if !cfg!(feature = "link-expiry") {
+            assert_eq!(
+                sessions_read(&world.subject),
+                sessions,
+                "sample {sample} reads no session"
+            );
+        }
         assert_eq!(short(&world.subject, 5), [5, 0], "after sample {sample}");
     };
     let _ = short(&world.subject, 2);
@@ -1669,10 +1673,9 @@ fn a_step_that_sits_after_another_read_turns_no_row_by_its_old_marks() {
     // A step bounded at nothing whose seat is taken only after `between` ran, its door having
     // looked before: what another thread's step does beside it.
     fn steps_after(engine: &Engine, between: impl FnOnce()) {
-        let mut at = Default::default();
-        let quiet = engine.stands_quiet(&mut at);
+        let mut at = engine.door();
         between();
-        if !quiet {
+        if !at.is_quiet() {
             let _ = engine.read_direct(0, &mut at);
         }
     }
@@ -1733,7 +1736,7 @@ fn a_short_step_takes_no_seat() {
 
 /// A due a send wrote anew on its link's row, with nothing of the session held, is read by the next
 /// step, which asks everything once, and the steps after it end by that look. Turned red by a step
-/// that reads no due of the rows (`Session::stands_quiet`).
+/// that reads no due of the rows (`Session::door`).
 #[cfg(all(
     feature = "query",
     feature = "queryable",
@@ -1755,7 +1758,7 @@ fn a_short_step_reads_a_due_a_send_brought_forward() {
 
 /// A row whose life is made due beside the seat, though it rested, is turned by the next step.
 /// Turned red by a writer of a row's due that leaves it unsaid (`Session::arm_life` without
-/// `Session::stirred`).
+/// `QuietKept::stir`).
 #[cfg(all(feature = "query", feature = "queryable", feature = "threads"))]
 #[test]
 fn a_short_step_ends_at_a_life_made_due_beside_the_seat() {
@@ -1768,10 +1771,95 @@ fn a_short_step_ends_at_a_life_made_due_beside_the_seat() {
     assert!(came[2] > 0, "the step walks the rows");
 }
 
+/// An end asked of a link with no read told, as a call that lets go of another face's link asks it,
+/// is carried out by the next step. Turned red by an end asked that leaves the row's due word
+/// standing (`DirectEnd::abort` without `due_word::rearm_lent`).
+#[test]
+fn a_short_step_ends_at_a_links_end_asked_with_no_read_told() {
+    let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
+    let dialled = &world.peers[0];
+    let _ = dialled.step();
+    assert_eq!(short(dialled, 2), [2, 0], "CONTROL: nothing moved");
+    dialled.engine.end_dial_unwoken();
+    let (came, _) = counted(dialled, 1);
+    assert!(came[2] > 0, "the step walks the rows");
+}
+
+/// A step after a read task began is refused for the task, and one after the session's close as
+/// closed, though the step before each found nothing to do. Turned red by a task begun
+/// (`Session::begin_run`) or a close that leaves the look of that step standing
+/// (`QuietKept::stir`).
+#[cfg(feature = "threads")]
+#[test]
+fn a_short_step_ends_at_a_read_task_begun_and_at_the_sessions_close() {
+    use wz_capi_port::{SessionDrive, StepRefused};
+    let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
+    let engine = &world.subject.engine;
+    let _ = world.subject.step();
+    assert_eq!(short(&world.subject, 2), [2, 0], "CONTROL: nothing moved");
+    engine.arm_program_reader().expect("the task is armed");
+    assert_eq!(
+        engine.step_reported(0).err(),
+        Some(StepRefused::ReadTaskRuns)
+    );
+    engine
+        .cancel_program_reader()
+        .expect("the task is withdrawn");
+    world
+        .subject
+        .steps_until_not_due("the look after the task's");
+    assert_eq!(short(&world.subject, 2), [2, 0], "CONTROL: nothing moved");
+    SessionDrive::close(&**engine);
+    assert_eq!(engine.step_reported(0).err(), Some(StepRefused::Closed));
+}
+
+/// In the one-lock form a put dropped on a face whose send holds the session is kept for the other
+/// face, and the next step sends it there, though the step before the put found nothing to do.
+/// Turned red by a put kept that leaves the look of that step standing (`Session::hand_off`
+/// without `QuietKept::stir`).
+#[cfg(all(
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    wz_one_lock
+))]
+#[test]
+fn a_short_step_ends_at_a_put_kept_for_another_face() {
+    use wz_session_core::policy::HeldPublishDrop;
+    let mut policy = SessionPolicy::defaults();
+    policy
+        .select_held_publish_drop(HeldPublishDrop::HeldFaces)
+        .expect("the build's domain holds the value");
+    let world = World::new(2, client_config().limits, policy, true);
+    let heard: Vec<_> = world.peers.iter().map(|peer| hears(&peer.engine)).collect();
+    world.settles("the declarations to cross", |_| true);
+    let session = &world.subject.engine;
+    // A put that may be dropped waits in a session its program drives, and is kept for no face.
+    session.driven_by_the_library();
+    assert_eq!(short(&world.subject, 2), [2, 0], "CONTROL: nothing moved");
+    let options = PublishOptions::put()
+        .with_locality(Locality::Remote)
+        .with_congestion_control(wz_session_core::qos::CongestionControl::Drop);
+    let mut put = None;
+    // The put only tries the session it finds held, so the holder's own thread makes it.
+    session.holding_as_a_send_on(0, || {
+        put = Some(session.publish_on_wire_all(KEY, &WireKey::literal(), &[7], &options));
+    });
+    assert_eq!(
+        (put, session.handed_owed()),
+        (Some(Ok(0)), true),
+        "CONTROL: the put is kept"
+    );
+    assert_eq!(short(&world.subject, 1)[0], 0, "the step sends it");
+    world.settles("the put to cross", |_| {
+        heard.iter().any(|each| !each.lock().unwrap().is_empty())
+    });
+}
+
 /// A due that came is served by the step that finds it come, and no step before it walks a row:
 /// steps made a millisecond short of the reported due do nothing, and the one past it turns the
 /// rows. The CONTROL is the due the next report gives, which is later again. Turned red by a step
-/// that asks its links' marks alone (`Session::links_tell` without the rows' dues).
+/// that is over by its links' marks alone (`Session::door` without the rows' dues).
 #[test]
 fn a_step_serves_a_due_once_it_came_and_walks_no_row_before() {
     let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
@@ -1873,7 +1961,7 @@ mod two_stacks {
     fn open(sim: &Sim, config: Stated, links: EitherLinks<Sockets, Program>) -> EngineHold<Engine> {
         use crate::open_source::OpenSource;
         let storage = crate::arena::OpenStorage {
-            memory: &crate::arena::AllocatorMemory,
+            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
             plan: crate::arena::PlanFrom::config(),
         };
         config
@@ -1975,10 +2063,10 @@ mod two_stacks {
     /// A step with nothing to do of a session over sockets turns no row, reads no socket and does
     /// not ask again what the stack cannot tell, whether it dialled or listens, with one link and
     /// with several. The CONTROL is the put each peer sends after, which the listener's steps read
-    /// off its socket and hand out. Turned red by a stack that cannot tell read as one that holds
-    /// input (`LinkHolds::Untold` read as `LinkHolds::Something` in `Session::links_tell`), whose
-    /// every step reads every socket, by a session that asks at each step (`ReaderOwn::untold`),
-    /// and by a look that leaves the report to read the rows' dues again (`StepRead::left_us`).
+    /// off its socket and hand out. Turned red by a wait that finds what it cannot tell ready,
+    /// whose every step reads every socket, by a session that counts such an entry as asked
+    /// (`Session::entries_marked`), and by a look that leaves the report to read the rows' dues
+    /// again (`StepRead::left_us`).
     #[test]
     fn an_idle_step_over_sockets_turns_no_row_and_reads_no_socket() {
         for faces in [1_u8, 4] {
@@ -2055,7 +2143,7 @@ mod two_stacks {
     /// Every session that dials a listener at the same time becomes a face of it, up to as many as
     /// it holds, whether it takes one handshake at once, some or all of them, with the clock
     /// standing still and with time passing between the steps. Turned red by a step that answers
-    /// it has nothing to do while a connection waits on its port (`Session::links_tell`).
+    /// it has nothing to do while a connection waits on its port (`Session::look_stands`).
     #[test]
     fn as_many_as_a_listener_holds_attach_when_they_dial_at_once() {
         for faces in [2_u8, 9, 10] {

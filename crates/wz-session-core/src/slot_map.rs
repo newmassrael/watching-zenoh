@@ -441,6 +441,39 @@ impl ChainedMark<'_> {
     fn set_run(&mut self, run: u16) {
         self.0.generation = u32::from(run);
     }
+
+    /// The row hung under this one on `side`, in a table whose rows hang in a tree and spend on two
+    /// such rows the word a run is noted in: its place plus one in the half of the side, none as the
+    /// slot is taken.
+    fn kid(&self, side: Side) -> Option<u16> {
+        // Half of the word, a `u16`.
+        ((self.0.generation >> side.shift()) as u16).checked_sub(1)
+    }
+
+    /// Hang `kid` under this row on `side`, or nothing.
+    fn set_kid(&mut self, side: Side, kid: Option<u16>) {
+        // A place is below `MAX_CHAIN_SLOTS`.
+        let named = u32::from(kid.map_or(0, |kid| kid.wrapping_add(1)));
+        let kept = self.0.generation & !(u32::from(u16::MAX) << side.shift());
+        self.0.generation = kept | (named << side.shift());
+    }
+}
+
+/// A side of a row that another hangs under ([`ChainSlots::kid`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Side {
+    /// The half of the row's word a run is noted in.
+    Low,
+    High,
+}
+
+impl Side {
+    const fn shift(self) -> u32 {
+        match self {
+            Self::Low => 0,
+            Self::High => u16::BITS,
+        }
+    }
 }
 
 /// The bytes of a slot's metadata, which lead the slot's cell where a table's set lends it its
@@ -897,6 +930,9 @@ struct ChainHead {
     /// The most slots made at once, before the table last made its first slot again
     /// ([`Self::start_again`]).
     touched: u16,
+    /// How many more slots the chains may take past what the table keeps for each of them
+    /// ([`ChainSlots::take`]).
+    shared: u16,
 }
 
 impl ChainHead {
@@ -1057,9 +1093,17 @@ impl ChainSlots {
                 peak: 0,
                 refused: 0,
                 touched: 0,
+                shared: rows.min(MAX_SLOTS) as u16,
             });
         }
         Self { base: head }
+    }
+
+    /// Let the chains take at most `shared` slots past what the table keeps for each of them; every
+    /// slot of the table until this is said.
+    #[cfg(feature = "peer-row-pools")]
+    pub(crate) fn share(self, shared: usize) {
+        self.with(|head| head.shared = shared.min(MAX_SLOTS) as u16);
     }
 
     /// The head, for `work` alone.
@@ -1072,10 +1116,15 @@ impl ChainSlots {
     /// A slot for a row, held from now on and the last of no chain: off the free list, or else a
     /// slot added after the last; `None`, counted, when the table holds every row it may. The row
     /// holds no item, and nothing is written of it. No handle names the slot, so none is made.
+    ///
+    /// `shared` for a chain that holds what the table keeps for it: refused, counted, where the
+    /// slots the chains share are all taken, however many the others have left of their own.
     #[inline(never)]
-    pub fn take(self) -> Option<u16> {
+    pub fn take(self, shared: bool) -> Option<u16> {
         self.with(|head| {
-            let taken = if head.core.free == NIL {
+            let taken = if shared && head.shared == 0 {
+                None
+            } else if head.core.free == NIL {
                 // SAFETY: the head's columns and their first slot (the invariant), reached by
                 // nothing else during the call.
                 unsafe { add_slot(&mut head.core, &mut head.cols, head.column) }.map(|(at, _)| at)
@@ -1086,6 +1135,7 @@ impl ChainSlots {
             match taken {
                 // Below `MAX_CHAIN_SLOTS`, a `u16`.
                 Some(at) => {
+                    head.shared = head.shared.saturating_sub(u16::from(shared));
                     head.peak = head.peak.max(head.core.held);
                     Some(at as u16)
                 }
@@ -1097,18 +1147,21 @@ impl ChainSlots {
         })
     }
 
-    /// Put the held slot at `at` back on the free list, however many rows it served.
+    /// Put the held slot at `at` back on the free list, however many rows it served; `shared`
+    /// where the chain that gives it holds more than the table keeps for it, counted back as one of
+    /// those the chains share.
     ///
     /// # Safety
     /// The slot is held, its row holds no item (it was moved out or dropped), and no chain links to
     /// it.
     #[inline(never)]
-    pub unsafe fn release(self, at: u16) {
+    pub unsafe fn release(self, at: u16, shared: bool) {
         self.with(|head| {
             // A free slot is at its table's floor.
             let _ = head.held(at, |mut row| row.set_run(0));
             let (core, meta) = head.slots();
             core.give_back(meta, usize::from(at));
+            head.shared = head.shared.saturating_add(u16::from(shared));
             head.start_again();
         });
     }
@@ -1146,6 +1199,18 @@ impl ChainSlots {
     /// counting ([`crate::row_pool`]), kept until the row is released.
     pub(crate) fn set_run(self, at: u16, run: u16) {
         let _ = self.with(|head| head.held(at, |mut row| row.set_run(run)));
+    }
+
+    /// The row hung under the held one at `at` on `side`, in a table whose rows hang in a tree
+    /// ([`crate::row_pool`]).
+    pub(crate) fn kid(self, at: u16, side: Side) -> Option<u16> {
+        self.with(|head| head.held(at, |row| row.kid(side)))
+            .flatten()
+    }
+
+    /// Hang `kid` under the held row at `at` on `side`, or nothing.
+    pub(crate) fn set_kid(self, at: u16, side: Side, kid: Option<u16>) {
+        let _ = self.with(|head| head.held(at, |mut row| row.set_kid(side, kid)));
     }
 
     /// The place of the row at `at`, the rows `stride` bytes each.
@@ -1493,11 +1558,14 @@ fn standing_in_slots<L: RowLayout>(
 
 /// How many times a row was looked for on this thread, which a test of how often a path looks for
 /// one reads: by its handle at [`find_row`] and `Core::find`, and by what it keeps where its table
-/// searches for it.
+/// searches for it. Beside it, how many times a text was looked for in a key arena.
 #[cfg(test)]
 pub(crate) mod finds {
+    type Count = std::thread::LocalKey<core::cell::Cell<usize>>;
+
     std::thread_local! {
         static MADE: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+        static OF_TEXTS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     }
 
     /// One more.
@@ -1507,10 +1575,24 @@ pub(crate) mod finds {
 
     /// How many `path` makes, with what it answers.
     pub(crate) fn of<T>(path: impl FnOnce() -> T) -> (usize, T) {
-        let before = MADE.with(core::cell::Cell::get);
+        counted(&MADE, path)
+    }
+
+    /// One more search of a key arena's blocks for a text.
+    pub(crate) fn one_text() {
+        OF_TEXTS.with(|made| made.set(made.get().wrapping_add(1)));
+    }
+
+    /// How many searches of a key arena `path` makes, with what it answers.
+    pub(crate) fn of_texts<T>(path: impl FnOnce() -> T) -> (usize, T) {
+        counted(&OF_TEXTS, path)
+    }
+
+    fn counted<T>(count: &'static Count, path: impl FnOnce() -> T) -> (usize, T) {
+        let before = count.with(core::cell::Cell::get);
         let answer = path();
         (
-            MADE.with(core::cell::Cell::get).wrapping_sub(before),
+            count.with(core::cell::Cell::get).wrapping_sub(before),
             answer,
         )
     }

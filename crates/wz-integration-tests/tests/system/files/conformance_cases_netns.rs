@@ -7,7 +7,9 @@
 //!
 //! The test system is this file: it starts the upper tester above the library for each case and
 //! stops it after, and calls `wz_conformance_run` as any test system does. Each test runs in a
-//! network of its own, where the lower tester's locator is free.
+//! network of its own, where the lower tester's locator is free, and on a clock of its own, which
+//! the lower tester and the library share: it stands still while either works, so a test case that
+//! judges when something comes judges the library and not the host's load.
 
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::fd::OwnedFd;
@@ -19,15 +21,13 @@ use std::time::Duration;
 use socket2::SockRef;
 use wz_codegen_build::{data_dir, enter_network, libtest_name, NetworkRun};
 use wz_conformance_run::{
-    cases, prepare, run, Cancel, Carrier, Direction, Outcome, Over, Pics, Pixit, Selected, Tap,
-    TappedLink, WallClock,
+    cases, prepare, run, Cancel, Carrier, Closed, Direction, Outcome, Over, Pics, Pixit, Selected,
+    Tap, TappedLink, WallClock,
 };
 use wz_conformance_suite::expected::{self, Expected, OF_PICO, OF_ZENOH};
 use wz_conformance_suite::upper::{pics_of, UpperTester, UpperTesterFile};
 use wz_conformance_suite::{CitedAnswers, Suite};
 use wz_integration_tests::tcp_queues::{Held, TABLE};
-
-const NETWORK: &str = "multicast-loopback";
 
 /// The program of an upper tester while one test case runs.
 struct Running(Child);
@@ -56,9 +56,29 @@ impl Drop for Running {
 
 /// What the kernel holds of what the lower tester wrote, each time octets cross a link or the upper
 /// tester's channel. A test case that ends without the answer it waited for closes its link, so the
-/// line of that Close says whether the implementation had read what it did not answer.
+/// line of that Close says whether the implementation had read what it did not answer. And how the
+/// implementation ended a link, which tells octets a reset threw away from octets never written.
 #[derive(Default)]
 struct Holdings(Mutex<(Vec<TappedLink>, Vec<String>)>);
+
+impl Holdings {
+    /// Adds what happened `at` on `link`, and what the kernel holds then.
+    fn adds(&self, link: &TappedLink, at: Duration, what: &str) -> std::io::Result<()> {
+        let table = std::fs::read_to_string(TABLE)?;
+        let mut kept = self.0.lock().expect("the lines kept");
+        let (links, lines) = &mut *kept;
+        // The kernel holds nothing of a datagram for its writer.
+        if link.carrier == Carrier::Tcp && !links.contains(link) {
+            links.push(link.clone());
+        }
+        lines.push(format!("{} us: {what} on {}", at.as_micros(), link.port));
+        for link in links {
+            let held = Held::of(&table, link.local, link.peer);
+            lines.push(format!("  {}: {held}", link.port));
+        }
+        Ok(())
+    }
+}
 
 impl Tap for Holdings {
     fn octets(
@@ -68,23 +88,11 @@ impl Tap for Holdings {
         at: Duration,
         octets: &[u8],
     ) -> std::io::Result<()> {
-        let table = std::fs::read_to_string(TABLE)?;
-        let mut kept = self.0.lock().expect("the lines kept");
-        let (links, lines) = &mut *kept;
-        // The kernel holds nothing of a datagram for its writer.
-        if link.carrier == Carrier::Tcp && !links.contains(link) {
-            links.push(link.clone());
-        }
-        let (at, count) = (at.as_micros(), octets.len());
-        lines.push(format!(
-            "{at} us: {count} octets {direction:?} on {}",
-            link.port
-        ));
-        for link in links {
-            let held = Held::of(&table, link.local, link.peer);
-            lines.push(format!("  {}: {held}", link.port));
-        }
-        Ok(())
+        self.adds(link, at, &format!("{} octets {direction:?}", octets.len()))
+    }
+
+    fn ended(&self, link: &TappedLink, at: Duration, how: Closed) -> std::io::Result<()> {
+        self.adds(link, at, &format!("the implementation's end, {how:?},"))
     }
 }
 
@@ -109,8 +117,7 @@ fn batch_size_of_a_link() -> u32 {
     (most - 1) / half * half
 }
 
-/// The answers of this environment: the locators of the two ends, the batch size its link makes, and
-/// every other value a session of zenoh's configuration takes when nothing is configured, since no
+/// The answers of this environment: the locators of the two ends, the batch size its link makes, and every other value a session of zenoh's configuration takes when nothing is configured, since no
 /// upper tester configures one.
 fn environment() -> Pixit {
     let cited = CitedAnswers::committed().expect("the cited answers");
@@ -120,18 +127,19 @@ fn environment() -> Pixit {
         .answers
         .iter()
         .filter_map(|row| Some((row.pixit.clone()?, row.default.clone()?)));
-    let locators = [
+    let of_the_test = [
         ("X-LT-LOCATORS", "tcp/127.0.0.1:7447"),
         ("X-IUT-LOCATORS", "tcp/127.0.0.1:7448"),
         ("X-GROUP-LOCATOR", "udp/224.0.0.224:7446#iface=lo"),
         ("X-LT-GROUP-INTERFACE", "127.0.0.1"),
+        ("X-TIMER-TOLERANCE-MS", "500"),
     ]
-    .map(|(item, locator)| (item.to_owned(), locator.to_owned()));
+    .map(|(item, answer)| (item.to_owned(), answer.to_owned()));
     let batch = (
         "X-IUT-BATCH-UNICAST".to_owned(),
         batch_size_of_a_link().to_string(),
     );
-    configured.chain(locators).chain([batch]).collect()
+    configured.chain(of_the_test).chain([batch]).collect()
 }
 
 /// Each test case of the suite with its verdict on the library of the upper tester `id`, or
@@ -222,9 +230,16 @@ fn hold(ids: &[&str]) {
 #[test]
 #[ignore = "links the CMake-built libzenohpico.so and wz's pico C library; run by run-ci Layer C1ut"]
 fn the_test_cases_on_zenoh_pico_and_on_wz() {
-    let this = libtest_name!(the_test_cases_on_zenoh_pico_and_on_wz);
-    let fixtures = ["upper-tester-zenoh-pico", "upper-tester-wz-pico"];
-    if enter_network(NETWORK, &this, &fixtures) == NetworkRun::RanInChild {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(the_test_cases_on_zenoh_pico_and_on_wz),
+        &[
+            "wz-test-clock",
+            "upper-tester-zenoh-pico",
+            "upper-tester-wz-pico",
+        ],
+    ) == NetworkRun::RanInChild
+    {
         return;
     }
     hold(&OF_PICO);
@@ -235,14 +250,18 @@ fn the_test_cases_on_zenoh_pico_and_on_wz() {
 #[test]
 #[ignore = "links upstream's zenoh crate, the zenoh-c oracle and the wz-capi-c of its arm; run by run-ci Layer C1ut"]
 fn the_test_cases_on_zenoh_and_zenoh_c_and_on_wz_s_of_each() {
-    let this = libtest_name!(the_test_cases_on_zenoh_and_zenoh_c_and_on_wz_s_of_each);
-    let fixtures = [
-        "upper-tester-zenoh",
-        "upper-tester-wz-zenoh",
-        "upper-tester-zenoh-c",
-        "upper-tester-wz-zenoh-c",
-    ];
-    if enter_network(NETWORK, &this, &fixtures) == NetworkRun::RanInChild {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(the_test_cases_on_zenoh_and_zenoh_c_and_on_wz_s_of_each),
+        &[
+            "wz-test-clock",
+            "upper-tester-zenoh",
+            "upper-tester-wz-zenoh",
+            "upper-tester-zenoh-c",
+            "upper-tester-wz-zenoh-c",
+        ],
+    ) == NetworkRun::RanInChild
+    {
         return;
     }
     hold(&OF_ZENOH);

@@ -996,13 +996,14 @@ where = "local"
 mem_mb = 3072
 where = "local"
 
-[tool."lane_digest.py --check"]
-mem_mb = 3072
-where = "bx"
-
 [tool."lane_digest.py --selftest"]
 mem_mb = 256
 where = "local"
+
+# Analyses HEAD and three changed trees whole.
+[tool."lane_digest_check.py"]
+mem_mb = 3072
+where = "bx"
 
 [tool."lane_forms.py"]
 mem_mb = 512
@@ -1246,6 +1247,14 @@ where = "bx"
 mem_mb = 128
 where = "local"
 
+[tool."nondefault_census.py"]
+mem_mb = 512
+where = "local"
+
+[tool."nondefault_census.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."nondefault_feature_legs_gate.py"]
 mem_mb = 512
 where = "local"
@@ -1424,6 +1433,15 @@ where = "local"
 
 [tool."pin_constant_binding_gate.py --selftest"]
 mem_mb = 128
+where = "local"
+
+# judge makes gate_ledger.py's plan where the candidate builds other code than its base.
+[tool."pin_door.py"]
+mem_mb = 12288
+where = "local"
+
+[tool."pin_door.py --selftest"]
+mem_mb = 256
 where = "local"
 
 [tool."pinned_cc.py"]
@@ -2008,6 +2026,19 @@ where = "local"
 
 [tool."tool_memory_gate.py --selftest"]
 mem_mb = 384
+where = "local"
+
+# The lane it runs is a program, which no budget counts.
+[tool."traced_lane.py"]
+mem_mb = 64
+where = "local"
+
+[tool."traced_lane.py --probe"]
+mem_mb = 64
+where = "local"
+
+[tool."traced_lane.py --selftest"]
+mem_mb = 64
 where = "local"
 
 [tool."tree_counts.py"]

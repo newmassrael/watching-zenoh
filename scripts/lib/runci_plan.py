@@ -207,8 +207,6 @@ Layer Z8 is the fourth. Run whole it read 3,675 s on the fleet and about 2,550 s
 hosted runner (run 47129797247). Its parts are shards of the rows of `docs/z8-expected.tsv`
 dealt by their measured seconds (`z8_upstream_suite.py parts`, `shard-K-of-N`), and one part
 for the scenarios of the examples bridge (`examples`); each part compiles the family once.
-Layer Z8c, the same rows on the cooperative engine, is the same shards and has no part for the
-examples.
 
 Layer C1bzr is the fifth, and the first parted by what its parts read (`INPUT_PARTED`). Run
 whole it documents some 1,900 reduced configurations, about 19,000 s, which the night shards.
@@ -459,8 +457,8 @@ FEATURE_PART_SEP = "."
 #: The lanes of `INPUT_PARTED` whose part is a member alone (`<crate>`): it documents the crate in
 #: every set it declares, so its digest reads the crate's closure and every source of the crate.
 CRATE_PARTED = lane_units.parted_by("crate")
-#: The lanes of `INPUT_PARTED` whose part is one leg of the table of legs they run
-#: (`row_table.leg_part`): its key reads the leg's package closure and the leg's rows alone, so a
+#: The lanes of `INPUT_PARTED` whose part is the legs of one build of the table of legs they run
+#: (`row_table.legs_by_part`): its key reads their package's closure and their rows alone, so a
 #: change runs the legs whose inputs it moved (docs/design/test-fixtures.md, "A form leg is a unit").
 LEG_TABLE_PARTED = lane_units.parted_by("table-leg")
 #: The lanes of `INPUT_PARTED` whose parts are the units of a product of bx.toml (bx docs/rfc/0105),
@@ -1262,6 +1260,10 @@ def call_feeding(argv: list[str], env: dict[str, str], feed: Callable[[str], Non
     return child.returncode
 
 
+#: What bx keeps of the line that gives a unit's reason, in characters.
+LINE_MOST = 240
+
+
 def call_saying(lane: str, argv: list[str], env: dict[str, str]) -> int:
     """Run `argv`, and after a red say why in the last line
     (`leg_words.RedReader`): bx keeps the last line of a unit judged after a landing, and that of
@@ -1269,7 +1271,8 @@ def call_saying(lane: str, argv: list[str], env: dict[str, str]) -> int:
     red = leg_words.RedReader(lane)
     code = call_feeding(argv, env, red.feed)
     if code != 0:
-        print(f"runci_plan: {lane} is red: {red.said() or f'exit {code}, and it printed nothing'}", flush=True)
+        head = f"runci_plan: {lane} is red{red.rows}: "
+        print(head + (red.said(LINE_MOST - len(head)) or f"exit {code}, and it printed nothing"), flush=True)
     return code
 
 
@@ -1607,7 +1610,6 @@ def selftest() -> int:
     assert PARTED_LANES["Cmut"][0] == "WZ_CMUT_PART", PARTED_LANES
     assert PARTED_LANES["C1cs"][0] == "WZ_C1CS_PART", PARTED_LANES
     assert PARTED_LANES["Z8"][0] == "WZ_Z8_PART", PARTED_LANES
-    assert PARTED_LANES["Z8c"][0] == "WZ_Z8C_PART", PARTED_LANES
     assert PARTED_LANES["C1bzr"][0] == "WZ_C1BZR_PART", PARTED_LANES
     assert PARTED_LANES["C1bz"][0] == "WZ_C1BZ_PART", PARTED_LANES
     cases += 1
@@ -1910,6 +1912,17 @@ def selftest() -> int:
                               str(Path(__file__).resolve().parent), f"echo 'error: no such file' >&2; echo last; exit {code}"],
                              capture_output=True, text=True, check=False)
         assert (ran.returncode, ran.stdout) == (code, "error: no such file\nlast\n" + last), ran
+    cases += 1
+    # Red if a red of one build of a table of legs does not say where its features stand, that is taken for the reason, or a long
+    # reason after it is cut again by who keeps the line.
+    rows = leg_words.ROWS_SAID.format("24b1f6a5", "t.toml")
+    for says, want in (("error: no", "error: no"), ("", "exit 1, and it printed nothing"), ("error: " + "x" * 400, None)):
+        with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO(), write_through=True)) as out:
+            call_saying("C9", ["bash", "-c", 'echo "$1"; [[ -z "$2" ]] || echo "$2"; exit 1', "_", rows, says], dict(os.environ))
+            line = out.buffer.getvalue().decode().splitlines()[-1]
+        head = "runci_plan: C9 is red, rows 24b1f6a5 of t.toml: "
+        assert line == head + want if want else line.startswith(head + "error: xx") and len(line) == LINE_MOST \
+            and line.endswith("x [...]"), line
     cases += 1
     # Red if a lane is run on what could not be provisioned, or a provisioning that failed says less than which line and why.
     with tempfile.TemporaryDirectory() as made:

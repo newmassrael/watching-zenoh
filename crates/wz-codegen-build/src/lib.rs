@@ -53,7 +53,10 @@ pub use fixture::{
     FIXTURES_PROGRAM,
 };
 pub use legs::{run_legs, Leg, LegOut};
-pub use network::{enter_network, NetworkRun, BASE_NETWORK, NETWORK_PROGRAM, NET_FIXTURE_ENV};
+pub use network::{
+    enter_network, output_relaying_waits, NetworkRun, BASE_NETWORK, NETWORK_PROGRAM,
+    NET_FIXTURE_ENV,
+};
 
 /// The name libtest knows test function `$test` of the calling file by, for a test binary that
 /// runs one of its own tests again as a child (`<exe> --exact <name>`).

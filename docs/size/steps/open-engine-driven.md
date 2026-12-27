@@ -633,6 +633,101 @@ About 290 of the look's 384 and of `session_turn`'s 704 are to leave the deepest
 Built: nostd +144, pdef +224, api +176, ship +284 (text +272), static RAM 0 **M** (b3f90f8fcee on
 dbbe7bbae9b): the calls and the value handed back. The peaks are not measured.
 
+### 8.8 RT: a paced turn counts what its link was sent
+
+A replay of a new link's declarations is paced, so many messages a turn, with a wait between two
+turns (`ReplayPacing`). A key expression under `on-use` is told only before the first message that
+names a key by it, and what is a group's alone is told to no link; each answered as taken, so each
+spent a place of the turn's burst with nothing sent. An open with many keys waited turns for them.
+
+| what | how |
+|---|---|
+| what a link is told nothing of | one question, `replay::tells_nothing`, asked before the send, in place of an answer inside each send |
+| the turn | counts `Wrote::Took` alone; `Wrote::Untold` holds the row told and spends nothing |
+| `engine::tell_keyexpr` | deleted: its one case is the question above |
+
+Built: nostd -16, pdef +64, api +64, ship +64 (all text), static RAM 0 **M** (d2e6a29321c on
+e950dc6c692). It is `engine::lend_on`, +77 in pdef and +87 in ship, which the compiler lays inline otherwise; no body
+was added in it. The two sends it takes inline, `ControlMsg` and `OwedSend`, each ask the question;
+the step SO, one send of a change in place of the two, asks it once and is to repay the 64.
+
+### 8.9 PL: the walk of a face's debts hands each change back
+
+The first turn of a link's replay and the telling of a declaration both wrote what a face is owed
+from inside the walk that finds it: `write_owed` held a sink and called it over its own frame, so the
+link's send lay below the walk. The walk now answers and does not send.
+
+| what | how |
+|---|---|
+| the walk (`wz_session_control::owed::OwedWalk`) | `next` answers the next change, a frame that has returned before it is sent; `wrote` takes what came of it; `ends` says what the face is still owed |
+| the send | one loop of the engine, which a row told ahead of the debts goes through too |
+| deleted | `OwedSink`, `write_owed`, and `write_face` in both its forms |
+| what does not move | the order of a face's changes, what a refusal and a link with no room leave owed, a key told in the frame of the change made on it |
+
+About 350 of the 3,512 of the chain of a declaration are to leave the deepest call **E**. No image
+moves **M** (dadea128d06 on d2e6a29321c): each of the four is built `wz_told_at_once`, which keeps no
+debts, so the walk is in the C library's form alone. The peaks are not measured.
+
+### 8.10 ZL: a link's place still at zero is not zeroed
+
+A session's block comes zero from the system, and the first link made in a row found its room in it
+zeroed again, twice over: the kernel's room whole before the parameters were laid, and then each field
+of the kernel that starts at zero. In the second session's first link, single-threaded, 26 lines of
+the C library's fill lie there, 10 of them of memory nothing else in the phase touches **M**
+(`a1ee7790487`, stated profile).
+
+| what | how |
+|---|---|
+| a row's first kernel | made in the zero it lies in: a kernel's token ids start at 1 and only grow, so a counter at 0 says no kernel was made there (`SessionCore::kept_params_place`) |
+| a row's later kernels | the room is zeroed as before, once |
+| the fields that start at zero | left as they lie (`left_empty`), so `init_core` holds no store for them; a type may be left so only where it says that zero bytes are its empty value (`ZeroEmpty`) |
+| a build with its assertions | looks that a room said to be new is zero |
+| an accepted link's name | the one placed text of the crate, whose empty value writes its length alone |
+| deleted | `Locator` of the accepted links' table |
+
+Sizes against its base: nostd -16, pdef -16, api -16, ship -32, RAM +0. 13 lines of data **E**; the
+lines are not counted yet.
+
+### 8.11 EC: a plain link reads no config, no statement and no link it has not
+
+A link's endpoint is most often an address alone, in a session that states nothing of any link. Its
+making still read the empty config through the reader of every key, three bodies down, and read the
+statement of its endpoint, its path and its node, all empty, to write each of the session's own
+values over itself. A face was read the same way: its dial was asked for before its link, though it
+is dialled once and read at every step after.
+
+| what | how |
+|---|---|
+| a text that ends with its address | names its link before any reading of a config span (`reading`); neither rule reads anything of it |
+| a statement | read only where the session makes one or the endpoint's config holds something (`link_settings_of`, an `Option`), by the link's making and by its life's times alike |
+| what a statement says | written by two bodies of their own, `offer_stated` over the parameters and `state_on` on the actions, which a plain link does not enter |
+| the stack a link rides | `Config` at once where no statement is made (`LinkStatements::carrier_of`) |
+| a face's link | matched once and first (`read_face`); the dial's answer, a stand-by and a departure are read behind it, where there is none |
+| a quiet link | one whose reading is a tick and not over is judged by no node |
+
+About 28 lines of code of the second session's first link **E**: 11 of the text, 12 to 16 of the
+statement, 5 of the face; not counted yet. Sizes against its base: nostd -32, pdef -92, api -176,
+ship -240, RAM +0.
+
+### 8.12 DL: every step of a dial is taken in one body
+
+A dial already kept its whole state in its face's row: not begun, an address under way, addresses
+left. Its steps were still ten bodies, each reading that state again: one began it, one asked it, one
+passed it on, one walked its host's addresses, one settled its answer, and a build of two stacks had
+a begin of its own beside them. One dial of the second session's first link ran 3,280 bytes of them
+in 71 lines **M** (`a1ee7790487`).
+
+| what | how |
+|---|---|
+| a step of a dial | `crate::dial::step`, told by `DialTurn` whether it begins or asks; one loop asks, takes a refusal to the next address of the host and begins it |
+| the walk of the loop | `walk_turn`, over the stack's calls, so tests that need no stack hold it |
+| a face's dial | `LinkSupervisor::step_dial`, which also places what the step came to in the row |
+| which stack a dial rides | `EitherLinks::dialled_over`, asked by the plan of the dial and by the begin of each address |
+| an address refused or late | passed over as before, on the stack that began it, and asked at the next step |
+| deleted | `answer_dial`, `settle_dial`, `Dial::begin_on`, `Dial::answer_on`, `Begun::begin_next`, `Begun::pass_on`, `begin_planned`, `begin_dial_on` in both its forms |
+
+A dial is to run 21 lines and 980 bytes less **E**; neither the lines nor the sizes are measured yet.
+
 ## 9. Completion
 
 The default call no dearer than before OE-1; no image larger than before the redial's dial (OE-2b);

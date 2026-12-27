@@ -22,6 +22,7 @@ scripts/lib/bump_sweep.py	pending	process	census 2026-11-28: reached before the 
 scripts/lib/capability_cost_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/capi_abi_baseline_gate.py	system	thread,process	its subject is the pinned compiler's reading of a C header: the selftest has zig read fixture headers it writes, and skips without that compiler
 scripts/lib/capi_library_build.py	system	process	its subject is a manifest as git holds it: the selftest commits a fixture repository it makes and reads the manifest of its index and of its commit back through git
+scripts/lib/capi_pico_differential.py	system	process	its subject is a range as git holds it: the selftest commits a fixture repository it makes, whose cells and records move commit by commit, and asks the rule of a range of its commits through git
 scripts/lib/capi_unknown_value_policy.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/cargo_locks.py	system	process	its subject is a lock as cargo resolves it: the selftest has cargo resolve the lock of a fixture workspace it makes from crates it writes into a download cache of its own
 scripts/lib/cargo_workspaces.py	pending	process	census 2026-11-28: reached before the gate
@@ -37,7 +38,7 @@ scripts/lib/drop_in_header_gate.py	pending	process	census 2026-11-28: reached be
 scripts/lib/ensure_zenohd_at_pin.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/facility_trace.py	pending	clock,process	census 2026-11-28: reached before the gate
 scripts/lib/feature_public_surface_census.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/gate_ledger.py	pending	clock,random,process	census 2026-11-28: reached before the gate
+scripts/lib/gate_ledger.py	pending	clock,thread,random,process	census 2026-11-28: reached before the gate; the planner of the lanes its selftest calls lists their inputs on threads
 scripts/lib/gate_reason_claims.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/gate_turn.py	system	clock,thread,process	its subject is a run as the host holds it: the selftest starts some of its own, reads what one prints to its end and has the others ended on the host clock, one that sleeps for standing still, told by the command its process waits in, and one that works for saying nothing
 scripts/lib/git_tree.py	system	clock,process	its subject is a repository as git reads it: the selftest commits fixture repositories it makes and reads them back through git, and holds a fork of its own open on the host clock while the reader of the process that made it ends
@@ -79,7 +80,7 @@ scripts/lib/pico_windows_recorded.py	system	process	its subject is a process tha
 scripts/lib/pinned_library_gate.py	system	process	its subject is git's snapshot of a repository and its submodules: the selftest runs git over a fixture repository it makes
 scripts/lib/plan_store.py	system	clock,process	its subject is the host file system a store is kept on: the selftest dates records by the file times the host gives them, and has three processes write and trim one store at once over the host's locks and renames
 scripts/lib/platform_surface_matrix.py	pending	clock,thread,process	census 2026-11-28: reached before the gate
-scripts/lib/postsubmit.py	pending	random,process	owed a seam: the culprit search's selftest writes receipts through gate_ledger's publication, whose own row is pending, and asks git of the trees it makes
+scripts/lib/postsubmit.py	pending	clock,thread,random,process	owed a seam: the culprit search's selftest writes receipts through gate_ledger's publication and reads lanes through its planner, whose own row is pending, and asks git of the trees it makes
 scripts/lib/postsubmit_forms.py	system	process	its subject is main's first-parent history as git gives it: the selftest commits landings of a fixture repository it makes and reads from git which of them a form starts failing at; no form is compiled, a fleet it hands says of each unit what a compiler would
 scripts/lib/push_verdict_gate.py	system	process	its subject is the exit status bash gives a hook that sources push-verdict.sh: the selftest runs each way a gate can end in bash under set -euo pipefail, has bash parse a hook it writes, and runs the hook itself in a git repository it makes
 scripts/lib/queue_forms.py	system	process	its subject is the queue's open items as git merges them one on another, and the commit of the clone that names the tip: the selftest merges items of a fixture repository it makes and reads from git what each tip holds; no form is compiled, a fleet it hands says of each unit what a compiler would

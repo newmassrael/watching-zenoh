@@ -137,6 +137,26 @@ int main(int argc, char **argv) {
     }
 
     z_sleep_ms(500);
+
+    /* A CONSTANT, moved straight into the put, as its header offers it. */
+    z_bytes_copy_from_str(&payload, "the-constant");
+    z_put_options_default(&opts);
+    opts.encoding = z_encoding_move((z_owned_encoding_t *)&ZP_ENCODING_APPLICATION_JSON);
+    if (z_put(z_loan(s), z_loan(vke), z_move(payload), &opts) < 0) {
+        printf("driver: put of the constant failed\n");
+    }
+
+    z_sleep_ms(500);
+
+    /* THE SPENT ENCODING, moved again: a put leaves it its id. */
+    z_bytes_copy_from_str(&payload, "the-spent");
+    z_put_options_default(&opts);
+    opts.encoding = z_move(encoding);
+    if (z_put(z_loan(s), z_loan(vke), z_move(payload), &opts) < 0) {
+        printf("driver: put of the spent encoding failed\n");
+    }
+
+    z_sleep_ms(500);
     z_drop(z_move(s));
     return 0;
 }
@@ -285,6 +305,8 @@ fn normalise(log: &str) -> Vec<String> {
 /// - Making `session_put_options` drop the `encoding` reds exactly the
 ///   `with encoding:` line — `text/plain` becomes `zenoh/bytes` on the wz arm
 ///   while every other line still matches.
+/// - Making a put null the encoding it was moved faults the wz driver at the constant, which lies in
+///   read-only data, and sends the spent one as `zenoh/bytes`.
 /// - Making `z_delete` return early without publishing reds the wz arm at the
 ///   missing second sample: the reference arm shows
 ///   `Received ('demo/y559/opts': '')` + `with kind: 1` and wz shows neither.
@@ -316,13 +338,15 @@ fn put_options_and_delete_match_the_real_pico_on_the_wire() {
 
     // ASSERT THE REFERENCE ARM'S CONTENT FIRST. Two empty logs are equal, and
     // an equality between them proves nothing — the R311y546 rule.
-    assert!(
-        reference_lines
-            .iter()
-            .any(|l| l.contains("with encoding: text/plain")),
-        "the REFERENCE arm did not carry the encoding, so this leg is \
-         measuring the harness rather than wz:\n{reference}"
-    );
+    for (encoding, puts) in [("text/plain", 2), ("application/json", 1)] {
+        let said = format!("with encoding: {encoding}");
+        assert_eq!(
+            reference_lines.iter().filter(|l| l.contains(&said)).count(),
+            puts,
+            "the REFERENCE arm did not carry the encodings, so this leg is \
+             measuring the harness rather than wz:\n{reference}"
+        );
+    }
     assert!(
         reference_lines
             .iter()
@@ -334,9 +358,9 @@ fn put_options_and_delete_match_the_real_pico_on_the_wire() {
             .iter()
             .filter(|l| l.starts_with(">> [Subscriber] Received"))
             .count(),
-        2,
-        "the REFERENCE arm should show the PUT and the DELETE as two samples; \
-         without both, the delete half of this leg is vacuous:\n{reference}"
+        4,
+        "the REFERENCE arm should show the three PUTs and the DELETE as four samples; \
+         without them, the legs of this program are vacuous:\n{reference}"
     );
 
     assert_eq!(

@@ -1501,7 +1501,7 @@ impl<'f> ViewedParts<'f> {
     /// Whether the key these parts name lies whole where its frame or the sender's table keeps it:
     /// the literal of id 0, and an id the sender declared with nothing after it. Every other form
     /// is composed in the buffer [`Self::resolve`] is lent.
-    #[cfg(feature = "codec-request")]
+    #[cfg(all(feature = "request-query", feature = "storage-profile"))]
     #[inline]
     pub(crate) fn lies_whole(&self) -> bool {
         self.id == 0 || (self.senders && self.suffix.is_none())
@@ -1509,7 +1509,7 @@ impl<'f> ViewedParts<'f> {
 
     /// [`Self::resolve`] with no buffer to compose a key in: a key that has to be composed
     /// ([`Self::lies_whole`]) is past the bound of it.
-    #[cfg(feature = "codec-request")]
+    #[cfg(all(feature = "request-query", feature = "storage-profile"))]
     pub(crate) fn resolve_whole<'k, P: Storage, O: Storage>(
         &self,
         spaces: &MappingSpaces<'k, P, O>,
@@ -1612,12 +1612,8 @@ pub fn resolve_viewed_parts_held_planned<'k, 'f: 'k, P: Storage, O: Storage, T: 
     out: KeyexprOut<'k>,
 ) -> Result<Option<HeldPlanned<'k>>, KeyexprPastBound> {
     // A build that keeps no plan finds none: its lookup is the one the general resolve makes.
-    if <P::PlanPresence as crate::session_tables::Presence>::KEPT
-        && parts.senders
-        && parts.id != 0
-        && parts.suffix.is_none()
-    {
-        if let Some(found) = spaces.0.half.peer.declared_row(parts.id) {
+    if <P::PlanPresence as crate::session_tables::Presence>::KEPT {
+        if let Some(found) = declared_row_of(parts, &spaces) {
             return Ok(Some(found));
         }
     }
@@ -1666,10 +1662,28 @@ pub fn resolve_viewed_parts_copied<'f, P: Storage, O: Storage, T: Storage>(
     Ok(found.map(|_| KeyAt::Out))
 }
 
-/// The key `parts` name by an id of the sender's alone, where it lies in the sender's table, and the
-/// delivery plan kept for it in its row, in the one lookup that finds the row. `None` for any other
-/// form, an id the table does not hold, and a build that keeps no plan, whose lookup is the one the
-/// general resolve makes.
+/// The row of the key `parts` name by an id of the sender's alone, where it lies in the sender's table,
+/// whether or not the build keeps a plan in it. `None` for any other form, and an id the table does not
+/// hold.
+#[cfg(any(
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-push"
+))]
+#[inline(always)]
+pub(crate) fn declared_row_of<'s, P: Storage, O: Storage>(
+    parts: &ViewedParts<'_>,
+    spaces: &MappingSpaces<'s, P, O>,
+) -> Option<HeldPlanned<'s>> {
+    if !parts.senders || parts.id == 0 || parts.suffix.is_some() {
+        return None;
+    }
+    spaces.0.half.peer.declared_row(parts.id)
+}
+
+/// The key of [`declared_row_of`] and the delivery plan kept for it in its row, in the one lookup that
+/// finds the row. `None` too in a build that keeps no plan, whose lookup is the one the general resolve
+/// makes.
 #[cfg(any(
     feature = "codec-request",
     feature = "codec-response",
@@ -1680,14 +1694,10 @@ pub(crate) fn planned_row_of<'s, P: Storage, O: Storage>(
     parts: &ViewedParts<'_>,
     spaces: &MappingSpaces<'s, P, O>,
 ) -> Option<(&'s str, Option<&'s crate::session_tables::KeyPlan>)> {
-    if !<P::PlanPresence as crate::session_tables::Presence>::KEPT
-        || !parts.senders
-        || parts.id == 0
-        || parts.suffix.is_some()
-    {
+    if !<P::PlanPresence as crate::session_tables::Presence>::KEPT {
         return None;
     }
-    let (text, _, plan) = spaces.0.half.peer.declared_row(parts.id)?;
+    let (text, _, plan) = declared_row_of(parts, spaces)?;
     Some((text, plan))
 }
 
@@ -2330,7 +2340,7 @@ mod bounded_space_tests {
     /// suffix joined to an id and our own space's id are refused, though the buffer resolves both.
     /// Turned red by a form counted among the whole ones that is composed
     /// (`ViewedParts::lies_whole`), or one resolved otherwise than by the shared rule.
-    #[cfg(feature = "codec-request")]
+    #[cfg(all(feature = "request-query", feature = "storage-profile"))]
     #[test]
     fn a_key_that_lies_whole_resolves_with_no_buffer() {
         let peer = table_of("peers/space/temp");

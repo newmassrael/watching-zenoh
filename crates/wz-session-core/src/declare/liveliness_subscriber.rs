@@ -107,7 +107,7 @@ use crate::id_map::IdRead;
 // Both fan paths ask INTERSECTION and never import `keyexpr_matches`: a token
 // keyexpr may itself be a pattern, and reading it as a literal key would hide a
 // token declared on `demo/*` from a subscriber on `demo/a`.
-use crate::keyexpr_match::keyexpr_intersects;
+use crate::keyexpr_match::{keyexpr_intersects, AskedKey};
 use crate::link_restriction::{FaceLink, RowLinks};
 #[cfg(feature = "alloc")]
 use crate::network_message::NetworkMessage;
@@ -1641,7 +1641,7 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
         let (peer, keys) = peer.parts();
         peer.next_known_token(
             keys,
-            self.pattern_of(interest_id)?,
+            &AskedKey::new(self.pattern_of(interest_id)?),
             crate::wire_id::EntityId::MAX,
             after,
         )
@@ -1825,7 +1825,7 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
     /// `caps::MAX_REMOTE_DECLS` rows.
     pub fn next_known_token(
         self,
-        pattern: &str,
+        pattern: &AskedKey<'_>,
         given: crate::wire_id::EntityId,
         after: Option<u64>,
     ) -> Option<(u64, &'v str)> {
@@ -2568,7 +2568,8 @@ impl<P: Storage> RemoteTokens<P> {
         let mut replayed = 0usize;
         let mut after: Option<u64> = None;
         while let Some((token_id, keyexpr)) = subs.pattern_of(interest_id).and_then(|pattern| {
-            self.next_known_token(keys, pattern, crate::wire_id::EntityId::MAX, after)
+            let pattern = AskedKey::new(pattern);
+            self.next_known_token(keys, &pattern, crate::wire_id::EntityId::MAX, after)
         }) {
             let Some((id, row)) = subs.row_of(interest_id) else {
                 break;
@@ -2599,7 +2600,7 @@ impl<P: Storage> RemoteTokens<P> {
     pub(crate) fn next_known_token<'a>(
         &'a self,
         keys: &'a P::Keys,
-        pattern: &str,
+        pattern: &AskedKey<'_>,
         given: crate::wire_id::EntityId,
         after: Option<u64>,
     ) -> Option<(u64, &'a str)> {
@@ -2626,7 +2627,7 @@ impl<P: Storage> RemoteTokens<P> {
                     continue;
                 }
                 let keyexpr = row.keyexpr.as_ref();
-                if keyexpr_intersects(pattern, keyexpr) {
+                if pattern.meets(keyexpr) {
                     next = Some((token_id, keyexpr));
                 }
             }
@@ -2990,7 +2991,7 @@ mod tests {
     #[test]
     fn a_taken_tokens_key_is_composed_in_the_callers_room() {
         use wz_codecs::lent::{DeclToken, Declare, DeclareVariant as LentVariant};
-        let mut peers = crate::peer_tables::PeerTables::<crate::bounded::Static>::new_static();
+        let mut peers = crate::peer_tables::PeerTables::<crate::bounded::Static>::boxed_static();
         let mut aliases: HashMap<u64, String> = HashMap::new();
         aliases.insert(3, "liveliness/base".to_string());
         let mut room = KeyexprRow::new_static();
@@ -3050,7 +3051,7 @@ mod tests {
             // A build whose domain is one value states no lower quota.
             return;
         }
-        let mut peers = crate::peer_tables::PeerTables::<crate::bounded::Static>::new_static();
+        let mut peers = crate::peer_tables::PeerTables::<crate::bounded::Static>::boxed_static();
         let aliases: HashMap<u64, String> = HashMap::new();
         let mut room = KeyexprRow::new_static();
         peers
@@ -4049,7 +4050,7 @@ mod tests {
         assert!(take(peer, 7, "t/a", since - 1));
         assert!(take(peer, 9, "t/b", since));
         assert!(!take(peer, 7, "t/a", since), "a repeat");
-        let read = |key: &str, given| peer.next_known_token(&keys, key, given, None);
+        let read = |key, given| peer.next_known_token(&keys, &AskedKey::new(key), given, None);
         assert_eq!(read("t/a", since - 1), Some((7, "t/a")));
         assert_eq!(read("t/a", since - 2), None);
         assert_eq!(read("t/b", since - 1), None);
@@ -4058,6 +4059,32 @@ mod tests {
             Some((9, "t/b")),
             "CONTROL"
         );
+    }
+
+    /// A walk asked with a key whose facts are read already finds a token on that key and reads neither
+    /// text again. CONTROL: the same key asked with none is read once. Turned red by the walk asking
+    /// with the key's text alone (`RemoteTokens::next_known_token`).
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_walk_asked_with_a_keys_facts_reads_no_key() {
+        use crate::keyexpr_match::{keys_read, KeyFacts};
+        let keys = crate::bounded::InlineKeys;
+        let mut decls: RemoteDeclPeer = RemoteDeclPeer::default();
+        let peer: &mut RemoteTokens = decls.kind_mut();
+        assert!(peer.take_token(
+            crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
+            &DeclareOwnedVariant::CodecZenohDeclToken(decl_token(7, 0, Some("t/a"))),
+            &HashMap::new(),
+            false,
+            &mut TokenNews::default(),
+        ));
+        let read = |key| peer.next_known_token(&keys, &key, crate::wire_id::EntityId::MAX, None);
+        let known = AskedKey::known("t/a", KeyFacts::of("t/a"));
+        let start = keys_read();
+        assert_eq!(read(known), Some((7, "t/a")));
+        assert_eq!(keys_read(), start);
+        assert_eq!(read(AskedKey::new("t/a")), Some((7, "t/a")));
+        assert_eq!(keys_read(), start + 1, "CONTROL");
     }
 
     /// A token's news says what it does to the holders of its key, as the subscribers told at once

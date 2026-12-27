@@ -147,11 +147,6 @@ pub const ALLOWED: &[Site] = &[
         "the refusal of an endpoint's text longer than the row it is written into, a row being storage the constant sizes (MAX_LOCATOR_LEN); an open judges the text before any session holds a snapshot",
     ),
     Site::new(
-        "crates/wz-capi-core/src/drive.rs",
-        "drive_peer",
-        "the face numbers a scouted peer is given, counted past every face of the build's connect rows (MAX_STATIC_CONNECT), the numbering the connect table's storage lays out",
-    ),
-    Site::new(
         "crates/wz-session-core/src/face_listener_rows.rs",
         "<module>",
         "the import of the constants that size the rows of the transport and link events listeners (ROWS), storage laid out once for the build",
@@ -195,6 +190,11 @@ pub const ALLOWED: &[Site] = &[
         "crates/wz-session-core/src/shared_key_ids/block.rs",
         "PLACE_BYTES",
         "a constant that sizes the one place a library lays out for a dictionary's block, by the most entries the build lets a session hold; the place is one for the process, and a session that holds fewer refuses a longer dictionary at its open",
+    ),
+    Site::new(
+        "crates/wz-session-core/src/row_pool.rs",
+        "INDEXES",
+        "a constant that leaves the tree of a long table out of a build in which no peer holds more rows than a walk is cheap over; a session's bound is the build's or less, and whether one table hangs its rows is read from that table's own count",
     ),
     Site::new(
         "crates/wz-session-core/src/face.rs",

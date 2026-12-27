@@ -21,19 +21,27 @@ pub const fn packed_len(names: &[&str]) -> usize {
     len
 }
 
-/// `N` names: their `LEN` bytes of text, one name after another, and the start of each in the
-/// text. `ENDS` bytes of zero follow each name, none unless it is stated: one makes each name a C
-/// string where it lies.
+/// `N` names: their `LEN` bytes of text, one name after another, and where each starts in the text.
+/// A start of a text this short leaves bits of its `u16` over, which hold how long the name is, so
+/// that a name is found by its own entry alone; one of a longer text ends where the next name starts.
+/// `ENDS` bytes of zero follow each name, none unless it is stated: one makes each name a C string
+/// where it lies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackedNames<const N: usize, const LEN: usize, const ENDS: usize = 0> {
     text: [u8; LEN],
     starts: [u16; N],
 }
 
+/// The bits a start takes in an entry that holds its name's length above them.
+const START_BITS: u32 = 10;
+
 impl<const N: usize, const LEN: usize, const ENDS: usize> PackedNames<N, LEN, ENDS> {
+    /// Whether an entry holds its name's length.
+    const HOLDS_LENGTHS: bool = LEN < 1 << START_BITS;
+
     /// `names` packed in their order. A `LEN` that is not their [`packed_len`] and `ENDS` for each,
-    /// or a text past what a `u16` start counts, is refused where the table is made, which a
-    /// `static` makes when the library is compiled.
+    /// a text past what a `u16` start counts or a name past what an entry's length does, is refused
+    /// where the table is made, which a `static` makes when the library is compiled.
     pub const fn new(names: [&str; N]) -> Self {
         assert!(
             LEN <= u16::MAX as usize,
@@ -51,6 +59,13 @@ impl<const N: usize, const LEN: usize, const ENDS: usize> PackedNames<N, LEN, EN
             // At most `LEN`, which the first assertion holds to a `u16`.
             starts[i] = at as u16;
             let bytes = names[i].as_bytes();
+            if Self::HOLDS_LENGTHS {
+                assert!(
+                    bytes.len() < 1 << (u16::BITS - START_BITS),
+                    "a name is past what an entry counts"
+                );
+                starts[i] |= (bytes.len() as u16) << START_BITS;
+            }
             let mut j = 0;
             while j < bytes.len() {
                 text[at] = bytes[j];
@@ -75,18 +90,32 @@ impl<const N: usize, const LEN: usize, const ENDS: usize> PackedNames<N, LEN, EN
 
     /// The bytes of the name at `index`, `None` past the last.
     pub fn bytes(&self, index: usize) -> Option<&[u8]> {
-        let start = usize::from(*self.starts.get(index)?);
-        let next = match self.starts.get(index.wrapping_add(1)) {
-            Some(next) => usize::from(*next),
-            None => LEN,
+        let entry = *self.starts.get(index)?;
+        let start = Self::start_of(entry);
+        let len = if Self::HOLDS_LENGTHS {
+            usize::from(entry >> START_BITS)
+        } else {
+            let next = self.starts.get(index.wrapping_add(1));
+            let next = next.map_or(LEN, |next| Self::start_of(*next));
+            next.wrapping_sub(ENDS).wrapping_sub(start)
         };
-        self.text.get(start..next.wrapping_sub(ENDS))
+        self.text.get(start..start.wrapping_add(len))
+    }
+
+    /// Where the name of `entry` starts.
+    fn start_of(entry: u16) -> usize {
+        let start = if Self::HOLDS_LENGTHS {
+            entry & ((1 << START_BITS) - 1)
+        } else {
+            entry
+        };
+        usize::from(start)
     }
 
     /// The text from the name at `index` on, `None` past the last: the name, and past it the
     /// `ENDS` zero bytes that end it.
     pub fn text_from(&self, index: usize) -> Option<&[u8]> {
-        self.text.get(usize::from(*self.starts.get(index)?)..)
+        self.text.get(Self::start_of(*self.starts.get(index)?)..)
     }
 
     /// The name at `index` as text, `None` past the last. A reader of its bytes alone takes them from
@@ -123,7 +152,7 @@ mod tests {
 
     /// Each name reads back as the list wrote it, an empty one and one of more than a byte a
     /// character among them, and nothing past the last. Turned red by a start written after its
-    /// name, or a last name read to anywhere but the text's end.
+    /// name, or a length that is another's.
     #[test]
     fn each_name_reads_back_as_written() {
         assert_eq!(NAMES.len(), LIST.len());
@@ -138,6 +167,38 @@ mod tests {
         assert_eq!(NAMES.position("text/plai"), None);
         assert!(NAMES.contains("") && !NAMES.contains("zenoh"));
         assert!(NONE.is_empty() && NONE.get(0).is_none() && NONE.iter().next().is_none());
+    }
+
+    /// A text too long for its entries to hold lengths has each name end where the next starts, less
+    /// the bytes that end it, and the last with the text; so has the longest an entry's bits hold.
+    /// Turned red by a length read of bits that are the start's, or a last name that reads on.
+    #[test]
+    fn a_long_text_and_a_long_name_read_back_as_written() {
+        const LONG: [&str; 3] = [
+            "a name past the length an entry of a short text holds, 64 bytes.",
+            "",
+            "last",
+        ];
+        const MANY: [&str; 40] = {
+            let mut names = [LONG[0]; 40];
+            names[38] = LONG[1];
+            names[39] = LONG[2];
+            names
+        };
+        static ENDED: PackedNames<40, { packed_len(&MANY) + 40 }, 1> = PackedNames::new(MANY);
+        const MOST: [&str; 2] = [
+            "a name of the most bytes an entry of a short text holds: the 63",
+            "next",
+        ];
+        static SHORT: PackedNames<2, { packed_len(&MOST) }> = PackedNames::new(MOST);
+        assert_eq!((LONG[0].len(), MOST[0].len()), (64, 63));
+        for (index, name) in MANY.iter().enumerate() {
+            assert_eq!(ENDED.get(index), Some(*name), "{index}");
+            let from = ENDED.text_from(index).expect("a name");
+            assert_eq!(from.get(name.len()), Some(&0), "{index}");
+        }
+        assert_eq!(ENDED.get(MANY.len()), None);
+        assert_eq!((SHORT.get(0), SHORT.get(1)), (Some(MOST[0]), Some("next")));
     }
 
     /// A table whose names end in a zero byte names what one without them does, and each name is a C

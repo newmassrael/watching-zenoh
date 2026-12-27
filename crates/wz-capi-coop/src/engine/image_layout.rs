@@ -185,8 +185,6 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
     engine.push(("waits_moved", offset_of!(Engine, waits_moved)));
     #[cfg(any(feature = "listen", feature = "group"))]
-    engine.push(("stirred", offset_of!(Engine, stirred)));
-    #[cfg(any(feature = "listen", feature = "group"))]
     engine.push(("quiet", offset_of!(Engine, quiet)));
     #[cfg(wz_leaders)]
     engine.push(("claim_room", offset_of!(Engine, claim_room)));
@@ -221,6 +219,8 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("published", offset_of!(Engine, published)));
     #[cfg(all(wz_push_runs, not(wz_pushes_apart)))]
     engine.push(("rows_moved", offset_of!(Engine, rows_moved)));
+    #[cfg(feature = "gossip")]
+    engine.push(("gateways", offset_of!(Engine, gateways)));
     #[cfg(test)]
     engine.push(("takes", offset_of!(Engine, takes)));
     #[cfg(any(feature = "engine-rows", test))]
@@ -265,7 +265,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("idle_wait_ms", offset_of!(Engine, idle_wait_ms)));
     #[cfg(wz_window_waits)]
     engine.push(("waits_written", offset_of!(Engine, waits_written)));
-    #[cfg(any(wz_window_waits, wz_prepared_puts))]
+    #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
     engine.push(("fails_unwritten", offset_of!(Engine, fails_unwritten)));
     #[cfg(feature = "group")]
     engine.push(("groups_joined", offset_of!(Engine, groups_joined)));
@@ -384,7 +384,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     half.push(("link_came_up", offset_of!(Half, link_came_up)));
     #[cfg(feature = "link-history-gate")]
     half.push(("history_gates", offset_of!(Half, history_gates)));
-    #[cfg(not(wz_prepared_puts))]
+    #[cfg(all(feature = "push", not(wz_prepared_puts)))]
     half.push(("plans_at", offset_of!(Half, plans_at)));
     half.push(("verdicts_at", offset_of!(Half, verdicts_at)));
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -445,6 +445,8 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     ));
     #[cfg(feature = "link-loss-detail")]
     half.push(("declared_links_lost", offset_of!(Half, declared_links_lost)));
+    #[cfg(all(feature = "session-close-ingress", feature = "router"))]
+    half.push(("other_nodes", offset_of!(Half, other_nodes)));
     #[cfg(feature = "ticker")]
     half.push(("tickers", offset_of!(Half, tickers)));
     half.push(("face_chains", offset_of!(Half, face_chains)));

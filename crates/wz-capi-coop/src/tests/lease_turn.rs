@@ -17,6 +17,8 @@ use wz_session_core::publish_options::PublishOptions;
 
 #[cfg(feature = "query")]
 use super::get::{ask, remote_get, settle};
+#[cfg(feature = "model")]
+use super::sim::addressed_beside;
 use super::sim::{each_seed, Sim, SimEngine, StandIn, STAND_IN_AT};
 use super::CatchAll;
 #[cfg(feature = "query")]
@@ -150,6 +152,99 @@ fn a_session_whose_read_sends_its_keep_alives_refuses_a_lease_turn() {
         let before = sim.addressed_to(STAND_IN_AT);
         assert_eq!(engine.lease_turn(), Err(LeaseTurnRefused::InRead));
         assert_eq!(sim.addressed_to(STAND_IN_AT), before, "nothing was sent");
+    });
+}
+
+/// A subscriber's callback that blocks for two leases leaves the peer hearing the session: the turns
+/// of the keep-alives made while it has not returned each reach the link, and never does a lease
+/// pass between two, as upstream's transmit task writes while its receive task is in a callback.
+/// The callback is entered in the session's one read, which is the thread that then makes the
+/// turns, so a turn that took anything the read holds over a callback would wait for itself: the
+/// model says so. The control, a session whose keep-alives are its read's, is
+/// [`a_session_whose_read_sends_its_keep_alives_refuses_a_lease_turn`]. Turned red by a face's step
+/// that keeps the session's lock or the face's send place over its callbacks, or by turns that owe
+/// the next past the tick.
+#[cfg(feature = "model")]
+#[test]
+fn a_callback_that_blocks_past_the_lease_leaves_the_peer_hearing_the_session() {
+    use crate::ClockSource;
+    use wz_capi_port::SubscriberSink;
+    use wz_session_core::sink::SampleRef;
+
+    const KEY: &str = "demo/lease/blocking";
+
+    wz_host_sync::model::simulate(|| {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open(sim.config().with(|config| CoopConfig {
+                lease_ms: LEASE_MS,
+                lease_beside_read: Some(LeaseBesideRead),
+                ..config
+            }));
+            let returned = Arc::new(AtomicUsize::new(0));
+            let (session, clock) = (crate::EngineHold::downgrade(&engine), sim.clock());
+            let into = Arc::clone(&returned);
+            let block = move |_: &SampleRef<'_>| {
+                let session = session.upgrade().expect("the session that calls back");
+                let entered = clock.now_us();
+                let mut heard = entered;
+                while clock.now_us() < entered + 2 * LEASE_MS * 1000 {
+                    let before = addressed_beside(STAND_IN_AT);
+                    let turn = session.lease_turn().expect("the session is open");
+                    if addressed_beside(STAND_IN_AT) > before {
+                        heard = clock.now_us();
+                    }
+                    let silent_us = clock.now_us() - heard;
+                    assert!(silent_us < LEASE_MS * 1000, "silent for {silent_us} us");
+                    clock.advance_ms(turn.next_in_us.div_ceil(1000));
+                }
+                into.fetch_add(1, Ordering::SeqCst);
+            };
+            engine
+                .declare_entity_on_wire(
+                    KEY,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(block),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+            sim.rest(&engine);
+            router.push(KEY, b"1");
+            sim.steps_until(&engine, 0, "the callback to return", || {
+                returned.load(Ordering::SeqCst) == 1
+            });
+        });
+    });
+}
+
+/// The thread of the turns, on a session whose program supplies its time, sends the keep-alives as
+/// that time passes and not as the host's does: the program moves its time some leases on while the
+/// host's moves a few milliseconds, and the peer hears the session in each tick of it, so its lease
+/// of the session never runs out. Every schedule of the program's words beside the thread's reads
+/// of the time and its waits is searched. Turned red by a thread that waits on the host's clock
+/// (`LeaseTask::start` with `HostTime` for every session), or a wait that reads the time before it
+/// lowers the word (`ProgramTime::wait`).
+#[cfg(all(feature = "time-base", feature = "model"))]
+#[test]
+fn the_threads_turns_keep_the_programs_time() {
+    super::sim::every_schedule(|sim| {
+        let _router = sim.stand_in(CatchAll::None);
+        let time = sim.program_time();
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
+            lease_ms: LEASE_MS,
+            lease_beside_read: Some(LeaseBesideRead),
+            clock_moves: Some(time.clone()),
+            ..config
+        }));
+        let first = engine.lease_turn().expect("the session is open");
+        let drive = SimEngine::into_drive(engine);
+        let task = drive.start_lease_task().expect("the host gives a thread");
+        sim.heard_in_program_time(&time, first.next_in_us / 1000);
+        task.stop();
     });
 }
 

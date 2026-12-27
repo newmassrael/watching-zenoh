@@ -2815,38 +2815,24 @@ dependencies = [
 name = "sce-build"
 version = "0.1.0"
 dependencies = [
- "base64ct",
  "clap",
  "dunce",
- "flate2",
  "jobserver",
- "minijinja",
- "minijinja-contrib",
  "object",
  "proc-macro2",
  "prost",
- "quote",
- "regex",
- "roxmltree",
- "rustix",
  "sce-codegen-build",
- "sce-decimal",
- "sce-json-text",
- "sce-rust-crypto",
- "sce-rust-regexp",
- "sce-rust-runtime",
- "sce-tensor-graph-reference",
+ "sce-gen-core",
+ "sce-gen-diagram",
+ "sce-gen-formal",
+ "sce-gen-ttcn3",
  "sce-view-reference",
  "serde",
  "serde_json",
- "serde_yaml_ng",
  "sha2",
- "signal-hook",
  "syn 2.0.117",
- "tar",
  "thiserror",
  "toml 0.8.23",
- "yaml-rust2",
 ]
 
 [[package]]
@@ -2869,6 +2855,76 @@ dependencies = [
  "loom",
  "sce-json-text",
  "sce-portable-bytes",
+]
+
+[[package]]
+name = "sce-gen-core"
+version = "0.1.0"
+dependencies = [
+ "minijinja",
+ "minijinja-contrib",
+ "proc-macro2",
+ "quote",
+ "regex",
+ "roxmltree",
+ "sce-decimal",
+ "sce-json-text",
+ "sce-rust-regexp",
+ "sce-tensor-graph-reference",
+ "sce-view-reference",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2",
+ "syn 2.0.117",
+ "thiserror",
+ "yaml-rust2",
+]
+
+[[package]]
+name = "sce-gen-diagram"
+version = "0.1.0"
+dependencies = [
+ "sce-gen-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "sce-gen-formal"
+version = "0.1.0"
+dependencies = [
+ "base64ct",
+ "dunce",
+ "flate2",
+ "proc-macro2",
+ "quote",
+ "regex",
+ "rustix",
+ "sce-gen-core",
+ "sce-rust-crypto",
+ "sce-rust-regexp",
+ "sce-rust-runtime",
+ "sce-view-reference",
+ "serde",
+ "serde_json",
+ "sha2",
+ "signal-hook",
+ "syn 2.0.117",
+ "tar",
+ "thiserror",
+ "toml 0.8.23",
+]
+
+[[package]]
+name = "sce-gen-ttcn3"
+version = "0.1.0"
+dependencies = [
+ "minijinja",
+ "sce-gen-core",
+ "sce-rust-runtime",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4777,30 +4833,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wz-capi-core"
-version = "0.1.0"
-dependencies = [
- "getrandom 0.2.17",
- "tempfile",
- "tokio",
- "wz-auth",
- "wz-capi-port",
- "wz-codecs",
- "wz-host-sync",
- "wz-open-plan",
- "wz-platform",
- "wz-routing-graph",
- "wz-runtime-core",
- "wz-runtime-tokio",
- "wz-runtime-tokio-test-support",
- "wz-session-core",
- "wz-session-core-test-support",
- "wz-session-wire-fixtures",
- "wz-shm-host",
- "wz-test-panics",
-]
-
-[[package]]
 name = "wz-capi-dissect"
 version = "0.1.0"
 dependencies = [
@@ -4877,6 +4909,7 @@ dependencies = [
 name = "wz-capi-port"
 version = "0.1.0"
 dependencies = [
+ "wz-heap",
  "wz-host-sync",
  "wz-own",
  "wz-platform",
@@ -5441,17 +5474,22 @@ dependencies = [
 name = "wz-open-plan"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.2.17",
  "num-bigint-dig",
  "num-integer",
  "num-traits",
  "pkcs1",
  "pkcs8",
  "rand 0.8.6",
+ "rcgen",
  "rsa",
+ "rustls-pki-types",
  "tempfile",
+ "toml 0.9.12+spec-1.1.0",
  "wz-access-control",
  "wz-capi-port",
  "wz-codecs",
+ "wz-command-seal",
  "wz-node-time",
  "wz-platform",
  "wz-router-core",
@@ -5694,7 +5732,6 @@ dependencies = [
  "tokio-serial",
  "tokio-tungstenite",
  "tokio-vsock",
- "toml 0.9.12+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
  "webpki-roots",
@@ -5706,7 +5743,6 @@ dependencies = [
  "wz-codecs",
  "wz-codecs-test-support",
  "wz-codegen-build",
- "wz-command-seal",
  "wz-ext-pubsub",
  "wz-host-net",
  "wz-host-sync",
@@ -5984,6 +6020,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-test-clock"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "libc",
+ "wz-host-test-support",
+ "wz-test-panics",
+]
+
+[[package]]
 name = "wz-test-panics"
 version = "0.1.0"
 
@@ -6152,7 +6198,6 @@ dependencies = [
  "wz-admin",
  "wz-auth",
  "wz-capi-coop",
- "wz-capi-core",
  "wz-capi-port",
  "wz-codegen-build",
  "wz-conformance-suite",
@@ -6164,7 +6209,6 @@ dependencies = [
  "wz-platform",
  "wz-plugin-abi",
  "wz-runtime-posix",
- "wz-runtime-tokio",
  "wz-session-core",
  "wz-shm-host",
  "wz-storage",

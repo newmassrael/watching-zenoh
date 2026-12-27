@@ -2460,7 +2460,7 @@ mod stream_state {
     use super::ReadingThrough;
     #[cfg(feature = "close-tells-peers")]
     use super::CLOSE_BYTES;
-    use super::{Lost, StreamFraming, TxHold, CLOSE_UNTIMED, NO_WAIT};
+    use super::{Lost, StreamFraming, TxHold, CLOSE_UNTIMED};
     #[cfg(feature = "close-tells-peers")]
     use crate::atomic::AtomicU16;
     use crate::atomic::Ordering;
@@ -2488,8 +2488,8 @@ mod stream_state {
         pub(in crate::stream_link) reads_through: bool,
         /// How long the link waits with the stream taking none of what it writes, in microseconds
         /// ([`Self::keep_waits`]): told by the session once it is established, and zero before,
-        /// when no queue of the session's stands to drain; [`NO_WAIT`] once it waits no more.
-        /// Told once, before any close reads it, so no order is asked of it.
+        /// when no queue of the session's stands to drain; [`Self::WAITS_NO_MORE`] once it waits no
+        /// more. Told once, before any close reads it, so no order is asked of it.
         close_wait_us: C::Word,
         /// Whether the link's close has begun: its framing told, so its own closing unit is
         /// written once. Read and written under a hold.
@@ -2509,6 +2509,28 @@ mod stream_state {
     }
 
     impl<C: CellFlag> StreamState<C> {
+        /// Whether a thread beside a sender's may tell the link its peer is gone while that sender
+        /// waits, or just before: only where the link's cells are shared. Elsewhere the step that
+        /// tells it drops the link before it returns, so no send follows on it. A test's link is
+        /// told inside the wait, or alone, instead.
+        pub(in crate::stream_link) const TOLD_BESIDE: bool =
+            <C::Count as wz_session_core::byte_cells::CountCell>::ATOMIC || cfg!(test);
+
+        /// The wait a link keeps once it waits for its stream no more ([`Self::wait_no_more`]): its
+        /// peer is gone, or its close was told to wait for nothing.
+        const WAITS_NO_MORE: u64 = u64::MAX;
+
+        /// The least word that stands for no wait, the one kept for a wait of nothing a session told
+        /// its link, whose peer may be there: apart from [`Self::WAITS_NO_MORE`] where a send asks
+        /// which it is.
+        const NO_WAIT: u64 = Self::WAITS_NO_MORE - Self::TOLD_BESIDE as u64;
+
+        /// The longest wait a link that writes a frame whole in its send keeps, in microseconds: its
+        /// two waits lie in one word, a write's of a frame its stream began in the high half and one
+        /// of a frame it did not in the low, and stay apart from the words that stand for none.
+        #[cfg(not(feature = "keeps-rest"))]
+        const MOST_WAIT_US: u64 = u32::MAX as u64 - 1;
+
         /// The state of a link whose batches lie as `framing` says, standing, read through
         /// nothing, and with no close begun or told its wait.
         pub(in crate::stream_link) fn new(framing: StreamFraming) -> Self {
@@ -2539,15 +2561,28 @@ mod stream_state {
             let wait_us = pipeline.close_wait_us;
             #[cfg(not(feature = "keeps-rest"))]
             let wait_us = match pipeline.write_wait_us {
-                0 => NO_WAIT,
-                wait_us => wait_us,
+                0 => Self::NO_WAIT,
+                wait_us => {
+                    let begin_us = pipeline.begin_wait_us.min(wait_us);
+                    (wait_us.min(Self::MOST_WAIT_US) << 32) | begin_us.min(Self::MOST_WAIT_US)
+                }
             };
             self.store_wait(wait_us);
         }
 
         /// The link waits for its stream no more.
         pub(in crate::stream_link) fn wait_no_more(&self) {
-            self.store_wait(NO_WAIT);
+            self.store_wait(Self::WAITS_NO_MORE);
+        }
+
+        /// Whether the link was told to wait for its stream no more ([`Self::wait_no_more`]), as
+        /// far as a send asks: no, where it is told so beside none ([`Self::TOLD_BESIDE`]).
+        pub(in crate::stream_link) fn waits_no_more(&self) -> bool {
+            Self::TOLD_BESIDE
+                && self
+                    .close_wait_us
+                    .load(core::sync::atomic::Ordering::Relaxed)
+                    == Self::WAITS_NO_MORE
         }
 
         fn store_wait(&self, wait_us: u64) {
@@ -2561,22 +2596,27 @@ mod stream_state {
                 .close_wait_us
                 .load(core::sync::atomic::Ordering::Relaxed)
             {
-                NO_WAIT => 0,
+                wait_us if wait_us >= Self::NO_WAIT => 0,
+                #[cfg(feature = "keeps-rest")]
                 wait_us => wait_us,
+                #[cfg(not(feature = "keeps-rest"))]
+                waits => waits >> 32,
             }
         }
 
-        /// How long a write of a frame waits for a stream that takes nothing of it: zenoh's
-        /// `wait_before_close` as its default has it until the session names its own.
+        /// How long a write waits for a stream that takes nothing more of a frame it began
+        /// (`begun`), or nothing of one it did not: zenoh's `wait_before_close` as its default has
+        /// it until the session names its own.
         #[cfg(not(feature = "keeps-rest"))]
-        pub(in crate::stream_link) fn write_wait_us(&self) -> u64 {
+        pub(in crate::stream_link) fn write_wait_us(&self, begun: bool) -> u64 {
             match self
                 .close_wait_us
                 .load(core::sync::atomic::Ordering::Relaxed)
             {
                 0 => wz_session_core::session_init_params::WAIT_BEFORE_CLOSE_US,
-                NO_WAIT => 0,
-                wait_us => wait_us,
+                waits if waits >= Self::NO_WAIT => 0,
+                waits if begun => waits >> 32,
+                waits => waits & u64::from(u32::MAX),
             }
         }
 
@@ -2931,10 +2971,6 @@ impl Behind {
 }
 
 use tx_half::{TxHalf, TxHold, CLOSE_ENDED, CLOSE_UNTIMED};
-
-/// The wait a link keeps once it waits for its stream no more ([`StreamState::wait_no_more`]): its
-/// peer is gone, or its close was told to wait for nothing.
-const NO_WAIT: u64 = u64::MAX;
 
 /// The half of a [`StreamFlow`] a send reaches, apart in a module of its own so that what it
 /// keeps is reached only through a hold of it ([`TxHold`]).
@@ -5059,7 +5095,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         } else if self.unwritable() {
             LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
         } else if WRITES_IN_CALL && !wrote.took {
-            LinkSendOutcome::Dropped(LinkDropCause::NoRoom)
+            self.took_nothing()
         } else {
             LinkSendOutcome::Sent
         }
@@ -5175,7 +5211,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if WRITES_IN_CALL && through.taken == Some(0) {
             // What was published behind it would wait on the stream again.
             self.discard(&tx);
-            return LinkSendOutcome::Dropped(LinkDropCause::NoRoom);
+            return self.took_nothing();
         }
         self.settle(&tx, &through);
         if self.unwritable() {
@@ -5183,6 +5219,18 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         } else {
             LinkSendOutcome::Sent
         }
+    }
+
+    /// What a send is answered whose frame the stream took no byte of within the link's wait: no
+    /// room, or the writer gone where the link was told its peer is, before the send waited or as it
+    /// did, since nothing makes room then.
+    fn took_nothing(&self) -> LinkSendOutcome {
+        let gone = self.stream().is_some_and(StreamState::waits_no_more);
+        LinkSendOutcome::Dropped(if gone {
+            LinkDropCause::WriterGone
+        } else {
+            LinkDropCause::NoRoom
+        })
     }
 
     // Out of line: the body's entry and the copying send's (`SlotLink`) call it.
@@ -11283,14 +11331,52 @@ mod tests {
 
         /// A link as [`trying`] makes one, told a session's waits.
         fn shaped(write_wait_us: u64) -> StreamFlow {
+            shaped_to_begin(write_wait_us, write_wait_us)
+        }
+
+        /// [`shaped`], waiting `begin_wait_us` for its stream to begin a frame.
+        fn shaped_to_begin(begin_wait_us: u64, write_wait_us: u64) -> StreamFlow {
             let link = trying();
             link.stream()
                 .expect("a stream link")
                 .keep_waits(&wz_session_core::link::TxPipeline {
                     write_wait_us,
+                    begin_wait_us,
                     ..wz_session_core::link::TxPipeline::DEFAULT
                 });
             link
+        }
+
+        /// A frame no byte of which went waits the shorter wait to begin and is let go; one its
+        /// stream took in part waits the whole one, and so does its link's close. A wait past what
+        /// the word holds is the longest it holds, and a wait to begin past the whole is the whole.
+        /// Turned red by one wait read for both, or by a wait cut to its low bits.
+        #[test]
+        fn a_frame_begun_is_waited_for_longer_than_one_that_is_not() {
+            let most = u64::from(u32::MAX) - 1;
+            for (told, waits) in [
+                ((WAIT_US / 4, WAIT_US), (WAIT_US / 4, WAIT_US)),
+                ((WAIT_US, WAIT_US / 4), (WAIT_US / 4, WAIT_US / 4)),
+                ((u64::MAX, u64::MAX), (most, most)),
+            ] {
+                for (took, waited, cause) in [
+                    (0, waits.0, LinkDropCause::NoRoom),
+                    (3, waits.1, LinkDropCause::WriterGone),
+                ] {
+                    let link = shaped_to_begin(told.0, told.1);
+                    assert_eq!(
+                        send_lent(&link, b"first", Some(took)),
+                        LinkSendOutcome::Dropped(cause),
+                        "{told:?}, {took} taken"
+                    );
+                    assert_eq!(*link.pipe().room_waits.borrow(), [waited]);
+                }
+                let link = shaped_to_begin(told.0, told.1);
+                assert_eq!(
+                    link.stream().expect("a stream link").close_wait_us(),
+                    waits.1
+                );
+            }
         }
 
         /// A frame its stream takes in part is whole on the wire when its send returns, the rest
@@ -11400,6 +11486,30 @@ mod tests {
             link.peer_gone();
             assert_eq!(link.pipe().shutdowns.get(), 0, "no send waits");
             assert_eq!(send_lent(&link, b"close", None), LinkSendOutcome::Sent);
+        }
+
+        /// A frame its stream takes nothing of on a link whose peer was told gone before the send
+        /// waited is answered the writer gone, as one told so inside its wait is: nothing makes room
+        /// for it again. The link's next frame, its Close, is still handed to the stream. CONTROL:
+        /// the send waited for nothing, and the same send on a link told a wait of nothing whose peer
+        /// is there answers no room. Turned red by a send that answers no room for a peer told gone.
+        #[test]
+        fn a_send_that_finds_no_room_once_its_peer_was_told_gone_is_answered_the_writer_gone() {
+            for (gone, cause) in [
+                (true, LinkDropCause::WriterGone),
+                (false, LinkDropCause::NoRoom),
+            ] {
+                let link = shaped(if gone { WAIT_US } else { 0 });
+                if gone {
+                    link.peer_gone();
+                }
+                assert_eq!(
+                    send_lent(&link, b"first", Some(0)),
+                    LinkSendOutcome::Dropped(cause)
+                );
+                assert_eq!(*link.pipe().room_waits.borrow(), [0], "CONTROL");
+                assert_eq!(send_lent(&link, b"close", None), LinkSendOutcome::Sent);
+            }
         }
 
         /// A failure of the stream ends the link with the stream's own cause. Turned red by a write

@@ -97,6 +97,9 @@ conditions still open, the fewest tokens among equals, until none answers one.
 * BOARD: a package that is only a board's image: a `staticlib` alone, whose target in
   `deploy/crate_layers.toml` is not the host's. Its build takes the target and the values its board
   hands it, so no clippy of the host compiles it, whatever the change; its own lane builds it.
+* APART: a package cargo builds on no host as it stands (`unbuilt`): one of a workspace it reads only with wz laid out under
+  it, or a library without `std` that is a linked file alone and whose workspace unwinds. A form of one is red whatever the
+  change, and says nothing of it; the program that lays it out, or gives it its profile, builds it.
 
 A combination no build can have is asked of none: predicates that exclude each other, or that a
 feature of the package implies away.
@@ -119,7 +122,7 @@ the forms up to the cut, with the name of each form past it, and `--after N` tho
 prints them as the units of bx.toml's `[checks.land-forms]`, one JSON line a form, each run by
 `shape_runner.py` (the runner of `[checks.preflight]`).
 
-No form is compiled on a landing's way. Every form a landing asked for is compiled after it, with every other
+No form is compiled on a landing's way but the plain builds of what it changed (`land_compiles.py`). Every form a landing asked for is compiled after it, with every other
 form of main (`postsubmit_forms.py`), which names the landings since one that does not compile last did. While an item waits, the first `LAND_FIRST` forms of the queue's tip are compiled
 beside the queue (`queue_forms.py`, `judged_span`), and a red there is told and holds nothing. Both are compile
 checks, not a run of a lane.
@@ -213,6 +216,8 @@ WIDE_SHARE = 0.9
 VALUE_READERS = {"freertos-sys": ("WZ_FREERTOS_CONFIG",), "wz-runtime-zephyr": ("WZ_TICKS_PER_SEC",)}
 #: The table that states the target of each image (`[[form]]`, `target`).
 LAYERS = "deploy/crate_layers.toml"
+#: The attribute of a crate that is without `std` in every build of it.
+NO_STD = re.compile(r"(?m)^\s*#!\[\s*no_std\s*\]")
 #: The set of checks a form is a unit of (bx.toml).
 LAND_SET = "land-forms"
 #: The prefix of a form's unit id: in the set's plan and as a row of deploy/red-lanes.json.
@@ -311,7 +316,8 @@ class Form:
     def ask(self) -> lane_graph.Ask:
         """What its build asks of its package."""
         if self.plain:
-            return lane_graph.Ask(frozenset(self.features), self.default, frozenset({"lib", "bins"}), False)
+            tests = "test" in self.words
+            return lane_graph.Ask(frozenset(self.features), self.default, frozenset({"lib"} if tests else {"lib", "bins"}), tests)
         targets = (None, True) if self.tests else (frozenset({"lib"}), False)
         return lane_graph.Ask(frozenset(self.features), self.default, *targets)
 
@@ -742,9 +748,10 @@ class Sources:
                                for m in TRAIT.finditer(self.tree.text(p) or "")}
         return self._traits[d]
 
-    def placed(self, d: str) -> list[tuple[str, bool, tuple[tuple, ...]]]:
+    def placed(self, d: str, besides: bool = True) -> list[tuple[str, bool, tuple[tuple, ...]]]:
         """(source, whether a target beside the library loads it, the predicates its modules are
-        under) of every source a target of the package in d loads."""
+        under) of every source a target of the package in d loads; without `besides` the targets beside
+        the library are not read."""
         out: list[tuple[str, bool, tuple[tuple, ...]]] = []
         prefix = f"{d}/" if d else ""
         lib = f"{prefix}src/lib.rs"
@@ -752,9 +759,11 @@ class Sources:
         roots |= {p for p in self.tree.under(d) if p in (lib, f"{prefix}src/main.rs")
                   or re.fullmatch(re.escape(prefix) + r"src/bin/(?:[^/]+\.rs|[^/]+/main\.rs)", p)}
         for root in sorted(roots):
+            beside = root != lib and not (lib not in roots and "/src/" in root)
+            if beside and not besides:
+                continue
             files, _ = surface.walk(PurePosixPath(root), lambda p: self.source(str(p)),  # type: ignore[arg-type]
                                     lambda p: self.has(str(p)))
-            beside = root != lib and not (lib not in roots and "/src/" in root)
             out += [(str(src.path), beside, ctx) for src, ctx in files]
         return out
 
@@ -1270,8 +1279,8 @@ def word_of(links: str) -> str:
     return f"DEP_{links.upper().replace('-', '_')}_"
 
 
-#: A source a build script takes in as text.
-INCLUDED = re.compile(r'\binclude!\(\s*"([^"]+)"\s*\)')
+#: A file a build script takes in when it is compiled.
+INCLUDED = re.compile(r'\binclude(?:_str|_bytes)?!\(\s*"([^"]+)"\s*\)')
 
 
 class Programs(NamedTuple):
@@ -1364,7 +1373,7 @@ class Scripts:
             for name in INCLUDED.findall(src.text):
                 path = posixpath.normpath(posixpath.join(posixpath.dirname(str(src.path)), name))
                 if self.sources.has(path):
-                    texts[path] = self.sources.source(path).text
+                    texts[path] = self.sources.tree.text(path) or ""
         for path, text in texts.items():
             (home / path).parent.mkdir(parents=True, exist_ok=True)
             (home / path).write_text(text, encoding="utf-8")
@@ -1693,8 +1702,8 @@ class Report:
     unread: dict[str, str]
     unplaced: list[str]
     tried: int
-    #: a changed package no form of the host compiles, by its directory, and the target of its image
-    boards: dict[str, str] = field(default_factory=dict)
+    #: a changed package no form of the host compiles, by its directory, and what is said of it
+    boards: dict[str, tuple[str, str]] = field(default_factory=dict)
     #: how many of the forms, the first by rank, are those taken for the lines the change touches, and how many right after
     #: them those that may hold what is UNKNOWN
     led: int = 0
@@ -1752,8 +1761,7 @@ class Report:
         if self.wide:
             out.append(f"# WIDE {self.wide} form(s) are asked for ahead of the rest since each may answer what is UNKNOWN")
         out += [f"# UNPLACED {p}: no target's modules load it" for p in self.unplaced]
-        out += [f"# BOARD {d}: an image of {target} alone, which its board's build compiles"
-                for d, target in sorted(self.boards.items())]
+        out += [f"# {said[0]} {d}: {said[1]}" for d, said in sorted(self.boards.items())]
         return out
 
 
@@ -2012,6 +2020,26 @@ def board_images(tip, host: str) -> dict[str, str]:
     return out
 
 
+def unbuilt(tip, spaces: Mapping[str, lane_graph.Workspace], host: str) -> dict[str, tuple[str, str]]:
+    """The packages of `spaces` that no form is asked of, by directory, each with the word it is told under and why: a
+    board's image (`board_images`), one of a workspace cargo reads only once wz is laid out under it, and a library
+    without `std` that is a linked file alone, where the workspace's own profile unwinds, which a stable compiler refuses."""
+    out = {d: ("BOARD", f"an image of {target} alone, which its board's build compiles") for d, target in board_images(tip, host).items()}
+    homes = {posixpath.dirname(p): "" for p in tip.entries if posixpath.basename(p) == "Cargo.toml"}
+    for root, space in spaces.items():
+        text = tip.text(posixpath.join(root, "Cargo.toml")) or ""
+        members = [d for key in space.members for d in space.packages[key].dirs]
+        if lane_graph._wz_laid_out(root, {**homes, root: text}, tip.gitlinks()) is not None:
+            out.update((d, ("APART", "cargo reads its workspace only with wz laid out under it")) for d in members)
+            continue
+        linked = [(d, lib) for d in members if d not in out and "crate-type" in (of := tip.text(posixpath.join(d, "Cargo.toml")) or "")
+                  and set((lib := lane_graph.read_toml(of).get("lib") or {}).get("crate-type") or ("lib",)) <= {"cdylib", "staticlib"}]
+        bare = [d for d, lib in linked if NO_STD.search(tip.text(posixpath.join(d, lib.get("path", "src/lib.rs"))) or "")]
+        if bare and ((lane_graph.read_toml(text).get("profile") or {}).get("dev") or {}).get("panic") != "abort":
+            out.update((d, ("APART", "a library without `std` whose workspace unwinds, which no stable build is")) for d in bare)
+    return out
+
+
 def linted(tree, spaces) -> frozenset[str]:
     """The workspaces of which a lane lints a package: those the clippy calls of the scripts build in. A form of
     another is asked to compile and no more, since its lint is no lane's word and the code is held to none. Every
@@ -2112,7 +2140,7 @@ def every_form(tree) -> list[Form]:
     """Every form of the tree: `forms_of` each package the host builds, once a command."""
     spaces = lane_graph.workspaces(tree)
     host = next(x[6:] for x in rustc("-vV").splitlines() if x.startswith("host: "))
-    images = board_images(tree, host)
+    images = unbuilt(tree, spaces, host)
     listed = row_table.legs(row_table.parse(tree.text(row_table.LEGS_TABLE) or ""))
     lints = linted(tree, spaces)
     out: dict[str, Form] = {}
@@ -2155,6 +2183,7 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
             if p.member and len(p.dirs) == 1 and (switched := moved_features(tip, base, p.dirs[0])):
                 named.setdefault(root, {})[key] = switched
                 at.setdefault(root, set()).add(key)
+    owners = lane_graph.owners_in(spaces)
     for path, change in sorted(changed.items()):
         shift = Moved()
         said = cfg_features(sources.source(path), change.new) if path in tip.entries else set()
@@ -2163,7 +2192,7 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
         if before is not None and before.has(path) and path in tip.entries:
             shift = moved_places(before.source(path), sources.source(path), change)
             shifts[path] = shift
-        for root, key in lane_graph.owners(spaces, path):
+        for root, key in owners(path):
             if not spaces[root].packages[key].member:
                 beyond_root.setdefault(root, set()).add(key)
                 continue
@@ -2212,7 +2241,7 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
     with tempfile.TemporaryDirectory(prefix="wz-leg-forms-") as work:
         host = next(x[6:] for x in rustc("-vV").splitlines() if x.startswith("host: "))
         scripts = Scripts(tip, sources, Path(work), frozenset(rustc("--print", "cfg").split("\n")) - {""}, host)
-        images = board_images(tip, host)
+        images = unbuilt(tip, spaces, host)
         lints = linted(tip, spaces)
         # A package of another workspace that builds a changed one by its path is asked for its uses of what
         # the change took or moved, and for nothing else: no line of its own changed.
@@ -2330,14 +2359,15 @@ def users(tip, changed: dict[str, Change], listed: Iterable[row_table.Leg]) -> U
     spaces, sources = lane_graph.workspaces(tip), Sources(tip)
     under: dict[tuple[str, str], dict[frozenset[tuple], str]] = {}
     homes: dict[tuple[str, str], list[str]] = {}
+    owners = lane_graph.owners_in(spaces)
     for path in sorted(p for p in changed if p in tip.entries):
-        for root, key in lane_graph.owners(spaces, path):
+        for root, key in owners(path):
             if spaces[root].packages[key].member and len(spaces[root].packages[key].dirs) == 1:
                 homes.setdefault((root, key), []).append(path)
     for (root, key), paths in homes.items():
         # What a target beside the library loads, no other package builds.
-        for path, beside, ctx in sources.placed(spaces[root].packages[key].dirs[0]):
-            if beside or path not in paths:
+        for path, _, ctx in sources.placed(spaces[root].packages[key].dirs[0], besides=False):
+            if path not in paths:
                 continue
             src = sources.source(path)
             starts = [0] + [m.end() for m in re.finditer("\n", src.masked)]
@@ -2421,6 +2451,34 @@ def of_files(root: Path, paths: list[str]) -> tuple[GitTree, None, dict[str, Cha
             raise ValueError(f"{path} is no Rust source of HEAD, named from the root of the repository")
         out[path] = Change(frozenset(), frozenset(range(1, text.count("\n") + 2)))
     return tip, None, out
+
+
+def tests_of(leg: row_table.Leg) -> str:
+    """The `cargo test` of the build a leg is of, every test of the package."""
+    form = Form("crates", "", leg.package, leg.tokens)
+    env = f"env {' '.join(form.env)} " if form.env else ""
+    words = (["test", "--manifest-path", "crates/Cargo.toml", "-p", form.package] + ([] if form.default else ["--no-default-features"])
+             + (["--features", ",".join(form.features)] if form.features else []))
+    return f"bx -- {env}cargo {' '.join(words)}"
+
+
+def command_of(tree, unit: str) -> list[str]:
+    """What a unit judged after a landing, named by a digest, builds: the command of a form, or of a build of legs its command and
+    the filter of each leg; none for a name the tree has no such unit of."""
+    set_of, _, name = unit.partition(":")
+    listed = row_table.legs(row_table.parse(tree.text(row_table.LEGS_TABLE) or ""))
+    if set_of != FORM_UNIT:
+        of = row_table.legs_by_part(listed).get(name, [])
+        return [tests_of(of[0]), *(f"  {leg.name}: {leg.filter or 'every test'}" for leg in of)] if of else []
+    spaces = lane_graph.workspaces(tree)
+    lints = linted(tree, spaces)
+    package = name.rpartition(".")[0]
+    for root, space in sorted(spaces.items()):
+        keys = {k for k, p in space.packages.items() if p.member and p.name == package}
+        for form in (*forms_of(tree, spaces, root, keys, listed, root in lints)[2], *shipped_forms(tree, root, space)):
+            if form.unit_id() == unit:
+                return [form.command()]
+    return []
 
 
 def main(root: Path, span: str | None, paths: list[str], first: int | None = None, after: int | None = None,
@@ -2898,6 +2956,18 @@ def selftest() -> None:
         # Red if the forms of the tier, or a landing's, are held to a lint no lane asks for, or spared one.
         assert {(f.root, f.verb) for f in some} == {(r, "clippy" if r in lints else "check") for r in homes}, some
     assert ("x",) in {f.tokens for f in every_form(built)}
+    # Red if a unit named by a digest is not told by the command it builds, or a name the tree has no unit of by some command.
+    for form in every_form(built):
+        assert command_of(built, form.unit_id()) == [form.command()], form
+    rows = ["pe|hook|-default,@env:WZ_A=1,x|t::|", "pe|lane|@env:WZ_A=1,-default,x||", "pe|hook|x|t::|"]
+    legs_tree = MemoryTree({**trees, row_table.LEGS_TABLE: row_table.legs_text(rows)})
+    names = list(row_table.legs_by_part(row_table.legs(row_table.parse(row_table.legs_text(rows)))))
+    told = [command_of(legs_tree, f"C1bnl:{name}") for name in names]
+    of_pe, with_x = ["test", "--manifest-path", "crates/Cargo.toml", "-p", "pe"], ["--features", "x"]
+    assert [t[0].split() for t in told] == [["bx", "--", "env", "WZ_A=1", "cargo", *of_pe, "--no-default-features", *with_x],
+                                            ["bx", "--", "cargo", *of_pe, *with_x]], told
+    assert [line.rpartition(": ")[2] for line in told[0][1:]] == ["every test", "t::"], told
+    assert not any(command_of(legs_tree, gone) for gone in ("C1bnl:pe.000000000000", "form:pe.00000000", "form:gone.00000000", "C0"))
     # Red if a tree whose lints were not read asks less than a lane does.
     unlinted = MemoryTree(trees)
     assert linted(unlinted, lane_graph.workspaces(unlinted)) == set(homes)
@@ -3297,6 +3367,10 @@ def selftest() -> None:
                                         '    if std::fs::read_to_string(at).unwrap().contains("tool") {\n'
                                         '        println!("cargo:rustc-cfg=made");\n    }\n}\n')
     assert (left_open, unread_as) == ([], {}), (left_open, unread_as)
+    # Nor is a file it takes in as text, on which its compile fails alone.
+    left_open, unread_as, _ = of_script('const SAID: &str = include_str!("src/lib.rs");\n\nfn main() {\n'
+                                        '    if SAID.contains("plain") {\n        println!("cargo:rustc-cfg=made");\n    }\n}\n')
+    assert (left_open, unread_as) == ([], {}), (left_open, unread_as)
     for word in ("rustc-cfg=late", "waits=1", ":metadata=waits=1"):
         hidden = marked + f'#[cfg(not({SCRIPT_ALONE}))]\nfn late() {{\n    println!("cargo:{word}");\n}}\n'
         left_open, unread_as, _ = of_script(hidden)
@@ -3428,6 +3502,28 @@ def selftest() -> None:
     report = forms(MemoryTree({**FIXTURE, **program}), before,
                    {"deploy/f/rust/src/main.rs": Change(frozenset(), frozenset({1}))}, legs)
     assert taken(report) == [] and report.boards and not report.unplaced, report.lines()
+
+    # What cargo builds on no host as it stands is asked of no form, by a change or by a turn of every form, and is said; the
+    # same crate one step nearer to what a host builds is. Red if a form of either is asked for: it fails whatever the
+    # change, as those of the pinning repository's example and of the sanitizer's probe did (2026-12-26).
+    alone = {"p/Cargo.lock": 'version = 3\n\n[[package]]\nname = "p"\nversion = "0.1.0"\n', "p/src/lib.rs": "#![no_std]\npub fn a() {}\n",
+             "p/Cargo.toml": '[package]\nname = "p"\nversion = "0.1.0"\n\n[lib]\ncrate-type = ["cdylib"]\n\n[workspace]\n'}
+    laid = {"q/Cargo.toml": '[workspace]\nmembers = ["l"]\nexclude = ["wz"]\n', "q/l/src/lib.rs": "pub fn a() {}\n",
+            "q/Cargo.lock": alone["p/Cargo.lock"].replace('"p"', '"q"'), "q/l/Cargo.toml": '[package]\nname = "q"\nversion = "0.1.0"\n'}
+    probe = alone["p/Cargo.toml"]
+    for files, home, other, said in (
+            (alone, "p", {}, True), (alone, "p", {"p/src/lib.rs": '#![cfg_attr(panic = "abort", no_std)]\npub fn a() {}\n'}, False),
+            (alone, "p", {"p/src/lib.rs": "//! #![no_std]\npub fn a() {}\n"}, False),
+            (alone, "p", {"p/Cargo.toml": probe.replace('["cdylib"]', '["cdylib", "rlib"]')}, False),
+            (alone, "p", {"p/Cargo.toml": probe.replace('crate-type = ["cdylib"]', "")}, False),
+            (alone, "p", {"p/Cargo.toml": probe + '\n[profile.dev]\npanic = "abort"\n'}, False),
+            (laid, "q/l", {}, True), (laid, "q/l", {"q/Cargo.toml": '[workspace]\nmembers = ["l"]\n'}, False)):
+        tree, at_line = MemoryTree({**FIXTURE, row_table.LEGS_TABLE: legs, **files, **other}), f"{home}/src/lib.rs"
+        report = forms(tree, before, {at_line: Change(frozenset(), frozenset({2 if home == "p" else 1}))}, legs)
+        assert (taken(report) == []) == said == any(x.startswith(f"# APART {home}: ") for x in report.lines()), (home, other, report.lines())
+        assert not report.unplaced and said != any(f.package == home[0] for f in every_form(tree)), (home, other, report.lines())
+    held_apart = {d for d, (word, _) in unbuilt(ours, lane_graph.workspaces(ours), host).items() if word == "APART"}
+    assert held_apart == {"crates/wz-msvc-asan-probe", "examples/pinned-library/library"}, held_apart
 
     # The same of commits: the range starts where the tip left the base, so what the base gained
     # since is no change of the tip's; and a file's own lines, with no use of its items.

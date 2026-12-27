@@ -91,6 +91,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -857,6 +858,56 @@ def selftest() -> int:
         "   Compiling a v0.1.0",
     ))
     assert parse_executables(report) == ["/t/deps/a-1"], parse_executables(report)
+    cases += 1
+
+    # A lane asks the machine for the nightly and its components, and installs neither
+    # (`toolchain` of scripts/lib/verify-units.sh). Red if one that lacks something goes on, says it
+    # without its name, or is taken for a pass; or if rustup is asked for anything but the list.
+    def asked(installed: str | None, *components: str) -> tuple[int, str, str]:
+        with tempfile.TemporaryDirectory() as held:
+            tools, calls = Path(held), Path(held) / "calls"
+            answer = "exit 1" if installed is None else f"printf '%s\\n' {installed}"
+            for name, body in (("cargo", ""), ("rustc", "echo 'host: x-y-z'"),
+                               ("rustup", f'echo "$*" >>"{calls}"\n{answer}')):
+                (tools / name).write_text(f"#!/usr/bin/env bash\n{body}\n", encoding="utf-8")
+                (tools / name).chmod(0o755)
+            run = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c",
+                 'plan_py=none; source "$1/scripts/lib/verify-units.sh"; shift; toolchain "$@"; echo "host=$host"',
+                 "lane", str(ROOT), *components],
+                cwd=ROOT, capture_output=True, text=True, env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"})
+            return run.returncode, run.stdout + run.stderr, calls.read_text(encoding="utf-8")
+
+    held = "llvm-tools-x-y-z rust-src rust-std-x-y-z"
+    status, said, calls = asked(held, "llvm-tools", "rust-src")
+    assert (status, said) == (0, "host=x-y-z\n"), (status, said)
+    status, said, more = asked(held, "llvm-tools", "miri", "rust")
+    assert status == 2 and "NOT MEASURED" in said and said.endswith("lacks: miri rust\n"), (status, said)
+    status, said, none = asked(None, "rust-src")
+    assert status == 2 and "NOT MEASURED -- this machine has no toolchain nightly-" in said, (status, said)
+    asks = (calls + more + none).splitlines()
+    assert len(asks) == 3 and all(re.fullmatch(r"component list --toolchain nightly-[0-9-]+ --installed", a)
+                                  for a in asks), asks
+    cases += 4
+
+    # What puts them there names every component a lane asks for: the fleet's tool, for each lane that
+    # asks, and the hosted jobs' steps. Red if a lane comes to need one that no machine is given.
+    table = re.search(r"(?ms)^\[platform\.linux\.tools\.rust-nightly\]\n(.*?)^\[",
+                      (ROOT / "bx.toml").read_text(encoding="utf-8"))
+    assert table is not None, "bx.toml declares no rust-nightly for linux"
+    given = re.search(r'^install = ".* --component ([^"]*)"$', table.group(1), re.MULTILINE)
+    assert given is not None, table.group(1)
+    hosted = (ROOT / ".github" / "workflows" / "nightly.yml").read_text(encoding="utf-8")
+    stepped = set(re.findall(r'toolchain install "\$channel" --profile minimal ((?:--component [\w-]+ )+)', hosted))
+    for script in ("verify.sh", "verify-coverage.sh", "verify-miri.sh"):
+        needs = re.findall(r"^ +toolchain ([\w -]+)$", (ROOT / "scripts" / script).read_text(encoding="utf-8"),
+                           re.MULTILINE)
+        assert len(needs) == 1, f"{script} asks for its toolchain {len(needs)} times"
+        assert set(needs[0].split()) <= set(given.group(1).split()), (script, needs, given.group(1))
+        assert "".join(f"--component {c} " for c in needs[0].split()) in stepped, (script, needs, stepped)
+        assert f'"scripts/{script}"' in table.group(1), f"rust-nightly's needed_by does not name {script}"
+    for lane in ("Vcov", "Vtsan", "Vasan", "Vmiri"):
+        assert f'"--layer {lane}"' in table.group(1), f"rust-nightly's needed_by does not name {lane}"
     cases += 1
 
     print(f"verify_plan selftest: {cases} cases pass")

@@ -19,7 +19,7 @@ use serde::Deserialize;
 use crate::names::is_feature_name;
 use crate::selection::{is_item_id, Selection};
 use crate::words::{find, overlap, plain};
-use crate::{AnswerKind, Requirement, Suite, FORMAT_VERSION};
+use crate::{AnswerKind, Aspect, Requirement, Strength, Suite, FORMAT_VERSION};
 
 /// The format names this module reads.
 pub const CONFIGURATIONS_FORMAT: &str = "wz-conformance-configurations";
@@ -88,10 +88,12 @@ pub enum LinkKind {
 
 /// Which end of the link a lower tester component is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum End {
     Dials,
     Accepts,
+    /// It accepts on a link that little of what is not read fills.
+    AcceptsNarrow,
     Group,
 }
 
@@ -137,6 +139,16 @@ pub struct Ask {
     pub words: Vec<String>,
 }
 
+/// What the verdict `fail` of a test case says of the implementation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailSays {
+    /// It breaks a requirement.
+    RequirementBroken,
+    /// It does not follow a recommendation: what the case judges is a requirement of the strength
+    /// `SHOULD`.
+    RecommendationNotFollowed,
+}
+
 /// One test purpose.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -152,6 +164,20 @@ pub struct Purpose {
 }
 
 impl Purpose {
+    /// What the verdict `fail` of its test case says, by the strength of what it asks of
+    /// `suite`. [`check_structure`] refuses a purpose of which it would say either.
+    pub fn fail_says(&self, suite: &Suite) -> FailSays {
+        let of_should = |requirement: &Requirement| {
+            requirement.strength == Strength::Should
+                && self.asks.iter().any(|ask| ask.of == requirement.id)
+        };
+        if suite.all_requirements().any(of_should) {
+            FailSays::RecommendationNotFollowed
+        } else {
+            FailSays::RequirementBroken
+        }
+    }
+
     /// The parts of `requirement`'s text, [`plain`], that the purpose asks, with each quote of it
     /// that names no part of its own.
     pub(crate) fn asked_of(&self, requirement: &Requirement) -> (Vec<Range<usize>>, Vec<String>) {
@@ -570,6 +596,21 @@ pub fn check_structure(suite: &Suite, structure: &Structure) -> Vec<String> {
                     None => out.push(format!("{at}: names {id}, which is no requirement")),
                 }
             }
+            // The form of the messages goes with any procedure; a second procedure is a second
+            // thing a fail could be of.
+            if tp.fail_says(suite) == FailSays::RecommendationNotFollowed {
+                let binding = requirements.iter().filter(|r| {
+                    r.strength == Strength::Must
+                        && r.aspect == Aspect::Procedure
+                        && asked.contains(r.id.as_str())
+                });
+                out.extend(binding.map(|r| {
+                    format!(
+                        "{at}: asks a recommendation and the procedure {}: a fail would not say which",
+                        r.id
+                    )
+                }));
+            }
             if !configuration_ids.contains(tp.configuration.as_str()) {
                 out.push(format!(
                     "{at}: runs in {}, which is no configuration",
@@ -769,6 +810,33 @@ mod tests {
         let found = check_structure(&Suite::committed().unwrap(), &structure);
         refused(&found, "TP-INIT-1: asks nothing of any requirement");
         refused(&found, "version 1, not wz-conformance-purposes version 2");
+    }
+
+    /// The purposes that ask a recommendation, whose fail says no more than that it is not followed.
+    /// Turned red by a purpose of a `SHOULD` read as one of a `MUST`, or the reverse.
+    #[test]
+    fn a_fail_of_a_purpose_of_a_recommendation_says_that_alone() {
+        let suite = Suite::committed().unwrap();
+        let structure = Structure::committed().unwrap();
+        let recommended = structure
+            .all_purposes()
+            .filter(|purpose| purpose.fail_says(&suite) == FailSays::RecommendationNotFollowed);
+        let recommended: Vec<&str> = recommended.map(|purpose| purpose.id.as_str()).collect();
+        assert_eq!(recommended, ["TP-KA-1", "TP-INT-7"]);
+    }
+
+    /// Turned red by a purpose let to ask a recommendation beside a procedure that binds.
+    #[test]
+    fn a_purpose_of_a_recommendation_asks_no_procedure_that_binds() {
+        let p = edit(
+            transport(),
+            "{ of = \"B-KA-1\", words = [\"KeepAlive: the header byte alone\"] }",
+            "{ of = \"B-LEASE-1\", words = [\"A node ... closes it.\"] }",
+        );
+        refused(
+            &violations(CONFIGURATIONS, &p, ASP, TMP),
+            "TP-KA-1: asks a recommendation and the procedure B-LEASE-1",
+        );
     }
 
     #[test]

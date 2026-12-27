@@ -64,6 +64,11 @@ const _: () = assert!(
     "consolidation-numbering is retired: a get's consolidation is written as the protocol numbers it in every build"
 );
 
+const _: () = assert!(
+    option_env!("WZ_POLICY_HELD_REPLIES_AT_DEADLINE").is_none(),
+    "held-replies-at-deadline is retired: a get its deadline ends hands the replies it held, then ends, in every build"
+);
+
 /// What `WZ_POLICY_DOMAINS` states: whether an allowance the build does not state keeps
 /// only the build default, else whether the target has no operating system or nothing in
 /// the build selects a policy after it (no `policy-selection`); `None` for a word
@@ -264,7 +269,9 @@ impl Default for SendWithoutLink {
 /// is redone, and a jump after that is accepted. `always` treats every forward jump on the
 /// reliable channel as a lost link. The frame that showed the jump is dropped, and the
 /// supervisor of a reconnecting session opens the session again and redoes the declaration
-/// sync. A frame that does not advance the number is dropped as before, and the best-effort
+/// sync. One number left out before a fragment that carries nothing is no loss under any
+/// value: a sender that dropped the rest of a message for want of room tells its peer so. A
+/// frame that does not advance the number is dropped as before, and the best-effort
 /// channels are not affected. Only the tokio engine reconnects, so another engine ends the
 /// link and leaves it to the application. The tokio and cooperative engines report the end
 /// of the peer's declarations; for any other engine `until-declarations-synced` is
@@ -2044,49 +2051,6 @@ impl Default for DeclareQosExt {
     }
 }
 
-/// `held-replies-at-deadline`: What a get that asked for the latest reply of each key hands
-/// its program when its deadline passes before its last final arrived. `deliver` hands the
-/// replies it held back, then the timeout, as zenoh does. `discard` lets go of them unread
-/// and hands the timeout alone, as zenoh-pico does, so a program hears a held reply only
-/// when every final came. A get ended by its last final hands what it held under either
-/// value, and a get of any other consolidation holds nothing back. The library is built
-/// with one value, which no session or document chooses.
-/// Upstream: Hands a get asked for the latest reply of each key the replies it held back
-/// when its deadline passes before its last final, then the timeout reply
-/// (`zenoh/src/api/session.rs` @ `Timeout on query {}! Send error and close.`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HeldRepliesAtDeadline {
-    /// `deliver`.
-    Deliver,
-    /// `discard`.
-    Discard,
-}
-
-impl HeldRepliesAtDeadline {
-    /// The value as the declaration, the Kconfig and the environment spell it.
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::Deliver => "deliver",
-            Self::Discard => "discard",
-        }
-    }
-
-    const CHOICES: [&str; 2] = ["deliver", "discard"];
-    const ALL: [Self; 2] = [Self::Deliver, Self::Discard];
-
-    const fn stated() -> Option<Self> {
-        let stated = option_env!("WZ_POLICY_HELD_REPLIES_AT_DEADLINE");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Discard)
-    }
-}
-
-impl Default for HeldRepliesAtDeadline {
-    /// The build default; a machine reads the value of the snapshot it is handed instead.
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
 /// `consolidation-tie`: Which of two replies of one key a get that consolidates keeps when
 /// neither is newer. `first` reads a reply's time alone, an unstamped reply's as zero, and
 /// keeps the reply it holds unless the new one's time is later, as zenoh-pico does: of
@@ -3244,8 +3208,10 @@ impl Default for PeerEndsAsksOnPeers {
 /// a link that sent just after an interval began is silent for up to two intervals; that
 /// stays within the peer's lease where the lease holds more than two. after-last-send: one
 /// interval after the link last sent anything, as zenoh does, so the link is never silent
-/// for longer than an interval, whatever the lease's division. A build without the
-/// keep-alive-after-send capability has only tick.
+/// for longer than an interval, whatever the lease's division. A blocking send waits for a
+/// full link within what the lease leaves past that silence, and at least one interval:
+/// where the pace alone uses the lease up, a wait of nothing would keep no lease and only
+/// fail the send. A build without the keep-alive-after-send capability has only tick.
 /// Upstream: zenoh's link writer restarts its keep-alive at each batch it writes and sends
 /// a KeepAlive when it runs out (`io/zenoh-transport/src/unicast/universal/link.rs` @
 /// `keep_alive_tracker.reset();`), so the line is never silent for longer than an interval.
@@ -3403,8 +3369,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("tls-empty-roots-refused", Original::Zenoh, "off"),
     ("declare-qos-ext", Original::ZenohC, "stamped"),
     ("declare-qos-ext", Original::Zenoh, "stamped"),
-    ("held-replies-at-deadline", Original::ZenohC, "deliver"),
-    ("held-replies-at-deadline", Original::Zenoh, "deliver"),
     ("consolidation-tie", Original::ZenohC, "last"),
     ("consolidation-tie", Original::Zenoh, "last"),
     ("redeclared-key-announce", Original::ZenohC, "once"),
@@ -3910,11 +3874,6 @@ pub struct SessionPolicy {
     /// it is not the default (`commons/zenoh-codec/src/network/declare.rs` @
     /// `if ext_qos != &declare::ext::QoSType::DEFAULT {`).
     declare_qos_ext: DeclareQosExtBound,
-    /// `held-replies-at-deadline`. Upstream: Hands a get asked for the latest reply of each
-    /// key the replies it held back when its deadline passes before its last final, then
-    /// the timeout reply (`zenoh/src/api/session.rs` @
-    /// `Timeout on query {}! Send error and close.`).
-    held_replies_at_deadline: HeldRepliesAtDeadlineBound,
     /// `consolidation-tie`. Upstream: Orders the replies of one key by their timestamps,
     /// time and then the source of the stamp, an unstamped reply below every stamped one,
     /// and keeps a reply at least as recent as the one it holds, so of two replies that tie
@@ -4174,7 +4133,6 @@ impl SessionPolicy {
             tls_material_at_link: Bound::build_default(),
             tls_empty_roots_refused: Bound::build_default(),
             declare_qos_ext: Bound::build_default(),
-            held_replies_at_deadline: Bound::build_default(),
             consolidation_tie: Bound::build_default(),
             keyexpr_canonical_only: Bound::build_default(),
             router_declared_key: Bound::build_default(),
@@ -4262,7 +4220,6 @@ impl SessionPolicy {
             tls_material_at_link: Bound::inside(TlsMaterialAtLink::of_original(original)),
             tls_empty_roots_refused: Bound::inside(TlsEmptyRootsRefused::of_original(original)),
             declare_qos_ext: Bound::inside(DeclareQosExt::of_original(original)),
-            held_replies_at_deadline: Bound::inside(HeldRepliesAtDeadline::of_original(original)),
             consolidation_tie: Bound::inside(ConsolidationTie::of_original(original)),
             redeclared_key_announce: Bound::inside(RedeclaredKeyAnnounce::of_original(original)),
             reply_err_key: Bound::inside(ReplyErrKey::of_original(original)),
@@ -4408,11 +4365,6 @@ impl SessionPolicy {
             TlsEmptyRootsRefused::STATED,
         )?;
         pick.select(self, Self::select_declare_qos_ext, DeclareQosExt::STATED)?;
-        pick.select(
-            self,
-            Self::select_held_replies_at_deadline,
-            HeldRepliesAtDeadline::STATED,
-        )?;
         pick.select(
             self,
             Self::select_consolidation_tie,
@@ -5711,20 +5663,6 @@ impl SessionPolicy {
         value: DeclareQosExt,
     ) -> Result<(), OutsideDomain<DeclareQosExt>> {
         self.declare_qos_ext = Bound::select(value)?;
-        Ok(())
-    }
-
-    /// `held-replies-at-deadline` as this snapshot holds it.
-    pub const fn held_replies_at_deadline(&self) -> HeldRepliesAtDeadline {
-        self.held_replies_at_deadline.get()
-    }
-
-    /// Selects `held-replies-at-deadline`, when the build's domain holds `value`.
-    pub fn select_held_replies_at_deadline(
-        &mut self,
-        value: HeldRepliesAtDeadline,
-    ) -> Result<(), OutsideDomain<HeldRepliesAtDeadline>> {
-        self.held_replies_at_deadline = Bound::select(value)?;
         Ok(())
     }
 
@@ -16063,123 +16001,6 @@ impl PolicyField for DeclareQosExt {
     }
 }
 
-/// How `held-replies-at-deadline` is held: in no byte when its domain is one value.
-type HeldRepliesAtDeadlineBound = Bound<HeldRepliesAtDeadline, { HeldRepliesAtDeadline::HELD }>;
-
-impl PolicyValue for HeldRepliesAtDeadline {
-    const POLICY: &'static str = "held-replies-at-deadline";
-    const ALL: &'static [Self] = &[Self::Deliver, Self::Discard];
-    const IDS: &'static [&'static str] = &["deliver", "discard"];
-    const NAMES: &'static str = "held-replies-at-deadline\x07deliver\x07discard";
-    const DOMAIN: Domain<Self> = Domain::from_stated(
-        &[
-            option_env!("WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DELIVER"),
-            option_env!("WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DISCARD"),
-        ],
-        Self::DEFAULT as usize,
-        BUILD_DEFAULTS_ONLY,
-    )
-    .keeping(
-        option_env!("WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DELIVER"),
-        Self::Deliver as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-c"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DELIVER"),
-        Self::Deliver as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh"),
-    );
-    const DEFAULT: Self = match Self::stated() {
-        Some(_) if !Self::STATED => Self::unstated(),
-        Some(value) => value,
-        None => Self::Discard,
-    };
-    const SCOPE: Scope = Scope::Runtime;
-    const BINDING: Binding = Binding::Build;
-    const MUTABILITY: Mutability = Mutability::Fixed;
-    const WIRE: Wire = Wire::None;
-    const BOUNDARY: Option<&'static str> = None;
-
-    fn index(self) -> usize {
-        self as usize
-    }
-}
-
-impl HeldRepliesAtDeadline {
-    /// Whether the build's environment states `held-replies-at-deadline` (`WZ_POLICY_HELD_REPLIES_AT_DEADLINE`), which
-    /// then holds over every original's own value.
-    pub const STATED: bool = option_env!("WZ_POLICY_HELD_REPLIES_AT_DEADLINE").is_some();
-
-    /// The value a session of an ABI that stands in for `original` opens at: what the
-    /// build's environment states, else that original's own where the build's domain
-    /// holds it, else the build default.
-    pub const fn of_original(original: Original) -> Self {
-        let own = match original {
-            Original::ZenohC => Self::Deliver,
-            Original::Zenoh => Self::Deliver,
-            _ => Self::DEFAULT,
-        };
-        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
-            own
-        } else {
-            Self::DEFAULT
-        }
-    }
-
-    /// Whether the build's environment states the allowance of `original`'s own value, which
-    /// then decides alone whether the domain holds it.
-    pub const fn own_allowance_stated(original: Original) -> bool {
-        let stated = match original {
-            Original::ZenohC => option_env!("WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DELIVER"),
-            Original::Zenoh => option_env!("WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DELIVER"),
-            _ => None,
-        };
-        stated.is_some()
-    }
-
-    /// The value the build runs where its environment states no value of the policy: the own
-    /// value of the original whose ABI it serves alone (`SERVED_ALONE`), where it states
-    /// nothing of that value's allowance, as a policy only the build decides is built at one
-    /// value; else the declared default.
-    const fn unstated() -> Self {
-        let Some(original) = SERVED_ALONE else {
-            return Self::Discard;
-        };
-        let own = match original {
-            Original::ZenohC => Self::Deliver,
-            Original::Zenoh => Self::Deliver,
-            _ => Self::Discard,
-        };
-        if Self::own_allowance_stated(original) {
-            Self::Discard
-        } else {
-            own
-        }
-    }
-}
-
-const _: () = assert!(
-    HeldRepliesAtDeadline::stated().is_some(),
-    "a WZ_POLICY_* value is not one of its policy's choices"
-);
-
-const _: () = assert!(
-    default_is_allowed::<HeldRepliesAtDeadline>(HeldRepliesAtDeadline::DEFAULT as usize),
-    "the default of held-replies-at-deadline is outside its WZ_POLICY_*_ALLOWS_*"
-);
-
-impl PolicyField for HeldRepliesAtDeadline {
-    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::HeldRepliesAtDeadline);
-
-    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
-        policy.select_held_replies_at_deadline(value)
-    }
-
-    fn held_in(policy: &SessionPolicy) -> Self {
-        policy.held_replies_at_deadline.get()
-    }
-}
-
 /// How `consolidation-tie` is held: in no byte when its domain is one value.
 type ConsolidationTieBound = Bound<ConsolidationTie, { ConsolidationTie::HELD }>;
 
@@ -19155,7 +18976,6 @@ pub enum SnapshotField {
     #[cfg(feature = "carries-tls-empty-roots-refused")]
     TlsEmptyRootsRefused,
     DeclareQosExt,
-    HeldRepliesAtDeadline,
     ConsolidationTie,
     KeyexprCanonicalOnly,
     RouterDeclaredKey,
@@ -19348,7 +19168,6 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     #[cfg(feature = "carries-tls-empty-roots-refused")]
     field_held!(TlsEmptyRootsRefused, tls_empty_roots_refused),
     field_held!(DeclareQosExt, declare_qos_ext),
-    field_held!(HeldRepliesAtDeadline, held_replies_at_deadline),
     field_held!(ConsolidationTie, consolidation_tie),
     field_held!(KeyexprCanonicalOnly, keyexpr_canonical_only),
     field_held!(RouterDeclaredKey, router_declared_key),
@@ -19523,7 +19342,6 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     #[cfg(feature = "carries-tls-material-at-link")]
     0b11,
     #[cfg(feature = "carries-tls-empty-roots-refused")]
-    0b11,
     0b11,
     0b11,
     0b11,
@@ -19706,7 +19524,6 @@ const NAME_PARTS: [&str; POLICY_COUNT] = [
     #[cfg(feature = "carries-tls-empty-roots-refused")]
     TlsEmptyRootsRefused::NAMES,
     DeclareQosExt::NAMES,
-    HeldRepliesAtDeadline::NAMES,
     ConsolidationTie::NAMES,
     KeyexprCanonicalOnly::NAMES,
     RouterDeclaredKey::NAMES,
@@ -19759,7 +19576,7 @@ const POLICY_NAME_ENDS: [u16; POLICY_COUNT] = joined_names::ends_of(&NAME_PARTS)
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 68 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 67 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -19896,7 +19713,6 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     #[cfg(feature = "carries-tls-empty-roots-refused")]
     PolicyEntry::of::<TlsEmptyRootsRefused>(),
     PolicyEntry::of::<DeclareQosExt>(),
-    PolicyEntry::of::<HeldRepliesAtDeadline>(),
     PolicyEntry::of::<ConsolidationTie>(),
     PolicyEntry::of::<KeyexprCanonicalOnly>(),
     PolicyEntry::of::<RouterDeclaredKey>(),
@@ -20415,7 +20231,7 @@ pub const DECLARED_PROFILES: [DeclaredProfile; 2] = [PROFILE_STANDARD, PROFILE_E
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 119] = [
+const OWN_ZENOH_PICO: [OwnValue; 118] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -20858,11 +20674,6 @@ const OWN_ZENOH_PICO: [OwnValue; 119] = [
         <DeclareQosExt as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
-        "held-replies-at-deadline",
-        "discard",
-        <HeldRepliesAtDeadline as PolicyValue>::DEFAULT as usize,
-    ),
-    OwnValue::new(
         "consolidation-tie",
         "first",
         <ConsolidationTie as PolicyValue>::DEFAULT as usize,
@@ -21132,7 +20943,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 119] = [
+const OWN_ZENOH_C: [OwnValue; 118] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21573,11 +21384,6 @@ const OWN_ZENOH_C: [OwnValue; 119] = [
         "declare-qos-ext",
         "stamped",
         <DeclareQosExt as PolicyValue>::DEFAULT as usize,
-    ),
-    OwnValue::new(
-        "held-replies-at-deadline",
-        "deliver",
-        <HeldRepliesAtDeadline as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "consolidation-tie",
@@ -21849,7 +21655,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 119] = [
+const OWN_ZENOH: [OwnValue; 118] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -22290,11 +22096,6 @@ const OWN_ZENOH: [OwnValue; 119] = [
         "declare-qos-ext",
         "stamped",
         <DeclareQosExt as PolicyValue>::DEFAULT as usize,
-    ),
-    OwnValue::new(
-        "held-replies-at-deadline",
-        "deliver",
-        <HeldRepliesAtDeadline as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "consolidation-tie",

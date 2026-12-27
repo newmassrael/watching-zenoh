@@ -429,6 +429,21 @@ impl PeerTables<Static> {
         )
     }
 
+    /// [`Self::new_static`] on the heap, made where they lie: their rows are inline at the build's
+    /// capacity, which a test of two peers has no stack for.
+    #[cfg(all(test, feature = "alloc"))]
+    pub(crate) fn boxed_static() -> alloc::boxed::Box<Self> {
+        let layout = core::alloc::Layout::new::<Self>();
+        // SAFETY: the tables are a type of some bytes.
+        let at = unsafe { alloc::alloc::alloc_zeroed(layout) }.cast::<Self>();
+        assert!(!at.is_null(), "the test allocator answers");
+        // SAFETY: the block is this call's alone, of the layout a box of the tables is given back
+        // with, and at its zero bytes every table is empty (`ZeroEmpty`), of the bounds stated next.
+        let mut tables = unsafe { alloc::boxed::Box::from_raw(at) };
+        tables.limit_to(&crate::limits::SessionLimits::BUILD);
+        tables
+    }
+
     /// Empty tables of the static policy, whose rows of the queries answered and query side are
     /// `finals` and `queries`, a reply to the peer's queries held to `reply_bounds`.
     const fn static_with(
@@ -582,10 +597,14 @@ pub const KEEPS_INTEREST_ROWS: bool = cfg!(all(
 pub struct PeerPoolRows<N = usize> {
     /// The peers' keyexpr aliases (`SESSION_MAX_PEER_KEYEXPR_ALIASES`).
     pub aliases: N,
-    /// The peers' declarations of one kind (`SESSION_MAX_REMOTE_DECLS`): the subscribers, the
-    /// queryables and the tokens each this many, and with `alloc` the repeats of the subscribers
-    /// and of the queryables each this many, as a repeat is an id its kind's table holds.
+    /// The rows kept for the peers' declarations of each kind (`SESSION_MAX_REMOTE_DECLS`): the
+    /// subscribers, the queryables and the tokens each this many, in one pool the three share, and
+    /// with `alloc` the repeats of the subscribers and of the queryables each this many, in one
+    /// pool the two share, as a repeat is an id its kind's table holds.
     pub remote_decls: N,
+    /// The rows of each of those two pools beside the kept ones, for whichever peer declares more
+    /// of a kind than was kept for it ([`crate::row_pool::OWN_ROWS`]).
+    pub shared_decls: N,
     /// The peers' subscriber interests (`SESSION_MAX_INBOUND_SUB_INTERESTS`); none in a build
     /// without `interest-future`.
     pub interests: N,
@@ -620,28 +639,47 @@ impl PeerPoolRows {
         }
     }
 
-    /// The bytes the rows of the declarations' pools take in an arena, past their heads: the
-    /// subscribers', the queryables', the tokens' and, with `alloc`, the repeats'. `None` past the
-    /// most rows a pool names, or the address space. No bytes without `peer-row-pools`.
+    /// The rows of the one pool of the peers' subscribers, queryables and tokens: past what a pool
+    /// names where the sum is past it.
+    pub const fn decl_rows(&self) -> usize {
+        self.remote_decls
+            .saturating_mul(3)
+            .saturating_add(self.shared_decls)
+    }
+
+    /// The rows of the one pool of the repeats, as [`Self::decl_rows`].
+    #[cfg(feature = "peer-row-pools")]
+    const fn repeat_rows(&self) -> usize {
+        self.remote_decls
+            .saturating_mul(2)
+            .saturating_add(self.shared_decls)
+    }
+
+    /// The bytes the rows of the declarations' pools take in an arena, past their heads: that of the
+    /// subscribers, the queryables and the tokens and that of the repeats. `None` past the most rows
+    /// a pool names, or the address space. No bytes without `peer-row-pools`.
     pub const fn decl_bytes(&self) -> Option<usize> {
         #[cfg(feature = "peer-row-pools")]
         {
-            let rows = self.remote_decls;
-            #[cfg(feature = "alloc")]
-            let repeats = match RowSpace::<RepeatKind>::row_bytes(rows) {
-                Some(each) => each.checked_mul(2),
-                None => None,
-            };
-            #[cfg(not(feature = "alloc"))]
-            let repeats = Some(0);
             sum_spans(&[
-                RowSpace::<DeclarationKind>::row_bytes(rows),
-                RowSpace::<DeclarationKind>::row_bytes(rows),
-                RowSpace::<DeclarationKind>::row_bytes(rows),
-                repeats,
+                RowSpace::<DeclarationKind>::row_bytes(self.decl_rows()),
+                self.repeat_bytes(),
             ])
         }
         #[cfg(not(feature = "peer-row-pools"))]
+        {
+            Some(0)
+        }
+    }
+
+    /// The bytes the rows of the one pool of the repeats take in an arena, past its head: none
+    /// without `alloc`. `None` as [`Self::decl_bytes`].
+    const fn repeat_bytes(&self) -> Option<usize> {
+        #[cfg(all(feature = "alloc", feature = "peer-row-pools"))]
+        {
+            RowSpace::<RepeatKind>::row_bytes(self.repeat_rows())
+        }
+        #[cfg(not(all(feature = "alloc", feature = "peer-row-pools")))]
         {
             Some(0)
         }
@@ -696,48 +734,38 @@ impl PeerPoolRows {
     }
 
     /// The bytes [`lay_peer_pools`] is handed for the pools' rows, apart from the directory's span:
-    /// with `beside` those of pools whose slots lie beside one another, which take as many slots of
-    /// each as the largest has. `None` as [`Self::arena_bytes`].
+    /// with `beside`, those of pools whose slots lie beside one another, which take as many slots of
+    /// each as the largest has, unless they hold too many rows to ([`BESIDE_ROWS`]). `None` as
+    /// [`Self::arena_bytes`].
     pub const fn laid_bytes(&self, beside: bool) -> Option<usize> {
-        if !beside {
+        if !self.lie_beside(beside) {
             return self.row_bytes();
         }
         sum_spans(&[self.apart_bytes(), self.beside_bytes()])
     }
 
-    /// The bytes of the rows of the pools that lie apart from the four beside one another: the
-    /// repeats' and the interests'.
-    const fn apart_bytes(&self) -> Option<usize> {
-        #[cfg(feature = "peer-row-pools")]
-        {
-            let (mut sum, mut place) = (0_usize, 0);
-            while place < PeerSlot::COUNT {
-                if let Some(shape) = peer_shape(place) {
-                    if !lies_beside(place) {
-                        sum = match shape.row_bytes(self.rows_at(place)) {
-                            Some(bytes) => sum.saturating_add(bytes),
-                            None => return None,
-                        };
-                    }
-                }
-                place = place.saturating_add(1);
-            }
-            Some(sum)
-        }
-        #[cfg(not(feature = "peer-row-pools"))]
-        {
-            Some(0)
-        }
+    /// Whether the slots of the two pools a declaration takes a row of lie beside one another, asked
+    /// to: not where the larger holds more than [`BESIDE_ROWS`], as the smaller takes a slot for
+    /// each of its rows.
+    const fn lie_beside(&self, asked: bool) -> bool {
+        asked && self.aliases <= BESIDE_ROWS && self.decl_rows() <= BESIDE_ROWS
     }
 
-    /// The bytes of the slots of the four pools beside one another ([`lies_beside`]).
+    /// The bytes of the rows of the pools that lie apart from the two beside one another: the
+    /// repeats' and the interests'.
+    const fn apart_bytes(&self) -> Option<usize> {
+        sum_spans(&[self.repeat_bytes(), self.interest_bytes()])
+    }
+
+    /// The bytes of the slots of the two pools beside one another ([`lies_beside`]).
     const fn beside_bytes(&self) -> Option<usize> {
         #[cfg(feature = "peer-row-pools")]
         {
-            let rows = if self.aliases > self.remote_decls {
+            let decls = self.decl_rows();
+            let rows = if self.aliases > decls {
                 self.aliases
             } else {
-                self.remote_decls
+                decls
             };
             if rows > crate::slot_map::MAX_CHAIN_SLOTS {
                 return None;
@@ -751,7 +779,8 @@ impl PeerPoolRows {
     }
 }
 
-/// Which of a face's tables a peer writes a table is (the row layer's, [`crate::row_pool::PeerSlot`]).
+/// Which rows a table of a face that a peer writes takes (the row layer's,
+/// [`crate::row_pool::PeerSlot`]).
 pub use crate::row_pool::PeerSlot;
 
 /// Where the rows of every kind the peers of a session write lie: the session's directory of its
@@ -783,11 +812,8 @@ impl PeerSpaces {
     fn counts(&self) -> PeerPoolCounts {
         PeerPoolCounts {
             aliases: self.counts_of(PeerSlot::Aliases),
-            subscribers: self.counts_of(PeerSlot::Subscribers),
-            queryables: self.counts_of(PeerSlot::Queryables),
-            tokens: self.counts_of(PeerSlot::Tokens),
-            sub_repeats: self.counts_of(PeerSlot::SubRepeats),
-            queryable_repeats: self.counts_of(PeerSlot::QueryableRepeats),
+            declarations: self.counts_of(PeerSlot::Declarations),
+            repeats: self.counts_of(PeerSlot::Repeats),
             interests: self.counts_of(PeerSlot::Interests),
         }
     }
@@ -798,16 +824,10 @@ impl PeerSpaces {
 pub struct PeerPoolCounts {
     /// The peers' aliases.
     pub aliases: crate::slot_map::ChainCounts,
-    /// The peers' subscribers.
-    pub subscribers: crate::slot_map::ChainCounts,
-    /// The peers' queryables.
-    pub queryables: crate::slot_map::ChainCounts,
-    /// The peers' tokens.
-    pub tokens: crate::slot_map::ChainCounts,
-    /// The repeats of the peers' subscribers; nothing without `alloc`.
-    pub sub_repeats: crate::slot_map::ChainCounts,
-    /// The repeats of the peers' queryables; nothing without `alloc`.
-    pub queryable_repeats: crate::slot_map::ChainCounts,
+    /// The peers' subscribers, queryables and tokens.
+    pub declarations: crate::slot_map::ChainCounts,
+    /// The repeats of the peers' subscribers and queryables; nothing without `alloc`.
+    pub repeats: crate::slot_map::ChainCounts,
     /// The peers' subscriber interests; nothing without `interest-future`.
     pub interests: crate::slot_map::ChainCounts,
 }
@@ -815,26 +835,36 @@ pub struct PeerPoolCounts {
 /// How the rows of the pool at `place` of a session's directory ([`PeerSlot::index`]) are laid
 /// out: none for a slot the build keeps none of.
 #[cfg(feature = "peer-row-pools")]
-const fn peer_shape(place: usize) -> Option<&'static crate::row_pool::RowShape> {
+const fn peer_shape(place: usize) -> Option<crate::row_pool::RowShape> {
     use crate::row_pool::RowKind;
     match place {
-        0 => Some(AliasKind::SHAPE),
-        1..=3 => Some(DeclarationKind::SHAPE),
+        0 => Some(*AliasKind::SHAPE),
+        1 => Some(*DeclarationKind::SHAPE),
         #[cfg(feature = "alloc")]
-        4 | 5 => Some(RepeatKind::SHAPE),
+        2 => Some(*RepeatKind::SHAPE),
         #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
-        6 => Some(crate::pubsub::INTEREST_SHAPE),
+        3 => Some(*crate::pubsub::INTEREST_SHAPE),
         _ => None,
     }
 }
 
-/// Whether the pool at `place` is one of the four a peer's declarations take a row each of, whose
-/// slots an open may lay beside one another ([`lay_peer_pools`]): an alias's, and a subscriber's, a
-/// queryable's or a token's.
+/// [`peer_shape`] of each place, as the one body that lends them all reads it: no address among
+/// them, which a loader would write.
+#[cfg(feature = "peer-row-pools")]
+static PEER_SHAPES: [Option<crate::row_pool::RowShape>; PeerSlot::COUNT] =
+    [peer_shape(0), peer_shape(1), peer_shape(2), peer_shape(3)];
+
+/// Whether the pool at `place` is one of the two a peer's declaration takes a row each of, whose
+/// slots an open may lay beside one another ([`lay_peer_pools`]): the aliases', and that of the
+/// subscribers, the queryables and the tokens.
 #[cfg(feature = "peer-row-pools")]
 const fn lies_beside(place: usize) -> bool {
-    place < 4
+    place < 2
 }
+
+/// The most rows of two pools whose slots lie beside one another: the smaller takes a slot for each
+/// row of the larger, which past this is more memory than a page they start on together saves.
+const BESIDE_ROWS: usize = 1024;
 
 /// The bytes of one slot of each pool that lies beside the others ([`lies_beside`]).
 #[cfg(feature = "peer-row-pools")]
@@ -843,7 +873,7 @@ const BESIDE_STEP: usize = {
     while place < PeerSlot::COUNT {
         if let Some(shape) = peer_shape(place) {
             if lies_beside(place) {
-                bytes += beside_slot(shape);
+                bytes += beside_slot(&shape);
             }
         }
         place += 1;
@@ -883,13 +913,14 @@ const DIRECTORY_SPAN: usize = DIRECTORY + PEER_POOLS * crate::slot_map::CHAIN_HE
 
 #[cfg(feature = "peer-row-pools")]
 impl PeerPoolRows {
-    /// The rows of the pool at `place` of a session's directory.
-    const fn rows_at(&self, place: usize) -> usize {
-        match place {
-            0 => self.aliases,
-            6 => self.interests,
-            _ => self.remote_decls,
-        }
+    /// The rows of the pool at each place of a session's directory.
+    const fn rows_at(&self) -> [usize; PeerSlot::COUNT] {
+        [
+            self.aliases,
+            self.decl_rows(),
+            self.repeat_rows(),
+            self.interests,
+        ]
     }
 }
 
@@ -912,7 +943,7 @@ pub fn lend_peer_pools(
 }
 
 /// [`lend_peer_pools`] with its directory and the pools' heads written at `at` and the rows alone
-/// lent from `arena`: with `beside` those of the pools that lie apart, the slots of the other four
+/// lent from `arena`: with `beside` those of the pools that lie apart, the slots of the other two
 /// lying down from there ([`lies_beside`]).
 ///
 /// # Safety
@@ -931,13 +962,10 @@ unsafe fn lend_rows_named_at(
     const {
         assert!(
             PeerSlot::Aliases.index() == 0
-                && PeerSlot::Subscribers.index() == 1
-                && PeerSlot::Queryables.index() == 2
-                && PeerSlot::Tokens.index() == 3
-                && PeerSlot::SubRepeats.index() == 4
-                && PeerSlot::QueryableRepeats.index() == 5
-                && PeerSlot::Interests.index() == 6
-                && PeerSlot::COUNT == 7,
+                && PeerSlot::Declarations.index() == 1
+                && PeerSlot::Repeats.index() == 2
+                && PeerSlot::Interests.index() == 3
+                && PeerSlot::COUNT == 4,
             "the directory's places are the slots' order"
         )
     };
@@ -960,8 +988,8 @@ unsafe fn lend_rows_named_at(
     // One body lends every slot's pool, its shape and rows read as data, and writes it in its
     // place in the directory, so the open holds one call however many kinds the build keeps and
     // builds no copy of the directory to move.
-    for place in 0..PeerSlot::COUNT {
-        let space = match peer_shape(place) {
+    for (place, (shape, count)) in PEER_SHAPES.iter().zip(rows.rows_at()).enumerate() {
+        let space = match shape {
             None => SlotSpace::NONE,
             // SAFETY: `head` is the next unlent head of the span above, which holds one for each
             // of the `PEER_POOLS` places with a shape: `HEAD` bytes, a span's multiple from a
@@ -975,11 +1003,15 @@ unsafe fn lend_rows_named_at(
                         const DOWN: i32 = (BESIDE_STEP as i32).wrapping_neg();
                         let slots = core::ptr::NonNull::new_unchecked(*first);
                         *first = first.wrapping_add(beside_slot(shape));
-                        SlotSpace::over(head, slots, DOWN, shape, rows.rows_at(place))
+                        SlotSpace::over(head, slots, DOWN, shape, count)
                     }
-                    _ => SlotSpace::lent_at(head, arena, shape, rows.rows_at(place))?,
+                    _ => SlotSpace::lent_at(head, arena, shape, count)?,
                 };
                 head = head.add(HEAD);
+                // The pools that keep rows for each table: the others' tables share every row.
+                if matches!(place, 1 | 2) {
+                    space.share(rows.shared_decls);
+                }
                 space
             },
         };
@@ -1014,9 +1046,10 @@ pub fn lend_peer_pools(
 /// states out: the directory and the pools' heads at `directory`, of the bytes
 /// [`PeerPoolRows::directory_bytes`] counts, and the rows in the `bytes` at `at`, which
 /// [`PeerPoolRows::laid_bytes`] of `beside` does, so what an open writes lies apart from the rows it
-/// does not. With `beside` the slots of the pools a declaration takes a row of lie beside one another,
-/// down from the end of those bytes, so what a peer declares first is written on one page, the one
-/// what lies past them starts on, and not on one a pool.
+/// does not. With `beside` the slots of the pools a declaration takes a row of lie beside one another
+/// where they are no more than [`BESIDE_ROWS`], down from the end of those bytes, so what a peer
+/// declares first is written on one page, the one what lies past them starts on, and not on one a
+/// pool.
 /// Nothing is refused, by that plan, and the open that lays the pools out has no refusal past its
 /// take. Out of line, so every open calls the one body.
 #[cfg(feature = "peer-row-pools")]
@@ -1033,6 +1066,7 @@ pub fn lay_peer_pools(
         rows.laid_bytes(beside).is_some_and(|whole| whole <= bytes),
         "the plan laid out the pools' rows"
     );
+    let beside = rows.lie_beside(beside);
     let named = laid.span(directory, DIRECTORY_SPAN);
     let under = match rows.beside_bytes() {
         Some(under) if beside => under,
@@ -1340,6 +1374,7 @@ mod tests {
         let rows = PeerPoolRows {
             aliases: 0,
             remote_decls: 0,
+            shared_decls: 0,
             interests: 1,
         };
         assert_eq!(
@@ -1968,13 +2003,14 @@ mod lent_tests {
             .expect("the arena is the key arena's span")
     }
 
-    /// Pools the faces share of `each` rows of every kind, lent from an arena of their own, so the
+    /// Pools the faces share of `each` rows, none of them kept for any face, lent from an arena of their own, so the
     /// arena a peer's tables are lent from is laid out by their plan alone, and named by `keys`,
     /// the key arena the tables that keep rows in them are handed.
     fn pools(each: usize, keys: KeySpace) {
         let rows = PeerPoolRows {
             aliases: each,
-            remote_decls: each,
+            remote_decls: 0,
+            shared_decls: each,
             interests: each,
         };
         lend_peer_pools(
@@ -1996,6 +2032,7 @@ mod lent_tests {
         let rows = PeerPoolRows {
             aliases: 64,
             remote_decls: 64,
+            shared_decls: 64,
             interests: 64,
         };
         let bytes = rows.arena_bytes().expect("small pools");
@@ -2018,10 +2055,10 @@ mod lent_tests {
     }
 
     /// Pools laid at their offsets of an arena a plan laid out are those a lend of their own span
-    /// makes, each in a run of its own or the four a declaration takes a row of beside one another:
+    /// makes, each in a run of its own or the two a declaration takes a row of beside one another:
     /// each place of the directory the rows of its own count, named by the key arena, and the lay
     /// writes the directory's span alone, apart from the rows. Turned red by a lay that lends another
-    /// count, leaves the directory unnamed, writes among the rows, or counts fewer slots of the four
+    /// count, leaves the directory unnamed, writes among the rows, or counts fewer slots of the two
     /// than the largest has.
     #[cfg(feature = "peer-row-pools")]
     #[test]
@@ -2029,6 +2066,7 @@ mod lent_tests {
         let rows = PeerPoolRows {
             aliases: 3,
             remote_decls: 5,
+            shared_decls: 2,
             interests: 7,
         };
         let heads = rows.directory_bytes().expect("a small directory");
@@ -2056,31 +2094,32 @@ mod lent_tests {
             assert!(unwritten.iter().all(|byte| *byte == 0), "no row is written");
             let counts = peer_pool_counts(space).expect("the pools were laid");
             assert_eq!(
-                (counts.aliases.rows, counts.subscribers.rows),
-                (3, 5),
+                (counts.aliases.rows, counts.declarations.rows),
+                (3, 17),
                 "each place its own count"
             );
         }
     }
 
-    /// The slots of the four pools beside one another lie down from the end of the pools' bytes, none
+    /// The slots of the two pools beside one another lie down from the end of the pools' bytes, none
     /// over another's and none under the rows of the pools that lie apart. Turned red by a pool that
     /// starts at its neighbour's slot, by a stride that leaves one of them out, or by bytes that count
     /// the smaller of two rooms.
     #[cfg(feature = "peer-row-pools")]
     #[test]
-    fn the_four_pools_slots_lie_down_from_the_end_of_their_bytes() {
+    fn the_two_pools_slots_lie_down_from_the_end_of_their_bytes() {
         let sizes = [(3_usize, 5_usize), (9, 2)];
         for (aliases, remote_decls) in sizes {
             let rows = PeerPoolRows {
                 aliases,
                 remote_decls,
+                shared_decls: 1,
                 interests: 7,
             };
             let under = rows.beside_bytes().expect("small pools");
             assert_eq!(
                 under,
-                Arena::span(aliases.max(remote_decls) * BESIDE_STEP).unwrap()
+                Arena::span(aliases.max(3 * remote_decls + 1) * BESIDE_STEP).unwrap()
             );
             assert_eq!(
                 rows.laid_bytes(true),
@@ -2088,12 +2127,12 @@ mod lent_tests {
             );
             let mut slots = std::vec![];
             let mut first = under - BESIDE_STEP;
-            for place in 0..4 {
+            for place in 0..2 {
                 let shape = peer_shape(place).expect("a declaration's pool");
-                for at in 0..rows.rows_at(place) {
+                for at in 0..rows.rows_at()[place] {
                     slots.push((first - at * BESIDE_STEP, shape.slot()));
                 }
-                first += beside_slot(shape);
+                first += beside_slot(&shape);
             }
             assert_eq!(first, under, "a slot of each fills a stride");
             slots.sort_unstable();
@@ -2101,6 +2140,119 @@ mod lent_tests {
                 assert!(pair[0].0 + pair[0].1 <= pair[1].0, "no slot over another");
             }
         }
+    }
+
+    /// Pools of more rows than slots may lie beside one another over are laid each in a run of its
+    /// own, whatever is asked, so the smaller takes no slot for a row of the larger. Turned red by
+    /// a bound the declarations' pool is not held to.
+    #[cfg(feature = "peer-row-pools")]
+    #[test]
+    fn pools_of_many_rows_lie_apart() {
+        let rows = |shared_decls| PeerPoolRows {
+            aliases: 1,
+            remote_decls: 1,
+            shared_decls,
+            interests: 1,
+        };
+        let (most, past) = (rows(BESIDE_ROWS - 3), rows(BESIDE_ROWS - 2));
+        assert!(most.laid_bytes(true) > most.row_bytes(), "CONTROL: beside");
+        assert_eq!(past.laid_bytes(true), past.row_bytes());
+    }
+
+    /// Two peers and the kinds of each keep what they declare in one pool, sixteen rows of it kept
+    /// for each table and the rest for whichever asks first: a peer that takes all of the rest is
+    /// refused its next, and the other still declares what it was kept. A row withdrawn from past the
+    /// kept ones is one of the rest again, and one from among them is not. Turned red by a table that
+    /// takes another's rows, by a row of the rest counted once and not given back, or by a kind lent
+    /// a pool of its own.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "declare-subscriber",
+        feature = "peer-row-pools"
+    ))]
+    #[test]
+    fn a_peer_that_declares_many_leaves_the_others_what_they_were_kept() {
+        use crate::row_pool::OWN_ROWS;
+        use crate::transport_profile::owned::DeclareOwnedVariant;
+        use wz_session_core_test_support as fx;
+
+        const REST: usize = 4;
+        if caps::MAX_REMOTE_DECLS <= OWN_ROWS + REST {
+            // A table's own bound refuses before the pool has none left.
+            return;
+        }
+        let keys = keys(8192);
+        let rows = PeerPoolRows {
+            aliases: 1,
+            remote_decls: 2 * OWN_ROWS,
+            shared_decls: REST,
+            interests: 1,
+        };
+        lend_peer_pools(
+            &mut arena(rows.arena_bytes().expect("small pools")),
+            keys,
+            rows,
+        )
+        .expect("the arena is the pools' span");
+        let mut faces = faces_sharing(2, keys);
+        let mut table = RemoteSubscribers::default();
+        let held = |tables: &PeerTables<Lent>| {
+            (
+                tables.remote_subscribers().declared_count(),
+                tables.remote_subscribers().refusals(),
+            )
+        };
+        for id in 1..=(OWN_ROWS + REST) as u64 + 1 {
+            declare_subscriber(&mut table, &mut faces[0], id, &std::format!("demo/a/{id}"));
+        }
+        assert_eq!(
+            held(&faces[0]),
+            (OWN_ROWS + REST, 1),
+            "its own and the rest"
+        );
+        for id in 1..=OWN_ROWS as u64 + 1 {
+            declare_subscriber(&mut table, &mut faces[1], id, &std::format!("demo/b/{id}"));
+        }
+        assert_eq!(held(&faces[1]), (OWN_ROWS, 1), "its own");
+        let counts = peer_pool_counts(keys).expect("shared pools").declarations;
+        assert_eq!(
+            (counts.rows, counts.used, counts.refused),
+            (6 * OWN_ROWS + REST, 2 * OWN_ROWS + REST, 2),
+            "one pool of the three kinds, the kept rows of the other kinds untaken"
+        );
+        let none: hashbrown::HashMap<u64, std::string::String> = hashbrown::HashMap::new();
+        let withdraw = |tables: &mut PeerTables<Lent>, id| {
+            RemoteSubscribers::default().dispatch_declare(
+                tables.remote_subscribers_mut(),
+                &DeclareOwnedVariant::CodecZenohUndeclSubscriber(fx::undecl_subscriber(id)),
+                &none,
+            );
+        };
+        withdraw(&mut faces[1], 3);
+        declare_subscriber(&mut table, &mut faces[0], 90, "demo/a/90");
+        assert_eq!(
+            held(&faces[0]),
+            (OWN_ROWS + REST, 2),
+            "a row the other peer was kept is none of the rest"
+        );
+        withdraw(&mut faces[0], 5);
+        declare_subscriber(&mut table, &mut faces[1], 91, "demo/b/91");
+        declare_subscriber(&mut table, &mut faces[1], 92, "demo/b/92");
+        assert_eq!(
+            held(&faces[1]),
+            (OWN_ROWS + 1, 1),
+            "its own, and one given back"
+        );
+        faces[0].forget_peer();
+        for id in 93..93 + REST as u64 {
+            declare_subscriber(&mut table, &mut faces[1], id, &std::format!("demo/b/{id}"));
+        }
+        assert_eq!(
+            held(&faces[1]),
+            (OWN_ROWS + REST, 2),
+            "a peer that went gives back all it held of the rest"
+        );
     }
 
     /// Each place of the directory is lent the rows of its own count, a place the build keeps no
@@ -2112,13 +2264,14 @@ mod lent_tests {
         let rows = PeerPoolRows {
             aliases: 3,
             remote_decls: 5,
+            shared_decls: 2,
             interests: 7,
         };
         let bytes = rows.arena_bytes().expect("small pools");
         let space = keys(1024);
         lend_peer_pools(&mut arena(bytes), space, rows).expect("the arena is the pools' span");
         let counts = peer_pool_counts(space).expect("the pools were lent");
-        let repeats = if cfg!(feature = "alloc") { 5 } else { 0 };
+        let repeats = if cfg!(feature = "alloc") { 12 } else { 0 };
         let interests = if cfg!(all(
             feature = "declare-subscriber",
             feature = "interest-future"
@@ -2130,19 +2283,16 @@ mod lent_tests {
         assert_eq!(
             [
                 counts.aliases.rows,
-                counts.subscribers.rows,
-                counts.queryables.rows,
-                counts.tokens.rows,
-                counts.sub_repeats.rows,
-                counts.queryable_repeats.rows,
+                counts.declarations.rows,
+                counts.repeats.rows,
                 counts.interests.rows,
             ],
-            [3, 5, 5, 5, repeats, repeats, interests]
+            [3, 17, repeats, interests]
         );
         assert_eq!(
             PEER_POOLS,
-            4 + if repeats > 0 { 2 } else { 0 } + usize::from(interests > 0),
-            "every place with a shape has a head"
+            2 + usize::from(repeats > 0) + usize::from(interests > 0),
+            "every pool has a head"
         );
         assert!(
             lend_peer_pools(&mut arena(bytes - ARENA_ALIGN), keys(1024), rows).is_err(),
@@ -2426,7 +2576,7 @@ mod lent_tests {
         let space = keys(256);
         pools(2, space);
         let keys = crate::key_arena::LentKeys::from(space);
-        let slot = PeerSlot::SubRepeats;
+        let slot = PeerSlot::Repeats;
         let mut aliases = DeclaredAliases::<Lent>::default();
         // SAFETY: here and below, the repeats' rows lie in the space the keys name for the
         // repeats' slot.
@@ -2762,7 +2912,7 @@ mod lent_tests {
                 assert_eq!(
                     peer_pool_counts(keys)
                         .expect("shared pools")
-                        .subscribers
+                        .declarations
                         .used,
                     1,
                     "the declaration lies in a row of the session's pool"
@@ -3306,7 +3456,7 @@ mod lent_tests {
         }
         let counts = peer_pool_counts(keys).expect("the session lent its pools");
         assert_eq!(
-            (counts.subscribers.used, counts.subscribers.refused),
+            (counts.declarations.used, counts.declarations.refused),
             (caps::MAX_REMOTE_DECLS, 0),
             "the face's rows lie in the pool, the pool refusing none"
         );
@@ -3353,7 +3503,7 @@ mod lent_tests {
         assert_eq!(
             peer_pool_counts(keys)
                 .expect("shared pools")
-                .subscribers
+                .declarations
                 .used,
             FACES * 2
         );
@@ -3380,7 +3530,7 @@ mod lent_tests {
                 faces[3].remote_subscribers().refusals(),
                 peer_pool_counts(keys)
                     .expect("shared pools")
-                    .subscribers
+                    .declarations
                     .refused,
             ),
             (2, 1, 1),
@@ -3422,7 +3572,7 @@ mod lent_tests {
         assert_eq!(
             peer_pool_counts(keys)
                 .expect("shared pools")
-                .subscribers
+                .declarations
                 .used,
             FACES * 2
         );
@@ -3473,7 +3623,7 @@ mod lent_tests {
         assert_eq!(
             (
                 held.aliases.used,
-                held.subscribers.used,
+                held.declarations.used,
                 held.interests.used
             ),
             (2, 3, 1),
@@ -3484,7 +3634,7 @@ mod lent_tests {
         assert_eq!(
             (
                 left.aliases.used,
-                left.subscribers.used,
+                left.declarations.used,
                 left.interests.used
             ),
             (1, 1, 0),
@@ -3505,7 +3655,7 @@ mod lent_tests {
         assert_eq!(
             peer_pool_counts(keys)
                 .expect("shared pools")
-                .subscribers
+                .declarations
                 .refused,
             0,
             "the rows given back took them"

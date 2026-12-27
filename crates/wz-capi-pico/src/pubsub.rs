@@ -795,7 +795,9 @@ impl SampleParts {
         let shared = sample
             .payload_cell
             .filter(|_| !sample.payload.is_empty())
-            .and_then(|cell| Block::share_of_cell(cell, sample.payload.as_ptr()));
+            // SAFETY: the engine names a sample's cell from a table a link reads into, whose counts
+            // are atomic, and holds the buffer while the callback reads the sample.
+            .and_then(|cell| unsafe { Block::share_of_cell(cell, sample.payload.as_ptr()) });
         let unlaid = ByteBuf::new();
         // SAFETY: each is the sample's, which outlives the payloads lent over them here.
         let [key, attachment, schema, zid, source] = [
@@ -818,7 +820,7 @@ impl SampleParts {
             &source,
         ];
         let mut starts = [core::ptr::null::<u8>(); 6];
-        let block = Block::laid(&lent, &mut starts, into).ok_or(NoRoom)?;
+        let block = crate::bytes::lay_parts(&lent, &mut starts, into).ok_or(NoRoom)?;
         let [key_at, copied_at, attachment_at, schema_at, zid_at, source_at] = starts;
         let payload_at = if shared.is_some() {
             sample.payload.as_ptr()
@@ -940,7 +942,7 @@ unsafe fn keep_sample(dst: *mut u8, src: *const c_void, into: crate::bytes::LayI
             lay_kept_sample(dst, kept.cast());
             crate::result::Z_OK
         }
-        Err(no_room) => no_room.code(),
+        Err(no_room) => crate::bytes::no_room_code(no_room),
     }
 }
 
@@ -2678,7 +2680,7 @@ impl WriteFilter {
         }
         let bytes = match payload.joined(0, payload.len()) {
             Ok(bytes) => bytes,
-            Err(no_room) => return no_room.code(),
+            Err(no_room) => return crate::bytes::no_room_code(no_room),
         };
         if let Some((facts, own)) = own {
             match engine.publish_filtered(self.id(), &bytes, FilteredWrite::Bare(facts, own)) {
@@ -5678,12 +5680,12 @@ pub(crate) unsafe fn write_family(
             Ok(None)
         };
         if let Err(no_room) = parts.sent_attachment() {
-            return no_room.code();
+            return crate::bytes::no_room_code(no_room);
         }
         // A put of no payload is one of no bytes, as zenoh-pico's is.
         let buf = match taken {
             Ok(buf) => buf,
-            Err(no_room) => return no_room.code(),
+            Err(no_room) => return crate::bytes::no_room_code(no_room),
         };
         let payload = buf.as_ref().and_then(ByteBuf::flat).unwrap_or_default();
         // The levels the options state, read once: a value an enum field does not name refuses the
@@ -5774,7 +5776,7 @@ pub(crate) unsafe fn publisher_write(
         let is_put = write.kind == SampleKind::Put && !payload.is_null();
         let _spent = is_put.then(|| Spent(payload));
         if let Err(no_room) = parts.sent_attachment() {
-            return no_room.code();
+            return crate::bytes::no_room_code(no_room);
         }
         // A put of no payload is one of no bytes, as a session's is ([`write_family`]).
         let held = match write.kind {
@@ -5843,7 +5845,7 @@ pub(crate) unsafe fn publisher_write(
             if let Some(judge) = handle.engine.sample_judge() {
                 let bytes = match payload.joined(0, payload.len()) {
                     Ok(bytes) => bytes,
-                    Err(no_room) => return no_room.code(),
+                    Err(no_room) => return crate::bytes::no_room_code(no_room),
                 };
                 let key = handle.publisher.keyexpr();
                 return crate::config_e2e::put_protected(judge, key, &bytes, |frame| {

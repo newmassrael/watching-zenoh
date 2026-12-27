@@ -3,11 +3,9 @@
 #
 # The Linux C ABI library with its relative relocations packed (DT_RELR): a named choice of the
 # build, for a C library whose loader reads DT_RELR (glibc 2.36 or later). Named on the command
-# line with the host's own target, from `crates/`, alone or after the configuration of the form
-# without `std`:
+# line with the host's own target, from `crates/`, after the configuration of the form without
+# `std`:
 #
-#   cargo build -p wz-capi-pico-lib --no-default-features --features abi/engine-tokio,abi/link-udp \
-#       --release --config .cargo/capi-packed-relocs.toml --target x86_64-unknown-linux-gnu
 #   cargo build -p wz-capi-pico-lib --no-default-features --features abi/os-host,abi/link-udp \
 #       --profile capi-nostd --config .cargo/capi-nostd.toml \
 #       --config .cargo/capi-packed-relocs.toml --target x86_64-unknown-linux-gnu

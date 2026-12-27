@@ -58,6 +58,7 @@ import artifact_root  # noqa: E402
 import oracle_store  # noqa: E402
 import plan_store  # noqa: E402
 from decl_toml import read_decl_toml  # noqa: E402
+from jobserver import without_jobserver  # noqa: E402
 
 #: The checkout this file belongs to.
 CHECKOUT = Path(__file__).resolve().parents[2]
@@ -460,17 +461,23 @@ class Host(Protocol):
         """Lets `seconds` pass, between two tries of a lock another process holds."""
 
 
+def child_env(env: dict[str, str] | None) -> dict[str, str]:
+    """What a program is started with: `env`, else this process's, without a jobserver it is not handed. A test
+    asks for its fixture under a cargo that names one, and the recipe's cargo is not that one's child."""
+    return without_jobserver(os.environ if env is None else env)
+
+
 class SystemHost:
     """The machine's programs and clock."""
 
     def run(self, argv: list[str], cwd: Path, env: dict[str, str], out) -> int:
-        return subprocess.run(oracle_store.native_argv(argv, os.name, shutil.which), cwd=cwd, env=env,
+        return subprocess.run(oracle_store.native_argv(argv, os.name, shutil.which), cwd=cwd, env=child_env(env),
                               stdin=subprocess.DEVNULL, stdout=out, stderr=out).returncode
 
     def capture(self, argv: list[str], cwd: Path | None = None, env: dict[str, str] | None = None,
                 timeout: float | None = None) -> Captured:
         try:
-            run = subprocess.run(oracle_store.native_argv(argv, os.name, shutil.which), cwd=cwd, env=env,
+            run = subprocess.run(oracle_store.native_argv(argv, os.name, shutil.which), cwd=cwd, env=child_env(env),
                                  stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                  timeout=timeout)
         except subprocess.TimeoutExpired as e:
@@ -1048,6 +1055,8 @@ def selftest() -> int:
         if not ok:
             failures.append(what)
 
+    expect(child_env({"MAKEFLAGS": " -j --jobserver-auth=3,4", "CARGO_MAKEFLAGS": "x", "PATH": "/bin"}) == {"PATH": "/bin"},
+           "a recipe is told of a jobserver whose descriptors it is not handed")
     quiet = open(os.devnull, "w", encoding="utf-8")
     messages: list[str] = []
     host = _SelftestHost()

@@ -335,6 +335,13 @@ impl<'f> FrameRepeat<'f> {
         read_body(self.header, after, sample)
     }
 
+    /// Whether the records known by this one may carry what names a publication, a time or a source
+    /// (`crate::message_name::MessageName`): they carry neither where their body's header says that no
+    /// time and no extension follows.
+    pub fn may_be_named(&self) -> bool {
+        self.header & (TIME | CHAIN) != 0
+    }
+
     /// Write what the record at the front of `rest` says of its own to `sample`, which says what the first
     /// one's bytes do or what the record before it was handed as, where it begins as the first did up to
     /// its body's header and an encoding behind it: the bytes of `rest` after it. One that repeats the Push

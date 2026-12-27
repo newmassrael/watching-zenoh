@@ -1241,12 +1241,15 @@ impl PolicyEntry {
         self.allows(place) && self.field.select(policy, place)
     }
 
+    /// The place among the policy's values of the one `policy` holds.
+    pub(crate) fn place_in(&self, policy: &SessionPolicy) -> usize {
+        self.field.held(policy)
+    }
+
     /// The id of the value `policy` holds.
     pub fn value_in(&self, policy: &SessionPolicy) -> &'static str {
         // The place of the held value among the policy's values, which the entry was made from.
-        self.values()
-            .get(self.field.held(policy))
-            .unwrap_or_default()
+        self.values().get(self.place_in(policy)).unwrap_or_default()
     }
 }
 

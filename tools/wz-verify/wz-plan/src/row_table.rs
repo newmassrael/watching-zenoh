@@ -3,6 +3,8 @@
 //! The row tables of `scripts/lib` (`row_table.py`), as far as the planner reads them: a
 //! table's rows and the legs of a table of legs.
 
+use std::collections::{BTreeSet, HashMap};
+
 use wz_corpus::py;
 
 /// `Row`: one row of a table, with the comment lines above it.
@@ -46,11 +48,36 @@ impl Leg {
 }
 
 /// `leg_part`: the part of a lane parted by its table of legs
-/// ([`crate::runci_plan::LEG_TABLE_PARTED`]) that runs the leg `name` alone: its package and the
-/// first twelve hex digits of the SHA-256 of its name.
+/// ([`crate::runci_plan::LEG_TABLE_PARTED`]) whose first leg is `name` ([`legs_by_part`]): its
+/// package and the first twelve hex digits of the SHA-256 of its name.
 pub fn leg_part(name: &str) -> String {
     let package = name.split_once(':').map_or(name, |(p, _)| p);
     format!("{package}.{}", &crate::digest::sha(name.as_bytes())[..12])
+}
+
+/// `legs_by_part`: the parts of a lane parted by its table of legs, each with its legs in table
+/// order: those of one package and one set of tokens are one build and one part, named by the
+/// first of them. An error where two builds would share a part.
+pub fn legs_by_part(listed: Vec<Leg>) -> Result<HashMap<String, Vec<Leg>>, String> {
+    let mut out: HashMap<String, Vec<Leg>> = HashMap::new();
+    let mut part_of: HashMap<(String, BTreeSet<String>), String> = HashMap::new();
+    for leg in listed {
+        let form = (leg.package.clone(), leg.tokens.iter().cloned().collect());
+        if let Some(part) = part_of.get(&form) {
+            out.entry(part.clone()).or_default().push(leg);
+            continue;
+        }
+        let part = leg_part(&leg.name);
+        if out.contains_key(&part) {
+            return Err(format!(
+                "the leg {:?} is the part {part}, which another build is",
+                leg.name
+            ));
+        }
+        part_of.insert(form, part.clone());
+        out.insert(part, vec![leg]);
+    }
+    Ok(out)
 }
 
 fn quote(text: &str) -> String {
@@ -239,7 +266,46 @@ pub fn legs(table: &Table) -> Result<Vec<Leg>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{leg_part, legs, parse};
+    use super::{leg_part, legs, legs_by_part, parse, Leg};
+
+    fn leg(name: &str, package: &str, tokens: &[&str]) -> Leg {
+        Leg {
+            name: name.to_string(),
+            package: package.to_string(),
+            scope: "lane".to_string(),
+            tokens: tokens.iter().map(|t| t.to_string()).collect(),
+            filter: String::new(),
+            handoff: String::new(),
+        }
+    }
+
+    #[test]
+    fn row_table_legs_of_one_build_are_one_part_named_by_the_first() {
+        // Red if legs of one build are parts of their own, if a part holds a leg of another build,
+        // is named by another leg than its first, or if two builds share one.
+        let listed = vec![
+            leg("a:*:0", "a", &["x", "y"]),
+            leg("a:*:1", "a", &["x"]),
+            leg("a:m:::2", "a", &["y", "x"]),
+            leg("a:*:3", "a", &["x", "y", "@env:V=1"]),
+            leg("a:*:4", "a", &["-default", "x", "y"]),
+            leg("b:*:5", "b", &["x", "y"]),
+        ];
+        let got = legs_by_part(listed).expect("parts");
+        let names = |first: &str| -> Vec<&str> {
+            got.get(&leg_part(first)).map_or(Vec::new(), |of| {
+                of.iter().map(|l| l.name.as_str()).collect()
+            })
+        };
+        assert_eq!(names("a:*:0"), ["a:*:0", "a:m:::2"]);
+        for alone in ["a:*:1", "a:*:3", "a:*:4", "b:*:5"] {
+            assert_eq!(names(alone), [alone]);
+        }
+        assert_eq!(got.len(), 5);
+        let shared = vec![leg("a:*:0", "a", &["x"]), leg("a:*:0", "a", &["y"])];
+        let refused = legs_by_part(shared).expect_err("two builds of one part");
+        assert!(refused.contains("another build"), "{refused}");
+    }
 
     #[test]
     fn row_table_a_legs_part_is_its_package_and_a_hash_of_its_name() {
