@@ -8,8 +8,8 @@ families = ["declare", "open-close"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "s2stack-1222"
 # Judged by the stack of the one-thread profile's session 2: 3,576 bytes at da8726c649a, the
-# reference 3,096. The frames are the measuring lane's to read; the images are read after the step
-# and recorded here.
+# reference 3,096. Read at 9d21e0ae7d4: 3,480, the replay's end no longer the deepest send. Images of
+# 8f66ac42e7b over 11cd21fc8e1: nostd 80 and pdef 128 bytes of flash more, and no byte of RAM.
 deletes = [
     "the walk's change, key and offer in the frame a replay's end is sent under",
     "what a look came to under its lock, held under the turn of the replay it owes",
