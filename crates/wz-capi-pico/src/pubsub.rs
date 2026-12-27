@@ -6301,12 +6301,13 @@ pub(crate) const PUBLISHER_MOVES: crate::door::Moves = crate::door::Moves::Filte
 /// `options` is null or valid publisher options.
 // Out of line: the doors reach it by its address, and an advanced publisher's part by a call.
 #[inline(never)]
-pub(crate) unsafe fn publisher_asks<'k>(
+pub(crate) unsafe fn publisher_asks<'k, 's>(
     options: *const c_void,
     encoding: Option<EncodingRef<'k>>,
     handle: &crate::session::PicoSessionHandle,
     node: Option<wz_session_core::session_zid::SessionZid>,
-) -> Result<crate::session::RowAsk<'k, 'static>, ZResult> {
+    place: crate::door::FilterPlace<'k, 's>,
+) -> Result<crate::session::RowAsk<'k, 's>, ZResult> {
     let options = options.cast::<z_publisher_options_t>();
     // SAFETY: the caller's.
     let levels = unsafe { QosLevels::declared_by(options) }?;
@@ -6325,6 +6326,7 @@ pub(crate) unsafe fn publisher_asks<'k>(
         bits,
         encoding,
         node,
+        place,
     ))
 }
 
@@ -6332,12 +6334,13 @@ pub(crate) unsafe fn publisher_asks<'k>(
 /// `encoding`, addressed to `node` alone (`None` for every node): its write filter, which counts
 /// subscribers. Each may go the plain way, one declared with an encoding as a write that carries it
 /// (`WriteFilter::fill`).
-fn publisher_ask<'k>(
+fn publisher_ask<'k, 's>(
     mode: wz_session_core::WhatAmI,
     bits: PublisherBits,
     encoding: Option<EncodingRef<'k>>,
     node: Option<wz_session_core::session_zid::SessionZid>,
-) -> crate::session::RowAsk<'k, 'static> {
+    place: crate::door::FilterPlace<'k, 's>,
+) -> crate::session::RowAsk<'k, 's> {
     crate::write_filter::filter_ask(
         mode,
         wz_session_core::session_tables::Plane::Subscribers,
@@ -6345,6 +6348,7 @@ fn publisher_ask<'k>(
         node,
         encoding.and_then(|encoding| encoding.schema),
         true,
+        place,
     )
 }
 
@@ -6367,6 +6371,7 @@ pub(crate) unsafe fn declare_publisher_part(
     (options, encoding): (*const z_publisher_options_t, Option<&OwnedEncoding>),
     links: wz_session_core::link_restriction::EntityLinks,
 ) -> Result<WriteFilter, ZResult> {
+    let mut filter = core::mem::MaybeUninit::uninit();
     // SAFETY: the caller's, for a publisher's options.
     let ask = unsafe {
         publisher_asks(
@@ -6374,6 +6379,7 @@ pub(crate) unsafe fn declare_publisher_part(
             encoding.map(OwnedEncoding::view),
             session.handle,
             None,
+            &mut filter,
         )
     }?;
     crate::door::declare_part(&PUBLISHER_FACTS, session.parts(), keyexpr, None, ask, links)

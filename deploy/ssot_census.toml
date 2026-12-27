@@ -543,9 +543,10 @@ why = "one compound name in 2 crates, 9 member(s) in common"
 [[type_twin]]
 key = "name:AdminSpace"
 count = 2
-bytes = 270
+bytes = 350
 linked = { api = 0, client = 0, peer = 0 }
 images = []
+allow = "two concepts named alike: the types share no member"
 sites = [
   "crates/wz-capi-coop/src/admin_space.rs:76",
   "crates/wz-runtime-tokio/src/session/admin_space.rs:49",
@@ -1358,20 +1359,6 @@ sites = [
 source = "crates/wz-host-net/src/link_interfaces.rs"
 register = []
 why = "one compound name in 2 crates, 4 member(s) in common"
-
-[[type_twin]]
-key = "name:InFlight"
-count = 2
-bytes = 389
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api"]
-sites = [
-  "crates/wz-ext-pubsub/src/advanced_subscriber/plans.rs:411",
-  "crates/wz-runtime-tokio/src/uring_reactor.rs:840",
-]
-source = "crates/wz-ext-pubsub/src/advanced_subscriber/plans.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
 key = "name:InterceptorFlow"

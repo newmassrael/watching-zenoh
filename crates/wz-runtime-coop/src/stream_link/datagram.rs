@@ -831,6 +831,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // until the session settles them. A link whose session accepts nothing and that paces nothing
     // shares no pool of slots another link could hold, and the session's lock of the conduit keeps
     // its own from being taken in between: the room alone.
+    // Out of line: a stream's send, which asks its link by the same entry, holds none of it.
+    #[inline(never)]
     pub(super) fn datagram_room_lent(
         &self,
         peer: &DatagramPeer,

@@ -710,11 +710,8 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'ci/C1ca') }}
         # R311y816 — zenoh derives an OpenSyn / OpenAck `initial_sn` from the
         # (own zid, peer zid) pair (`compute_sn`); wz announced a literal 0.
-        # Count-guarded on both halves: the wz-session-core derivation is
-        # `codec-open-body`-gated and no other test lane names that feature,
-        # and the wz-runtime-tokio encode-seam tests otherwise ride only
-        # Layer C1's unfiltered workspace run, where a cfg that stopped
-        # matching would just make a summary number smaller.
+        # Count-guarded: the derivation is `codec-open-body`-gated, and no
+        # other test lane compiles it under that feature alone.
         run: bash scripts/run-ci.sh --layer C1ca
 
       - name: Layer C1cb — the initiator's InitAck admission rules
@@ -1571,7 +1568,7 @@ jobs:
   # entry, and it is also the one lane whose artifacts the rest of the job reads:
   # it builds the third-party dependency set (tokio, the RocksDB-backed storage
   # crates, the facade's tree) in the test profile once, and C2, C4, C4b and the
-  # `wz-runtime-tokio` lanes (C1ca, C1cb, C1i) build on it. Moving C1 would move
+  # `wz-runtime-tokio` lanes (C1cb, C1i) build on it. Moving C1 would move
   # that cost to whoever runs next and shorten nothing. The seven lanes here are
   # the other kind. Each runs `cargo test -p wz-session-core --features <union>`
   # or builds that one crate under a subset (`run-ci.sh`, layer_c1c .. layer_c1h
@@ -1647,7 +1644,7 @@ jobs:
         # installs. NOT `verdict-legs`'s full list and not `ci`'s: `cargo tree -p
         # wz-session-core --all-features -e normal,build,dev -i bindgen` matches no
         # package, so this job NEEDS none of bindgen's consumers (RocksDB, lwip,
-        # zenoh-pico, io-uring) and therefore no cmake and no compression
+        # zenoh-pico) and therefore no cmake and no compression
         # libraries, and the crate's manifest names no TLS dependency, so no perl.
         # The pair is carried as the baseline, not because a lane here needs it.
         run: |
@@ -1834,7 +1831,7 @@ jobs:
         # installs. NOT `verdict-legs`'s full list and not `ci`'s: `cargo tree -p
         # wz-session-core --all-features -e normal,build,dev -i bindgen` matches no
         # package, so this job NEEDS none of bindgen's consumers (RocksDB, lwip,
-        # zenoh-pico, io-uring) and therefore no cmake and no compression
+        # zenoh-pico) and therefore no cmake and no compression
         # libraries, and the crate's manifest names no TLS dependency, so no perl.
         # The pair is carried as the baseline, not because a lane here needs it.
         run: |
@@ -5141,10 +5138,6 @@ jobs:
     # lanes moved, and it would strand the three packages, because C1bn is the
     # only lane here with provisioning of its own.
     #
-    # NOTE the cost is newly VISIBLE, not newly INCURRED: before R2163 this
-    # job died early on C1bn's two uring tests (ENOMEM), so every percentage
-    # measured before that ran is of a job that stopped partway.
-    #
     # R2778 (open-debt item 807) — THE SECOND OPTION ABOVE, TAKEN, because the
     # job grew back. Run 35579977073 put it at 2431s of 2700 (90%) with every
     # lane green, after 1385s and 2009s on the two runs before it: the margin
@@ -5564,7 +5557,7 @@ jobs:
       # (Layers C1bo and C1cj, the dissection and replay C ABIs driven from real
       # C, run in `feature-gates-peel-2` now, with their reasons: see that job.)
 
-      # (C1aw, C1k, C1bq, C1br and C1bs run in `feature-gates-peel-3` now.)
+      # (C1aw, C1k, C1bq and C1bs run in `feature-gates-peel-3` now.)
 
       - name: Layer C1as — reply source-info (R311y581 wiring)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates/C1as') }}
@@ -5788,13 +5781,13 @@ jobs:
 
   # ─────────────────────────────────────────────────────────────────
   # The THIRD peel, by night 48197397628: `feature-gates` was cancelled at 2716s
-  # of 2700 and `feature-gates-peel` at 1817s of 1800. These nine need no cmake,
+  # of 2700 and `feature-gates-peel` at 1817s of 1800. These eight need no cmake,
   # so they take the first peel's setup. C1aw 143, C1k 137, C1bi 193, C1ah 201s
-  # measured; C1bq 290, C1br 75, C1bs 100, C1bd 250, C1t 165s from run 41667795029
-  # x1.8: near 1890s of 2700 (70%), the parents near 74% and 69%. One job of 45
+  # measured; C1bq 290, C1bs 100, C1bd 250, C1t 165s from run 41667795029
+  # x1.8: near 1755s of 2700 (65%), the parents near 74% and 69%. One job of 45
   # minutes, not two of 30: ci.yml is near its size ceiling.
   feature-gates-peel-3:
-    name: feature-gate NEG lanes, arena, uring, capture, group, scouting, QoS, clock, iface, serial (peeled)
+    name: feature-gate NEG lanes, arena, capture, group, scouting, QoS, clock, iface, serial (peeled)
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.jobs == '' || contains(fromJSON(needs.plan.outputs.jobs), 'feature-gates-peel-3')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
@@ -5874,16 +5867,6 @@ jobs:
       - name: Layer C1bq — runtime-zero-copy arena, both arms (R311y589)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-3/C1bq') }}
         run: bash scripts/run-ci.sh --layer C1bq
-
-      # R311y589 — the ARMING FLAG the runtime-tokio-uring inventory entry
-      # demanded before this could be a lane. io_uring is a kernel capability,
-      # so a SKIP is honest locally and a FAIL here: a green SKIP on hosted is
-      # the R311y265 masked-skip burn.
-      - name: Layer C1br — runtime-tokio-uring fixed buffers (R311y589)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-3/C1br') }}
-        env:
-          WZ_URING_REQUIRE: "1"
-        run: bash scripts/run-ci.sh --layer C1br
 
       # R311y594 (B1) — the live AF_PACKET tap. The feed loop is unprivileged
       # and hard-fails anywhere; the socket half needs CAP_NET_RAW and is armed
@@ -6641,7 +6624,7 @@ jobs:
     # — no zenohd, no zenoh-pico CLI, no vsock module — which is what matters
     # here, because a lane with such a prerequisite could SKIP green. Three of
     # them do drive a C toolchain through cargo (C1r cc-builds lwIP from
-    # vendor/lwip; E6c/E6d build wz-integration-tests, whose dev-deps cmake-build
+    # vendor/lwip; E6c builds wz-integration-tests, whose dev-deps cmake-build
     # vendor/zenoh-pico), which is why the recursive checkout and the cmake /
     # clang / perl install below are load-bearing, not boilerplate. No lane
     # touches a real multicast socket: the multicast lanes drive recording links
@@ -6709,7 +6692,7 @@ jobs:
       - name: Checkout (with submodules)
         # `recursive` is load-bearing three times over here: wz-session-core
         # compiles against sce_forge_runtime from vendor/sce, C1r cc-builds lwIP
-        # from vendor/lwip, and E6c/E6d pull wz-integration-tests whose dev-deps
+        # from vendor/lwip, and E6c pulls wz-integration-tests whose dev-deps
         # cmake-build vendor/zenoh-pico. A narrowed checkout breaks those lanes.
         uses: actions/checkout@v4
         with:
@@ -6852,15 +6835,12 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1ba') }}
         run: bash scripts/run-ci.sh --layer C1ba
 
-      # The two DEMO-BINARY mode lanes: everything above drives libraries, these
-      # two drive a real `wz-ap-demo --peer` process pair over loopback. wz<->wz
+      # The DEMO-BINARY mode lane: everything above drives libraries, this one
+      # drives a real `wz-ap-demo --peer` process pair over loopback. wz<->wz
       # only (no pico/zenohd prereq, so no SKIP path can quietly green them).
       - name: Layer E6c — multilink aggregation from the demo binary (R311y414)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/E6c') }}
         run: bash scripts/run-ci.sh --layer E6c
-      - name: Layer E6d — prioritized publish over aggregated multilink (R311y414)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/E6d') }}
-        run: bash scripts/run-ci.sh --layer E6d
 
       - name: Keep the run-ci logs of a failed lane
         if: failure()

@@ -15,6 +15,7 @@
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
+       xmlns:xi="http://www.w3.org/2001/XInclude"
        version="1.0" sce:kind="test-component" name="tp_join_2_lt"
        datamodel="sce-static" initial="greeting">
   <sce:import kind="test-port-type" src="../ports/tmp_port.scxml" as="TmpPort"/>
@@ -43,6 +44,7 @@
     <data id="seq" sce:type="uint64" expr="0"/>
     <data id="session" sce:type="uint64" expr="1"/>
     <data id="subscriber" sce:type="uint64" expr="2"/>
+    <data id="version" sce:type="uint8" expr="9"/>
     <data id="resolution" sce:type="uint8" expr="0"/>
     <data id="other_size" sce:type="uint16" expr="0"/>
     <data id="sn" sce:type="uint64" expr="1"/>
@@ -52,22 +54,7 @@
     <data id="stranger" sce:type="bytes[4096]" expr="'stranger'"/>
     <data id="member" sce:type="bytes[4096]" expr="'member'"/>
   </datamodel>
-  <state id="greeting">
-    <onentry>
-      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendHello"/>
-      <sce:start-timer timer="t_answer"/>
-    </onentry>
-    <transition sce:receive="ut" sce:test-template="HelloAccepted" target="opening">
-      <sce:stop-timer timer="t_answer"/>
-    </transition>
-    <transition sce:receive="ut" target="done">
-      <sce:stop-timer timer="t_answer"/>
-      <sce:setverdict value="inconclusive" reason="'the upper tester refused the hello'"/>
-    </transition>
-    <transition sce:timeout="t_answer" target="done">
-      <sce:setverdict value="inconclusive" reason="'the upper tester did not answer the hello'"/>
-    </transition>
-  </state>
+  <xi:include href="../states/greeting.scxml"/>
   <state id="opening">
     <onentry>
       <assign location="seq" expr="1"/>
@@ -114,12 +101,12 @@
         <assign location="other_size" expr="3"/>
       </if>
       <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendJoin"
-            sce:template-args="zid resolution other_size sn"/>
+            sce:template-args="zid version resolution other_size sn"/>
       <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendGroupPush"
             sce:template-args="sn key stranger"/>
       <assign location="sn" expr="sn + 1"/>
       <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendJoin"
-            sce:template-args="zid resolution T_BATCH_MCAST sn"/>
+            sce:template-args="zid version resolution T_BATCH_MCAST sn"/>
       <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendGroupPush"
             sce:template-args="sn key member"/>
       <sce:start-timer timer="t_again"/>
@@ -127,7 +114,7 @@
     </onentry>
     <transition sce:timeout="t_again">
       <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendJoin"
-            sce:template-args="zid resolution T_BATCH_MCAST sn"/>
+            sce:template-args="zid version resolution T_BATCH_MCAST sn"/>
       <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendGroupPush"
             sce:template-args="sn key member"/>
       <sce:start-timer timer="t_again"/>
@@ -159,29 +146,7 @@
       <sce:setverdict value="inconclusive" reason="'the Push after the Join of its own parameters gave no sample'"/>
     </transition>
   </state>
-  <state id="settling">
-    <onentry>
-      <sce:start-timer timer="t_settle"/>
-    </onentry>
-    <transition sce:receive="ut" sce:test-template="ConfirmOf" sce:template-args="seq"
-                target="resetting">
-      <sce:stop-timer timer="t_settle"/>
-    </transition>
-    <transition sce:timeout="t_settle" target="done"/>
-  </state>
-  <state id="resetting">
-    <onentry>
-      <assign location="seq" expr="seq + 1"/>
-      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendReset"
-            sce:template-args="seq"/>
-      <sce:start-timer timer="t_answer"/>
-    </onentry>
-    <transition sce:receive="ut" sce:test-template="ConfirmOf" sce:template-args="seq"
-                target="done">
-      <sce:stop-timer timer="t_answer"/>
-    </transition>
-    <transition sce:receive="ut"/>
-    <transition sce:timeout="t_answer" target="done"/>
-  </state>
+  <xi:include href="../states/settling.scxml"/>
+  <xi:include href="../states/resetting.scxml"/>
   <final id="done"/>
 </scxml>

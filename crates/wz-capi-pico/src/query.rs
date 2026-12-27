@@ -174,14 +174,13 @@ fn door_answer<'a, R>(
     ),
     hand: impl FnOnce(&QueryAnswer<'_>) -> R,
 ) -> R {
-    let encoding = parts.encoding();
     let (error, mut answer);
     let answer = if kind == ReplyKind::Err {
         // UNPACKED. `EncodingHint::packed_id` is the wire word `(id << 1) | has_schema`, while
         // `ErrParts::new` takes the content-type prefix and packs it itself, so the packed word
         // would be shifted twice and put a different content type on the wire. The zenoh-c ABI's
         // Err arm does the same projection.
-        let (id, schema) = match encoding {
+        let (id, schema) = match parts.encoding() {
             Some(encoding) => (Some(encoding.packed_id >> 1), encoding.schema),
             None => (None, None),
         };
@@ -191,7 +190,7 @@ fn door_answer<'a, R>(
         // A Del's body declares no encoding. The fields are laid over the answer where it lies, so
         // a Put and a Del are made by one write of each.
         answer = if kind == ReplyKind::Put {
-            AnswerParts::keyed_encoded(keyexpr, payload, encoding)
+            AnswerParts::keyed_encoded(keyexpr, payload, parts.encoding())
         } else {
             AnswerParts::keyed_del(keyexpr)
         };
@@ -1742,6 +1741,9 @@ unsafe fn send_reply(
 /// more of the same object, and its Final leaves when the last clone is dropped. A count at the most
 /// it holds refuses the clone with `Z_ERR_OVERFLOW`.
 ///
+/// A query is a handle and no value of its own, so a loan of none is refused with `Z_EINVAL`: zenoh-pico
+/// refuses it too, by the code of a memory it was not short of.
+///
 /// # Safety
 /// `dst` must be valid and writable; `this_` must be null or a live loaned
 /// query.
@@ -1750,12 +1752,17 @@ pub unsafe extern "C" fn z_query_clone(
     dst: *mut z_owned_query_t,
     this_: *const z_loaned_query_t,
 ) -> ZResult {
-    crate::abi::element_copy_into(
+    let code = crate::abi::element_copy_into(
         dst.cast(),
         this_.cast(),
         <z_owned_query_t>::facts(),
         <z_owned_query_t>::KEEP_COPY,
-    )
+    );
+    // SAFETY: a copy answered `Z_OK` wrote the block at `dst`.
+    if code == Z_OK && !unsafe { z_internal_query_check(dst) } {
+        return Z_EINVAL;
+    }
+    code
 }
 
 #[cfg(test)]

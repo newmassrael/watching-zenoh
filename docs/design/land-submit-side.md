@@ -178,7 +178,9 @@ their rows, carried in the descriptor's commit: docs/pico-perf-matrix.md section
 hosted runs ran that its records lack, carried there too: `scripts/lib/test_sets.py`, `--carry`), `descriptor-commit` (its
 hooks), `submit` (the handover), `wait` (the queue's time, section 7) and `settle`. A submission prints its own steps' seconds in one line, and the
 preflight the seconds of each of its parts. `land_flow_stats.py submit` prints each step's count, p50,
-p90 and max per window (`--split`), and the submit side's own time without the queue's wait. The
+p90 and max per window (`--split`), and the submit side's own time without the queue's wait. Each line holds the machine's load as the step ended, and
+the preflight's the names of what refused the item, so the same command gives the seconds by the load and the
+refusals by the gate. The
 recording lands before the change of step 4, so the windows on either side of that landing are
 the comparison.
 
@@ -383,6 +385,11 @@ action's or the merge's failure there.
 reads the pipe until every process that holds it is gone, so a process a gate left running would hold
 the push after the hook had ended. What a gate prints goes to a file and is said when it ends.
 
+**The gates of seconds run side by side** (2026-12-27; `_prepush_start`, the same file and gate). One after
+another they were most of the hook. A push to main starts them together once the public gates passed, and each
+gate's section waits for its own: the order, the words and the status are what they were. A hook that ends at
+a refusal ends what it started. It says at its end how long it took and each gate that took a second or more.
+
 ## 9. Relation to other designs
 
 - docs/design/ledger-entry-at-author-time.md (2026-12-04, no code) moves the append, with its gates,
@@ -395,9 +402,11 @@ the push after the hook had ended. What a gate prints goes to a file and is said
   checkout (13 s on this workstation for this design's own commits). Since 2026-12-24 the key is what
   the validator reads: the files under the scan's paths and its exclusions, the name of every other
   Rust source, and what it asks git, read in the source of the pinned build and held to a trace of a
-  run (24,700 files opened, none beside them). A descriptor is none of these, so its commit replays
-  the pass of the commit it stands on. `land.sh` still validates, beside the preflight, the state
-  the commit will make: a branch that has just merged a ledger round has no pass of its own yet.
+  run (24,700 files opened, none beside them). A descriptor is none of these, so its commit found
+  the pass of the commit it stands on, but for a branch that had just merged main, whose store at HEAD is another:
+  `land.sh` ran the validator beside the preflight then, and the commit waited for it: of the 343 such commits of the
+  32 hours to 2026-12-27, 105 took 12 s or more, a median of 33 s. A commit that stages nothing the validator reads is not asked for now
+  (`validate_once.py --commit`), and `land.sh` validates nothing: the state that lands is pre-push gate 2's.
 - What the hook asks of a commit that holds one new descriptor and nothing else (342 of the 370 such
   commits of 2026-12-23 and 24; the others carry test records of main's runs too, and are judged for
   them). Each check decides by the paths or the content it reads; none is passed over by an option:
@@ -409,7 +418,7 @@ the push after the hook had ended. What a gate prints goes to a file and is said
   | 5 identity | the commit, whatever it holds | the author's and the committer's address |
   | 6 home paths | yes | the staged text |
   | 15 what Layer C0 refuses | yes, by `prose_feature_gate`: a cargo command in the prose | that gate alone; `upstream_citation_anchor_gate` counted the whole tree for the folder that is new with the file, and leaves the pending rounds to `--prose` now |
-  | 4 the store | no: the validator opens no such file | replays the pass |
+  | 4 the store | no: the validator opens no such file | says so and ends (`--commit`) |
 - docs/design/bx-request-flow-tracing.md gives land.sh's steps spans of a trace. The records of
   section 6 are the measure asked for now, in a file a session reads with one command; when the
   spans land, a step's line and its span name the same boundaries.

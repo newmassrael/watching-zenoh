@@ -272,6 +272,9 @@ impl<C: ClockSource, D: BoxedLinkDriver + ?Sized + 'static, K: LockKind> Session
     // says one thread runs one link, nothing runs beside the send, and the link waits in place.
     const LINKS_WAIT_FOR_ROOM: bool = K::LINKS_WAIT_FOR_ROOM;
     const SENDS_END_IN_CALL: bool = K::SENDS_END_IN_CALL;
+    const SENDS_UNDER_ONE_HOLD: bool = K::SENDS_UNDER_ONE_HOLD;
+    // A cooperative link is written by the calls of its session's engine and keeps no writer.
+    const LINKS_HEAR_STAGED: bool = false;
     const KEYS_GO_BESIDE: bool = K::KEYS_GO_BESIDE;
 }
 
@@ -1160,6 +1163,22 @@ mod cookie_nonce_draw_tests {
             [true, true, false, false],
             "each kind answers whether its sends end in their call as it was told"
         );
+        assert_eq!(
+            [
+                <Of<OneLinkKind> as SessionRuntime>::SENDS_UNDER_ONE_HOLD,
+                <Of<Lent> as SessionRuntime>::SENDS_UNDER_ONE_HOLD,
+                <Of<crate::sync::Confined<Unsaid>> as SessionRuntime>::SENDS_UNDER_ONE_HOLD,
+                <Of<crate::sync::Shared> as SessionRuntime>::SENDS_UNDER_ONE_HOLD,
+            ],
+            [true, true, true, false],
+            "a kind whose values have no lock of their own sends under its engine's one hold"
+        );
+        const {
+            assert!(
+                !<Of<crate::sync::Shared> as SessionRuntime>::LINKS_HEAR_STAGED,
+                "no cooperative link keeps a writer to tell of a frame left open"
+            );
+        }
         assert_eq!(
             [
                 <Of<OneLinkKind> as SessionRuntime>::KEYS_GO_BESIDE,

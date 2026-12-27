@@ -255,7 +255,8 @@ pub unsafe extern "C" fn z_cancellation_token_is_cancelled(
 }
 
 /// Clone a token so both handles name the SAME cancellation state (pico
-/// `z_cancellation_token_clone`).
+/// `z_cancellation_token_clone`). A loan of no token is refused with `Z_EINVAL`, as
+/// [`z_cancellation_token_cancel`] refuses it, and a null pointer with `Z_ERR_NULL`.
 ///
 /// # Safety
 /// `dst` must be valid and writable; `src` must be null or a live loaned token.
@@ -281,7 +282,7 @@ pub unsafe extern "C" fn z_cancellation_token_clone(
                 };
                 Z_OK
             }
-            None => Z_ERR_NULL,
+            None => crate::abi::vacant_code(src, crate::result::Z_EINVAL),
         }
     })
 }
@@ -290,7 +291,7 @@ pub unsafe extern "C" fn z_cancellation_token_clone(
 ///
 /// # Safety
 /// `handle` is a live count `Strong::into_raw` gave up, given up by its owner.
-unsafe fn release_token(handle: *mut c_void) {
+pub(crate) unsafe fn release_token(handle: *mut c_void) {
     // SAFETY: the caller's: a live handle is a count, let go of once here.
     drop(unsafe { Strong::<CancellationToken>::from_raw(handle) });
 }
@@ -439,6 +440,17 @@ mod tests {
             z_cancellation_token_clone(&mut copy, z_cancellation_token_loan(&token))
         });
         assert_eq!(cloned, Z_OK, "a clone asks the heap for nothing");
+        let none = z_owned_cancellation_token_t::null_value();
+        let mut nothing = z_owned_cancellation_token_t::null_value();
+        // SAFETY: a null token of this frame, and a null pointer, which the door refuses.
+        let refused = unsafe {
+            [
+                z_cancellation_token_clone(&mut nothing, z_cancellation_token_loan(&none)),
+                z_cancellation_token_clone(&mut nothing, core::ptr::null()),
+            ]
+        };
+        assert_eq!(refused, [crate::result::Z_EINVAL, Z_ERR_NULL]);
+        assert!(nothing.handle.is_null(), "a refused clone holds no token");
         // SAFETY: the clone is live.
         let cancelled =
             unsafe { z_cancellation_token_cancel(z_cancellation_token_loan_mut(&mut copy)) };
@@ -467,6 +479,32 @@ mod tests {
             z_cancellation_token_drop(z_cancellation_token_move(&mut token));
         }
         assert!(token.handle.is_null() && copy.handle.is_null());
+    }
+
+    /// The clear pico's header reaches with what slot 0 of a token holds lets go of that handle's
+    /// count and of no other, and a null is nothing to clear. Turned red by a clear that reads the
+    /// handle as a place holding a count.
+    #[test]
+    fn the_headers_clear_lets_go_of_the_one_count_it_is_handed() {
+        #[cfg(feature = "object-pool")]
+        let _held = pool_of_tokens_held();
+        let mut token = z_owned_cancellation_token_t::null_value();
+        let mut copy = z_owned_cancellation_token_t::null_value();
+        // SAFETY: every handle is this frame's, each live one let go of once.
+        unsafe {
+            assert_eq!(z_cancellation_token_new(&mut token), Z_OK);
+            assert_eq!(
+                z_cancellation_token_clone(&mut copy, z_cancellation_token_loan(&token)),
+                Z_OK
+            );
+            let counted =
+                core::mem::ManuallyDrop::new(Strong::<CancellationToken>::from_raw(token.handle));
+            assert_eq!(Strong::strong_count(&counted), 2, "CONTROL");
+            crate::header_internals::_z_cancellation_token_clear(copy.handle);
+            assert_eq!(Strong::strong_count(&counted), 1);
+            crate::header_internals::_z_cancellation_token_clear(core::ptr::null_mut());
+            z_cancellation_token_drop(z_cancellation_token_move(&mut token));
+        }
     }
 
     /// A token taken from its loan is the new owner's, a cancel through it seen by the clone made

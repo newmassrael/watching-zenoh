@@ -14,6 +14,8 @@
 #![cfg(feature = "e2e-supervision")]
 
 use std::ffi::c_void;
+#[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
+use std::sync::atomic::{AtomicI8, AtomicPtr};
 #[cfg(feature = "time-base")]
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -22,6 +24,8 @@ use wz_capi_pico::closures::{
     zext_closure_stream_loss, zext_closure_stream_loss_move, zext_owned_closure_stream_loss_t,
     zext_stream_loss_t as LossEvent,
 };
+#[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
+use wz_capi_pico::result::Z_ERR_GENERIC;
 use wz_capi_pico::result::{Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
 use wz_capi_pico::stream_supervision::*;
 #[cfg(feature = "time-base")]
@@ -67,11 +71,19 @@ struct Seen {
 }
 
 #[derive(Default)]
-struct Losses(Mutex<Vec<Seen>>);
+struct Losses {
+    seen: Mutex<Vec<Seen>>,
+    /// The supervisor whose task the closure asks to stop, and what it was answered (`Z_OK` while it
+    /// asked for none).
+    #[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
+    stops: AtomicPtr<zext_loaned_stream_supervisor_t>,
+    #[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
+    answered: AtomicI8,
+}
 
 impl Losses {
     fn take(&self) -> Vec<Seen> {
-        std::mem::take(&mut *self.0.lock().unwrap())
+        std::mem::take(&mut *self.seen.lock().unwrap())
     }
 }
 
@@ -82,7 +94,15 @@ unsafe extern "C" fn on_loss(loss: *const LossEvent, context: *mut c_void) {
     assert_eq!(loss.struct_size, std::mem::size_of::<zext_stream_loss_t>());
     let value = (!loss.value.is_null())
         .then(|| std::slice::from_raw_parts(loss.value, loss.value_len).to_vec());
-    losses.0.lock().unwrap().push(Seen {
+    #[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
+    {
+        let supervisor = losses.stops.load(Ordering::SeqCst);
+        if !supervisor.is_null() {
+            let answer = zext_stream_supervisor_stop_task(supervisor);
+            losses.answered.store(answer, Ordering::SeqCst);
+        }
+    }
+    losses.seen.lock().unwrap().push(Seen {
         stream: loss.stream,
         sender: loss.sender,
         errors: loss.errors,
@@ -467,7 +487,8 @@ fn what_the_table_cannot_hold_is_refused_with_the_code_the_header_names() {
 }
 
 /// The library's own task polls: a loss reaches the closure with no poll of the program's, and once
-/// the task is stopped none comes until the program polls. Checked under the schedules of the
+/// the task is stopped none comes until the program polls. The closure, run on that task, is refused
+/// the stop it asks for, and the task polls on. Checked under the schedules of the
 /// test's thread and the task's that the model checker's search reaches (`wz_host_sync::model`),
 /// whose clock is the one the task's period runs on and moves only when both threads sleep: the
 /// task's first poll, the loss past the deadline and the stop each come at the same point of the
@@ -529,6 +550,7 @@ fn task_polls_until_it_is_stopped() {
     until("the task's first poll", || unsafe {
         zext_stream_supervisor_get_phase(this) == ZEXT_STREAM_ACTIVE
     });
+    losses.stops.store(this, Ordering::SeqCst);
     clock.set(21);
     let mut seen = Vec::new();
     until("the task's loss", || {
@@ -537,6 +559,15 @@ fn task_polls_until_it_is_stopped() {
     });
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].stream, stream);
+    assert_eq!(losses.answered.load(Ordering::SeqCst), Z_ERR_GENERIC);
+    losses.stops.store(std::ptr::null_mut(), Ordering::SeqCst);
+    // The refused stop stopped nothing: the task tells the next loss too.
+    assert_eq!(
+        unsafe { zext_stream_supervisor_received(this, stream, std::ptr::null(), 0) },
+        Z_OK
+    );
+    clock.set(42);
+    until("the task's next loss", || !losses.take().is_empty());
 
     unsafe {
         assert_eq!(zext_stream_supervisor_stop_task(this), Z_OK);

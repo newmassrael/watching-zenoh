@@ -4722,6 +4722,26 @@ fn chosen_text(chosen: wz_capture::payload_decode::ChosenBy) -> &'static str {
     }
 }
 
+/// What a payload line says of a key id that names no key here.
+fn unresolved_text(cause: wz_capture::agg::UnresolvedCause) -> &'static str {
+    use wz_capture::agg::UnresolvedCause;
+    match cause {
+        UnresolvedCause::NoSession => {
+            " -- this capture never saw the handshake of the flow it \
+             travelled on, so the declaration may be one link over"
+        }
+        UnresolvedCause::NoDeclaration => {
+            " -- the session is known and nothing on it ever declared \
+             that id, so the binding is not in this capture"
+        }
+        UnresolvedCause::LetGo => {
+            " -- a message no longer held declared that id, or may have, and \
+             its key is not known: the byte ceiling let go of it, or of the \
+             one it is written after"
+        }
+    }
+}
+
 /// Render the payload decoding beside the field tree, in whichever format.
 fn payload_block(
     field: &wz_session_core::dissect::Field,
@@ -4764,20 +4784,7 @@ fn payload_block(
         // failure to explain.
         PayloadDecoding::KeyexprUnresolved => {
             let why = match wz_capture::payload_decode::subtree_keyexpr_outcome(field, at) {
-                Some(Err(wz_capture::payload_decode::UnresolvedRef {
-                    cause: wz_capture::agg::UnresolvedCause::NoSession,
-                    ..
-                })) => {
-                    " -- this capture never saw the handshake of the flow it \
-                     travelled on, so the declaration may be one link over"
-                }
-                Some(Err(wz_capture::payload_decode::UnresolvedRef {
-                    cause: wz_capture::agg::UnresolvedCause::NoDeclaration,
-                    ..
-                })) => {
-                    " -- the session is known and nothing on it ever declared \
-                     that id, so the binding is not in this capture"
-                }
+                Some(Err(missed)) => unresolved_text(missed.cause),
                 Some(Ok(_)) | None => "",
             };
             format!(
@@ -8564,6 +8571,18 @@ mod tests {
             "and the one on the handshake-less flow must say the opposite, or \
              the two failures are still one silence: {text}"
         );
+    }
+
+    /// A key that was let go of is said to be so, in words that neither send a
+    /// reader to another link nor say that nothing declared it.
+    #[test]
+    fn a_key_let_go_of_is_told_from_one_that_was_never_there() {
+        use wz_capture::agg::UnresolvedCause;
+        let let_go = super::unresolved_text(UnresolvedCause::LetGo);
+        assert!(let_go.contains("the byte ceiling let go of it"), "{let_go}");
+        for other in [UnresolvedCause::NoSession, UnresolvedCause::NoDeclaration] {
+            assert_ne!(super::unresolved_text(other), let_go);
+        }
     }
 
     /// R2459 (open-debt item 704) — a bare INIT naming `zid`.

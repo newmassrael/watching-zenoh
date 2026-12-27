@@ -33,7 +33,7 @@ use core::ptr::{addr_of_mut, NonNull};
 use wz_heap::tlsf::{GRANULE, SIZE_WORD_AT};
 
 use super::interned::BlockKind;
-use super::{held_len, held_word, KeyStore, BLOCK_HEADER, LINK, NIL, SIZE};
+use super::{held_len, held_word, KeyStore, BLOCK_HEADER, LAID, LINK, NIL, SIZE};
 use crate::cache_arena::CacheTable as Blocks;
 use crate::limit_binding::LimitSpec;
 use crate::limits::KeyArenaBytes;
@@ -93,9 +93,10 @@ pub(super) const fn head_bytes(area: usize) -> usize {
 
 impl KeyStore {
     /// The far area's state and its bytes, once a key was kept there.
+    #[inline]
     fn far(&self) -> Option<NonNull<FarKeys>> {
         let far = self.far.first()?;
-        far.laid.get().then(|| self.far_start().cast())
+        (far.classes.get() & LAID != 0).then(|| self.far_start().cast())
     }
 
     /// Where the far area starts: right past the near blocks.
@@ -140,7 +141,7 @@ impl KeyStore {
             let blocks = Blocks::new(lists, self.far_start().add(head), left)?;
             at.write(FarKeys { blocks, root: NIL });
         }
-        far.laid.set(true);
+        far.classes.set(far.classes.get() | LAID);
         Some(at)
     }
 
@@ -212,11 +213,18 @@ impl KeyStore {
         given.unwrap_or(0) as u32
     }
 
-    /// The far block of the text `text`.
-    #[cold]
-    #[inline(never)]
+    /// The far block of the text `text`. Nearly no session keeps a far block, so whether any was laid
+    /// is asked in the caller.
+    #[inline]
     pub(super) fn kept_far(&self, text: &[u8]) -> Option<u32> {
         self.far()?;
+        self.hung_far(text)
+    }
+
+    /// [`Self::kept_far`] of an arena with far blocks.
+    #[cold]
+    #[inline(never)]
+    fn hung_far(&self, text: &[u8]) -> Option<u32> {
         self.seek_far(text).ok().map(|(at, _)| at)
     }
 

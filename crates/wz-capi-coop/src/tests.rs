@@ -335,20 +335,16 @@ fn filter_key(
 
 /// What a client's publisher that sends with `levels` asks of its row: a filter that always asks,
 /// for an aggregated answer, its put of nothing of its own going the plain way where `plain`.
-fn publisher_ask<'k, C>(
+fn publisher_ask<'k>(
     levels: wz_session_core::qos::QosLevels,
     plain: bool,
-) -> wz_session_core::session_tables::own_key::RowAsk<'k, 'static, C> {
-    wz_session_core::session_tables::own_key::RowAsk::WriteFilter {
-        plane: wz_session_core::session_tables::Plane::Subscribers,
-        word: levels.to_bits(),
-        timeout_ms: 0,
-        node: None,
-        aggregate: true,
-        asks: wz_session_core::session_tables::own_key::Asking::Always,
-        schema: None,
-        plain,
-    }
+) -> wz_session_core::session_tables::own_key::FilterAsk<'k> {
+    use wz_session_core::session_tables::own_key::{Asking, FilterAsk};
+    let publishers = wz_session_core::session_tables::Plane::Subscribers;
+    let mut ask = FilterAsk::new(publishers, levels.to_bits(), Asking::Always);
+    ask.aggregate = true;
+    ask.plain = plain;
+    ask
 }
 
 /// The levels of a put with no options of its own that goes to `destination`.
@@ -4547,6 +4543,9 @@ fn an_open_whose_clock_bound_is_refused_opens_nothing() {
 /// Each operation lets the session go as it ends, its lock let go in the drop of its hold: the same
 /// operation on another thread right after takes the session at once. Turned red by a hold whose
 /// drop leaves the lock held, where the other thread waits past the bound.
+///
+/// The other thread is joined before the session is let go of: a thread that outlived the test's
+/// own hold would close the session itself, beside whichever test runs by then.
 #[test]
 fn an_operation_lets_the_session_go_for_the_next_one_on_another_thread() {
     let router = Router::start(CatchAll::None);
@@ -4554,14 +4553,16 @@ fn an_operation_lets_the_session_go_for_the_next_one_on_another_thread() {
     let _ = engine.declarations_synced();
     let other = engine.clone();
     let (done, finished) = channel();
-    std::thread::spawn(move || {
+    let asker = std::thread::spawn(move || {
         let _ = other.declarations_synced();
         let _ = done.send(());
     });
+    // The bound comes before the join, which has none: a lock left held fails the test here.
     assert!(
         finished.recv_timeout(Duration::from_secs(10)).is_ok(),
         "the hold before let the session go"
     );
+    asker.join().expect("the other thread ends");
     let _ = engine.declarations_synced();
 }
 
@@ -8053,7 +8054,12 @@ mod path_lease;
 #[cfg(feature = "listen")]
 mod dial_set;
 mod direct_receive;
-#[cfg(all(feature = "push", feature = "threads", feature = "std"))]
+#[cfg(all(
+    feature = "push",
+    feature = "threads",
+    feature = "std",
+    feature = "declare"
+))]
 mod direct_receive_host;
 #[cfg(feature = "runtime-plan")]
 mod open_walk_time;
@@ -8489,6 +8495,13 @@ mod close_tells;
 mod close_beside;
 #[cfg(feature = "push")]
 mod close_drain;
+#[cfg(all(
+    feature = "listen",
+    feature = "push",
+    feature = "threads",
+    feature = "model"
+))]
+mod close_told;
 // The locators a listening session's ports are reached at.
 #[cfg(feature = "host-locators")]
 mod listen_locators;
@@ -8732,6 +8745,8 @@ mod scout_autoconnect;
 mod sim;
 #[cfg(all(feature = "admission-retry", feature = "listen", feature = "push"))]
 pub(crate) use sim::beside_a_retry_pause;
+#[cfg(wz_behind_waiters)]
+pub(crate) use sim::passes_in_the_world;
 pub(crate) use sim::sleeps_in_the_world;
 #[cfg(feature = "liveliness-get")]
 mod snapshot;

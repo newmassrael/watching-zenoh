@@ -5,7 +5,7 @@ schema = 1
 # makes a product, which a bx before RFC 0105 would run as an action that makes nothing; `only_on` sends a
 # measurement to a measurement machine alone, which a bx before RFC 0107 would run on any machine and call a
 # measurement.
-critical = ["actions.*.products", "actions.*.sources", "checks.*.uses", "commands.*.only_on"]
+critical = ["actions.*.bootstrap", "actions.*.products", "actions.*.sources", "checks.*.uses", "commands.*.only_on"]
 
 # R311y752 — what this repository needs from a build machine, and nothing about
 # WHICH machine. Addresses live in bx's registry (`bx-paths.sh registry`),
@@ -1043,6 +1043,37 @@ network = "pinned"
 tools = ["kconfiglib"]
 memory = { floor_mb = 3072, want_mb = 4096 }
 
+# THE RECORDS A RELEASE OF THE PICO C LIBRARY IS COMPILED BY (docs/design/release-profile.md 6.1): one action for each
+# record, of the library wz's own package entry ships (`wz_package.py --artifact capi-pico --profile-record`), by
+# target and threading arm. `bx --product library-profile-<record> --at <driver> --source library=<commit> --into <dir>`
+# gives the `.profdata` and its `.json`, which the record lane commits under deploy/profiles; a person types none of it.
+# The commit asked is laid as the size images lay theirs, and its own recorder is run, whose key its own release build
+# holds, so nothing of the driver but these words reaches the record. The package is linked without packed relocations
+# on this platform (wz_package.py, `library_form`), and wz_package.py's selftest holds these words to the library it
+# builds. The counts depend on how the threads of a run interleaved, so the first product stands. It measures no time.
+# A repository that builds a release by a pin of wz declares actions of its own: its records are of its workspace.
+[actions.library-profile-x86-64-unknown-linux-gnu-mt]
+run = "python3 -I products/library-profile-work/mt/tree/scripts/lib/capi_library_build.py --record-profile products/library-profile-mt/x86_64-unknown-linux-gnu-mt.profdata --scenes products/library-profile-work/mt/tree/deploy/profiles/scenes.toml --manifest-path products/library-profile-work/mt/tree/Cargo.toml --crate wz-capi-pico-lib --target x86_64-unknown-linux-gnu --release-form --without capi-packed-relocs products/library-profile-work/mt/tree/configs/profiles/host-peer-ext-admin.conf"
+sources = [{ name = "library", git = "self", commit_file = "deploy/size-pair.commit", at = "products/library-profile-work/mt/tree", submodules = true, repository = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "docs/abi", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }]
+inputs = [".cargo/config.toml", "deploy/size-pair.commit"]
+products = ["products/library-profile-mt"]
+cache = true
+reproducible = false
+network = "pinned"
+tools = ["kconfiglib"]
+memory = { floor_mb = 3072, want_mb = 4096 }
+
+[actions.library-profile-x86-64-unknown-linux-gnu-st]
+run = "python3 -I products/library-profile-work/st/tree/scripts/lib/capi_library_build.py --record-profile products/library-profile-st/x86_64-unknown-linux-gnu-st.profdata --scenes products/library-profile-work/st/tree/deploy/profiles/scenes.toml --manifest-path products/library-profile-work/st/tree/Cargo.toml --crate wz-capi-pico-lib --target x86_64-unknown-linux-gnu --release-form --without capi-packed-relocs products/library-profile-work/st/tree/configs/profiles/host-peer-ext-admin-st.conf"
+sources = [{ name = "library", git = "self", commit_file = "deploy/size-pair.commit", at = "products/library-profile-work/st/tree", submodules = true, repository = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "docs/abi", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }]
+inputs = [".cargo/config.toml", "deploy/size-pair.commit"]
+products = ["products/library-profile-st"]
+cache = true
+reproducible = false
+network = "pinned"
+tools = ["kconfiglib"]
+memory = { floor_mb = 3072, want_mb = 4096 }
+
 [checks.perf-pair]
 plan = ["python3", "scripts/lib/perf_landings.py", "--pair-units", "perf-pair"]
 uses = ["perf-base-arms", "perf-head-arms"]
@@ -1350,7 +1381,7 @@ capabilities = ["multicast-loopback"]
 # (two upstream members handing each other a group put) run with them, and the lockable memory the
 # shared-memory segments need raised as the lane raises it.
 [commands.e18-group]
-run = "bash -c '. scripts/lib/uring-memlock.sh && uring_raise_memlock $((64 * 1024 * 1024)); cd crates && cargo test --locked --manifest-path ../conformance/differential-shm/Cargo.toml --test zenoh_transport_shm -- --include-ignored --test-threads=1'"
+run = "bash -c '. scripts/lib/memlock.sh && memlock_raise $((64 * 1024 * 1024)); cd crates && cargo test --locked --manifest-path ../conformance/differential-shm/Cargo.toml --test zenoh_transport_shm -- --include-ignored --test-threads=1'"
 capabilities = ["multicast-loopback"]
 
 # coop-group: Layer E19's group scenarios of the top crate on the cooperative engine
@@ -1599,11 +1630,15 @@ cache = true
 # the scripts it sources. It built the generator itself until 2026-12-26, and took 992 seconds once.
 # The memory is `regen-codegen`'s, which runs the same program over every document.
 #
-# `cache = true`: the modules are a function of those inputs, and the action runs before
-# `formal-units`, whose inputs read them, where bx takes no action that has no key (bx RFC 0105,
-# 4.2; scripts/lib/derive_outputs_gate.py, `chain_findings`).
+# `cache = true`: the modules are a function of those inputs. That gives the action a key in a set that
+# makes its generator, as the landing's derive does, and nowhere else: it writes the tree and reads a product
+# (bx RFC 0105, 32). So no product may be made after it.
+#
+# `deps`: `formal-units` reads the modules as the tree holds them (its `bootstrap`), and bx takes that only of a
+# product its writer runs after (bx RFC 0105, 34.1). The run reads nothing of it.
 [actions.formal-transport-models]
 run = "bash scripts/formal/regen-transport-models.sh"
+deps = ["formal-units"]
 inputs = [
     ".gitmodules",
     "products/sce-codegen",
@@ -1647,13 +1682,33 @@ memory = { floor_mb = 2048, want_mb = 2048 }
 # (runci_plan.py, PRODUCT_PARTED; lane_digest.py). The inputs are the models, the judge as
 # `sce-codegen` makes it, once for the fleet, the scripts that find it and the pinned SCE they name it
 # by, and the reader with the modules it imports. The
-# list is a function of them, so bx's two runs agree to the byte (`reproducible` unset). The memory is
+# list is a function of them, so bx's two runs agree to the byte (`reproducible` unset), and none of them
+# asks the network: unsaid, bx takes it that they may, and keeps nothing they make. The memory is
 # `regen-codegen`'s, which runs the same program over every document of the sources.
+#
+# `bootstrap`: the modules `formal-transport-models` writes, read as the commit holds them. A commit's units are
+# those of its files, so they are in the key by their bytes, and nothing is made before the list but the judge.
+# As `inputs` they put their writer before this action, which has no key (above), and no commit's units could be
+# had. bx reads a file one way, so `inputs` names the rest of docs/formal by patterns none of which meets them;
+# scripts/lib/derive_outputs_gate.py holds the two lists to every file there (`unread_findings`) and to bx's rules.
 [actions.formal-units]
 run = "bash scripts/formal/formal-units.sh products/formal-units/units.json"
 inputs = [
     ".gitmodules",
-    "docs/formal/**",
+    "docs/formal/*.cfg",
+    "docs/formal/*.json",
+    "docs/formal/*.md",
+    "docs/formal/*.tla",
+    "docs/formal/api-trace/**",
+    "docs/formal/app-transport/**",
+    "docs/formal/conn-events/**",
+    "docs/formal/deliveries/**",
+    "docs/formal/transfer/**",
+    "docs/formal/transport/*.cfg",
+    "docs/formal/transport/*.json",
+    "docs/formal/transport/*.md",
+    "docs/formal/transport/SessionSeam.tla",
+    "docs/formal/transport/TransportSeam.tla",
     "products/sce-codegen",
     "rust-toolchain.toml",
     "scripts/build-sce.sh",
@@ -1670,8 +1725,17 @@ inputs = [
     "scripts/lib/vendored-oracle.sh",
     "vendor/sce/**",
 ]
+bootstrap = [
+    "docs/formal/transport/TransportChart.tla",
+    "docs/formal/transport/TransportChartAssumptions.tla",
+    "docs/formal/transport/TransportChartFlat.tla",
+    "docs/formal/transport/TransportChartLeaseClose.tla",
+    "docs/formal/transport/TransportChartLeaseCloseAssumptions.tla",
+    "docs/formal/transport/TransportChartLeaseCloseFlat.tla",
+]
 products = ["products/formal-units"]
 cache = true
+network = "deny"
 memory = { floor_mb = 2048, want_mb = 2048 }
 
 # THE C ABIS' NUMBERS, filed on the candidate (docs/design/abi-revision-at-landing.md): the
@@ -2864,6 +2928,7 @@ driver = "python3 scripts/lib/size_ledger_gate.py --merge %O %A %B %P --marker-s
 paths  = ["scripts/lib/nondefault_test_legs.toml", "scripts/lib/feature_surface_rows.toml",
           "scripts/lib/lane_forms.toml", "deploy/test-sets/removed.toml",
           "docs/crossimpl/links.toml", "deploy/neutral-basis-owed.toml",
+          "deploy/capi-pico-differential/cells.toml",
           "deploy/c11/footprint.tsv", "deploy/c11/refusals.tsv", "docs/config-key-effect-witnesses.tsv",
           "docs/z8-examples-expected.tsv", "docs/z8-expected.tsv",
           "scripts/lib/c1bnl_build_weights.tsv", "scripts/lib/c1bnl_leg_weights.tsv",

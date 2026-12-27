@@ -1253,7 +1253,7 @@ fn a_get_between_long_reads_ends_at_its_deadline() {
 /// bookkeeping at none of them: a leg held in the session's legs is the session's own ask, no
 /// write of what the face's peer declared, and its deadline is far off on a clock that stands
 /// still. CONTROL: each get is answered, after a first get and a rest that serve whatever the open
-/// left owed. Turned red by a leg held as a write of the face's tables (`registry::leg_place`),
+/// left owed. Turned red by a leg held as a write of the face's tables (`registry::GetColumn`),
 /// which owes the bookkeeping at the face's next look, once a get.
 #[test]
 fn a_run_of_answered_gets_runs_no_bookkeeping() {
@@ -1705,6 +1705,36 @@ fn a_querier_past_its_bound_is_refused_alone_until_a_get_of_it_ends() {
     }
 }
 
+/// A querier's get that ends by its final gives its place back, with no deadline met and nothing
+/// cancelled: at a bound of one, the second get is refused while the first stands and taken once the
+/// final came. Turned red by a place that goes back at a deadline or a cancel alone.
+#[test]
+fn a_queriers_get_that_ends_by_its_final_gives_its_place_back() {
+    use wz_capi_port::GetsOwner;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let config = sim.config().under(super::entity_tables::lowered(|limits| {
+            limits.select_querier_max_pending_queries(Quota::at_most(1))
+        }));
+        let (_router, engine) = opened(&sim, config, Command::Answer("demo/g/**", b"r"));
+        let one: &'static Owner = Box::leak(Box::default());
+        let name = GetsOwner::of_querier(one);
+        let ask =
+            |tag| ask_named(&engine, "demo/g/a", one, tag, name, &remote_get()).map_err(|_| ());
+        assert_eq!(ask(1), Ok(1));
+        assert_eq!(ask(2), Err(()), "CONTROL: the first get stands");
+        let ended = || one.ended.lock().unwrap().clone();
+        assert_eq!(
+            ended(),
+            [2],
+            "a refused get's callback is let go of at once"
+        );
+        sim.rest(&engine);
+        assert_eq!(ended(), [2, 1], "the final ended the first");
+        assert_eq!(ask(3), Ok(1), "a final gives the place back");
+    });
+}
+
 /// The cancellation of one owner's gets ends each of them once, handing back its tag, and no get
 /// of another owner: two gets of one owner both end with the walk, and a third of another owner
 /// stands until its own owner's. The CONTROL is the third get, open after the first walk. Turned
@@ -2023,7 +2053,6 @@ fn a_close_with_a_deadline_refused_for_a_standing_get_leaves_the_session_closing
 /// handed out all the same, by the same read. The CONTROL is the session, ended by the loss.
 /// Turned red by a hand-out that reaches an open session alone, which leaves the end to the
 /// program's close, or by a loss that leaves the face's legs standing.
-#[cfg(feature = "get-legs-by-face")]
 #[test]
 fn a_get_ends_with_its_link() {
     each_seed(|seed| {
@@ -2050,7 +2079,6 @@ fn a_get_ends_with_its_link() {
 /// again: the read that read the loss hands the end out with the session open. The CONTROL is the
 /// session, open after the loss. Turned red by a loss that leaves the face's legs standing, where
 /// the leg would wait for its 10 s deadline, which the clock, standing still, never reaches.
-#[cfg(feature = "get-legs-by-face")]
 #[test]
 fn a_get_ends_with_its_link_where_the_session_dials_again() {
     each_seed(|seed| {
@@ -2080,50 +2108,6 @@ fn a_get_ends_with_its_link_where_the_session_dials_again() {
             "CONTROL: the session outlives its link"
         );
         assert!(leg.lock().unwrap().replies.is_empty());
-    });
-}
-
-/// A get whose link goes, where the session outlives the loss and dials its router again, stands
-/// until its deadline in a build that counts its Finals, as zenoh-pico's pending query counts
-/// them: the count names no face, so the loss ends no leg, and the deadline ends the get. The
-/// CONTROL is the get after the loss, open with the session. Turned red by a loss that ends a
-/// counted get's legs (a walk of the gets on the loss in this build), or by a get that outlives its
-/// deadline.
-#[cfg(not(feature = "get-legs-by-face"))]
-#[test]
-fn a_lost_face_leaves_a_counted_get_to_its_deadline() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (router, engine) = opened(
-            &sim,
-            sim.config().with(|config| CoopConfig {
-                redial_ms: core::num::NonZeroU64::new(50),
-                open_timeout_ms: 300,
-                ..config
-            }),
-            Command::Silence,
-        );
-        let before = router.seen(|s| s.queries);
-        let mut opts = remote_get();
-        opts.timeout_ms = 300;
-        let asked = sim.clock().now_us();
-        let (issued, leg) = ask(&engine, "demo/g/a", &opts, None);
-        assert_eq!(issued, Ok(1));
-        sim.reads_until(&engine, "the query to reach the router", || {
-            router.seen(|s| s.queries) == before + 1
-        });
-        router.send(Command::Close);
-        drop(router);
-        sim.rest(&engine);
-        assert!(
-            !ended(&leg) && !SessionDrive::is_closed(&*engine),
-            "seed {seed:#x}: CONTROL: open after its link went"
-        );
-        sim.steps_with_time(&engine, 10, "the deadline", || ended(&leg));
-        assert!(
-            since(&sim, asked) >= 300_000,
-            "seed {seed:#x}: ended by its deadline, not by the loss"
-        );
     });
 }
 

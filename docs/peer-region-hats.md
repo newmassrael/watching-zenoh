@@ -610,8 +610,8 @@ The structure that follows, in the order it is built:
   north bucket by the north hat's mode. The node's own hosted declarations are
   listed among the `clients` under its own zid. The router host changes with it, as
   it shares the view, and its unit tests are changed in the same commit to the
-  pin's body. Landed. The three e2e files that pin `clients: []` for a hosted
-  declaration (`wz_peer_adminspace_to_pico_zget`, `wz_peer_adminspace_introspection`,
+  pin's body. Landed. The e2e files that pin `clients: []` for a hosted
+  declaration (`wz_peer_adminspace_to_pico_zget`,
   `apfull_adminspace_pico_interop`) drive `run_peer`, which is still
   `LinkstateForwarder` and so still answers `clients: []`; they change in step 7,
   in the commit that moves `run_peer`, to `{"routers":[],"peers":[<zid>],"clients":[<zid>]}`.

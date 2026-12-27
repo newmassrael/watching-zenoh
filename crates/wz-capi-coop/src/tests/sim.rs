@@ -376,6 +376,9 @@ struct StreamEnd {
     /// Whether this end's own sending half was ended (`StreamSocket::shutdown`), which wakes a
     /// wait for its room as a host's stack does: the wait then finds the end, not room.
     shut: bool,
+    /// Whether its peer ended its sending half alone ([`Sim::end_sends_to`]): a read finds the
+    /// stream's end, and a write goes on to the peer, which reads still.
+    peer_shut: bool,
 }
 
 impl StreamEnd {
@@ -388,19 +391,25 @@ impl StreamEnd {
             ended: false,
             end_read: false,
             shut: false,
+            peer_shut: false,
         }
     }
 
     /// Whether something waits here for the end's reader: bytes, or the end of the stream no read
     /// has found yet.
     fn unread(&self) -> bool {
-        !self.inbox.is_empty() || (self.ended && !self.end_read)
+        !self.inbox.is_empty() || (self.sends_ended() && !self.end_read)
+    }
+
+    /// Whether a read past the bytes that wait finds the stream's end.
+    fn sends_ended(&self) -> bool {
+        self.ended || self.peer_shut
     }
 
     /// Whether a read finds something: bytes, or the end of the stream, as a host's poll finds a
     /// socket whose peer closed it readable.
     fn readable(&self) -> bool {
-        self.ended || !self.inbox.is_empty()
+        self.sends_ended() || !self.inbox.is_empty()
     }
 }
 
@@ -1165,8 +1174,8 @@ impl NetState {
         }
         let end = self.streams.get_mut(&id)?;
         if end.inbox.is_empty() {
-            end.end_read |= end.ended;
-            return end.ended.then_some(0);
+            end.end_read |= end.sends_ended();
+            return end.sends_ended().then_some(0);
         }
         let len = end.inbox.len().min(buf.len());
         for (into, byte) in buf.iter_mut().zip(end.inbox.drain(..len)) {
@@ -1787,6 +1796,20 @@ pub(crate) fn sleeps_in_the_world(us: u64) -> bool {
         SimWaits::default().wait(&[], us);
     }
     spends
+}
+
+/// A send's sleep of `us` on what no wait of the stack names (`LinkRooms::sleep_until_rung`), on this
+/// thread's world: a wait on no entry, which turns the world as any wait does, and spends its bound
+/// of the clock, as no other thread of the world is there to ring it. `false`, nothing done, on a
+/// thread of no world, whose sleep is the lock's own.
+#[cfg(wz_behind_waiters)]
+pub(crate) fn passes_in_the_world(us: u64) -> bool {
+    let live = WORLD.with(|world| world.live.get());
+    if live && !sleeps_in_the_world(us) {
+        SimWaits::default().wait(&[], us);
+        WORLD.with(World::net).spend_us(us);
+    }
+    live
 }
 
 /// Turn this thread's world once, as `Sim::turn` does, where no borrow of the simulation reaches:
@@ -2610,9 +2633,9 @@ impl PendingDial<SimBody, crate::LinkCount> for PlannedDial {
                     Err(LinkOpenError::Refused)
                 }
             }
+            // The network of its own links, not the thread's: a read of any thread asks the dial.
             Self::Told { id, to, links } => {
-                let net = WORLD.with(World::net);
-                let mut state = net.state();
+                let mut state = links.net.state();
                 if !state.told.get(id).is_some_and(|&told| told) {
                     return None;
                 }
@@ -2651,8 +2674,7 @@ impl DialLinks {
 
     /// The dial to `to` made once the test tells it, under a handle of the world's.
     fn told(&self, to: Locator) -> PlannedDial {
-        let net = WORLD.with(World::net);
-        let mut state = net.state();
+        let mut state = self.links.net.state();
         let id = state.handle();
         state.told.insert(id, false);
         PlannedDial::Told {
@@ -3298,6 +3320,160 @@ impl Drop for SimStream {
         uncounted(|| self.net.state().release_stream(self.id));
     }
 }
+
+/// A stream sealed over one of the world's, as a `tls/` link's is: each read takes all the
+/// connection holds, keeps it as the bytes its channel opened, and gives the link one record of them
+/// at most, so what is left lies where no wait on the connection finds it. Nothing is ciphered.
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    any(
+        feature = "app-transport",
+        feature = "tls-mbedtls",
+        feature = "tls-rustls"
+    )
+))]
+pub(super) struct RecordStream {
+    below: SimStream,
+    record: usize,
+    opened: wz_host_sync::Mutex<VecDeque<u8>>,
+}
+
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    any(
+        feature = "app-transport",
+        feature = "tls-mbedtls",
+        feature = "tls-rustls"
+    )
+))]
+impl StreamSocket for RecordStream {
+    type Error = StreamReset;
+    type Carried = wz_runtime_coop::erased_socket::Present;
+
+    fn ends(&self) -> StreamEnds<'_> {
+        self.below.ends()
+    }
+
+    fn connected(&mut self) -> Result<bool, StreamReset> {
+        self.below.connected()
+    }
+
+    fn write(&self, bytes: &[u8]) -> Result<usize, StreamReset> {
+        self.below.write(bytes)
+    }
+
+    fn wait_readable(&self, timeout_ms: c_int) {
+        if !self.holds_unread() {
+            self.below.wait_readable(timeout_ms);
+        }
+    }
+
+    fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
+        self.below.wait_writable(timeout_us)
+    }
+
+    fn try_read_by(
+        &self,
+        mut right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, StreamReset> {
+        let mut opened = self.opened.lock();
+        let mut ended = false;
+        let mut taken = [0u8; 512];
+        while let Some(read) = self.below.try_read_by(right.lend(), &mut taken)? {
+            if read == 0 {
+                ended = true;
+                break;
+            }
+            uncounted(|| opened.extend(&taken[..read]));
+        }
+        let given = self.record.min(buf.len()).min(opened.len());
+        if given == 0 {
+            return Ok(ended.then_some(0));
+        }
+        for (into, byte) in buf.iter_mut().zip(opened.drain(..given)) {
+            *into = byte;
+        }
+        Ok(Some(given))
+    }
+
+    fn shutdown(&self) {
+        self.below.shutdown();
+    }
+
+    wz_runtime_coop::with_heap_link_seams! {
+        fn input_wait(&self) -> Option<WaitOn> {
+            self.below.input_wait()
+        }
+
+        fn holds_unread(&self) -> bool {
+            !self.opened.lock().is_empty()
+        }
+
+        fn opening_wait(&self) -> Option<LinkWait> {
+            self.below.opening_wait()
+        }
+
+        const NAMES_OPENING: bool = true;
+    }
+}
+
+/// Dials [`RecordStream`]s of records of `record` bytes over the world's connections.
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    any(
+        feature = "app-transport",
+        feature = "tls-mbedtls",
+        feature = "tls-rustls"
+    )
+))]
+pub(super) struct RecordDial {
+    below: SimTcpDial,
+    record: usize,
+}
+
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    any(
+        feature = "app-transport",
+        feature = "tls-mbedtls",
+        feature = "tls-rustls"
+    )
+))]
+impl StreamDial for RecordDial {
+    type Stream = RecordStream;
+    type Listener = wz_runtime_coop::stream_link::NoListen<RecordStream>;
+
+    fn dial(&self, to: SocketAddr) -> Result<RecordStream, LinkOpenError> {
+        Ok(RecordStream {
+            below: self.below.dial(to)?,
+            record: self.record,
+            opened: wz_host_sync::Mutex::new(VecDeque::new()),
+        })
+    }
+}
+
+/// [`SimIpLinks`] whose `tcp/` links are sealed ([`RecordStream`]).
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    any(
+        feature = "app-transport",
+        feature = "tls-mbedtls",
+        feature = "tls-rustls"
+    )
+))]
+pub(super) type SealedLinks = <<IpLinks<
+    SimUdpSocket,
+    RecordDial,
+    NoDial,
+    NoGroups,
+    crate::LinkCount,
+> as crate::ComposedLinks>::Closed as crate::ComposedLinks>::Drawing<SeededEntropy>;
 
 /// The engine's own IP links over the world's datagram sockets and streams, each held by its
 /// session's sink as the engine's form holds a link, read as the one type the engine composes of
@@ -4073,6 +4249,35 @@ impl Sim {
         self.assembled_over(self.ip_links(SESSION_HOST), config, policy)
     }
 
+    /// [`Self::assembled_ip`] whose links are sealed in records of `record` bytes
+    /// ([`RecordStream`]).
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        any(
+            feature = "app-transport",
+            feature = "tls-mbedtls",
+            feature = "tls-rustls"
+        )
+    ))]
+    pub(super) fn assembled_sealed(
+        &self,
+        config: crate::tests::Stated,
+        record: usize,
+    ) -> EngineHold<Session<SealedLinks, SetClock>> {
+        let policy = crate::engine::resolve_policy(&config);
+        let dial = RecordDial {
+            below: SimTcpDial::on(SESSION_HOST),
+            record,
+        };
+        let links: SealedLinks = IpLinks::new(SESSION_HOST, dial)
+            .counted_by::<crate::LinkCount>()
+            .waited_by_owner()
+            .closed()
+            .drawing();
+        self.assembled_over(links, config, policy)
+    }
+
     /// The session `config` makes over `links` under `policy`, none of its links opened.
     fn assembled_over<L>(
         &self,
@@ -4117,6 +4322,30 @@ impl Sim {
         let engine =
             Session::open_stated(self.dial_links(dials), self.clock(), self.entropy(), config)
                 .expect("the session opens");
+        opened_on(&engine, SESSION_HOST);
+        engine
+    }
+
+    /// [`Self::open_dialling`] of a session several threads read at once (`concurrent-reads`).
+    #[cfg(all(wz_leaders, feature = "model"))]
+    pub(super) fn open_dialling_read_by_several(
+        &self,
+        config: crate::tests::Stated,
+        dials: &Dials,
+    ) -> EngineHold<DialEngine> {
+        opening(&config);
+        let mut policy = crate::engine::resolve_policy(&config);
+        policy
+            .select_concurrent_reads(wz_session_core::policy::ConcurrentReads::On)
+            .expect("a build carrying concurrent-reads admits it on");
+        let engine = Session::open_stated_under(
+            self.dial_links(dials),
+            self.clock(),
+            self.entropy(),
+            config,
+            policy,
+        )
+        .expect("the session opens");
         opened_on(&engine, SESSION_HOST);
         engine
     }
@@ -4314,7 +4543,13 @@ impl Sim {
     /// [`Self::open_ip`] taken only as far as its first dial (`OpenUntil::DialBegun`): a session
     /// its program drives over the world's streams, whose handshake the test's steps bring up and
     /// whose links are given room by those steps alone.
-    #[cfg(all(feature = "push", feature = "app-transport"))]
+    #[cfg(all(
+        feature = "push",
+        any(
+            feature = "app-transport",
+            all(feature = "listen", feature = "threads", feature = "model")
+        )
+    ))]
     pub(super) fn open_ip_begun(&self, config: crate::tests::Stated) -> EngineHold<IpEngine> {
         use crate::open_source::OpenSource;
         opening(&config);
@@ -5078,6 +5313,18 @@ impl Sim {
         let mut net = self.net.state();
         if let Some(end) = net.streams.values_mut().find(|end| end.local == at) {
             end.inbox.extend(bytes);
+            net.moves += 1;
+        }
+    }
+
+    /// End what the peer of the stream end bound at `at` sends it, as a host whose process shut its
+    /// socket's sending half and reads on: the end reads what was sent before, then the stream's
+    /// end, and what it writes still reaches the peer.
+    #[cfg(all(feature = "listen", feature = "push"))]
+    pub(super) fn end_sends_to(&self, at: SocketAddr) {
+        let mut net = self.net.state();
+        if let Some(end) = net.streams.values_mut().find(|end| end.local == at) {
+            end.peer_shut = true;
             net.moves += 1;
         }
     }

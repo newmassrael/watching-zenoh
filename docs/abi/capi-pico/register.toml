@@ -2996,6 +2996,45 @@ another policy.
 A change of meaning, approved by the owner, 2026-12-26: the owner's word, 2026-12-26 12:02, «배포 안내 없이 항상 올바르게 개선해», which is of putting the public ABI that already exists into the right structure. The instant a peer was last heard is written under either value, so the instant its lease has passed is known, and nothing is left to choose.
 '''
 
+[[revision]]
+revision = 160
+major = 1
+records = ["no-handle-to-clone"]
+summary = '''
+z_query_clone answers Z_EINVAL (-75) for a loan of no query; it answered 0 and held none.
+z_cancellation_token_clone answers Z_EINVAL (-75) for a loan of no token, as
+z_cancellation_token_cancel does; it answered Z_ERR_NULL (-127), which is left for a NULL.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: a program that keeps a query or a token learns from the code that it holds one, and a loan of none is told apart from a NULL.
+'''
+
+[[revision]]
+revision = 161
+major = 1
+records = ["get-legs-by-face"]
+summary = '''
+A get, and a liveliness snapshot, ends with the link of the last peer that owed it a Final, in every
+build: the replies it holds are handed out then, where the zenoh-pico preset kept it until its
+timeout, which discards them. A reply or a Final is taken only of a peer that owes one. The
+capability `get-legs-by-face`, which made this a choice of the build, is retired:
+`ZEXT_CAP_GET_LEGS_BY_FACE` and `ZEXT_FEATURE_GET_LEGS_BY_FACE` are gone, its id is never given
+again, and `zext_capability_present` answers false for it.
+A break, approved by the owner, 2026-12-26: zenoh-pico's pending query counts the Finals it is owed and names no peer, so a peer that leaves
+before its Final keeps the get to its timeout and loses the replies the other peers already gave.
+That is a defect of zenoh-pico's and no contract a program relies on: no build keeps it, so none has
+a choice to carry.
+'''
+
+[[revision]]
+revision = 162
+major = 1
+records = ["closed-session-starts-no-task"]
+summary = '''
+zp_start_read_task and zp_start_lease_task answer _Z_ERR_SESSION_CLOSED (-73) on a closed session;
+they answered 0 and no task ran. zp_start_lease_task answers Z_ERR_NULL (-127) for a NULL and
+Z_EINVAL (-75) for a loan of no session, as zp_start_read_task does; it answered 0.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: the header promises 0 for a task that started, and a program that reads 0 waits for a session nothing reads.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -4614,6 +4653,7 @@ retired = 130
 id = 175
 name = "get-legs-by-face"
 since = 112
+retired = 161
 
 [[capability]]
 id = 176

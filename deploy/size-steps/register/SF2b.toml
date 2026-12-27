@@ -1,0 +1,17 @@
+title = "the engine is prepared under no assembly's frame"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.11"
+status = "branch"
+branch = "prepare-frames-in-turn-1227"
+change = "I7f5b434c68a6c1d93eb1ec7234321949b89b9f05"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# The stack of an open in one thread, 160 B of its deepest chain, measured, and about 13 lines of a
+# tcp open, estimated; not the images.
+estimate = [-200, 200]
+deletes = [
+  "the engine's materials moved by value through the assembly's frame",
+  "read_asked run by an open whose endpoints are all tcp and that states nothing it judges",
+]
+after = ["SF2a"]

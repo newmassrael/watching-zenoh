@@ -58,14 +58,21 @@ pub(crate) fn scope(sender: u64, declare: &mut wz_codecs::declare::DeclareView<'
 
 /// Whether a keyexpr `key` declared by the member whose tag is in it is one more than the member
 /// may hold beside `held`, the keys the session's one alias table of the group has bound. A key
-/// of a link's one peer is of no member.
-pub(crate) fn past_member_keyexprs(key: u64, held: impl Iterator<Item = u64>) -> bool {
+/// of a link's one peer is of no member, and reads no row of the table: `held` is not asked for.
+#[inline]
+pub(crate) fn past_member_keyexprs<I: Iterator<Item = u64>>(
+    key: u64,
+    held: impl FnOnce() -> I,
+) -> bool {
     let sender = key >> TAG_SHIFT;
-    sender != 0
-        && held
-            .filter(|other| other >> TAG_SHIFT == sender && *other != key)
-            .count()
-            >= crate::caps::MAX_MEMBER_KEYEXPRS
+    if sender == 0 {
+        return false;
+    }
+    core::hint::cold_path();
+    held()
+        .filter(|other| other >> TAG_SHIFT == sender && *other != key)
+        .count()
+        >= crate::caps::MAX_MEMBER_KEYEXPRS
 }
 
 /// A kind of declaration a member's departure retracts.
@@ -309,20 +316,22 @@ mod tests {
 
     /// A member's keyexprs are counted by its tag: at its bound one more is past it, while one it
     /// holds is declared again, another member's is admitted, and a link's one peer is held to no
-    /// member's bound. Turned red by a count that reads every row, or one that counts the key
-    /// declared again.
+    /// member's bound, its table not read. Turned red by a count that reads every row, one that
+    /// counts the key declared again, or one that asks for the rows of sender 0.
     #[test]
     fn a_members_keyexprs_are_counted_by_its_tag() {
         let most = u64::try_from(crate::caps::MAX_MEMBER_KEYEXPRS).expect("it fits");
         let key = |sender: u64, id: u64| (sender << 32) | id;
         let held = || (1..=most).map(|id| key(1, id));
-        assert!(past_member_keyexprs(key(1, most + 1), held()));
+        assert!(past_member_keyexprs(key(1, most + 1), held));
         if most > 0 {
-            assert!(!past_member_keyexprs(key(1, 1), held()), "a held id again");
-            assert!(!past_member_keyexprs(key(2, 1), held()), "another member's");
+            assert!(!past_member_keyexprs(key(1, 1), held), "a held id again");
+            assert!(!past_member_keyexprs(key(2, 1), held), "another member's");
         }
         assert!(
-            !past_member_keyexprs(key(0, most + 1), (1..=most).map(|id| key(0, id))),
+            !past_member_keyexprs(key(0, most + 1), || -> core::iter::Empty<u64> {
+                panic!("the table is read for a link's one peer")
+            }),
             "a link's one peer is no member"
         );
     }

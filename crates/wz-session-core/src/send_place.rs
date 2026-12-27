@@ -793,6 +793,11 @@ struct PlaceState {
     /// Whether the link failed a batch since a push or a flush last began: what it answers
     /// ([`PlaceState::pushed`]).
     lost: bool,
+    /// Whether the link may be waited on for a batch a write left to its sender to send
+    /// ([`SendPlace::write_riding`]), as the write asked it of the message's deadline: not kept
+    /// where the one lender's offer is never [`PlaceOffer::Full`].
+    #[cfg(any(not(wz_ring_place), test))]
+    waits: bool,
     /// The lane of the batch where it is one message of the lean transport, which nothing joins:
     /// a lean peer reads one message a batch.
     #[cfg(feature = "transport-lowlatency")]
@@ -829,16 +834,59 @@ const _: () = {
 #[cfg(wz_place_loss)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct BatchLoss {
-    /// `Some(more)` where the batch is a fragment of a chain: whether fragments follow it.
-    fragment: Option<bool>,
-    /// Whether a fragment of the chain being sent was lost, which loses its message.
-    chain_lost: bool,
+    chain: ChainLoss,
     /// Whether the message being written adds one to `data`, which a control message does not.
     #[cfg(all(feature = "link-loss-detail", wz_data_send))]
     writes_data: bool,
     /// How many data messages the batch's frame holds, or the chain being sent carries.
     #[cfg(feature = "link-loss-detail")]
     data: u32,
+}
+
+/// Which fragment of a chain the batch is, and whether the chain being sent lost one already: in
+/// one byte, which is what a place that counts no data apart has left of the line its hot words
+/// lie in ([`PlaceState`]).
+#[cfg(wz_place_loss)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ChainLoss(u8);
+
+#[cfg(wz_place_loss)]
+impl ChainLoss {
+    /// The batch is a fragment.
+    const FRAGMENT: u8 = 1;
+    /// Fragments follow the one the batch is.
+    const MORE: u8 = 1 << 1;
+    /// A fragment of the chain being sent was lost, which loses its message.
+    const LOST: u8 = 1 << 2;
+
+    /// The batch is a fragment, followed by more where `more` says so.
+    #[cfg(all(
+        feature = "transport-fragmentation",
+        any(feature = "transport-tx-lend", feature = "alloc"),
+        wz_data_send
+    ))]
+    fn is_fragment(&mut self, more: bool) {
+        let more = if more { Self::MORE } else { 0 };
+        self.0 = self.0 & Self::LOST | Self::FRAGMENT | more;
+    }
+
+    /// The batch is no fragment from here on: `Some(more)` where it was one, and whether
+    /// fragments follow it.
+    fn take_fragment(&mut self) -> Option<bool> {
+        let was = self.0;
+        self.0 = was & Self::LOST;
+        (was & Self::FRAGMENT != 0).then_some(was & Self::MORE != 0)
+    }
+
+    /// Whether the chain being sent lost a fragment.
+    fn lost(self) -> bool {
+        self.0 & Self::LOST != 0
+    }
+
+    /// Say whether the chain being sent lost a fragment.
+    fn set_lost(&mut self, lost: bool) {
+        self.0 = self.0 & !Self::LOST | if lost { Self::LOST } else { 0 };
+    }
 }
 
 #[cfg(wz_place_loss)]
@@ -853,7 +901,7 @@ impl BatchLoss {
     /// The batch is a frame.
     #[cfg(wz_data_send)]
     fn opened(&mut self) {
-        self.fragment = None;
+        self.chain.take_fragment();
         #[cfg(feature = "link-loss-detail")]
         {
             self.data = u32::from(self.writes_data);
@@ -876,13 +924,13 @@ impl BatchLoss {
     ))]
     fn fragment(&mut self, first: bool, more: bool) {
         if first {
-            self.chain_lost = false;
+            self.chain.set_lost(false);
             #[cfg(feature = "link-loss-detail")]
             {
                 self.data = u32::from(self.writes_data);
             }
         }
-        self.fragment = Some(more);
+        self.chain.is_fragment(more);
     }
 
     /// The batch, its frame holding `messages`, was given up for want of room, and the push that
@@ -891,8 +939,8 @@ impl BatchLoss {
     /// it was written is. A fragment's chain is that message whole.
     #[cfg(wz_data_send)]
     fn answered(&mut self, messages: u32, own: u32) -> u32 {
-        if self.fragment.take().is_some() {
-            self.chain_lost = false;
+        if self.chain.take_fragment().is_some() {
+            self.chain.set_lost(false);
             return 0;
         }
         #[cfg(feature = "link-loss-detail")]
@@ -905,16 +953,16 @@ impl BatchLoss {
     /// The batch left (`sent`) or was given up, its frame holding `messages`: how many messages
     /// that loses, none counted twice, `data` of them data where any is.
     fn settled(&mut self, sent: bool, messages: u32) -> u32 {
-        match self.fragment.take() {
+        match self.chain.take_fragment() {
             None if sent => 0,
             None => messages,
             Some(true) => {
-                self.chain_lost |= !sent;
+                self.chain.set_lost(self.chain.lost() || !sent);
                 0
             }
             Some(false) => {
-                let lost = !sent || self.chain_lost;
-                self.chain_lost = false;
+                let lost = !sent || self.chain.lost();
+                self.chain.set_lost(false);
                 u32::from(lost)
             }
         }
@@ -1040,6 +1088,8 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
                 head: None,
                 open: false,
                 lost: false,
+                #[cfg(any(not(wz_ring_place), test))]
+                waits: false,
                 #[cfg(feature = "transport-lowlatency")]
                 lean: None,
                 #[cfg(wz_place_keeps)]
@@ -1637,6 +1687,33 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
     where
         L: BatchLend<W>,
     {
+        let pushed = self.write_riding(wire, message, body, ride, deadline)?;
+        if self.filled() {
+            return Ok(self.send_filled(wire, message.rides));
+        }
+        Ok(pushed)
+    }
+
+    /// [`Self::push_riding`] that leaves the send of the batch it filled to its sender: a message
+    /// answered [`PushOutcome::Pushed`] whose batch the place still holds ([`Self::filled`]) leaves
+    /// in the sender's next call ([`Self::send_filled`]), so the link is written over the sender's
+    /// frame and not over the frame that wrote the message. For a sender whose hold of the place
+    /// covers both calls, as the batch is numbered in the first and leaves in the second.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::push_riding`]'s.
+    pub fn write_riding<W: PlaceWire + ?Sized, D: SenderDeadline>(
+        &mut self,
+        wire: &W,
+        message: PlaceMessage,
+        body: WireWriter<'_>,
+        ride: PlaceRide,
+        deadline: &mut D,
+    ) -> Result<PushOutcome, SendWireError>
+    where
+        L: BatchLend<W>,
+    {
         let Self { lend, sns, state } = self;
         let io = &mut IoOf { lend, wire };
         if W::KEEPS_CHAINS {
@@ -1644,6 +1721,35 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
         } else {
             state.push_within::<false, _, _, _, _>(io, sns, message, body, ride, deadline)
         }
+    }
+
+    /// Whether the place holds a batch a write left to its sender ([`Self::write_riding`]): one
+    /// nothing joins, which no socket refused. Every other body that closes a batch sends it before
+    /// it returns.
+    #[inline(always)]
+    pub fn filled(&self) -> bool {
+        !self.state.open && self.state.len != 0 && !self.state.held()
+    }
+
+    /// Send the batch a write filled ([`Self::write_riding`]), whose message its body lays out as
+    /// `rides` says: what the push would have answered. A batch its wire has no room to begin is
+    /// kept where the place keeps one, waited for where the message's deadline had a wait, and
+    /// given up otherwise.
+    pub fn send_filled<W: PlaceWire + ?Sized>(&mut self, wire: &W, rides: Rides) -> PushOutcome
+    where
+        L: BatchLend<W>,
+    {
+        let Self { lend, state, .. } = self;
+        let io = &mut IoOf { lend, wire };
+        #[cfg(any(not(wz_ring_place), test))]
+        let may_wait = state.waits;
+        #[cfg(not(any(not(wz_ring_place), test)))]
+        let may_wait = const {
+            assert!(!L::OFFERS_FULL, "this build keeps no wait of its batches");
+            false
+        };
+        let given_up = state.send_batch(io, may_wait, rides.messages());
+        state.pushed(io, given_up)
     }
 
     /// Write `body`, a network message of the lean transport, as a batch of its own and send it,
@@ -2191,9 +2297,10 @@ impl PlaceState {
         self.open && !self.held() && in_window && self.head.is_some_and(|head| head.lane == lane)
     }
 
-    /// `message` was written into the batch: the batch leaves now unless the window it rides
-    /// (`in_window`) holds it and the message is not express (@ `// Flush buffer or increase batch`),
-    /// where `may_wait` is asked whether its link may be waited for.
+    /// `message` was written into the batch: the batch leaves in its sender's next call
+    /// ([`SendPlace::filled`]) unless the window it rides (`in_window`) holds it and the message is
+    /// not express (@ `// Flush buffer or increase batch`), where `may_wait` is asked whether its link
+    /// may be waited for.
     fn written<L: BatchLend<W>, W: PlaceWire + ?Sized>(
         &mut self,
         io: &mut IoOf<'_, L, W>,
@@ -2201,9 +2308,18 @@ impl PlaceState {
         in_window: bool,
         may_wait: impl FnOnce() -> bool,
     ) -> PushOutcome {
-        let given_up = (message.express || !in_window || !io.lend.keeps_open())
-            && self.send_batch(io, may_wait(), message.rides.messages());
-        self.pushed(io, given_up)
+        let leaves = message.express || !in_window || !io.lend.keeps_open();
+        if leaves {
+            self.open = false;
+            #[cfg(any(not(wz_ring_place), test))]
+            {
+                self.waits = may_wait();
+            }
+            #[cfg(not(any(not(wz_ring_place), test)))]
+            let _ = may_wait;
+            return PushOutcome::Pushed;
+        }
+        self.pushed(io, false)
     }
 
     /// What the push that wrote its message and sent what was to leave answers: whether the link
@@ -6499,6 +6615,34 @@ mod tests {
         assert_eq!(socket.lost.get(), 0, "its sender's to count");
     }
 
+    /// Which fragment the batch is and whether its chain lost one are kept apart in their byte:
+    /// each is read back as it was said, whatever the other says.
+    #[cfg(all(
+        wz_place_loss,
+        feature = "transport-fragmentation",
+        any(feature = "transport-tx-lend", feature = "alloc"),
+        wz_data_send
+    ))]
+    #[test]
+    fn a_chains_loss_and_its_batchs_fragment_are_kept_apart() {
+        for lost in [false, true] {
+            let mut chain = super::ChainLoss::default();
+            chain.set_lost(lost);
+            assert_eq!(chain.take_fragment(), None);
+            for more in [true, false] {
+                chain.is_fragment(!more);
+                chain.is_fragment(more);
+                assert_eq!(chain.lost(), lost);
+                assert_eq!(chain.take_fragment(), Some(more));
+                assert_eq!(chain.take_fragment(), None);
+                assert_eq!(chain.lost(), lost);
+            }
+            chain.is_fragment(true);
+            chain.set_lost(!lost);
+            assert_eq!((chain.take_fragment(), chain.lost()), (Some(true), !lost));
+        }
+    }
+
     /// A message sent as a chain of fragments is lost once a fragment of it is, and counted once
     /// however many of its fragments are lost, the last among them or not. The CONTROL is the
     /// chain that loses none. Turned red by a lost fragment counted as a message of its own, or a
@@ -6587,6 +6731,86 @@ mod tests {
             overflow(true),
             (vec![Pushed, Lost, Pushed], [false, false, true])
         );
+    }
+
+    /// A message written for its sender to send its batch ([`SendPlace::write_riding`]) is on no
+    /// wire until the sender does, and then answered as the push of it is, whether the link takes
+    /// the batch, fails it or has no room for it. One a window holds is its window's, and an
+    /// express one leaves nothing in the window: its batch is its sender's. The CONTROL is the push.
+    /// Turned red by a batch sent in the write, one of a window called filled, an answer read off
+    /// anything but the send, or a send that does not wait where the write's deadline did.
+    #[test]
+    fn a_batch_a_write_filled_leaves_as_its_sender_sends_it() {
+        let written = |place: &mut Place, socket: &Socket, message: PlaceMessage, ride| {
+            let body = body(b"ab");
+            let mut deadline = PushDeadline::new(message.droppable, &waits(0));
+            place.write_riding(socket, message, WireWriter::new(&body), ride, &mut deadline)
+        };
+        let (blocks, drops) = (message(true, false), message(true, true));
+        for (room, fails, message, answers) in [
+            (8, false, blocks, PushOutcome::Pushed),
+            (8, true, blocks, PushOutcome::Lost),
+            (0, false, drops, PushOutcome::Congested),
+            // Waited for: the wait the write asked of its deadline is the send's.
+            (0, false, blocks, PushOutcome::Pushed),
+        ] {
+            let link = || {
+                let socket = Socket::with_room(room);
+                socket.fail.set(fails);
+                socket.frees.set(1);
+                socket
+            };
+            let (behind, at_once) = (link(), link());
+            let mut batch = place(64, false);
+            assert_eq!(
+                written(&mut batch, &behind, message, ALONE),
+                Ok(PushOutcome::Pushed)
+            );
+            assert!(batch.filled());
+            assert!(behind.lanes.borrow().is_empty(), "nothing offered yet");
+            let answer = batch.send_filled(&behind, Rides::Alone);
+            assert!(!batch.filled(), "its batch is done with");
+            assert_eq!(answer, answers);
+            let mut control = place(64, false);
+            assert_eq!(push(&mut control, &at_once, message, b"ab"), answers);
+            assert_eq!(behind.seen(), at_once.seen());
+            assert_eq!(behind.waits.get(), at_once.waits.get());
+        }
+        let windowed = PlaceRide {
+            in_window: true,
+            ..ALONE
+        };
+        let socket = Socket::with_room(8);
+        let mut window = place(64, false);
+        let held = message(true, false);
+        assert_eq!(
+            written(&mut window, &socket, held, windowed),
+            Ok(PushOutcome::Pushed)
+        );
+        assert!(!window.filled(), "the window holds it");
+        let express = PlaceMessage {
+            express: true,
+            ..held
+        };
+        assert_eq!(
+            written(&mut window, &socket, express, windowed),
+            Ok(PushOutcome::Pushed)
+        );
+        assert!(window.filled(), "the express message takes the frame");
+        assert!(socket.seen().is_empty());
+        assert_eq!(
+            window.send_filled(&socket, Rides::Alone),
+            PushOutcome::Pushed
+        );
+        assert_eq!(socket.seen().len(), 1, "both in one frame");
+        // One its socket refused is the place's, kept for the next write.
+        #[cfg(wz_place_keeps)]
+        {
+            let full = Socket::with_room(0);
+            let mut keeps = place(64, true);
+            assert_eq!(push(&mut keeps, &full, held, b"ab"), PushOutcome::Pushed);
+            assert!(!keeps.filled(), "kept, not its sender's to send");
+        }
     }
 
     /// Of the messages lost, those told apart as data a frame had taken: the data messages of a

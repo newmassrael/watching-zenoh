@@ -61,7 +61,8 @@ purpose quotes nor a row of that file has is refused.
    answer for each item of `conformance/suite/pics.toml`.
 2. **The list.** `cases(&pics)` gives every test case in the suite's order: its id (`TP-OPEN-1`), its
    configuration, its time limit, its links with the end the lower tester takes, the environment's
-   items it reads (`needs`), whether the PICS selects it or which answers keep it out, and what a
+   items it reads (`needs`), what it asks of the lower tester's adapter beside carrying its messages
+   (`asks_adapter`, by the messages of `conformance/suite/ac.toml`), whether the PICS selects it or which answers keep it out, and what a
    `fail` of it says (`fail_says`).
 3. **The environment (PIXIT).** A map from an item of `conformance/suite/pixit.toml` to its answer as
    text. A test case reads the ones in its `needs`, and an item it does not read may be left out:
@@ -152,7 +153,11 @@ that is not the run's, so a verdict in the log is the run's only where the outco
 The lines of one run hold at most `MOST_LOG_OCTETS` together, the first aside. A run that was to
 write more, as over an implementation that sends without end, is stopped there and ends with
 `At::Log`. The bound is of what the run writes, so how fast the function takes its lines changes no
-outcome.
+outcome. A run is handed as much of one link, each message counted with 128 octets beside its own.
+What arrives past that is read and dropped, so the implementation never finds the link full. A run
+that ended on what came before keeps its verdict, however fast the implementation sent the rest. A
+run that went on past that place has none, and ends with `At::Link`, or with `At::UpperTester` where
+it was the upper tester's channel.
 
 The **record** is what crossed the lower tester's ports, one line of canonical JSON of the schema
 `sce-test-trace.v1` (`Record::text`, `Record::parse`):

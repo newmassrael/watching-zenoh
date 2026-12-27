@@ -4076,11 +4076,11 @@ abis = ["core", "pico"]
 implies = []
 help = "The region extensions of the unicast establishment (wz-own): the peer's region name on its Init and the bound it announces for this node on its Open, each read and a malformed one refusing the handshake, and the bound this node announces for the peer decided before its Open, as zenoh's establishment does. Off, neither is read, each skipped as an extension the build does not know, as zenoh-pico's decoder skips it, so a malformed one refuses nothing, and no bound is announced."
 
-# The Close of a session's close kept by a link whose stream took part of a frame, and written
-# behind the frame once the stream takes the rest, in a build whose links hold one record. That a
-# close is told at all is the policy of the same name, which every build has the code of. Off in a
-# build that names nothing, as in the zenoh-pico preset: such a stream ends with no Close, and its
-# peer, which holds a frame cut in two, reads the link's end. Not a door.
+# The Close of a session's close kept by a link whose send ring is full of frames its stream has
+# yet to take, as a ring of one record is of the first, and written behind them once the stream
+# takes them. That a close is told at all is the policy of the same name, which every build has the
+# code of. Off in a build that names nothing, as in the zenoh-pico preset: such a stream ends with
+# no Close, and its peer reads the link's end. Not a door.
 [[capability]]
 id = "close-tells-peers"
 kconfig = "WZ_CAP_CLOSE_TELLS_PEERS"
@@ -4089,7 +4089,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "The Close a session's close tells the peer of a link with, kept where the link's stream took part of a frame and the link holds one record, and written behind that frame (wz-own in the pico preset). Off, a link in that state ends with no Close; every other link is told the close either way, unless the session's policy of the same name is off."
+help = "The Close a session's close tells the peer of a link with, kept where the link's send ring is full of frames its stream has yet to take, and written behind them (wz-own in the pico preset). Off, a link in that state ends with no Close; every other link is told the close either way, unless the session's policy of the same name is off."
 
 # Every link a session meets a peer on, its first transport too, told the DeclareFinal of the
 # initial interest once the session's declarations were told it, as zenoh's peer tells every new
@@ -4187,24 +4187,6 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
 help = "A peer whose link refuses a change of the session's declarations leaves the view (wz-own): its link is ended, no later change reaches it, and its return is a join whose transfer repairs what it missed. Off, the refusing peer misses the change and keeps a stale or missing row until its link ends, as zenoh-pico's peer reads no peer's refusal. In neither form is a change taken back from the peers that took it."
-
-# A pending get that names the faces owing it a Final, so a face's loss ends its own legs. Off in
-# the zenoh-pico preset: zenoh-pico's pending query counts the Finals it is owed and any Final of
-# it takes one (`vendor/zenoh-pico/src/session/query.c` @ `pen_qry->_remaining_finals--;`), and
-# nothing of a lost peer reaches the count, so a get whose peer went before its Final ends at its
-# deadline. On where zenoh's router ends the queries a closed face owed. A behaviour of the
-# cooperative engine's get (`crates/wz-capi-coop/src/engine/registry.rs` @
-# `pub(super) type GetColumn`), not a door: it changes what a get's row keeps, so a build decides it.
-[[capability]]
-id = "get-legs-by-face"
-kconfig = "WZ_CAP_GET_LEGS_BY_FACE"
-os_needs = []
-upstream_off = ["zenoh-pico"]
-upstream_on = ["zenoh", "zenoh-c"]
-abis = ["core", "pico", "c"]
-default_off_abis = ["pico"]
-implies = ["query"]
-help = "A pending get that names the faces owing it a Final (wz-own): a face's loss ends its own legs, the last ending the get, a group's members are counted by the group's face, and a reply or a Final is taken only of a face that owes one. Off, the get counts the Finals it is owed, as zenoh-pico's pending query does: any face's Final takes one, and a get whose face went before its Final ends at its deadline."
 
 [[capability]]
 id = "unheld-token-retraction"
@@ -12160,7 +12142,11 @@ transport to a node, each link is asked about in its handshake, and a second
 link to a node the session holds is refused as link-refusal says, a Close with
 MAX_LINKS or the link's end alone: of two links that went the same way the
 first up is kept, and of two nodes that dialled each other
-the link the link-tie-order policy names is kept at both ends. A build without
+the link the link-tie-order policy names is kept at both ends. A node whose own
+dial that rule gives up answers the other link only once the dial ended: a peer
+that asks no such rule, as zenoh's, may have taken the dial already, and closes
+the whole session with a link closed after its OpenAck. The dial it took is
+kept, and the other link refused before its own. A build without
 the link-admission capability has only off. A session that gossips runs it on
 whatever is selected here, since its gossip dials the nodes it is told of
 whether or not a link to them is under way.

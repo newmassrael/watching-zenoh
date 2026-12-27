@@ -19,7 +19,7 @@ use wz_conformance_lt::clock::WallClock;
 use wz_conformance_lt::fault::{Fault, Opening, Unmade, Unsent};
 use wz_conformance_lt::group_link::GroupLink;
 use wz_conformance_lt::pixit::{ComponentEnd, Group, TestLinkPixit};
-use wz_conformance_lt::stream_link::{Heard, LinkEvent, Split, WriteRefused};
+use wz_conformance_lt::stream_link::{Heard, HeardBy, LinkEvent, Split, WriteRefused};
 use wz_conformance_lt::tap::{Carrier, Direction, LinkTap, Tap, TappedLink};
 use wz_host_test_support::stall::until;
 
@@ -61,7 +61,12 @@ struct Implementation {
 fn member(group: &Group, tap: Option<LinkTap>) -> (GroupLink, Receiver<Heard>) {
     let (events, heard) = mpsc::channel();
     let clock = Arc::new(WallClock::starting_now());
-    let link = GroupLink::joined(group, clock, KEY, events, tap, &Cancel::default());
+    let to = HeardBy {
+        key: KEY,
+        events,
+        most: usize::MAX,
+    };
+    let link = GroupLink::joined(group, clock, to, tap, &Cancel::default());
     (link.expect("a member of the group"), heard)
 }
 
@@ -200,6 +205,35 @@ fn a_hold_of_a_group_is_a_fault() {
         refused.to_string(),
         "system port ac: a hold of the reading of a multicast group"
     );
+    assert_eq!(*adapter.faults().lock().unwrap(), [refused]);
+}
+
+/// Nobody ends a group: the ask is a fault, and the link stands.
+#[test]
+fn an_end_of_a_group_is_a_fault() {
+    struct End;
+    let implementation = Implementation::new();
+    let mut adapter = LiveAdapter::new(environment(None));
+    let control = AdapterControl {
+        port: "ac".to_string(),
+        link_closed: |_| panic!("nobody ends a group"),
+        asked_of: |message| message.value_as::<End>().map(|_| Asked::Close),
+    };
+    let end = LinkEnd::Group(implementation.group());
+    adapter
+        .link("link", end, "Batch", Some(control))
+        .expect("the group is joined");
+    let close = Message::new("ac.close", End, "AcClose", |_| Value::Null);
+    adapter.send("ac", &Crossing::Value(close), 0);
+    let refused = Fault::Unsent {
+        port: "ac".to_string(),
+        why: Unsent::GroupEnded,
+    };
+    assert_eq!(
+        refused.to_string(),
+        "system port ac: an end of a multicast group"
+    );
+    adapter.send("link", &octets("Batch", &[1]), 0);
     assert_eq!(*adapter.faults().lock().unwrap(), [refused]);
 }
 

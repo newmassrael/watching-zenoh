@@ -183,7 +183,11 @@ zenoh-pico states one rule for every owned type (`vendor/zenoh-pico/include/zeno
 the gravestone, a move leaves the source a gravestone, a drop of NULL or of a gravestone does
 nothing, a loan of any owned value lends its value (a gravestone lends the empty value). The states
 are therefore: junk, gravestone, live-empty, live, moved-from (equal to gravestone), dropped (equal
-to gravestone). Reference-counted handles (session, publisher, subscriber, queryable, querier,
+to gravestone). A mutex, a condition variable and a task are values of the system's own: no byte of
+one says it holds nothing, so the states of each are read by what it still does (a mutex by a try
+lock, a task by whether it ran), and three calls have no class to make, each exempt by its reason: a
+second lock of a mutex its thread holds, and an unlock of or a wait on one it does not hold.
+Reference-counted handles (session, publisher, subscriber, queryable, querier,
 token) add: open or declared; closed or undeclared with the owner alive; owner's session closed
 under it. These are the classes of the owned, moved and loaned families; sections 4 and 7 use the
 same states, so the state machine is written once.
@@ -199,11 +203,11 @@ libraries.
   test plays what the header promises of the value. The values are read from the headers at the pin
   (`option_values` of `reference.json`): each enumerator of an enum that is a member of a
   `..._options_t`, itself or through a struct it holds, but one that names another of its enum and one
-  the library reserves. A value with no row is a line of `not-compared.toml`, under the same ratchet as
+  the library reserves. A value with no row is a line of `not-compared/`, under the same ratchet as
   a function (5.2). The first is `Z_CONSOLIDATION_MODE_MONOTONIC`, four replies of mixed times.
 - A function has as many as its tests hold differences no class reaches, `"<function> 0 scene-<name>"`,
   beside the cells of its parameters; the test names the row (5.2). They compare no function whole: one with scenes alone stays in
-  `not-compared.toml`.
+  `not-compared/`.
 
 ## 4. Oracle and verdict
 
@@ -292,8 +296,9 @@ equal) and turned on (the expected record its test states).
 ### 5.1 What it reads and what it refuses
 
 `scripts/lib/capi_pico_differential.py --check` reads the drawn reference (2.1), the families (3.1) and
-two row tables in the form of `scripts/lib/row_table.py`, one fact a line. One lane writes them, so
-the landing queue's text merge is enough and no merge driver is declared for them:
+two row tables in the form of `scripts/lib/row_table.py`, one fact a line. Several lanes write them at
+once, so the cells merge by their rows (`[land.merge.row-table]` of `bx.toml`) and the list is a file a
+group:
 
 - `deploy/capi-pico-differential/cells.toml`: one row a cell, `"<function> <parameter> <class>" =
   "<verdict> ..."`, the parameter counted from 1 (0 for `call` and for a scene, 3.4). The verdicts:
@@ -305,18 +310,20 @@ the landing queue's text merge is enough and no merge driver is declared for the
   or a path of zenoh-c or of zenoh), and `by <path>::<test>`, with ``switched by `<policy>` =
   `<value>` `` after it where a policy decides the behaviour (4.5);
   `exempt <reason>`. The test's file must exist and name both the test and the function.
-- `deploy/capi-pico-differential/not-compared.toml`: one row a function or a value of an option (3.4)
-  not yet compared, `"<name>" = "not compared"`.
+- `deploy/capi-pico-differential/not-compared/`: one row a function or a value of an option (3.4)
+  not yet compared, `"<name>" = "not compared"`, in a file a group: the functions one change compares.
+  Two changes that compare two groups meet in no file; a name is in one file, a file goes with
+  its last row and the directory with its last file. It is absent now: every function has its rows.
 
 It builds nothing and runs in seconds, in Layer C0. It is red when:
 
 - the reference is not drawn, not in the form `--draw` writes, or drawn at another pin than the
   tree's gitlink of `vendor/zenoh-pico`;
 - an inventory function wz does not export has no row `"<function> 0 missing"` exempting it with a
-  reason, or has another row or a line in `not-compared.toml`: a missing function is red until wz
+  reason, or has another row or a line in `not-compared/`: a missing function is red until wz
   exports it or a reason exempts it (owner 2026-12-18);
 - an inventory function wz exports has no row in either table: a new function is red until its
-  cells have rows or it is listed in `not-compared.toml`, which is allowed for a function the
+  cells have rows or it is listed in `not-compared/`, which is allowed for a function the
   commit's drawing gained and for no other cause (owner 2026-12-18; 5.2 says how that is held);
 - a function has a row in `cells.toml` and a cell of it has none: a function is compared whole or
   listed whole, and an exemption is a row with its reason;
@@ -339,7 +346,7 @@ It builds nothing and runs in seconds, in Layer C0. It is red when:
 
 The number it prints is how many of the inventory's functions wz exports are not yet compared with
 zenoh-pico; beside it, how many wz does not export and how many of those a reason exempts.
-`not-compared.toml` is the first number written out function by function, and the gate keeps the two
+`not-compared/` is the first number written out function by function, and the gate keeps the two
 equal: a function in neither table is red whatever else changed in the same commit, so a classified
 function cannot pay for a new one, and when a function's cells get rows its line goes in the same
 commit. The list grows only by a line a commit adds for a function the commit's drawing gained:
@@ -512,7 +519,7 @@ differential kills.
   the wrong library cannot report a rate.
 
 The completeness gate of section 5 is proved the same way on itself: its selftest deletes one line
-of the real `not-compared.toml` and adds one export to the real inventory, and each must turn it red.
+of the real `not-compared/` and adds one export to the real inventory, and each must turn it red.
 
 ## 9. Where it runs, what a finding becomes, and the order of the steps
 
@@ -543,7 +550,7 @@ red.
 
 1. The completeness gate over the inventory, the families, the two row tables, the number as a
    ratchet (section 5). Built with this note.
-2. The base-aware arm of the gate (5.2): a line `not-compared.toml` gains against the base is
+2. The base-aware arm of the gate (5.2): a line `not-compared/` gains against the base is
    refused unless the commit's drawing gained the function, read from the two commits as
    `abi_register.py --added BASE..HEAD` reads them, and asked by the landing's preflight (gate
    `pico-diff`). Built, with the record it asks of a verdict that parts from zenoh-pico's or comes
@@ -613,7 +620,7 @@ alike and compare nothing. `compared` holds them equal,
 `stronger` holds wz's to the guarantee of 4.3 (no signal, the code of the class from the oracle's
 own header constants, an owned target left the gravestone), `pico-defect` holds them different,
 and a cell with no row is told with both records and judges nothing: that told output is what a
-function's rows are written from, after which its line leaves `not-compared.toml`. A reference
+function's rows are written from, after which its line leaves `not-compared/`. A reference
 that did not run whole, and a cell one arm recorded and the other did not, are failures of the run.
 `stronger` also holds a plain out parameter untouched and a refused view empty, as 4.3 states, and
 every value a refusing call was moved consumed: its source left the gravestone, a closure dropped once.
@@ -739,7 +746,7 @@ What it still would not catch:
    its own porting layer `ZENOH_GENERIC` (6.2).
 6. The kill-rate floor of the mutants other than body replacements is the first measured rate,
    held as the ratchet's row (8).
-7. A function may enter `not-compared.toml` only in a commit whose drawing of zenoh-pico gained it:
+7. A function may enter `not-compared/` only in a commit whose drawing of zenoh-pico gained it:
    absent from the base's drawn list and present in the head's. This generalises the first form of
    the decision, an export a pin move brought: a pin move and a better reading of the reference are
    both a drawing that gains, and a function the base drew, compared or listed, cannot return

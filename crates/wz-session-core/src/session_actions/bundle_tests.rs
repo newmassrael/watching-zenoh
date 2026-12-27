@@ -35,6 +35,26 @@ use crate::session_init_params::{
     cookie_bytes, KeepAliveConf, LinkRxConf, SessionInitParams, TxQueueConf,
 };
 
+// Its link lends no slot, and a session of `tx-lend-only` writes in lent slots alone.
+#[cfg(all(
+    not(feature = "tx-lend-only"),
+    feature = "codec-init-body",
+    feature = "codec-push",
+    feature = "transport-batching",
+    feature = "transport-fragmentation"
+))]
+mod recorded_batches;
+// Its sends are puts, and it takes a session's own waits: what a build of any fewer parts has not.
+#[cfg(all(
+    not(feature = "tx-lend-only"),
+    feature = "alloc",
+    feature = "codec-push",
+    feature = "pubsub-qos"
+))]
+mod recorded_rooms;
+#[cfg(not(feature = "tx-lend-only"))]
+mod recorded_sends;
+
 /// The locks of the test runtime: std's, whose value a test that panicked under one leaves as the
 /// panic left it, as the runtimes' own locks do.
 #[cfg(not(feature = "model"))]
@@ -80,10 +100,13 @@ use model_locks as locks;
 
 /// A runtime of the test build's locks ([`locks`]) that runs no task: the bundle's tests call it
 /// from the test's own thread, or from the threads of a model checker's run. `ENDS_IN_CALL` is
-/// what it answers for `SessionRuntime::SENDS_END_IN_CALL`.
-struct PlainRuntime<const ENDS_IN_CALL: bool = false>;
+/// what it answers for `SessionRuntime::SENDS_END_IN_CALL`, and `HEARS_STAGED` for
+/// `SessionRuntime::LINKS_HEAR_STAGED`.
+struct PlainRuntime<const ENDS_IN_CALL: bool = false, const HEARS_STAGED: bool = true>;
 
-impl<const ENDS_IN_CALL: bool> Runtime for PlainRuntime<ENDS_IN_CALL> {
+impl<const ENDS_IN_CALL: bool, const HEARS_STAGED: bool> Runtime
+    for PlainRuntime<ENDS_IN_CALL, HEARS_STAGED>
+{
     type JoinHandle<T>
         = core::future::Pending<Result<T, RuntimeError>>
     where
@@ -199,15 +222,20 @@ fn with_room<A>(pointers: usize, f: impl FnOnce() -> A) -> A {
     answer
 }
 
-impl<const ENDS_IN_CALL: bool> ShareValues for PlainRuntime<ENDS_IN_CALL> {
+impl<const ENDS_IN_CALL: bool, const HEARS_STAGED: bool> ShareValues
+    for PlainRuntime<ENDS_IN_CALL, HEARS_STAGED>
+{
     fn share<U>(value: U) -> Result<Self::Shared<U>, HeapRefused> {
         take_room()?;
         Ok(Arc::new(value))
     }
 }
 
-impl<const ENDS_IN_CALL: bool> SessionRuntime for PlainRuntime<ENDS_IN_CALL> {
+impl<const ENDS_IN_CALL: bool, const HEARS_STAGED: bool> SessionRuntime
+    for PlainRuntime<ENDS_IN_CALL, HEARS_STAGED>
+{
     const SENDS_END_IN_CALL: bool = ENDS_IN_CALL;
+    const LINKS_HEAR_STAGED: bool = HEARS_STAGED;
 
     type LinkSink = Arc<dyn BoxedLinkDriver + Send + Sync>;
     type Driver = dyn BoxedLinkDriver;
@@ -276,7 +304,9 @@ impl<const ENDS_IN_CALL: bool> SessionRuntime for PlainRuntime<ENDS_IN_CALL> {
     }
 }
 
-impl<const ENDS_IN_CALL: bool> WrapsActions for PlainRuntime<ENDS_IN_CALL> {
+impl<const ENDS_IN_CALL: bool, const HEARS_STAGED: bool> WrapsActions
+    for PlainRuntime<ENDS_IN_CALL, HEARS_STAGED>
+{
     fn wrap_actions<T: TimeSource>(
         actions: SessionLinkActions<Self, T>,
     ) -> Result<Self::ActionsHandle<T>, HeapRefused> {
@@ -2049,6 +2079,85 @@ fn a_reconnect_rewrites_the_facts_the_session_reads_of_its_link() {
         1,
         "one link, the one placed last"
     );
+}
+
+/// A reopen of a session with a link still live is a no-op of what its links share: the link
+/// stays live and the numbers go on, since a survivor's peer holds each channel to them. Once the
+/// last link is gone the reopen numbers the session from its origin again. Turned red by a reset
+/// that reaches the numbers under a live link, or one that misses them once none is.
+#[cfg(all(feature = "transport-multilink", feature = "session-reconnect"))]
+#[test]
+fn reset_for_reopen_preserves_shared_sn_while_a_link_is_live() {
+    let mut params = params();
+    params.initial_sn = 42;
+    let link = Arc::new(CountingLink::default());
+    let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+        sink_of(&link),
+        params,
+        StillClock,
+    )
+    .expect("the heap has room");
+    actions.register_first_link(actions.link.clone());
+    actions.enter_established();
+    let next = || {
+        let mask = crate::sn::mask_from_res(2);
+        actions.next_outbound_frame_sn(crate::qos::Priority::DEFAULT, true, mask)
+    };
+    assert_eq!([next(), next()], [42, 43]);
+
+    actions.reset_for_reopen(actions.kernel_peer());
+    assert_eq!(actions.live_link_count(), 1, "the survivor stays live");
+    assert_eq!(next(), 44, "and its numbers go on");
+
+    assert_eq!(actions.del_link(&actions.link), 0, "the last link is gone");
+    actions.reset_for_reopen(actions.kernel_peer());
+    assert_eq!(next(), 42, "numbered from the origin again");
+}
+
+/// An Init states the widths its session's parameters carry and a batch no wider than its link
+/// receives, as zenoh caps its own (`io/zenoh-transport/src/unicast/establishment/open.rs` @
+/// `.min(link_unicast.config.batch.mtu)`), and an InitAck is held to the batch stated, not to the
+/// one configured. Turned red by an Init that writes one width whatever the parameters say, or the
+/// configured 1024, which a peer would send and the link could not receive.
+#[cfg(all(feature = "alloc", feature = "codec-init-body"))]
+#[test]
+fn an_init_states_its_sessions_widths_and_the_batch_its_link_receives() {
+    use crate::ext_chain_role::ExtChainRole;
+    for code in 0..=3u8 {
+        let mut params = params();
+        params.seq_num_res = crate::policy::SnResolution::from_wire_code(code);
+        params.link_rx.wider_init_ack_batch = crate::peer_init_caps::WiderInitAckBatch::Refuse;
+        let link: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(BoundLink::new(
+            256,
+            ("near", "far"),
+            crate::link::LinkKind::Tcp,
+        ));
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(link, params, StillClock)
+                .expect("the heap has room");
+        // The header, the version and the role stand before the zid, and the sizes behind it.
+        let sizes = 3 + 4..3 + 4 + 3;
+        let widths = code | 2 << 2;
+        for (is_ack, role) in [
+            (false, ExtChainRole::InitSyn),
+            (true, ExtChainRole::InitAck),
+        ] {
+            let init = actions
+                .encode_init_with_role(is_ack, None, role)
+                .expect("encodes");
+            assert_eq!(
+                init[sizes.clone()],
+                [widths, 0, 1],
+                "{role:?} of width {code}"
+            );
+        }
+        for (batch, held) in [(256, true), (257, false)] {
+            assert_eq!(
+                actions.init_ack_caps_acceptable(Some((widths, batch))),
+                held
+            );
+        }
+    }
 }
 
 /// A session opens its link's stats slot under the locators of the ends the link names, and a
@@ -8538,11 +8647,17 @@ mod staged_replies {
     use crate::policy::UnwritableReply;
     #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
     use crate::query_sink::ReplyError;
-    use crate::reply_stage::{PartsBody, PartsKind, ReplyParts};
+    #[cfg(feature = "query-reply-err")]
+    use crate::reply_stage::ErrParts;
+    #[cfg(any(feature = "pubsub-encoding", feature = "session-extshm"))]
+    use crate::reply_stage::PartsBody;
+    use crate::reply_stage::{AnswerParts, PartsKind, ReplyParts};
     use crate::response_sink::ResponseSink as _;
     use crate::sample::QosLevel;
     #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
     use crate::session_actions::SentReply;
+
+    const ANSWER: &AnswerParts<'static> = &AnswerParts::put(b"answer");
 
     pub(super) fn staged<'a>(
         keyexpr: &'a str,
@@ -8556,11 +8671,8 @@ mod staged_replies {
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
             kind: PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::ReplyRun::of(b"answer")),
-                encoding: None,
-                timestamp: None,
-                attachment: None,
-                source_info: None,
+                answer: ANSWER,
+                stamp: None,
             },
         }
     }
@@ -8636,19 +8748,28 @@ mod staged_replies {
     /// A reply whose encoding names a schema past the protocol's `u8` length: one whose own bytes
     /// the codec refuses, after the writer of its parts took it.
     #[cfg(feature = "pubsub-encoding")]
-    fn past_its_schema(schema: &[u8]) -> ReplyParts<'_> {
+    fn past_its_schema(schema: &[u8]) -> AnswerParts<'_> {
+        AnswerParts::stated(
+            PartsBody::Put(crate::byte_run::ReplyRun::of(b"answer")),
+            Some(crate::reply_stage::ReplyEncoding::of(
+                crate::reply_stage::EncodingParts {
+                    packed_id: (5 << 1) | 1,
+                    schema: Some(schema),
+                },
+            )),
+            None,
+            None,
+            None,
+        )
+    }
+
+    /// The reply of `answer`, of [`staged`]'s envelope.
+    #[cfg(feature = "pubsub-encoding")]
+    fn reply_of<'a>(answer: &'a AnswerParts<'a>) -> ReplyParts<'a> {
         ReplyParts {
             kind: PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::ReplyRun::of(b"answer")),
-                encoding: Some(crate::reply_stage::ReplyEncoding::of(
-                    crate::reply_stage::EncodingParts {
-                        packed_id: (5 << 1) | 1,
-                        schema: Some(schema),
-                    },
-                )),
-                timestamp: None,
-                attachment: None,
-                source_info: None,
+                answer,
+                stamp: None,
             },
             ..staged("demo/asked", Some((&[1, 2, 3, 4], 5)))
         }
@@ -8659,8 +8780,12 @@ mod staged_replies {
     fn err_of(refused: ReplyParts<'_>) -> ReplyParts<'_> {
         ReplyParts {
             kind: PartsKind::Err {
-                encoding: None,
-                payload: ReplyParts::UNWRITABLE_PAYLOAD,
+                error: const {
+                    &ErrParts {
+                        encoding: None,
+                        payload: ReplyParts::UNWRITABLE_PAYLOAD,
+                    }
+                },
             },
             ..refused
         }
@@ -8677,7 +8802,8 @@ mod staged_replies {
     #[test]
     fn a_reply_the_codec_refuses_is_counted_and_answered_as_the_policy_says() {
         let schema = [b's'; 300];
-        let refused = past_its_schema(&schema);
+        let answer = past_its_schema(&schema);
+        let refused = reply_of(&answer);
         let (control, control_link) = established_bundle();
         control.send_reply_parts(&err_of(refused));
         assert_eq!(
@@ -8719,7 +8845,8 @@ mod staged_replies {
     #[test]
     fn a_held_reply_the_codec_refuses_is_answered_as_the_policy_says() {
         let schema = [b's'; 300];
-        let refused = past_its_schema(&schema);
+        let answer = past_its_schema(&schema);
+        let refused = reply_of(&answer);
         let (control, _control_link) = established_bundle();
         let mut control_out = [0u8; 512];
         let err = control
@@ -8767,7 +8894,8 @@ mod staged_replies {
     #[test]
     fn a_held_err_in_place_is_written_and_not_counted_again() {
         let schema = [b's'; 300];
-        let refused = past_its_schema(&schema);
+        let answer = past_its_schema(&schema);
+        let refused = reply_of(&answer);
         for (unwritable, actions, _link) in under_each_value() {
             let (mut out, mut control_out) = ([0u8; 512], [0u8; 512]);
             let written = actions.write_reply_parts(&refused, SentReply::ErrInPlace, &mut out);
@@ -8807,7 +8935,7 @@ mod staged_replies {
                 "a reply it writes goes as its own"
             );
             assert_eq!(
-                actions.send_reply_or_err(&past_its_schema(&schema)),
+                actions.send_reply_or_err(&reply_of(&past_its_schema(&schema))),
                 if unwritable == UnwritableReply::AnswerErr {
                     Ok(SentReply::ErrInPlace)
                 } else {
@@ -8842,13 +8970,11 @@ mod staged_replies {
         use crate::extshm::ShmSendHandle;
         let (buffer, reservations) = FakeSendBuffer::new(b"hello shm!!");
         let handle = ShmSendHandle::new(buffer);
+        let answer = AnswerParts::stated(PartsBody::Shared(&handle), None, None, None, None);
         let shared = |keyexpr| ReplyParts {
             kind: PartsKind::Reply {
-                body: PartsBody::Shared(&handle),
-                encoding: None,
-                timestamp: None,
-                attachment: None,
-                source_info: None,
+                answer: &answer,
+                stamp: None,
             },
             ..staged(keyexpr, None)
         };
@@ -8925,14 +9051,12 @@ mod staged_replies {
 
         let (buffer, _reservations) = FakeSendBuffer::new(b"hello shm!!");
         let handle = ShmSendHandle::new(buffer);
+        let answer = AnswerParts::stated(PartsBody::Shared(&handle), None, None, None, None);
         let shared = |qos| ReplyParts {
             qos,
             kind: PartsKind::Reply {
-                body: PartsBody::Shared(&handle),
-                encoding: None,
-                timestamp: None,
-                attachment: None,
-                source_info: None,
+                answer: &answer,
+                stamp: None,
             },
             ..staged("demo/asked", None)
         };
@@ -8974,7 +9098,7 @@ mod staged_replies {
     fn a_reply_the_codec_refuses_is_counted_where_no_err_is_written() {
         let schema = [b's'; 300];
         let (actions, link) = established_bundle();
-        actions.send_reply_parts(&past_its_schema(&schema));
+        actions.send_reply_parts(&reply_of(&past_its_schema(&schema)));
         assert_eq!(
             actions.unwritable_replies(),
             1,
@@ -9013,8 +9137,10 @@ mod staged_replies {
             actions.enter_established();
             actions.send_reply_parts(&ReplyParts {
                 kind: PartsKind::Err {
-                    encoding: None,
-                    payload: b"refused",
+                    error: &ErrParts {
+                        encoding: None,
+                        payload: b"refused",
+                    },
                 },
                 ..staged(key, None)
             });
@@ -9048,8 +9174,10 @@ mod staged_replies {
         let err = ReplyParts {
             qos: asked,
             kind: PartsKind::Err {
-                encoding: None,
-                payload: b"refused",
+                error: &ErrParts {
+                    encoding: None,
+                    payload: b"refused",
+                },
             },
             ..staged("demo/asked", None)
         };
@@ -13983,7 +14111,8 @@ mod unicast_transport {
     /// earlier links, keeps a streamed link while its declarations are awaited (the CONTROL), and
     /// the link ends at the next jump. It ends at that first frame where the link is a datagram
     /// link, where the peer's declarations are settled, where a reliable frame at the announced
-    /// number or a best-effort one came first, and where the head is a `Fragment`'s. Turned red by
+    /// number, a best-effort one or a reliable one of a number before it came first, that last one
+    /// dropped as old, and where the head is a `Fragment`'s. Turned red by
     /// a first frame that ends the link (`drive::refuse_frame` without
     /// `SessionLinkActions::first_frame_since_open`), or by an excuse that reads any of the other
     /// conditions.
@@ -14077,6 +14206,13 @@ mod unicast_transport {
             ends(true, &|_| {}, &[&[T_MID_FRAME, ANNOUNCED], &frame(FIRST)]),
             Some(alloc::vec![false, true]),
             "a best-effort frame came first"
+        );
+        // The number before the announced one, on the ring of 32-bit numbers the session has.
+        let old = [T_MID_FRAME | FLAG_T_FRAME_R, 0xff, 0xff, 0xff, 0x7f];
+        assert_eq!(
+            ends(true, &|_| {}, &[&old, &frame(FIRST)]),
+            Some(alloc::vec![false, true]),
+            "an old frame came first"
         );
         #[cfg(feature = "reassembly")]
         {
@@ -16070,6 +16206,58 @@ mod group_tx_tests {
         );
     }
 
+    /// A send that holds one priority's conduit holds no send of another: made from inside its
+    /// write, a message of another priority is sent, and one of its own (CONTROL) finds the conduit
+    /// held. Turned red by one lock for every priority's conduit, under which a send that waits for
+    /// room would hold every other back.
+    #[cfg(feature = "transport-qos")]
+    #[test]
+    fn a_send_holds_the_conduit_of_its_own_priority_alone() {
+        let link = Arc::new(Fillable::default());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link;
+        let group = GroupTx::<PlainRuntime>::new(
+            sink,
+            7,
+            GroupTxLimits {
+                qos: true,
+                ..limits()
+            },
+            TxQueueConf {
+                held_drop: HeldDrop::DropAtOnce,
+                ..waits()
+            },
+        );
+        let inside = |priority| {
+            let droppable = Outbound {
+                conduit: Conduit {
+                    priority,
+                    ..PUT.conduit
+                },
+                qos: PUT.qos.with_congestion(crate::qos::CongestionControl::Drop),
+                ..PUT
+            };
+            group
+                .send(droppable, crate::tx_buf::WireWriter::new(&body))
+                .ok()
+        };
+        let sent = core::cell::Cell::new(None);
+        let holding = |out: &mut crate::tx_buf::Layout<'_>| {
+            sent.set(Some((
+                inside(Priority::RealTime),
+                inside(PUT.conduit.priority),
+            )));
+            body(out)
+        };
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&holding)),
+            Ok(PushOutcome::Pushed)
+        ));
+        assert!(matches!(
+            sent.take(),
+            Some((Some(PushOutcome::Pushed), Some(PushOutcome::Held)))
+        ));
+    }
+
     /// A probe takes its conduit's lock once (`ConduitTake::Once`): behind another send it is not
     /// taken, its body is not written and the link is asked nothing, even under a queue profile that
     /// waits for room behind a holder. Turned red by a take of one try that waits for the lock, asks
@@ -16096,6 +16284,7 @@ mod group_tx_tests {
                     class: crate::transport_tx::FrameClass::Reliable,
                     rides: crate::send_place::Rides::Alone,
                     reserved: false,
+                    behind: false,
                     #[cfg(not(feature = "transport-qos"))]
                     express: false,
                     #[cfg(feature = "link-loss-detail")]
@@ -16352,6 +16541,7 @@ mod conduit_sender_mark {
                 class: FrameClass::Reliable,
                 rides: crate::send_place::Rides::Alone,
                 reserved: false,
+                behind: false,
                 #[cfg(not(feature = "transport-qos"))]
                 express: false,
                 #[cfg(feature = "link-loss-detail")]
@@ -16406,8 +16596,10 @@ mod room_ask {
     /// none otherwise but for an ask that may wait where `frees_on_wait` is set, which finds the
     /// room that came meanwhile; it notes the wait each ask for room was made with, lends its one
     /// slot to every ask, and keeps each frame sent. While `untaken` is set its stream takes no byte
-    /// of a frame and the link lets each go, counted in `let_go`.
+    /// of a frame and the link lets each go, counted in `let_go`. `staged` counts the frames it was
+    /// told a send left open for its writer.
     struct RoomLink {
+        staged: AtomicUsize,
         untaken: AtomicBool,
         let_go: AtomicUsize,
         room: AtomicBool,
@@ -16421,6 +16613,7 @@ mod room_ask {
     impl RoomLink {
         fn new(room: bool) -> Arc<Self> {
             Arc::new(Self {
+                staged: AtomicUsize::new(0),
                 untaken: AtomicBool::new(false),
                 let_go: AtomicUsize::new(0),
                 room: AtomicBool::new(room),
@@ -16437,6 +16630,7 @@ mod room_ask {
         #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
         fn first_only(frees_on_wait: bool) -> Arc<Self> {
             Arc::new(Self {
+                staged: AtomicUsize::new(0),
                 untaken: AtomicBool::new(false),
                 let_go: AtomicUsize::new(0),
                 room: AtomicBool::new(false),
@@ -16466,6 +16660,10 @@ mod room_ask {
     }
 
     impl BoxedLinkDriver for RoomLink {
+        fn tx_staged(&self) {
+            self.staged.fetch_add(1, Ordering::SeqCst);
+        }
+
         fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
             self.sent.lock().expect("the sends").push(bytes.to_vec());
             LinkSendOutcome::Sent
@@ -16583,6 +16781,64 @@ mod room_ask {
     /// The wait a put asks for room with on a session that waits.
     fn drop_wait_us() -> u64 {
         params().tx_queue.wait_before_drop_us
+    }
+
+    /// How many times the link was told of the frame a put left in its window, which it takes only
+    /// at a flush, by a session of a runtime whose links hear it as `HEARS` says.
+    #[cfg(feature = "transport-batching")]
+    fn staged_told<const HEARS: bool>() -> usize {
+        let link = RoomLink::new(true);
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions = SessionLinkActions::<PlainRuntime<false, HEARS>, StillClock>::new_generic(
+            sink,
+            params(),
+            StillClock,
+        )
+        .expect("the heap has room");
+        actions.enter_established();
+        actions.set_auto_batching(true);
+        assert_eq!(
+            actions.send_plain_put_qos(key(), &[0x5a; 8], None, SEND),
+            Some(Ok(()))
+        );
+        assert!(
+            link.sent().is_empty(),
+            "CONTROL: the put stands in its frame"
+        );
+        assert_eq!(actions.batch_flush(), Ok(()));
+        assert_eq!(link.sent().len(), 1, "and leaves at the flush");
+        link.staged.load(Ordering::SeqCst)
+    }
+
+    /// A send that leaves a frame in the link's window tells the link of it where the runtime's
+    /// links have a writer to hear it, and tells no one where they have none; a build whose senders
+    /// may pace the window looks whether they do. Turned red by a session that tells a link of a
+    /// runtime that says `false` for `SessionRuntime::LINKS_HEAR_STAGED`, or tells none.
+    #[cfg(feature = "transport-batching")]
+    #[test]
+    fn a_frame_left_open_is_told_to_a_link_that_hears_it_alone() {
+        let paces = cfg!(all(feature = "paced-window", target_has_atomic = "ptr"));
+        assert_eq!(
+            (staged_told::<true>(), staged_told::<false>()),
+            (1, usize::from(paces))
+        );
+    }
+
+    /// Only a control message that left, in a build whose conduits lie apart, is marked as standing
+    /// ahead of the other conduits' sends. Turned red by a mark for a message that stayed, or for
+    /// one of another conduit.
+    #[cfg(feature = "transport-batching")]
+    #[test]
+    fn a_control_message_left_open_is_marked_and_no_other() {
+        type Actions = SessionLinkActions<PlainRuntime, StillClock>;
+        assert_eq!(
+            [
+                Actions::marks_control(true, Priority::Control),
+                Actions::marks_control(false, Priority::Control),
+                Actions::marks_control(true, Priority::DEFAULT),
+            ],
+            [cfg!(feature = "transport-qos"), false, false]
+        );
     }
 
     /// A session asks as one that waits until its owner names another way, and naming one answers
@@ -21075,6 +21331,7 @@ mod ring_lend {
                 ),
                 rides: crate::send_place::Rides::Alone,
                 reserved: false,
+                behind: false,
                 #[cfg(not(feature = "transport-qos"))]
                 express: false,
                 #[cfg(feature = "link-loss-detail")]

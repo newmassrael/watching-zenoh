@@ -4797,24 +4797,25 @@ mod tests {
                 &mut limits,
             )
             .expect("layers the build composes");
-            let mut placed = StatedPolicies::new();
+            let (mut placed, mut under) = (StatedPolicies::new(), base);
             let mut placed_limits = SessionLimits::defaults();
             if let Some(profile) = profile {
-                placed.start_from(&profile.over(base));
+                under = profile.over(base);
                 profile.write_limits(&mut placed_limits);
             }
             for statement in statements {
                 let (policy, value) = (statement.policy.as_bytes(), statement.value.as_bytes());
                 assert!(placed.admit(&base, policy, value), "{statement:?}");
             }
+            let placed = placed.over(&under).unwrap_or(under);
             assert_eq!(
-                (*placed.over(&base), placed_limits),
+                (placed, placed_limits),
                 (whole, limits),
                 "{profile:?} {statements:?}"
             );
             // CONTROL: a value stated over the build default is written into the snapshot.
             if !statements.is_empty() && profile.is_none() {
-                assert_eq!(*placed.over(&base) != base, ring != EventRingFull::DEFAULT);
+                assert_eq!(placed != base, ring != EventRingFull::DEFAULT);
             }
         }
     }

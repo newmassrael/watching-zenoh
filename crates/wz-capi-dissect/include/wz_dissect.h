@@ -156,9 +156,7 @@
  *                     carrying the declaration. `declaration_let_go` (census
  *                     revision 32) -- the reference may be to a key declared by
  *                     a message that is gone, and what it declared was let go
- *                     of to stay inside the byte ceiling, or was written after
- *                     an id that another link of the session may have given
- *                     its key. SWITCH on it: they
+ *                     of to stay inside the byte ceiling. SWITCH on it: they
  *                     send you to different places, and a capture started
  *                     mid-session yields the second in bulk.
  *
@@ -410,12 +408,10 @@
  *     `declaration_let_go`  the handle held more than its byte ceiling, and
  *                       what messages it no longer holds declared was let go
  *                       of. This id may have been among them, or may have been
- *                       given another key there, so no key is named. The same
- *                       is said of an id that a message no longer held declared
- *                       as another id's key and more, in a session of several
- *                       links: any of them may have said what that other id
- *                       names. RAISE the ceiling the handle was opened with;
- *                       the wire had nothing wrong.
+ *                       given another key there, so no key is named; nor is
+ *                       one for an id declared as such an id's key and more.
+ *                       RAISE `stream_bytes_total`; the wire had nothing
+ *                       wrong.
  *
  * The two send you to opposite places, which is why they are not one count.
  * The same enum reaches the census document under `cause`, at its revision 11.
@@ -2252,10 +2248,9 @@
  * capturing earlier", not "hunt for a missing declaration".
  *
  * `declaration_let_go` (census revision 32) -- the byte ceiling took what messages
- * no longer held declared, and this id may have been among it; or a message no longer
- * held declared this id as another id's key and more, in a session of several links,
- * any of which may have said what that other id names. It is said only where messages
- * went, for a ceiling or with their containers.
+ * no longer held declared, and this id may have been among it, or was declared as the
+ * key of one that may have been, and more. It is said only of a handle opened with a
+ * ceiling.
  *
  * Folded into one `unresolved` count -- which is all revision 10 could give
  * you -- those two are indistinguishable, and the consumer report that asked

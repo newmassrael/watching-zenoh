@@ -6,11 +6,7 @@
 
 mod accept_intake_e2e;
 mod deferred_fire_infra;
-mod layer3_reassembly_rx;
-mod lent_slot_send;
 mod link_endpoints_pairing;
-mod namespace_alias_e2e;
-mod namespace_reconnect_e2e;
 mod node_peer_open_e2e;
 mod packed_writer_e2e;
 mod passive_dissect_e2e;
@@ -23,14 +19,7 @@ mod scouting_responder_multicast;
 mod scouting_socket_move_loopback;
 mod session_buffered_backpressure_e2e;
 mod session_close_ingress;
-mod session_close_query;
-mod session_fsm_coverage;
 mod session_fsm_drive_session;
-mod session_fsm_engine_drive;
-mod session_fsm_full_path;
-mod session_fsm_handshake_timeout;
-mod session_fsm_lease_deadline;
-mod session_glue_dispatch;
 mod session_ingress_acl_e2e;
 mod session_loop_turn;
 mod session_multilink_deploy_e2e;

@@ -75,6 +75,7 @@ impl Member {
     fn receives(&mut self, datagram: &[u8], now: Instant) {
         const JOIN_IN_SECONDS: u8 = 0x27;
         const SIZED: u8 = 0x40;
+        const VERSION: u8 = 9;
         const FRAME: u8 = 0x25;
         /// The sizes a Join without them states: 32 bits, 32 bits and 8192.
         const DEFAULTS: [u8; 3] = [0x0a, 0x00, 0x20];
@@ -101,18 +102,27 @@ impl Member {
                 }
                 continue;
             }
-            assert_eq!(message[1..3], [9, 0x71], "a peer's");
+            assert_eq!(message[2], 0x71, "a peer's");
             assert_eq!(message[3..11], *b"member-1");
             let sized = message[0] & SIZED != 0;
             let stated = match sized {
                 true => &message[11..14],
                 false => &DEFAULTS[..],
             };
+            // The part of the resolutions byte in `bits` is its own, or it does not look.
+            let is_own = |bits: u8, unread: Fault| {
+                self.writer.fault == unread || stated[0] & bits == self.sizes[0] & bits
+            };
             let same = match self.writer.fault {
                 Fault::TakesAnyMember => true,
                 Fault::TakesUnsizedAsOwn if !sized => true,
                 Fault::RefusesUnsized if !sized => false,
-                _ => stated == self.sizes,
+                fault => {
+                    (message[1] == VERSION || fault == Fault::TakesAnyVersion)
+                        && is_own(0b0011, Fault::TakesAnyFrameResolution)
+                        && is_own(0b1100, Fault::TakesAnyRequestResolution)
+                        && stated[1..] == self.sizes[1..]
+                }
             };
             self.joined |= same;
             if !same && self.writer.fault == Fault::LeavesGroup {

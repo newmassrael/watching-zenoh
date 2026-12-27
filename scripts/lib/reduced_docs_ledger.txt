@@ -125,8 +125,6 @@ wz-runtime-tokio	crates/wz-runtime-tokio/src/lib.rs	1	error: unresolved link to 
 wz-runtime-tokio	crates/wz-runtime-tokio/src/link_pipeline.rs	2	error: unresolved link to `crate::accept_loop`: no item named `accept_loop` in module `wz_runtime_tokio`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/link_pipeline.rs	1	error: unresolved link to `crate::tls_pipeline::TlsReadDriver`: no item named `tls_pipeline` in module `wz_runtime_tokio`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/link_pipeline.rs	1	error: unresolved link to `crate::tls_pipeline`: no item named `tls_pipeline` in module `wz_runtime_tokio`
-wz-runtime-tokio	crates/wz-runtime-tokio/src/link_ring_fd.rs	1	error: unresolved link to `crate::unixpipe_pipeline::FifoReadEnd`: no item named `unixpipe_pipeline` in module `wz_runtime_tokio`
-wz-runtime-tokio	crates/wz-runtime-tokio/src/link_ring_fd.rs	1	error: unresolved link to `crate::vsock_pipeline::VsockReadHalf`: no item named `vsock_pipeline` in module `wz_runtime_tokio`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/multicast_glue.rs	1	error: unresolved link to `crate::UdpDriver::bind_multicast_link`: no item named `UdpDriver` in module `wz_runtime_tokio`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/multicast_glue.rs	2	error: unresolved link to `crate::router_forward::RouterForwarder::attach_mcast_group`: no item named `router_forward` in module `wz_runtime_tokio`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/multicast_glue.rs	2	error: unresolved link to `crate::router_forward::RouterForwarder::attach_mcast_group`: the struct `RouterForwarder` has no field or associated item named `attach_mcast_group`
@@ -240,11 +238,9 @@ wz-runtime-tokio	crates/wz-runtime-tokio/src/vsock_pipeline.rs	1	error: unresolv
 wz-runtime-tokio	crates/wz-runtime-tokio/src/vsock_pipeline.rs	1	error: unresolved link to `crate::tls_pipeline`: no item named `tls_pipeline` in module `wz_runtime_tokio`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/vsock_pipeline.rs	1	error: unresolved link to `crate::unixsock_pipeline::bind_unixsock`: no item named `unixsock_pipeline` in module `wz_runtime_tokio`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/vsock_pipeline.rs	1	error: unresolved link to `crate::unixsock_pipeline`: no item named `unixsock_pipeline` in module `wz_runtime_tokio`
-wz-runtime-tokio	crates/wz-runtime-tokio/src/vsock_pipeline.rs	1	error: unresolved link to `crate::uring_reactor::UringReactor::attach`: no item named `uring_reactor` in module `wz_runtime_tokio`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/writer_queue.rs	1	error: unresolved link to `outbound_channel_datagram`: no item named `outbound_channel_datagram` in scope
 wz-runtime-tokio	crates/wz-runtime-tokio/src/ws_pipeline.rs	1	error: unresolved link to `crate::udp_pipeline::UdpReadDriver`: no item named `udp_pipeline` in module `wz_runtime_tokio`
 wz-runtime-tokio	crates/wz-runtime-tokio/src/ws_pipeline.rs	1	error: unresolved link to `crate::udp_pipeline::UdpWriteDriver`: no item named `udp_pipeline` in module `wz_runtime_tokio`
-wz-runtime-tokio	crates/wz-runtime-tokio/src/zero_copy.rs	1	error: unresolved link to `crate::uring`: no item named `uring` in module `wz_runtime_tokio`
 wz-runtime-tokio	crates/wz-session-core/src/pubsub.rs	1	error: unused import: `ATTACHMENT_EXT_ID_PUSH`
 wz-runtime-zephyr	crates/wz-runtime-zephyr/src/lib.rs	1	error: unresolved link to `GlobalAlloc`: no item named `GlobalAlloc` in scope
 wz-runtime-zephyr	crates/wz-runtime-zephyr/src/lib.rs	1	error: unresolved link to `zephyr_image`: no item named `zephyr_image` in scope

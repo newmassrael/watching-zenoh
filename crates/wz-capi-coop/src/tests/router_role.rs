@@ -8,6 +8,9 @@
 //! subscriber hears it.
 
 mod becomes;
+// What the session's links counted, read while another thread sends on one of them.
+#[cfg(all(feature = "transport-stats", feature = "model", debug_assertions))]
+mod counts;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -20,7 +23,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 #[cfg(feature = "publish-target")]
-use wz_session_core::session_tables::own_key::{Asking, RowAsk};
+use wz_session_core::session_tables::own_key::RowAsk;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
@@ -1467,16 +1470,10 @@ fn the_routing_sessions_put_addressed_to_one_node_reaches_that_nodes_face_alone(
             heard(&at_b).len() == 2 && heard(&at_c).len() == 2
         });
         let filter = |id: u8| {
-            let ask = RowAsk::WriteFilter {
-                plane: wz_session_core::session_tables::Plane::Subscribers,
-                word: super::levels_to(Locality::Remote).to_bits(),
-                timeout_ms: 0,
-                node: Some(node(id)),
-                aggregate: false,
-                asks: Asking::Always,
-                schema: None,
-                plain: false,
-            };
+            let mut ask = super::publisher_ask(super::levels_to(Locality::Remote), false);
+            ask.node = Some(node(id));
+            ask.aggregate = false;
+            let ask = RowAsk::WriteFilter(&mut ask);
             let every = wz_session_core::link_restriction::EntityLinks::ANY;
             hub.declare_row(KEY, super::filter_key(None), every, ask)
                 .expect("the hub declares the filter")
@@ -1653,7 +1650,10 @@ fn joined_at_the_hub(
 
 /// `from` puts `payload` on `key` until `at` holds it: the world turns between the puts, so the
 /// hub's router holds what each end declared by the time one is heard.
-#[cfg(all(wz_face_joins, feature = "connectivity"))]
+#[cfg(any(
+    all(wz_face_joins, feature = "connectivity"),
+    all(feature = "transport-stats", feature = "model", debug_assertions)
+))]
 fn put_until_heard(sim: &Sim, from: &IpEngine, key: &str, at: &Heard, payload: &[u8]) {
     sim.turns_until("the put to be heard", || {
         put(from, key, payload);

@@ -1393,6 +1393,7 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
     #[inline]
     pub(super) unsafe fn hear_link(&self, peer: impl FnOnce() -> Option<SessionZid>) {
         if self.marks.now() & WATCHED != 0 {
+            core::hint::cold_path();
             let peer = named(peer);
             // SAFETY: the caller's contract.
             unsafe { *self.hearing.0.get() = Some(Hearing { peer }) };
@@ -1407,6 +1408,7 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
     #[inline]
     pub(super) unsafe fn heard_all(&self) {
         if self.marks.now() & WATCHED != 0 {
+            core::hint::cold_path();
             // SAFETY: the caller's contract.
             unsafe { *self.hearing.0.get() = None };
         }

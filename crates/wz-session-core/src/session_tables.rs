@@ -119,6 +119,7 @@ use crate::slot_map::{
 };
 use crate::wire_id::{EntityId, ExprId, RequestId};
 use crate::wire_key::MappedId;
+use own_key::FilterAsk;
 use row_fact::RowFact;
 use told::{Quota, RowTold, Telling, ToldOn, ToldTable};
 
@@ -563,10 +564,9 @@ pub trait RowCallbacks {
     /// What the tables keep of each face's peer's view of the declarations, and the retractions
     /// owed ([`told::ToldState`]): of no bytes ([`told::Untold`]) where no writer reads it.
     type Told: told::ToldState;
-    /// The column of a pending get's row keeping what its legs still owe: the count of its Finals
-    /// ([`crate::get_legs::FinalCount`]), or the faces that owe them
-    /// ([`crate::get_legs::OwedLegs`], a bit for each place of the engine's face table, of no word
-    /// for tables that hold no get's legs).
+    /// The column of a pending get's row keeping what its legs still owe: the faces that owe it a
+    /// Final ([`crate::get_legs::OwedLegs`]), a bit for each place of the engine's face table, of no
+    /// word for tables that hold no get's legs.
     type GetLegs: crate::get_legs::LegColumn;
     /// Where the tables tell of each subscriber's row as it is written and before it goes, for a
     /// reader that walks a message's fan while another holds the tables
@@ -3102,12 +3102,13 @@ pub struct PlainWay {
 
 #[cfg(feature = "alloc")]
 impl PlainWay {
-    /// The way a write of an entity is sent the plain way with `levels`: the one making of a way,
-    /// whether the entity's declaration keeps it as its row is put ([`SessionTables::declare`]) or
-    /// its entity states it again ([`SessionTables::keep_write_filter_plain`]). `None` in a build
-    /// that sends no plain Put ([`QosLevels::plain_params`]).
-    fn of(levels: QosLevels, bodied: bool) -> Option<Self> {
-        levels.plain_params().map(|_| Self { bodied })
+    /// The way a write of an entity is sent the plain way: the one making of a way, whether the
+    /// entity's declaration keeps it as its row is put ([`SessionTables::declare`]) or its entity
+    /// states it again ([`SessionTables::keep_write_filter_plain`]). `None` in a build that sends no
+    /// plain Put; one that sends them sends one of any levels ([`QosLevels::plain_params`]), so no
+    /// level is read here.
+    fn of(bodied: bool) -> Option<Self> {
+        cfg!(feature = "codec-push").then_some(Self { bodied })
     }
 }
 
@@ -4886,9 +4887,9 @@ pub enum LegSettle<'m> {
     /// A leg asked of each face whose bit `links` sets, one Final each; ends nothing.
     OweLinks { links: &'m [u64] },
     /// The legs of the faces whose bits `links` sets went out to nobody and are taken back, a
-    /// group's among them with the Finals of its members past the first (`members`), and the
-    /// get's end is read: the hold that asked or took back the get's legs is done with them.
-    TakeBack { links: &'m [u64], members: u16 },
+    /// group's with its whole count, and the get's end is read: the hold that asked or took back
+    /// the get's legs is done with them.
+    TakeBack { links: &'m [u64] },
     /// A Final came from the face at `at`, from `member` of a group where the engine names one.
     Final { at: usize, member: Option<&'m [u8]> },
     /// The face at `at` lost its link: what it owed is taken, standing or ended.
@@ -5246,28 +5247,6 @@ fn includes(superset: &str, subset: &str) -> bool {
     superset == subset
 }
 
-/// A key a table refused to keep, as the declaration's refusal.
-/// What a write filter is put as ([`SessionTables::put_filter`]): what it counts, the key it is
-/// on, whether the session's own entities and the peers' count, the schema of its entity's
-/// encoding, and what its row keeps of the entity from its put: its id (`0` for none), its word,
-/// the timeout of a querier's gets and the one node its writes are addressed to, and whether a
-/// write of it that brings nothing of its own is sent plain, the way made of the word's levels as
-/// the row is written ([`PlainWay::of`]).
-struct FilterAsk<'a> {
-    plane: Plane,
-    key: &'a str,
-    count_local: bool,
-    count_peers: bool,
-    schema: Option<&'a [u8]>,
-    entity: EntityId,
-    word: u32,
-    timeout_ms: u32,
-    #[cfg(feature = "publish-statements")]
-    node: Option<SessionZid>,
-    #[cfg(feature = "alloc")]
-    plain: bool,
-}
-
 /// What a row of either table keeps beside its key, which the one body that writes a row takes
 /// ([`SessionTables::write_row`]).
 enum RowWrite<'a, F: RowCallbacks> {
@@ -5279,9 +5258,9 @@ enum RowWrite<'a, F: RowCallbacks> {
         ListenerCallback<F>,
         &'a mut Option<TakenRow<F>>,
     ),
-    /// A write filter's, in the write filters' table: what it counts and how its entity writes, what
-    /// numbers it on the wire, whose bound it is counted under, and the links its entity writes on.
-    Filter(&'a FilterAsk<'a>, FilterNumber, FilterOwner, RowLinks),
+    /// A write filter's, in the write filters' table: its ask, read where its door wrote it, and the
+    /// links its entity writes on.
+    Filter(&'a FilterAsk<'a>, RowLinks),
 }
 
 impl<F: RowCallbacks> RowWrite<'_, F> {
@@ -5306,6 +5285,7 @@ fn lower_due(get_due: &mut u64, deadline: u64) {
     }
 }
 
+/// A key a table refused to keep, as the declaration's refusal.
 fn unkept(why: KeyUnkept) -> RegisterError {
     match why {
         KeyUnkept::TooLong => RegisterError::KeyexprTooLong,
@@ -6932,32 +6912,28 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     fn write_row(
         &mut self,
         key: &str,
-        form: KeyForm,
+        mut form: KeyForm,
         what: RowWrite<'_, F>,
     ) -> Result<Declared<()>, RegisterError> {
-        let (quota, bound, spends, form) = match &what {
+        let (quota, bound, spends) = match &what {
             RowWrite::Listener(stated, _, callback, _) => {
                 let kind = callback.kind();
                 // A listener is named on no wire, so it spends none of the bounded ids.
                 let spends = kind != ListenerKind::Matching;
                 let quota = Quota::of_entity(kind, stated.history);
-                (quota, self.entity_bound(kind), spends, form)
+                (quota, self.entity_bound(kind), spends)
             }
-            RowWrite::Filter(ask, number, owner, _) => {
+            RowWrite::Filter(ask, _) => {
                 // A filter's retraction is its Interest's Final, which names no key, and its row
                 // holds the one declaration its key is named by: the caller's own hold of it where
                 // the caller hands it.
-                let form = KeyForm {
-                    own: form
-                        .own
-                        .filter(|own| own.handed.is_some() && Some(own.handle) == form.prefix),
-                    ..form
-                };
+                form.own = form
+                    .own
+                    .filter(|own| own.handed.is_some() && Some(own.handle) == form.prefix);
                 (
-                    Quota::of_filter(ask.plane, *owner),
-                    self.plane_bounds.of_filter(ask.plane, *owner),
-                    !matches!(number, FilterNumber::Quiet),
-                    form,
+                    Quota::of_filter(ask.plane, ask.owner),
+                    self.plane_bounds.of_filter(ask.plane, ask.owner),
+                    !matches!(ask.number, FilterNumber::Quiet),
                 )
             }
         };
@@ -7011,38 +6987,23 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 self.count_kind(kind, 1);
                 Ok(Declared { handle, id, loan }.retag())
             }
-            RowWrite::Filter(ask, number, owner, links) => {
-                let &FilterAsk {
-                    plane,
-                    count_local,
-                    count_peers,
-                    entity,
-                    word,
-                    timeout_ms,
-                    #[cfg(feature = "publish-statements")]
-                    node,
-                    #[cfg(feature = "alloc")]
-                    plain,
-                    ..
-                } = ask;
+            RowWrite::Filter(ask, links) => {
                 #[cfg(not(any(
                     feature = "carries-local-subscriber",
                     feature = "carries-local-queryable"
                 )))]
-                let _ = count_peers;
+                let _ = ask.count_peers;
                 // SAFETY: a filter's slot is one of the write filters' table.
                 let vacant =
                     unsafe { vacant.retyped::<kind::WriteFilter, WriteFilterRow<P::Key>>() };
                 #[cfg(feature = "alloc")]
-                let plain = plain
-                    .then(|| {
-                        let bodied = FilterFacts::encoding_in(word).is_some();
-                        PlainWay::of(QosLevels::of_bits(word), bodied)
-                    })
+                let plain = ask
+                    .plain
+                    .then(|| PlainWay::of(FilterFacts::encoding_in(ask.word).is_some()))
                     .flatten();
                 let (handle, row) = vacant.insert(WriteFilterRow {
-                    plane,
-                    named: match number {
+                    plane: ask.plane,
+                    named: match ask.number {
                         FilterNumber::Asks { aggregate } => FilterName::Asks { id, aggregate },
                         FilterNumber::Names => FilterName::Names(id),
                         FilterNumber::Spends => FilterName::Spent(id),
@@ -7051,17 +7012,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     key: admitted.key,
                     meets_itself: Cell::new(false),
                     own: admitted.prefix,
-                    count_local: Cell::new(CountsOwn::new(plane, count_local)),
+                    count_local: Cell::new(CountsOwn::new(ask.plane, ask.count_local)),
                     #[cfg(any(
                         feature = "carries-local-subscriber",
                         feature = "carries-local-queryable"
                     ))]
-                    count_peers: Cell::new(count_peers),
-                    owner,
+                    count_peers: Cell::new(ask.count_peers),
+                    owner: ask.owner,
                     listeners: 0,
                     words: FilterWords {
                         loan: KeyLoan::zero(),
-                        facts: FilterFacts::of(entity, word, timeout_ms),
+                        facts: FilterFacts::of(ask.entity, ask.word, ask.timeout_ms),
                     },
                     schema,
                     #[cfg(feature = "filter-room")]
@@ -7073,7 +7034,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     verdict_at: Cell::new(0),
                     links: Cell::new(links),
                     #[cfg(feature = "publish-statements")]
-                    node,
+                    node: ask.node,
                     #[cfg(feature = "alloc")]
                     lifted: Cell::new(false),
                     #[cfg(feature = "alloc")]
@@ -7144,16 +7105,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Ok((vacant, admitted, schema))
     }
 
-    /// The write filter `ask` states put for `owner` ([`Self::write_row`]).
+    /// The write filter `ask` states put on `key` ([`Self::write_row`]).
     fn put_filter(
         &mut self,
-        ask: &FilterAsk<'_>,
-        number: FilterNumber,
+        key: &str,
         form: KeyForm,
-        owner: FilterOwner,
+        ask: &FilterAsk<'_>,
         links: RowLinks,
     ) -> Result<Declared<kind::WriteFilter>, RegisterError> {
-        self.write_row(ask.key, form, RowWrite::Filter(ask, number, owner, links))
+        self.write_row(key, form, RowWrite::Filter(ask, links))
             .map(Declared::retag)
     }
 
@@ -7238,25 +7198,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 ask,
                 schema,
             } => {
-                let filter = FilterAsk {
-                    plane,
-                    key,
-                    count_local,
-                    count_peers,
-                    schema,
-                    entity: 0,
-                    word: 0,
-                    timeout_ms: 0,
-                    #[cfg(feature = "publish-statements")]
-                    node: None,
-                    #[cfg(feature = "alloc")]
-                    plain: false,
-                };
                 let number = ask.map_or(FilterNumber::Spends, |aggregate| FilterNumber::Asks {
                     aggregate,
                 });
+                let filter = FilterAsk {
+                    count_peers,
+                    schema,
+                    ..FilterAsk::counting(plane, count_local, number, FilterOwner::Entity)
+                };
                 return self
-                    .put_filter(&filter, number, form, FilterOwner::Entity, links)
+                    .put_filter(key, form, &filter, links)
                     .map(Declared::entity)
                     .map_err(|why| Refused::new(why, TakenRow::WriteFilter));
             }
@@ -7864,28 +7815,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// publishers under it declare filters that ask nothing and judge by their own keys.
     #[cfg(feature = "declaration-aggregation")]
     pub fn declare_aggregate_filter(&mut self, key: &str) -> Result<DeclaredEntity, RegisterError> {
-        let filter = FilterAsk {
-            plane: Plane::Subscribers,
-            key,
-            count_local: false,
-            count_peers: true,
-            schema: None,
-            entity: 0,
-            word: 0,
-            timeout_ms: 0,
-            #[cfg(feature = "publish-statements")]
-            node: None,
-            #[cfg(feature = "alloc")]
-            plain: false,
-        };
-        self.put_filter(
-            &filter,
+        let filter = FilterAsk::counting(
+            Plane::Subscribers,
+            false,
             FilterNumber::Asks { aggregate: false },
-            KeyForm::default(),
             FilterOwner::Aggregate,
-            RowLinks::ANY,
-        )
-        .map(Declared::entity)
+        );
+        self.put_filter(key, KeyForm::default(), &filter, RowLinks::ANY)
+            .map(Declared::entity)
     }
 
     /// [`Self::declare_write_filter_as`] for `owner`: an entity, or the matching listener declared
@@ -7905,26 +7842,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         });
         // An entity declared here and a listener on a key count the peers: a listener that counts
         // none says so by its owner.
-        let ask = FilterAsk {
-            plane,
-            key,
-            count_local,
-            count_peers: true,
-            schema: None,
-            entity: 0,
-            word: 0,
-            timeout_ms: 0,
-            #[cfg(feature = "publish-statements")]
-            node: None,
-            #[cfg(feature = "alloc")]
-            plain: false,
-        };
+        let ask = FilterAsk::counting(plane, count_local, number, owner);
         let form = KeyForm {
             prefix: own.map(|own| own.handle),
             own,
             ..KeyForm::default()
         };
-        self.put_filter(&ask, number, form, owner, RowLinks::ANY)
+        self.put_filter(key, form, &ask, RowLinks::ANY)
             .map(|declared| Watching {
                 handle: declared.handle,
                 interest: asks.then_some(declared.handle),
@@ -8518,8 +8442,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if let Some(levels) = plain {
             row.words.facts.keep_levels(levels);
         }
-        row.plain
-            .set(plain.and_then(|levels| PlainWay::of(levels, bodied)));
+        row.plain.set(plain.and_then(|_| PlainWay::of(bodied)));
     }
 
     /// Keep the plain way of write filter `filter`'s entity again as its declaration kept it, from
@@ -8952,8 +8875,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 row.owed.owe_links(links);
                 return Some(LegEnded::Owed);
             }
-            LegSettle::TakeBack { links, members } => {
-                row.owed.take_links(links, members);
+            LegSettle::TakeBack { links } => {
+                row.owed.take_links(links);
                 true
             }
             LegSettle::Final { at, member } => row.answered_by(member) && row.owed.answer(at),
@@ -8996,18 +8919,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// A hold of the issue of the get `handle` names is done with its legs: what the faces whose
-    /// bit `links` sets owe is taken back, their legs having gone out to nobody, and the get's end
-    /// is read once. A group's leg among them owed a Final of each member it was asked of, and
-    /// `members` is how many past the one its bit states. What is left of the get, `None` for one
-    /// that no longer stands.
+    /// bit `links` sets owe is taken back, their legs having gone out to nobody, a group's with the
+    /// Final of each member it was asked of, and the get's end is read once. What is left of the
+    /// get, `None` for one that no longer stands.
     /// [`Self::settle_leg`]'s [`LegSettle::TakeBack`].
     pub fn settle_get_issue(
         &mut self,
         handle: PendingGetHandle,
         links: &[u64],
-        members: u16,
     ) -> Option<LegEnded> {
-        self.settle_leg(handle, LegSettle::TakeBack { links, members })
+        self.settle_leg(handle, LegSettle::TakeBack { links })
     }
 
     /// Take, for the get `handle` names, only the replies and the Final of the node `node`, by
@@ -9069,18 +8990,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// The face at place `at` left the session, its loss having ended its legs: no get keeps its
-    /// bit, so the face that takes the place next is owed nothing of them.
-    pub fn forget_face_legs(&mut self, at: usize) {
-        use crate::get_legs::LegColumn;
-        let mut cursor = 0;
-        while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
-            if let Some(row) = self.kept_pending_get_mut(handle) {
-                let _ = row.owed.take(at);
-            }
-        }
-    }
-
     /// The Interest id the liveliness snapshot `handle` names is asked under, which every answer of
     /// a peer names ([`Self::snapshot_get`]): `None` for a get that stands no more, or a query.
     #[cfg(feature = "liveliness-get")]
@@ -9137,13 +9046,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// the tables ([`Self::take_get`]): called by every hold that may have ended one, so a claim
     /// holds what its own hold ended. `None` where none ended. No row is read: each get that ends
     /// keeps the number of the claim it ended under, and the gets that end after this are of the next.
-    // Out of line: every hold that may end a get takes its ends through this one body.
-    #[inline(never)]
+    #[inline(always)]
     pub fn take_ended_gets(&mut self) -> Option<EndedGets> {
-        let claim = self.ending;
-        if claim & EndedGets::COUNT == 0 {
+        if self.ending & EndedGets::COUNT == 0 {
             return None;
         }
+        self.claim_ended_gets()
+    }
+
+    /// [`Self::take_ended_gets`] where a get ended.
+    // Out of line: every hold that may end a get takes its ends through this one body.
+    #[inline(never)]
+    fn claim_ended_gets(&mut self) -> Option<EndedGets> {
+        let claim = self.ending;
         self.ending = (claim | EndedGets::COUNT).wrapping_add(1);
         let one = if claim & EndedGets::COUNT == 1 {
             self.last_ended
@@ -10496,8 +10411,13 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
     fn own_space(&self) -> Option<crate::wireexpr_resolve::OwnSpace<'_, P>> {
         let own = crate::wireexpr_resolve::OwnSpace::of_keyexprs(self.keyexprs());
         #[cfg(feature = "shared-key-ids")]
-        let own = own.with_shared(self.shared_key_ids());
+        let own = own.with_shared(self.key_ids_beside());
         Some(own)
+    }
+
+    #[cfg(all(feature = "shared-key-ids", feature = "storage-profile"))]
+    fn key_ids_beside(&self) -> Option<&crate::shared_key_ids::KeyIds> {
+        self.shared_key_ids()
     }
 
     fn epoch(&self) -> u64 {

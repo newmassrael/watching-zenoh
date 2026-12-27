@@ -1008,6 +1008,7 @@ fn a_key_declared_into_a_prepared_session_is_numbered_by_the_dictionary() {
                 let declared = unsafe {
                     IpEngine::declare_prepared(
                         &engine,
+                        IpEngine::prepared_rules(&engine),
                         key,
                         own_key(OwnPrefix::Whole, None),
                         EntityLinks::ANY,

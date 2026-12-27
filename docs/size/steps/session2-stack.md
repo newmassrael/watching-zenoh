@@ -1695,3 +1695,110 @@ from what it already holds, the far end's node a second time with it.
 
 The loop is compiled twice where a build has both subscribers and queryables. Target: the three
 frames 848 to about 580 (estimated).
+
+### 9.33 S2K-9: a reply is read where its answer lies
+
+What fills the frames of the answering chain was read slot by slot at 065e639af00. The body of a
+reply kept `ReplyParts` of 144 bytes, of which the answer's encoding, body, timestamp, attachment
+and source info are second copies of the caller's: it was made field by field of the answer lent.
+
+- `PartsKind` names the answer: a reply its `AnswerParts` and the timestamp minted for it, an Err
+  its `ErrParts`. The kind is two words and no field of an answer is stated twice. What a reply
+  goes with as its timestamp is one reading, `PartsKind::timestamp`.
+- `ResponseWriter::naming` took the writer and gave it back to set one field, so its first place
+  stood under the send. `on_wire_by` makes the writer with its key, and asks for the key only where
+  the reply names one. The two senders of a reply make their writer in one body, `reply_writer`.
+- `dispatch_beside` makes its message once, of the writer that lays the pair or of the message's own.
+  It took the message made and moved it to change its body, so an interest with no key beside it
+  paid the move too: 6 to 8 instructions of a query (read at 545bf673f81).
+
+Target: the reply's body 80 bytes less and `dispatch_reply_parts` 24 to 32 less (estimated).
+
+### 9.34 S2K-10: the seat an answer is written from holds no declaration
+
+What fills the five frames above was read at 93ca8c4dc79. The seat that writes an answer took the
+hold every operation takes, `planned_with`, which lays the rows a declaration tells, its faces and
+its key (`Legs`) under the write: 96 bytes, and none of them is an answer's.
+
+- `write_at_query_place` takes the session and the link and writes the answer to it, with no
+  `Legs` and no table call between the seat and the answer's own send. Where a face is owed changes
+  of the declarations it is written behind them, in a function of its own (`answer_behind_owed`),
+  which only such an answer's frame holds.
+- A Request's key form is noted off the record lent (`note_request`), with no event made of a copy
+  of it.
+- `admit_reply` takes the key and what the query accepts, so the parts a reply is staged from are
+  read as fields and never laid out for it.
+- The encoding of a C reply is read where the answer is made, and the note of a reply that cannot
+  be written is out of line.
+
+The rule of these and of the declarations' chain (S2K-12): the values of a rare arm lie in that
+arm's own function, not under the usual one.
+
+The two chains, in bytes, each step's share estimated from the slot tables:
+
+| step | the answer's chain, session 2 | the declaration's chain, session 1 |
+|---|--:|--:|
+| read at 93ca8c4dc79 and 545bf673f81 | 3,928 | 3,320 |
+| S2K-7, the calls in the query's frame | -268 | 0 |
+| the send that answers apart from the one that writes | -80 | -80 |
+| S2K-9 | -110 | 0 |
+| S2K-10 | -296 | 0 |
+| S2K-11 | 0 | -224 |
+| S2K-12, the arms of the write and of the refusal | 0 | -330 or more |
+| left | 3,174 | 2,686 |
+| the reference | 3,096 | 2,984 |
+
+The answer's chain is still 78 over by this count: what is left of it is found once the frames of
+this step are read.
+
+### 9.35 S2K-12: each kind of change is written in a function of its own
+
+What fills the four frames a change of the declarations is told through was read at 892e2b20e2e
+(one-thread named profile, the replay of the watch scene): 1,072 bytes, of which 170 are read again
+after the send. Of the rest 300 belong to arms the change does not take.
+
+- `write_change` calls one function a kind: `write_entity`, `write_declaration` (a key expression's
+  declaration, and a retraction), `write_interest` and `end_transfer`. The parts of a retraction, the
+  names of an interest and the message of a transfer's end lie under no entity's declaration.
+- `send_told` takes its six arguments in registers, so `Reach::send` lays no closure and no value of
+  it. A change that goes with its key's message goes through `send_with_key`, whose frame alone holds
+  that message.
+
+| frame | read | expected |
+|---|--:|--:|
+| `write_declaration`, now `write_entity` | 192 | 112 |
+| the closure of `Reach::send`, now `send_told` | 192 | 64 |
+| `Reach::send` | 96 | 48 |
+
+Expected 256 bytes less under every declaration told to a link, in either session. A change with its
+key beside it holds `send_with_key` besides, about 100. What `walk_owed` (592) and `declare_row`
+(704) hold for a refusal and for a row told ahead are the next steps of this row.
+
+### 9.36 S2K-13: a reply's door and its send are one frame
+
+At 6223d1bba190 (one-thread default form) the reply a queryable makes in its callback is the deepest
+chain of both sessions, 3,752 bytes, where the reference is 2,984 in session 1 and 3,096 in session
+2. The door of the C reply (480) and the engine's body under it (464) are the largest two of it.
+
+What has to stand while the reply is written, in either: the payload moved in (32), what the options
+moved in (56) and the source info read of them (28), the answer (120), the parts that name it (72),
+the query's record (40), the reply's own message (32) and the session's zid (16): 396 bytes, and one
+set of saved registers (56). The two frames hold 944.
+
+- `reply_query` lies in its caller's body. The kind and the responder handed between the two (40),
+  the key read twice, and the second set of saved registers are no longer there, and what each read
+  for the last time gives its place to what the other makes.
+- The reply's message holds no mark of its own for the hold on its link's replies: the record's
+  `raised` is the one, set where the hold is taken.
+
+| step | sessions 1 and 2, bytes |
+|---|--:|
+| read at 6223d1bba190 | 3,752 |
+| S2K-9 | -110 |
+| S2K-10 | -296 |
+| S2K-13 | -150 to -250 |
+| left | 3,096 to 3,196 |
+| the reference, session 1 and session 2 | 2,984 and 3,096 |
+
+All but the first row are estimated. Session 1 stays over by this count. The next frames are the two
+the callback stands on, `request_in` (368) and `within` (368), and the send's (448).

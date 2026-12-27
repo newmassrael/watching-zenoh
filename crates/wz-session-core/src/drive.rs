@@ -754,7 +754,8 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
     // which upstream does not ask: it sends the OpenSyn on every InitAck from the node it
     // expected (`io/zenoh-transport/src/unicast/establishment/open.rs` @
     // `fsm.send_open_syn((&mut link_unicast, &mut state, osyn_in))`) and keeps two links
-    // that crossed in one transport. The initiator's questions are this node's extension
+    // that crossed in one transport. The initiator's questions, and the acceptor's wait for a
+    // dial of its node past its OpenSyn, are this node's extension
     // for one face per zid: they keep a link either end admitted from being closed by the
     // other, which the trait's documentation measures. A link
     // refused here has said nothing the application could see, whichever end
@@ -802,6 +803,11 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
             if !read_for.actions.link_has_row() {
                 *to_engine = Some(crate::session_fsm_unicast::SessionFsmUnicastEvent::FramingError);
                 return DriverLoopOutcome::LinkNoRoom;
+            }
+            // The machine stays where it awaits the OpenSyn, under the deadline it has there: the
+            // link is answered (`answer_link_that_waited`) once the node's own dial ended.
+            if read_for.actions.link_waits() {
+                return DriverLoopOutcome::SideEffectOnly;
             }
             // Refused with no event for the machine: the Close that tells the peer is written by
             // the step that drives the session (`control_unit`), under what its sends are made
@@ -1129,6 +1135,12 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
                     sn: head.sn,
                 },
             ));
+            // The gates stand where the Open seeded them, but the peer's first frame has been.
+            if crate::sn::GAPS_ARE_REACTED_TO {
+                read_for
+                    .actions
+                    .with_facts(|facts| facts.handshake.peer_initial_sn = None);
+            }
             return HeadAdmission::Dropped;
         }
         // One judgement of the gate whatever the mode: a gap passes unless the mode reacts to it on
@@ -3071,7 +3083,75 @@ pub fn check_out_of_band<R: SessionRuntime, T: TimeSource>(
         step_session(engine, E::PeerClose, sink);
         return true;
     }
+    #[cfg(all(
+        feature = "link-admission",
+        target_has_atomic = "ptr",
+        feature = "codec-open-body",
+        feature = "session-unicast-accept",
+        wz_frame_admission
+    ))]
+    if actions.take_admission_ask()
+        // A link that waited and is closing for another cause is let into no node.
+        && engine.get_current_state()
+            == crate::session_fsm_unicast::SessionFsmUnicastState::SentInitAck
+    {
+        return answer_link_that_waited(actions, engine, sink);
+    }
     false
+}
+
+/// Ask the node again of an acceptor's link that waited for a dial of the node to end
+/// ([`crate::link_admission::LinkAdmission::waits`]), and answer the OpenSyn it holds: with the
+/// OpenAck the machine sends on it, or refused as the read of the OpenSyn refuses one
+/// (`control_unit`). What the OpenSyn carried was taken as it was read, so the machine is told of
+/// it alone. Whether the link was answered: another dial of the node may hold it still.
+#[cfg(all(
+    feature = "link-admission",
+    target_has_atomic = "ptr",
+    feature = "codec-open-body",
+    feature = "session-unicast-accept",
+    wz_frame_admission
+))]
+#[cold]
+#[inline(never)]
+fn answer_link_that_waited<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+    engine: &mut SessionEngine<R, T>,
+    sink: &mut dyn crate::driver_loop::EventSink,
+) -> bool {
+    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+    let outcome = if actions.link_admitted_for_remote() {
+        #[cfg(all(feature = "codec-init-body", feature = "handshake-regions"))]
+        let decided = actions.decide_local_remote_bound().map_or_else(
+            |why| {
+                (
+                    E::EstablishmentExtRejected,
+                    DriverLoopOutcome::OpenLocalBoundUnplaceable(why),
+                )
+            },
+            |_| (E::OpenSynReceived, DriverLoopOutcome::AdvancedFsm),
+        );
+        #[cfg(not(all(feature = "codec-init-body", feature = "handshake-regions")))]
+        let decided = (E::OpenSynReceived, DriverLoopOutcome::AdvancedFsm);
+        step_session(engine, decided.0, sink);
+        decided.1
+    } else if actions.link_waits() {
+        return false;
+    } else {
+        sink.sends(
+            true,
+            crate::thin_call::Step::new(&mut || actions.refuse_link()),
+        );
+        DriverLoopOutcome::LinkRefused
+    };
+    sink.event(crate::driver_loop::IterationEvent::Poll(&outcome));
+    #[cfg(feature = "static-key-ids")]
+    if matches!(outcome, DriverLoopOutcome::AdvancedFsm) {
+        sink.event(crate::driver_loop::IterationEvent::KeyTable(
+            actions.key_table_reading(),
+        ));
+    }
+    true
 }
 
 /// R2678 (`session-close-ingress`) — the switchboard ingress for session

@@ -164,6 +164,10 @@ pub enum Unsent {
     /// The link is a multicast group's, whose reading is not held: the host drops a datagram it has
     /// no room for, and nobody who sent it waits.
     GroupHeld,
+    /// The lower tester ended the link itself, as the run had asked.
+    AfterOwnEnd,
+    /// The link is a multicast group's, which no member ends.
+    GroupEnded,
 }
 
 /// How a connection ended.
@@ -175,6 +179,11 @@ pub enum Ended {
     Overlong {
         /// The stated length.
         length: u32,
+    },
+    /// The other end sent more than a run is handed of a link.
+    Overrun {
+        /// The most octets a run is handed.
+        most: usize,
     },
     /// The host failed a read of it, and it reads nothing more.
     Unread(HostError),
@@ -269,6 +278,8 @@ impl fmt::Display for Unsent {
             Unsent::AfterFailure => f.write_str("a send on a link that failed"),
             Unsent::Refused(refused) => refused.fmt(f),
             Unsent::GroupHeld => f.write_str("a hold of the reading of a multicast group"),
+            Unsent::AfterOwnEnd => f.write_str("a send after the lower tester ended the link"),
+            Unsent::GroupEnded => f.write_str("an end of a multicast group"),
         }
     }
 }
@@ -283,6 +294,10 @@ impl fmt::Display for Ended {
             Ended::Overlong { length } => {
                 write!(f, "a frame of {length} octets, past the channel's bound")
             }
+            Ended::Overrun { most } => write!(
+                f,
+                "the other end sent more than the {most} octets a run is handed of a link"
+            ),
             Ended::Unread(error) => write!(f, "the host failed a read of it: {error}"),
         }
     }
@@ -364,6 +379,13 @@ mod tests {
                     how: Ended::Unread(error.clone()),
                 },
                 "system port link: the host failed a read of it: refused",
+            ),
+            (
+                Fault::Ended {
+                    port: "link".to_string(),
+                    how: Ended::Overrun { most: 5 },
+                },
+                "system port link: the other end sent more than the 5 octets a run is handed of a link",
             ),
             (
                 Fault::Untapped {
