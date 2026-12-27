@@ -1119,9 +1119,8 @@ pub unsafe extern "C" fn z_string_drop(obj: *mut z_moved_string_t) {
 }
 
 /// Pointer to a string's (NUL-terminated) bytes (pico `z_string_data`). A string the library made of
-/// no bytes is an empty C string, where zenoh-pico's starts nowhere, though its header promises a
-/// place (`vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @
-/// `Pointer to the string data.`): a program that reads it to its terminator reads one.
+/// no bytes is an empty C string, which a program reads to its end, where zenoh-pico's starts nowhere
+/// (cell `z_string_data 1 live-empty`).
 #[no_mangle]
 pub unsafe extern "C" fn z_string_data(string: *const z_loaned_string_t) -> *const c_char {
     guard_val(|| {
@@ -1215,10 +1214,8 @@ pub unsafe extern "C" fn z_view_slice_empty(slice: *mut z_view_slice_t) {
 }
 
 /// `true` iff the view slice views no bytes (pico `z_view_slice_is_empty`), as `z_slice_is_empty`
-/// answers of the slice it lends. zenoh-pico asks this one view for its start alone
-/// (`vendor/zenoh-pico/include/zenoh-pico/collections/slice.h` @
-/// `static inline bool _z_slice_check(const _z_slice_t *slice) { return slice->start != NULL; }`), so
-/// there a view of no bytes over a buffer is not empty and the slice it lends is.
+/// answers of the slice it lends. zenoh-pico asks this view for its start alone, so there one of no
+/// bytes over a buffer is not empty (cell `z_view_slice_from_buf 3 zero`).
 #[no_mangle]
 pub unsafe extern "C" fn z_view_slice_is_empty(slice: *const z_view_slice_t) -> bool {
     guard_val(|| slice.is_null() || (*slice)._len == 0)
