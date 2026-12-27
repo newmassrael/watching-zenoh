@@ -3474,7 +3474,7 @@ pub struct Session<
     answers_current_once: [bool; replay::ANSWER_ONCE_ALLOWED as usize],
     /// Whether a reply a program left bare is stamped by the session's clock, as the
     /// `reply-auto-timestamp` policy it opened under says: read with no take of its lock. In no
-    /// byte where the build's domain leaves `on` out ([`Self::reply_stamp`]).
+    /// byte where the build's domain leaves `on` out ([`Self::reply_clock`]).
     #[cfg(all(feature = "queryable", feature = "node-clock"))]
     stamps_replies: [bool; wz_session_core::timestamp_visibility::STAMPS_REPLIES as usize],
     /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).

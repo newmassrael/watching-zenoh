@@ -2051,6 +2051,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(reply) = reply else {
             return Err(ReplyError::NoQuery);
         };
+        // The router's responder holds no clock of the session, so a reply left bare is stamped
+        // before it is handed one.
+        #[cfg(feature = "node-clock")]
+        let (stamp, mut stamped);
+        #[cfg(feature = "node-clock")]
+        let answer = match answer {
+            wz_session_core::query_sink::QueryAnswer::Sample(parts) if parts.wants_stamp() => {
+                stamp = self.reply_clock().and_then(|clock| clock.next_stamp());
+                stamped = **parts;
+                stamped.timestamp = stamp
+                    .as_ref()
+                    .map(wz_session_core::reply_stage::ReplyStamp::parts);
+                &wz_session_core::query_sink::QueryAnswer::Sample(&stamped)
+            }
+            _ => answer,
+        };
         let mut staged = Ok(());
         // Out of the list's lock: the reply is routed, which takes the router's tables.
         reply(&mut |out: &mut dyn ReplyOut| staged = answer.write_as(from, out));
