@@ -6714,7 +6714,7 @@ mod chain_cut_without_a_stop_fragment {
     /// slot again, and asks the link for no other: a link that grants one ask lets the first
     /// fragment leave, and the chain is cut at the second fragment's ask, whose number the next
     /// frame carries. Turned red by a first fragment that asks for bytes of its own where the
-    /// frame's are still claimed (`PlaceState::chain_from`'s `reopened`; the first fragment's own
+    /// frame's are still claimed (`PlaceState::chain`'s `reopened`; the first fragment's own
     /// ask refused, nothing of the chain left).
     #[test]
     fn a_first_fragment_is_written_in_the_slot_its_frame_was_lent() {
@@ -16252,7 +16252,6 @@ mod group_tx_tests {
                     class: crate::transport_tx::FrameClass::Reliable,
                     rides: crate::send_place::Rides::Alone,
                     reserved: false,
-                    behind: false,
                     #[cfg(not(feature = "transport-qos"))]
                     express: false,
                     #[cfg(feature = "link-loss-detail")]
@@ -16509,7 +16508,6 @@ mod conduit_sender_mark {
                 class: FrameClass::Reliable,
                 rides: crate::send_place::Rides::Alone,
                 reserved: false,
-                behind: false,
                 #[cfg(not(feature = "transport-qos"))]
                 express: false,
                 #[cfg(feature = "link-loss-detail")]
@@ -21542,7 +21540,6 @@ mod ring_lend {
                 ),
                 rides: crate::send_place::Rides::Alone,
                 reserved: false,
-                behind: false,
                 #[cfg(not(feature = "transport-qos"))]
                 express: false,
                 #[cfg(feature = "link-loss-detail")]

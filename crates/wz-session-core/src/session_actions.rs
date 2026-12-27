@@ -12234,8 +12234,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// scheduled again; a lend-only build schedules none.
     ///
     /// The message is written by [`Self::push_message`]; what it came to is answered here
-    /// ([`Self::answer_push`]), and a batch it filled is handed to the link from here, with the
-    /// frame that wrote it gone.
+    /// ([`Self::answer_push`]). The two are one body: every message the session sends goes through
+    /// it, and what few messages need, a chain of fragments and the wait behind a kept one, lies in
+    /// bodies of its own (`crate::send_place`) and not on the frame the encoders are laid over.
     #[cfg(wz_data_send)]
     #[inline(never)]
     // The encoder is handed over by reference, as a trait object: a
@@ -12248,7 +12249,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         stage: DispatchStage,
         message: &crate::transport_tx::OutboundMessage<'_>,
     ) -> Result<Dispatched, SendWireError> {
-        use crate::transport_tx::Pushed;
         let stage = stage.made::<R>();
         let conduit = message.outbound.conduit;
         // What the counters take of the message once it is pushed.
@@ -12476,33 +12476,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 }
             });
         }
-        // Where the session's senders hold it across the write and what follows, the batch is
-        // handed over behind the write: the link's own calls stand on this frame alone.
-        let pushed = if R::SENDS_UNDER_ONE_HOLD {
-            self.push_message_apart(
-                stage,
-                message,
-                #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
-                chosen,
-                priority,
-                droppable,
-            )
-        } else {
-            self.push_message(
-                stage,
-                message,
-                #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
-                chosen,
-                priority,
-                droppable,
-            )
-        };
-        let pushed = match pushed {
-            Pushed::Filled if R::SENDS_UNDER_ONE_HOLD => {
-                Pushed::Written(Ok(route.send_filled(priority, conduit.rides)))
-            }
-            pushed => pushed,
-        };
+        let pushed = self.push_message(stage, message, &route, priority, droppable);
         self.answer_push(stage, message, &route, priority, droppable, pushed)
     }
 
@@ -12526,41 +12500,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// [`Self::push_message`] in a frame of its own, which is gone before the batch it filled is
-    /// handed to the link.
-    #[cfg(wz_data_send)]
-    #[inline(never)]
-    fn push_message_apart(
-        &self,
-        stage: DispatchStage,
-        message: &crate::transport_tx::OutboundMessage<'_>,
-        #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
-        chosen: crate::transport_tx::ChosenLink<'_, R>,
-        priority: Priority,
-        droppable: bool,
-    ) -> crate::transport_tx::Pushed {
-        self.push_message(
-            stage,
-            message,
-            #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
-            chosen,
-            priority,
-            droppable,
-        )
-    }
-
     /// Write `message`, sent at `stage`, on `priority`'s conduit, `droppable` for want of room or
-    /// not: its room, its number and its frame are the transmit state's, under the conduit's lock.
-    /// The batch it filled is its sender's to hand over ([`crate::transport_tx::PushOn::behind`])
-    /// where one hold of the session covers both.
+    /// not, and hand over the batch it fills: its room, its number and its frame are the transmit
+    /// state's, under the conduit's lock.
     #[cfg(wz_data_send)]
     #[inline(always)]
     fn push_message(
         &self,
         stage: DispatchStage,
         message: &crate::transport_tx::OutboundMessage<'_>,
-        #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
-        chosen: crate::transport_tx::ChosenLink<'_, R>,
+        route: &crate::transport_tx::TxRoute<'_, R>,
         priority: Priority,
         droppable: bool,
     ) -> crate::transport_tx::Pushed {
@@ -12673,11 +12622,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         };
         #[cfg(not(feature = "alloc"))]
         let take = crate::transport_tx::ConduitTake::Wait;
-        let route = self.message_route(
-            stage,
-            #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
-            chosen,
-        );
         let mut made = None;
         route.push(
             take,
@@ -12688,7 +12632,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 ),
                 rides: conduit.rides,
                 reserved,
-                behind: R::SENDS_UNDER_ONE_HOLD,
                 #[cfg(not(feature = "transport-qos"))]
                 express: message.outbound.qos.is_express(),
                 #[cfg(feature = "link-loss-detail")]
@@ -12930,8 +12873,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // not counted as a message sent and not a congestion drop, the message is the caller's.
             #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
             Pushed::ChainPutDown => Ok(Dispatched::Chain),
-            // Handed to the link before it is answered.
-            Pushed::Filled => Ok(Dispatched::Sent),
             // Fixed-memory step S4 — a send the link lent no slot for was never
             // pushed: it is not an `n_msgs` message, as a congestion drop is not,
             // and the refusal was counted where it was raised (`TransportTx::refuse`).

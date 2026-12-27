@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session's message is sent by one body, its chain of fragments by another
+
+The send of a message was split into two bodies so that the link would be written over a smaller
+frame. The deepest call is the write of the message, not the link's, so the split put a second frame
+over it, and the second body cost 69 instructions a message. The two are one body again. The chain of
+fragments, which a message that fits its frame never takes, is a body of its own out of that frame.
+'''
+changes = '''
+- dispatch_network_message_in writes, sends and answers a message in one body
+- PlaceState::chain is a body of its own and spends its sender's own deadline
+- Deleted: push_message_apart, SENDS_UNDER_ONE_HOLD, PushOn::behind, Pushed::Filled, TxRoute::send_filled, SendPlace::write_riding, filled and send_filled, the place's waits
+'''
+verification = '''
+- On 0ee5f8ea786, before main was merged again: send place and bundle tests 197, their lend-only form 34, the one-thread engine 951, the router form 1,122, the C ABI's query doors 15, clippy of four forms, exit 0
+- On the tip: check of the C ABI in the shipped profile, with threads and with one, the 18 static gates and the landing preflight, exit 0
+- Read off the nostd image of 0ee5f8ea786: a message's frames 384 bytes to 208, a fragmented one's 384 to 464, flash +16, RAM 0
+- Not read when the tip was handed in: the other three images, the one-thread library's deepest call, the instructions a message runs
+'''
+carry = '''
+- A chain of fragments stands 80 bytes deeper: leave the message's frame before it where a large put is a session's deepest call
+'''
