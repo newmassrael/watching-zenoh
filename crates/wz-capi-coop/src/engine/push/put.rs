@@ -3385,7 +3385,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let leg_place = deciding.leg_place();
         let fresh = match Fresh::to_publish(self, droppable, leg_place) {
             ToPublish::Live(fresh) => fresh,
-            ToPublish::Closed => return Err((None, Ok(0))),
+            ToPublish::Closed => return Err((None, self.taken_by_no_session())),
             ToPublish::DroppedOn { told, .. } => {
                 self.count_unsent_drop();
                 let answer = Some(self.dropped_answer(put));
