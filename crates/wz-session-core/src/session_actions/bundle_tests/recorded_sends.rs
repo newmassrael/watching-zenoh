@@ -154,7 +154,7 @@ fn a_reply_and_its_final_leave_as_encoded_and_take_the_links_numbers_in_a_row() 
     params.initial_sn = 7;
     let (actions, link) = established(params);
     actions.send_response(reply());
-    let _ = actions.send_response_final(42, crate::sample::QosLevel::DEFAULT);
+    actions.send_response_final(42, crate::sample::QosLevel::DEFAULT);
     let frames = link.frames();
     assert_eq!(frames.len(), 2);
     assert_eq!(
