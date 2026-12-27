@@ -1829,6 +1829,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         &mut self,
         face: HeldFace,
         #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
+        #[cfg(feature = "group")] names: wz_session_core::wire_id::RequestNames,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) {
         if let Some(response_final) = record.response_final() {
@@ -1836,6 +1837,9 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
                 face,
                 #[cfg(wz_group_senders)]
                 sender,
+                #[cfg(feature = "group")]
+                names.turned(response_final.request_id),
+                #[cfg(not(feature = "group"))]
                 response_final.request_id,
             );
         }
@@ -2824,12 +2828,15 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         &mut self,
         face: HeldFace,
         #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
+        #[cfg(feature = "group")] names: wz_session_core::wire_id::RequestNames,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) {
         self.control().take_lent_answer(
             face,
             #[cfg(wz_group_senders)]
             sender,
+            #[cfg(feature = "group")]
+            names,
             record,
         );
         // A Response is counted where its face is looked up (`Self::reply_face`).
@@ -3621,10 +3628,6 @@ pub(super) mod test_faces {
             delivery,
             entities: (),
             keys,
-            #[cfg(feature = "shared-key-ids")]
-            key_ids: None,
-            #[cfg(not(feature = "shared-key-ids"))]
-            key_ids: (),
             local_requests: (),
             matching: wz_session_core::session_state::MatchingRead::default(),
             replay_pacing: None,

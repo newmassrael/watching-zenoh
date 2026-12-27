@@ -536,7 +536,7 @@ fn offer_stated(stated: &LinkSettings, params: &mut LentInitParams) {
     #[cfg(feature = "link-times")]
     {
         if let Some(wait_us) = stated.send_wait_us(params.lease_ms) {
-            params.tx_queue.wait_before_close_us = wait_us;
+            params.tx_queue.state_send_wait(wait_us);
         }
         if let Some(window_us) = stated.no_progress_us() {
             params.tx_queue.no_progress_us = Some(window_us);
