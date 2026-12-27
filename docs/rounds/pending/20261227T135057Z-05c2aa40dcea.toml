@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+TP-CLOSE-6 and TP-CLOSE-7 found that wz's router, once a peer closed its link or its session, took back the session's token and neither its subscriber nor its queryable. The router now takes all three back in one body, and the two cases pass live above wz-zenoh and wz-zenoh-c.
+The expected verdicts of the four cells are pass, and their reasons are gone with them.
+'''
+changes = '''
+- Changed: the expected verdicts of TP-CLOSE-6 and TP-CLOSE-7 on wz-zenoh and wz-zenoh-c, fail to pass.
+- Changed: the kept runs of the two cases above wz-zenoh-c, taken anew.
+- Deleted: the four reasons, and the two kept runs above zenoh-c, which stood in while neither kept library passed.
+'''
+verification = '''
+- The live run of every case above the six upper testers, 1 test passed, 703 records; it was made on this tree with the bound of a link's arrivals merged on top.
+- wz-conformance-run's integration tests, which replay the kept runs, 8 passed; its interpreter tests, 60 passed; wz-conformance-suite's tests, 168 passed.
+- The eighteen static gates and the preflight of the tip: no finding.
+'''
+carry = '''
+- No case takes a session back by its lease or by a link that ends without a Close; the router's own tests alone cover those.
+- A key that only the asking face itself holds is not taken back; upstream takes it back. No case asks it yet.
+'''
