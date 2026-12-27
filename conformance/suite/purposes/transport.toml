@@ -263,6 +263,29 @@ when = "The LT sends a Push on a/b with an extension of the id 0x1 that is a byt
 then = "The UT indicates one sample on a/b, of the priority 5 and with no attachment."
 
 [[purpose]]
+id = "TP-EXT-8"
+asks = [
+    { of = "B-EXT-4", words = ["A receiver ... carries it."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b and indicated the sample of a first Push."
+when = "The LT sends a Push on a/b with an extension of an id the base does not define with M set, a byte sequence, and in the next Frame a Push on a/b without one."
+then = "The UT indicates no sample of the Push with the extension: that of the last Push, or none where the implementation ended the session."
+
+[[purpose]]
+id = "TP-EXT-9"
+asks = [
+    { of = "B-EXT-4", words = ["A receiver ... carries it."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY"]
+with = "A session is established, and the UT has declared a queryable on a/* and indicated the query of a Request on a/b."
+when = "The LT sends a Request on a/c with an extension of an id the base does not define with M set, a byte sequence, and in the next Frame a Request on a/d without one."
+then = "The UT indicates no query on a/c: that on a/d, or none where the implementation ended the session."
+
+[[purpose]]
 id = "TP-BATCH-1"
 asks = [
     { of = "B-BATCH-1", words = ["On a link ... little-endian."] },

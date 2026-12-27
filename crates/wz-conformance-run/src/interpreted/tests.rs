@@ -114,6 +114,8 @@ faults! {
     DropsFirstAfterGap,
     /// It drops what it had of a message at its last Fragment.
     DropsFragments,
+    /// It neither sends nor gives a reply of more than 1024 bytes.
+    DropsLongReply,
     /// It drops a message whole in one Fragment.
     DropsLoneFragment,
     /// It drops what it had of a message with a Frame or a Fragment of a number it had.
@@ -198,12 +200,16 @@ faults! {
     GivesUnmatched,
     /// It does what a marker of a Fragment asks where no patch was agreed.
     HeedsMarkers,
+    /// It sends no Request of a get while 16 others have not ended.
+    HoldsFewGets,
     /// It holds 16 Interests of its peer and no more.
     HoldsFewInterests,
     /// It holds 16 key expressions of its peer and no more.
     HoldsFewKeys,
     /// It gives its user no query while 16 are not ended.
     HoldsFewQueries,
+    /// It declares no more than 8 of its tokens to its peer.
+    HoldsFewTokens,
     /// It answers an Interest that asks for aggregated replies with each declaration it matches.
     IgnoresAggregate,
     /// It ends the session over rejoined bytes that are no message, and does nothing a marker of a
@@ -402,6 +408,8 @@ faults! {
     SharesSessions,
     /// It dials and says nothing.
     Silent,
+    /// It discards a message it refuses and goes on with the session.
+    SkipsRefused,
     /// It sends a message after its Close.
     SpeaksClosed,
     /// It sends a message of a session on a link that has none.
@@ -1558,12 +1566,18 @@ impl Implementation {
                     _ => [&[0x82, 0x42, length], &attachment[..]].concat(),
                 }
             } else {
-                let length = u8::try_from(payload.len()).unwrap();
                 let attachment = after("attachment").map(read_octets);
                 let (flags, before) = self.before_payload(&[], attachment.as_deref());
-                [&[0x01 | flags], &before[..], &[length], &payload].concat()
+                [
+                    &[0x01 | flags],
+                    &before[..],
+                    &written_number(payload.len()),
+                    &payload,
+                ]
+                .concat()
             };
-            if self.fault != Fault::SendsNothing {
+            let dropped = self.fault == Fault::DropsLongReply && payload.len() > 1024;
+            if self.fault != Fault::SendsNothing && !dropped {
                 self.answers_request(now, request, &keyexpr, &body);
             }
         } else if holds("QUERY_END") {
@@ -1597,6 +1611,10 @@ impl Implementation {
                 let query = self.query(consolidation, parameters, body.as_deref());
                 let timed = self.timed(timeout);
                 let extended = if timed.is_empty() { 0 } else { EXTENDED };
+                let waiting = self.gets.iter().filter(|get| !get.owed.is_empty()).count();
+                if self.fault == Fault::HoldsFewGets && waiting > 16 {
+                    return;
+                }
                 for link in self.links.clone() {
                     self.link = link;
                     let (flags, key) = self.names(now, key);
@@ -1632,8 +1650,10 @@ impl Implementation {
         };
         let interest = self.interested(kind, &keyexpr);
         let asked = !self.listens || interest.is_some();
+        let full = self.fault == Fault::HoldsFewTokens && self.entities.len() >= 8;
         let told = (asked || self.established && self.tells_unasked_too())
             && made
+            && !(full && kind == TOKEN)
             && self.fault != Fault::SendsNothing;
         match interest {
             Some(interest) if self.fault == Fault::TellsLaterUnderId => {
@@ -1885,8 +1905,11 @@ impl Implementation {
             return;
         }
         let failed = is_error && self.fault != Fault::GivesErrorAsSample;
-        // The payload after its length of one byte.
-        let mut payload = payload[1..][..usize::from(payload[0])].to_vec();
+        let (length, bytes) = read_number(payload);
+        let mut payload = bytes[..usize::try_from(length).unwrap()].to_vec();
+        if self.fault == Fault::DropsLongReply && payload.len() > 1024 {
+            return;
+        }
         if is_error && self.fault == Fault::GivesEncodingToo {
             payload.splice(..0, body[1..past_encoding(body)].iter().copied());
         }
@@ -2162,6 +2185,13 @@ impl Implementation {
                 Fault::DropsAfterOam => {}
                 _ => self.takes(past_oam(message), now),
             };
+        }
+        if has_mandatory(message) {
+            match self.fault {
+                Fault::TakesMandatory => {}
+                Fault::SkipsRefused => return,
+                _ => return self.refuses(now),
+            }
         }
         let plain = without_extensions(message);
         match self.fault {
@@ -2471,6 +2501,17 @@ fn read_number(octets: &[u8]) -> (u64, &[u8]) {
     (value, rest)
 }
 
+/// `number` as a variable-length integer.
+fn written_number(mut number: usize) -> Vec<u8> {
+    let mut octets = Vec::new();
+    while number >= 0x80 {
+        octets.push(u8::try_from(number & 0x7f).unwrap() | 0x80);
+        number >>= 7;
+    }
+    octets.push(u8::try_from(number).unwrap());
+    octets
+}
+
 /// `number` as an unsigned integer in CBOR.
 fn uint(number: u16) -> Vec<u8> {
     match number.to_be_bytes() {
@@ -2528,6 +2569,36 @@ fn beside(bytes: &[u8]) -> Vec<u8> {
     let length = u8::try_from(bytes.len()).unwrap();
     assert!(length < 0x80, "a length of one byte");
     [&[BESIDE, length], bytes].concat()
+}
+
+/// Whether the Push or the Request `message` has a mandatory extension of the message itself that
+/// nothing here knows: one other than the node id and the target.
+fn has_mandatory(message: &[u8]) -> bool {
+    const REQUEST: u8 = 0x1c;
+    const PUSH: u8 = 0x1d;
+    const MANDATORY: u8 = 0x10;
+    const KNOWN: [u8; 2] = [0x33, 0x34];
+    let of = Plain {
+        plain: Vec::new(),
+        rest: message,
+    };
+    let at = match message[0] & 0x1f {
+        _ if message[0] & EXTENDED == 0 => return false,
+        PUSH => of.past_key(1),
+        REQUEST => of.past_key(of.past_number()),
+        _ => return false,
+    };
+    let mut extensions = &message[at..];
+    loop {
+        let header = extensions[0] & !EXTENDED;
+        if header & MANDATORY != 0 && !KNOWN.contains(&header) {
+            return true;
+        }
+        if extensions[0] & EXTENDED == 0 {
+            return false;
+        }
+        extensions = past_extension(extensions);
+    }
 }
 
 /// What the extension of the header `BESIDE` holds of the Put a Push has or of the Query a Request
@@ -2771,11 +2842,12 @@ fn read_octets(octets: &[u8]) -> Vec<u8> {
     rest[..length].to_vec()
 }
 
-/// A byte string of fewer than 24 bytes in CBOR.
+/// A byte string in CBOR.
 fn bytes_of(bytes: &[u8]) -> Vec<u8> {
-    let length = u8::try_from(bytes.len()).unwrap();
-    assert!(length < 24, "a length its header holds");
-    [&[0x40 | length], bytes].concat()
+    let mut octets = uint(u16::try_from(bytes.len()).unwrap());
+    octets[0] |= 0x40;
+    octets.extend(bytes);
+    octets
 }
 
 /// A text of fewer than 24 bytes in CBOR.

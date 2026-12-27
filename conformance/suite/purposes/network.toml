@@ -280,6 +280,19 @@ when = "lt1 closes its session, and once its link has ended lt2 establishes one 
 then = "The next sample the UT indicates is on c/b."
 
 [[purpose]]
+id = "TP-DECL-14"
+asks = [
+    { of = "B-DECL-4", words = ["token declaration: ... the wire expression"] },
+    { of = "B-DECL-2", words = ["token 0x06 and 0x07"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-TOKEN"
+primitives = ["SESSION-OPEN", "TOKEN-DECLARE"]
+with = "A session is established."
+when = "The UT declares 20 liveliness tokens, on a/b, a/a/b and so on, each a chunk longer than that before it, and undeclares none."
+then = "The LT reads a Declare of each token, on its key and under another entity id than the first and than the one before it."
+
+[[purpose]]
 id = "TP-REQ-1"
 asks = [
     { of = "B-RESP-3", words = ["Every Response ... its last Response."] },
@@ -465,6 +478,18 @@ when = "The LT sends the Requests 1 to 20 on a/b, each once the UT is indicated 
 then = "The UT indicates a query of each Request, and of each the LT reads one Response and then one ResponseFinal, and nothing of a Request before its query is answered or after it is ended."
 
 [[purpose]]
+id = "TP-REQ-16"
+asks = [
+    { of = "B-RESP-4", words = ["A Response ... different ids."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERY"
+primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
+with = "A session is established."
+when = "The UT gets a/b 30 times, each once the LT has read the Request of the get before; the LT then answers the last Request with one Response and one ResponseFinal of its id, and after it the first."
+then = "The LT reads a Request of each get, the last of another id than the first, and the UT indicates the reply and the end of the last get, then those of the first."
+
+[[purpose]]
 id = "TP-QUERY-1"
 asks = [
     { of = "B-QUERY-1", words = ["P (bit 6, parameters follow)", "the parameters when P is set, UTF-8 text after a variable-length integer length;"] },
@@ -563,6 +588,32 @@ primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
 with = "The UT has opened a peer session that listens, and lt1 and lt2 have each established a session with it and declared a queryable on a/*."
 when = "The UT gets a/* and each link brings a Request of it; lt1 answers its own with a Reply on a/b and a ResponseFinal, and once the implementation has read them lt2 answers its own with a Reply on a/c and a ResponseFinal."
 then = "The UT indicates the reply on a/b, then that on a/c, and then the end of the get."
+
+[[purpose]]
+id = "TP-REPLY-5"
+asks = [
+    { of = "B-RESP-3", words = ["Every Response ... its last Response."] },
+    { of = "B-REPLY-1", words = ["and one Put"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY", "QUERY-REPLY", "QUERY-END"]
+with = "A session is established whose batch size has room for 2000 bytes and more, and the UT has declared a queryable on a/b."
+when = "The LT sends a Request on a/b with request id 5; the UT replies to the query it is indicated with 2000 bytes, then ends it."
+then = "The LT reads one Response of request id 5 that holds the 2000 bytes, then one ResponseFinal of request id 5."
+
+[[purpose]]
+id = "TP-REPLY-6"
+asks = [
+    { of = "B-RESP-4", words = ["A Response or a ResponseFinal is of the query whose Request had its id"] },
+    { of = "B-REPLY-1", words = ["and one Put"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERY"
+primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
+with = "A session is established."
+when = "The UT gets a/b; the LT answers the Request it reads with one Response whose Put is of 2000 bytes, and one ResponseFinal of its id."
+then = "The UT indicates one reply of the 2000 bytes, and then the end of the get."
 
 [[purpose]]
 id = "TP-NOAM-1"
