@@ -496,10 +496,11 @@ fn texts(texts: impl IntoIterator<Item = String>) -> Vec<&'static str> {
 /// Keys named by ids that take turns are each told once, and then handed off the names a link's read
 /// keeps, as many as those: with no take of the session where the links are read side by side
 /// (`KeptNames`), and else under one that tells nothing (`PlacedNames`). A key whose name was put out is
-/// told again, as each is where the names hold their texts and those are longer than their room together.
+/// told again, as each is where the names hold their texts and those are longer than their room together,
+/// and where the names lie in the kept Push's bytes and one takes those.
 /// Every Push is heard on its own key whichever way it went. The CONTROL is that each was handed as a
-/// repeat. Red on a link that knows the last key alone, on a name read off another's place or text, and
-/// on a take for a key told where the names hold their texts.
+/// repeat. Red on a link that knows the last key alone, on a name read off another's place, text
+/// or bytes, and on a take for a key told where the names hold their texts.
 #[cfg(feature = "std")]
 #[test]
 fn keys_named_by_ids_take_turns_with_no_take_of_the_sessions_lock() {
@@ -509,6 +510,8 @@ fn keys_named_by_ids_take_turns_with_no_take_of_the_sessions_lock() {
         ids.iter().copied().zip(texts(named)).collect()
     };
     let long = texts((1..=4).map(|at| format!("demo/{at}{}", "l".repeat(74))));
+    // A key of `len` bytes, or the shortest that a subscriber hears.
+    let sized = |len: usize| texts([format!("demo/{}", "s".repeat(len.max(6) - 5))])[0];
     let all: Vec<u16> = (1..=NAMES as u16).collect();
     let past = NAMES as u16 + 1;
     let apart = |takes: usize, elsewhere: usize| {
@@ -563,14 +566,36 @@ fn keys_named_by_ids_take_turns_with_no_take_of_the_sessions_lock() {
             (1..).zip(long).collect(),
             vec![
                 (vec![1, 2, 3, 4], 4, 4, "the long ones are told"),
-                // No room holds the texts of the four, which a name of a place needs none for.
+                // No room holds the texts of the four, and one of them leaves the names no bytes where
+                // they lie in the Push's.
+                (vec![1, 2, 3, 4], 4, 4, "the long ones again"),
                 (
-                    vec![1, 2, 3, 4],
-                    4,
-                    apart(4, kept(0, 4)),
-                    "the long ones again",
+                    vec![3, 4, 3, 4],
+                    apart(0, 4),
+                    apart(0, 4),
+                    "two of them fit",
                 ),
-                (vec![3, 4, 3, 4], apart(0, 4), kept(0, 4), "two of them fit"),
+            ],
+        ),
+        (
+            // The second and its Push end where the names begin, and the third's one byte past it.
+            (1..).zip([1, 54, 55].map(sized)).collect(),
+            vec![
+                (vec![1, 2], 2, 2, "the short ones are told"),
+                (
+                    vec![1, 2, 1, 2],
+                    apart(0, 4),
+                    kept(0, 4),
+                    "each leaves the names",
+                ),
+                (vec![1, 3], apart(1, 2), kept(1, 2), "a longer one is told"),
+                (
+                    vec![1, 2],
+                    apart(0, 2),
+                    apart(0, 2),
+                    "and leaves none where it lies on them",
+                ),
+                (vec![2, 1], apart(0, 2), kept(0, 2), "which are kept again"),
             ],
         ),
     ];

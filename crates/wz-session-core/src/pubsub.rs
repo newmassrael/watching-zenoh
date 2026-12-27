@@ -783,7 +783,7 @@ mod repeated_push;
     feature = "storage-profile",
     any(feature = "pubsub-put", feature = "pubsub-delete")
 ))]
-pub use repeated_push::{FrameRepeat, RepeatedPush};
+pub use repeated_push::{FrameRepeat, RepeatedPush, KEPT_BYTES};
 #[cfg(all(
     feature = "storage-profile",
     any(feature = "pubsub-put", feature = "pubsub-delete")
@@ -805,7 +805,7 @@ mod placed_names;
     feature = "storage-profile",
     any(feature = "pubsub-put", feature = "pubsub-delete")
 ))]
-pub use placed_names::{KeyLists, PlacedNames};
+pub use placed_names::{KeyLists, PlacedName, PlacedNames, PLACED_NAMES_BYTES};
 
 /// R3040 (transport-shm) -- the priority band a received Push was sent at: the
 /// shared [`priority_band`](crate::put_payload::priority_band) over the push's own

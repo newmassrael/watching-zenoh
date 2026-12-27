@@ -862,7 +862,7 @@ subscription's and a shared machine's, and cut after its first. RAM: none.
 | L1 misses, the hand-out | -2 |
 | instructions | 0 to +16: the count is asked of the first too |
 
-### 9.12 One thread: the names lie in the room of the Push kept (ST-RX3-17h, designed)
+### 9.12 One thread: the names lie in the room of the Push kept (ST-RX3-17h, made)
 
 What holds the 32 B a link still owed (section 9.9) is one field, `PushRepeats::names`: 48 B of names, less the 8 of the room's length and
 the 8 of the query plane's address, both gone on main. Kept once a session the names would cost 16 a link less and 48 to 56 a session
@@ -909,14 +909,25 @@ up to 104. What is lost is the names of keys of about 51 to 82 B, which 17b and 
 - `RepeatedPush` is told the size of its room and of what may lie at its end: 104 and 48 where the names are placed, 88 and none in every
   other build, whose code and bytes stay as they are. It lends the 48 where the end lets it (`beside`, `beside_mut`) and knows nothing of names.
 - `PlacedNames` is a view of those 48 bytes in place of a struct that owns them, places first and rows behind, each place two bytes read
-  without an alignment. None is all ones, so `rename` says it with no knowledge of a name.
+  without an alignment. A place is kept as what it is short of 65,535, so none is zeros: a link's record is made of zeros as before, and
+  `rename` says none with no knowledge of a name.
 - `PushRepeats::forget` puts out the names only where the end lets it: past it they are none, and the bytes are the front's, which stands.
-- `learn_name` writes a name while the sample borrows the key out of the same room. It answers the name found in the hold instead, and
-  `reached_alone` writes it once the sample is dropped, by the one body that writes a declared id's. `PlacedNames::keep` and
-  `keep_declared` become that one, and `PushRepeats::names` goes.
+- A name is what was found of it in the hold (`PlacedName`), written by `reached_alone` once the key is borrowed out of the room no more.
+  `PlacedNames::keep` and `keep_declared` become one that writes it, and `PushRepeats::names` goes.
 
-`name_repeat`, `hand_named`, `learn_name` and `reached_alone` are also what the steps of the open's allocations are to change, so this step
-is written over those, or before them by agreement.
+**One body finds the row alone.** A key with a plan of one row was begun by `begin_alone`, and every other by `hand_named`, which laid the
+room of eight calls, walked every row, and learned after it that one alone was reached. The place of that row was then found by a second
+walk of the rows, `learn_name` in one thread and `keep_name`, under a second reading of the lists, where a read team's threads read them.
+
+| what | how |
+|---|---|
+| the row alone, with no plan | `PinnedFanOut::alone`: a walk that ends at the second row reached, over the tables' rows and over those told to a read team alike |
+| its place | what that walk answers; the lists find a row by its place in the table (`Reading::row_of`), so no place of a list is kept |
+| several rows, or none | `hand_named`, which walks from the first of them on, or no row again where the first walk passed them all |
+| deleted | `learn_name`, `keep_name`, the arm of `hand_named` for a row alone, the count `pin_told` answered for it |
+
+A key several rows hear walks the rows between the first and the second twice. A name of a read team's is of a row in the first 256 places
+of the table, where it was of the first 256 subscribers.
 
 **What it costs.** Two compares of an end with 56 at each key told, 32 to 48 instructions a turn of sixteen keys that take turns **E**, and
 one at each frame that asks for a name. Data lines are one less a turn where the struct begins on a line **E**.
