@@ -35,6 +35,18 @@ use crate::session_init_params::{
     cookie_bytes, KeepAliveConf, LinkRxConf, SessionInitParams, TxQueueConf,
 };
 
+// Its link lends no slot, and a session of `tx-lend-only` writes in lent slots alone.
+#[cfg(all(
+    not(feature = "tx-lend-only"),
+    feature = "codec-init-body",
+    feature = "codec-push",
+    feature = "transport-batching",
+    feature = "transport-fragmentation"
+))]
+mod recorded_batches;
+#[cfg(not(feature = "tx-lend-only"))]
+mod recorded_sends;
+
 /// The locks of the test runtime: std's, whose value a test that panicked under one leaves as the
 /// panic left it, as the runtimes' own locks do.
 #[cfg(not(feature = "model"))]
@@ -80,10 +92,13 @@ use model_locks as locks;
 
 /// A runtime of the test build's locks ([`locks`]) that runs no task: the bundle's tests call it
 /// from the test's own thread, or from the threads of a model checker's run. `ENDS_IN_CALL` is
-/// what it answers for `SessionRuntime::SENDS_END_IN_CALL`.
-struct PlainRuntime<const ENDS_IN_CALL: bool = false>;
+/// what it answers for `SessionRuntime::SENDS_END_IN_CALL`, and `HEARS_STAGED` for
+/// `SessionRuntime::LINKS_HEAR_STAGED`.
+struct PlainRuntime<const ENDS_IN_CALL: bool = false, const HEARS_STAGED: bool = true>;
 
-impl<const ENDS_IN_CALL: bool> Runtime for PlainRuntime<ENDS_IN_CALL> {
+impl<const ENDS_IN_CALL: bool, const HEARS_STAGED: bool> Runtime
+    for PlainRuntime<ENDS_IN_CALL, HEARS_STAGED>
+{
     type JoinHandle<T>
         = core::future::Pending<Result<T, RuntimeError>>
     where
@@ -199,15 +214,20 @@ fn with_room<A>(pointers: usize, f: impl FnOnce() -> A) -> A {
     answer
 }
 
-impl<const ENDS_IN_CALL: bool> ShareValues for PlainRuntime<ENDS_IN_CALL> {
+impl<const ENDS_IN_CALL: bool, const HEARS_STAGED: bool> ShareValues
+    for PlainRuntime<ENDS_IN_CALL, HEARS_STAGED>
+{
     fn share<U>(value: U) -> Result<Self::Shared<U>, HeapRefused> {
         take_room()?;
         Ok(Arc::new(value))
     }
 }
 
-impl<const ENDS_IN_CALL: bool> SessionRuntime for PlainRuntime<ENDS_IN_CALL> {
+impl<const ENDS_IN_CALL: bool, const HEARS_STAGED: bool> SessionRuntime
+    for PlainRuntime<ENDS_IN_CALL, HEARS_STAGED>
+{
     const SENDS_END_IN_CALL: bool = ENDS_IN_CALL;
+    const LINKS_HEAR_STAGED: bool = HEARS_STAGED;
 
     type LinkSink = Arc<dyn BoxedLinkDriver + Send + Sync>;
     type Driver = dyn BoxedLinkDriver;
@@ -276,7 +296,9 @@ impl<const ENDS_IN_CALL: bool> SessionRuntime for PlainRuntime<ENDS_IN_CALL> {
     }
 }
 
-impl<const ENDS_IN_CALL: bool> WrapsActions for PlainRuntime<ENDS_IN_CALL> {
+impl<const ENDS_IN_CALL: bool, const HEARS_STAGED: bool> WrapsActions
+    for PlainRuntime<ENDS_IN_CALL, HEARS_STAGED>
+{
     fn wrap_actions<T: TimeSource>(
         actions: SessionLinkActions<Self, T>,
     ) -> Result<Self::ActionsHandle<T>, HeapRefused> {
@@ -16062,6 +16084,7 @@ mod group_tx_tests {
                     class: crate::transport_tx::FrameClass::Reliable,
                     rides: crate::send_place::Rides::Alone,
                     reserved: false,
+                    behind: false,
                     #[cfg(not(feature = "transport-qos"))]
                     express: false,
                     #[cfg(feature = "link-loss-detail")]
@@ -16318,6 +16341,7 @@ mod conduit_sender_mark {
                 class: FrameClass::Reliable,
                 rides: crate::send_place::Rides::Alone,
                 reserved: false,
+                behind: false,
                 #[cfg(not(feature = "transport-qos"))]
                 express: false,
                 #[cfg(feature = "link-loss-detail")]
@@ -16372,8 +16396,10 @@ mod room_ask {
     /// none otherwise but for an ask that may wait where `frees_on_wait` is set, which finds the
     /// room that came meanwhile; it notes the wait each ask for room was made with, lends its one
     /// slot to every ask, and keeps each frame sent. While `untaken` is set its stream takes no byte
-    /// of a frame and the link lets each go, counted in `let_go`.
+    /// of a frame and the link lets each go, counted in `let_go`. `staged` counts the frames it was
+    /// told a send left open for its writer.
     struct RoomLink {
+        staged: AtomicUsize,
         untaken: AtomicBool,
         let_go: AtomicUsize,
         room: AtomicBool,
@@ -16387,6 +16413,7 @@ mod room_ask {
     impl RoomLink {
         fn new(room: bool) -> Arc<Self> {
             Arc::new(Self {
+                staged: AtomicUsize::new(0),
                 untaken: AtomicBool::new(false),
                 let_go: AtomicUsize::new(0),
                 room: AtomicBool::new(room),
@@ -16403,6 +16430,7 @@ mod room_ask {
         #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
         fn first_only(frees_on_wait: bool) -> Arc<Self> {
             Arc::new(Self {
+                staged: AtomicUsize::new(0),
                 untaken: AtomicBool::new(false),
                 let_go: AtomicUsize::new(0),
                 room: AtomicBool::new(false),
@@ -16432,6 +16460,10 @@ mod room_ask {
     }
 
     impl BoxedLinkDriver for RoomLink {
+        fn tx_staged(&self) {
+            self.staged.fetch_add(1, Ordering::SeqCst);
+        }
+
         fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
             self.sent.lock().expect("the sends").push(bytes.to_vec());
             LinkSendOutcome::Sent
@@ -16549,6 +16581,64 @@ mod room_ask {
     /// The wait a put asks for room with on a session that waits.
     fn drop_wait_us() -> u64 {
         params().tx_queue.wait_before_drop_us
+    }
+
+    /// How many times the link was told of the frame a put left in its window, which it takes only
+    /// at a flush, by a session of a runtime whose links hear it as `HEARS` says.
+    #[cfg(feature = "transport-batching")]
+    fn staged_told<const HEARS: bool>() -> usize {
+        let link = RoomLink::new(true);
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions = SessionLinkActions::<PlainRuntime<false, HEARS>, StillClock>::new_generic(
+            sink,
+            params(),
+            StillClock,
+        )
+        .expect("the heap has room");
+        actions.enter_established();
+        actions.set_auto_batching(true);
+        assert_eq!(
+            actions.send_plain_put_qos(key(), &[0x5a; 8], None, SEND),
+            Some(Ok(()))
+        );
+        assert!(
+            link.sent().is_empty(),
+            "CONTROL: the put stands in its frame"
+        );
+        assert_eq!(actions.batch_flush(), Ok(()));
+        assert_eq!(link.sent().len(), 1, "and leaves at the flush");
+        link.staged.load(Ordering::SeqCst)
+    }
+
+    /// A send that leaves a frame in the link's window tells the link of it where the runtime's
+    /// links have a writer to hear it, and tells no one where they have none; a build whose senders
+    /// may pace the window looks whether they do. Turned red by a session that tells a link of a
+    /// runtime that says `false` for `SessionRuntime::LINKS_HEAR_STAGED`, or tells none.
+    #[cfg(feature = "transport-batching")]
+    #[test]
+    fn a_frame_left_open_is_told_to_a_link_that_hears_it_alone() {
+        let paces = cfg!(all(feature = "paced-window", target_has_atomic = "ptr"));
+        assert_eq!(
+            (staged_told::<true>(), staged_told::<false>()),
+            (1, usize::from(paces))
+        );
+    }
+
+    /// Only a control message that left, in a build whose conduits lie apart, is marked as standing
+    /// ahead of the other conduits' sends. Turned red by a mark for a message that stayed, or for
+    /// one of another conduit.
+    #[cfg(feature = "transport-batching")]
+    #[test]
+    fn a_control_message_left_open_is_marked_and_no_other() {
+        type Actions = SessionLinkActions<PlainRuntime, StillClock>;
+        assert_eq!(
+            [
+                Actions::marks_control(true, Priority::Control),
+                Actions::marks_control(false, Priority::Control),
+                Actions::marks_control(true, Priority::DEFAULT),
+            ],
+            [cfg!(feature = "transport-qos"), false, false]
+        );
     }
 
     /// A session asks as one that waits until its owner names another way, and naming one answers
@@ -21041,6 +21131,7 @@ mod ring_lend {
                 ),
                 rides: crate::send_place::Rides::Alone,
                 reserved: false,
+                behind: false,
                 #[cfg(not(feature = "transport-qos"))]
                 express: false,
                 #[cfg(feature = "link-loss-detail")]

@@ -962,10 +962,10 @@ fragment-pacing = [
     "wz-tls-mbedtls?/fragment-pacing",
 ]
 # `close-tells-peers`: sessions that tell each link's peer their end
-# (`TxQueueConf::tells_its_end`, their policy of the same name) in a build whose links hold one
-# record (`tx-lend-only` with one conduit): a Close sent while the stream holds part of a frame is written
-# behind it, the runtime's feature of the same name. A build without it ends such a stream with no
-# Close; one whose links hold several records has room for it either way.
+# (`TxQueueConf::tells_its_end`, their policy of the same name) on a link whose ring is full of
+# frames its stream has yet to take, as one of one record (`tx-lend-only` with one conduit) is of
+# the first: the Close is written behind them, the runtime's feature of the same name. A build
+# without it ends such a stream with no Close; a ring with a record free has room for it either way.
 close-tells-peers = [
     "wz-runtime-coop/close-tells-peers",
     "wz-session-core/carries-close-tells-peers",

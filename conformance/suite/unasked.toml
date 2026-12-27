@@ -267,12 +267,6 @@ because = "unwritten"
 why = "The Join the case has ignored differs in its batch size alone."
 
 [[unasked]]
-requirement = "B-NET-1"
-text = "OAM 0x1f"
-because = "unwritten"
-why = "No case sends or reads a network OAM."
-
-[[unasked]]
 requirement = "B-NET-4"
 text = "(do not batch)"
 because = "unwritten"
@@ -377,11 +371,6 @@ requirement = "B-INT-3"
 text = "and sends a peer none."
 because = "unwritten"
 why = "The lower tester of the cases is a client."
-
-[[unasked]]
-requirement = "B-NOAM-1"
-because = "unwritten"
-why = "No case sends or reads a network OAM."
 
 [[unasked]]
 requirement = "B-BODY-1"

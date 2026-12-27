@@ -2255,6 +2255,15 @@
 "wz-capi-coop:tests::calls_beside_a_loss:::e3927ecf" = "wz-capi-coop|lane|tests::calls_beside_a_loss::|"
 "wz-capi-coop:tests::calls_beside_a_loss:::e3927ecf model" = ""
 
+# The Close of a session closed beside another call of it, under every schedule of the two
+# (`model`), on a session whose sends take their face's place alone (`listen` beside the default
+# `threads` and `face-send-places`).
+"wz-capi-coop:tests::close_told:::029c0ae0" = "wz-capi-coop|hook|tests::close_told::|"
+"wz-capi-coop:tests::close_told:::029c0ae0 listen" = ""
+"wz-capi-coop:tests::close_told:::029c0ae0 model" = ""
+"wz-capi-coop:tests::close_told:::029c0ae0 query" = ""
+"wz-capi-coop:tests::close_told:::029c0ae0 queryable" = ""
+
 # A start of a read team refused a thread inside a callback, which joins the thread it made: the
 # team leads and follows only in a build that takes no faces, whose threads are the session's own.
 "wz-capi-coop:tests::closure_drops::searches::a_start_inside_a_callback:ad837d68" = "wz-capi-coop|hook|tests::closure_drops::searches::a_start_inside_a_callback|"
@@ -8476,6 +8485,13 @@
 "wz-runtime-coop:stream_link::tests:::c4578ed0 session-unicast" = ""
 "wz-runtime-coop:stream_link::tests:::c4578ed0 transport-lowlatency" = ""
 
+# A Close on a ring of several records whose frames fill it, in a build whose sessions tell their
+# end (`close-tells-peers`): kept behind them all. The leg below is the ring of one record.
+"wz-runtime-coop:stream_link::tests::a_close_:9a923a6d" = "wz-runtime-coop|hook|stream_link::tests::a_close_|"
+"wz-runtime-coop:stream_link::tests::a_close_:9a923a6d alloc" = ""
+"wz-runtime-coop:stream_link::tests::a_close_:9a923a6d close-tells-peers" = ""
+"wz-runtime-coop:stream_link::tests::a_close_:9a923a6d session-unicast" = ""
+
 # A Close behind a frame the stream took part of, on a link whose ring holds one record in a build
 # whose sessions tell their end (`close-tells-peers`); the legs above hold the ring of several.
 "wz-runtime-coop:stream_link::tests::a_close_behind_a_frame_taken_in_part_is_written_once_the_frame_is:beed2781" = "wz-runtime-coop|hook|stream_link::tests::a_close_behind_a_frame_taken_in_part_is_written_once_the_frame_is|"
@@ -10830,6 +10846,12 @@
 "wz-session-core:session_actions::bundle_tests::paced_window:::1ebf77c7 codec-push" = ""
 "wz-session-core:session_actions::bundle_tests::paced_window:::1ebf77c7 paced-window" = ""
 
+# A send whose codec the build leaves out is refused by that name, and nothing goes to the link:
+# the form with a handshake codec for the bundle's tests and none of the codecs a send is made of.
+"wz-session-core:session_actions::bundle_tests::recorded_sends::a_send_the_build_has_no_codec_for_is_refused_with_nothing_written:dd89fd4a" = "wz-session-core|hook|session_actions::bundle_tests::recorded_sends::a_send_the_build_has_no_codec_for_is_refused_with_nothing_written|"
+"wz-session-core:session_actions::bundle_tests::recorded_sends::a_send_the_build_has_no_codec_for_is_refused_with_nothing_written:dd89fd4a codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::recorded_sends::a_send_the_build_has_no_codec_for_is_refused_with_nothing_written:dd89fd4a session-unicast" = ""
+
 # `reply-egress-gate`, the egress admission of the replies a session sends: a Response the
 # installed gate denies never reaches the link, one it admits is written, and with the gate
 # taken away it is written unasked. `codec-response` is the reply's codec, `session-unicast`
@@ -11125,6 +11147,16 @@
 # test that states what a wild row meets states it of this build too.
 "wz-session-core:session_tables::tests:::43253f51" = "wz-session-core|hook|session_tables::tests::|"
 "wz-session-core:session_tables::tests:::43253f51 -default" = ""
+
+# What a peer's Declare names its key over in a build that shares key ids (`shared-key-ids` beside
+# `codec-declare` and `rx-control`): the session's rows for an id of ours alone, and the
+# dictionary for any.
+"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:92694bc5" = "wz-session-core|hook|session_tables::tests::a_declare_is_lent_our_rows|"
+"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:92694bc5 codec-declare" = ""
+"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:92694bc5 codec-push" = ""
+"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:92694bc5 pubsub-put" = ""
+"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:92694bc5 rx-control" = ""
+"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:92694bc5 shared-key-ids" = ""
 
 # The matching listeners reserved for a write filter's entity (`filter-listeners`).
 "wz-session-core:session_tables::tests::a_filters_reserved_listeners_are_taken_by_no_other:9b365678" = "wz-session-core|hook|session_tables::tests::a_filters_reserved_listeners|"

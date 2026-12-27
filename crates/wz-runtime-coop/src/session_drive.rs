@@ -3442,7 +3442,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     }
 
     /// Whether the network a dial over this value runs on answers a host name, which a dial's
-    /// plan reads its endpoint's text by (`crate::dial::step`). A value of one network answers
+    /// plan reads its endpoint's text by (`crate::dial::begin`). A value of one network answers
     /// [`Self::RESOLVES`]; a value that is one of several stacks answers the one it chose, since
     /// the type's constant answers for any of them, and an address read for a resolver goes to
     /// one the chosen stack may not have.

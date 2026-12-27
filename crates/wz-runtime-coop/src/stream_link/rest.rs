@@ -363,7 +363,20 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 Clear::Owed => {}
             }
         }
-        self.write_owed(&tx);
+        self.room_owed(&tx, lend, lane)
+    }
+
+    // The room of a link that may owe its stream, which is written first (`Self::room_now`).
+    // Out of line: a send whose link owes nothing is lent its room in one take of the ring.
+    #[inline(never)]
+    fn room_owed(
+        &self,
+        tx: &TxHold<'_, C>,
+        lend: bool,
+        lane: TxLane,
+    ) -> (RoomAnswer, Option<TxLent>) {
+        let free = RoomAnswer::at_once(LinkRoom::Free);
+        self.write_owed(tx);
         if self.unwritable() {
             return (free, None);
         }
@@ -373,7 +386,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             None
         };
         let room =
-            lent.is_some() || (!lend && tx.region().has_room_for(lane)) || !self.owes_held(&tx);
+            lent.is_some() || (!lend && tx.region().has_room_for(lane)) || !self.owes_held(tx);
         if room {
             (free, lent)
         } else {

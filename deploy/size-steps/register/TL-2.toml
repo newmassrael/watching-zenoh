@@ -1,0 +1,19 @@
+title = "a send is answered by one body and written by one"
+design = "docs/size/steps/send-pico.md"
+section = "12"
+status = "branch"
+branch = "send-two-bodies-1227"
+change = "Ia3b850ffbd58074e79d074d2c1ff77b2d2c56c23"
+families = ["transport", "publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1220"
+# The second session's stack is judged beside the bytes: the frame a message is written on is gone
+# before its batch leaves.
+estimate = [300, 800]
+deletes = [
+    "the write's frame under the stream's write",
+    "the deadline and the answer laid in the write's body",
+    "the look for a writer in a session whose links have none",
+]
+adds = ["push_message", "TxRoute::send_filled", "SessionRuntime::SENDS_UNDER_ONE_HOLD"]
+after = ["TL-1"]

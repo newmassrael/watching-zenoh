@@ -9,7 +9,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::agg::tests::undeclare_kexpr;
+use crate::agg::tests::{multilink_session_in, undeclare_kexpr};
 use crate::agg::{absorb_every_declaration, KeyexprSpaces, UnresolvedCause};
 use crate::datagram_tests::{frame_carrying, push, sender_space, tcp_packet, udp_packet};
 use crate::exchange::tests::declare_kexpr;
@@ -564,18 +564,91 @@ fn a_reader_left_far_behind_reads_an_id_withdrawn_since_as_unknown() {
     assert_eq!(keys(&doc), ["\"demo/d\""], "{doc}");
 }
 
-/// What the id `id` names after everything `tap` was sent, to a reader that begins
-/// there, or why it names no key.
+/// What the id `id` of the first list's sender names after everything `tap` was sent,
+/// to a reader that begins there, or why it names no key.
 fn named_now(tap: &Tap, id: u64) -> Result<String, UnresolvedCause> {
+    named_after(
+        &tap.d,
+        &crate::node::session_grouping(&tap.d),
+        tap.packets,
+        id,
+    )
+}
+
+/// [`named_now`] of a capture of `packets` packets whose sessions `grouping` names.
+fn named_after(
+    d: &Dissection,
+    grouping: &crate::node::SessionGrouping,
+    packets: usize,
+    id: u64,
+) -> Result<String, UnresolvedCause> {
     let mut spaces = KeyexprSpaces::new();
-    let grouping = crate::node::session_grouping(&tap.d);
-    absorb_every_declaration(&tap.d, &grouping, &mut spaces);
+    absorb_every_declaration(d, grouping, &mut spaces);
     spaces.enter_flow(grouping.owners(0));
-    spaces.at_packet(tap.packets);
+    spaces.at_packet(packets);
     let here = spaces.here();
     spaces
         .resolve_parts(here, crate::Direction::A, id, None)
         .map_err(|_| spaces.cause(here, crate::Direction::A, id))
+}
+
+/// A key written after an id that the session's other link declared, or declared
+/// again, once every row that said so is gone: it is not known, and is never read
+/// under the word the alias's own link had for that id, nor under the other side's.
+/// One link alone has every word there was, and its alias keeps its key.
+#[test]
+fn an_alias_of_a_gone_row_is_never_read_off_one_link_of_two() {
+    const OTHER: bool = true;
+    let key = |id, name| declare_kexpr(id, name);
+    let alias = || declare_alias(9, 5, "/x");
+    let read = |records: &[(bool, bool, Vec<u8>)]| {
+        let mut all = records.to_vec();
+        // A row more on each link, past which a list of one holds nothing before it.
+        for link in [false, OTHER] {
+            all.push((
+                link,
+                true,
+                push(sender_space(0, Some("demo/z")), &pose(1, 0.5)),
+            ));
+        }
+        let limits = DissectionLimits {
+            frames_per_flow: Some(1),
+            ..DissectionLimits::default()
+        };
+        let d = multilink_session_in(Dissection::with_limits(limits), &all);
+        // The handshakes are gone too: the session is known from before, as a handle
+        // that read them knows it.
+        let whole = multilink_session_in(Dissection::new(), &all);
+        let grouping = crate::node::session_grouping(&whole);
+        // A flow's own list has the one of its QUIC datagrams after it.
+        assert_eq!(grouping.owners(0), grouping.owners(2), "one session");
+        let packets = 4 + all.len();
+        [5, 9].map(|id| named_after(&d, &grouping, packets, id))
+    };
+    let known = |name: &str| Ok(String::from(name));
+    let unknown = || Err(UnresolvedCause::LetGo);
+    let again = [
+        (false, true, key(5, "demo/old")),
+        (OTHER, true, key(5, "demo/new")),
+        (false, true, alias()),
+    ];
+    assert_eq!(read(&again), [known("demo/new"), unknown()]);
+    let peers = [
+        (false, false, key(5, "demo/peer")),
+        (OTHER, true, key(5, "demo/own")),
+        (false, true, alias()),
+    ];
+    assert_eq!(read(&peers), [known("demo/own"), unknown()]);
+    let elsewhere = [(OTHER, true, key(5, "demo/own")), (false, true, alias())];
+    assert_eq!(read(&elsewhere), [known("demo/own"), unknown()]);
+
+    let mut tap = Tap::new();
+    tap.send(&key(5, "demo/a"));
+    tap.send(&alias());
+    for x in 0..=KEPT {
+        tap.pose(x as i64);
+    }
+    assert_eq!(named_now(&tap, 9), known("demo/a/x"));
 }
 
 /// Ids that never come again: the keys of the rows that are gone keep to a quarter of
@@ -628,6 +701,9 @@ fn the_keys_gone_rows_declared_are_held_to_their_share_of_the_byte_ceiling() {
         .map(|missed| (missed.id, missed.cause))
         .collect();
     assert_eq!(missed, [(2, UnresolvedCause::LetGo)]);
+    // Nor is a key a row still held writes after one let go of.
+    tap.send(&declare_alias(IDS + 1, 2, "/x"));
+    assert_eq!(named_now(&tap, IDS + 1), Err(UnresolvedCause::LetGo));
 }
 
 /// A handle with no ceiling on bytes lets go of no key it could still read.

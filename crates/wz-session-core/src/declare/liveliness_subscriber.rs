@@ -380,6 +380,7 @@ impl TokenNews {
     /// whether it names a key. It is no news, as its retraction names no row and its going cannot be
     /// told, so a caller tells it to nothing that counts the tokens present.
     #[cfg(feature = "codec-declare")]
+    #[cold]
     pub fn hold_refused<PS: Storage, OS: Storage>(
         &mut self,
         body: &DeclareVariant<'_>,
@@ -400,6 +401,7 @@ impl TokenNews {
     /// Hold the news of the token `token_id` on `keyexpr`, which came over the face of `link`:
     /// whether a row stands to hear it ([`Self::heard`]) and the key fits, which a key the peer's
     /// table held or a resolver composed in a buffer of the same bound always does.
+    #[inline]
     fn write(
         &mut self,
         kind: LivelinessSampleKind,
@@ -408,9 +410,20 @@ impl TokenNews {
         historical: bool,
         link: FaceLink,
     ) -> bool {
-        if !self.heard {
-            return false;
-        }
+        self.heard && self.hold(kind, keyexpr, token_id, historical, link)
+    }
+
+    /// [`Self::write`] of a token a row stands to hear.
+    // Out of line: each reading of a token carried this copy past the question that skips it.
+    #[inline(never)]
+    fn hold(
+        &mut self,
+        kind: LivelinessSampleKind,
+        keyexpr: &str,
+        token_id: u64,
+        historical: bool,
+        link: FaceLink,
+    ) -> bool {
         self.key.clear();
         if self.key.push_str(keyexpr).is_err() {
             return false;

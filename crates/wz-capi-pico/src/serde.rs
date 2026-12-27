@@ -284,18 +284,6 @@ impl_handle_ownership7!(
     ze_serializer_drop
 );
 
-/// The state in the words of a loaned writer or serializer; none for a null pointer or a null
-/// struct.
-///
-/// # Safety
-/// `ptr` must be null or point at a writer's or a serializer's struct.
-unsafe fn writer_mut<'a>(ptr: *mut c_void) -> Option<&'a mut WriterState> {
-    if ptr.is_null() || ptr.cast::<*mut c_void>().read().is_null() {
-        return None;
-    }
-    Some(&mut *ptr.cast::<WriterState>())
-}
-
 /// The state a door writes into: a null struct is an empty writer, as zenoh-pico's null writer is
 /// its empty one (`vendor/zenoh-pico/src/api/api.c` @
 /// `_Z_OWNED_FUNCTIONS_VALUE_NO_COPY_IMPL(_z_bytes_writer_t, bytes_writer, _z_bytes_writer_check, _z_bytes_writer_empty,`),
@@ -303,12 +291,15 @@ unsafe fn writer_mut<'a>(ptr: *mut c_void) -> Option<&'a mut WriterState> {
 /// writer or as a serializer. None for a null pointer alone.
 ///
 /// # Safety
-/// As [`writer_mut`].
+/// `ptr` must be null or point at a writer's or a serializer's struct.
 unsafe fn writer_in<'a>(ptr: *mut c_void) -> Option<&'a mut WriterState> {
-    if !ptr.is_null() && ptr.cast::<*mut c_void>().read().is_null() {
-        store_state(ptr, WriterState::of_process());
+    if ptr.is_null() {
+        return None;
     }
-    writer_mut(ptr)
+    if ptr.cast::<*mut c_void>().read().is_null() {
+        ze_serializer_empty(ptr.cast());
+    }
+    Some(&mut *ptr.cast::<WriterState>())
 }
 
 // --- writer ----------------------------------------------------------------
@@ -402,53 +393,53 @@ pub unsafe extern "C" fn z_bytes_writer_append(
 
 /// Finish a writer into an owned payload (pico `z_bytes_writer_finish`),
 /// consuming the writer.
+///
+/// Out of line: a serializer, whose state is a writer's, is finished by this body too.
 #[no_mangle]
+#[inline(never)]
 pub unsafe extern "C" fn z_bytes_writer_finish(
     writer: *mut z_moved_bytes_writer_t,
     bytes: *mut z_owned_bytes_t,
 ) {
-    finish_into(writer.cast(), bytes);
-}
-
-/// The one body of both finishes: what the moved writer or serializer wrote, taken out of it, in
-/// `bytes`; nothing for a null struct, and `bytes` left null for a null pointer, which is no
-/// writer to finish.
-///
-/// # Safety
-/// `moved` is null or a valid moved writer or serializer; `bytes` is null or valid and writable.
-#[inline(never)]
-unsafe fn finish_into(moved: *mut c_void, bytes: *mut z_owned_bytes_t) {
     let _ = guarded(|| {
-        let collected = take_state(moved).map(WriterState::finish);
+        let collected = take_written(writer.cast());
         if bytes.is_null() {
             return Z_ERR_NULL;
         }
-        if moved.is_null() {
-            return crate::bytes::refuse_owned(bytes);
-        }
-        store_owned_bytes(bytes, Ok(collected.unwrap_or_default()))
+        // No writer at all leaves the output null, as a refused payload is stored; the function has
+        // no answer to say either in.
+        store_owned_bytes(bytes, collected.ok_or(NoRoom))
     });
 }
 
-/// Take the state out of a moved writer or serializer, its struct left null so it is let go of
-/// exactly once; none for a null pointer or a null struct.
+/// What a moved writer or serializer wrote, taken out of its struct, which is left null so it is let
+/// go of exactly once: no byte for a null struct, an empty writer (`writer_in`), and none for a null
+/// pointer.
 ///
 /// # Safety
 /// `moved` must be null or a valid moved writer or serializer.
-unsafe fn take_state(moved: *mut c_void) -> Option<WriterState> {
-    writer_mut(moved)?;
+unsafe fn take_written(moved: *mut c_void) -> Option<ByteBuf> {
+    if moved.is_null() {
+        return None;
+    }
+    if moved.cast::<*mut c_void>().read().is_null() {
+        return Some(ByteBuf::new());
+    }
     // SAFETY: a live state, which the null written after it leaves no other holder of.
     let state = unsafe { moved.cast::<WriterState>().read() };
     moved
         .cast::<z_owned_bytes_writer_t>()
         .write(z_owned_bytes_writer_t::null_value());
-    Some(state)
+    Some(state.finish())
 }
 
 // --- serializer ------------------------------------------------------------
 
 /// Start an empty serializer (pico `ze_serializer_empty`).
+///
+/// Out of line: a door that writes into a null struct makes it one through this body.
 #[no_mangle]
+#[inline(never)]
 pub unsafe extern "C" fn ze_serializer_empty(serializer: *mut ze_owned_serializer_t) -> ZResult {
     guarded(|| {
         if serializer.is_null() {
@@ -465,7 +456,7 @@ pub unsafe extern "C" fn ze_serializer_finish(
     serializer: *mut ze_moved_serializer_t,
     bytes: *mut z_owned_bytes_t,
 ) {
-    finish_into(serializer.cast(), bytes);
+    z_bytes_writer_finish(serializer.cast(), bytes);
 }
 
 /// Write a bare VLE length (pico `ze_serializer_serialize_sequence_length`).
@@ -525,8 +516,10 @@ pub unsafe extern "C" fn ze_serializer_serialize_slice(
     serializer: *mut ze_loaned_serializer_t,
     val: *const crate::abi::z_loaned_slice_t,
 ) -> ZResult {
-    let (data, len) = view_run(val);
-    ze_serializer_serialize_buf(serializer, data, len)
+    let Some(view) = val.as_ref() else {
+        return Z_ERR_NULL;
+    };
+    ze_serializer_serialize_buf(serializer, view._start, view._len)
 }
 
 /// Write a length-prefixed substring (pico `ze_serializer_serialize_substr`).
@@ -550,29 +543,19 @@ pub unsafe extern "C" fn ze_serializer_serialize_str(
     ze_serializer_serialize_buf(serializer, data, len)
 }
 
-/// What a null value is written as: a run counted at no start, which [`c_run`] refuses, so a null
-/// value is refused where every other run is and is not written as an empty one.
-const NO_RUN: (*const u8, usize) = (core::ptr::null(), 1);
-
-/// The run a NUL-terminated string is written as: its bytes without the terminator, and
-/// [`NO_RUN`] for a null one. Read the same way by the serializer's form and the one-shot form.
+/// The run a NUL-terminated string is written as: its bytes without the terminator, and for a null
+/// one a byte counted at no start, which [`c_run`] refuses, so a null value is refused where every
+/// other run is and is not written as an empty one. Read the same way by the serializer's form and
+/// the one-shot form.
 ///
 /// # Safety
 /// `val` must be null or a valid NUL-terminated string.
 unsafe fn str_run(val: *const c_char) -> (*const u8, usize) {
-    if val.is_null() {
-        return NO_RUN;
-    }
-    (val.cast::<u8>(), crate::abi::c_str_len(val))
-}
-
-/// The run a loaned slice is written as, and a loaned string, which lies as one: its view, and
-/// [`NO_RUN`] for a null pointer.
-///
-/// # Safety
-/// `val` must be null or a live loaned slice or string.
-unsafe fn view_run(val: *const crate::abi::z_loaned_slice_t) -> (*const u8, usize) {
-    val.as_ref().map_or(NO_RUN, |view| (view._start, view._len))
+    let len = crate::abi::c_str_len(val);
+    (
+        val.cast::<u8>(),
+        len.wrapping_add(usize::from(val.is_null())),
+    )
 }
 
 /// Write a length-prefixed owned string (pico `ze_serializer_serialize_string`).
@@ -1039,7 +1022,11 @@ pub unsafe extern "C" fn ze_serialize_slice(
     bytes: *mut z_owned_bytes_t,
     slice: *const crate::abi::z_loaned_slice_t,
 ) -> ZResult {
-    let (data, len) = view_run(slice);
+    // A null slice is a byte counted at no start, as `str_run`'s null string is, so the refusal is
+    // `one_shot`'s, which leaves the payload null.
+    let (data, len) = slice
+        .as_ref()
+        .map_or((core::ptr::null(), 1), |view| (view._start, view._len));
     one_shot(bytes, data, len)
 }
 
@@ -1162,8 +1149,8 @@ pub unsafe extern "C" fn ze_deserialize_slice(
 }
 
 /// The body both one-shot record forms share: the record at the start of `bytes` kept in `out` by
-/// [`deserialize_record`]. A null payload is refused as one here, for a reader of it answers as a
-/// reader of an empty one does.
+/// [`deserialize_record`]. A null payload has no record, so `out` is left null as for an empty one,
+/// and the code says which of the two it was.
 ///
 /// # Safety
 /// `bytes` must be null or a live loaned payload; `out` is null or a writable slice, or string, as
@@ -1174,12 +1161,12 @@ unsafe fn deserialize_whole(
     out: *mut z_owned_slice_t,
     kept: RecordAs,
 ) -> ZResult {
-    if bytes.is_null() && !out.is_null() {
-        // A slice's handle and a string's are laid out as a payload's.
-        return crate::bytes::refuse_owned(out.cast());
-    }
     let mut deserializer = ze_deserializer_from_bytes(bytes);
-    deserialize_record(&mut deserializer, out, kept)
+    let rc = deserialize_record(&mut deserializer, out, kept);
+    if bytes.is_null() {
+        return Z_ERR_NULL;
+    }
+    rc
 }
 
 /// Read one length-prefixed string out of a whole payload (pico
@@ -1210,27 +1197,21 @@ pub unsafe extern "C" fn ze_deserialize_bool(
     bytes: *const z_loaned_bytes_t,
     dst: *mut bool,
 ) -> ZResult {
-    guarded(|| {
-        if dst.is_null() {
-            return Z_ERR_NULL;
-        }
-        let Some(buf) = bytes_read(bytes) else {
-            return Z_ERR_NULL;
-        };
-        let mut octet = 0u8;
-        if buf.copy_to(0, &mut octet, 1) == 0 {
-            return Z_ERR_DID_NOT_READ;
-        }
-        if octet > 1 {
-            return Z_EDESERIALIZE;
-        }
+    if dst.is_null() {
+        return Z_ERR_NULL;
+    }
+    // No bool's octet, so one that stands after the read is a payload of none or one that is no bool.
+    let mut octet = 2u8;
+    let rc = deserialize_fixed(bytes, &mut octet, 1);
+    if octet <= 1 {
         *dst = octet == 1;
-        if buf.len() == 1 {
-            Z_OK
-        } else {
-            Z_EDESERIALIZE
-        }
-    })
+        return rc;
+    }
+    if rc == Z_OK {
+        Z_EDESERIALIZE
+    } else {
+        rc
+    }
 }
 
 /// Adopt a loaned serializer into an owned one, emptying the source (pico
@@ -1527,12 +1508,12 @@ mod tests {
 
             let mut writer = core::mem::zeroed();
             assert_eq!(z_bytes_writer_empty(&mut writer), Z_OK);
-            let state = writer_mut(&mut writer as *mut _ as *mut c_void).expect("a writer");
+            let state = writer_in(&mut writer as *mut _ as *mut c_void).expect("a writer");
             assert_eq!(state.left, usize::MAX, "a writer is under no quota");
             z_bytes_writer_drop(z_bytes_writer_move(&mut writer));
             let mut made = ze_owned_serializer_t::null_value();
             assert_eq!(ze_serializer_empty(&mut made), Z_OK);
-            let state = writer_mut(&mut made as *mut _ as *mut c_void).expect("a serializer");
+            let state = writer_in(&mut made as *mut _ as *mut c_void).expect("a serializer");
             assert_eq!(state.left, usize::MAX, "every preset states no quota");
             ze_serializer_drop(ze_serializer_move(&mut made));
         }
@@ -2342,7 +2323,7 @@ mod tests {
     }
 
     /// A serializer handed a null value refuses it and is left as it was. Turned red by a null value
-    /// written as an empty run (`NO_RUN`).
+    /// written as an empty run (`str_run`).
     #[test]
     fn a_serializer_refuses_a_null_value_and_writes_nothing() {
         // SAFETY: the serializer is this frame's own, finished once.
@@ -2411,7 +2392,7 @@ mod tests {
             let mut serializer = ze_owned_serializer_t::null_value();
             assert_eq!(ze_serializer_empty(&mut serializer), Z_OK);
             ze_serializer_finish(ze_serializer_move(&mut serializer), core::ptr::null_mut());
-            assert!(writer_mut((&mut serializer as *mut ze_owned_serializer_t).cast()).is_none());
+            assert!(!ze_internal_serializer_check(&serializer), "the serializer");
         }
     }
 }

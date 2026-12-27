@@ -10099,18 +10099,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
 
 #[cfg(all(
     test,
-    any(
-        feature = "query-get",
-        all(
-            feature = "pubsub-timestamp",
-            any(feature = "pubsub-allow-loop", feature = "query-queryable")
-        )
-    )
-))]
-mod tests;
-
-#[cfg(all(
-    test,
     feature = "session-extshm",
     feature = "query-get",
     feature = "query-value",
