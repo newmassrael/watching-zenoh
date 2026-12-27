@@ -303,9 +303,10 @@ mod tests {
     /// by number gives them. Turned red by ids turned by the zid's own bytes, or not turned.
     #[test]
     fn members_named_by_number_carry_no_id_in_common() {
-        let words: Vec<_> = (0..=u8::MAX)
-            .map(|zid| RequestNames::on_group(&[zid]).turned(0))
-            .collect();
+        let mut words = [0; 1 << u8::BITS];
+        for (zid, word) in (0..=u8::MAX).zip(&mut words) {
+            *word = RequestNames::on_group(&[zid]).turned(0);
+        }
         for (at, one) in words.iter().enumerate() {
             for other in &words[at + 1..] {
                 // The ids of those rows leave the highest byte clear, as the control reads.
