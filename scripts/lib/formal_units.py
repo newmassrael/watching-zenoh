@@ -107,14 +107,21 @@ import plan_store  # noqa: E402
 #: docs/adr/0226), and the schema of a line of its answer, a file of the pinned SCE tree.
 LIST_FLAG = "--list"
 LIST_SCHEMA = "schemas/sce-formal-unit-list.v1.schema.json"
-#: What `LIST_SCHEMA` says of a line: every one of its fields and no other, the kinds of unit, the
-#: word of the definition of its key, and its anchored patterns, each matched whole. The selftest
-#: holds them to the pinned file.
+#: What `LIST_SCHEMA` says of a line of `formal models`: every one of its fields and no other, the kinds of
+#: unit, the word of the definition of its key, and its anchored patterns, each matched whole. The selftest
+#: holds them to the pinned file, and runs where the pin moves (`ARM_READS`).
 LIST_FIELDS = ("unit", "kind", "weight", "inputs", "key", "scheme", "generator")
 LIST_KINDS = ("declaration", "run", "inductive", "houdini", "symbolic", "machine", "guarantee", "invariant")
 UNIT_KEY_SCHEME = "sce-formal-unit-key.1"
 LIST_PATTERNS = {"unit": "^[^/]+/.+$", "key": "^[0-9a-f]{64}$", "generator": "^([0-9a-f]{64}|unavailable)$",
                  "sha256": "^[0-9a-f]{64}$"}
+#: What the schema says only of the list of a seams manifest (`formal seams --list-units`, SCE docs/adr/0238), which
+#: wz does not ask for: the kind of its units, and the registry packages a Rust body is built from. Known and not
+#: used: a line that holds either is refused as one of another shape.
+SEAMS_FIELDS = ("packages",)
+SEAMS_KINDS = ("implementation",)
+#: What the build-free arm reads of the tree (`changed_gate_selftests.py`): the pin, whose schema the reader is held to.
+ARM_READS = {"--selftest": ("vendor/sce",)}
 #: The schema word of the product.
 PRODUCT_SCHEMA = "wz-formal-units/1"
 #: The product action of bx.toml that makes the units, and where it lays them.
@@ -876,6 +883,9 @@ def selftest() -> int:
     for name, broken, says in [
         ("a line of the plan the pinned judge does not print", old, "lacking generator, scheme, with schema"),
         ("a line with a field the schema does not admit", {**sample, "at": 1}, "with at"),
+        ("a line of a seams manifest, by its packages", {**sample, "packages": [{"name": "a", "version": "1", "source": "s"}]},
+         "with packages"),
+        ("a line of a seams manifest, by its kind", {**sample, "kind": SEAMS_KINDS[0]}, "is none of"),
         ("a line lacking a field", lacking, "lacking generator"),
         ("a line that is no object", ["x"], "of no schema"),
         ("a key of another definition", {**sample, "scheme": "sce-formal-unit-key.0"}, "keys its unit under"),
@@ -926,10 +936,11 @@ def selftest() -> int:
         schema = json.loads(pinned.read_text(encoding="utf-8"))
         props = schema.get("properties") or {}
         expect("the pinned schema's fields are the reader's",
-               sorted(schema.get("required") or []) == sorted(LIST_FIELDS) and sorted(props) == sorted(LIST_FIELDS)
-               and schema.get("additionalProperties") is False, schema.get("required"))
+               sorted(schema.get("required") or []) == sorted(LIST_FIELDS)
+               and sorted(props) == sorted(LIST_FIELDS + SEAMS_FIELDS)
+               and schema.get("additionalProperties") is False, (schema.get("required"), sorted(props)))
         expect("the pinned schema's kinds and word are the reader's",
-               props["kind"].get("enum") == list(LIST_KINDS) and props["scheme"].get("const") == UNIT_KEY_SCHEME,
+               props["kind"].get("enum") == list(LIST_KINDS + SEAMS_KINDS) and props["scheme"].get("const") == UNIT_KEY_SCHEME,
                (props["kind"], props["scheme"]))
         item = (props["inputs"].get("items") or {})
         said = {"unit": props["unit"].get("pattern"), "key": props["key"].get("pattern"),
