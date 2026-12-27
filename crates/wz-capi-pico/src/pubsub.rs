@@ -6539,15 +6539,16 @@ pub(crate) unsafe fn subscriber_order(
     options: *const c_void,
     _engine: &crate::session::EngineHold,
     then: Option<wz_capi_port::LetGo>,
-) -> Result<crate::session::Order, crate::locality::FieldRefusal> {
+    place: crate::door::OrderPlace<'_>,
+) -> Result<crate::door::OrderWritten<'_>, crate::locality::FieldRefusal> {
     // SAFETY: the caller's.
     let closure = unsafe { adopt_sample_closure(callback.cast()) };
     // SAFETY: the caller's.
     let origin = unsafe { subscriber_origin(options.cast()) }?;
-    Ok(crate::session::Order::subscriber(
+    Ok(place.write(Some(crate::session::Order::subscriber(
         origin,
         subscriber_sink(closure, then),
-    ))
+    ))))
 }
 
 /// A subscriber's facts. pico's two keys for one subscriber, which are NOT the same one: the

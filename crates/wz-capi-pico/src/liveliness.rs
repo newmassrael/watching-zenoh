@@ -90,8 +90,9 @@ pub(crate) unsafe fn token_order(
     _options: *const c_void,
     _engine: &EngineHold,
     _then: Option<wz_capi_port::LetGo>,
-) -> Result<crate::session::Order, crate::locality::FieldRefusal> {
-    Ok(crate::session::Order::token(()))
+    place: crate::door::OrderPlace<'_>,
+) -> Result<crate::door::OrderWritten<'_>, crate::locality::FieldRefusal> {
+    Ok(place.write(Some(crate::session::Order::token(()))))
 }
 
 /// A token's facts. R2959 — pico declares the whole key, announces the token on that declaration,
@@ -395,16 +396,19 @@ pub(crate) unsafe fn liveliness_subscriber_order(
     options: *const c_void,
     _engine: &EngineHold,
     then: Option<wz_capi_port::LetGo>,
-) -> Result<crate::session::Order, crate::locality::FieldRefusal> {
+    place: crate::door::OrderPlace<'_>,
+) -> Result<crate::door::OrderWritten<'_>, crate::locality::FieldRefusal> {
     // SAFETY: the caller's.
     let closure = unsafe { crate::pubsub::adopt_sample_closure(callback.cast()) };
     let options = options.cast::<z_liveliness_subscriber_options_t>();
     // SAFETY: the caller's: null or liveliness subscriber options.
     let history = !options.is_null() && unsafe { (*options).history };
-    Ok(crate::session::Order::liveliness_subscriber(
-        history,
-        liveliness_sink(closure, then),
-    ))
+    Ok(
+        place.write(Some(crate::session::Order::liveliness_subscriber(
+            history,
+            liveliness_sink(closure, then),
+        ))),
+    )
 }
 
 /// A liveliness subscriber's facts. R2959 — pico declares the WHOLE key for a liveliness
