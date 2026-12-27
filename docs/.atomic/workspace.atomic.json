@@ -6474,6 +6474,45 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8090": {
+      "decision_summary": "Which of a lane's files are its own, and not the source of a package it builds, is the same for each of its parts. It was worked out again for each of the 984 builds of the leg table, and each time every path of the tree was read for the manifests among them.\n\nIt is worked out once for the lane's analysis and kept beside it. A part that takes what is kept still asks the tree what making it asked, so a part is carried between commits exactly where it was before.",
+      "changes_bullets": [
+        "scripts/lib/lane_digest.py: the lane's own files are kept by the analysis they were read from; the three narrowings that asked for them path by path take the set"
+      ],
+      "verification_bullets": [
+        "Selftest of lane_digest, exit 0, 667 cases. New: the files are named once for all the parts of a lane, what is held is what each path's own answer gives, and a part that takes it asks the tree's paths the same",
+        "The landing preflight's --tip: exit 0. The fourteen static gates and the four gates of wz-verify a lane runs by hand: exit 0, but tokio_exit_ratchet, exit 1: it says the lockfile is behind its manifests, in a worktree whose submodule vendor/sce stands at the pin before the last. Not judged at the right pin",
+        "Not measured: a turn's plan. Its step narrowing took 101 s before this, which the next turn after the landing says anew"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8091": {
+      "decision_summary": "Three functions zenoh-pico's headers declare had no body in any build of the library, as in zenoh-pico's own, and the package's DLL check listed them as excused. Two of them, the takes of a liveliness token and of a cancellation token from a loan, move the block. The third, the clone of a liveliness token, is refused by name with its result left null, because a token has one owner and its drop is its undeclaration. The excuses are gone: a door the headers declare is exported wherever its switches are on, in the multi-threaded and in the single-threaded library. The thread, mutex and condvar functions of the single-threaded library stay declared and undefined as upstream leaves them, since zenoh-pico's generic macros name them in both arms, and the check holds them by the switch that defines them. No header declaration was added, so the recorded surface did not grow.",
+      "changes_bullets": [
+        "z_cancellation_token_take_from_loaned, z_liveliness_token_take_from_loaned and z_liveliness_token_clone have bodies",
+        "the DLL check's table of doors upstream declares and defines nowhere is deleted, and those doors are of their families' rows",
+        "the default library's surface test excuses a missing name only where zenoh-pico's build leaves out its whole type",
+        "a key's set of links is tested under the declared, literal and on-use key-wire forms, and zext_keyexpr_options_t says what the form decides"
+      ],
+      "verification_bullets": [
+        "wz-capi-pico: the token tests, 6 passed with unstable-api and 2 with object-pool beside it; the key tests with the link-set and on-use features, 36 passed",
+        "wz-integration-tests: the rule of the default surface's test, 1 passed; the surface test itself reads two built libraries and was not run",
+        "pico_windows_package.py --selftest and --check: exit 0; the DLL check of the linked libraries was not run",
+        "clippy exit 0 for wz-capi-pico by default and with those features and for wz-integration-tests; the exit of each static gate is 0",
+        "land_preflight --tip: exit 0; the four images are being measured"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "z_close_options_default is exported and declared by no header, as in zenoh-pico; it stays the one row of its kind"
+      ]
     }
   },
   "inventory_entries": {
