@@ -3,7 +3,8 @@
 
 //! Two closes that wait for their session's threads (`Session::hold_close`), asked at once on two
 //! threads: the session is closed by one of them, the other is refused while that one is under way
-//! or finds the session closed, and the session is marked closing once both return.
+//! or finds the session closed, and the session is marked closing once both return. One asked inside
+//! a body its ABI runs as a callback of the program's is refused, as one asked inside a callback is.
 //!
 //! The two calls are threads of the model checker's run in the simulated world (`tests::sim`),
 //! whose schedules it searches (`every_schedule`), so each order the two meet in is reached, not
@@ -70,5 +71,28 @@ fn two_closes_at_once_close_the_session_once() {
         );
         assert!(SessionDrive::is_closed(&*engine), "closed");
         assert!(engine.is_closing(), "marked closing");
+    });
+}
+
+/// A close that waits for its session's threads, asked inside a body its ABI runs as one of the
+/// program's callbacks, is refused as one asked inside a callback of the session is, with nothing
+/// done, and taken once the body returned. Turned red by a close that asks the session's own calls
+/// alone (`Session::calls_here`).
+#[cfg(feature = "push")]
+#[test]
+fn a_waiting_close_inside_a_body_run_as_a_callback_is_refused() {
+    use super::closure_drops::searches::{runs_as_callback, BodyCallbacks};
+    every_schedule(|sim| {
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip_as::<BodyCallbacks>();
+        let refused = || {
+            engine
+                .hold_close(CloseRefusing::Nothing, CloseWithin::Forever)
+                .err()
+        };
+        runs_as_callback(|| assert_eq!(refused(), Some(HoldCloseRefused::Inside)));
+        assert!(!engine.is_closing(), "nothing was done");
+        assert_eq!(refused(), None, "taken outside the body");
+        SessionDrive::close(&*engine);
     });
 }

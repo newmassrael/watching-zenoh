@@ -1191,6 +1191,13 @@ impl<T: ?Sized, N: CountKind> CellRc<T, N> {
         this.value.as_ptr()
     }
 
+    /// Where the value `this` names lies, reaching all of the value placed in the cell whatever
+    /// part of it the handle names ([`Self::part`]).
+    #[cfg(not(feature = "session-slot"))]
+    pub(crate) fn place_of(this: &Self) -> NonNull<T> {
+        this.value
+    }
+
     /// The cell's head.
     fn head(&self) -> &CellHead<N::Flag> {
         // SAFETY: a handle keeps its cell, so the head is live for as long as the handle is.

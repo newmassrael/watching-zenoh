@@ -2421,6 +2421,41 @@ fn an_established_links_close_waits_the_keep_alive_interval() {
     );
 }
 
+/// An established link's write waits for its stream to begin a frame as long as a blocking send
+/// waits for room: within what the lease leaves the link's KeepAlive, and no longer than a shorter
+/// `wait_before_close`. A frame begun is waited for that `wait_before_close` whole, whose end is the
+/// link's. Turned red by a wait to begin that reads no lease, or by one of a begun frame that does
+/// (`SessionLinkActions::tx_queue_shape`).
+#[test]
+fn an_established_links_write_waits_to_begin_within_what_the_lease_leaves() {
+    for wait_before_close_us in [crate::session_init_params::WAIT_BEFORE_CLOSE_US, 1_000] {
+        let mut params = params();
+        params.tx_queue.wait_before_close_us = wait_before_close_us;
+        params.tx_queue.no_progress_us = None;
+        let link = Arc::new(CountingLink::default());
+        let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+            sink_of(&link),
+            params,
+            StillClock,
+        )
+        .expect("the heap has room");
+        actions.enter_established();
+        assert!(
+            (1_000..crate::session_init_params::WAIT_BEFORE_CLOSE_US)
+                .contains(&actions.lease_left_us()),
+            "CONTROL: the lease leaves less than the default wait"
+        );
+        let pipeline = actions.tx_queue_shape().pipeline;
+        assert_eq!(
+            [pipeline.begin_wait_us, pipeline.write_wait_us],
+            [
+                wait_before_close_us.min(actions.lease_left_us()),
+                wait_before_close_us
+            ]
+        );
+    }
+}
+
 /// An established link's queue takes the shape the session's parameters give it over the batch
 /// of its reliable frames, once, on a link that carries its best-effort frames apart too. Turned
 /// red by a settle that leaves the best-effort class's batch
@@ -9893,7 +9928,11 @@ mod facts_lock {
             (
                 lease_ms,
                 interval_ms,
-                crate::lease::lease_left_us(lease_ms, interval_ms),
+                crate::lease::lease_left_us(
+                    lease_ms,
+                    interval_ms,
+                    session.policy.keep_alive_pace(),
+                ),
             )
         };
         let sessions = ours(session.lease_ms, session.keep_alive);
@@ -12929,6 +12968,24 @@ mod keep_alive_pace {
         assert!(
             spoke + interval < 3 * interval,
             "before the end of the tick after"
+        );
+    }
+
+    /// The lease leaves a blocking send of a link paced after its last send one interval more than
+    /// one paced by the tick, whose line may be silent for two. Turned red by a bound that reads
+    /// the interval alone (`SessionLinkActions::lease_left_us`).
+    #[cfg(feature = "carries-keep-alive-after-send")]
+    #[test]
+    fn after_last_send_leaves_a_blocking_send_one_interval_more() {
+        let left_us = |pace| keeping_alive_by(pace).0.lease_left_us();
+        let (actions, _link, interval) = keeping_alive_by(crate::policy::KeepAlivePace::Tick);
+        assert_eq!(
+            left_us(crate::policy::KeepAlivePace::Tick),
+            (actions.adopted_lease_ms() - 2 * interval) * 1_000
+        );
+        assert_eq!(
+            left_us(crate::policy::KeepAlivePace::AfterLastSend),
+            (actions.adopted_lease_ms() - interval) * 1_000
         );
     }
 
