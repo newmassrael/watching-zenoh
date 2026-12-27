@@ -162,6 +162,47 @@ fn a_filter_that_asks_nothing_holds_back_once_the_first_declarations_ended() {
     }
 }
 
+/// The puts after a first one that found the session held go to a peer that has not told, as that one
+/// did: it is judged by none, its filter having no word yet, and the word the next has written holds
+/// nothing back until the peer ended its answer. None is counted as held back before. The CONTROL is
+/// the put after the end, held back and counted. Turned red by a word that holds back what the first
+/// put, unjudged, was let through with (`Session::way_judged_first`,
+/// `SessionTables::write_filter_row_answer`).
+#[cfg(feature = "threads")]
+#[test]
+fn the_puts_after_one_that_found_the_session_held_go_as_it_did() {
+    let sim = Sim::new(SEED);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    quiet(&sim, &router, &engine);
+    let filter = filter_on(&engine, FilterPlane::Subscribers, KEY, true);
+    let params = wz_session_core::publish_options::PublishOptions::put()
+        .plain_put_params()
+        .expect("a plain put");
+    engine.count_a_hold(|| {
+        assert_eq!(
+            engine.put_plain_filtered(filter, b"v", &params),
+            FilteredPut::NotPlain,
+            "judged by none, for its door to make again"
+        );
+        assert!(!engine.holds_back(filter), "its door is told to send it");
+    });
+    let sent = (FilteredPut::Sent(Ok(0)), 1);
+    for at in 1..=3 {
+        assert_eq!(put(&sim, &router, &engine, filter), sent, "put {at}");
+    }
+    assert_eq!(engine.held_back_puts(), 0);
+    let interest = asked(&sim, &router, &engine);
+    router.send(Command::EndAnswer(interest));
+    sim.rest(&engine);
+    assert_eq!(
+        put(&sim, &router, &engine, filter),
+        (FilteredPut::Suppressed, 0),
+        "CONTROL: told"
+    );
+    assert_eq!(engine.held_back_puts(), 1);
+}
+
 /// A link that comes up again is of a peer that has told nothing: a put its peer's end had held back
 /// is refused while the session has no link, sent on the new one, and held back again once the new
 /// peer ended its own answer. Turned red by an answer kept past the link it came over

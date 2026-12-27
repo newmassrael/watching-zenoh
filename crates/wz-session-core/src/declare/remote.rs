@@ -2074,6 +2074,18 @@ fn ends_first_declarations(is_final: bool, interest_id: Option<u64>) -> bool {
     is_final && interest_id == Some(crate::extbound::INITIAL_INTEREST_ID)
 }
 
+/// The Interest the answer to which `declare` ends: the interest id of a `DeclareFinal` that names one,
+/// `None` for any other declaration.
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+pub fn ended_interest(declare: &wz_codecs::declare::DeclareView<'_>) -> Option<u64> {
+    match (declare.interest_id.as_option().copied(), &declare.body) {
+        (Some(interest_id), wz_codecs::declare::DeclareViewVariant::CodecZenohDeclFinal(_)) => {
+            Some(interest_id)
+        }
+        _ => None,
+    }
+}
+
 /// Whether a Declare that names `interest_id` answers an Interest of the session's: it names one,
 /// and not the initial one ([`crate::extbound::INITIAL_INTEREST_ID`]), under which a peer tells
 /// what it holds whatever was asked, as zenoh-pico reads it
