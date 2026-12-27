@@ -14580,9 +14580,9 @@ fn links_held<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallb
 enum TablesOf {
     /// A link of the session's, its shared memory negotiated in its handshake.
     Link,
-    /// The group of the config's row: it negotiates nothing of shared memory with its members. The row is read for what the group
-    /// states apart from a link, which only a build with shared memory or the members' keyexprs
-    /// holds.
+    /// The group of the config's row: it negotiates nothing of shared memory with its members.
+    /// The row is read for what the group states apart from a link, which only a build with
+    /// shared memory or the members' keyexprs holds.
     #[cfg(feature = "group")]
     Group(
         #[cfg_attr(
@@ -14613,9 +14613,8 @@ trait FaceLinks<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
 
     /// Tell the set of face `face`, in its record, what each link it is opened over states
     /// (`of`): the answer its session gives a query of its peer whose key its tables cannot
-    /// resolve, the session's policy, the shared memory it reads through, and, where the link
-    /// was handed them, the key ids every node shares, which its tables read from then on. Before
-    /// the link carries anything.
+    /// resolve, the session's policy and the shared memory it reads through. Before the link
+    /// carries anything.
     fn link_tables(&mut self, face: HeldFace, of: TablesOf);
 
     /// The link of the place at `at` joined the face of another place: the row it joined as, `row`,
@@ -14731,6 +14730,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Out of line: a link's placing and a group's face tell the tables by this one body.
     #[inline(never)]
     fn link_tables(&mut self, face: HeldFace, of: TablesOf) {
+        // Nothing but these sets a group's face apart from a link's.
+        #[cfg(not(any(feature = "transport-shm", feature = "multicast-declarations")))]
+        let _ = of;
         let answer = self.engine.policy.query_unanswerable_final();
         let reply_keys = self.engine.config.reply_keys;
         #[cfg(all(feature = "key-set-closed", feature = "query"))]
