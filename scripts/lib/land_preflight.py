@@ -81,7 +81,8 @@ before submission: nothing of them has to wait for the integrator.
      interface (`capi_pico_differential.py --added`, gate `pico-diff`); the size
      steps whose change the item carries and files nowhere (`size_register_gate.py --unfiled`, gate
      `size`); whether a script of the item writes an object no ref names outside a scope of its
-     own (`git_tree.py --check`, gate `scopes`); whether each recorded test it takes away has the row that
+     own (`git_tree.py --check`, gate `scopes`); whether a commit of the item writes main's older text
+     back without naming the landing it takes back (`stale_base_gate.py --range`, gate `stale`); whether each recorded test it takes away has the row that
      says why (`test_sets.py --check --range`, gate `drops`); and what the item puts into the tree that the gates
      the commit hook asks refuse (`wz-verify change`, gate `change`); and whether each derive of the landing
      that builds nothing, and reads what the item changes, takes the merge (`derive_rehearsal.py --range`,
@@ -414,6 +415,11 @@ TIP_GATES = (
     # (git_tree.py's scope rule), where it stays a loose object of the shared clone until gc.
     TipGate("scopes", "scripts/lib/git_tree.py", ("python3", "-I", "-B", "scripts/lib/git_tree.py", "--check", "{head}"),
             reads=("scripts", ".githooks")),
+    # a commit of the item made on main from the files of an older main (stale_base_gate.py), which takes back
+    # what landed between. No merge is made, so nothing conflicts, and what it takes back built before, so
+    # nothing after the landing says so either.
+    TipGate("stale", "scripts/lib/stale_base_gate.py",
+            ("python3", "-I", "-B", "scripts/lib/stale_base_gate.py", "--range", "{base}..{head}")),
     # a recorded test whose fn the item takes away with no row that says why
     # (test_sets.py, "drops"). The commit hook asks each commit, and is not asked of a merge or of a commit
     # made where no hook runs; the lane that ran the test is red after the landing.

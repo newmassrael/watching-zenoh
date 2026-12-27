@@ -482,6 +482,20 @@
 "wz-capi-c:session::coop_engine::tests::admin_space:::46149011 config-drive" = ""
 "wz-capi-c:session::coop_engine::tests::admin_space:::46149011 os-host" = ""
 "wz-capi-c:session::coop_engine::tests::admin_space:::46149011 session-step" = ""
+
+# The runtime admin space of a peer built with the resource snapshot, over a time the test moves:
+# what a client reads of the snapshot, and what it does not where the space may not be read.
+"wz-capi-c:session::coop_engine::tests::admin_space:::7ad6fbe3" = "wz-capi-c|hook|session::coop_engine::tests::admin_space::|"
+"wz-capi-c:session::coop_engine::tests::admin_space:::7ad6fbe3 -default" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::7ad6fbe3 app-transport" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::7ad6fbe3 config-drive" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::7ad6fbe3 os-host" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::7ad6fbe3 peer" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::7ad6fbe3 query" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::7ad6fbe3 queryable" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::7ad6fbe3 resource-snapshot" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::7ad6fbe3 session-step" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::7ad6fbe3 time-base" = ""
 "wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69" = "wz-capi-c|hook|session::coop_engine::tests::admin_space::|"
 "wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 -default" = ""
 "wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 app-transport" = ""
@@ -1097,6 +1111,15 @@
 "wz-capi-coop:_heap:::977d9828 listen-in-background" = ""
 "wz-capi-coop:_heap:::977d9828 publish-targets" = ""
 "wz-capi-coop:_heap:::977d9828 udp-listen" = ""
+
+# The admin space with the resource snapshot it answers beside its own documents
+# (`resource-snapshot`): its queryable, and when a get of it takes a snapshot
+# (`admin_space::snapshot::tests`).
+"wz-capi-coop:admin_space:7c5c76ab" = "wz-capi-coop|hook|admin_space|"
+"wz-capi-coop:admin_space:7c5c76ab admin-space" = ""
+"wz-capi-coop:admin_space:7c5c76ab listen" = ""
+"wz-capi-coop:admin_space:7c5c76ab open-plan" = ""
+"wz-capi-coop:admin_space:7c5c76ab resource-snapshot" = ""
 
 # The open plan with the runtime admin space carried (`admin-space`): the statement reaches the
 # open, and the space's key, graphs and session rows (`admin_space::tests`).
@@ -4861,7 +4884,6 @@
 "wz-capi-pico:*:24b1f6a5 dial-address-reader" = ""
 "wz-capi-pico:*:24b1f6a5 ext-body-rules" = ""
 "wz-capi-pico:*:24b1f6a5 face-send-places" = ""
-"wz-capi-pico:*:24b1f6a5 get-legs-by-face" = ""
 "wz-capi-pico:*:24b1f6a5 get-to-peer" = ""
 "wz-capi-pico:*:24b1f6a5 group-answer-resume" = ""
 "wz-capi-pico:*:24b1f6a5 group-join-retry" = ""
@@ -5058,7 +5080,6 @@
 "wz-capi-pico:--test-target=it:80ccec16 dial-address-reader" = ""
 "wz-capi-pico:--test-target=it:80ccec16 ext-body-rules" = ""
 "wz-capi-pico:--test-target=it:80ccec16 face-send-places" = ""
-"wz-capi-pico:--test-target=it:80ccec16 get-legs-by-face" = ""
 "wz-capi-pico:--test-target=it:80ccec16 get-options" = ""
 "wz-capi-pico:--test-target=it:80ccec16 get-to-peer" = ""
 "wz-capi-pico:--test-target=it:80ccec16 handshake-regions" = ""
@@ -7135,6 +7156,14 @@
 # without it.
 "wz-capi-pico:serde:::7a87c73a" = "wz-capi-pico|hook|serde::|"
 "wz-capi-pico:serde:::7a87c73a serialize-quota" = ""
+
+# The secure channels an open makes for links over the host's sockets, over a program's transport
+# (`app-transport`) with none of them, one riding both stacks (`link-settings`), and with
+# material that is judged all the same (`transport-link-tls`).
+"wz-capi-pico:session::host_channel_tests:::db50b2f0" = "wz-capi-pico|hook|session::host_channel_tests::|"
+"wz-capi-pico:session::host_channel_tests:::db50b2f0 app-transport" = ""
+"wz-capi-pico:session::host_channel_tests:::db50b2f0 link-settings" = ""
+"wz-capi-pico:session::host_channel_tests:::db50b2f0 transport-link-tls" = ""
 
 # The open reads a listen list of several addresses (`listen-set`): the session's
 # `MAX_LISTENS`, the listen key's own values, each address judged on its own.
@@ -9832,6 +9861,7 @@
 # `shared-key-ids`; the filter is the module path.
 "wz-session-core:lent_response:::eba6f4e1" = "wz-session-core|hook|lent_response::|"
 "wz-session-core:lent_response:::eba6f4e1 codec-response" = ""
+"wz-session-core:lent_response:::eba6f4e1 query-reply-err" = ""
 "wz-session-core:lent_response:::eba6f4e1 shared-key-ids" = ""
 
 # Decision D17: a sealed lifecycle command judged at both profiles' in-band entry points,
@@ -12190,8 +12220,9 @@
 # open, the entities the engine carries, the refusals of what it does not, a blocking wait inside its
 # callback, the four wz-only doors it carries, and the sessions it opens for a driver of the
 # program's (`program-driver`), turned by its own driver, those of the simulated world among them
-# (`app-transport`, `time-base`) and those of the `unstable` and `internal` surfaces. The filter is
-# the module, so a test added there is run.
+# (`app-transport`, `time-base`) and those of the `unstable` and `internal` surfaces, and the
+# resource snapshot a node's admin space answers. The filter is the module, so a test added there
+# is run.
 "zenoh:api::session::coop_engine:::72f83dc3" = "zenoh|hook|api::session::coop_engine::|"
 "zenoh:api::session::coop_engine:::72f83dc3 -default" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 admission-retry" = ""
@@ -12202,6 +12233,7 @@
 "zenoh:api::session::coop_engine:::72f83dc3 link-restriction" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 open-policies" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 program-driver" = ""
+"zenoh:api::session::coop_engine:::72f83dc3 resource-snapshot" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 shared-key-ids" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 targeted-query" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 time-base" = ""

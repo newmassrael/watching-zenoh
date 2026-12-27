@@ -164,6 +164,10 @@ pub enum Unsent {
     /// The link is a multicast group's, whose reading is not held: the host drops a datagram it has
     /// no room for, and nobody who sent it waits.
     GroupHeld,
+    /// The lower tester ended the link itself, as the run had asked.
+    AfterOwnEnd,
+    /// The link is a multicast group's, which no member ends.
+    GroupEnded,
 }
 
 /// How a connection ended.
@@ -274,6 +278,8 @@ impl fmt::Display for Unsent {
             Unsent::AfterFailure => f.write_str("a send on a link that failed"),
             Unsent::Refused(refused) => refused.fmt(f),
             Unsent::GroupHeld => f.write_str("a hold of the reading of a multicast group"),
+            Unsent::AfterOwnEnd => f.write_str("a send after the lower tester ended the link"),
+            Unsent::GroupEnded => f.write_str("an end of a multicast group"),
         }
     }
 }

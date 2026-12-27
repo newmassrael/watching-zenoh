@@ -263,6 +263,29 @@ when = "The LT sends a Push on a/b with an extension of the id 0x1 that is a byt
 then = "The UT indicates one sample on a/b, of the priority 5 and with no attachment."
 
 [[purpose]]
+id = "TP-EXT-8"
+asks = [
+    { of = "B-EXT-4", words = ["A receiver ... carries it."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b and indicated the sample of a first Push."
+when = "The LT sends a Push on a/b with an extension of an id the base does not define with M set, a byte sequence, and in the next Frame a Push on a/b without one."
+then = "The UT indicates no sample of the Push with the extension: that of the last Push, or none where the implementation ended the session."
+
+[[purpose]]
+id = "TP-EXT-9"
+asks = [
+    { of = "B-EXT-4", words = ["A receiver ... carries it."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY"]
+with = "A session is established, and the UT has declared a queryable on a/** and indicated the query of a Request on a/b."
+when = "The LT sends a Request on a/c with an extension of an id the base does not define with M set, a byte sequence, and in the next Frame a Request on a/d without one."
+then = "The UT indicates no query on a/c: that on a/d, or none where the implementation ended the session."
+
+[[purpose]]
 id = "TP-BATCH-1"
 asks = [
     { of = "B-BATCH-1", words = ["On a link ... little-endian."] },
@@ -430,6 +453,33 @@ configuration = "CF-ROUTER-TWO"
 primitives = ["SESSION-OPEN"]
 with = "The UT has opened a router session; lt2 has declared a queryable and a liveliness token on b/x, and lt1 has sent an Interest of mode current and future for the queryables and the tokens that match b/** and has read the declaration of both."
 when = "lt2 sends a Close of reason generic (0x00) with S set."
+then = "lt1 reads the undeclaration of that queryable and of that token, each by the id it was declared under."
+
+[[purpose]]
+id = "TP-CLOSE-8"
+asks = [
+    { of = "B-CLOSE-5", words = ["A session whose last link has ended is closed."] },
+    { of = "B-LEASE-1", words = ["A node ... closes it."] },
+    { of = "B-ROUTE-3", words = ["A router declares to a face the", ", queryables and tokens", "of its other faces ... an Interest the face sent", "and B-INT-3"] },
+    { of = "B-INT-3", words = ["After an Interest of mode future, or current and future ... without an interest id"] },
+]
+configuration = "CF-ROUTER-TWO"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt1 has sent an Interest of mode current and future for the queryables and the tokens that match b/**, and has read the declaration of the queryable and of the liveliness token on b/x that lt2 declared after it. lt2 stated a lease of 10 seconds."
+when = "lt2 sends nothing more."
+then = "The implementation ends the link of lt2 with no Close from it, and lt1 reads the undeclaration of that queryable and of that token, each by the id it was declared under."
+
+[[purpose]]
+id = "TP-CLOSE-9"
+asks = [
+    { of = "B-CLOSE-5", words = ["A session whose last link has ended is closed."] },
+    { of = "B-ROUTE-3", words = ["A router declares to a face the", ", queryables and tokens", "of its other faces ... an Interest the face sent", "and B-INT-3"] },
+    { of = "B-INT-3", words = ["After an Interest of mode future, or current and future ... without an interest id"] },
+]
+configuration = "CF-ROUTER-TWO"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt2 has declared a queryable and a liveliness token on b/x, and lt1 has sent an Interest of mode current and future for the queryables and the tokens that match b/** and has read the declaration of both."
+when = "The link of lt2 ends from its side, with no Close on it."
 then = "lt1 reads the undeclaration of that queryable and of that token, each by the id it was declared under."
 
 [[purpose]]

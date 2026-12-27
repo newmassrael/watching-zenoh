@@ -1,0 +1,16 @@
+title = "no TLS channel is made for a session none of whose links takes one"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.11"
+status = "branch"
+branch = "open-input-image-1228"
+change = "Id65e7aa98998c045f82748699ab8cee6d48594cb"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# Lines of a first open over the program's transport, about 23, read in a trace of an earlier tree
+# and not measured on this one; the images are not measured either.
+estimate = [-100, 300]
+deletes = [
+  "the host's TLS channel made and dropped by an open whose links all ride the program's transport",
+]
+after = ["SF2b"]

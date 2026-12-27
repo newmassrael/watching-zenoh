@@ -1,0 +1,15 @@
+title = "a reply's door and its send are one frame"
+design = "docs/size/steps/session2-stack.md"
+section = "9.36"
+status = "branch"
+branch = "s2k13-1228"
+change = "Ibd56f3955d2775dc086fc0c1c64c42dbae791f51"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+deletes = [
+    "the frame of Session::reply_query under a reply's door",
+    "the marks of the reply's message for the hold on its link's replies",
+]
+adds = []
+after = ["S2K-12"]

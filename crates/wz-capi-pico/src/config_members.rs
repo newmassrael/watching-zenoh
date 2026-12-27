@@ -1699,7 +1699,13 @@ mod tests {
             let member = ZEXT.iter().find(|member| member.name == name)?;
             Some(member.node)
         };
-        #[cfg(wz_document_rows)]
+        // The forms of the rows `zext` holds: `scouting/gossip` is a row of its own place.
+        #[cfg(any(
+            feature = "key-wire-forms",
+            feature = "entity-link-table",
+            feature = "session-groups",
+            feature = "config-e2e"
+        ))]
         let form = |name: &str| match node(name)? {
             Node::Leaf(Leaf::Rows(form)) => Some(form),
             _ => panic!("{name} is a member of zext not read into rows"),

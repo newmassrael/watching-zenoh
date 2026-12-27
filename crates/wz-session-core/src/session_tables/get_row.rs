@@ -403,9 +403,9 @@ impl<Key: KeyBacking, Cb, L> GetRow<Key, Cb, L> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::get_legs::FinalCount;
+    use crate::get_legs::OwedLegs;
 
-    type Row = GetRow<heapless::String<16>, u32, FinalCount>;
+    type Row = GetRow<heapless::String<16>, u32, OwedLegs<1, 0>>;
 
     fn row(gate: Option<&str>) -> Row {
         let gate = gate.map(|text| {
@@ -416,7 +416,7 @@ mod tests {
         GetRow::new(
             gate,
             ConsolidationMode::Latest,
-            FinalCount::default(),
+            OwedLegs::default(),
             100,
             DeadlineTold::Silent,
             true,

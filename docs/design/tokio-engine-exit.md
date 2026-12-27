@@ -1621,7 +1621,13 @@ open-debt register until then.
 | the report of a loop that stands in one step | `crates/wz-runtime-tokio/src/liveness.rs` | `debt-coop-engine-reports-no-stalled-loop` |
 | a change of the access rules and the downsampling while a router runs | `config-mutate-runtime`, a write under the node's `config/` space | `debt-coop-engine-changes-no-rule-while-it-runs` |
 
-A sixth went with no run that asked for it, and the answer above does not name it: a change of the users
+The resource snapshot of a node is not among the four left behind, so it moved (`resource-snapshot`):
+the cooperative engine's admin space answers it at `zext/@/<zid>/snapshot`
+(`crates/wz-capi-coop/src/admin_space/snapshot.rs` @ `pub(super) struct NodeSnapshot`), under the
+space's read permission. A get that finds the period passed takes the snapshot, where a task took it
+on the tokio engine.
+
+One went with no run that asked for it, and the answer above does not name it: a change of the users
 a node admits by name and password while it runs. The tokio engine kept one table for all of a node's
 sessions, and a handshake read it as it stood then (`extauth_usrpwd_store.rs`, deleted); no
 configuration key and no command reached it. The cooperative engine holds its table by value from the
