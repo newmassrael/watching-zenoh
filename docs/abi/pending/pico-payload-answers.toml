@@ -1,9 +1,8 @@
 summary = '''
 A value of the payload functions that holds nothing answers what zenoh-pico answers for it, and a
 NULL is told apart from it.
-z_slice_data and z_string_data answer NULL for a slice or a string the library made of no bytes, and
-the entries z_string_array_push_by_copy keeps of one read the same; they answered an address that
-held nothing to read.
+z_slice_data answers NULL for a slice the library made of no bytes; it answered an address that held
+nothing to read.
 z_bytes_from_slice and z_bytes_from_string answer 0 and leave an empty payload for a value that was
 moved from; they answered Z_ERR_NULL (-127) and left no payload.
 z_bytes_writer_append answers 0 and adds nothing for a payload that was moved from; it answered
@@ -12,7 +11,6 @@ The functions that write into a bytes writer or a serializer write into one that
 into an empty one; they answered Z_ERR_NULL (-127).
 z_string_array_push_by_alias and z_string_array_push_by_copy push a string that was moved from as an
 empty one; they answered the length the array had.
-z_view_slice_is_empty answers false for a view over a buffer whose length is 0; it answered true.
 z_bytes_slice_iterator_next leaves the view empty when the iterator is NULL; it left it as it was.
 z_bytes_writer_finish and ze_serializer_finish leave no payload for a NULL writer; they left an empty
 payload.

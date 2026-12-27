@@ -689,8 +689,9 @@ mod tests {
     }
 
     /// An entry's bytes lie in its own block, right after its view: one place for both, so a push
-    /// takes one block of the pools and not two; an entry of no bytes starts nowhere. Turned red by
-    /// bytes copied into a block apart from the view's.
+    /// takes one block of the pools and not two; an entry of no bytes is a C string all the same.
+    /// Turned red by bytes copied into a block apart from the view's, or by an entry of none that
+    /// starts past its block's end.
     #[test]
     fn an_entrys_bytes_lie_right_after_its_view() {
         for bytes in [&b"tcp/10.0.0.1:7447"[..], b"x"] {
@@ -706,6 +707,8 @@ mod tests {
         // SAFETY: as above.
         let view = unsafe { entry_view(&empty) };
         assert_eq!(view._start, ByteBuf::EMPTY_START.as_ptr().cast_const());
+        // SAFETY: the library's terminator.
+        assert_eq!(unsafe { *view._start }, 0);
     }
 
     /// The owned string array is stack-allocated by a C program, so its size is
@@ -1127,11 +1130,11 @@ mod tests {
         }
     }
 
-    /// A null string and one the library made of no bytes are pushed as strings of no bytes that start
-    /// nowhere, as zenoh-pico pushes them, whichever door pushes; bytes counted at no start are pushed
-    /// by neither. Turned red by a null view refused, or by an entry's own place shown for its start.
+    /// A null string and one the library made of no bytes are pushed as strings of no bytes, as
+    /// zenoh-pico pushes them, each a C string, whichever door pushes; bytes counted at no start are
+    /// pushed by neither. Turned red by a null view refused, or by an entry with no terminator.
     #[test]
-    fn a_string_of_no_bytes_is_pushed_and_starts_nowhere() {
+    fn a_string_of_no_bytes_is_pushed_as_an_empty_c_string() {
         // SAFETY: each value is this frame's own, let go of once.
         unsafe {
             let null = crate::abi::z_owned_string_t::null_value();
@@ -1151,7 +1154,7 @@ mod tests {
                 for at in 0..2 {
                     let entry = z_string_array_get(loaned.cast_const(), at);
                     assert_eq!(crate::bytes::z_string_len(entry), 0);
-                    assert!(crate::bytes::z_string_data(entry).is_null());
+                    assert_eq!(*crate::bytes::z_string_data(entry), 0);
                 }
                 z_string_array_drop(z_string_array_move(&mut arr));
             }

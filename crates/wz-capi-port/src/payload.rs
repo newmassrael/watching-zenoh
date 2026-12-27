@@ -766,9 +766,9 @@ impl<M: PayloadMemory> Default for ByteBuf<M> {
     }
 }
 
-/// Where the bytes of `block` start, dangling for an alias of none.
+/// Where the bytes of `block` start, the empty payload's start for an alias of none.
 fn block_start<M: PayloadMemory>(block: &Block<M>) -> NonNull<u8> {
-    NonNull::new(block.span().0.cast_mut()).unwrap_or(NonNull::dangling())
+    NonNull::new(block.span().0.cast_mut()).unwrap_or(ByteBuf::<M>::EMPTY_START)
 }
 
 impl<M: PayloadMemory> ByteBuf<M> {
@@ -788,9 +788,10 @@ impl<M: PayloadMemory> ByteBuf<M> {
         unsafe { core::ptr::addr_of_mut!((*at).block) }
     }
 
-    /// Where a payload of no bytes that no caller's buffer holds starts, a string's among them: no
-    /// place, so a door that shows a program the start tells it from a buffer's.
-    pub const EMPTY_START: NonNull<u8> = NonNull::dangling();
+    /// Where a payload of no bytes that no caller's buffer holds starts: a terminator of the
+    /// library's, so a string of no bytes is a C string with no block of its own, and one address,
+    /// so a door that shows a program a start tells it from a buffer's.
+    pub const EMPTY_START: NonNull<u8> = NonNull::from_ref(&EMPTY_C_STRING).cast::<u8>();
 
     /// An empty payload, of no piece, which holds no block.
     pub const fn new() -> Self {
@@ -1524,6 +1525,9 @@ impl<M: PayloadMemory> core::ops::Deref for Joined<'_, M> {
     }
 }
 
+/// What [`ByteBuf::EMPTY_START`] names.
+static EMPTY_C_STRING: [u8; 1] = [0];
+
 impl<M: PayloadMemory> ByteBuf<M> {
     /// The payload an owned slice or string keeps of `self`: one piece over a block of its own
     /// from its start, as zenoh-pico's slice holds its own allocation, so its size is its whole
@@ -1540,7 +1544,7 @@ impl<M: PayloadMemory> ByteBuf<M> {
 
     /// A string of the bytes of `parts` in order, in a block of its own followed by the NUL a C
     /// caller treating `z_string_data` as a C string relies on, which the payload does not count;
-    /// an empty one is the empty payload.
+    /// an empty one is the empty payload, which starts at a terminator.
     pub fn text_of(parts: &[&[u8]]) -> Result<Self, NoRoom> {
         let len = parts
             .iter()

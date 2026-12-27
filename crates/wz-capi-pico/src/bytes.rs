@@ -1035,15 +1035,15 @@ pub unsafe extern "C" fn z_bytes_to_string(
 
 // --- slice accessors ------------------------------------------------------
 
-/// Where the run of a loaned slice, or of a string, which lies as one, starts as a program reads it:
-/// null for a run the library made of no bytes, as zenoh-pico's is null
+/// Where the run of a loaned slice starts as a program reads it: null for a run the library made of
+/// no bytes, as zenoh-pico's is null
 /// (`vendor/zenoh-pico/include/zenoh-pico/collections/slice.h` @
 /// `static inline _z_slice_t _z_slice_null(void) { return (_z_slice_t){0}; }`), which a program may
 /// ask for an empty value by. Such a run starts at [`ByteBuf::EMPTY_START`], so that its value is not
 /// the null one. A run of no bytes in the program's own buffer starts where the program said.
 ///
 /// # Safety
-/// `run` is null or a live loaned slice or string.
+/// `run` is null or a live loaned slice.
 unsafe fn run_start(run: *const z_loaned_slice_t) -> *const u8 {
     match run.as_ref() {
         Some(run) if run._start != ByteBuf::EMPTY_START.as_ptr().cast_const() => run._start,
@@ -1118,11 +1118,19 @@ pub unsafe extern "C" fn z_string_drop(obj: *mut z_moved_string_t) {
     crate::abi::obj_drop(obj.cast(), <z_owned_string_t>::facts());
 }
 
-/// Pointer to a string's (NUL-terminated) bytes (pico `z_string_data`), null for one the library
-/// made of none.
+/// Pointer to a string's (NUL-terminated) bytes (pico `z_string_data`). A string the library made of
+/// no bytes is an empty C string, where zenoh-pico's starts nowhere, though its header promises a
+/// place (`vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @
+/// `Pointer to the string data.`): a program that reads it to its terminator reads one.
 #[no_mangle]
 pub unsafe extern "C" fn z_string_data(string: *const z_loaned_string_t) -> *const c_char {
-    guard_val(|| run_start(string.cast()).cast())
+    guard_val(|| {
+        if string.is_null() {
+            core::ptr::null()
+        } else {
+            (*string)._start.cast::<c_char>()
+        }
+    })
 }
 
 /// Logical length of a string, excluding the NUL terminator (pico
@@ -1206,13 +1214,14 @@ pub unsafe extern "C" fn z_view_slice_empty(slice: *mut z_view_slice_t) {
     };
 }
 
-/// `true` iff the view slice views nothing (pico `z_view_slice_is_empty`): one made over a buffer
-/// views it whatever the length it was given, as zenoh-pico asks a slice for its start alone
+/// `true` iff the view slice views no bytes (pico `z_view_slice_is_empty`), as `z_slice_is_empty`
+/// answers of the slice it lends. zenoh-pico asks this one view for its start alone
 /// (`vendor/zenoh-pico/include/zenoh-pico/collections/slice.h` @
-/// `static inline bool _z_slice_check(const _z_slice_t *slice) { return slice->start != NULL; }`).
+/// `static inline bool _z_slice_check(const _z_slice_t *slice) { return slice->start != NULL; }`), so
+/// there a view of no bytes over a buffer is not empty and the slice it lends is.
 #[no_mangle]
 pub unsafe extern "C" fn z_view_slice_is_empty(slice: *const z_view_slice_t) -> bool {
-    guard_val(|| slice.is_null() || (*slice)._start.is_null())
+    guard_val(|| slice.is_null() || (*slice)._len == 0)
 }
 
 /// Borrow a view slice immutably (pico `z_view_slice_loan`). A pointer
@@ -1502,7 +1511,7 @@ pub unsafe extern "C" fn z_bytes_get_contiguous_view(
         };
         // A payload of no bytes is one of no slice, whose view zenoh-pico empties to start nowhere
         // (`vendor/zenoh-pico/src/api/api.c` @ `z_view_slice_empty(view);`), where an empty
-        // slice of this crate's starts at a dangling address.
+        // slice of this crate's starts at a place of the library's.
         let start = if bytes.is_empty() {
             core::ptr::null()
         } else {
@@ -2069,7 +2078,7 @@ pub(crate) mod block_tests {
 
     /// An empty payload's contiguous view starts at null, as zenoh-pico empties the view of a
     /// payload of no slice, for a payload made empty and for a null one; the CONTROL, a payload of
-    /// one piece, is viewed where it lies. Turned red by the view handed the empty slice's dangling
+    /// one piece, is viewed where it lies. Turned red by the view handed the empty slice's own
     /// start (`bytes.as_ptr()` of no bytes).
     #[cfg(feature = "unstable-api")]
     #[test]
@@ -2233,8 +2242,9 @@ pub(crate) mod block_tests {
     }
 
     /// A string made of a chain holds the chain's bytes in one piece of a block of its own and a
-    /// NUL after them. Turned red by a string that keeps the chain's table, or whose room counts no
-    /// terminator (`copy_range` writing none where `terminated`).
+    /// NUL after them, and an empty payload's string is a C string of no bytes. Turned red by a
+    /// string that keeps the chain's table, or whose room counts no terminator (`copy_range`
+    /// writing none where `terminated`).
     #[test]
     fn a_string_of_a_chain_is_its_bytes_and_a_nul() {
         let mut chain = ChainWriter::of(ByteBuf::copy_of(b"ab").expect("room"));
@@ -2244,15 +2254,20 @@ pub(crate) mod block_tests {
         // SAFETY: values this test owns, each dropped once; the string's data is read while it
         // lives, its length and the terminator after it.
         unsafe {
-            let mut owned = z_owned_bytes_t::null_value();
-            assert_eq!(store_bytes(&mut owned, Ok(chain.finish())), Z_OK);
-            let mut string = z_owned_string_t::null_value();
-            assert_eq!(z_bytes_to_string(z_bytes_loan(&owned), &mut string), Z_OK);
-            let data = z_string_data(z_string_loan(&string)).cast::<u8>();
-            let len = z_string_len(z_string_loan(&string));
-            assert_eq!(core::slice::from_raw_parts(data, len + 1), b"abcd\0");
-            z_string_drop(z_string_move(&mut string));
-            z_bytes_drop(z_bytes_move(&mut owned));
+            for (buf, text) in [
+                (chain.finish(), &b"abcd\0"[..]),
+                (ByteBuf::new(), &b"\0"[..]),
+            ] {
+                let mut owned = z_owned_bytes_t::null_value();
+                assert_eq!(store_bytes(&mut owned, Ok(buf)), Z_OK);
+                let mut string = z_owned_string_t::null_value();
+                assert_eq!(z_bytes_to_string(z_bytes_loan(&owned), &mut string), Z_OK);
+                let data = z_string_data(z_string_loan(&string)).cast::<u8>();
+                let len = z_string_len(z_string_loan(&string));
+                assert_eq!(core::slice::from_raw_parts(data, len + 1), text);
+                z_string_drop(z_string_move(&mut string));
+                z_bytes_drop(z_bytes_move(&mut owned));
+            }
         }
     }
 
@@ -2554,11 +2569,11 @@ pub(crate) mod block_tests {
             let empty_view = z_slice_loan(&empty_slice);
             assert_eq!(
                 ((*empty_view)._start, (*empty_view)._len),
-                (NonNull::<u8>::dangling().as_ptr().cast_const(), 0)
+                (ByteBuf::EMPTY_START.as_ptr().cast_const(), 0)
             );
             let mut empty_string = z_owned_string_t::null_value();
             z_string_empty(&mut empty_string);
-            assert_eq!(z_string_len(z_string_loan(&empty_string)), 0);
+            assert_eq!(*(*z_string_loan(&empty_string))._start, 0);
 
             let mut null_view = z_loaned_string_t {
                 _start: core::ptr::null(),
@@ -3064,12 +3079,13 @@ mod slice_from_tests {
     }
 
     /// A string that takes an empty text describes the caller's text itself, so its data is still
-    /// a C string, and owes its deleter once, when dropped; a slice, a string and a copy the library
-    /// made of no bytes start nowhere, as zenoh-pico's do, and are values all the same. Turned red by
-    /// the taken string's empty run losing its block (a view of no text, its deleter run at the call),
-    /// or by the library's own start shown to a program (`run_start`).
+    /// a C string, and owes its deleter once, when dropped; a string the library made of no bytes is
+    /// a C string too, and a slice it made of none starts nowhere, as zenoh-pico's does, and is a
+    /// value all the same. Turned red by the taken string's empty run losing its block (a view of no
+    /// text, its deleter run at the call), by a made string that starts nowhere, or by the library's
+    /// own start shown for a slice (`run_start`).
     #[test]
-    fn an_empty_taken_string_reads_the_callers_text_and_a_made_empty_one_no_place() {
+    fn an_empty_string_reads_as_a_c_string_and_an_empty_slice_starts_nowhere() {
         // SAFETY: as above; the text outlives the string that describes it.
         unsafe {
             let runs = AtomicUsize::new(0);
@@ -3103,30 +3119,32 @@ mod slice_from_tests {
             let empty = z_owned_bytes_t::null_value();
             z_string_empty(&mut string);
             assert_eq!(z_string_copy_from_str(&mut copied, c"".as_ptr()), Z_OK);
-            for made in [&mut string, &mut copied] {
-                assert!(z_string_data(z_string_loan(made)).is_null());
+            let mut read = z_owned_string_t::null_value();
+            assert_eq!(z_bytes_to_string(z_bytes_loan(&empty), &mut read), Z_OK);
+            for made in [&mut string, &mut copied, &mut read] {
+                let loaned = z_string_loan(made);
+                assert_eq!(*z_string_data(loaned), 0, "a C string of no bytes");
+                assert!(z_slice_data(z_string_as_slice(loaned)).is_null());
                 assert!(z_internal_string_check(made));
                 z_string_drop(z_string_move(made));
             }
-            assert_eq!(z_bytes_to_string(z_bytes_loan(&empty), &mut string), Z_OK);
-            assert!(z_string_data(z_string_loan(&string)).is_null());
-            z_string_drop(z_string_move(&mut string));
         }
     }
 
-    /// A view over a buffer views it though it was given no length, and one that starts nowhere is
-    /// empty, as zenoh-pico asks a slice for its start alone; an iterator that is no iterator leaves
-    /// the view it was handed empty. Turned red by a view asked for its length, or by the refused
-    /// view left as it was.
+    /// A view of no bytes is empty though it was made over a buffer, as the slice it lends is; an
+    /// iterator that is no iterator leaves the view it was handed empty. Turned red by a view asked
+    /// for its start alone, or by the refused view left as it was.
     #[test]
-    fn a_view_is_empty_where_it_starts_nowhere() {
+    fn a_view_of_no_bytes_is_empty() {
         // SAFETY: each view is this frame's own.
         unsafe {
             let mut view: z_view_slice_t = core::mem::zeroed();
             assert!(z_view_slice_is_empty(&view));
             assert_eq!(z_view_slice_from_buf(&mut view, b"abc".as_ptr(), 0), Z_OK);
+            assert!(z_view_slice_is_empty(&view));
+            assert!(z_slice_is_empty(z_view_slice_loan(&view)));
+            assert_eq!(z_view_slice_from_buf(&mut view, b"abc".as_ptr(), 3), Z_OK);
             assert!(!z_view_slice_is_empty(&view));
-            assert_eq!(z_slice_len(z_view_slice_loan(&view)), 0);
             assert!(!z_bytes_slice_iterator_next(
                 core::ptr::null_mut(),
                 &mut view
