@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A reading of what the session's links counted waits for a face another thread sends on, with nothing of the session held
+'''
+changes = '''
+- The sum of the links' counts and the registry behind the admin space's metrics read each link by a try of its face's send place, under the session's lock. The faces of a session's router take that place with nothing of the session held, so a build with debug assertions stopped on the try, and one without left the link out of the sum and answered the registry with the counts of the reading before.
+- Both read the links through one walk that waits for each place with nothing of the session held, the walk an order to close a session already makes. The registry names the transport each place holds before the wait and takes a count in only while the place still holds that one, so what a lost link counted is never credited to the next.
+- The tests of the registry by the faces' places have a leg of their own.
+'''
+verification = '''
+- A search of the thread schedules (every schedule of one preemption, then a drawn sample) runs each reading beside a thread that takes the session's lock under a face's place: both readings end, and equal the reading made with no other thread. The same two threads with the wait made under the session's lock are found to deadlock.
+- 13 tests pass in the form with the router, the counters, the admin space and the model checker, and the test of a session's counts in its own.
+- Clippy passes on the crate in its default form, with every feature, and with the counters alone. The static gates and the landing preflight pass on the tip.
+- No shipped image builds the counters.
+'''
+carry = '''
+- None.
+'''
