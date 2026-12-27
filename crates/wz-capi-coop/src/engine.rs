@@ -27418,10 +27418,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // does (`Session::close_row`). The peers of the links are read to their ends there too, by
         // the thread that holds the rows' read slots, which this close waits for as long as it
         // would have read them itself.
+        // A send of another thread that holds a face's place writes the Close it was left as it lets
+        // go, or the walk writes it once it has the place, which it waits for as zenoh-pico's close
+        // waits for the lock its sends hold: the program is answered with the Close handed to the
+        // link. A close from inside a call waits for none, which may be its own thread's.
+        #[cfg(feature = "threads")]
+        let wait = if waits {
+            self.holders_wait()
+        } else {
+            direct::HoldersWait::NONE
+        };
+        #[cfg(not(feature = "threads"))]
+        let wait = direct::HoldersWait::NONE;
         #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
-        self.let_go_link();
+        self.let_go_link(wait);
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        self.let_go_link_by(_read_us);
+        self.let_go_link_by(_read_us, wait);
         // A driver of an executor that reads the session still lets go of the rows this close left,
         // turn by turn (`driven`).
         #[cfg(feature = "driven-reader")]
@@ -27501,7 +27513,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         while self.closed.closes(Ordering::Acquire) {
             sleep_us(direct::READER_LOOK_US);
         }
-        self.let_go_link();
+        self.let_go_link(self.holders_wait());
     }
 
     /// The session's close where it owes the program nothing it asked for
@@ -29940,7 +29952,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // holds handles of the state's cells: it goes first (`direct`).
         #[cfg(feature = "group")]
         self.let_groups_go();
-        let _ = self.let_go_links();
+        let _ = self.let_go_links(direct::HoldersWait::NONE);
         // No port reaches the session by the waker its wake was given (`Session::owners_waker`)
         // once the session's fields go.
         #[cfg(all(wz_owners, feature = "quic"))]
