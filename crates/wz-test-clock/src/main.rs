@@ -17,6 +17,9 @@
 //! What it leaves to the host: the kernel's own timers of a socket, whose retransmission it waits
 //! for, and everything outside the program. A program that waits for what another one, not on this
 //! clock, does is told that its time is over at once.
+#[cfg(test)]
+use wz_test_panics as _;
+
 #[cfg(target_os = "linux")]
 mod keeper;
 #[cfg(target_os = "linux")]

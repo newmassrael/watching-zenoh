@@ -52,8 +52,11 @@ const RETIRED: u32 = 0x8000_0000;
 /// Set in a latch, before its row is retired, by an undeclaration that waits for the calls of it
 /// that run ([`CallLatch::join`]): the last of them leaves the row to that undeclaration.
 const JOINED: u32 = 0x4000_0000;
-/// The count of calls running, below [`JOINED`].
-const CALLS: u32 = !(RETIRED | JOINED);
+/// Set in a latch, while a call of its row runs, by one that finds the row owed a call it may not
+/// begin beside that one ([`CallLatch::leave`]): the call that runs answers it as it ends.
+const AGAIN: u32 = 0x2000_0000;
+/// The count of calls running, below [`AGAIN`].
+const CALLS: u32 = !(RETIRED | JOINED | AGAIN);
 
 /// How the end of a call left its row ([`CallLatch::finish`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +69,9 @@ pub enum Finish {
     /// The last call of a row an undeclaration waits for ([`CallLatch::join`]): the caller wakes
     /// it, and the row is that undeclaration's to let go of, so the caller reads the row no more.
     Joined,
+    /// The call of a standing row found owed another while it ran ([`CallLatch::leave`]): the
+    /// caller looks for what the row is owed.
+    Again,
 }
 
 /// The word a latch counts in, read and changed as one step.
@@ -159,9 +165,15 @@ impl<W: Word> Counter<W> {
     }
 
     fn finish(&self) -> Finish {
-        match self.0.update(|now| Some(now.wrapping_sub(1))) {
-            Ok(before) if before == RETIRED | 1 => Finish::Last,
-            Ok(before) if before == RETIRED | JOINED | 1 => Finish::Joined,
+        let (Ok(before) | Err(before)) = self.0.update(|now| Some(now.wrapping_sub(1) & !AGAIN));
+        // One test for the end of nearly every call.
+        if before & (RETIRED | AGAIN) == 0 {
+            return Finish::Running;
+        }
+        match before & !AGAIN {
+            last if last == RETIRED | 1 => Finish::Last,
+            last if last == RETIRED | JOINED | 1 => Finish::Joined,
+            _ if before & AGAIN != 0 => Finish::Again,
             _ => Finish::Running,
         }
     }
@@ -176,6 +188,12 @@ impl<W: Word> Counter<W> {
 
     fn running(&self) -> bool {
         self.0.load() & CALLS != 0
+    }
+
+    fn leave(&self) -> bool {
+        self.0
+            .update(|now| (now & CALLS != 0).then_some(now | AGAIN))
+            .is_ok()
     }
 
     fn retire(&self) -> bool {
@@ -253,6 +271,15 @@ impl CallLatch {
     #[inline]
     pub fn running(&self) -> bool {
         self.0.running()
+    }
+
+    /// Leave what the row is owed to the call of it that runs, whose end answers
+    /// [`Finish::Again`]: whether one runs. Told in the one step that reads the call running, so
+    /// an owed call is left to one that ends after, or is the caller's to begin. Called with the
+    /// tables held.
+    #[inline]
+    pub fn leave(&self) -> bool {
+        self.0.leave()
     }
 
     /// Retire the row: no call begins from here. `true` when no call runs, so the row may be let
@@ -350,6 +377,10 @@ pub trait RowLatch: Default {
 
     /// Whether a call of the row runs.
     fn running(&self) -> bool;
+
+    /// Leave what the row is owed to the call of it that runs ([`CallLatch::leave`]): whether one
+    /// runs.
+    fn leave(&self) -> bool;
 }
 
 impl RowLatch for CallLatch {
@@ -391,6 +422,11 @@ impl RowLatch for CallLatch {
     fn running(&self) -> bool {
         CallLatch::running(self)
     }
+
+    #[inline]
+    fn leave(&self) -> bool {
+        CallLatch::leave(self)
+    }
 }
 
 impl RowLatch for LocalLatch {
@@ -430,6 +466,11 @@ impl RowLatch for LocalLatch {
     #[inline]
     fn running(&self) -> bool {
         self.0.running()
+    }
+
+    #[inline]
+    fn leave(&self) -> bool {
+        self.0.leave()
     }
 }
 
@@ -475,6 +516,11 @@ impl RowLatch for NoCalls {
 
     #[inline]
     fn running(&self) -> bool {
+        false
+    }
+
+    #[inline]
+    fn leave(&self) -> bool {
         false
     }
 }
@@ -995,12 +1041,18 @@ impl<Cb: RowCallback, Lt: RowLatch> Latched<Cb, Lt> {
         self.latch.join()
     }
 
-    /// Whether a call of the row runs now, read with the tables held: what a kind whose calls are
-    /// never to overlap reads before it begins one (a matching listener's, told each status in
-    /// turn).
+    /// Whether a call of the row runs now, read with the tables held.
     #[inline]
     pub fn running(&self) -> bool {
         self.latch.running()
+    }
+
+    /// Leave what the row is owed to the call of it that runs, with the tables held
+    /// ([`CallLatch::leave`]): whether one runs. What a kind whose calls are never to overlap asks
+    /// before it begins one (a matching listener's, told each status in turn).
+    #[inline]
+    pub fn leave(&self) -> bool {
+        self.latch.leave()
     }
 
     /// Whether the row is retired, calls of it still running or not: what a call begun before the
@@ -1648,6 +1700,47 @@ mod tests {
     #[test]
     fn the_held_latch_leaves_a_joined_row_to_its_joiner() {
         a_joined_rows_last_call_leaves_it_to_its_joiner::<HeldWord>();
+    }
+
+    /// A call owed while one runs is left to that one, whose end alone answers it, once; one owed
+    /// with none running is the asker's to begin. A row retired meanwhile ends as one left nothing.
+    /// Turned red by a word left after its call ended, by an end that reads it as a call, or by a
+    /// retired row's last call that answers it.
+    fn a_call_owed_while_one_runs_is_answered_by_its_end<W: Word + Default>() {
+        let row = Counter::<W>::default();
+        assert!(!row.leave(), "none runs: the asker's to begin");
+        assert!(row.begin());
+        assert_eq!(row.finish(), Finish::Running, "CONTROL: left nothing");
+        assert!(row.begin());
+        assert!(row.leave() && row.leave(), "one runs");
+        assert!(row.running() && !row.retired());
+        assert_eq!(row.finish(), Finish::Again);
+        assert!(!row.running() && !row.leave());
+        assert!(row.begin());
+        assert_eq!(row.finish(), Finish::Running, "answered once");
+        for (join, end) in [(false, Finish::Last), (true, Finish::Joined)] {
+            let gone = Counter::<W>::default();
+            assert!(gone.begin() && gone.leave());
+            if join {
+                gone.join();
+            }
+            assert!(!gone.retire(), "its call runs");
+            assert_eq!(gone.finish(), end);
+            assert!(gone.retired() && !gone.running());
+        }
+    }
+
+    #[cfg(target_has_atomic = "32")]
+    #[test]
+    fn the_atomic_latch_answers_a_call_owed_while_one_runs() {
+        a_call_owed_while_one_runs_is_answered_by_its_end::<AtomicWord>();
+    }
+
+    #[test]
+    fn the_held_and_the_local_latch_answer_a_call_owed_while_one_runs() {
+        a_call_owed_while_one_runs_is_answered_by_its_end::<HeldWord>();
+        a_call_owed_while_one_runs_is_answered_by_its_end::<LocalWord>();
+        assert!(!RowLatch::leave(&NoCalls), "no call runs on it");
     }
 
     /// Only the latch of threads is joined: one thread's undeclaration never waits for a call, its
