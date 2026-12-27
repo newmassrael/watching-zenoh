@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+TP-CLOSE-7 asks that the queryable and the liveliness token of a session end with it at the other faces of a router. Its lower tester closes the session with a Close that has S set, where TP-CLOSE-6 closes the last link alone, so the suite now judges both ways a session ends.
+It fails both of wz's routers. FaceRouter::deregister tells the faces that asked of the token alone: the Interest's sender reads the token's undeclaration and none of the queryable, whose table entry is gone. zenoh and zenoh-c take back both. TP-CLOSE-6 found the same of subscribers, and one fix is for all three kinds.
+'''
+changes = '''
+- Added: TP-CLOSE-7 with its purpose, component, configuration and expected verdicts, and two records of live runs: zenoh-c, which passes, and wz-zenoh-c, which fails.
+- Added: the faults LeavesQueryable and LeavesToken of the made implementation, each of which takes back one kind less.
+- Changed: the made router keeps every Interest with the kinds it asked for, and tells of subscribers, queryables and tokens that come or go after it; it told of subscribers alone.
+'''
+verification = '''
+- Live, on six libraries: 653 records. TP-CLOSE-7 passed on zenoh and zenoh-c and failed on wz-zenoh and wz-zenoh-c, which the table then said was a pass; no other verdict differed from it. The table was corrected after, and the live run was not made again.
+- The tests of wz-conformance-suite, 168 passed; the interpreter's of wz-conformance-run, 81 passed; the replay of the records, 4 passed. Clippy of both crates found nothing.
+- The eighteen static gates and the preflight of the tip: no finding.
+'''
+carry = '''
+- FaceRouter::deregister retracts no queryable of a face that left, as it retracts no subscriber. The fix turns TP-CLOSE-6 and TP-CLOSE-7 to a pass on wz-zenoh and wz-zenoh-c, with new records of the latter, in the same item.
+'''
