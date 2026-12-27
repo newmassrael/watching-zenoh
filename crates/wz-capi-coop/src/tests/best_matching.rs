@@ -181,7 +181,6 @@ fn a_query_with_no_target_asks_the_one_peer_that_covers_its_key() {
 /// (`zenoh/src/net/routing/dispatcher/queries.rs` @ `fn finalize_pending_queries(`). The CONTROL
 /// is the same query asked again, which the peer left answers. Turned red by a lost leg asked of
 /// another face.
-#[cfg(feature = "get-legs-by-face")]
 #[test]
 fn a_query_whose_chosen_peer_goes_ends_with_it() {
     each_seed(|seed| {
@@ -204,6 +203,36 @@ fn a_query_whose_chosen_peer_goes_ends_with_it() {
         assert_eq!(issued, Ok(1), "CONTROL: the peer left");
         sim.turns_until("the get to end", || leg.lock().unwrap().ended);
         assert_eq!(counts(&asked), [0, 1], "CONTROL");
+    });
+}
+
+/// A get asked of two peers, one of which leaves with the query unanswered, ends once the other
+/// answered it, the clock standing still, and hands out the reply its consolidation held: what the
+/// lost face owed goes with it, whichever of the loss and the answer the session reads first. The
+/// CONTROL is both peers asked. Turned red by a loss that leaves the lost face's Final owed, which
+/// keeps the reply the session holds until the get's deadline.
+#[test]
+fn a_get_hands_out_the_reply_it_holds_when_the_other_peer_it_asked_leaves() {
+    use wz_session_core::query_mode::ConsolidationMode;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, [leaving, stays]) = listener_of::<2>(&sim, |_| {});
+        let asked = [
+            responder(leaving.holder(), COVERS, false),
+            responder(stays.holder(), COVERS, false),
+        ];
+        sim.turns_to_rest();
+        let opts = remote_get().with_consolidation(ConsolidationMode::Latest);
+        let (issued, leg) = ask(&listener, ASKED, &opts, None);
+        assert_eq!(issued, Ok(2), "CONTROL: both peers are asked");
+        wz_capi_port::SessionDrive::close(&**leaving.holder());
+        sim.turns_until("the get to end", || leg.lock().unwrap().ended);
+        assert_eq!(counts(&asked), [0, 1], "seed {seed:#x}: one peer answered");
+        assert_eq!(
+            leg.lock().unwrap().replies.len(),
+            1,
+            "seed {seed:#x}: its reply is handed out"
+        );
     });
 }
 

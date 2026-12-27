@@ -1789,6 +1789,20 @@ pub(crate) fn sleeps_in_the_world(us: u64) -> bool {
     spends
 }
 
+/// A send's sleep of `us` on what no wait of the stack names (`LinkRooms::sleep_until_rung`), on this
+/// thread's world: a wait on no entry, which turns the world as any wait does, and spends its bound
+/// of the clock, as no other thread of the world is there to ring it. `false`, nothing done, on a
+/// thread of no world, whose sleep is the lock's own.
+#[cfg(wz_behind_waiters)]
+pub(crate) fn passes_in_the_world(us: u64) -> bool {
+    let live = WORLD.with(|world| world.live.get());
+    if live && !sleeps_in_the_world(us) {
+        SimWaits::default().wait(&[], us);
+        WORLD.with(World::net).spend_us(us);
+    }
+    live
+}
+
 /// Turn this thread's world once, as `Sim::turn` does, where no borrow of the simulation reaches:
 /// inside what a test set beside a wait (`Sim::beside_withheld_room`), which outlives the test's.
 pub(super) fn turn_beside() {
