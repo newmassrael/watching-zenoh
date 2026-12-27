@@ -1,0 +1,13 @@
+title = "a retraction reads nothing of what a declaration answered"
+design = "docs/size/steps/decl-receive.md"
+section = "41"
+status = "branch"
+branch = "drx-told-place-1227"
+change = "I288294e0de864c0bddcdf312265238b62f91dab9"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-36"]
+# A step for instructions and lines.
+estimate = [-512, 128]
+deletes = ["the facts of a declaration's answer in the walk of an operation's rows"]
