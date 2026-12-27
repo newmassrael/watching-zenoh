@@ -4871,6 +4871,9 @@ layer_c0_test_discipline() {
     # The selftest judges fixture merges (one that drops, one that is clean, one that resolves a
     # true conflict), and the history's own where the clone holds it.
     _runci_leg merge_keeps_parents_gate.selftest -- python3 scripts/lib/merge_keeps_parents_gate.py --selftest
+    # A commit made on main does not write main's older text back. A landing is asked it of its own
+    # commits (land_preflight.py, gate `stale`), and the commit hook of the one being made.
+    _runci_leg stale_base_gate.selftest -- python3 scripts/lib/stale_base_gate.py --selftest
     # R3353 -- the receipt store and the plans of scripts/verify-once.sh, which runs
     # the lanes a change moved, after a landing. The selftest builds a throwaway repository with a
     # lane set of its own and drives the plans, the link(2) publication, the refused

@@ -24,6 +24,10 @@
 #      writes the Change-Id first when there is none; a commit made where it
 #      is not installed (the landing queue's integrator account, whose
 #      commits land on main directly) keeps what the message has.
+#   7. A commit does not write main's older text back, unless a
+#      `Supersedes:` names the commit it takes back (COMMIT_FORMAT.md
+#      §3a; scripts/lib/stale_base_gate.py). It is asked here because the
+#      message is what may say so; the landing asks it of the whole item.
 #
 # Install via `git config core.hooksPath .githooks` (one-time per clone).
 set -euo pipefail
@@ -208,6 +212,20 @@ if [[ -r scripts/lib/nda-scan.sh ]]; then
         while IFS= read -r nda_line; do
             errors+=("$nda_line")
         done <<< "$nda_out"
+    fi
+fi
+
+# --- Rule 7: main's older text ---
+# The integrator writes what a landing derives, on a candidate that is no main yet,
+# and the landing asked the item already.
+if [[ "$(git config --type=bool --get wz.land-integrator 2>/dev/null || true)" != "true" ]] \
+    && git rev-parse -q --verify HEAD >/dev/null; then
+    if ! index_tree="$(git write-tree)"; then
+        errors+=("git could not write the tree of the index")
+    elif ! stale_out="$(python3 -I -B scripts/lib/stale_base_gate.py --message "$msg_file" "$index_tree" 2>&1)"; then
+        while IFS= read -r stale_line; do
+            errors+=("$stale_line")
+        done <<< "$stale_out"
     fi
 fi
 
