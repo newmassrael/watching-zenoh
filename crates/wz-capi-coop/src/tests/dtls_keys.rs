@@ -26,6 +26,9 @@ type Sealed = DtlsSocket<SimUdpSocket, SetClock>;
 
 const KEY: &[u8] = b"0123456789abcdef0123456789abcdef";
 
+/// The endpoint of a port the system picks.
+const ANY: &str = "dtls/127.0.0.1:0";
+
 /// The endpoint the dials of these tests are of; the address each dials is the port's.
 const DIALLED: &str = "dtls/127.0.0.1:7447";
 
@@ -75,18 +78,20 @@ fn standing() -> SetClock {
     SetClock::default()
 }
 
-/// A port of `key` on the world's network, and the address it is bound at.
-fn port_of(sim: &Sim, key: &[u8]) -> (HostPort<SimUdpSocket, SetClock>, SocketAddr) {
-    let any: SocketAddr = "127.0.0.1:0".parse().unwrap();
-    let host = host_of(
-        vec![own(TlsRole::Listen, 0, "dtls/127.0.0.1:0", keyed(key))],
-        sim.clock(),
-    );
+/// The port of the endpoint [`ANY`] in `row` of those `host` listens on, and the address it is bound
+/// at.
+fn bound(host: &Host, row: usize) -> (HostPort<SimUdpSocket, SetClock>, SocketAddr) {
     let port = host
-        .listen(any)
+        .listen("127.0.0.1:0".parse().unwrap(), ANY, Some(row))
         .unwrap_or_else(|refused| panic!("the port binds: {refused:?}"));
     let at = port.local();
     (port, at)
+}
+
+/// A port of `key` on the world's network, and the address it is bound at.
+fn port_of(sim: &Sim, key: &[u8]) -> (HostPort<SimUdpSocket, SetClock>, SocketAddr) {
+    let listens = vec![own(TlsRole::Listen, 0, ANY, keyed(key))];
+    bound(&host_of(listens, sim.clock()), 0)
 }
 
 /// Step `dial` and `port` in turn, the clock moved on by [`TURN_MS`] between turns, for at
@@ -119,9 +124,8 @@ fn read_from<S: DatagramSocket>(socket: &mut S, buf: &mut [u8]) -> Received {
 }
 
 /// A dial and a port of one key meet over the world's sockets, the port holding the dial's
-/// session by its address, and a datagram crosses each way opened. Turned red by a dial that finds
-/// no key for its own row (`HostDtls::dial_key`), a port that finds none for the address it binds
-/// (`HostDtls::listen_key`), or one that binds without a cookie key of its own.
+/// session by its address, and a datagram crosses each way opened. Turned red by a dial or a port
+/// that finds no key for its own row, or one that binds without a cookie key of its own.
 #[test]
 fn a_dial_and_a_port_of_one_key_meet_and_carry_datagrams() {
     each_seed(|seed| {
@@ -151,6 +155,33 @@ fn a_dial_and_a_port_of_one_key_meet_and_carry_datagrams() {
     });
 }
 
+/// Two ports asked for at one address whose port the system picks each prove the key of their own
+/// row: a dial of either key meets its own port, and never the other's.
+#[test]
+fn two_ports_asked_for_at_port_0_each_prove_their_own_key() {
+    const KEYS: [&[u8]; 2] = [KEY, b"fedcba9876543210fedcba9876543210"];
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let listens = [0, 1].map(|row| own(TlsRole::Listen, row, ANY, keyed(KEYS[row])));
+        let listeners = host_of(listens.to_vec(), sim.clock());
+        for row in [0, 1] {
+            let (mut port, at) = bound(&listeners, row);
+            for (of, key) in KEYS.into_iter().enumerate() {
+                let dials = vec![own(TlsRole::Dial, 0, DIALLED, keyed(key))];
+                let dial = host_of(dials, sim.clock())
+                    .dial(at, DialPeer::in_row(DIALLED, 0))
+                    .unwrap_or_else(|_| panic!("the dial begins"));
+                let met = meet(&sim, &mut port, &dial);
+                assert_eq!(
+                    matches!(met, Ok(true)),
+                    of == row,
+                    "the port of row {row}, a dial of key {of}: {met:?}"
+                );
+            }
+        }
+    });
+}
+
 /// A dial of another key never meets the port: it is not sealed within the turns the test gives
 /// it, however it ends, and the port carries nothing from it. Turned red by a session that opens
 /// without proving the port's key.
@@ -177,16 +208,16 @@ fn a_dial_of_another_key_never_meets_the_port() {
 }
 
 /// A key is its own endpoint's alone: a dial of the endpoint's text in another row, of another
-/// text in its row, or of no row, and a listen at an address no endpoint names, are refused as
-/// unsupported before a socket is bound; an endpoint of another scheme or with no key makes no
-/// session. Turned red by a lookup that matches by the text or the row alone, or a session made
+/// text in its row, or of no row, and a listen of one so, are refused as unsupported before a socket
+/// is bound; an endpoint of another scheme or with no key makes no session. Turned red by a lookup that matches by the text or the row alone, or a session made
 /// for a `tls/` endpoint.
 #[test]
 fn a_key_is_found_for_its_own_endpoint_alone() {
+    const LISTENED: &str = "dtls/127.0.0.1:7448";
     let host = host_of(
         vec![
             own(TlsRole::Dial, 0, DIALLED, keyed(KEY)),
-            own(TlsRole::Listen, 0, "dtls/127.0.0.1:7448", keyed(KEY)),
+            own(TlsRole::Listen, 0, LISTENED, keyed(KEY)),
         ],
         standing(),
     );
@@ -198,10 +229,14 @@ fn a_key_is_found_for_its_own_endpoint_alone() {
     ] {
         assert_eq!(host.dial(at, peer).err(), Some(LinkOpenError::Unsupported));
     }
-    assert_eq!(
-        host.listen("127.0.0.1:7450".parse().unwrap()).err(),
-        Some(LinkOpenError::Unsupported)
-    );
+    for (endpoint, row) in [
+        (LISTENED, Some(1)),
+        ("dtls/127.0.0.1:7449", Some(0)),
+        (LISTENED, None),
+    ] {
+        let refused = host.listen(at, endpoint, row).err();
+        assert_eq!(refused, Some(LinkOpenError::Unsupported));
+    }
 
     let none = host_of(
         vec![

@@ -3114,9 +3114,7 @@
 
 # Two sessions over the host's `tls/` link (`tests::host_tls`, which `tls-rustls` builds,
 # `quic` taking it): the listener's read waits on its kept set between puts, and on the socket
-# of a handshake under way, not looking again each millisecond. `link-expiry` joins: a dial
-# told to close at its peer's expiry ends its link when the listener's certificate does, which
-# waits out that certificate's five seconds, and a dial not told keeps its link.
+# of a handshake under way, not looking again each millisecond.
 "wz-capi-coop:tests::host_tls:::b127c5cb" = "wz-capi-coop|hook|tests::host_tls::|"
 "wz-capi-coop:tests::host_tls:::b127c5cb link-expiry" = ""
 "wz-capi-coop:tests::host_tls:::b127c5cb listen" = ""
@@ -4454,6 +4452,13 @@
 # session's role and handed as it came where it does not (`stamp-received`).
 "wz-capi-coop:tests::timestamps::a_bare_put_received_is_stamped_where_the_sessions_role_stamps:9015caf0" = "wz-capi-coop|hook|tests::timestamps::a_bare_put_received_is_stamped_where_the_sessions_role_stamps|"
 "wz-capi-coop:tests::timestamps::a_bare_put_received_is_stamped_where_the_sessions_role_stamps:9015caf0 stamp-received" = ""
+
+# The `tls/` links of sessions of the simulated world (`tests::tls_keys`): two listeners asked
+# for at port 0 each present the certificate of their own endpoint, and a dial told to close at
+# its peer's expiry (`link-expiry`) ends its link when the listener's chain does.
+"wz-capi-coop:tests::tls_keys:::7d70f63d" = "wz-capi-coop|hook|tests::tls_keys::|"
+"wz-capi-coop:tests::tls_keys:::7d70f63d link-expiry" = ""
+"wz-capi-coop:tests::tls_keys:::7d70f63d listen" = ""
 
 # A change of the declarations told as it is made, with nothing kept of what a peer was told
 # (docs/design/kept-room-and-owed-retractions.md, section 6): to each face of a listener, under

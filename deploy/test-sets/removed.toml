@@ -1473,7 +1473,7 @@
 "C1u :: wz-runtime-tokio|tests/tls_e2e.rs|a_tls_link_disables_nagle_on_both_the_dial_and_the_accept_half" = "wz-runtime-posix system stream, nagle_is_off and an_accepted_connection_names_both_its_ends_and_has_nagle_off"
 "C1u :: wz-runtime-tokio|tests/tls_e2e.rs|a_tls_locator_carrying_its_own_material_handshakes_with_no_ambient_config" = "wz-open-plan open_plan::tests::a_tls_endpoints_own_keys_are_laid_over_the_sessions_material and wz-capi-coop secure_material::tests"
 "C1u :: wz-runtime-tokio|tests/tls_e2e.rs|an_expiring_peer_chain_closes_a_tls_link_whose_kind_asked_for_it" = "wz-open-plan open_plan::tests::a_tls_endpoints_own_close_at_expiry_wins_over_the_sessions and wz-runtime-coop tls_stream::tests"
-"C1u :: wz-runtime-tokio|tests/tls_e2e.rs|an_expiring_peer_chain_closes_only_the_tls_link_that_asked_for_it" = "wz-capi-coop tests::host_tls::a_dial_told_to_close_at_expiry_ends_its_tls_link_when_the_listeners_chain_does"
+"C1u :: wz-runtime-tokio|tests/tls_e2e.rs|an_expiring_peer_chain_closes_only_the_tls_link_that_asked_for_it" = "wz-capi-coop tests::tls_keys::a_dial_told_to_close_at_expiry_ends_its_tls_link_when_the_listeners_chain_does"
 "C1u :: wz-runtime-tokio|tests/tls_e2e.rs|wz_to_wz_over_tls_reaches_established_and_delivers_put" = "wz-capi-c files::tls::a_client_that_trusts_the_peers_certificate_reaches_it_over_tls"
 "C1u :: wz-session-core|src/lib.rs|row_pool::tests::an_on_use_sequence_the_allocator_refuses_takes_nothing" = "a session takes its tables at its open; the form that took them on use is gone"
 "C1v :: wz-runtime-tokio|src/lib.rs|accept_loop::tests::a_face_loop_stopped_in_its_tick_is_seen_busy_in_the_tick" = "the layer C1w's accept_loop leg lists it"

@@ -619,6 +619,12 @@ fn a_listener_leaves_a_connection_queued_while_its_table_is_full() {
     assert_eq!(&nets[2].outbox.borrow()[..], &expected[..expected_len]);
 }
 
+/// The stack beside is handed the endpoint and the row of a port that is not this link's.
+#[test]
+fn the_stack_beside_is_handed_an_endpoint_and_its_row() {
+    crate::session_drive::listen_row_tests::the_stack_beside_is_handed_the_row(&stack().0);
+}
+
 /// A listener of no rows takes no connection. Turned red by a listener that takes one its table
 /// has no row for.
 #[test]

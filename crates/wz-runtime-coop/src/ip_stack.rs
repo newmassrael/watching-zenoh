@@ -6348,6 +6348,17 @@ mod tests {
         );
     }
 
+    /// A `tls/` port is asked for by its endpoint's text and its row, by which the channel finds the
+    /// endpoint's own material.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_secure_port_is_asked_for_by_its_endpoint_and_its_row() {
+        use crate::session_drive::listen_row_tests::{the_stack_beside_is_handed_the_row, Secure};
+
+        let links = IpLinks::<Datagrams, QueuedStreams>::new(NODE, QueuedStreams).with_tls(Secure);
+        the_stack_beside_is_handed_the_row(&links);
+    }
+
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn a_stream_port_accepts_the_link_of_the_protocol_its_locator_names() {

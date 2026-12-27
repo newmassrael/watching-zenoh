@@ -8289,6 +8289,15 @@ mod host_dtls;
 ))]
 #[cfg(feature = "push")]
 mod host_tls;
+// The `tls/` links of sessions of the simulated world: the certificate each listener presents, and
+// the end of a link at its peer's expiry.
+#[cfg(all(
+    any(feature = "tls-rustls", feature = "tls-mbedtls"),
+    feature = "listen",
+    feature = "threads",
+    feature = "push"
+))]
+mod tls_keys;
 // Two sessions over a `ws/` link of the host's loopback, the listener's read stepped by its task.
 #[cfg(all(
     feature = "push",

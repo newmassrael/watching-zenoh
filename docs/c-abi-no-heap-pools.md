@@ -1524,7 +1524,7 @@ library so that no `alloc` is left to link.
   `GroupRx<Vec<u8>, L>` (`host_group.rs` 176).
 - `ClockMovesWord`'s and the link clock's `Arc` (`engine.rs` 1669, `time_base.rs` 90, 130);
   `SessionSampleJudge`'s `Arc` (`engine.rs` 2034); `HostTls`'s `Vec`s and
-  `EndpointDial::endpoint: String` (`tls.rs` 209-403); `OpenKeyIds::links` (`engine.rs` 2925).
+  `EndpointOwn::endpoint: String` (`tls.rs` 209-403); `OpenKeyIds::links` (`engine.rs` 2925).
 - The test seams of the T rows: into the tests that call them.
 - Last, `extern crate alloc` of `lib.rs` and the prelude's `Box`, `String`, `ToString`
   and `Vec` (`lib.rs` 93-97).

@@ -8733,9 +8733,6 @@ mod serial_line_tests {
     }
 }
 
-/// A wait's bound reaches a platform that counts milliseconds whole: a part of one is waited for
-/// as one, so a due under a millisecond is no look of no time made again and again. Turned red by
-/// a conversion that rounds down (`999` would ask `0`, `1_500` would ask `1`).
 /// What each stack that listens on links of its own beside a stack that carries `tls/` is held to:
 /// the stack beside is handed an endpoint's text and its row, by which its material is found.
 #[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
@@ -8797,6 +8794,9 @@ pub(crate) mod listen_row_tests {
     }
 }
 
+/// A wait's bound reaches a platform that counts milliseconds whole: a part of one is waited for
+/// as one, so a due under a millisecond is no look of no time made again and again. Turned red by
+/// a conversion that rounds down (`999` would ask `0`, `1_500` would ask `1`).
 #[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
 mod wait_ms_tests {
     use super::{wait_ms, LOOK_US};
