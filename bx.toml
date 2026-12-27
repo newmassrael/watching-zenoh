@@ -1463,7 +1463,7 @@ keep = false
 # its call's to say and no declaration's:
 # `bx --parallelism-floor 5 --parallelism-want 5 --command lane-digest-check`.
 [commands.lane-digest-check]
-run = "python3 scripts/lib/lane_digest.py --check"
+run = "python3 scripts/lib/lane_digest_check.py --check"
 memory = { floor_mb = 4096, want_mb = 4096 }
 
 [commands.dll-lanes-check]

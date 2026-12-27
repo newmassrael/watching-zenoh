@@ -170,30 +170,26 @@ fn pending_query_keyexpr_past_the_bound<P: SeqsGrow>() {
 fn liveliness_gets_fill_to_n_and_refuse_at_n_plus_one<P: SeqsGrow>() {
     use wz_session_core::declare::liveliness_get::LivelinessGetRegistry;
     let mut reg: LivelinessGetRegistry<NoopReplySink, P> = LivelinessGetRegistry::default();
-    for id in 1..=caps::MAX_PENDING_LIVELINESS_GETS as u64 {
+    for id in 1..=caps::MAX_PENDING_QUERIES as u64 {
         assert_eq!(reg.register(id, None, NoopReplySink), Ok(true));
     }
-    assert_eq!(reg.len(), caps::MAX_PENDING_LIVELINESS_GETS);
+    assert_eq!(reg.len(), caps::MAX_PENDING_QUERIES);
     assert_eq!(
         reg.register(1, None, NoopReplySink),
         Ok(false),
         "a duplicate interest id is a no-op"
     );
 
-    let past = reg.register(
-        caps::MAX_PENDING_LIVELINESS_GETS as u64 + 1,
-        None,
-        NoopReplySink,
-    );
+    let past = reg.register(caps::MAX_PENDING_QUERIES as u64 + 1, None, NoopReplySink);
     let held_to_n = P::ENFORCES_CAPACITY
-        || !wz_session_core::limits::MaxPendingLivelinessGetsHeld::default()
-            .admits(caps::MAX_PENDING_LIVELINESS_GETS + 1);
+        || !wz_session_core::limits::MaxPendingQueriesHeld::default()
+            .admits(caps::MAX_PENDING_QUERIES + 1);
     if held_to_n {
         assert_eq!(past, Err(RegisterError::TableFull));
-        assert_eq!(reg.len(), caps::MAX_PENDING_LIVELINESS_GETS);
+        assert_eq!(reg.len(), caps::MAX_PENDING_QUERIES);
     } else {
         assert_eq!(past, Ok(true));
-        assert_eq!(reg.len(), caps::MAX_PENDING_LIVELINESS_GETS + 1);
+        assert_eq!(reg.len(), caps::MAX_PENDING_QUERIES + 1);
     }
 }
 

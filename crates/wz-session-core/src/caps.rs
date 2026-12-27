@@ -456,17 +456,6 @@ const _: () = assert!(
     "a config holds at least one key, at most one row for each key but one, and some text"
 );
 
-/// Maximum number of concurrently-outstanding pending liveliness GET
-/// (snapshot) queries in a
-/// `crate::declare::liveliness_get::LivelinessGetRegistry`. Bounds the
-/// registry's pending table on the no-alloc backing; a `register` past
-/// this is rejected (`RegisterError::TableFull`) rather than growing the
-/// table; the table of finalized gets beside it shares the same rows. A liveliness
-/// snapshot get is short-lived (one CURRENT Interest, drained on the
-/// terminating `Declare(DeclFinal)`), so few are outstanding at once;
-/// the default mirrors [`MAX_LIVELINESS_SUBSCRIPTIONS`].
-pub const MAX_PENDING_LIVELINESS_GETS: usize = generated::MAX_PENDING_LIVELINESS_GETS;
-
 /// Maximum number of inbound SUBSCRIBER `Interest`s one
 /// [`crate::pubsub::SubscriberRegistry`] remembers — zenoh's per-face
 /// `remote-interests` table, session-local half.

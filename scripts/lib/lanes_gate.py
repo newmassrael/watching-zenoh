@@ -50,7 +50,7 @@ the newest finished night on the push run that follows it, so a nightly red is s
 reads only the push runs.
 
 It reads the checkout (the index's paths, the files on disk), so it judges what a commit would
-carry. It prints the lanes by class; how many of them are opaque is `lane_digest.py --check`'s.
+carry. It prints the lanes by class; how many of them are opaque is `lane_digest_check.py`'s.
 
   python3 scripts/lib/lanes_gate.py --check
   python3 scripts/lib/lanes_gate.py --selftest
