@@ -136,8 +136,9 @@ fn a_timeout_without_a_size_is_refused_naming_its_key() {
 
 /// `--coop-engine` judges a document for the cooperative engine: a `pull` and a `tcp` listener on
 /// port 0 are not refused, a link that engine does not carry in this build is, and the same
-/// document without the word is accepted. The zenoh crate of this build carries no `udp` on the
-/// cooperative engine (`transport_udp` is off), and the tokio engine's `transport-link-udp` is on.
+/// document without the word is accepted. The zenoh crate carries `udp` on the cooperative engine
+/// where the build joins groups (`transport-multicast`), which accepts the document, and nowhere
+/// else; the tokio engine's `transport-link-udp` is on in both.
 #[cfg(feature = "engine-coop")]
 #[test]
 fn the_cooperative_judgement_refuses_by_key_path() {
@@ -152,10 +153,13 @@ fn the_cooperative_judgement_refuses_by_key_path() {
               listen: { endpoints: ["udp/127.0.0.1:0"] } } ] }"#,
     );
     let coop = run(&["--check-sessions", &doc, "--coop-engine"]);
-    assert_eq!(coop.code, Some(2), "{}", coop.stderr);
-    assert!(
+    let carried = cfg!(feature = "transport-multicast");
+    let code = if carried { 0 } else { 2 };
+    assert_eq!(coop.code, Some(code), "{}", coop.stderr);
+    assert_eq!(
         coop.stderr
             .contains("sessions[1].listen.endpoints[0]: `udp` is not a link this build carries"),
+        !carried,
         "{}",
         coop.stderr
     );
