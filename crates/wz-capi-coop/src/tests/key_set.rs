@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A session's closed key set as its open resolved its `key-set` policy: the catalogue the ABI
-//! holds for it before the open (`Prepared::hold_key_set`) is the gate a local declaration is
-//! asked of once the open has installed it, a closed session holding none admits no key, and an
-//! open one admits every key whatever it holds. The keys are synthetic.
+//! holds for it once it is prepared (`Prepared::hold_key_set`) is the gate every local declaration
+//! is asked of from there on, a closed session holding none admits no key, and an open one admits
+//! every key whatever it holds. The keys are synthetic.
 
 use wz_capi_port::{DeclareRefusal, OwnPrefix, PortCallbacks, Refusal, SubscriberSink};
 use wz_session_core::key_catalogue::{EntityId, EntityKind, EntityRow, KeyCatalogue, KeyId};
@@ -130,7 +130,7 @@ fn asked(engine: &SimEngine, key: &'static str, kind: EntityKind) -> Result<(), 
 /// A closed session that holds a catalogue admits a declaration in a role the catalogue declares
 /// on its key, refuses a key outside it as outside and a role it does not declare as that role,
 /// and keeps the first catalogue it was handed. Turned red by an open that installs no gate
-/// (`Declarations::install_key_gates`), a gate over the build's policy in place of the session's, or a
+/// (`Prepared::hold_key_set`), a gate over the build's policy in place of the session's, or a
 /// second catalogue that replaces the first.
 #[test]
 fn a_closed_session_asks_the_catalogue_it_held_before_its_open() {

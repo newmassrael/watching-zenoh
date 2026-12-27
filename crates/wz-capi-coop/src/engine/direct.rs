@@ -10145,8 +10145,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             let mut core = self.lock_called();
             let core = &mut core.0;
-            #[cfg(feature = "key-set-closed")]
-            core.install_key_gates();
             #[cfg(wz_interest_future)]
             core.keep_peer_interests();
             core.open_ports()?;

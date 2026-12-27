@@ -13580,15 +13580,6 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// caller to tell it.
     fn tells_matched(&mut self, declared: &KeyexprDeclared, key: &str) -> bool;
 
-    /// Install the session's gate ([`Self::key_gate`]) on its tables, where a peer's message, a
-    /// key it declares and a local declaration are judged, and on the replies of its own
-    /// queryables; each face is given it as its link comes up (`Self::link_tables`). Before the
-    /// first link is opened, so nothing reaches the session past a gate it has not.
-    #[cfg(feature = "key-set-closed")]
-    fn install_key_gates(&mut self)
-    where
-        C: Clone;
-
     /// Tell the session's tables whether they keep a row of each subscriber Interest a peer asks,
     /// as the session's `interest-future` policy says; off, an Interest is answered by
     /// subscription and nothing of it is kept. A session whose links answer (`interest-answer`
@@ -13896,17 +13887,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         if moved {
             self.matching.owe();
         }
-    }
-
-    #[cfg(feature = "key-set-closed")]
-    fn install_key_gates(&mut self)
-    where
-        C: Clone,
-    {
-        let gate = self.engine.key_gate();
-        tables_mut(&mut self.app).set_key_gate(gate);
-        #[cfg(feature = "local-queryable")]
-        self.gets.set_key_gate(gate);
     }
 
     #[cfg(wz_interest_future)]
@@ -14881,7 +14861,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let answer = self.engine.policy.query_unanswerable_final();
         let reply_keys = self.engine.config.reply_keys;
         #[cfg(all(feature = "key-set-closed", feature = "query"))]
-        let gate = self.engine.key_gate();
+        // SAFETY: the half lies in the state of a session whose engine is made.
+        let gate = unsafe { EngineHalf::key_gate(core::ptr::from_ref(&self.engine)) };
         // A link begins with no shared memory negotiated, whatever an earlier link of the face
         // had, and its handshake stamps what it negotiates (`direct::RecordsLent`). A group of
         // shared memory negotiates nothing with its members: its face reads every descriptor a
@@ -15359,12 +15340,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     EngineHalf<L, C, Abi>
 {
-    /// The gate the session's `key-set` policy states, as its open resolved it: open, or closed over
-    /// the catalogue the ABI held for it ([`Prepared::hold_key_set`]) and over no key where it
-    /// held none, which is the safe way for a closed session to be wrong.
+    /// The gate of the engine's half at `half`, whose other parts may not be written yet, as the
+    /// session's `key-set` policy states it: open, or closed over the catalogue the ABI held for it
+    /// ([`Prepared::hold_key_set`]) and over no key where it held none, which is the safe way for a
+    /// closed session to be wrong.
+    ///
+    /// # Safety
+    /// `half` lies where the session's state stays, its policy and its key set written.
     #[cfg(feature = "key-set-closed")]
-    fn key_gate(&self) -> KeyGate<'static> {
-        match (self.policy.key_set(), &self.key_set) {
+    unsafe fn key_gate(half: *const Self) -> KeyGate<'static> {
+        // SAFETY: the caller's.
+        let (policy, key_set) = unsafe { ((*half).policy, &(*half).key_set) };
+        match (policy.key_set(), key_set) {
             (wz_session_core::policy::KeySet::Open, _) => KeyGate::open(),
             // SAFETY: the catalogue lies in the session's state, which is not moved once the open
             // placed it, and is written once, before any gate borrows it; every gate made here is
@@ -15376,6 +15363,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 KeyGate::closed(&KeyCatalogue::EMPTY)
             }
         }
+    }
+
+    /// [`Self::key_gate`] where it is another than the one tables start with ([`KeyGate::of_build`]):
+    /// what the session's tables are given before anything is declared into them.
+    ///
+    /// # Safety
+    /// As [`Self::key_gate`]'s.
+    #[cfg(feature = "key-set-closed")]
+    unsafe fn gate_past_build(half: *const Self) -> Option<KeyGate<'static>> {
+        // SAFETY: the caller's.
+        let gate = unsafe { Self::key_gate(half) };
+        (gate.is_closed() || KeyGate::of_build().is_closed()).then_some(gate)
     }
 
     /// The cookie key of a link's session, its own for the attempt ([`Self::link_params`]).
@@ -15587,17 +15586,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.taken.links_held = held::of_start(after);
     }
 
-    /// Hold `catalogue` as the session's closed key set: once its open has opened its links, a
-    /// session whose `key-set` policy resolved `closed` takes a peer's message, a key a peer
-    /// declares, a reply and a local declaration only as the catalogue admits them. The catalogue's
-    /// arrays stay readable while the session stands.
+    /// Hold `catalogue` as the session's closed key set: from here on a session whose `key-set`
+    /// policy resolved `closed` takes a local declaration, a peer's message, a key a peer declares
+    /// and a reply only as the catalogue admits them. Held once, before anything is declared into the
+    /// session; until then a closed one admits no key. The catalogue's arrays stay readable while
+    /// the session stands.
     #[cfg(feature = "key-set-closed")]
     pub fn hold_key_set(&mut self, catalogue: KeyCatalogue<'static>) {
-        // SAFETY: the claim holds the engine's place, whose key set the prepare wrote as none and
-        // which nothing else reaches before the build.
+        // SAFETY: the claim holds the engine's place, whose key set the prepare wrote as none, whose
+        // policy and application's tables it wrote, and which nothing else reaches before the build.
         unsafe {
             let core = Session::state_place(self.taken.claim.value()).as_ptr();
             addr_of_mut!((*core).engine.key_set).write(Some(catalogue));
+            if let Some(gate) = EngineHalf::gate_past_build(core::ptr::addr_of!((*core).engine)) {
+                tables_mut(&mut *addr_of_mut!((*core).app)).set_key_gate(gate);
+            }
         }
     }
 
@@ -16689,6 +16692,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // When the program's declarations go on the wire, whether they leave it before the close
         // and what a declaration is refused is the session's, stated before any is made.
         tables_mut(&mut app).rule(policy);
+        // The gate the session's `key-set` policy states is its tables' before the first declaration,
+        // over no key until the ABI holds the session's set (`Prepared::hold_key_set`).
+        // SAFETY: the half's policy and its key set were written above, where they stay.
+        #[cfg(feature = "key-set-closed")]
+        if let Some(gate) =
+            unsafe { EngineHalf::gate_past_build(core::ptr::addr_of!((*at).engine)) }
+        {
+            tables_mut(&mut app).set_key_gate(gate);
+        }
         // The key ids every node of the deployment shares are the tables' before the first
         // declaration, which is numbered by them.
         #[cfg(feature = "shared-key-ids")]
@@ -16783,6 +16795,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 admit,
             )
         };
+        // The replies of the session's own queryables are judged by the gate its tables are.
+        #[cfg(all(feature = "key-set-closed", feature = "local-queryable"))]
+        {
+            // SAFETY: the prepare wrote the policy and the key set where they stay, and the lend the
+            // gets' tables, which nothing else reaches until the engine is handed out.
+            let (gate, gets) = unsafe {
+                (
+                    EngineHalf::gate_past_build(core::ptr::addr_of!((*at).engine)),
+                    &mut (*at).gets,
+                )
+            };
+            if let Some(gate) = gate {
+                gets.set_key_gate(gate);
+            }
+        }
         // What goes to the transport and to the judges apart from the config the engine keeps. The
         // authentication goes to the transport, which builds each link's dispatch from it, once
         // the plan has read the handshake its credentials make (`arena::PlanShape::of`), whose
