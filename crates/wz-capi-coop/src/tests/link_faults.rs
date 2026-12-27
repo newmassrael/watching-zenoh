@@ -296,6 +296,27 @@ fn a_length_past_a_batch_ends_a_dialled_link_at_once_with_its_close() {
     });
 }
 
+/// A client whose peer ends its sending half and reads on tells the peer its end: one Close is the
+/// link's last batch, read by the peer, the clock standing, and the client dials again. Turned red
+/// by a link that takes no Close once it read its peer's end (`StreamFlow::refuses`).
+#[test]
+fn a_link_whose_peer_ends_its_sending_half_ends_with_its_close() {
+    each_seed(|seed| {
+        let (sim, (listener, _), (client, _), at) = linked(seed);
+        let since = sim.clock().now_us();
+        sim.end_sends_to(at);
+        sim.turns_until("the client to dial its link again", || {
+            sim.dialled(DIALLER_HOST, LISTENER_AT).made == 2 && both_up(&listener, &client)
+        });
+        assert_eq!(sim.clock().now_us(), since, "seed {seed:#x}: no wait");
+        assert_eq!(
+            closes_in(&sim.recorded_writes()[0]),
+            (1, true),
+            "seed {seed:#x}: the link ends with its one Close"
+        );
+    });
+}
+
 /// A client in Closing whose peer read its Close and let the link go loses the link at once: the
 /// end of its stream is the link's loss, which ends Closing beside its own wait, and the clock
 /// does not move for it. A framing error leaves the established session for Closing, its Close

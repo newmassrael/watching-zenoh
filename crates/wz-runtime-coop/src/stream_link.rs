@@ -3753,16 +3753,31 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.stream().is_some_and(|state| state.lost.gone())
     }
 
-    /// Whether the link writes nothing more: it is gone, or its socket failed a write or a read. One
-    /// that ended on a unit it could not read writes on until its session lets it go: its peer reads
-    /// still, and the Close that tells it of the end goes over the link
-    /// (`LostCause::may_tell_peer`).
+    /// Whether the link writes nothing more: it is gone, or its socket failed a write or a read.
     fn unwritable(&self) -> bool {
-        self.error.held()
-            || self
+        self.gone() || self.error.held()
+    }
+
+    /// Whether the link takes no frame of `len` bytes at `priority`: it writes nothing more, but for
+    /// the session's Close, which alone goes in `CLOSE_BYTES` at `Priority::Control`
+    /// (`Self::tx_last`), where the link ended by what it read, a unit it could not or the end of
+    /// what its peer sends: the peer may read still, and is told of the end
+    /// (`LostCause::may_tell_peer`).
+    #[inline(always)]
+    fn refuses(&self, priority: Priority, len: usize) -> bool {
+        self.unwritable()
+            && (priority != Priority::Control || len != CLOSE_BYTES || !self.takes_close())
+    }
+
+    /// Whether a link that writes nothing more takes its session's Close all the same
+    /// ([`Self::refuses`]).
+    #[cold]
+    fn takes_close(&self) -> bool {
+        !self.error.held()
+            && self
                 .stream()
                 .and_then(|state| state.lost.get())
-                .is_some_and(|cause| cause != LostCause::Unreadable)
+                .is_some_and(|cause| matches!(cause, LostCause::Unreadable | LostCause::PeerClosed))
     }
 
     /// Whether the next receive takes input without a wait for the stream: a whole batch in the
@@ -5128,16 +5143,19 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // behind them, however well the stream is read, and one of one record has none behind the first:
     // where the build's sessions tell their end (`close-tells-peers`) the link keeps the Close, and
     // its close writes it once those frames are written (`Self::write_kept_close`). A link that
-    // ended writes nothing more, and keeps none.
+    // ended writes nothing more and keeps none, but where it ended by what it read
+    // (`Self::refuses`).
     pub(crate) fn tx_last(&self, close: &[u8]) -> LinkSendOutcome {
         if close.len() != CLOSE_BYTES {
             return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
         }
         let Some(lent) = self.lend_in(CLOSE_BYTES, TxLane::LAST) else {
             #[cfg(feature = "close-tells-peers")]
-            if let (false, &[header, reason], Some(state)) =
-                (self.unwritable(), close, self.stream())
-            {
+            if let (false, &[header, reason], Some(state)) = (
+                self.refuses(Priority::Control, CLOSE_BYTES),
+                close,
+                self.stream(),
+            ) {
                 state.keep_close(&self.tx.hold(), [header, reason]);
                 return LinkSendOutcome::Sent;
             }
@@ -5182,7 +5200,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let _ = reliability;
         let tx = self.tx.hold();
         let ring = tx.ring_moves();
-        if self.unwritable() {
+        if self.refuses(priority, len) {
             ring.abort(slot);
             return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
         }
@@ -5217,7 +5235,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 // sender is told of its own frame alone, and the link's failure is met by the next.
                 let whole = through.taken == Some(through.published);
                 self.settle(&tx, through);
-                return if !whole && self.unwritable() {
+                return if !whole && self.refuses(priority, len) {
                     LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
                 } else {
                     LinkSendOutcome::Sent
@@ -10453,24 +10471,35 @@ mod tests {
         assert_eq!(link.lost(), Some(LostCause::Unreadable));
     }
 
-    /// A link ended on a unit it cannot read takes its Close still, whose peer reads on: the Close
-    /// is written, and the link's close ends the stream behind it. CONTROL: one its peer ended
-    /// takes none. Turned red by an end that has the link write nothing more whatever its cause
-    /// (`StreamFlow::unwritable`).
+    /// A link ended on a unit it cannot read, or at the end of what its peer sends, takes its Close
+    /// still, as the peer may read on: the Close is written, and the link's close ends the stream
+    /// behind it. CONTROL: one this side tore down takes none. Turned red by an end that has the
+    /// link refuse its Close whatever its cause (`StreamFlow::refuses`), or by one that takes a put
+    /// of the session's behind its end.
     #[test]
-    fn a_link_ended_on_a_unit_it_cannot_read_writes_its_close() {
+    fn a_link_ended_by_what_it_read_writes_its_close() {
         let close = [0x03, 0x05];
-        let link = link();
-        queue(&link, &[0xff, 0xff, 0x05]);
-        assert_eq!(received(&link), None);
-        assert_eq!(link.lost(), Some(LostCause::Unreadable));
-        assert_eq!(link.tx_last(&close), LinkSendOutcome::Sent);
-        assert_eq!(link.pipe().writes.borrow().concat(), batch(&close));
-        link.close(wz_session_core::link::CloseWait::Room);
-        assert_eq!(link.lost(), Some(LostCause::Unreadable), "the first cause");
+        for cause in [LostCause::Unreadable, LostCause::PeerClosed] {
+            let link = link();
+            match cause {
+                LostCause::PeerClosed => link.pipe().ends.set(true),
+                _ => queue(&link, &[0xff, 0xff, 0x05]),
+            }
+            assert_eq!(received(&link), None);
+            assert_eq!(link.lost(), Some(cause));
+            assert_eq!(
+                link.send_blocking(b"late", Reliability::Reliable),
+                LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
+                "{cause:?}: no frame but the Close"
+            );
+            assert_eq!(link.tx_last(&close), LinkSendOutcome::Sent, "{cause:?}");
+            assert_eq!(link.pipe().writes.borrow().concat(), batch(&close));
+            link.close(wz_session_core::link::CloseWait::Room);
+            assert_eq!(link.lost(), Some(cause), "the first cause");
+        }
 
         let ended = self::link();
-        ended.end(LostCause::PeerClosed);
+        ended.end(LostCause::ReliableGap);
         assert_ne!(ended.tx_last(&close), LinkSendOutcome::Sent, "CONTROL");
         assert!(ended.pipe().writes.borrow().is_empty(), "CONTROL");
     }
@@ -12294,7 +12323,7 @@ mod tests {
         assert_eq!(link.pipe().writes.borrow().concat(), written);
 
         let (ended, _) = full();
-        ended.end(LostCause::PeerClosed);
+        ended.end(LostCause::ReliableGap);
         assert_ne!(ended.tx_last(&close), LinkSendOutcome::Sent, "CONTROL");
     }
 
