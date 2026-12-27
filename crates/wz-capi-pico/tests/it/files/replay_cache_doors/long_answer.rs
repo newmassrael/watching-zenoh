@@ -14,11 +14,12 @@ use wz_capi_pico::{
     z_bytes_to_slice, z_closure_reply, z_closure_reply_move, z_get, z_get_options_default,
     z_get_options_t, z_loaned_reply_t, z_owned_slice_t, z_query_consolidation_none, z_reply_is_ok,
     z_reply_ok, z_sample_payload, z_session_loan, z_slice_data, z_slice_drop, z_slice_len,
-    z_slice_loan, z_slice_move, z_view_keyexpr_loan, Z_OK,
+    z_slice_loan, z_slice_move, z_view_keyexpr_loan, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
+    Z_OK,
 };
 use wz_session_core::policy::{ReplayReplyShape, SessionPolicy};
 
-use super::{config, dial, view, Peer, SUFFIX};
+use super::{config, view, Peer, SUFFIX};
 use crate::streams::Streams;
 use crate::world::{Node, World};
 
@@ -140,11 +141,14 @@ unsafe fn ask(session: &Node) -> Arc<Mutex<Asked>> {
     asked
 }
 
-/// A session that asks, a peer whose full cache answers it, and the index of the peer's transport.
+/// Two sessions that ask, each over a link of its own to a peer whose full cache answers them, and
+/// the index of the peer's transport. What the second asks reaches the cache while the first's link
+/// is full, whose own next query is read once the answer on it went.
 struct Pair {
     world: World,
     streams: Arc<Streams>,
     asker: Node,
+    other: Node,
     peer: Peer,
     answers: usize,
 }
@@ -154,12 +158,21 @@ impl Pair {
         let world = World::new();
         let streams = Streams::new();
         let asker = streams.open_listening(&world, &mut config());
+        let at = Streams::at(7448);
+        let listens = [(Z_CONFIG_LISTEN_KEY, at.as_c_str())];
+        let other = streams.open_with(&world, &mut config(), &listens);
+        let other = other.expect("the second asker opens");
         let answers = streams.next_session();
-        let peer = Peer::shaped(dial(&world, &streams), DEPTH, INSTANCES, FRAME_BYTES);
+        let dials = [Streams::LOCATOR, at.as_c_str()].map(|at| (Z_CONFIG_CONNECT_KEY, at));
+        let dialler = streams.open_with(&world, &mut config(), &dials);
+        let dialler = dialler.expect("the peer opens");
+        world.until("both links to come up", || world.faces_up(&dialler) == 2);
+        let peer = Peer::shaped(dialler, DEPTH, INSTANCES, FRAME_BYTES);
         let pair = Self {
             world,
             streams,
             asker,
+            other,
             peer,
             answers,
         };
@@ -225,6 +238,7 @@ impl Pair {
     unsafe fn finish(self) {
         self.peer.finish(&self.world);
         self.world.close(self.asker);
+        self.world.close(self.other);
     }
 }
 
@@ -276,7 +290,7 @@ fn queries_that_come_while_a_long_answer_goes_on_wait_for_their_turn() {
     unsafe {
         let pair = Pair::new();
         let first = pair.ask_with_room_for(2);
-        let second = ask(&pair.asker);
+        let second = ask(&pair.other);
         pair.world.for_ms(50);
         let third = ask(&pair.asker);
         pair.world.for_ms(50);
@@ -314,7 +328,7 @@ fn an_answer_whose_cache_is_dropped_ends_with_an_error_before_its_final() {
     unsafe {
         let mut pair = Pair::new();
         let first = pair.ask_with_room_for(2);
-        let second = ask(&pair.asker);
+        let second = ask(&pair.other);
         pair.world.for_ms(50);
         zext_replay_publisher_drop(zext_replay_publisher_move(&mut pair.peer.cache));
         pair.peer._storage.fill(0xee);
@@ -362,7 +376,7 @@ fn an_answer_whose_link_is_lost_gives_the_next_query_its_turn() {
             pair.phase() == ZEXT_REPLAY_SERVING_IDLE
         });
         pair.world.until("the link to be up again", || {
-            pair.world.faces_up(&pair.asker) > 0 && pair.world.faces_up(&pair.peer.session) > 0
+            pair.world.faces_up(&pair.asker) == 1 && pair.world.faces_up(&pair.peer.session) == 2
         });
         pair.world.for_ms(100);
         let asked = ask(&pair.asker);
