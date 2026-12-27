@@ -551,18 +551,6 @@ pub const CONFIG_TEXT_BYTES: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
-/// Where [`super::MAX_PENDING_LIVELINESS_GETS`] is bound.
-pub const MAX_PENDING_LIVELINESS_GETS: LimitBinding = LimitBinding {
-    kind: LimitKind::Bound,
-    driven: Some(Driven::Local),
-    range: None,
-    storage: Storage::Both,
-    scope: &[Scope::Session],
-    binding_heap: Some(Binding::Open),
-    binding_fixed: Some(Binding::Open),
-    wire: Wire::None,
-};
-
 /// Where [`super::MAX_INBOUND_SUB_INTERESTS`] is bound.
 pub const MAX_INBOUND_SUB_INTERESTS: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,

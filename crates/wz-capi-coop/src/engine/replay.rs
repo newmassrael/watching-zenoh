@@ -362,6 +362,31 @@ impl OwedTurn {
     };
 }
 
+/// What the walk of a face's debts came to ([`Replays::walk_owed`]), which its settling reads
+/// ([`Replays::settle_owed`]).
+#[cfg(not(wz_told_at_once))]
+pub(super) struct OwedWalked {
+    ended: WriteEnd,
+    /// Whether the walk was a turn of the link's replay.
+    turn: bool,
+    /// Whether the link took a change of it.
+    told: bool,
+    /// How many changes the link took, counted only where a pace of the build can count the end of
+    /// a transfer in its burst: what that burst was spent by.
+    #[cfg(wz_initial_final)]
+    sent: usize,
+    /// Whether the changes wait in the link's frame for the end behind them ([`Reach::gather`]).
+    gathered: bool,
+    /// Whether a stream refused a change with its sends ended: they stay so.
+    sends_ended: bool,
+    /// Whether the face was owed the operation's change as the walk began.
+    owed_whole: bool,
+    /// Whether the link refused the operation's change.
+    whole_refused: bool,
+    /// The time the write is paced at (`Replay::paced_at`).
+    now_ms: u64,
+}
+
 /// What a declaration sends a link, handed to the walks of the faces by reference: whether the link
 /// took it. A trait of one method, so a value handed as `&dyn` has its body made once, where a
 /// `dyn Fn`'s table holds `call` and `call_once` apart, each a copy of a small body.
@@ -1178,6 +1203,30 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
         now_ms: Option<u64>,
         reach: &Reach<'_, C, L>,
         whole: Option<Owed>,
+    ) -> OwedTurn;
+
+    /// The changes of [`Self::tell_owing`] written to the face's link: what the walk came to, for
+    /// [`Self::settle_owed`]; `None` where the write stops with nothing to settle, the face owed as
+    /// it was.
+    #[cfg(not(wz_told_at_once))]
+    fn walk_owed(
+        &mut self,
+        at: usize,
+        now_ms: Option<u64>,
+        reach: &Reach<'_, C, L>,
+        whole: Option<Owed>,
+    ) -> Option<OwedWalked>;
+
+    /// What [`Self::walk_owed`] left settled, in the same hold of the session: the end of the
+    /// transfer sent behind the last change, the frame the changes wait in let go, a refusal
+    /// answered, and the tables' mark of the face.
+    #[cfg(not(wz_told_at_once))]
+    fn settle_owed(
+        &mut self,
+        at: usize,
+        reach: &Reach<'_, C, L>,
+        whole: Option<Owed>,
+        walked: &OwedWalked,
     ) -> OwedTurn;
 
     /// Tell every face the operation's rows ([`Self::tell_made_faces`]), through `legs`: whether a
@@ -2116,8 +2165,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.tell_owing(at, now_ms, reach, whole)
     }
 
-    // Out of line: the one body of every write of what a face is owed, an operation's, a turn's
-    // and the reader's alike.
+    // Out of line: the one door of every write of what a face is owed, an operation's, a turn's
+    // and the reader's alike. The walk has returned by the time its write is settled, so the end of
+    // a transfer is sent over no frame of the walk.
     #[cfg(not(wz_told_at_once))]
     #[inline(never)]
     fn tell_owing(
@@ -2127,20 +2177,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reach: &Reach<'_, C, L>,
         whole: Option<Owed>,
     ) -> OwedTurn {
-        let mut out = OwedTurn::NONE;
+        match self.walk_owed(at, now_ms, reach, whole) {
+            Some(walked) => self.settle_owed(at, reach, whole, &walked),
+            None => OwedTurn::NONE,
+        }
+    }
+
+    #[cfg(not(wz_told_at_once))]
+    #[inline(never)]
+    fn walk_owed(
+        &mut self,
+        at: usize,
+        now_ms: Option<u64>,
+        reach: &Reach<'_, C, L>,
+        whole: Option<Owed>,
+    ) -> Option<OwedWalked> {
+        let mut whole_refused = false;
         let pacing = self.replay_pacing;
         #[cfg(feature = "interest-answer")]
         let asks = self.engine.asks_faces();
         let tables = super::tables_mut(&mut self.app);
         // Reached uncounted: a change told as it is made moves nothing the bookkeeping or a read's
         // wait follows (`Seen`), and what a write leaves for them is counted where it is left.
-        let Some(face) = self.faces.face_mut(at) else {
-            return out;
-        };
-        let Some(wire) = face.link.wire() else {
-            return out;
-        };
+        let face = self.faces.face_mut(at)?;
+        let wire = face.link.wire()?;
         // Whether a stream refused a list or a change with its sends ended: they stay so.
+        #[cfg_attr(not(feature = "gossip"), allow(unused_mut))]
         let mut sends_ended = false;
         // The topology list first, and nothing else while its link has no room for it: the peer
         // judges what this session forwards by the links the list names, so a message that came
@@ -2155,7 +2217,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if reach.tell_list(gossip, face.id, &wire, &mut sends_ended) {
                 // The reader's to write once the link has room, or to end.
                 self.engine.transport.links.moved();
-                return out;
+                return None;
             }
         }
         let told_face = super::FaceRec::told_face(face);
@@ -2206,9 +2268,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let walk = match ahead {
                 Some(row) => OwedWalk::ahead(tables, at, told_face, Telling::Again, row),
                 None => {
-                    let Some(budget) = replay.budget(now_ms, pacing) else {
-                        return out;
-                    };
+                    let budget = replay.budget(now_ms, pacing)?;
                     // The declarations of a replay of one turn, and its end, leave together: in as
                     // few frames as hold them, in the order they are told. A paced turn's leave one
                     // by one, as what its link refused is tried again and what a frame lost held was
@@ -2252,14 +2312,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             wrote
                         }
                         Wrote::Refused => {
-                            out.whole_refused |= whole == Some(owed);
+                            whole_refused |= whole == Some(owed);
                             // A refusal outside a turn is the refusing face's miss alone, as
                             // zenoh-pico's peer reads no peer's refusal: the face is held to hold
                             // it, and told the rest.
                             if offer.sends_ended
                                 || cfg!(feature = "declaration-refusal-excludes")
                                 || turn
-                                || (taken_back && out.whole_refused)
+                                || (taken_back && whole_refused)
                             {
                                 wrote
                             } else {
@@ -2277,7 +2337,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 break ended;
             }
             if ended == WriteEnd::NoRoom {
-                return out;
+                return None;
             }
             // One its link refused is the replay's, whose turn tells it and answers the refusal.
             #[cfg(feature = "replay-cache")]
@@ -2285,9 +2345,60 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 replay.ahead = Ahead::Nothing;
             }
         };
-        sends_ended = offer.sends_ended;
         #[cfg(not(wz_initial_final))]
         let _ = sent;
+        Some(OwedWalked {
+            ended,
+            turn,
+            told,
+            #[cfg(wz_initial_final)]
+            sent,
+            gathered,
+            sends_ended: offer.sends_ended,
+            owed_whole,
+            whole_refused,
+            now_ms,
+        })
+    }
+
+    #[cfg(not(wz_told_at_once))]
+    #[inline(never)]
+    fn settle_owed(
+        &mut self,
+        at: usize,
+        reach: &Reach<'_, C, L>,
+        whole: Option<Owed>,
+        walked: &OwedWalked,
+    ) -> OwedTurn {
+        let &OwedWalked {
+            ended,
+            turn,
+            told,
+            #[cfg(wz_initial_final)]
+            sent,
+            gathered,
+            mut sends_ended,
+            owed_whole,
+            whole_refused,
+            now_ms,
+        } = walked;
+        let mut out = OwedTurn {
+            whole_refused,
+            ..OwedTurn::NONE
+        };
+        let pacing = self.replay_pacing;
+        let tables = super::tables_mut(&mut self.app);
+        // The face and the link the walk wrote, which the one hold of the session keeps.
+        let Some(face) = self.faces.face_mut(at) else {
+            return out;
+        };
+        let Some(wire) = face.link.wire() else {
+            return out;
+        };
+        let told_face = super::FaceRec::told_face(face);
+        #[cfg(wz_initial_final)]
+        let push_id = face.replay.push_id();
+        let taken_back = matches!(whole, Some(Owed::Declared(_)));
         // What the link did not take is the reader's to write once the link has room, or to end.
         if ended != WriteEnd::Done || sends_ended {
             self.engine.transport.links.moved();

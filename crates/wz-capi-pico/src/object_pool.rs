@@ -110,7 +110,7 @@ pub const ZEXT_OBJECT_POOL_KINDS: usize = process_pool::KIND_NUMBERS;
 
 /// How many of each object the program holds at once, as it states them to reserve the pools.
 ///
-/// The entity counts (`gets` and `liveliness_gets`) are per session; the rest are for all sessions
+/// The count of `gets` is per session; the rest are for all sessions
 /// together, but for `publishers`, `subscribers`, `queryables`, `liveliness_tokens`,
 /// `liveliness_subscribers`, `queriers`, `keyexprs`, `matching_listeners`, `decl_watches`,
 /// `transport_events_listeners`, `link_events_listeners`, `bytes` and `writers`, which are of no
@@ -181,10 +181,11 @@ pub struct zext_object_pool_counts_t {
     /// `MAX_ENCODING_SCHEMA_BYTES`, from `z_encoding_from_str` or `z_encoding_clone` to its move
     /// into the call it describes or its drop; a declared publisher keeps the one it was given.
     pub encodings: usize,
-    /// Gets each session holds pending, its queriers' among them, at most its
-    /// `MAX_PENDING_QUERIES`. The first count read only when `struct_size` holds it.
+    /// Gets each session holds pending, its queriers' among them; with [`Self::liveliness_gets`] at
+    /// most its `MAX_PENDING_QUERIES`. The first count read only when `struct_size` holds it.
     pub gets: usize,
-    /// Liveliness gets each session holds pending, at most its `MAX_PENDING_LIVELINESS_GETS`.
+    /// Liveliness gets each session holds pending, more of [`Self::gets`]: one limit bounds the two
+    /// together, and either left zero takes its bound for both. Not read in a build without them.
     pub liveliness_gets: usize,
     /// Accepted with any value and of no effect: a matching listener takes no slot of the pools,
     /// its handle being its engine and its row, which its `MAX_MATCHING_LISTENERS` bounds. Kept so
@@ -268,8 +269,12 @@ impl zext_object_pool_counts_t {
             hellos: self.hellos,
             payload_bytes: self.payload_bytes,
             encodings: self.encodings,
-            gets: self.gets,
-            liveliness_gets: self.liveliness_gets,
+            gets: match (self.gets, self.liveliness_gets) {
+                (gets, _) if !cfg!(feature = "liveliness-get") => gets,
+                // Zero is the bound of their one limit, which nothing is added past.
+                (0, _) | (_, 0) => 0,
+                (gets, liveliness_gets) => gets.saturating_add(liveliness_gets),
+            },
             // At the bound of the session's `MAX_ADVANCED_PUBLISHERS` and
             // `MAX_ADVANCED_SUBSCRIBERS`, which the program states no count of.
             advanced_publishers: 0,
@@ -661,11 +666,38 @@ mod tests {
                 hellos: 12,
                 payload_bytes: 13,
                 encodings: 16,
-                gets: 17,
-                liveliness_gets: 18,
+                gets: if cfg!(feature = "liveliness-get") {
+                    17 + 18
+                } else {
+                    17
+                },
                 advanced_publishers: 0,
                 advanced_subscribers: 0,
                 cancellation_tokens: Some(24),
+            }
+        );
+    }
+
+    /// The two counts of gets are one: their sum, or zero, the bound of their limit, where either is
+    /// zero. Turned red by a count of liveliness gets read as nothing, or by a zero read as none.
+    #[test]
+    fn the_counts_of_gets_add_up_and_either_left_zero_takes_the_bound() {
+        let both = |gets, liveliness_gets| {
+            zext_object_pool_counts_t {
+                gets,
+                liveliness_gets,
+                ..zext_object_pool_counts_t::default()
+            }
+            .counts()
+            .gets
+        };
+        let with_liveliness = [both(4, 1), both(4, 0), both(0, 1), both(usize::MAX, 1)];
+        assert_eq!(
+            with_liveliness,
+            if cfg!(feature = "liveliness-get") {
+                [5, 0, 0, usize::MAX]
+            } else {
+                [4, 4, 0, usize::MAX]
             }
         );
     }
