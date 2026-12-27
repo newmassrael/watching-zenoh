@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A peer that listens and joins a multicast group did not route between its own clients, nor between them and the group: a client of it heard that peer alone. Upstream's peer routes by its role alone. The session could not become a node at its first client, as the members of its group had been told of it by then, so a listening peer that joins one group is a node from its open, whose router holds the group from the start, as one under rules or a namespace already was. A peer that joins more than one group stays a plain session, because a router holds one group.
+'''
+changes = '''
+- A peer whose document has it listen and join one group opens as a node, and its router holds the group.
+- The design note of a node on its first client says which peers are nodes from their open and which stay plain sessions.
+- Two legs run the rule of the open plan and the world test, in the narrowest form that compiles each.
+'''
+verification = '''
+- A peer opened from a document routes a put from its group's member to its client and to its own subscriber, and the client's put to the member, in the simulated world over a transport the test supplies.
+- Without the rule both new tests fail at their own assertions, and the same test of a router node passes.
+- The tests of the open plan and of a node's group pass, clippy of the cooperative engine is clean in the form of the leg, and a put crosses between two peers of one group over the host's sockets.
+- The other group tests of the integration crates were not run, nor any image measured.
+'''
+carry = '''
+- A peer that joins two groups or more does not route for its clients: its router holds one group.
+- A peer that states a policy value its router does not do does not route for its clients. Each such policy is taken in its own step.
+- What a peer in a group pays in instructions and in resident memory for being a node from its open is not measured.
+'''

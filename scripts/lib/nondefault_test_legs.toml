@@ -1666,6 +1666,14 @@
 "wz-capi-coop:open_plan::tests::a_documents_timestamping_is_the_clock_ask:093e9153 open-plan" = ""
 "wz-capi-coop:open_plan::tests::a_documents_timestamping_is_the_clock_ask:093e9153 timestamping" = ""
 
+# A listening peer that joins a group opens as a node (`router`, `group`), as one that answers its
+# peers' Interests (`interest-answer`) alone can be one, read from its document (`open-plan`).
+"wz-capi-coop:open_plan::tests::a_listening_peer_in_a_group_opens_as_a_node:6bdc6abc" = "wz-capi-coop|hook|open_plan::tests::a_listening_peer_in_a_group_opens_as_a_node|"
+"wz-capi-coop:open_plan::tests::a_listening_peer_in_a_group_opens_as_a_node:6bdc6abc group" = ""
+"wz-capi-coop:open_plan::tests::a_listening_peer_in_a_group_opens_as_a_node:6bdc6abc interest-answer" = ""
+"wz-capi-coop:open_plan::tests::a_listening_peer_in_a_group_opens_as_a_node:6bdc6abc open-plan" = ""
+"wz-capi-coop:open_plan::tests::a_listening_peer_in_a_group_opens_as_a_node:6bdc6abc router" = ""
+
 # A listening peer under rules (`interceptors`) or a namespace (`routing-namespace`) opens as a node
 # (`router`), as one that answers its peers' Interests (`interest-answer`) alone can be one.
 "wz-capi-coop:open_plan::tests::a_listening_peer_whose_links_do_a_nodes_part_opens_as_one:532d0aa4" = "wz-capi-coop|hook|open_plan::tests::a_listening_peer_whose_links_do_a_nodes_part_opens_as_one|"
@@ -4148,6 +4156,15 @@
 "wz-capi-coop:tests::router_group:::70a0d5ca query" = ""
 "wz-capi-coop:tests::router_group:::70a0d5ca queryable" = ""
 "wz-capi-coop:tests::router_group:::70a0d5ca router" = ""
+
+# The peer of a document (`open-plan`) that listens and joins a group, over the program's transport
+# as the node of the leg above: it routes between the group and its client.
+"wz-capi-coop:tests::router_group::a_peer_in_a_group_routes_between_it_and_a_client:56c0ec8b" = "wz-capi-coop|hook|tests::router_group::a_peer_in_a_group_routes_between_it_and_a_client|"
+"wz-capi-coop:tests::router_group::a_peer_in_a_group_routes_between_it_and_a_client:56c0ec8b app-transport" = ""
+"wz-capi-coop:tests::router_group::a_peer_in_a_group_routes_between_it_and_a_client:56c0ec8b group" = ""
+"wz-capi-coop:tests::router_group::a_peer_in_a_group_routes_between_it_and_a_client:56c0ec8b interest-answer" = ""
+"wz-capi-coop:tests::router_group::a_peer_in_a_group_routes_between_it_and_a_client:56c0ec8b open-plan" = ""
+"wz-capi-coop:tests::router_group::a_peer_in_a_group_routes_between_it_and_a_client:56c0ec8b router" = ""
 
 # A node's group under a member that names keys by the dictionary of key ids
 # (`tests::router_group::key_ids::`, `shared-key-ids`): the member names its put on the group
