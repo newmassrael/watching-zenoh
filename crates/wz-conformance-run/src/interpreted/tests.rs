@@ -113,6 +113,8 @@ faults! {
     EchoesOwn,
     /// It ends the Request of a face once one of those it sent it to has.
     EndsAtOne,
+    /// It ends the link once the shorter of its own lease and the one its peer stated has passed.
+    EndsByShorterLease,
     /// It ends a message it gives up with a last Fragment of no bytes, as a receiver may read it.
     EndsCutMessage,
     /// It ends a Request before it answers it.
@@ -584,6 +586,7 @@ impl Implementation {
         let is_idle = self.room.is_none() && !self.closed;
         let idle = self.idle.as_ref().filter(|_| is_idle)?;
         let lease = match self.fault {
+            Fault::EndsByShorterLease => idle.lease.min(LEASE),
             Fault::EndsLeaseEarly => idle.lease * 3 / 4,
             Fault::OutlivesLease => idle.lease * NEVER,
             _ => idle.lease,
@@ -2865,6 +2868,31 @@ fn three_leases_longer_than_the_case_are_judged_in_no_way() {
         pics.insert("T-LEASE".to_string(), of);
         let prepared = prepare("TP-KA-1", &pics, &environment()).unwrap();
         let (result, _) = recorded_of(&prepared, Fault::None);
+        assert_eq!(result.verdict, expected, "{lease}: {:#?}", result.log);
+    }
+}
+
+/// Turned red by a lease the case has no time to wait two of, or one too near to its double to tell
+/// the two apart, judged all the same.
+#[test]
+fn two_leases_the_case_cannot_tell_apart_or_wait_for_are_judged_in_no_way() {
+    let mut pics = pics("pico");
+    let mut verdict = |lease: &str, fault| {
+        let lease = PicsAnswer::Value(lease.to_string());
+        pics.insert("T-LEASE".to_string(), lease);
+        let prepared = prepare("TP-LEASE-3", &pics, &environment()).unwrap();
+        recorded_of(&prepared, fault).0
+    };
+    for (lease, fault, expected) in [
+        // The tolerance of the environment.
+        ("100", Fault::None, Verdict::Inconclusive),
+        ("101", Fault::None, Verdict::Pass),
+        ("101", Fault::OutlivesLease, Verdict::Fail),
+        ("22000", Fault::None, Verdict::Pass),
+        ("22000", Fault::EndsByShorterLease, Verdict::Fail),
+        ("22001", Fault::None, Verdict::Inconclusive),
+    ] {
+        let result = verdict(lease, fault);
         assert_eq!(result.verdict, expected, "{lease}: {:#?}", result.log);
     }
 }
