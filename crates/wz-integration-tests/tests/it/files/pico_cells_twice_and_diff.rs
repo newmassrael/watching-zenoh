@@ -905,9 +905,8 @@ const CONTROL: &str = "z_keyexpr_is_canon";
 /// `capi_pico_differential.py` with `args`, run to its end.
 fn differential(args: &[&OsStr]) -> Output {
     // What the program and the judgement read of the tree, besides the module itself.
-    wz_codegen_build::data("deploy/capi-pico-differential/families.toml");
-    wz_codegen_build::data("deploy/capi-pico-differential/cells.toml");
-    wz_codegen_build::data_dir("deploy/capi-pico-differential/not-compared");
+    // The whole directory, since not-compared/ stands only while a function waits for its rows.
+    wz_codegen_build::data_dir("deploy/capi-pico-differential");
     wz_codegen_build::data_dir("docs/abi/capi-pico");
     Command::new("python3")
         .arg("-I")
