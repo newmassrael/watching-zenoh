@@ -758,6 +758,32 @@ impl PeerPoolRows {
         sum_spans(&[self.repeat_bytes(), self.interest_bytes()])
     }
 
+    /// The slots of the two pools beside one another, one of each to a slot of the column they make:
+    /// the bytes from one to the next, how many there are, and how many hold the rows kept for each
+    /// peer, past which every row is shared. What an open that commits its pages in parts leaves
+    /// waiting (`leave_peer_pools`). None without `peer-row-pools`.
+    pub const fn beside_slots(&self) -> (usize, usize, usize) {
+        #[cfg(feature = "peer-row-pools")]
+        {
+            const fn longer(one: usize, other: usize) -> usize {
+                if one > other {
+                    one
+                } else {
+                    other
+                }
+            }
+            (
+                BESIDE_STEP,
+                longer(self.alias_rows(), self.decl_rows()),
+                longer(self.aliases, self.remote_decls.saturating_mul(3)),
+            )
+        }
+        #[cfg(not(feature = "peer-row-pools"))]
+        {
+            (0, 0, 0)
+        }
+    }
+
     /// The bytes of the slots of the two pools beside one another ([`lies_beside`]).
     const fn beside_bytes(&self) -> Option<usize> {
         #[cfg(feature = "peer-row-pools")]
@@ -1074,6 +1100,36 @@ pub fn lay_peer_pools(
         lend_rows_named_at(named, &mut apart, keys, rows, end)
     };
     debug_assert!(lent.is_ok(), "the span its plan laid out holds the pools");
+}
+
+/// Leave the slots of the pools that lie beside one another, which `keys`, a session's key arena,
+/// names, to be committed as a peer first reaches them, as `late` says: one count for the two, as
+/// a slot of one lies in the pages of the other's. Before any peer takes a row.
+///
+/// # Safety
+/// `late` is what [`OpenCommit::column_down`](wz_heap::late_commit::OpenCommit::column_down)
+/// handed back of the slots [`PeerPoolRows::beside_slots`] counts, down from the end of the bytes
+/// [`lay_peer_pools`] was handed with `beside`, or a column committed whole.
+#[cfg(all(feature = "peer-row-pools", feature = "commit-rows"))]
+pub unsafe fn leave_peer_pools(keys: KeySpace, late: wz_heap::late_commit::LateRows) {
+    let left = keys.peer_rows(|spaces| {
+        for (place, space) in spaces.slots.iter().enumerate() {
+            if lies_beside(place) {
+                // SAFETY: the caller's.
+                unsafe { space.leave(late) };
+            }
+        }
+    });
+    debug_assert!(left.is_some(), "the pools were laid out");
+}
+
+/// No pools to leave: a build without `peer-row-pools` keeps what the peers write inline.
+///
+/// # Safety
+/// None is asked: nothing is read or written.
+#[cfg(all(not(feature = "peer-row-pools"), feature = "commit-rows"))]
+pub unsafe fn leave_peer_pools(keys: KeySpace, late: wz_heap::late_commit::LateRows) {
+    let _ = (keys, late);
 }
 
 /// Nothing to lay out: as [`lend_peer_pools`] of this build.

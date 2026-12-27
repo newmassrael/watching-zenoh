@@ -2779,6 +2779,30 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
         }
     }
 
+    /// What an open of this plan leaves waiting of the block it takes, where the memory commits its
+    /// pages in parts: the rows after the arena, which their owner walks, where `rows` says some
+    /// wait, and the slots the peers share beside those kept for each. `None` where nothing does.
+    #[cfg(wz_rows_late)]
+    pub(crate) fn waits(&self, rows: bool) -> Option<crate::image::TailWaits> {
+        #[cfg(wz_face_spans)]
+        let pools = {
+            let (stride, room, kept) = pools_of(&self.session.peer_pools).beside_slots();
+            let (at, bytes) = self.session.pools_at();
+            debug_assert!(at.is_body(), "no pool lies among the rows the open writes");
+            (ROWS_BESIDE && SHARES_ROWS && kept < room).then(|| crate::image::SlotsDown {
+                end: (self.head as usize)
+                    .saturating_add(at.offset())
+                    .saturating_add(bytes),
+                stride,
+                room,
+                kept,
+            })
+        };
+        #[cfg(not(wz_face_spans))]
+        let pools = None;
+        (rows || pools.is_some()).then_some(crate::image::TailWaits { pools })
+    }
+
     /// The sets of face tables the arena lends ([`FacePeers::tables`] of [`Self::peers`]).
     pub fn face_sets(&self) -> usize {
         self.session.face_sets.get()
@@ -6398,7 +6422,7 @@ impl SessionArena {
             0,
             bytes,
             #[cfg(wz_rows_late)]
-            false,
+            None,
             None,
             memory,
         )?;

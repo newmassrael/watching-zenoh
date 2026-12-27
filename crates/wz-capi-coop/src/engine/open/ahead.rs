@@ -69,7 +69,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 rows.past,
                 reserved,
                 #[cfg(wz_rows_late)]
-                rows.late,
+                plan.waits(rows.late),
                 storage.memory,
             )?;
             let engine = block.engine_at::<StateLayout<FaceRec<C, L, Abi>, Abi>, Self>();

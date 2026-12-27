@@ -2313,6 +2313,19 @@ impl SlotSpace {
         }
     }
 
+    /// Leave the rows to be committed as a table first takes them, as `late` says.
+    ///
+    /// # Safety
+    ///
+    /// As [`ChainSlots::leave`]'s.
+    #[cfg(feature = "commit-rows")]
+    pub(crate) unsafe fn leave(&self, late: wz_heap::late_commit::LateRows) {
+        if let Some(pool) = self.raw.0 {
+            // SAFETY: the caller's.
+            unsafe { pool.leave(late) };
+        }
+    }
+
     /// What the pool holds now; nothing for no rows.
     pub(crate) fn counts(&self) -> ChainCounts {
         self.raw.0.map(Pool::counts).unwrap_or_default()

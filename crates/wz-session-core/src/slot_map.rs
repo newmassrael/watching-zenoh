@@ -1107,6 +1107,19 @@ impl ChainSlots {
         self.with(|head| head.shared = shared.min(MAX_SLOTS) as u16);
     }
 
+    /// Leave the slots to be committed as one is first made, as `late` says.
+    ///
+    /// # Safety
+    /// The table made no slot, its slots lie down from their first, and `late` is what the walk that
+    /// committed their block handed back of the column they lie in, down from its end.
+    #[cfg(all(feature = "commit-rows", feature = "peer-row-pools"))]
+    pub(crate) unsafe fn leave(self, late: LateRows) {
+        self.with(|head| {
+            debug_assert!(head.cols.step < 0 && head.cols.slots == 0);
+            head.cols.late = late;
+        });
+    }
+
     /// The head, for `work` alone.
     fn with<R>(self, work: impl FnOnce(&mut ChainHead) -> R) -> R {
         // SAFETY: the invariant: the head lies at `base`, written; one thread reaches the table at

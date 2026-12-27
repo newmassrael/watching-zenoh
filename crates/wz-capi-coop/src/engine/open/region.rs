@@ -287,7 +287,7 @@ pub(in crate::engine) fn reserve_session<
     #[cfg(wz_rows_late)]
     let rows_kept = rows_kept(limits);
     #[cfg(wz_rows_late)]
-    let late = rows_wait::<L, C, Abi>(limits);
+    let waits = plan.waits(rows_wait::<L, C, Abi>(limits));
     // The session's image, the one block the open takes, zeroed: its state (the region the build
     // lays out, which holds the registry and the key space's state), the place its engine is written in,
     // the arena of what the open sizes at run time after it and last the rows its application's half's
@@ -305,7 +305,7 @@ pub(in crate::engine) fn reserve_session<
         past,
         reserved,
         #[cfg(wz_rows_late)]
-        late,
+        waits,
         ahead,
         memory,
     )?;
@@ -640,6 +640,14 @@ pub(in crate::engine) unsafe fn lend_session<
             plan.peers().pools,
             crate::arena::ROWS_BESIDE,
         );
+        // SAFETY: the state's hold was written by the prepare, and the image was taken over this
+        // plan, whose slots beside one another are those the pools were just laid in.
+        #[cfg(wz_rows_late)]
+        unsafe {
+            if let Some(late) = (*core).holds._state.pools_late() {
+                wz_session_core::peer_tables::leave_peer_pools(keys, late);
+            }
+        }
         registry::Sets::laid(
             &laid,
             plan.session().face_rows_at().0,
