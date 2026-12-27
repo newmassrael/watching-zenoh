@@ -2,12 +2,25 @@ format = "wz-conformance-expected"
 format_version = 1
 
 [libraries]
-zenoh-pico = "pass"
+zenoh-pico = "fail"
 wz-pico = "pass"
 zenoh = "pass"
 wz-zenoh = "pass"
 zenoh-c = "pass"
 wz-zenoh-c = "pass"
+
+[[why]]
+libraries = ["zenoh-pico"]
+text = '''
+zenoh answers a Request on the face it came on, and wz's library on the link it came on. zenoh-pico
+keeps the id of the Request with the query and not its peer, and sends each reply and each
+ResponseFinal to every peer it has: lt2 reads the reply to the query of lt1, which is gone, and two
+ResponseFinals of the id 5.
+'''
+sources = [
+    '`vendor/zenoh-pico/src/net/query.c` @ `z_result_t ret = _z_send_n_msg(session, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL);`',
+    '`vendor/zenoh-pico/src/net/primitives.c` @ `if (_z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`',
+]
 
 [faults]
 KnowsByRequest = "fail"
