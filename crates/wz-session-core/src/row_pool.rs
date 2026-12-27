@@ -372,26 +372,28 @@ impl RawRows {
         }
         // Past those the pool keeps for the table, one of those its tables share.
         let shared = INDEXES && shape.keyed && self.len() >= OWN_ROWS;
+        let held = self.len;
+        // Read before the slot is taken, beside what the find of the row's place read of the first
+        // row: the slot a row lies in that makes a run of all the rows held one longer, as far past
+        // the first as they are many, by its slot and by its id.
+        let follows = self.first_row().filter(|&first| {
+            // SAFETY: the caller's contract: the first row holds an item, as the table held it, and
+            // starts with its id where the shape is a keyed one's.
+            unsafe {
+                pool.run(first).wrapping_add(1) == held
+                    && (!shape.keyed
+                        || id == Some(id_of(pool, shape, first).wrapping_add(u64::from(held))))
+            }
+        });
         let at = pool.take(shared)?;
         if let (Some(last), Some(first)) = (last, self.first_row()) {
             if INDEXES && Self::hung(pool, first) {
-                pool.set_kid(last.under, last.side, Some(at));
-                pool.set_next(at, Some(last.under));
+                Self::hang(pool, last, at);
             } else {
                 pool.set_next(last.under, Some(at));
-            }
-            let held = self.len;
-            // A row as far past the first as the rows held, by its slot and by its id, makes a run
-            // of all of them one longer.
-            let follows = at == first.wrapping_add(held)
-                // SAFETY: the caller's contract: the first row holds an item, as the table held it,
-                // and starts with its id where the shape is a keyed one's.
-                && (!shape.keyed
-                    || id == Some(unsafe { id_of(pool, shape, first) }.wrapping_add(u64::from(held))))
-                // SAFETY: as above.
-                && unsafe { pool.run(first) }.wrapping_add(1) == held;
-            if follows {
-                pool.set_run(first, held);
+                if follows.is_some() && at == first.wrapping_add(held) {
+                    pool.set_run(first, held);
+                }
             }
         } else {
             self.set_first_row(Some(at));
@@ -399,6 +401,14 @@ impl RawRows {
         // The rows held are no more than a pool's, at most `MAX_POOL_ROWS`.
         self.len = self.len.saturating_add(1);
         Some(pool.row(at, shape.slot_bytes))
+    }
+
+    /// Hang the row at `at` where a way down the tree of a table's rows ended.
+    #[cold]
+    #[inline(never)]
+    fn hang(pool: Pool, last: Hang, at: u16) {
+        pool.set_kid(last.under, last.side, Some(at));
+        pool.set_next(at, Some(last.under));
     }
 
     /// The row of `id` to rebind, `true` beside it; or else a row for one more item, `false`
@@ -905,8 +915,7 @@ impl RawRows {
             // of those hung by now is found.
             if let Err(last) = unsafe { Self::walk_on(pool, shape, first, id_of(pool, shape, at)) }
             {
-                pool.set_kid(last.under, last.side, Some(at));
-                pool.set_next(at, Some(last.under));
+                Self::hang(pool, last, at);
             }
         }
     }

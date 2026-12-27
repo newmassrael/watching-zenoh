@@ -1033,22 +1033,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
         let quota = *self.quota.of(kind);
         let text = key_text_within::<P>(keys, resolved, *self.key_quota.of(kind));
         let Ok(text) = text else {
-            // A token's id held is kept whatever its repeat carries, as zenoh asks only whether
-            // the id is vacant.
-            if matches!(kind, DeclKind::Token)
-                && Self::declared_ref(&self.declared, keys, kind)
-                    .find(id)
-                    .is_some()
-            {
-                return Some(crate::id_map::Bound {
-                    row: None,
-                    held: true,
-                });
-            }
-            // Too long for a row's text, or no room in the rows' key space: refused before the
-            // rows are asked, and counted with what they refuse.
-            self.count_refused(keys, kind);
-            return None;
+            return self.bind_unkept(keys, kind, id);
         };
         // SAFETY: as `declared_ref`'s.
         let bound = unsafe {
@@ -1072,6 +1057,34 @@ impl<P: Storage> RemoteDeclPeer<P> {
             self.epoch.of(at).moved();
         }
         Some(bound)
+    }
+
+    /// What [`Self::bind`] answers of an `id` whose key the rows cannot keep.
+    #[cfg(feature = "codec-declare")]
+    #[cold]
+    #[inline(never)]
+    fn bind_unkept<'a>(
+        &'a mut self,
+        keys: &'a P::Keys,
+        kind: DeclKind,
+        id: u64,
+    ) -> Option<crate::id_map::Bound<'a, PeerDeclaration<P>>> {
+        // A token's id held is kept whatever its repeat carries, as zenoh asks only whether the id
+        // is vacant.
+        if matches!(kind, DeclKind::Token)
+            && Self::declared_ref(&self.declared, keys, kind)
+                .find(id)
+                .is_some()
+        {
+            return Some(crate::id_map::Bound {
+                row: None,
+                held: true,
+            });
+        }
+        // Too long for a row's text, or no room in the rows' key space: refused before the rows are
+        // asked, and counted with what they refuse.
+        self.count_refused(keys, kind);
+        None
     }
 
     /// Give every lent row of `kind` back through the keys that name its space; rows a table
