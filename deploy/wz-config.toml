@@ -7666,7 +7666,7 @@ kind = "bound"
 open_count = true
 driven = "remote"
 on_heap = "advisory"
-default = 16016
+default = 17040
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -7679,11 +7679,11 @@ all the peers of a session may hold open to it at a time, each peer also
 held to MAX_REMOTE_DECLS. One more is refused and counted as one past a
 peer's own bound is, and the application is not told of it. The
 cooperative engine keeps them in one pool its faces share: 16 rows of
-each kind for every face, and more that any face takes for what its peer
-declares past them. The pool holds four times MAX_REMOTE_DECLS rows of the
-three kinds in all, or this many where that is less, or the kept rows where
-those are more, and one face alone what its bound admits of one kind. The
-default is 16 for each face of the default MAX_FACES and the dial's.
+each kind for every face, which no other face takes, and four times
+MAX_REMOTE_DECLS rows past them for whichever face's peer declares more,
+first come first served, or this many less the kept rows where that is
+fewer. The default is 16 for each face of the default MAX_FACES and the
+dial's, and those four times 256.
 '''
 
 [limit.pico]
