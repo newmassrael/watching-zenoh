@@ -8293,10 +8293,10 @@ fn end_join_retry<
 /// the group's one endpoint: the group named by its row of the config, as the open names it.
 #[cfg(feature = "group")]
 fn group_refusal(at: usize, why: TransportRefusal) -> TransportRefusal {
-    match (why, super::group::group_row(at)) {
-        (TransportRefusal::Unreachable(refused), Some(row)) => {
-            TransportRefusal::Group(EndpointRefusal::new(EndpointAt::Group(row), refused.why))
-        }
+    match (why, super::group::NthGroup::at_place(at)) {
+        (TransportRefusal::Unreachable(refused), Some(nth)) => TransportRefusal::Group(
+            EndpointRefusal::new(EndpointAt::Group(nth.row()), refused.why),
+        ),
         (why, _) => why,
     }
 }
@@ -9656,7 +9656,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn join(&mut self, state: &mut EngineState<L, C, Abi>, at: usize) -> LinkInput {
         let (Some(row), Some(id)) = (
-            super::group::group_row(at),
+            super::group::NthGroup::at_place(at).map(super::group::NthGroup::row),
             state.faces.get(at).map(|place| place.id),
         ) else {
             return LinkInput::DialRefused;
@@ -9750,8 +9750,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         state: &EngineState<L, C, Abi>,
     ) -> wz_session_core::link_settings::LifeTimes {
-        let stated = super::group::group_row(self.face.at())
-            .and_then(|row| groups_of(&state.faces).plan(row))
+        let stated = super::group::NthGroup::at_place(self.face.at())
+            .and_then(|nth| groups_of(&state.faces).plan(nth.row()))
             .map_or_else(Default::default, |plan| plan.stated().life_times());
         #[cfg(not(feature = "group-join-retry"))]
         let stated = {
@@ -20546,7 +20546,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(report) = put.report {
             report.note_group(
                 at,
-                super::link_sets::group(at),
+                super::link_sets::group_at(at),
                 sent.map_or(
                     super::link_report::LinkOutcome::NoRoute,
                     GroupsSent::link_outcome,

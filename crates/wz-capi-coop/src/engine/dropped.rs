@@ -54,7 +54,8 @@ pub(super) fn tell<
     let mut nibbles = [b'0'; 32];
     #[cfg(feature = "group")]
     if core.faces.kind(at) == Some(FaceKind::Group) {
-        let plan = group::group_row(at).and_then(|row| groups_of(&core.faces).plan(row));
+        let plan =
+            group::NthGroup::at_place(at).and_then(|nth| groups_of(&core.faces).plan(nth.row()));
         let endpoint = plan.map_or("", |plan| plan.locator().endpoint());
         #[cfg(wz_group_senders)]
         if let Some(member) = sender {

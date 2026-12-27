@@ -3316,7 +3316,7 @@ mod asked {
     }
 
     /// Ask the peers of `engine` on `keyexpr` with `opts`, under `token` when there is one.
-    fn ask_with<
+    pub(super) fn ask_with<
         E: wz_session_core::entropy::EntropyHolding + Send + 'static,
         C: ClockSource + Clone + 'static,
     >(
@@ -9173,9 +9173,9 @@ mod link_slots {
     }
 
     /// A member that joins [`GROUP`] (row 0, the first group slot) and [`SECOND`] (row 1, the next) and dials
-    /// nothing, under a policy that admits a set, its read task started, and what it sends on each
-    /// group.
-    fn open_on_two_groups() -> (EngineHold<Engine>, Arc<Sent>) {
+    /// nothing, under a policy that admits a set, and what it sends on each group. No thread steps
+    /// it, so nothing holds a group's place beside a put of the test's.
+    fn joined_to_two_groups() -> (EngineHold<Engine>, Arc<Sent>) {
         let mut config = member_config(1, GROUP);
         let mut second = config.groups[0].clone();
         second.endpoint = SECOND.to_owned();
@@ -9188,8 +9188,178 @@ mod link_slots {
             Engine::open_stated_under(links, host::Clock, host::Entropy, config, sets_policy())
                 .expect("the session joins both groups");
         assert_eq!(sent.groups.lock().unwrap().len(), 2, "both groups joined");
+        (engine, sent)
+    }
+
+    /// [`joined_to_two_groups`], its read task started.
+    fn open_on_two_groups() -> (EngineHold<Engine>, Arc<Sent>) {
+        let (engine, sent) = joined_to_two_groups();
         SessionDrive::start_read_task(&*engine).expect("the read task starts");
         (engine, sent)
+    }
+
+    /// A report of a call's sends that keeps the slot each entry names, and notes a group once for
+    /// each member where the second field asks it.
+    #[cfg(wz_write_reports)]
+    #[derive(Debug, Default)]
+    struct Named(Mutex<Vec<Option<u8>>>, bool);
+
+    #[cfg(wz_write_reports)]
+    impl Named {
+        fn slots(&self) -> Vec<Option<u8>> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    #[cfg(wz_write_reports)]
+    impl wz_session_core::link_report::LinkReport for Named {
+        fn note(
+            &self,
+            slot: Option<wz_session_core::link_restriction::LinkSlot>,
+            _node: Option<&wz_session_core::session_zid::SessionZid>,
+            _outcome: wz_session_core::link_report::LinkOutcome,
+        ) -> Option<usize> {
+            let mut noted = self.0.lock().unwrap();
+            noted.push(slot.map(|slot| slot.get()));
+            Some(noted.len() - 1)
+        }
+
+        fn settle(&self, _entry: usize, _outcome: wz_session_core::link_report::LinkOutcome) {}
+
+        fn by_member(&self) -> bool {
+            self.1
+        }
+    }
+
+    /// The slot a put's report names a group by is the slot a later put reaches that group by: the
+    /// put on every link is reported on the first two group slots, and a put narrowed to each of
+    /// them is sent on that group alone and reported on it. Turned red by a report that numbers a
+    /// group by the place of its face (`link_sets::group_at`, `Session::note_group`), whose slot is
+    /// the next group's, or no group's for the last.
+    #[cfg(wz_write_reports)]
+    #[test]
+    fn a_put_narrowed_to_the_slot_its_report_named_is_sent_on_that_group_alone() {
+        let (engine, sent) = joined_to_two_groups();
+        let put = |payload: &[u8], links: LinkRestriction| {
+            let report = Named::default();
+            engine
+                .publish_on_wire_all(
+                    "demo/slots/reported",
+                    &WireKey::literal(),
+                    payload,
+                    &PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_links(links)
+                        .with_link_report(&report),
+                )
+                .expect("a session whose policy admits a set publishes on it");
+            report.slots()
+        };
+        let named = put(b"on-every-group", LinkRestriction::Any);
+        assert_eq!(named, [Some(FIRST), Some(FIRST + 1)], "the two groups");
+        for (slot, on, off, payload) in [
+            (named[0], GROUP, SECOND, &b"back-on-the-first"[..]),
+            (named[1], SECOND, GROUP, &b"back-on-the-second"[..]),
+        ] {
+            let slot = slot.expect("a numbered group");
+            assert_eq!(put(payload, slots([slot])), [Some(slot)]);
+            assert!(sent.on(on, payload), "slot {slot} is the group {on}");
+            assert!(!sent.on(off, payload), "and not the group {off}");
+        }
+        SessionDrive::close(&*engine);
+    }
+
+    /// The slot a put's and a get's report name the first group by, once for the group or once for
+    /// its member, reaches the member again: the member hears the put narrowed to it and answers
+    /// the get narrowed to it. Turned red by a report that numbers the group by the place of its
+    /// face, in any of the three that name one (`Session::note_group`,
+    /// `EngineState::note_group_members`, `Session::issue_order`): the narrowed put and get then
+    /// reach nobody. Run under each seed of `SEEDS`, every member stepped by the test's turns.
+    #[cfg(all(wz_write_reports, feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_member_is_reached_again_by_the_slot_its_groups_report_named() {
+        use super::{asked::ask_with, each_seed, members_know_each_other, subscribe};
+        use super::{Network, Turns};
+        use wz_session_core::query_options::QueryOptions;
+        const ANSWERED: &str = "demo/slots/answered";
+
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let first = turns
+                .open_under(&network, 1, member_config(1, GROUP), sets_policy())
+                .expect("the first joins");
+            let second = turns
+                .open(&network, 2, member_config(2, GROUP))
+                .expect("the second joins");
+            members_know_each_other(&turns, &first, &second);
+            let heard = subscribe(&second, "demo/slots/heard");
+            second
+                .declare_entity_on_wire(
+                    ANSWERED,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::queryable(
+                        Locality::Remote,
+                        false,
+                        false,
+                        crate::tests::answering(&second, |_query, out| {
+                            out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                                ANSWERED, b"here",
+                            ))
+                            .expect("a reply on the query's key");
+                        }),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+            for by_member in [false, true] {
+                let put = |payload: &[u8], links: LinkRestriction| {
+                    let report = Named(Mutex::default(), by_member);
+                    first
+                        .publish_on_wire_all(
+                            "demo/slots/heard",
+                            &WireKey::literal(),
+                            payload,
+                            &PublishOptions::put()
+                                .with_locality(Locality::Remote)
+                                .with_links(links)
+                                .with_link_report(&report),
+                        )
+                        .expect("a put the group carries");
+                    report.slots()
+                };
+                let named = put(b"on every link", LinkRestriction::Any);
+                assert_eq!(named, [Some(FIRST)], "a put, by member: {by_member}");
+                let again = format!("on the slot named, by member: {by_member}");
+                put(again.as_bytes(), slots([named[0].expect("a slot")]));
+                turns.until("the member to hear the put on the slot named", || {
+                    heard
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|put| put == again.as_bytes())
+                });
+
+                let get = |links: LinkRestriction| {
+                    let report = Named(Mutex::default(), by_member);
+                    let mut opts: wz_session_core::query_options::QueryOptionsOf<'_> =
+                        QueryOptions::get();
+                    opts.allowed_destination = Locality::Remote;
+                    opts.timeout_ms = 3_000;
+                    let opts = opts.with_links(links).with_link_report(&report);
+                    let (issued, seen) = ask_with(&first, ANSWERED, &opts, None);
+                    assert_eq!(issued, Ok(1), "one leg, the group: {links:?}");
+                    turns.until("the get to end", || seen.lock().unwrap().ended);
+                    assert_eq!(seen.lock().unwrap().replies.len(), 1, "{links:?}");
+                    report.slots()
+                };
+                let named = get(LinkRestriction::Any);
+                assert_eq!(named, [Some(FIRST)], "a get, by member: {by_member}");
+                assert_eq!(get(slots([named[0].expect("a slot")])), named);
+            }
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*first);
+        });
     }
 
     /// A publish limited to the first group slot is sent on the first group alone, not on the second, the next.
