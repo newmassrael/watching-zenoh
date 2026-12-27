@@ -300,7 +300,7 @@ impl KeyStore {
 
     /// The most blocks one text hangs under.
     #[cfg(test)]
-    pub(super) fn far_deepest(&self) -> u32 {
+    fn far_deepest(&self) -> u32 {
         let mut most = 0;
         let mut left = std::vec![(self.kid(Hang::ROOT), 0)];
         while let Some((at, deep)) = left.pop() {
@@ -328,5 +328,196 @@ impl KeyStore {
             }
             None => whole,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::keys_of;
+    #[cfg(feature = "commit-rows")]
+    use super::super::tests::Block;
+    #[cfg(feature = "commit-rows")]
+    use super::super::KeySpace;
+    use super::super::{KeyRef, KeysLocked};
+    use super::*;
+    #[cfg(feature = "commit-rows")]
+    use crate::{bounded::ARENA_ALIGN, limits::SessionLimits};
+
+    /// The keys of an arena past its near blocks answer as a map of texts does: a text is found while a
+    /// key of it is held and in no block after, whether its block is near or far, and once every key is
+    /// let go of the far blocks are as they were laid. Turned red by a far block found by a text it no
+    /// longer keeps, by one let go of that takes those hung under it out of the tree, or by a block the
+    /// allocator is not handed back.
+    #[test]
+    fn far_keys_answer_as_a_map_of_texts() {
+        use std::collections::BTreeMap;
+        use std::string::String;
+        use std::vec::Vec;
+        const BYTES: usize = 128 * 1024;
+        // The steps, how many of them fill the arena, and how often it is read whole: the interpreter
+        // takes fewer.
+        const RUN: (u32, u32, u32) = if cfg!(miri) {
+            (3_000, 1_800, 256)
+        } else {
+            (20_000, 12_000, 64)
+        };
+        let (steps, filling, read) = RUN;
+        let keys = keys_of(BYTES);
+        let mut held: BTreeMap<String, Vec<KeyRef>> = BTreeMap::new();
+        let text = |draw: u32| {
+            let pad = "x".repeat((draw >> 7) as usize % 90);
+            std::format!("demo/{}/{pad}", draw % 900)
+        };
+        let (mut draw, mut far, mut most) = (0x2545_f491_u32, 0, 0);
+        for step in 0..steps {
+            draw ^= draw << 13;
+            draw ^= draw >> 17;
+            draw ^= draw << 5;
+            let sought = text(draw);
+            // The arena fills for the first steps and empties for the last.
+            if draw >> 24 < if step < filling { 160 } else { 90 } {
+                if let Ok(key) = keys.key(&sought) {
+                    assert_eq!(key.as_str(), sought, "step {step}");
+                    far += u32::from(key.parts().0 as usize >= NEAR_KEY_BYTES);
+                    held.entry(sought).or_default().push(key);
+                }
+            } else if let Some(at) = held.keys().nth(draw as usize % held.len().max(1)).cloned() {
+                let rows = held.get_mut(&at).expect("held");
+                rows.pop();
+                if rows.is_empty() {
+                    held.remove(&at);
+                }
+            }
+            if step % read == 0 {
+                for sought in (0..32).map(|more| text(draw.wrapping_add(more * 131))) {
+                    let kept = keys.kept(&sought).map(|key| key.parts());
+                    let row = held.get(&sought).map(|rows| rows[0].parts());
+                    assert_eq!(kept, row, "step {step}: {sought}");
+                }
+                for (text, rows) in &held {
+                    assert_eq!(rows[0].as_str(), text, "step {step}");
+                    assert_eq!(keys.kept(text).as_ref(), Some(&rows[0]), "step {step}");
+                }
+            }
+            most = most.max(held.len());
+        }
+        let (least_far, least_most) = if cfg!(miri) { (100, 200) } else { (1_000, 500) };
+        assert!(
+            far > least_far && most > least_most,
+            "the keys go far: {far}, {most}"
+        );
+        held.clear();
+        let counts = keys.counts();
+        assert_eq!((counts.used, counts.bytes), (0, BYTES));
+        assert_eq!(counts.untouched, BYTES - head_bytes(BYTES - NEAR_KEY_BYTES));
+    }
+
+    /// A far key is a key as a near one is: shared by who asks for its text, held apart and adopted by
+    /// its text's address, and refused and counted where the far blocks are full, which a key let go of
+    /// makes room in. Bytes no one reads as text go far too and no text finds them. Turned red by a far
+    /// block named otherwise than a near one, or by one of bytes hung among the texts.
+    #[test]
+    fn a_far_key_is_a_key_as_a_near_one_is() {
+        use std::vec::Vec;
+        let keys = keys_of(NEAR_KEY_BYTES + 4_096);
+        let mut rows: Vec<KeyRef> = Vec::new();
+        while let Ok(key) = keys.key(&std::format!("demo/far/{:04}", rows.len())) {
+            rows.push(key);
+        }
+        assert_eq!(keys.counts().refused, 1);
+        let last = rows.pop().expect("a key");
+        assert!(last.parts().0 as usize >= NEAR_KEY_BYTES, "the last is far");
+        let (text, len) = (NonNull::from(last.as_str()).cast::<u8>(), last.len());
+        let shared = keys.key(last.as_str()).expect("the one block");
+        assert_eq!(shared.parts(), last.parts());
+        let _ = last.into_raw();
+        // SAFETY: the arena is this thread's alone, and the text that of the holder kept apart.
+        let adopted = unsafe { KeysLocked::vouched(&keys).adopt_text(text, len) };
+        assert_eq!(adopted, shared);
+        let sought = std::string::String::from(shared.as_str());
+        drop((adopted, shared));
+        assert!(keys.kept(&sought).is_none(), "its last holder went");
+        let schema = keys.bytes(sought.as_bytes()).expect("the room it left");
+        assert!(schema.parts().0 as usize >= NEAR_KEY_BYTES);
+        assert_eq!(schema.as_bytes(), sought.as_bytes());
+        assert!(keys.kept(&sought).is_none(), "bytes are no text");
+        drop(schema);
+        assert!(keys.key(&sought).is_ok());
+    }
+
+    /// The keys a peer may name by ids of its own, 65,535 of them alike in all but a number, are each
+    /// found in a few steps past the logarithm of how many there are. Turned red by a hash of a part of
+    /// a text, or by a tree that hangs by the bits a text shares with the rest.
+    #[test]
+    fn a_text_among_many_far_ones_is_found_in_few_steps() {
+        const KEYS: u32 = if cfg!(miri) { 512 } else { 65_535 };
+        let keys = keys_of(KEYS as usize * 64);
+        let rows: std::vec::Vec<KeyRef> = (0..KEYS)
+            .map(|id| keys.key(&std::format!("demo/many/{id}")).expect("room"))
+            .collect();
+        let deepest = keys.store().far_deepest();
+        assert!(deepest <= 2 * KEYS.ilog2() + 8, "{deepest}");
+        for (id, row) in rows.iter().enumerate().step_by(97) {
+            let kept = keys.kept(&std::format!("demo/many/{id}"));
+            assert_eq!(kept.as_ref(), Some(row));
+        }
+    }
+
+    /// An arena writes nothing past its near blocks until a key goes there, and then commits what the
+    /// blocks reach and no more. Turned red by a far area laid at the open, or by a block written before
+    /// the memory gave its page.
+    #[cfg(feature = "commit-rows")]
+    #[test]
+    fn far_blocks_are_committed_as_keys_reach_them() {
+        use wz_heap::late_commit::{recorded, LateBlock, LateRef, OpenCommit, CHUNK, PAGE};
+        const PAGES: usize = 100;
+        let block = recorded::Block::of(PAGES);
+        let account = LateBlock::new(recorded::door);
+        let state = recorded_state();
+        let bytes = PAGES * PAGE;
+        let longest = SessionLimits::defaults().max_keyexpr_bytes_held();
+        // SAFETY: the state and the blocks are this test's alone and outlive every key, on an arena's
+        // alignment, apart from each other; the walk is of the block the account is of.
+        let keys = unsafe {
+            let keys = KeySpace::over(state, block.0, bytes, longest);
+            let mut walk = OpenCommit::new(block.0, 0, LateRef::new(NonNull::from(&account)));
+            assert!(keys.leave_far(&mut walk, 0) && walk.finish(bytes));
+            keys
+        };
+        let first = NEAR_KEY_BYTES.next_multiple_of(PAGE);
+        assert_eq!(recorded::taken(), [(0, first)]);
+        assert_eq!(account.waiting(), bytes - first);
+        let mut rows = std::vec::Vec::new();
+        while keys.counts().used < NEAR_KEY_BYTES - 64 {
+            rows.push(keys.key(&std::format!("demo/near/{}", rows.len())).unwrap());
+        }
+        assert!(recorded::taken().is_empty(), "the near blocks ask nothing");
+        while rows
+            .last()
+            .is_none_or(|key| (key.parts().0 as usize) < NEAR_KEY_BYTES)
+        {
+            rows.push(keys.key(&std::format!("demo/near/{}", rows.len())).unwrap());
+        }
+        assert_eq!(recorded::taken(), [(first, CHUNK)]);
+        // A page the system has not is a key refused, and the next asks again.
+        recorded::refuse_after(Some(0));
+        let more = |rows: &mut std::vec::Vec<KeyRef>| {
+            keys.key(&std::format!("demo/near/{}", rows.len()))
+                .map(|key| rows.push(key))
+        };
+        while more(&mut rows).is_ok() {}
+        assert_eq!((recorded::taken(), keys.counts().refused), (std::vec![], 1));
+        recorded::refuse_after(None);
+        assert!(more(&mut rows).is_ok());
+        assert_eq!(recorded::taken(), [(first + CHUNK, CHUNK)]);
+    }
+
+    /// The place of a key arena's state a test leaks, on an arena's alignment.
+    #[cfg(feature = "commit-rows")]
+    fn recorded_state() -> NonNull<u8> {
+        let blocks = KeySpace::STATE_BYTES.div_ceil(ARENA_ALIGN);
+        let state: &'static mut [Block] =
+            std::vec![Block { _bytes: [0; ARENA_ALIGN] }; blocks].leak();
+        NonNull::from(state).cast()
     }
 }
