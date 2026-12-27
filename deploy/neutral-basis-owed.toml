@@ -1016,7 +1016,6 @@
 "feature wz-heap test-doors" = "unclassified"
 "feature wz-host-net locator-iface" = "unclassified"
 "feature wz-host-sync alloc" = "unclassified"
-"feature wz-host-sync commit-rows" = "unclassified"
 "feature wz-host-sync count-takes" = "unclassified"
 "feature wz-host-sync model" = "unclassified"
 "feature wz-host-sync one-thread" = "unclassified"

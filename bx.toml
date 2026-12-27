@@ -5,7 +5,7 @@ schema = 1
 # makes a product, which a bx before RFC 0105 would run as an action that makes nothing; `only_on` sends a
 # measurement to a measurement machine alone, which a bx before RFC 0107 would run on any machine and call a
 # measurement.
-critical = ["actions.*.products", "actions.*.sources", "checks.*.uses", "commands.*.only_on"]
+critical = ["actions.*.bootstrap", "actions.*.products", "actions.*.sources", "checks.*.uses", "commands.*.only_on"]
 
 # R311y752 — what this repository needs from a build machine, and nothing about
 # WHICH machine. Addresses live in bx's registry (`bx-paths.sh registry`),
@@ -513,24 +513,6 @@ install         = "bash scripts/toolchain/cc/install.sh {prefix} {scratch}"
 install_inputs  = ["scripts/toolchain/cc/install.sh", "scripts/toolchain/cc/pin.json"]
 packages        = ["g++", "make", "bzip2", "xz-utils", "curl"]
 needed_by       = ["size_image.py build nostd", "size_image.py build pdef", "size_image.py build api", "size-explain.sh", "pico-compare.sh", "ap_matrix.py", "cc_manifest.py --pinned", "cc_manifest.py --digest --pinned"]
-
-# THE PYTHON INTERPRETER a check unit of a Python selftest runs (`python_selftest_determinism
-# --member`, which names it by `--python`), so the unit's pass is kept under the tool's version and
-# not under whatever `python3` the machine has: the fleet keys a unit by its declared tools and the
-# files it reads (bx RFC 0020), and a machine's own interpreter is neither. The release is
-# python-build-standalone's `install_only` CPython, pinned by version, URL and digest in
-# `scripts/python-tool.json`, with the packages a selftest imports beyond the standard library
-# (`scripts/requirements-python-tool.txt`) installed into it by hash; `python_tool.py --store`
-# fetches, admits and installs both, by its own fetch and admission. A unit's
-# command line holds `python_selftest_determinism --member`, which `needed_by` names.
-[platform.linux.tools.python3]
-version_file    = "scripts/python-tool.json"
-version_pattern = '^  "python": \{"version": "([0-9.]+)"'
-path            = "~/.local/python/{version}/bin/python3"
-prefix_link     = "~/.local/python/{version}"
-install         = "python3 scripts/lib/python_tool.py --store --prefix {prefix}"
-install_inputs  = ["scripts/lib/python_tool.py", "scripts/lib/tool_memory.py", "scripts/python-tool.json", "scripts/requirements-python-tool.txt"]
-needed_by       = ["python_selftest_determinism --member"]
 
 # THE IMAGE THIS TREE'S BUILDS RUN IN (bx RFC 0034, 4.1; docs/build-image.md). The lock is the
 # tree's file and its line for `select` is the image; a lock with no such line, as now, is no
@@ -1617,11 +1599,15 @@ cache = true
 # the scripts it sources. It built the generator itself until 2026-12-26, and took 992 seconds once.
 # The memory is `regen-codegen`'s, which runs the same program over every document.
 #
-# `cache = true`: the modules are a function of those inputs, and the action runs before
-# `formal-units`, whose inputs read them, where bx takes no action that has no key (bx RFC 0105,
-# 4.2; scripts/lib/derive_outputs_gate.py, `chain_findings`).
+# `cache = true`: the modules are a function of those inputs. That gives the action a key in a set that
+# makes its generator, as the landing's derive does, and nowhere else: it writes the tree and reads a product
+# (bx RFC 0105, 32). So no product may be made after it.
+#
+# `deps`: `formal-units` reads the modules as the tree holds them (its `bootstrap`), and bx takes that only of a
+# product its writer runs after (bx RFC 0105, 34.1). The run reads nothing of it.
 [actions.formal-transport-models]
 run = "bash scripts/formal/regen-transport-models.sh"
+deps = ["formal-units"]
 inputs = [
     ".gitmodules",
     "products/sce-codegen",
@@ -1667,11 +1653,30 @@ memory = { floor_mb = 2048, want_mb = 2048 }
 # by, and the reader with the modules it imports. The
 # list is a function of them, so bx's two runs agree to the byte (`reproducible` unset). The memory is
 # `regen-codegen`'s, which runs the same program over every document of the sources.
+#
+# `bootstrap`: the modules `formal-transport-models` writes, read as the commit holds them. A commit's units are
+# those of its files, so they are in the key by their bytes, and nothing is made before the list but the judge.
+# As `inputs` they put their writer before this action, which has no key (above), and no commit's units could be
+# had. bx reads a file one way, so `inputs` names the rest of docs/formal by patterns none of which meets them;
+# scripts/lib/derive_outputs_gate.py holds the two lists to every file there (`unread_findings`) and to bx's rules.
 [actions.formal-units]
 run = "bash scripts/formal/formal-units.sh products/formal-units/units.json"
 inputs = [
     ".gitmodules",
-    "docs/formal/**",
+    "docs/formal/*.cfg",
+    "docs/formal/*.json",
+    "docs/formal/*.md",
+    "docs/formal/*.tla",
+    "docs/formal/api-trace/**",
+    "docs/formal/app-transport/**",
+    "docs/formal/conn-events/**",
+    "docs/formal/deliveries/**",
+    "docs/formal/transfer/**",
+    "docs/formal/transport/*.cfg",
+    "docs/formal/transport/*.json",
+    "docs/formal/transport/*.md",
+    "docs/formal/transport/SessionSeam.tla",
+    "docs/formal/transport/TransportSeam.tla",
     "products/sce-codegen",
     "rust-toolchain.toml",
     "scripts/build-sce.sh",
@@ -1687,6 +1692,14 @@ inputs = [
     "scripts/lib/tool_memory.py",
     "scripts/lib/vendored-oracle.sh",
     "vendor/sce/**",
+]
+bootstrap = [
+    "docs/formal/transport/TransportChart.tla",
+    "docs/formal/transport/TransportChartAssumptions.tla",
+    "docs/formal/transport/TransportChartFlat.tla",
+    "docs/formal/transport/TransportChartLeaseClose.tla",
+    "docs/formal/transport/TransportChartLeaseCloseAssumptions.tla",
+    "docs/formal/transport/TransportChartLeaseCloseFlat.tla",
 ]
 products = ["products/formal-units"]
 cache = true
@@ -1743,12 +1756,14 @@ inputs = [
     "scripts/lib/instrumentation.py",
     "scripts/lib/jobs.py",
     "scripts/lib/kit_compare.py",
+    "scripts/lib/library_profile.py",
     "scripts/lib/no_heap_ratchet_gate.py",
     "scripts/lib/nondefault_feature_legs_gate.py",
     "scripts/lib/pe_facts.py",
     "scripts/lib/pico_host_ceiling.py",
     "scripts/lib/pico_windows_package.py",
     "scripts/lib/profile_input.py",
+    "scripts/lib/profile_scenes.py",
     "scripts/lib/row_table.py",
     "scripts/lib/run_text.py",
     "scripts/lib/rust_comments.py",
@@ -1837,7 +1852,6 @@ inputs = [
     "tools/wz-verify/Cargo.toml",
     "tools/wz-verify/Cargo.lock",
     "tools/wz-verify/wz-home-path/Cargo.toml",
-    "tools/wz-verify/wz-plan/Cargo.toml",
     "tools/wz-verify/wz-verify/Cargo.toml",
     "rust-toolchain.toml",
     ".cargo/**",
@@ -2147,6 +2161,7 @@ inputs = [
     "scripts/lib/jobs.py",
     "scripts/lib/kit_compare.py",
     "scripts/lib/lane_graph.py",
+    "scripts/lib/library_profile.py",
     "scripts/lib/no_heap_ratchet_gate.py",
     "scripts/lib/nondefault_feature_legs_gate.py",
     "scripts/lib/oracle_pin_gate.py",
@@ -2158,6 +2173,7 @@ inputs = [
     "scripts/lib/pinning_layout.py",
     "scripts/lib/plan_store.py",
     "scripts/lib/profile_input.py",
+    "scripts/lib/profile_scenes.py",
     "scripts/lib/router_pin_warm.py",
     "scripts/lib/row_table.py",
     "scripts/lib/run_text.py",

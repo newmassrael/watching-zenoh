@@ -425,3 +425,45 @@ fn a_retraction_names_the_declaration_it_ends() {
         "a filter that asks the groups alone ends by that ask's id"
     );
 }
+
+/// A write filter's Interest asked with its key whole names no declaration and keeps the rest of
+/// what it asks; any other change stays as it was. Turned red by an Interest that keeps the id of
+/// a declaration its link was not told.
+#[test]
+fn an_interest_asked_whole_names_no_declaration() {
+    let named = Interest {
+        id: 7,
+        kind: InterestKind::Subscribers,
+        key: "demo/k/a",
+        mapping_id: 3,
+        aggregate: true,
+        suffix: Some("/a"),
+    };
+    let whole = Interest {
+        mapping_id: 0,
+        suffix: Some("demo/k/a"),
+        ..named
+    };
+    #[cfg(not(feature = "group"))]
+    let (mut change, asked): (Sent<'_>, Sent<'_>) =
+        (Change::Interest(named), Change::Interest(whole));
+    #[cfg(feature = "group")]
+    let of = |interest| -> Sent<'_> {
+        Change::Filter {
+            links: Some(interest),
+            groups: Some(FilterAsk {
+                id: 7,
+                plane: Plane::Subscribers,
+                keyexpr: "demo/k/a",
+                names: (3, Some("/a")),
+            }),
+        }
+    };
+    #[cfg(feature = "group")]
+    let (mut change, asked) = (of(named), of(whole));
+    change.ask_whole();
+    assert_eq!(change, asked);
+    let mut gone: Sent<'_> = Change::KeyexprGone(3);
+    gone.ask_whole();
+    assert_eq!(gone, Change::KeyexprGone(3));
+}

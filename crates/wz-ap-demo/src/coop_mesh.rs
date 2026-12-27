@@ -34,8 +34,9 @@ use crate::args::{parse_pair, NodeTimestamping, SessionAdminSpec, TransportTunin
 #[cfg(feature = "zenoh-config")]
 use crate::coop_demo::south_member;
 use crate::coop_demo::{
-    admin_members, aggregation_members, json_list, json_text, locator_of, mode_members, retry_json,
-    scout_socket_members, tuning_is_carried, tuning_members, ConnectPhase, TUNING_NOT_CARRIED,
+    admin_members, aggregation_members, declared_then_listening, json_list, json_text, locator_of,
+    log_line, mode_members, retry_json, scout_socket_members, tuning_is_carried, tuning_members,
+    ConnectPhase, TUNING_NOT_CARRIED,
 };
 
 /// The cadence of the mesh's application, the tokio mesh's: a publishing node puts each tick, and
@@ -932,36 +933,32 @@ pub(crate) async fn run(mesh: CoopMesh) -> io::Result<()> {
         .wait()
         .map_err(io::Error::other)?;
     let mut faces = FaceNumbers::default();
-    let locators: Vec<String> = session
-        .info()
-        .locators()
-        .wait()
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    log::info!(
-        "{}",
-        listening_line(
-            &locators,
-            &mesh.listen,
-            mesh.connect.len(),
-            mesh.app.publish.is_some(),
-            mesh.app.subscribe.is_some(),
-        )
-    );
-    for line in admin_lines(&config, &session.zid().to_string()) {
-        log::info!("{line}");
-    }
-    let (mut app, declared) = MeshApp::declare(&session, mesh.app)?;
-    for line in declared {
-        log::info!("{line}");
-    }
-    #[cfg(feature = "session-close-ingress")]
-    if let Some(policy) = lifecycle {
-        for line in host_lifecycle(&session, policy)? {
-            log::info!("{line}");
-        }
-    }
+    let (listen, dials) = (mesh.listen, mesh.connect.len());
+    let (publishes, subscribes) = (mesh.app.publish.is_some(), mesh.app.subscribe.is_some());
+    let mut app = declared_then_listening(
+        &session,
+        || {
+            let (app, declared) = MeshApp::declare(&session, mesh.app)?;
+            for line in declared {
+                log::info!("{line}");
+            }
+            #[cfg(feature = "session-close-ingress")]
+            if let Some(policy) = lifecycle {
+                for line in host_lifecycle(&session, policy)? {
+                    log::info!("{line}");
+                }
+            }
+            Ok(app)
+        },
+        |locators| {
+            let mut lines = vec![listening_line(
+                locators, &listen, dials, publishes, subscribes,
+            )];
+            lines.extend(admin_lines(&config, &session.zid().to_string()));
+            lines
+        },
+        log_line,
+    )?;
     let shutdown = crate::shutdown::shutdown_signal();
     tokio::pin!(shutdown);
     let mut tick = tokio::time::interval(APP_TICK);

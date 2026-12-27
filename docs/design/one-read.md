@@ -742,6 +742,12 @@ frame of the walk with the take in it (480 B with one thread, 560 B with more) i
 A session that ended at a unit is asked after each unit now and not after a run of them: nothing behind
 the peer's Close is read, where a take read on to what the link held behind it.
 
+**5i2** takes back what 5i cost a unit. A step of a walk (`WalkBeside::step`) takes the receive and gives
+it back where it ends at a record alone, so the unit it holds and the marks beside it are its own frame's
+and not written through its caller's for each unit. A walk that only serves its face is the read's walk
+with no unit taken (`run_rx`), where it had a body beside it (`serve_rx`, `through_rx`). A build that
+leaves no record for the program has the hand and the walk in one frame (`Session::walk_link`).
+
 The four images hold neither the look nor its marks, so 5e to 5i owe them what 5a and 5d left from
 `row_step`, `walk_read` and the take alone.
 
