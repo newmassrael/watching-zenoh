@@ -1059,7 +1059,7 @@ mod tests {
             }
             finals += owned.2.len();
         }
-        assert_eq!(finals, cases.len() - 1, "every case but the unroutable one");
+        assert_eq!(finals, cases.len(), "every case, the unroutable one too");
     }
 
     /// What a dispatch tells a keeper of Finals of each Request, in order.
