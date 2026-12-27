@@ -66,16 +66,13 @@ fn share(programs: usize) -> zext_object_pool_counts_t {
         keyexprs: caps::MAX_DECLARED_KEYEXPRS,
         encodings: each(caps::HELD_ENCODINGS),
         gets: caps::MAX_PENDING_QUERIES,
-        liveliness_gets: caps::MAX_PENDING_LIVELINESS_GETS,
         matching_listeners: caps::MAX_MATCHING_LISTENERS,
         decl_watches: caps::MAX_DECL_WATCHES,
         transport_events_listeners: caps::MAX_TRANSPORT_EVENTS_LISTENERS,
         link_events_listeners: caps::MAX_LINK_EVENTS_LISTENERS,
         payload_bytes: each(caps::HELD_PAYLOAD_BYTES),
         // A token for each get the sessions hold pending, as the build's pools hold.
-        cancellation_tokens: each(caps::HELD_SESSIONS.saturating_mul(
-            caps::MAX_PENDING_QUERIES.saturating_add(caps::MAX_PENDING_LIVELINESS_GETS),
-        )),
+        cancellation_tokens: each(caps::HELD_SESSIONS.saturating_mul(caps::MAX_PENDING_QUERIES)),
         ..zext_object_pool_counts_t::default()
     }
 }
@@ -323,7 +320,6 @@ fn the_share_is_one_programs_held_values_times_the_programs() {
             counts.queriers,
             counts.keyexprs,
             counts.gets,
-            counts.liveliness_gets,
             counts.matching_listeners,
             counts.decl_watches,
             counts.transport_events_listeners,

@@ -38,7 +38,11 @@ fn told(peer: &StandIn) -> (Vec<u64>, Vec<u64>) {
 /// How each put that reached `peer` named its key.
 fn named(peer: &StandIn) -> Vec<(u16, Option<String>)> {
     peer.seen(|s| {
-        assert_eq!(s.undeclared_pushes, [], "a put the peer cannot resolve");
+        assert_eq!(
+            s.undeclared_pushes,
+            [] as [wz_session_core::wire_id::ExprId; 0],
+            "a put the peer cannot resolve"
+        );
         s.push_keys.clone()
     })
 }
@@ -65,7 +69,9 @@ fn a_publishers_key_is_told_as_a_peer_first_declares_a_subscriber_on_it() {
                 router.send(Command::DeclareSubscriber(1, "other/**"));
                 sim.rest(&engine);
                 match announce {
-                    DeclaredKeyAnnounce::AtFirstMatch => assert_eq!(told(&router).0, []),
+                    DeclaredKeyAnnounce::AtFirstMatch => {
+                        assert_eq!(told(&router).0, [] as [u64; 0])
+                    }
                     _ => assert_eq!(told(&router).0.len(), 1, "CONTROL: told as it is declared"),
                 }
                 router.send(Command::DeclareSubscriber(2, "lab/**"));
@@ -166,7 +172,11 @@ fn a_key_the_program_only_holds_is_told_for_a_subscriber_beneath_it() {
             .acquire_keyexpr("lab")
             .expect("a session with ids left declares");
         sim.rest(&engine);
-        assert_eq!(told(&router).0, [], "CONTROL: nobody reads it yet");
+        assert_eq!(
+            told(&router).0,
+            [] as [u64; 0],
+            "CONTROL: nobody reads it yet"
+        );
         router.send(Command::DeclareSubscriber(1, "lab/a"));
         sim.rest(&engine);
         let id = u64::from(crate::tests::held_mapping(&hold));
@@ -210,7 +220,11 @@ fn a_queriers_key_is_told_as_a_peer_declares_a_queryable_on_it() {
             )
             .expect("a session with ids left declares");
         sim.rest(&engine);
-        assert_eq!(told(&router).0, [], "CONTROL: nothing answers it yet");
+        assert_eq!(
+            told(&router).0,
+            [] as [u64; 0],
+            "CONTROL: nothing answers it yet"
+        );
         router.send(Command::DeclareQueryable(1, "lab/**", false));
         sim.rest(&engine);
         assert_eq!(told(&router).0, [u64::from(id)]);

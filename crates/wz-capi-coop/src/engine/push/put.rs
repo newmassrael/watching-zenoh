@@ -2223,7 +2223,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             self.count_unsent_drop();
             if droppable {
-                Ok(0)
+                self.dropped_for_room()
             } else {
                 Err(FanoutError::NoRoom)
             }
@@ -3767,9 +3767,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 kept = self.unheld_pass(legs, kept, spent, again, false, no_room);
                 kept
             }),
-            |_| {
+            |_, why| {
                 self.count_unsent_drop();
-                Some(FanoutError::NoRoom)
+                Some(why)
             },
         )
     }
@@ -4308,7 +4308,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 outcome
             }),
-            |out| out,
+            |_, why| {
+                self.count_unsent_drop();
+                Err(why)
+            },
         )
     }
 
@@ -4412,9 +4415,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wait,
             (made, no_room),
             crate::engine::room_wait::EachPass::new(&mut pass),
-            |_| {
+            |pass, why| {
                 self.count_unsent_drop();
-                NodesPass::Ended(Err(FanoutError::NoRoom))
+                pass.refused(why)
             },
         )
     }
@@ -4437,7 +4440,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// What a put addressed to a set of nodes answers and came to, by what its passes came to
     /// (`Self::nodes_on_faces`, `Self::nodes_on_links`): the key it went on once every face of
     /// the set was sent it. One sent to none for want of room is answered dropped, handed to none
-    /// of the session's own subscribers: a droppable put as a drop, a blocking one as an expiry
+    /// of the session's own subscribers: a droppable put as a drop, its caller told where the queue
+    /// profile tells one, a blocking one as an expiry
     /// its caller is told of whatever the session's expiry policy, since no face was sent any of
     /// it; one dropped behind another sender's hold of a face's place as that drop; and one a face
     /// of the set was lost for as unreached.
@@ -4458,7 +4462,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     self.count_unsent_drop();
                 }
                 let sent = if droppable {
-                    Ok(0)
+                    self.dropped_for_room()
                 } else {
                     Err(FanoutError::Expired)
                 };
@@ -4773,7 +4777,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 drop(publishing);
                 outcome
             }),
-            |out| out,
+            |_, why| {
+                self.count_unsent_drop();
+                Err(why)
+            },
         )
     }
 
@@ -4805,6 +4812,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.nodes_dropped_whole(droppable) {
             return NodesPass::Held(true);
         }
+        #[cfg(not(wz_drops_whole))]
+        let _ = droppable;
         let mut held = Some(core);
         // How many faces the first pass found, under the take that judged the set.
         let mut found = None;
@@ -4907,9 +4916,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wait,
             (made, no_room),
             crate::engine::room_wait::EachPass::new(&mut pass),
-            |_| {
+            |pass, why| {
                 self.count_unsent_drop();
-                NodesPass::Ended(Err(FanoutError::NoRoom))
+                pass.refused(why)
             },
         )
     }
@@ -5349,9 +5358,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wait,
             (made, no_room),
             crate::engine::room_wait::EachPass::new(&mut pass),
-            |_| {
+            |_, why| {
                 self.count_unsent_drop();
-                Err(FanoutError::NoRoom)
+                Err(why)
             },
         )
     }
@@ -5783,7 +5792,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             #[cfg(wz_one_lock)]
-            if behind.drops(&self.rooms, self.held_drop, at) {
+            if behind.drops(&self.rooms, self.held_drop, at, |left_us| {
+                self.at_most_stated(Some(at), left_us)
+            }) {
                 continue;
             }
             // A pass of a put that may not be dropped stands back from a face another's wait for
@@ -6424,10 +6435,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .live_to_send()
                     .map_or(ToPublish::Closed, |core| ToPublish::Live(live(core)));
             }
-            let room =
-                self.rooms
-                    .for_held(self.held_drop, self.holder(), self.wait_before_drop_us, leg);
-            let dropped = match room.behind() {
+            let wait_us = self.at_most_stated(leg, self.wait_before_drop_us);
+            let room = self
+                .rooms
+                .for_held(self.held_drop, self.holder(), wait_us, leg);
+            let dropped = match room.behind(self.held_drop.tells()) {
                 Behind::TryAgain => {
                     #[cfg(test)]
                     self.takes.spins.fetch_add(1, Ordering::Relaxed);
@@ -6485,10 +6497,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let room = self.rooms.for_held(
                 self.held_drop,
                 self.holder(),
-                self.wait_before_drop_us,
+                self.at_most_stated(None, self.wait_before_drop_us),
                 None,
             );
-            match room.behind() {
+            match room.behind(self.held_drop.tells()) {
                 Behind::TryAgain => {
                     #[cfg(test)]
                     self.takes.spins.fetch_add(1, Ordering::Relaxed);

@@ -52,7 +52,7 @@ pub enum EitherLinks<A, B> {
     Right(B),
     /// Both stacks, the first the system's sockets and the second the program's transport
     /// (`link-settings`): a link opens over the one its endpoint states
-    /// (`SessionLinks::begin_dial_on`, `SessionLinks::listen_on_in`,
+    /// (`crate::dial::DialOver`, `SessionLinks::listen_on_in`,
     /// `SessionLinks::open_group_on`), and one stated for neither over the config's, the
     /// program's transport, which the session is handed.
     #[cfg(feature = "link-settings")]
@@ -73,6 +73,23 @@ pub enum EitherSide {
 }
 
 impl<A, B> EitherLinks<A, B> {
+    /// The stack a dial stated `over` one is begun on: the first, or the second.
+    #[inline(always)]
+    fn dialled_over(&self, over: crate::dial::DialOver) -> Result<&A, &B> {
+        #[cfg(not(feature = "link-settings"))]
+        let _ = over;
+        match self {
+            Self::Left(links) => Ok(links),
+            Self::Right(links) => Err(links),
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) if BothStacks::<A, B>::rides_program(over.carrier) => {
+                Err(&both.program)
+            }
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => Ok(&both.system),
+        }
+    }
+
     /// The shape of links of `side`, read before they are made: the chosen stack's type's, or of
     /// both side by side, as the links once made answer it.
     pub const fn shape_of<N: CountKind>(side: EitherSide) -> LinksShape
@@ -631,7 +648,7 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
 
     // One stack's own set; where the program's links lie beside the system's no set holds both,
     // and the session's reader waits on them as it gathers its waits.
-    fn ready_set(&self) -> Option<alloc::boxed::Box<dyn crate::session_drive::ReadySet>> {
+    fn ready_set(&self) -> Option<crate::session_drive::AnySet> {
         match &self.0 {
             Sides::System(system) => system.ready_set(),
             Sides::Program(program) => program.ready_set(),
@@ -768,10 +785,10 @@ where
 }
 
 /// Begin a link at `to`, an address of `peer`, over the stack `on` names, the first of two or the
-/// second, its dial handed to `keep` as the side it is on. Every dial over two stacks begins each
-/// address here, one that begins and one passed on, so the choice of the side is all its callers
-/// hold.
-#[inline(never)]
+/// second, its dial handed to `keep` as the side it is on.
+// Always inlined: a build begins every address of a session's dials in one body
+// (`crate::dial::step`), which this is a part of.
+#[inline(always)]
 fn begin_on_side<N, A, B>(
     on: Result<&A, &B>,
     to: Locator,
@@ -860,7 +877,7 @@ where
         match self {
             Self::Left(links) => links.resolves(),
             Self::Right(links) => links.resolves(),
-            // A dial that states its stack is planned by that stack's own (`begin_dial_on`).
+            // A dial that states its stack is planned by that stack's own (`dial_plan`).
             #[cfg(feature = "link-settings")]
             Self::Both(both) => both.program.resolves(),
         }
@@ -1163,30 +1180,28 @@ where
         keep: impl KeepDial<Self::Dial>,
         place: &mut dyn BodyPlace<A::Body>,
     ) -> Result<(), LinkOpenError> {
-        let on = match self {
-            Self::Left(links) => Ok(links),
-            Self::Right(links) => Err(links),
-            #[cfg(feature = "link-settings")]
-            Self::Both(both) => Err(&both.program),
-        };
+        let on = self.dialled_over(crate::dial::DialOver::default());
         begin_on_side(on, to, peer, keep, place)
     }
 
     // The next address of a host is dialled on the stack that dialled the one refused.
+    #[inline(always)]
     fn begin_initiator_as(
         &self,
         dial: &mut Option<Self::Dial>,
         to: Locator,
         peer: DialPeer<'_>,
+        over: crate::dial::DialOver,
         place: &mut dyn BodyPlace<A::Body>,
     ) -> Result<(), LinkOpenError> {
-        // The one stack that is not the one an address with no dial before it is begun on.
+        let on = self.dialled_over(over);
         #[cfg(feature = "link-settings")]
-        if let (Self::Both(both), Some(EitherDial::Left(_))) = (self, &*dial) {
-            let on: Result<&A, &B> = Ok(&both.system);
-            return begin_in_place(dial, |room| begin_on_side(on, to, peer, room, place));
-        }
-        begin_in_place(dial, |room| self.begin_initiator_for(to, peer, room, place))
+        let on = match (self, &*dial) {
+            (Self::Both(both), Some(EitherDial::Left(_))) => Ok(&both.system),
+            (Self::Both(both), Some(EitherDial::Right(_))) => Err(&both.program),
+            _ => on,
+        };
+        begin_in_place(dial, |room| begin_on_side(on, to, peer, room, place))
     }
 
     fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
@@ -1269,42 +1284,18 @@ where
         }
     }
 
-    // Out of line and cold, as `crate::dial::begin` is over one stack.
-    #[cfg(all(feature = "link-settings", target_has_atomic = "ptr"))]
-    #[cold]
-    #[inline(never)]
-    fn begin_dial_on(
+    // Each stack plans the dials it begins: by whether its network resolves, and reads by what it
+    // was told.
+    #[inline(always)]
+    fn dial_plan<'a>(
         &self,
-        peer: DialPeer<'_>,
-        carrier: LinkCarrier,
-        begun: &mut crate::dial::Begun<Self::Dial>,
-        place: &mut dyn BodyPlace<A::Body>,
-    ) -> Result<(), wz_session_core::transport_refusal::Refusal>
-    where
-        Self: Sized,
-    {
-        // The stack the whole dial is on: the first's, or the second's.
-        let on: Result<&A, &B> = match self {
-            Self::Both(both) if BothStacks::<A, B>::rides_program(carrier) => Err(&both.program),
-            Self::Both(both) => Ok(&both.system),
-            Self::Left(links) => Ok(links),
-            Self::Right(links) => Err(links),
-        };
-        let plan = match on {
+        peer: DialPeer<'a>,
+        over: crate::dial::DialOver,
+    ) -> crate::dial::LinkPlan<'a> {
+        match self.dialled_over(over) {
             Ok(links) => crate::dial::plan_over::<N, A>(peer, links),
             Err(links) => crate::dial::plan_over::<N, B>(peer, links),
-        };
-        crate::dial::begin_planned(
-            &plan,
-            |name, room| match on {
-                Ok(links) => links.resolve(name, room),
-                Err(links) => links.resolve(name, room),
-            },
-            begun,
-            &mut |dial, to| {
-                begin_in_place(dial, |room| begin_on_side(on, to, peer, room, &mut *place))
-            },
-        )
+        }
     }
 
     #[cfg(all(feature = "link-settings", feature = "listen-host-names"))]
@@ -1317,7 +1308,7 @@ where
         }
     }
 
-    #[cfg(all(feature = "link-settings", feature = "listen-host-names"))]
+    #[cfg(feature = "link-settings")]
     fn resolve_on(
         &self,
         carrier: LinkCarrier,
@@ -3252,6 +3243,23 @@ mod tests {
             assert!(!waits.wait_room(PROGRAM, 0), "the program's room");
         }
 
+        /// A dial of `peer` over `links` stated to ride `carrier`, begun in `begun` and not asked.
+        #[cfg(target_has_atomic = "ptr")]
+        fn begin_over<L: SessionLinks>(
+            links: &L,
+            peer: DialPeer<'_>,
+            carrier: LinkCarrier,
+            begun: &mut crate::dial::Begun<L::Dial>,
+            place: &mut dyn BodyPlace<L::Body>,
+        ) -> Result<(), wz_session_core::transport_refusal::Refusal> {
+            let turn = crate::dial::DialTurn::Begin {
+                over: crate::dial::DialOver { carrier },
+                asks: false,
+            };
+            crate::dial::step::<crate::link_cells::OneTask, L>(peer, links, begun, turn, place)
+                .unwrap_or(Ok(()))
+        }
+
         /// A dial opens over the stack its endpoint states, and the next address of a host over
         /// the stack that dialled the one refused. CONTROL: an address with no dial before it
         /// rides the program's, which refuses it. Turned red by a dial routed by the type, or a
@@ -3264,9 +3272,14 @@ mod tests {
             let mut place = core::mem::MaybeUninit::uninit();
             let mut on = |carrier| {
                 let mut begun = crate::dial::Begun::default();
-                links
-                    .begin_dial_on(DialPeer::of(endpoint), carrier, &mut begun, &mut place)
-                    .map(|()| begun.pending)
+                begin_over(
+                    &links,
+                    DialPeer::of(endpoint),
+                    carrier,
+                    &mut begun,
+                    &mut place,
+                )
+                .map(|()| begun.pending)
             };
             let Ok(mut dial) = on(LinkCarrier::System) else {
                 panic!("the system's stack begins its dial");
@@ -3277,8 +3290,12 @@ mod tests {
                 "the program's transport refuses every dial"
             );
             let next = Locator::udp(AT);
-            let begun =
-                links.begin_initiator_as(&mut dial, next, DialPeer::of(endpoint), &mut place);
+            // The program's transport stated, which the dial refused before it does not ride.
+            let over = crate::dial::DialOver {
+                carrier: LinkCarrier::Program,
+            };
+            let peer = DialPeer::of(endpoint);
+            let begun = links.begin_initiator_as(&mut dial, next, peer, over, &mut place);
             assert_eq!(begun, Ok(()), "the next address is begun on the same stack");
             assert!(matches!(dial, Some(EitherDial::Left(_))), "under way");
             assert!(matches!(
@@ -3300,7 +3317,7 @@ mod tests {
             let mut place = core::mem::MaybeUninit::uninit();
             let mut begun = crate::dial::Begun::default();
             assert!(matches!(
-                links.begin_dial_on(peer, LinkCarrier::System, &mut begun, &mut place),
+                begin_over(&links, peer, LinkCarrier::System, &mut begun, &mut place),
                 Err(Refusal::Locator(_))
             ));
             assert_eq!(
@@ -3309,7 +3326,7 @@ mod tests {
                 "no resolver is asked for the system's stack"
             );
             assert!(matches!(
-                links.begin_dial_on(peer, LinkCarrier::Program, &mut begun, &mut place),
+                begin_over(&links, peer, LinkCarrier::Program, &mut begun, &mut place),
                 Err(Refusal::Link(LinkOpenError::Refused))
             ));
             assert_eq!(ASKED.get(), 1, "the program's resolver is asked once");

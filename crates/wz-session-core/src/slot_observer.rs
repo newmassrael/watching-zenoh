@@ -91,8 +91,7 @@ use crate::wireexpr_resolve::ComposeRoom;
 pub struct Requesters<R: ReplySink, G: ReplySink, P: Storage = Profile> {
     /// The pending queries (`z_get`), bounded by [`crate::caps::MAX_PENDING_QUERIES`].
     pub replies: ReplyRegistry<R, P>,
-    /// The pending liveliness snapshots, bounded by
-    /// [`crate::caps::MAX_PENDING_LIVELINESS_GETS`].
+    /// The pending liveliness snapshots, in a table of their own bounded as the queries' is.
     #[cfg(feature = "liveliness-get")]
     pub liveliness_gets: LivelinessGetRegistry<G, P>,
     #[cfg(not(feature = "liveliness-get"))]
@@ -169,8 +168,8 @@ mod requester_description_tests {
         assert!(seqs.len() <= REQUESTER_LINES);
         assert_eq!(seqs[0].room as usize, caps::MAX_PENDING_QUERIES);
         if snapshots {
-            assert_eq!(seqs[1].room as usize, caps::MAX_PENDING_LIVELINESS_GETS);
-            assert_eq!(seqs[2].room as usize, caps::MAX_PENDING_LIVELINESS_GETS);
+            assert_eq!(seqs[1].room as usize, caps::MAX_PENDING_QUERIES);
+            assert_eq!(seqs[2].room as usize, caps::MAX_PENDING_QUERIES);
         }
         assert_eq!(lines.key_lines().len(), 1);
         for line in seqs {
@@ -191,7 +190,7 @@ impl<R: ReplySink, G: ReplySink, P: Storage> Requesters<R, G, P> {
         self.replies.limit_keys_to(limits.max_keyexpr_bytes_held());
         #[cfg(feature = "liveliness-get")]
         self.liveliness_gets
-            .limit_to(limits.max_pending_liveliness_gets_held());
+            .limit_to(limits.max_pending_queries_held());
     }
 
     /// Drop every pending get of both registries without firing anything, keeping their rows: the
@@ -330,8 +329,12 @@ impl NoRequesters {
 /// no other ([`NoOtherPeers`]).
 pub trait OtherPeers {
     /// Whether another face's peer declared a subscriber the publisher `criterion` reaches.
+    /// `false` unless the faces say otherwise, as [`Self::answers`] is.
     #[cfg(feature = "declare-subscriber")]
-    fn subscribes(&self, criterion: &crate::declare::subscriber::PublisherCriterion) -> bool;
+    fn subscribes(&self, criterion: &crate::declare::subscriber::PublisherCriterion) -> bool {
+        let _ = criterion;
+        false
+    }
 
     /// Whether another face's peer declared a queryable the querier `criterion` reaches. `false`
     /// unless the faces say otherwise: a session whose engine reads no queryable a peer declares
@@ -427,261 +430,11 @@ pub struct SlotObserverOf<
     /// The application's listeners on the tokens a peer declares.
     #[cfg(feature = "liveliness-token")]
     pub liveliness: LivelinessRegistry<K::Declared, K::Undeclared, P>,
-    /// The faces' peers holding a token on each key, for a half several faces share.
-    #[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
-    pub(crate) token_holders: TokenHolders,
     /// Where a key of any of the session's peers that has to be composed is, while the peer's
     /// record is read: the session's one, however many faces it holds. Whoever holds the session
     /// exclusively lends it to one record at a time, beside [`Self::tables`] and the peer's side.
     // Last: a key's whole text before the others would put them out of a short displacement.
     pub room: P::Compose,
-}
-
-/// The faces' peers holding a token on each key, counted by a half several faces share, by the link
-/// of the face that holds it: a token on a key is present while any of them holds one, as zenoh's
-/// is, so a row is told the key's `Put` at its first holder among the faces its links admit and
-/// its `Delete` at the last. Each face's tables still keep their own tokens, which its link's loss
-/// retracts alone.
-#[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
-pub(crate) struct TokenHolders {
-    /// Each key held, with how many tokens on it the faces of each link hold; a key no face holds
-    /// any more is taken out, and so is a link that holds none on it.
-    held: alloc::collections::BTreeMap<
-        alloc::string::String,
-        alloc::vec::Vec<(crate::link_restriction::FaceLink, u32)>,
-    >,
-    /// Whether the half is one face's own (`SlotObserverOf::keep_to_one_face`): its rows hear one
-    /// peer's table, so a token's news is told under the id that peer gave the token. A half the
-    /// faces of a node may share names a key by `0`, the id its history replay tells it under.
-    one_face: bool,
-}
-
-#[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
-impl TokenHolders {
-    const fn new() -> Self {
-        Self {
-            held: alloc::collections::BTreeMap::new(),
-            one_face: false,
-        }
-    }
-
-    /// Count what a token's news from the face of `face` does to the holders of `keyexpr`:
-    /// whether the count saw the holder the news changes, `false` only for a holder lost that it
-    /// never counted bound.
-    fn count(
-        &mut self,
-        keyexpr: &str,
-        face: crate::link_restriction::FaceLink,
-        holding: crate::declare::liveliness_subscriber::Holding,
-    ) -> bool {
-        use crate::declare::liveliness_subscriber::Holding;
-        match holding {
-            Holding::Gained => {
-                if !self.held.contains_key(keyexpr) {
-                    self.held.insert(keyexpr.into(), alloc::vec::Vec::new());
-                }
-                let Some(faces) = self.held.get_mut(keyexpr) else {
-                    return true;
-                };
-                match faces.iter_mut().find(|(link, _)| *link == face) {
-                    Some((_, holders)) => *holders = holders.saturating_add(1),
-                    None => faces.push((face, 1)),
-                }
-                true
-            }
-            Holding::Lost => {
-                let Some(faces) = self.held.get_mut(keyexpr) else {
-                    return false;
-                };
-                let Some((_, holders)) = faces.iter_mut().find(|(link, _)| *link == face) else {
-                    return false;
-                };
-                *holders = holders.saturating_sub(1);
-                faces.retain(|(_, holders)| *holders > 0);
-                if faces.is_empty() {
-                    self.held.remove(keyexpr);
-                }
-                true
-            }
-            Holding::Unheld => true,
-        }
-    }
-
-    /// How many tokens on `keyexpr` the faces `links` admits hold.
-    fn held_through(&self, keyexpr: &str, links: crate::link_restriction::RowLinks) -> u32 {
-        self.held.get(keyexpr).map_or(0, |faces| {
-            faces
-                .iter()
-                .filter(|(link, _)| links.admits(*link))
-                .fold(0u32, |sum, (_, holders)| sum.saturating_add(*holders))
-        })
-    }
-
-    /// Whether a row of `links` is told a token's news on `keyexpr` from the face of `face`,
-    /// which changed the key's holders as `holding` says and was counted already (`seen`, as
-    /// [`Self::count`] answered): only through a face the row admits, a `Put` when the news made
-    /// the first holder among the faces the row admits, a `Delete` when none of them holds the key
-    /// after it. A holder lost that the count never saw is told as one peer's table tells it.
-    fn tells(
-        &self,
-        keyexpr: &str,
-        face: crate::link_restriction::FaceLink,
-        holding: crate::declare::liveliness_subscriber::Holding,
-        seen: bool,
-        links: crate::link_restriction::RowLinks,
-    ) -> bool {
-        use crate::declare::liveliness_subscriber::Holding;
-        if !links.admits(face) {
-            return false;
-        }
-        if !seen {
-            return true;
-        }
-        match holding {
-            Holding::Gained => self.held_through(keyexpr, links) == 1,
-            Holding::Lost | Holding::Unheld => self.held_through(keyexpr, links) == 0,
-        }
-    }
-}
-
-/// The keys some face's peer holds a token on, read from the half the faces share: what a history
-/// subscriber registered in the half is replayed, whichever face holds each key. Keys and not
-/// tokens: a face's token id names a token only on the link it came over, and a key several faces
-/// hold is one token present to the subscribers (`TokenHolders`).
-#[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
-#[derive(Clone, Copy)]
-pub struct TokenPresence<'a> {
-    holders: &'a TokenHolders,
-}
-
-#[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
-impl<'a> TokenPresence<'a> {
-    pub(crate) const fn of(holders: &'a TokenHolders) -> Self {
-        Self { holders }
-    }
-
-    /// The keys held, in their order.
-    pub fn keys(self) -> impl Iterator<Item = &'a str> {
-        self.holders.held.keys().map(alloc::string::String::as_str)
-    }
-
-    /// Tell subscriber `interest_id` of `subs` a `Put` of each held key its pattern meets and some
-    /// face its links admit holds, in key order, through `cx`: how many. Each sample's `token_id`
-    /// is `0`, as no one face's id names a key that several faces may hold.
-    pub fn replay_to<L, X>(self, subs: &mut L, cx: &mut X, interest_id: u64) -> usize
-    where
-        L: crate::declare::liveliness_subscriber::LocalLivelinessSubscribers,
-        L::Sink: crate::declare::liveliness_subscriber::LivelinessDelivered<X, L::RowId>,
-    {
-        use crate::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
-        use crate::declare::liveliness_subscriber::LivelinessDelivered;
-        let mut told = 0usize;
-        let links = subs.links_of(interest_id);
-        for key in self.keys() {
-            let Some(pattern) = subs.pattern_of(interest_id) else {
-                break;
-            };
-            if !crate::keyexpr_match::keyexpr_intersects(pattern, key)
-                || self.holders.held_through(key, links) == 0
-            {
-                continue;
-            }
-            let Some((id, row)) = subs.row_of(interest_id) else {
-                break;
-            };
-            L::Sink::tell(
-                cx,
-                id,
-                row,
-                LivelinessSample {
-                    kind: LivelinessSampleKind::Put,
-                    keyexpr: key,
-                    token_id: 0,
-                },
-            );
-            told = told.saturating_add(1);
-        }
-        told
-    }
-}
-
-/// The session's liveliness subscribers as a half several faces share tells them a peer's
-/// tokens: through its count of each key's holders.
-#[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
-struct CountedSubscribers<'a, L> {
-    subs: &'a mut L,
-    holders: &'a mut TokenHolders,
-}
-
-#[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
-impl<L: crate::declare::liveliness_subscriber::LocalLivelinessSubscribers>
-    crate::declare::liveliness_subscriber::LocalLivelinessSubscribers
-    for CountedSubscribers<'_, L>
-{
-    type Sink = L::Sink;
-    type RowId = L::RowId;
-
-    fn fire_matching<A, D>(
-        &mut self,
-        keyexpr: &str,
-        historical: bool,
-        admits: A,
-        deliver: D,
-    ) -> usize
-    where
-        A: FnMut(crate::link_restriction::RowLinks) -> bool,
-        D: FnMut(Self::RowId, crate::sink::RowAccess<'_, Self::Sink>),
-    {
-        self.subs
-            .fire_matching(keyexpr, historical, admits, deliver)
-    }
-
-    fn pattern_of(&self, interest_id: u64) -> Option<&str> {
-        self.subs.pattern_of(interest_id)
-    }
-
-    fn links_of(&self, interest_id: u64) -> crate::link_restriction::RowLinks {
-        self.subs.links_of(interest_id)
-    }
-
-    fn fire_news<D>(
-        &mut self,
-        keyexpr: &str,
-        holding: crate::declare::liveliness_subscriber::Holding,
-        from: crate::declare::liveliness_subscriber::NewsFrom,
-        deliver: D,
-    ) -> usize
-    where
-        D: FnMut(Self::RowId, crate::sink::RowAccess<'_, Self::Sink>),
-    {
-        let seen = self.holders.count(keyexpr, from.face, holding);
-        let holders = &*self.holders;
-        let face = from.face;
-        let admits = move |links: crate::link_restriction::RowLinks| {
-            holders.tells(keyexpr, face, holding, seen, links)
-        };
-        self.subs
-            .fire_matching(keyexpr, from.historical, admits, deliver)
-    }
-
-    fn token_id_told(&self, token_id: u64) -> u64 {
-        if self.holders.one_face {
-            token_id
-        } else {
-            0
-        }
-    }
-
-    fn row_of(
-        &mut self,
-        interest_id: u64,
-    ) -> Option<(Self::RowId, crate::sink::RowAccess<'_, Self::Sink>)> {
-        self.subs.row_of(interest_id)
-    }
-
-    fn mark_history_complete(&mut self, interest_id: u64) {
-        self.subs.mark_history_complete(interest_id);
-    }
 }
 
 /// The sink types a node registers on its [`SlotObserverOf`]: one type for each kind of
@@ -738,10 +491,8 @@ pub trait ObserverSinks {
 pub struct HeapSinks;
 
 /// The count the heap profile's tables of one session number from: one their subscriber table and
-/// their queryable registry share, so neither declares under an id the other holds, or the node's
-/// own where the session is a face of a node whose faces share one half
-/// ([`RegistryTables::number_from`]). A target with no shared pointer or no 64-bit atomics gives
-/// each table a count of its own.
+/// their queryable registry share, so neither declares under an id the other holds. A target with
+/// no shared pointer or no 64-bit atomics gives each table a count of its own.
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr", target_has_atomic = "64"))]
 pub type SessionEntityIds = alloc::sync::Arc<crate::entity_ids::NodeIds>;
 
@@ -845,17 +596,18 @@ pub trait ObserverTables: LocalSubscribers + Sized {
 
     /// Whether a peer's declaration of `kind` on `key` can move what these tables read the peers'
     /// declarations for: a verdict or a listener of one of their write filters, whose key it
-    /// meets. Tables that keep no write filter read nothing of them here; ones that do not say
-    /// are read as watching every key. Where the peer declares it now, `opens` is what the filters
-    /// it opens keep that answer under ([`TakenAhead::written`]).
+    /// meets, and which. Tables that keep no write filter read nothing of them here; ones that do not
+    /// say are read as watching every key. `row` is what became of the declaration's row, and
+    /// `written` what the filters keep an answer they have of it under ([`TakenAhead::written`]).
     fn watches_declared(
         &self,
         kind: crate::declare::remote::DeclKind,
         key: &str,
-        opens: Option<core::num::NonZeroU64>,
-    ) -> bool {
-        let _ = (kind, key, opens);
-        true
+        row: crate::declare::remote::RowMove,
+        written: Option<core::num::NonZeroU64>,
+    ) -> crate::declare::remote::Meeting {
+        let _ = (kind, key, row, written);
+        crate::declare::remote::Meeting::SOME
     }
 
     /// How many times the filters [`Self::watches_declared`] reads moved: an answer of it stands
@@ -957,20 +709,6 @@ pub struct RegistryTables<S, Q, L: LivelinessSampleSink, P: Storage = Profile, I
     pub local_tokens: LocalTokenRegistry<P>,
 }
 
-impl<S, Q, L: LivelinessSampleSink, P: Storage, I: EntityIdSource + Clone>
-    RegistryTables<S, Q, L, P, I>
-{
-    /// Number the subscriber table and the queryable registry from `ids` from here on: what a
-    /// node whose faces share one half gives the half, so that its subscribers and queryables are
-    /// declared under the ids the node numbers everything else by. Given before the tables declare
-    /// anything ([`SubscriberTable::number_from`]).
-    pub fn number_from(&mut self, ids: I) {
-        #[cfg(feature = "query-queryable")]
-        self.queryables.number_from(ids.clone());
-        self.subscribers.number_from(ids);
-    }
-}
-
 /// The subscriptions are the subscriber table's: every read is its own.
 impl<S, Q, L: LivelinessSampleSink, P: Storage, I: EntityIdSource> LocalSubscribers
     for RegistryTables<S, Q, L, P, I>
@@ -1017,11 +755,6 @@ impl<S, Q, L: LivelinessSampleSink, P: Storage, I: EntityIdSource> LocalSubscrib
 
     fn has_local_matching(&self, key: &str) -> bool {
         LocalSubscribers::has_local_matching(&self.subscribers, key)
-    }
-
-    #[cfg(feature = "shared-application-half")]
-    fn has_local_matching_any_origin(&self, key: &str) -> bool {
-        LocalSubscribers::has_local_matching_any_origin(&self.subscribers, key)
     }
 
     fn fire_matching<D: FnMut(SubscriptionId, crate::sink::RowAccess<'_, S>)>(
@@ -1231,9 +964,27 @@ impl<F: RowCallbacks, P: Storage> ObserverTables for SessionTables<F, P> {
         &self,
         kind: crate::declare::remote::DeclKind,
         key: &str,
-        opens: Option<core::num::NonZeroU64>,
-    ) -> bool {
-        self.write_filters_meet(kind, key, opens) || self.held_back_reached(kind, key)
+        row: crate::declare::remote::RowMove,
+        written: Option<core::num::NonZeroU64>,
+    ) -> crate::declare::remote::Meeting {
+        use crate::declare::remote::{Meeting, RowMove};
+        let opens = match row {
+            RowMove::Declared => written,
+            RowMove::Gone => None,
+            RowMove::GoneAsRead(met) => {
+                self.write_filters_lost(key, met, written);
+                return met;
+            }
+            RowMove::Unread => {
+                self.write_filters_unread();
+                return Meeting::NONE;
+            }
+        };
+        let met = self.write_filters_meet(kind, key, opens);
+        if !met.met() && self.held_back_reached(kind, key) {
+            return Meeting::SOME;
+        }
+        met
     }
 
     fn filter_moves(&self) -> crate::declare::remote::FilterMoves {
@@ -1479,17 +1230,6 @@ impl<K: ObserverSinks> SlotObserverOf<K> {
         }
     }
 
-    /// Keep this half to one face, as an observer made alone keeps its own: a token's news is told
-    /// to its rows under the id the face's peer gave the token, as a session that shares no half
-    /// tells it, and not under the id `0` a half the faces of a node share names a key by.
-    #[cfg(feature = "shared-application-half")]
-    pub(crate) fn keep_to_one_face(&mut self) {
-        #[cfg(feature = "liveliness-subscriber")]
-        {
-            self.token_holders.one_face = true;
-        }
-    }
-
     /// [`Self::new`], each registry held to the limits `limits` states ([`Self::limit_to`]).
     pub fn with_limits(limits: &crate::limits::SessionLimits) -> Self {
         let mut observer = Self::new();
@@ -1528,8 +1268,6 @@ impl<K: ObserverSinks> SlotObserverOf<K> {
                     matching: _,
                 #[cfg(feature = "liveliness-token")]
                     liveliness: _,
-                #[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
-                    token_holders: _,
             } = observer;
         };
         // Each gated statement opens with the path `ptr::write(`, not with the
@@ -1560,8 +1298,6 @@ impl<K: ObserverSinks> SlotObserverOf<K> {
                 addr_of_mut!((*at).liveliness),
                 LivelinessRegistry::with_sink_backing(),
             );
-            #[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
-            ptr::write(addr_of_mut!((*at).token_holders), TokenHolders::new());
         }
     }
 }
@@ -2257,20 +1993,13 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 )
                 .into_tokens();
                 match subscribers {
-                    Some(mut subscribers) => {
-                        #[cfg(feature = "shared-application-half")]
-                        let mut subscribers = CountedSubscribers {
-                            subs: &mut subscribers,
-                            holders: &mut self.token_holders,
-                        };
-                        tokens.dispatch_record_unclaimed(
-                            &mut subscribers,
-                            cx,
-                            record,
-                            spaces,
-                            &claimed,
-                        )
-                    }
+                    Some(mut subscribers) => tokens.dispatch_record_unclaimed(
+                        &mut subscribers,
+                        cx,
+                        record,
+                        spaces,
+                        &claimed,
+                    ),
                     // Tables that keep no liveliness subscriber still keep the peer's tokens.
                     None => tokens.dispatch_record_unclaimed(
                         &mut crate::session_tables::AbsentTable::<
@@ -2293,7 +2022,8 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         }
         // The two id spaces this session resolves through, as the subscriber side just refreshed
         // them: an `M=0` alias names an id WE declared and is answered out of the right table,
-        // which is lent for a declaration that names one alone.
+        // which is lent for a declaration that names one, and wherever a dictionary may lie
+        // beside it.
         #[cfg(any(
             feature = "declare-subscriber",
             feature = "declare-queryable",
@@ -2301,7 +2031,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         ))]
         let peer_table = peers.subscribers.mapping_spaces_over(
             &peers.keys,
-            if declare.names_own_space() {
+            if declare.reads_own_space() {
                 self.tables.own_space()
             } else {
                 None
@@ -2332,9 +2062,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             #[cfg(all(feature = "declare-queryable", not(feature = "declare-subscriber")))]
             let (kind, table) = (DeclKind::Queryable, &mut self.remote_queryables.0);
             let written = taken.ahead.written;
-            let meets = |key: &str, declared: bool| {
-                own_tables.watches_declared(kind, key, written.filter(|_| declared))
-            };
+            let meets = |key: &str, row| own_tables.watches_declared(kind, key, row, written);
             let mut frame = Default::default();
             table.dispatch_record_of_kind(
                 kind,
@@ -2383,7 +2111,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         replied: bool,
     ) -> crate::declare::remote::DeclareCame {
         let spaces = || {
-            let own = if declare.names_own_space() {
+            let own = if declare.reads_own_space() {
                 self.tables.own_space()
             } else {
                 None
@@ -2487,11 +2215,6 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             let (_, subscribers) = self.tables.liveliness_mut();
             match subscribers {
                 Some(mut subscribers) => {
-                    #[cfg(feature = "shared-application-half")]
-                    let mut subscribers = CountedSubscribers {
-                        subs: &mut subscribers,
-                        holders: &mut self.token_holders,
-                    };
                     peers
                         .tokens_mut()
                         .flush_on_link_loss_while(&mut subscribers, cx, &mut || true)
@@ -2536,11 +2259,6 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             let (_, subscribers) = self.tables.liveliness_mut();
             match subscribers {
                 Some(mut subscribers) => {
-                    #[cfg(feature = "shared-application-half")]
-                    let mut subscribers = CountedSubscribers {
-                        subs: &mut subscribers,
-                        holders: &mut self.token_holders,
-                    };
                     tokens
                         .flush_on_link_loss_while(&mut subscribers, cx, room)
                         .1
@@ -2681,8 +2399,6 @@ mod tests {
             matching: core::marker::PhantomData,
             #[cfg(feature = "liveliness-token")]
             liveliness: Default::default(),
-            #[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
-            token_holders: super::TokenHolders::new(),
             room: Default::default(),
         };
         // The region policy's watchers' lists are lent their rows as its tables are, in memory the
@@ -4550,11 +4266,10 @@ mod tests {
         );
     }
 
-    /// One application half dispatched with two faces' tables retracts, at one face's link loss,
+    /// One table set dispatched with two faces' tables retracts, at one face's link loss,
     /// the tokens that face's peer declared and no other: the other face's token is retracted at
-    /// its own loss. What a half shared by several faces relies on, since a face that goes may
-    /// flush only what came in on it. Red on a flush that retracts tokens the half holds for every
-    /// face, where the first flush would tell both `Delete`s and the second none.
+    /// its own loss. What a table several faces share relies on, since a face that goes may
+    /// flush only what came in on it. Red on a flush that retracts the tokens of every face, where the first flush would tell both `Delete`s and the second none.
     #[cfg(all(feature = "liveliness-subscriber", feature = "alloc"))]
     #[test]
     fn a_link_loss_retracts_the_tokens_of_its_own_face_alone() {
@@ -4616,146 +4331,11 @@ mod tests {
         );
     }
 
-    /// One application half dispatched with two faces' tables, each face's peer holding a token on
-    /// the same key, tells the key's `Put` once and holds the key present until both have gone:
-    /// the first face's loss tells nothing and the second's the one `Delete`, as zenoh's token on
-    /// a key is present while any face holds it. Red on a half that tells each face's token as it
-    /// comes (`TokenHolders::count` answering `true` for every news), which tells two `Put`s and
-    /// a `Delete` at the first loss.
-    #[cfg(all(
-        feature = "liveliness-subscriber",
-        feature = "alloc",
-        feature = "shared-application-half"
-    ))]
+    /// Each peer's token is told as it comes: two faces' tokens on one key tell a `Put` each and
+    /// the first loss its `Delete`. Red on a plane that counts a key's holders.
+    #[cfg(all(feature = "liveliness-subscriber", feature = "alloc"))]
     #[test]
-    fn a_key_two_faces_hold_is_present_until_the_last_of_them_goes() {
-        use crate::declare::liveliness_sample::LivelinessSampleKind;
-        use crate::session_tables::KeyForm;
-        let mut observer = crate::slot_observer::tests::observer_of_build::<TokenSinks>();
-        let (mut first, mut second) = (PeerTables::new(), PeerTables::new());
-        let mut requesters = Req::new();
-        let on_a = observer
-            .tables
-            .declare_liveliness_subscriber("t/a", false, KeyForm::default(), AskedRow)
-            .expect("a table of the build's bound has room");
-        let token = |id: u64| {
-            frame(vec![NetworkMessage::Declare(Box::new(
-                fx::declare_envelope_decl_token(fx::decl_token(id, 0, Some("t/a"))),
-            ))])
-        };
-        let mut log = TokenLog::default();
-        crate::driver_loop::deliver_frame(&token(5), |event| {
-            observer.dispatch_event(
-                &mut log,
-                &mut first,
-                &mut requesters,
-                event,
-                &crate::declare_reply_sink::Unanswered,
-                &crate::declare_reply_sink::Unanswered,
-            );
-        });
-        crate::driver_loop::deliver_frame(&token(9), |event| {
-            observer.dispatch_event(
-                &mut log,
-                &mut second,
-                &mut requesters,
-                event,
-                &crate::declare_reply_sink::Unanswered,
-                &crate::declare_reply_sink::Unanswered,
-            );
-        });
-        assert_eq!(
-            log.0,
-            vec![(on_a.handle, LivelinessSampleKind::Put)],
-            "the second face's token on a key already present tells nothing"
-        );
-        assert_eq!(
-            observer.flush_liveliness_on_link_loss(&mut log, &mut first),
-            1
-        );
-        assert_eq!(
-            log.0,
-            vec![(on_a.handle, LivelinessSampleKind::Put)],
-            "the second face still holds the key"
-        );
-        assert_eq!(
-            observer.flush_liveliness_on_link_loss(&mut log, &mut second),
-            1
-        );
-        assert_eq!(
-            log.0,
-            vec![
-                (on_a.handle, LivelinessSampleKind::Put),
-                (on_a.handle, LivelinessSampleKind::Delete)
-            ]
-        );
-    }
-
-    /// The same key held by two faces is retracted by the last `UndeclToken`, not the first: a
-    /// peer's retraction while another face holds the key tells nothing. Red on a retraction told
-    /// whatever the other holders (`Holding::Lost` counted as the key's last holder each time).
-    #[cfg(all(
-        feature = "liveliness-subscriber",
-        feature = "alloc",
-        feature = "shared-application-half"
-    ))]
-    #[test]
-    fn a_key_two_faces_hold_is_retracted_by_the_last_undeclaration() {
-        use crate::declare::liveliness_sample::LivelinessSampleKind;
-        use crate::session_tables::KeyForm;
-        let mut observer = crate::slot_observer::tests::observer_of_build::<TokenSinks>();
-        let (mut first, mut second) = (PeerTables::new(), PeerTables::new());
-        let mut requesters = Req::new();
-        let on_a = observer
-            .tables
-            .declare_liveliness_subscriber("t/a", false, KeyForm::default(), AskedRow)
-            .expect("a table of the build's bound has room");
-        let declare = |id: u64| {
-            frame(vec![NetworkMessage::Declare(Box::new(
-                fx::declare_envelope_decl_token(fx::decl_token(id, 0, Some("t/a"))),
-            ))])
-        };
-        let undeclare = |id: u64| {
-            frame(vec![NetworkMessage::Declare(Box::new(
-                fx::declare_envelope_undecl_token(fx::undecl_token(id)),
-            ))])
-        };
-        let mut log = TokenLog::default();
-        let mut on = |peers: &mut PeerTables, outcome: &DriverLoopOutcome| {
-            crate::driver_loop::deliver_frame(outcome, |event| {
-                observer.dispatch_event(
-                    &mut log,
-                    &mut *peers,
-                    &mut requesters,
-                    event,
-                    &crate::declare_reply_sink::Unanswered,
-                    &crate::declare_reply_sink::Unanswered,
-                );
-            });
-        };
-        on(&mut first, &declare(5));
-        on(&mut second, &declare(9));
-        on(&mut first, &undeclare(5));
-        on(&mut second, &undeclare(9));
-        assert_eq!(
-            log.0,
-            vec![
-                (on_a.handle, LivelinessSampleKind::Put),
-                (on_a.handle, LivelinessSampleKind::Delete)
-            ]
-        );
-    }
-
-    /// Where no half is shared each peer's token is told as it comes: two faces' tokens on one key
-    /// tell a `Put` each and the first loss its `Delete`, the behaviour of a half one face uses.
-    /// Red on a build that counts holders without the feature.
-    #[cfg(all(
-        feature = "liveliness-subscriber",
-        feature = "alloc",
-        not(feature = "shared-application-half")
-    ))]
-    #[test]
-    fn without_a_shared_half_each_faces_token_is_told_as_it_comes() {
+    fn each_faces_token_is_told_as_it_comes() {
         use crate::declare::liveliness_sample::LivelinessSampleKind;
         use crate::session_tables::KeyForm;
         let mut observer = crate::slot_observer::tests::observer_of_build::<TokenSinks>();
@@ -4798,188 +4378,6 @@ mod tests {
                 (on_a.handle, LivelinessSampleKind::Put),
                 (on_a.handle, LivelinessSampleKind::Put),
                 (on_a.handle, LivelinessSampleKind::Delete)
-            ]
-        );
-    }
-
-    /// The count of a key's holders, read by a row that admits every face: the first holder and
-    /// the last are told, the ones between are not; a holder the count never saw is told as one
-    /// peer's table tells it; a retraction of a token no table held is told only while no face
-    /// holds its key. Each assertion is red on the arm of `TokenHolders::tells` it names
-    /// answering the other way.
-    #[cfg(all(feature = "liveliness-subscriber", feature = "shared-application-half"))]
-    #[test]
-    fn the_holders_of_a_key_tell_its_first_and_its_last() {
-        use crate::declare::liveliness_subscriber::Holding;
-        use crate::link_restriction::{FaceLink, RowLinks};
-        let mut holders = TokenHolders::new();
-        let mut news = |key: &str, holding: Holding| {
-            let seen = holders.count(key, FaceLink::UNNAMED, holding);
-            holders.tells(key, FaceLink::UNNAMED, holding, seen, RowLinks::ANY)
-        };
-        assert!(news("t/a", Holding::Gained), "the first holder");
-        assert!(!news("t/a", Holding::Gained), "a second holder");
-        assert!(
-            !news("t/a", Holding::Unheld),
-            "an unheld retraction of a key a face holds"
-        );
-        assert!(!news("t/a", Holding::Lost), "not the last holder");
-        assert!(news("t/a", Holding::Lost), "the last holder");
-        assert!(
-            news("t/a", Holding::Unheld),
-            "an unheld retraction of a key no face holds"
-        );
-        assert!(news("t/b", Holding::Lost), "a holder the count never saw");
-        assert!(news("t/a", Holding::Gained), "present again");
-    }
-
-    /// Rows restricted to one link each and a row that admits every face, over one key two faces
-    /// hold: each row is told the key's `Put` at the first holder among the faces it admits and
-    /// its `Delete` at the last of them, and nothing through a face it does not admit. Red on
-    /// `TokenHolders::held_through` summing every link's holders (the second face's `Put` and the
-    /// first face's `Delete` are not told to the row of that face alone), or on `tells` without
-    /// its `links.admits(face)` test (a row is told through a face it does not admit).
-    #[cfg(all(feature = "liveliness-subscriber", feature = "shared-application-half"))]
-    #[test]
-    fn a_row_is_told_a_keys_first_and_last_holder_among_the_faces_it_admits() {
-        use crate::declare::liveliness_subscriber::{
-            BoxedLivelinessSampleSink, Holding, LivelinessSubscriberTable,
-            LocalLivelinessSubscribers, NewsFrom,
-        };
-        use crate::link_restriction::{FaceLink, LinkRestriction, LinkSlot, RowLinks};
-        let only = |n: u8| RowLinks::of(LinkRestriction::only([n]).expect("one slot"));
-        let mut table: LivelinessSubscriberTable<BoxedLivelinessSampleSink> =
-            LivelinessSubscriberTable::with_sink_backing();
-        let sink = || BoxedLivelinessSampleSink::new(|_sample| {});
-        for (id, links) in [(1, only(1)), (2, only(2)), (3, RowLinks::ANY)] {
-            assert_eq!(
-                table.register_unreplayed_linked(id, "t/a", false, links, sink()),
-                Ok(true)
-            );
-        }
-        let mut holders = TokenHolders::new();
-        let mut news = |holding: Holding, slot: u8| {
-            let mut counted = CountedSubscribers {
-                subs: &mut table,
-                holders: &mut holders,
-            };
-            let from = NewsFrom {
-                historical: false,
-                face: FaceLink::of(LinkSlot::new(slot)),
-            };
-            let mut told = Vec::new();
-            let fired = counted.fire_news("t/a", holding, from, |id, _row| told.push(id));
-            assert_eq!(fired, told.len());
-            told
-        };
-        assert_eq!(news(Holding::Gained, 1), [1, 3], "the first holder");
-        assert_eq!(news(Holding::Gained, 2), [2], "the first through slot 2");
-        assert_eq!(news(Holding::Lost, 1), [1], "slot 1's last holder");
-        assert_eq!(news(Holding::Lost, 2), [2, 3], "the key's last holder");
-        assert_eq!(news(Holding::Unheld, 1), [1, 3], "no face holds it");
-    }
-
-    /// A history subscriber restricted to one link is replayed only the keys a face of that link
-    /// holds: `t/a`, held through slot 1, and not `t/b`, held through slot 2 alone. Red on
-    /// `TokenPresence::replay_to` without its `held_through(key, links) == 0` skip (both keys
-    /// replayed).
-    #[cfg(all(feature = "liveliness-subscriber", feature = "shared-application-half"))]
-    #[test]
-    fn a_restricted_history_is_replayed_only_the_keys_its_links_hold() {
-        use crate::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
-        use crate::declare::liveliness_subscriber::{
-            BoxedLivelinessSampleSink, Holding, LivelinessSubscriberTable,
-        };
-        use crate::link_restriction::{FaceLink, LinkRestriction, LinkSlot, RowLinks};
-        let told: Arc<Mutex<Vec<(LivelinessSampleKind, String)>>> =
-            Arc::new(Mutex::new(Vec::new()));
-        let sink = {
-            let told = told.clone();
-            BoxedLivelinessSampleSink::new(move |sample: LivelinessSample<'_>| {
-                told.lock()
-                    .unwrap()
-                    .push((sample.kind, sample.keyexpr.to_string()));
-            })
-        };
-        let mut table: LivelinessSubscriberTable<BoxedLivelinessSampleSink> =
-            LivelinessSubscriberTable::with_sink_backing();
-        let links = RowLinks::of(LinkRestriction::only([1]).expect("one slot"));
-        assert_eq!(
-            table.register_unreplayed_linked(4, "t/*", true, links, sink),
-            Ok(true)
-        );
-        let mut holders = TokenHolders::new();
-        holders.count("t/a", FaceLink::of(LinkSlot::new(1)), Holding::Gained);
-        holders.count("t/b", FaceLink::of(LinkSlot::new(2)), Holding::Gained);
-        let presence = TokenPresence::of(&holders);
-        assert_eq!(presence.keys().collect::<Vec<_>>(), vec!["t/a", "t/b"]);
-        assert_eq!(presence.replay_to(&mut table, &mut (), 4), 1);
-        assert_eq!(
-            *told.lock().unwrap(),
-            vec![(LivelinessSampleKind::Put, "t/a".to_string())]
-        );
-    }
-
-    /// A history subscriber registered in a half two faces share is replayed each key some face's
-    /// peer holds, once per key whatever the faces holding it, and no key its pattern misses. Red
-    /// on a `TokenPresence::replay_to` that skips its `keyexpr_intersects` test (`u/c` told), or
-    /// on a presence that keeps each face's token (`t/a` told twice).
-    #[cfg(all(
-        feature = "liveliness-subscriber",
-        feature = "alloc",
-        feature = "shared-application-half"
-    ))]
-    #[test]
-    fn a_history_is_replayed_each_key_some_face_holds_once() {
-        use crate::declare::liveliness_sample::LivelinessSampleKind;
-        use crate::session_tables::KeyForm;
-        let mut observer = crate::slot_observer::tests::observer_of_build::<TokenSinks>();
-        let mut faces = [PeerTables::new(), PeerTables::new()];
-        let mut requesters = Req::new();
-        let token = |id: u64, key: &str| {
-            frame(vec![NetworkMessage::Declare(Box::new(
-                fx::declare_envelope_decl_token(fx::decl_token(id, 0, Some(key))),
-            ))])
-        };
-        let mut log = TokenLog::default();
-        for (face, id, key) in [(0, 5, "t/a"), (1, 9, "t/a"), (0, 6, "t/b"), (1, 7, "u/c")] {
-            let peers = &mut faces[face];
-            crate::driver_loop::deliver_frame(&token(id, key), |event| {
-                observer.dispatch_event(
-                    &mut log,
-                    &mut *peers,
-                    &mut requesters,
-                    event,
-                    &crate::declare_reply_sink::Unanswered,
-                    &crate::declare_reply_sink::Unanswered,
-                );
-            });
-        }
-        assert!(
-            log.0.is_empty(),
-            "no subscriber stood while the tokens came"
-        );
-        let asked = observer
-            .tables
-            .declare_liveliness_subscriber("t/*", true, KeyForm::default(), AskedRow)
-            .expect("a table of the build's bound has room");
-        let presence = TokenPresence::of(&observer.token_holders);
-        assert_eq!(
-            presence.keys().collect::<Vec<_>>(),
-            vec!["t/a", "t/b", "u/c"]
-        );
-        // The trait's lend, not the tables' own: it is the one every storage of the table shares.
-        let (_, subscribers) = LivelinessTables::liveliness_mut(&mut observer.tables);
-        let mut subscribers = subscribers.expect("the session tables keep liveliness subscribers");
-        assert_eq!(
-            presence.replay_to(&mut subscribers, &mut log, u64::from(asked.id)),
-            2
-        );
-        assert_eq!(
-            log.0,
-            vec![
-                (asked.handle, LivelinessSampleKind::Put),
-                (asked.handle, LivelinessSampleKind::Put)
             ]
         );
     }
@@ -5419,8 +4817,6 @@ mod placed_tests {
             matching: core::marker::PhantomData,
             #[cfg(feature = "liveliness-token")]
             liveliness: LivelinessRegistry::default(),
-            #[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
-            token_holders: TokenHolders::new(),
         };
         observer.limit_to(&SessionLimits::defaults());
         (observer, keys)
@@ -5593,7 +4989,7 @@ mod placed_tests {
     #[test]
     fn a_placed_observer_dispatches_against_a_peer_of_the_static_policy() {
         let mut observer = observer_with(2);
-        let mut peers = PeerTables::<crate::bounded::Static>::new_static();
+        let mut peers = PeerTables::<crate::bounded::Static>::boxed_static();
         let mut requesters = Requesters::<BoxedReplySink, BoxedReplySink>::new();
         observer.dispatch_event(
             &mut (),
@@ -5688,7 +5084,7 @@ mod placed_tests {
                 .as_str()
                 .to_string()
         };
-        let (mut one, mut other) = (Peers::new_static(), Peers::new_static());
+        let (mut one, mut other) = (Peers::boxed_static(), Peers::boxed_static());
         assert_eq!(
             take(&mut one, alias(3, key(0, "one/longer/base"))),
             "",
@@ -5869,9 +5265,7 @@ mod placed_tests {
                 .space_of(key_bytes, limits.max_keyexpr_bytes_held())
         };
         let lines = Placing::places(core::mem::offset_of!(PlacedRequesters, requesters));
-        let counts = RowCounts::NONE
-            .with(RowCount::Queries, caps::MAX_PENDING_QUERIES)
-            .with(RowCount::LivelinessGets, caps::MAX_PENDING_LIVELINESS_GETS);
+        let counts = RowCounts::NONE.with(RowCount::Queries, caps::MAX_PENDING_QUERIES);
         let bytes = seq_bytes(lines.seq_lines(), &counts).expect("within the address space");
         let memory_layout =
             std::alloc::Layout::from_size_align(bytes.max(1), ARENA_ALIGN).expect("a layout");

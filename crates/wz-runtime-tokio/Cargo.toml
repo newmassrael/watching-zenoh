@@ -1416,23 +1416,6 @@ config-mutate-runtime = ["routing-peer"]
 # over wz-codecs (plus petgraph), so this adds no cycle, and no footprint preset
 # carries `zenoh-config` — measured, not assumed.
 zenoh-config = ["wz-open-plan/zenoh-config", "dep:wz-routing-graph"]
-# R3074 -- the gossip plane (`gossip_plane`): how two peers that each hold a link to a third come
-# to dial each other, which is what zenoh's peer does by default when multicast scouting
-# reaches nobody. It is the rules a session needs to be introduced, over the graph crate's own
-# single-hop gossip, and not the routing mesh the demo's `routing-peer` forwarder is: that
-# feature pulls the whole data and query plane, and a host that only wants to be introduced
-# should not carry it. `routing-accept` is for `DialIntent`, the dial a host drains;
-# `codec-push` is the send path a topology message rides (`dispatch_oam` is co-gated on it and
-# `codec-linkstate`, and without it a gossip message is refused at the send with no word).
-routing-gossip = [
-    "zenoh-config",
-    "routing-accept",
-    # The gossip core and the policy it is run under, sans-I/O, in the router's crate.
-    "wz-router-core/gossip",
-    "codec-push",
-    "wz-codecs/codec-linkstate",
-    "wz-session-core/codec-linkstate",
-]
 # R311y579 (G9) — `transport-link-raweth`: the raweth (L2) link. Forwards to
 # wz-session-core's framing half and pulls `dep:libc` for the AF_PACKET socket
 # (`socket`/`ioctl(SIOCGIFINDEX)`/`bind`/`recvfrom`), the same reason
@@ -1754,7 +1737,7 @@ session-extauth = ["wz-session-core/session-extauth", "wz-router-core/session-ex
 # (OpenError::AuthRejected, the drive-loop reject arm)
 # compiles; forwarding only to wz-session-core left those configured out.
 # The method itself is the `wz-auth` crate's, above the core.
-access-extauth-usrpwd = ["session-extauth", "dep:wz-auth", "wz-open-plan/access-extauth-usrpwd"]
+access-extauth-usrpwd = ["session-extauth", "wz-open-plan/access-extauth-usrpwd"]
 # R4b pubkey — the §5.16 RSA challenge-response auth method (PubKeyMethod). The method
 # is the `wz-auth` crate's, behind its `pubkey` feature because `rsa` needs std; this
 # gates the local `extauth_pubkey_identity` loader that decodes the identity a node's
@@ -2108,7 +2091,7 @@ wz-router-core = { path = "../wz-router-core" }
 # same access_control.rs/authorization.rs split zenoh keeps.
 wz-access-control = { path = "../wz-access-control", optional = true }
 # The §5.16 auth methods (`UsrPwdMethod`, `PubKeyMethod`), the server layer's half of
-# authentication. Optional — pulled by `access-extauth-usrpwd` and `access-extauth-pubkey`.
+# authentication. Optional — pulled by `access-extauth-pubkey`.
 wz-auth = { path = "../wz-auth", optional = true }
 # The §5.11 / §5.24 storage plane, the server layer's: the backend seam, the service gate, the
 # volume, the manager and the features of their names. Optional — pulled by `storage-backend`
@@ -2177,7 +2160,7 @@ wz-runtime-core = { path = "../wz-runtime-core", features = ["alloc"] }
 # The reading of a socket's `std::io::Error` into why its link went, the table the cooperative
 # engine reads its host's numbers through too.
 wz-link-cause = { path = "../wz-link-cause", features = ["std"] }
-wz-session-core = { path = "../wz-session-core", features = ["alloc", "deferred-fire", "rx-shared-bytes", "transport-tx-lend", "action-trace", "rx-path-counts", "south-subregions", "handshake-regions", "interest-future", "policy-selection", "link-wire-reports", "tcp-mss-batch", "declaration-sync-watch", "link-admission", "shared-application-half"] }
+wz-session-core = { path = "../wz-session-core", features = ["alloc", "deferred-fire", "rx-shared-bytes", "transport-tx-lend", "action-trace", "rx-path-counts", "south-subregions", "handshake-regions", "interest-future", "policy-selection", "link-wire-reports", "tcp-mss-batch", "declaration-sync-watch", "link-admission"] }
 # The admin space a node answers from (§5.23): the `local_data` view, every admin leg and the
 # config-write decoder, the server layer's (server-layer split, step 7). Pulled by
 # `adminspace-core`, which every admin feature here composes.

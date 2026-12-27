@@ -210,7 +210,11 @@ fn a_publishers_puts_are_planned_once_their_link_was_told_the_key() {
                     router.seen(|s| s.pushes) == 3
                 });
                 router.seen(|s| {
-                    assert_eq!(s.undeclared_pushes, [], "{form:?}: a put it cannot resolve");
+                    assert_eq!(
+                        s.undeclared_pushes,
+                        [] as [wz_session_core::wire_id::ExprId; 0],
+                        "{form:?}: a put it cannot resolve"
+                    );
                     assert_eq!(
                         s.push_keys,
                         [const { None }; 3].map(|rest| (id as u16, rest))

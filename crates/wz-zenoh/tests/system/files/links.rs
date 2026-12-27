@@ -222,3 +222,109 @@ fn a_put_crosses_a_vsock_link_each_way() {
 fn a_build_without_vsock_refuses_a_vsock_endpoint() {
     refused(&vsock_endpoint());
 }
+
+/// A router the kernel gives its port tells its own subscribers of the one transport and the one link
+/// another router's dial makes, and answers a get of each, on the keys of its admin space: the link
+/// with the priorities and the reliability the dialled address stated, and the two ends of the
+/// connection. The CONTROL is the space before the dial, which holds no transport. Turned red by a
+/// transport or a link told twice or on another key than it is asked at, or by a field of either
+/// document that is missing.
+#[cfg(feature = "unstable")]
+#[test]
+fn a_router_tells_and_answers_the_transport_and_the_link_a_dial_made() {
+    use wz_host_test_support::stall::until;
+
+    let router = |listen: &[&str], connect: &[&str]| {
+        let mut config = node("router", listen, connect);
+        for (key, value) in [
+            ("adminspace/enabled", "true"),
+            ("adminspace/permissions/read", "true"),
+            ("transport/unicast/qos/enabled", "true"),
+        ] {
+            config.insert_json5(key, value).expect("a key zenoh reads");
+        }
+        opened(config)
+    };
+    let read = |sample: &zenoh::sample::Sample| -> serde_json::Value {
+        assert_eq!(
+            sample.encoding(),
+            &zenoh::bytes::Encoding::APPLICATION_JSON,
+            "{sample:?}"
+        );
+        serde_json::from_slice(&sample.payload().to_bytes()).expect("a JSON document")
+    };
+    let listener = router(&["tcp/127.0.0.1:0"], &[]);
+    let at = reached_at(&listener);
+    let space = format!("@/{}/session", listener.zid());
+    let answers = |key: String| -> Vec<zenoh::sample::Sample> {
+        let replies = listener.get(key).wait().expect("asks");
+        replies
+            .iter()
+            .map(|reply| reply.into_result().expect("a document"))
+            .collect()
+    };
+    assert!(
+        answers(format!("{space}/transport/unicast/**")).is_empty(),
+        "CONTROL"
+    );
+    let transports = listener
+        .declare_subscriber(format!("{space}/transport/unicast/*"))
+        .wait()
+        .expect("declares");
+    let links = listener
+        .declare_subscriber(format!("{space}/transport/unicast/**/link/*"))
+        .wait()
+        .expect("declares");
+
+    let dialler = router(&[], &[&format!("{at}?rel=1;prio=1-7")]);
+    let link = until("the link told", || links.try_recv().expect("it stands"));
+    let transport = until("the transport told", || {
+        transports.try_recv().expect("it stands")
+    });
+    let of_peer = format!("{space}/transport/unicast/{}", dialler.zid());
+    assert_eq!(transport.key_expr().as_str(), of_peer);
+    let of_link = link.key_expr().as_str().to_owned();
+    assert!(
+        of_link.starts_with(&format!("{of_peer}/link/")),
+        "{of_link}"
+    );
+
+    for key in [&of_peer, &format!("{space}/transport/unicast/*")] {
+        let [answered] = &answers(key.clone())[..] else {
+            panic!("one transport is answered on {key}");
+        };
+        assert_eq!(answered.key_expr().as_str(), of_peer);
+        assert_eq!(read(answered), read(&transport));
+    }
+    let said = read(&transport);
+    assert_eq!(said["zid"], dialler.zid().to_string(), "{said}");
+    assert_eq!(said["whatami"], "router", "{said}");
+    assert_eq!(said["is_qos"], true, "{said}");
+
+    for key in [&of_link, &format!("{of_peer}/link/**")] {
+        let [answered] = &answers(key.clone())[..] else {
+            panic!("one link is answered on {key}");
+        };
+        assert_eq!(answered.key_expr().as_str(), of_link);
+        assert_eq!(read(answered), read(&link));
+    }
+    let said = read(&link);
+    assert_eq!(said["src"], at, "{said}");
+    let dst = said["dst"].as_str().expect("a locator");
+    assert!(dst.starts_with("tcp/127.0.0.1:") && dst != at, "{said}");
+    assert!(said["mtu"].is_number(), "{said}");
+    assert_eq!(said["is_streamed"], true, "{said}");
+    assert!(said["interfaces"].is_array(), "{said}");
+    assert_eq!(said["priorities"]["start"], "RealTime", "{said}");
+    assert_eq!(said["priorities"]["end"], "Background", "{said}");
+    assert_eq!(said["reliability"], "Reliable", "{said}");
+    assert_eq!(answers(format!("{space}/**")).len(), 2);
+
+    for told in [&transports, &links] {
+        assert!(told.try_recv().expect("it stands").is_none(), "told once");
+    }
+    transports.undeclare().wait().expect("undeclares");
+    links.undeclare().wait().expect("undeclares");
+    dialler.close().wait().expect("closes");
+    listener.close().wait().expect("closes");
+}

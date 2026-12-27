@@ -27,6 +27,9 @@
 //! 4. A per-session close on SIGTERM: the group session closes, the ended
 //!    client does not close a second time, and the process exits 0.
 //!
+//! It stands twice: on the demo's tokio run and on its run over the cooperative engine
+//! (`..._on_the_coop_engine`), whose lines are the same.
+//!
 //! Opt-in (`#[ignore]`, run-ci Layer M): it needs zenohd, a host that delivers
 //! multicast on loopback, and the demo built with `transport-multicast` (Layer
 //! M's `router-multicast-faces` build pulls it). The test NAME carries
@@ -37,24 +40,24 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
+use wz_host_test_support::stall::until;
 use wz_integration_tests::bounded::BoundedStatus as _;
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, spawn_zenohd_on_ephemeral_tcp, wz_ap_demo_binary_with,
+    DemoRun, COOP_RUN, TOKIO_RUN,
 };
 use zenoh::{Config, Session, Wait};
 
 /// The `wz-ap-demo` features this file's node needs, the form of its test fixture it asks for.
-const DEMO_FEATURES: &[&str] = &["router-multicast-faces", "locator-iface"];
+const DEMO_FEATURES: &[&str] = &["router-multicast-faces", "locator-iface", "engine-coop"];
 
 /// The group, on the port no other multicast leg in this tree binds.
 const GROUP: &str = "udp/224.0.0.224:7468";
 const GROUP_KEY: &str = "demo/sessions/group";
 const CONTROL_KEY: &str = "demo/sessions/control";
 const SUBSCRIBED: &str = "demo/sessions/**";
-const DEADLINE: Duration = Duration::from_secs(20);
 
 /// The demo's stderr, read on a thread and polled while the in-process sessions run.
 struct DemoLines {
@@ -67,35 +70,26 @@ impl DemoLines {
         if let Some(line) = self.seen.iter().find(|l| l.contains(needle)) {
             return line.clone();
         }
-        let until = Instant::now() + DEADLINE;
-        loop {
+        until(format!("the demo's line {needle:?}"), || loop {
             match self.rx.try_recv() {
                 Ok(line) => {
                     self.seen.push(line.clone());
                     if line.contains(needle) {
-                        return line;
+                        return Some(line);
                     }
                 }
-                Err(TryRecvError::Empty) => {
-                    assert!(
-                        Instant::now() < until,
-                        "the demo never printed {needle:?}\n--- demo stderr ---\n{}",
-                        self.seen.join("\n")
-                    );
-                    std::thread::sleep(Duration::from_millis(20));
-                }
+                Err(TryRecvError::Empty) => return None,
                 Err(TryRecvError::Disconnected) => panic!(
                     "the demo exited before {needle:?}\n--- demo stderr ---\n{}",
                     self.seen.join("\n")
                 ),
             }
-        }
+        })
     }
 
-    fn drain(&mut self) -> String {
-        while let Ok(line) = self.rx.recv_timeout(Duration::from_millis(500)) {
-            self.seen.push(line);
-        }
+    /// Everything the demo said, once it has exited: its stderr ends with it.
+    fn all(&mut self) -> String {
+        self.seen.extend(self.rx.iter());
         self.seen.join("\n")
     }
 }
@@ -143,6 +137,27 @@ fn a_sessions_file_runs_a_zenohd_client_and_a_group_peer_in_one_demo() {
     {
         return;
     }
+    a_client_and_a_group_peer_run(&TOKIO_RUN);
+}
+
+// As above, on the cooperative engine.
+// wz-proves: none -- one demo process from a sessions file; zenohd only answers its client session
+#[test]
+#[ignore = "binary-dep e2e (zenohd + wz-ap-demo with transport-multicast + engine-coop) + multicast on loopback; set WZ_ZENOHD_BIN, run via Layer M / --ignored"]
+fn a_sessions_file_runs_a_zenohd_client_and_a_group_peer_on_the_coop_engine() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_sessions_file_runs_a_zenohd_client_and_a_group_peer_on_the_coop_engine),
+        &[wz_codegen_build::ZENOHD_FIXTURE],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    a_client_and_a_group_peer_run(&COOP_RUN);
+}
+
+/// The two sessions of one demo on the engine of `run`.
+fn a_client_and_a_group_peer_run(run: &DemoRun) {
     let (mut zenohd, zenohd_port) = spawn_zenohd_on_ephemeral_tcp(|| {
         tempfile::tempfile().expect("tempfile for readiness probe stderr")
     });
@@ -167,7 +182,8 @@ fn a_sessions_file_runs_a_zenohd_client_and_a_group_peer_in_one_demo() {
     )
     .expect("the document is written");
 
-    let mut child = Command::new(&demo)
+    let mut child = run
+        .command(&demo)
         .arg("--sessions")
         .arg(&doc)
         .env("RUST_LOG", "info")
@@ -231,27 +247,27 @@ fn a_sessions_file_runs_a_zenohd_client_and_a_group_peer_in_one_demo() {
     lines.expect("wz-ap-demo session group: peer arrived cccccccc");
     // (2) The control: a Put published to zenohd reaches X, so X's
     // subscription is routed (republished until the route installs).
-    let until = Instant::now() + DEADLINE;
-    while control_seen.load(Ordering::SeqCst) == 0 {
-        assert!(Instant::now() < until, "the control Put never reached X");
-        y.put(CONTROL_KEY, "control").wait().expect("Y publishes");
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    // The subject: a group member's Puts, on a key X subscribes to.
-    for _ in 0..10 {
+    let control_reaches_x = || {
+        let before = control_seen.load(Ordering::SeqCst);
+        until("a control Put reaching X", || {
+            y.put(CONTROL_KEY, "control").wait().expect("Y publishes");
+            control_seen.load(Ordering::SeqCst) > before
+        });
+    };
+    control_reaches_x();
+    // The subject: a group member's Puts, on a key X subscribes to, until one reached the group.
+    until("member C's Put reaching member E in the group", || {
         member_c
             .put(GROUP_KEY, "in-the-group")
             .wait()
             .expect("member C puts in the group");
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    std::thread::sleep(Duration::from_secs(1));
-    assert!(control_seen.load(Ordering::SeqCst) >= 1);
-    assert!(
-        in_the_group.load(Ordering::SeqCst) >= 1,
-        "no Put member C sent reached member E in the group, so the zero below is not a \
-         measurement"
-    );
+        in_the_group.load(Ordering::SeqCst) >= 1
+    });
+    // The demo reads the group in order, so it read those Puts before the Join of a member that
+    // came after them, and a Put of Y's reaches X after what the demo sent on them.
+    let member_f = group_member(0xab);
+    lines.expect("wz-ap-demo session group: peer arrived abababab");
+    control_reaches_x();
     assert_eq!(
         group_seen.load(Ordering::SeqCst),
         0,
@@ -267,7 +283,7 @@ fn a_sessions_file_runs_a_zenohd_client_and_a_group_peer_in_one_demo() {
     // sibling ended.
     let member_d = group_member(0xdd);
     lines.expect("wz-ap-demo session group: peer arrived dddddddd");
-    for session in [member_d, member_c, member_e, x, y] {
+    for session in [member_d, member_c, member_e, member_f, x, y] {
         let _ = session.close().wait();
     }
 
@@ -277,15 +293,10 @@ fn a_sessions_file_runs_a_zenohd_client_and_a_group_peer_in_one_demo() {
         .status_bounded()
         .expect("kill runs");
     assert!(status.success());
-    let until = Instant::now() + DEADLINE;
-    let exit = loop {
-        if let Some(exit) = child.try_wait().expect("wait") {
-            break exit;
-        }
-        assert!(Instant::now() < until, "the demo did not exit on SIGTERM");
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    let transcript = lines.drain();
+    let exit = until("the demo's exit on SIGTERM", || {
+        child.try_wait().expect("wait")
+    });
+    let transcript = lines.all();
     assert!(exit.success(), "exit {exit:?}\n{transcript}");
     assert!(
         transcript.contains("wz-ap-demo session group: closed"),

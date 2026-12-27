@@ -13,15 +13,20 @@ pub(super) struct Member {
     writer: Implementation,
     /// Whether it took the lower tester as a member.
     joined: bool,
+    /// The resolutions byte and the batch size it has, as a Join states them.
+    sizes: [u8; 3],
     /// Until when it is out of its group, and has nothing of what is sent to it.
     away: Option<Instant>,
 }
 
 impl Member {
-    pub(super) fn above(writer: Implementation) -> Self {
+    /// A member of 32 bits, 32 bits and the batch size `batch`.
+    pub(super) fn above(writer: Implementation, batch: u16) -> Self {
+        let [low, high] = batch.to_le_bytes();
         Member {
             writer,
             joined: false,
+            sizes: [SIZES[0], low, high],
             away: None,
         }
     }
@@ -34,7 +39,7 @@ impl Member {
         const EXTENDED: u8 = 0x80;
         let fault = self.writer.fault;
         let mut head = JOIN;
-        let mut sizes = SIZES.to_vec();
+        let mut sizes = self.sizes.to_vec();
         let mut lease: &[u8] = &[0x90, 0x4e];
         let mut next: &[u8] = &[5, 6];
         // The first number past 28 bits.
@@ -67,27 +72,53 @@ impl Member {
     }
 
     /// Takes one datagram of the lower tester, a member of the zenoh id `member-1`.
-    fn receives(&mut self, message: &[u8], now: Instant) {
-        const JOIN_IN_SECONDS: u8 = 0x67;
+    fn receives(&mut self, datagram: &[u8], now: Instant) {
+        const JOIN_IN_SECONDS: u8 = 0x27;
+        const SIZED: u8 = 0x40;
         const FRAME: u8 = 0x25;
+        /// The sizes a Join without them states: 32 bits, 32 bits and 8192.
+        const DEFAULTS: [u8; 3] = [0x0a, 0x00, 0x20];
+        /// A Join's header, version, role and zenoh id, and its lease and two numbers.
+        const JOIN_UNSIZED: usize = 11 + 3;
         /// How long it is out of a group it left: less than its peer waits to announce itself again.
         const AWAY_US: Instant = 500_000;
         if self.away.is_some_and(|until| now < until) {
             return;
         }
-        match message[0] {
-            JOIN_IN_SECONDS => {
-                assert_eq!(message[1..3], [9, 0x71], "a peer's");
-                assert_eq!(message[3..11], *b"member-1");
-                let same = message[11..14] == SIZES;
-                self.joined |= same || self.writer.fault == Fault::TakesAnyMember;
-                if !same && self.writer.fault == Fault::LeavesGroup {
-                    self.away = Some(now + AWAY_US);
+        let mut rest = datagram;
+        while !rest.is_empty() {
+            let length = match rest[0] {
+                JOIN_IN_SECONDS => JOIN_UNSIZED,
+                head if head == JOIN_IN_SECONDS | SIZED => JOIN_UNSIZED + SIZES.len(),
+                FRAME => 2 + Implementation::length_of_push(&rest[2..]),
+                other => panic!("{other} is not sent to a group"),
+            };
+            let (message, after) = rest.split_at(length);
+            rest = after;
+            if message[0] == FRAME {
+                if self.joined {
+                    self.writer.takes(&message[2..], now);
                 }
+                continue;
             }
-            FRAME if self.joined => self.writer.takes(&message[2..], now),
-            FRAME => {}
-            other => panic!("{other} is not sent to a group"),
+            assert_eq!(message[1..3], [9, 0x71], "a peer's");
+            assert_eq!(message[3..11], *b"member-1");
+            let sized = message[0] & SIZED != 0;
+            let stated = match sized {
+                true => &message[11..14],
+                false => &DEFAULTS[..],
+            };
+            let same = match self.writer.fault {
+                Fault::TakesAnyMember => true,
+                Fault::TakesUnsizedAsOwn if !sized => true,
+                Fault::RefusesUnsized if !sized => false,
+                _ => stated == self.sizes,
+            };
+            self.joined |= same;
+            if !same && self.writer.fault == Fault::LeavesGroup {
+                self.away = Some(now + AWAY_US);
+                return;
+            }
         }
     }
 }

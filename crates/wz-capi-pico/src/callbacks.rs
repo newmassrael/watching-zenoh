@@ -89,6 +89,12 @@ impl wz_capi_port::EngineCallbacks for PicoCallbacks {
     #[cfg(not(feature = "connectivity"))]
     type FaceListeners = ();
 
+    #[cfg(wz_bodies_noted)]
+    #[inline(always)]
+    fn runs_callback_here() -> bool {
+        crate::ext_interface::runs_body_here()
+    }
+
     #[cfg(feature = "replay-cache")]
     fn run_after(after: wz_capi_port::AfterRun) {
         let mut after = Some(after);

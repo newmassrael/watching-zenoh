@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  TP-ROUTE-8 (purposes/network.toml): a Request that says no target is for the best matching
+  queryable, and of two alike the router sends it on to one.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-case" name="tp_route_8"
+       sce:configuration="Configuration">
+  <sce:import kind="test-configuration" src="../configurations/tp_route_8_configuration.scxml"
+              as="Configuration"/>
+</scxml>

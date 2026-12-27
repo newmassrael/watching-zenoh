@@ -77,8 +77,7 @@ fn tables() -> (Box<Tables>, DeclaredRow) {
         queriers: caps::MAX_QUERIERS,
         matching_listeners: 0,
         key_listeners: 0,
-        pending_queries: 0,
-        pending_snapshots: 0,
+        pending_gets: 0,
         held_replies: 0,
     });
     tables.forget_told(0);

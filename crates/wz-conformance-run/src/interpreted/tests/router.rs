@@ -10,6 +10,15 @@ const LINKS: [&str; 4] = ["lt1", "lt2", "lt3", "lt4"];
 const COOKIE_GIVEN: [u8; COOKIE] = [7; COOKIE];
 /// The id of the Requests it sends on, which is not the requester's.
 const OWN_REQUEST: u8 = 9;
+/// The target of a Request that says none.
+const BEST_MATCHING: u8 = 0;
+/// The kinds of declarations, each without its flags; the undeclaration's is the next number.
+const SUBSCRIBER: u8 = 0x02;
+const QUERYABLE: u8 = 0x04;
+const TOKEN: u8 = 0x06;
+/// The options of the Interests of the cases, each restricted to a key expression written whole.
+const ASKS_SUBSCRIBERS: u8 = 0x32;
+const ASKS_QUERYABLES_AND_TOKENS: u8 = 0x3c;
 /// A quarter of the ten seconds its lease has.
 const KEEPS_EVERY: Instant = 2_500_000;
 
@@ -20,10 +29,28 @@ struct Face {
     open: bool,
     /// The id and the key expression of each subscriber.
     subscribed: Vec<(u8, String)>,
-    /// The key expression of each queryable, and whether it said that it is complete.
-    queryables: Vec<(String, bool)>,
+    /// The id and the key expression of each queryable, and whether it said that it is complete.
+    queryables: Vec<(u8, String, bool)>,
+    /// The id and the key expression of each liveliness token.
+    tokens: Vec<(u8, String)>,
+    /// The id and the key expression of each Interest in subscribers.
+    asked: Vec<(u8, String)>,
     /// When it sends its next KeepAlive on the link.
     keeps: Option<Instant>,
+}
+
+impl Face {
+    /// The id and the key expression of each declaration of `kind` its client made.
+    fn declared(&self, kind: u8) -> Vec<(u8, String)> {
+        match kind {
+            SUBSCRIBER => self.subscribed.clone(),
+            TOKEN => self.tokens.clone(),
+            _ => {
+                let queryables = self.queryables.iter();
+                queryables.map(|(id, of, _)| (*id, of.clone())).collect()
+            }
+        }
+    }
 }
 
 pub(super) struct Router {
@@ -180,34 +207,45 @@ impl Router {
         const DECLARE: u8 = 0x1e;
         const INTEREST: u8 = 0x79;
         const PUSH: u8 = 0x3d;
-        const REQUEST: u8 = 0xbc;
+        const REQUEST: u8 = 0x3c;
+        const REQUEST_TO: u8 = REQUEST | EXTENDED;
         const RESPONSE: u8 = 0x3b;
         const RESPONSE_FINAL: u8 = 0x1a;
         let fault = self.writer.fault;
         let others = (0..LINKS.len()).filter(|to| *to != from && self.faces[*to].open);
         let others: Vec<usize> = others.collect();
         match message[0] {
-            DECLARE => self.takes_declaration(from, &message[1..]),
+            DECLARE => {
+                let before = self.faces[from].subscribed.clone();
+                self.takes_declaration(from, &message[1..]);
+                self.tells_later(from, &before, now);
+            }
             INTEREST if fault == Fault::AnswersNoInterest => {}
             INTEREST => {
-                // The options of a restricted Interest for subscribers.
                 let (key, rest) = whole(&message[3..]);
-                assert_eq!((message[2], rest), (0x32, &[][..]));
+                assert_eq!(rest, []);
+                let kinds: &[u8] = match message[2] {
+                    ASKS_SUBSCRIBERS => {
+                        self.faces[from].asked.push((message[1], key.clone()));
+                        &[SUBSCRIBER]
+                    }
+                    ASKS_QUERYABLES_AND_TOKENS if fault == Fault::AnswersFirstKind => &[QUERYABLE],
+                    ASKS_QUERYABLES_AND_TOKENS => &[QUERYABLE, TOKEN],
+                    other => panic!("{other} is no Interest's options of the cases"),
+                };
                 let told = match fault {
+                    Fault::SendsNothing => Vec::new(),
                     Fault::EchoesOwn => (0..LINKS.len()).collect(),
                     _ => others,
                 };
                 for of in told {
-                    let mut subscribed = self.faces[of].subscribed.clone();
-                    subscribed.retain(|(_, of)| intersect(of, &key));
-                    for (id, of) in subscribed {
-                        if fault == Fault::SendsNothing {
-                            continue;
+                    for kind in kinds {
+                        for (id, of) in self.faces[of].declared(*kind) {
+                            if intersect(&of, &key) {
+                                let head = [0x3e, message[1], *kind, id];
+                                self.declares(from, now, &head, &of);
+                            }
                         }
-                        self.writer.link = LINKS[from];
-                        let (flags, of) = self.writer.names(now, &of);
-                        let head = [0x3e, message[1], 0x02 | flags, id];
-                        self.writer.frames(now, &[&head[..], &of].concat());
                     }
                 }
                 self.writer.link = LINKS[from];
@@ -235,18 +273,21 @@ impl Router {
                     self.sends(to, now, &[0x1d], &key, &body);
                 }
             }
-            REQUEST => {
+            REQUEST | REQUEST_TO => {
                 let (key, rest) = whole(&message[2..]);
-                let [0x34, target @ (1 | 2), 0x03] = rest else {
-                    panic!("{rest:?} is no Query to all, or to all complete");
+                let target = match rest {
+                    [0x34, target @ (1 | 2), 0x03] => *target,
+                    [0x03] => BEST_MATCHING,
+                    _ => panic!("{rest:?} is no Query of a target a case says"),
                 };
                 self.asker = (from, message[1]);
                 let matches = |to: &usize| {
                     let mut queryables = self.faces[*to].queryables.iter();
-                    queryables.any(|(of, complete)| match target {
+                    queryables.any(|(_, of, complete)| match target {
                         2 if fault == Fault::TakesPartial => *complete && intersect(of, &key),
                         2 if fault == Fault::TakesIncomplete => includes(of, &key),
-                        2 => *complete && includes(of, &key),
+                        // No case has it take a queryable that is not complete for the best.
+                        2 | BEST_MATCHING => *complete && includes(of, &key),
                         _ => intersect(of, &key),
                     })
                 };
@@ -254,6 +295,8 @@ impl Router {
                 match fault {
                     Fault::SendsNothing => to.clear(),
                     Fault::RoutesToOne => to.truncate(1),
+                    Fault::SendsBestToAll => {}
+                    _ if target == BEST_MATCHING => to.truncate(1),
                     _ => {}
                 }
                 self.owing = to.len();
@@ -296,11 +339,56 @@ impl Router {
         }
     }
 
-    /// Takes the declaration of a subscriber, or of a queryable that says whether it is complete, of the face `from`, or the
-    /// undeclaration of a subscriber.
+    /// Sends on the face `to` the declaration of `head`, whose last two bytes are its kind and its id, on
+    /// `key`.
+    fn declares(&mut self, to: usize, now: Instant, head: &[u8], key: &str) {
+        self.writer.link = LINKS[to];
+        let (flags, key) = self.writer.names(now, key);
+        let mut message = [head, &key].concat();
+        message[head.len() - 2] |= flags;
+        self.writer.frames(now, &message);
+    }
+
+    /// Tells the other faces, by the Interests they sent, how the subscribers of the face `from` differ
+    /// from those it had `before`.
+    fn tells_later(&mut self, from: usize, before: &[(u8, String)], now: Instant) {
+        let fault = self.writer.fault;
+        if [Fault::TellsNothingLater, Fault::SendsNothing].contains(&fault) {
+            return;
+        }
+        let after = self.faces[from].subscribed.clone();
+        for to in (0..LINKS.len()).filter(|to| *to != from) {
+            let asked = self.faces[to].asked.clone();
+            let asks = |of: &str| asked.iter().find(|(_, key)| intersect(of, key));
+            for (id, key) in after.iter().filter(|of| !before.contains(of)) {
+                match asks(key) {
+                    None => {}
+                    Some((interest, _)) if fault == Fault::TellsLaterUnderId => {
+                        self.declares(to, now, &[0x3e, *interest, SUBSCRIBER, *id], key);
+                    }
+                    Some(_) => self.declares(to, now, &[0x1e, SUBSCRIBER, *id], key),
+                }
+            }
+            for (id, key) in before.iter().filter(|of| !after.contains(of)) {
+                let id = match fault {
+                    Fault::UndeclaresUnsaid => continue,
+                    Fault::UndeclaresOther => id + 1,
+                    _ => *id,
+                };
+                if asks(key).is_some() {
+                    self.writer.link = LINKS[to];
+                    self.writer.frames(now, &[0x1e, SUBSCRIBER + 1, id]);
+                }
+            }
+        }
+    }
+
+    /// Takes the declaration of a subscriber, a token, or a queryable that says whether it is
+    /// complete, of the face `from`, or the undeclaration of a subscriber.
     fn takes_declaration(&mut self, from: usize, declaration: &[u8]) {
-        const SUBSCRIBER: u8 = 0x22;
-        const QUERYABLE: u8 = 0xa4;
+        const SUBSCRIBER_WHOLE: u8 = SUBSCRIBER | 0x20;
+        const QUERYABLE_WHOLE: u8 = QUERYABLE | 0xa0;
+        const TOKEN_WHOLE: u8 = TOKEN | 0x20;
         const UNDECLARED: u8 = 0x03;
         const UNDECLARED_WITH_KEY: u8 = 0x83;
         let (id, subscribed) = (declaration[1], &mut self.faces[from].subscribed);
@@ -316,17 +404,22 @@ impl Router {
                 assert_eq!(usize::from(*length), key.len() + 2);
                 subscribed.retain(|(of, held)| *of != id || held.as_bytes() != key);
             }
-            SUBSCRIBER => {
+            SUBSCRIBER_WHOLE => {
                 let (key, rest) = whole(&declaration[2..]);
                 assert_eq!(rest, []);
                 subscribed.push((id, key));
             }
-            QUERYABLE => {
+            TOKEN_WHOLE => {
+                let (key, rest) = whole(&declaration[2..]);
+                assert_eq!(rest, []);
+                self.faces[from].tokens.push((id, key));
+            }
+            QUERYABLE_WHOLE => {
                 let (key, rest) = whole(&declaration[2..]);
                 let [0x21, complete @ (0 | 1)] = rest else {
                     panic!("{rest:?} is no queryable info of the cases");
                 };
-                self.faces[from].queryables.push((key, *complete == 1));
+                self.faces[from].queryables.push((id, key, *complete == 1));
             }
             other => panic!("{other} is no declaration of the cases"),
         }
