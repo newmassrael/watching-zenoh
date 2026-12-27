@@ -1965,7 +1965,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return self.closed_answer(put);
         };
         // Held until the answer is returned, as the take it was decided under.
-        let (_core, goes) = fresh.decide(|state| {
+        let goes = fresh.decide(|state| {
             #[cfg(feature = "router")]
             if to_links && self.router().is_some() {
                 return PutGoes::Unsent(Answer::Again);
@@ -2126,7 +2126,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(fresh) = Fresh::live(self) else {
                 return (self.closed_answer(put), Ok(0));
             };
-            let (core, goes) = fresh.decide(|state| {
+            let goes = fresh.decide(|state| {
                 Self::decide_put(
                     state,
                     put,
@@ -2135,6 +2135,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     self.own_node(),
                 )
             });
+            let core = fresh.taken();
             let decided = match &goes {
                 PutGoes::Unsent(answer) => return (*answer, Ok(0)),
                 PutGoes::Sent(decided) => decided,
@@ -2393,7 +2394,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The first leg alone plans the put's way: a leg after it that found no plan was sent as
         // the first was named, and asks the links nothing again.
         let first = asked.first();
-        let (core, goes) = fresh.decide(|state| {
+        let goes = fresh.decide(|state| {
             // A leg after the first is of a put answered already, which no door makes again.
             #[cfg(any(test, feature = "filter-room"))]
             if first && self.rides_anew(put, droppable) {
@@ -2407,6 +2408,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.own_node(),
             )
         });
+        let core = fresh.taken();
         let decided = match &goes {
             PutGoes::Unsent(answer) => {
                 // The one leg of the dial role's one face is decided anew on each pass, and one whose
@@ -3085,7 +3087,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
             }
         };
-        let (core, goes) = fresh.decide(|state| {
+        let goes = fresh.decide(|state| {
             #[cfg(any(test, feature = "filter-room"))]
             if self.rides_anew(put, droppable) {
                 return PutGoes::Unsent(Answer::NotPlain);
@@ -3106,6 +3108,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.own_node(),
             )
         });
+        let core = fresh.taken();
         let decided = match &goes {
             PutGoes::Unsent(answer) => return (Some(*answer), Ok(0)),
             PutGoes::Sent(decided) => decided,
@@ -3378,7 +3381,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(fresh) = Fresh::live(self) else {
             return (None, Ok(0));
         };
-        let (core, goes) = fresh.decide(|state| {
+        let goes = fresh.decide(|state| {
             #[cfg(any(test, feature = "filter-room"))]
             if self.rides_anew(put, droppable) {
                 return PutGoes::Unsent(Answer::NotPlain);
@@ -3391,6 +3394,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.own_node(),
             )
         });
+        let core = fresh.taken();
         let decided = match &goes {
             PutGoes::Unsent(answer) => return (Some(*answer), Ok(0)),
             PutGoes::Sent(decided) => decided,

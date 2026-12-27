@@ -10758,23 +10758,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
                 },
             );
         }
-        let mut legs = self.legs.get();
         // What most sends come to: nothing noted before, and nothing to note.
-        if took && !gated && !legs.any() {
+        if took && !gated && !self.legs.get().any() {
             return;
         }
-        if took {
-            legs.took(at);
-        } else {
-            legs.note(LegNote::Lost, at);
-        }
-        if gated || (ended && !took) {
-            legs.note(LegNote::Gone, at);
-        }
-        if left {
-            legs.note(LegNote::Left, at);
-        }
-        self.legs.set(legs);
+        self.note_leg(at, took, gated || (ended && !took), left);
     }
 
     // A leg the plan's write found on no link was decided on a link that ended before the write:
@@ -11002,8 +10990,29 @@ impl GetSend<'_> {
     /// get's row unless a try after this takes it (`Self::told`).
     #[cfg(wz_request_places)]
     fn not_yet(&self, at: usize) {
+        self.note_leg(at, false, false, false);
+    }
+
+    /// Note what the leg of the face at `at` came to: whether its link `took` it, whether nothing
+    /// is waited for of it (`gone`), its link's gate having answered it or its link having ended,
+    /// and whether its link was `left` to its receive.
+    // Out of line, off the way of a request every link took: each send of a leg, and each end of
+    // one with no link, would lay the notes out whole.
+    #[cold]
+    #[inline(never)]
+    fn note_leg(&self, at: usize, took: bool, gone: bool, left: bool) {
         let mut legs = self.legs.get();
-        legs.note(LegNote::Lost, at);
+        if took {
+            legs.took(at);
+        } else {
+            legs.note(LegNote::Lost, at);
+        }
+        if gone {
+            legs.note(LegNote::Gone, at);
+        }
+        if left {
+            legs.note(LegNote::Left, at);
+        }
         self.legs.set(legs);
     }
 
