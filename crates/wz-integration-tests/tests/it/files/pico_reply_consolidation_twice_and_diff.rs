@@ -272,9 +272,10 @@ int main(int argc, char **argv) {
     if (open_session(&cli, Z_CONFIG_CONNECT_KEY, argv[1]) < 0) { printf("open.cli=FAILED\n"); return 1; }
 
     /* Each constructor states the mode its leg is told by. */
-    printf("modes=%d%d%d\n", z_query_consolidation_none().mode == Z_CONSOLIDATION_MODE_NONE,
+    printf("modes=%d%d%d%d\n", z_query_consolidation_none().mode == Z_CONSOLIDATION_MODE_NONE,
            z_query_consolidation_monotonic().mode == Z_CONSOLIDATION_MODE_MONOTONIC,
-           z_query_consolidation_latest().mode == Z_CONSOLIDATION_MODE_LATEST);
+           z_query_consolidation_latest().mode == Z_CONSOLIDATION_MODE_LATEST,
+           z_query_consolidation_auto().mode == Z_CONSOLIDATION_MODE_AUTO);
 
     const z_loaned_session_t *c = z_loan(cli);
     const z_loaned_fifo_handler_query_t *h = z_loan(qhandler);
@@ -282,6 +283,7 @@ int main(int argc, char **argv) {
     one_leg("none", c, h, k, z_query_consolidation_none(), ANSWERS(STAMPED));
     one_leg("monotonic", c, h, k, z_query_consolidation_monotonic(), ANSWERS(STAMPED));
     one_leg("latest", c, h, k, z_query_consolidation_latest(), ANSWERS(STAMPED));
+    one_leg("auto", c, h, k, z_query_consolidation_auto(), ANSWERS(STAMPED));
     one_leg("monotonic-unstamped", c, h, k, z_query_consolidation_monotonic(), ANSWERS(UNSTAMPED));
     one_leg("latest-unstamped", c, h, k, z_query_consolidation_latest(), ANSWERS(UNSTAMPED));
     one_leg("monotonic-mixed", c, h, k, z_query_consolidation_monotonic(), ANSWERS(MIXED));
@@ -361,13 +363,15 @@ fn run_both_arms() -> (String, String) {
 /// anchored: that is what the diff measures.
 fn anchors() -> Vec<&'static str> {
     vec![
-        "modes=111",
+        "modes=1111",
         "none.get.rc=0",
         "none.query.recv.rc=0",
         "monotonic.get.rc=0",
         "monotonic.query.recv.rc=0",
         "latest.get.rc=0",
         "latest.query.recv.rc=0",
+        "auto.get.rc=0",
+        "auto.query.recv.rc=0",
         "monotonic-unstamped.query.recv.rc=0",
         "latest-unstamped.query.recv.rc=0",
         "monotonic-mixed.query.recv.rc=0",

@@ -1635,8 +1635,8 @@ struct HeldIds<'a> {
     asked: &'a core::cell::Cell<usize>,
 }
 
-impl KeyIdRule for HeldIds<'_> {
-    fn next_from(&self, from: ExprId) -> Option<ExprId> {
+impl<F: RowCallbacks, P: Storage> KeyIdRule<F, P> for HeldIds<'_> {
+    fn next_from(&self, _tables: &SessionTables<F, P>, from: ExprId) -> Option<ExprId> {
         self.asked.set(self.asked.get() + 1);
         Some(from.max(self.held + 1)).filter(|id| *id < self.end)
     }
@@ -1646,29 +1646,30 @@ impl KeyIdRule for HeldIds<'_> {
 /// up to the last sends the count round as the last id does: from there on the rows are searched,
 /// so an id still declared is not minted twice. Turned red by a mint that asks for each id, or one
 /// that searches no row where the rule and not the count passed the last id
-/// (`SessionTables::mint_by`).
+/// (`SessionTables::mint_expr`).
 #[test]
 fn ids_refused_in_a_row_are_passed_at_once_and_past_the_last_the_rows_are_searched() {
     let asked = core::cell::Cell::new(0);
-    let mut tables = of_build::<Calls>();
-    let minted = |tables: &SessionTables<Calls, _>| {
+    let minted = |tables: &mut SessionTables<Calls, _>| {
         asked.set(0);
         let rule = HeldIds {
             held: 24,
             end: 60_000,
             asked: &asked,
         };
-        let (minted, next, reused) = tables.mint_by("minted", rule);
-        (asked.get(), minted.map(|minted| minted.id), next, reused)
+        let id = tables.mint_expr("minted", rule).map(|minted| minted.id);
+        (asked.get(), id, tables.next_expr, tables.exprs_reused)
     };
-    assert_eq!(minted(&tables), (1, Some(25), 26, false));
+    let first = minted(&mut of_build::<Calls>());
+    assert_eq!(first, (1, Some(25), 26, false));
+    let mut tables = of_build::<Calls>();
     tables.expr_ids_from(25);
     for (key, id) in [("a", 25), ("b", 26)] {
         assert_eq!(tables.declare_keyexpr(key).map(|made| made.id), Ok(id));
     }
     tables.expr_ids_from(60_000);
     // None is left from the count on, then 25 and 26 are declared.
-    assert_eq!(minted(&tables), (4, Some(27), 28, true));
+    assert_eq!(minted(&mut tables), (4, Some(27), 28, true));
 }
 
 #[test]
@@ -5969,12 +5970,15 @@ fn a_get_whose_gate_is_too_long_is_refused_and_keeps_no_row() {
     );
 }
 
-/// The most bytes of keys a test's placed tables keep: the build's, and no fewer than a test of
-/// them states.
-pub(crate) const PLACED_KEY_BYTES: usize = if crate::caps::KEY_ARENA_BYTES > 4096 {
-    crate::caps::KEY_ARENA_BYTES
-} else {
-    4096
+/// The most bytes of keys a test's placed tables keep: the build's near ones, as they lie in the
+/// test's own block, and no fewer than a test of them states.
+pub(crate) const PLACED_KEY_BYTES: usize = {
+    let near = crate::key_arena::KeySpace::near_bytes(crate::caps::KEY_ARENA_BYTES);
+    if near > 4096 {
+        near
+    } else {
+        4096
+    }
 };
 
 /// A session's tables of the region policy, their rows and their key arena, in a block of their
@@ -7497,7 +7501,7 @@ fn a_declaration_apart_takes_an_id_of_its_own_and_skips_the_unusable_ones() {
     let apart = tables.declare_keyexpr_where("k", true).unwrap();
     assert!(apart.new);
     assert_ne!(apart.id, shared.id);
-    let minted = |usable: fn(ExprId) -> bool| tables.mint_by("j", usable).0.map(|made| made.id);
+    let mut minted = |usable: fn(ExprId) -> bool| tables.mint_expr("j", usable).map(|made| made.id);
     assert_eq!(minted(|id| id != 3), Some(4));
     assert_eq!(minted(|_| false), None, "every id is refused");
 }
@@ -8819,6 +8823,73 @@ fn an_id_of_the_dictionary_the_tables_hold_is_read_whichever_space_it_is_of() {
             assert_eq!(read(theirs, 42, None, lent), None, "not of the dictionary");
         }
         assert_eq!(read(theirs, 41, None, (false, false)), None, "CONTROL");
+    }
+}
+
+/// The pair a peer's Declare names its key over lends the session's rows for a key named by an id
+/// of ours alone, and the dictionary the session holds whatever it names, after one the peer's side
+/// was told. The CONTROL is the key named by an id of ours. Turned red by a pair that lends the
+/// rows to every declaration, one that lends the dictionary with them alone
+/// (`SubscriberPeer::mapping_spaces_of`), or one that puts the session's before the side's own
+/// (`MappingSpaces::or_shared`).
+#[cfg(all(
+    feature = "alloc",
+    feature = "storage-profile",
+    feature = "shared-key-ids",
+    feature = "codec-declare",
+    feature = "rx-control"
+))]
+#[test]
+fn a_declare_is_lent_our_rows_for_an_id_of_ours_and_the_dictionary_for_any() {
+    use crate::wireexpr_resolve::{resolve_plain_parts_over, KeyexprBuf, OwnSpace};
+    use wz_codecs::decl_subscriber::DeclSubscriberView;
+    use wz_codecs::declare::{DeclareView, DeclareViewVariant};
+    use wz_codecs::wireexpr::{WireexprView, WireexprViewVariant};
+    use wz_codecs::wireexpr_local::WireexprLocalView;
+    use wz_codecs::wireexpr_nonlocal::WireexprNonlocalView;
+    let ids = |key| crate::shared_key_ids::KeyIds::new([(41, key)]).expect("valid");
+    let keys = crate::bounded::InlineKeys;
+    let mut tables = of_build::<Calls>();
+    tables.hold_shared_key_ids(Some(ids("lab/a")));
+    let mut peer = crate::pubsub::SubscriberPeer::<crate::bounded::Heap>::default();
+    for told in [false, true] {
+        for theirs in [true, false] {
+            let body = if theirs {
+                WireexprViewVariant::WireexprLocal(WireexprLocalView {
+                    id: 41,
+                    ..Default::default()
+                })
+            } else {
+                WireexprViewVariant::WireexprNonlocal(WireexprNonlocalView {
+                    id: 41,
+                    ..Default::default()
+                })
+            };
+            let declare = DeclareView {
+                body: DeclareViewVariant::CodecZenohDeclSubscriber(DeclSubscriberView {
+                    id: 1,
+                    keyexpr: WireexprView { body },
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let record = crate::driver_loop::InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Declare(&declare),
+                true,
+                0,
+                crate::qos::Priority::DEFAULT,
+            );
+            let lent = record.lent_declare().expect("a Declare");
+            let spaces = peer.mapping_spaces_of(&keys, lent, &tables);
+            assert_eq!(spaces.has_own(), !theirs, "our rows");
+            let mut out = KeyexprBuf::new();
+            let none = None::<&OwnSpace<'_, crate::bounded::Heap>>;
+            let read = resolve_plain_parts_over(theirs, 41, None, spaces, none, (&mut out).into())
+                .expect("a key within the bound");
+            let whose = if told { "side/a" } else { "lab/a" };
+            assert_eq!(read, Some(whose), "the dictionary, theirs {theirs}");
+        }
+        peer.set_shared_key_ids(ids("side/a"));
     }
 }
 

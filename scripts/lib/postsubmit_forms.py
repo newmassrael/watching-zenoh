@@ -178,7 +178,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Callable, Collection, Iterable, Iterator, NamedTuple
+from typing import Callable, Collection, Iterable, Iterator, Mapping, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -728,7 +728,8 @@ def plan(root: Path, base: str, tip: str, known: dict[str, Last], lanes: Callabl
         unread = [u for u in units if u not in forms and u not in lines]
         if unread:
             of_lanes(unread)
-        return {u: leg_forms.read_key(forms[u], tree) if u in forms else str(lines[u]["digest"]) for u in units}
+        with step("keys"):
+            return {u: leg_forms.read_key(forms[u], tree) if u in forms else str(lines[u]["digest"]) for u in units}
 
     if legs and read:
         tell(f"{len(lost)} unit(s) asked for and never answered go first, then the {len(reached)} build(s) of legs the landings reach by turns with those "
@@ -1289,12 +1290,14 @@ def apart(root: Path, red: Red, landing: str, items_of: Callable[[str], str]) ->
             f"{'; '.join(met[:CAME_NAMED]) or 'no other it is built of'}{f'; {len(met) - CAME_NAMED} more' if len(met) > CAME_NAMED else ''} | {ask_of(red)}")
 
 
-def queue_reds(kept: dict, waiting: dict[str, dict]) -> tuple[list[Red], list[str]]:
+def queue_reds(kept: dict, waiting: dict[str, dict], moved: Mapping[str, str]) -> tuple[list[Red], list[str]]:
     """What the judge of the queue's tip knows (queue_forms.py): the forms main does not compile in, and a line for each
-    item still in the queue that is red or was not judged."""
+    item still in the queue that is red or was not judged. A form of `moved` (`queue_forms.stale_reds`) is no red of main as it is,
+    and its line says so."""
     reds = [Red(SET, name, told["error"] or "", "", told["since"], told["branch"] or told["item"] or "no item known")
-            for name, told in kept.get("main", {}).items()]
-    lines = [line for told in kept.get("failing", {}).values() for line in queue_forms.failing_lines(told)]
+            for name, told in kept.get("main", {}).items() if name not in moved]
+    lines = [moved[name] for name in kept.get("main", {}) if name in moved]
+    lines += [line for told in kept.get("failing", {}).values() for line in queue_forms.failing_lines(told)]
     for item, row in kept["items"].items():
         if item not in waiting:
             continue
@@ -1311,7 +1314,9 @@ def show(root: Path, doc: dict, chain: list[tuple[str, int]], now: float, kept: 
     of its open items and of main; `answered` is every unit the legs' set has given an answer of, and `gates` what bx's
     account keeps of each unit of the static gates."""
     items = {item["seq"]: item for item in doc.get("items") or []}
-    reds, out = queue_reds(kept or {"items": {}}, {item["id"]: item for item in items.values() if item.get("state") == "open"})
+    kept = kept or {"items": {}}
+    reds, out = queue_reds(kept, {item["id"]: item for item in items.values() if item.get("state") == "open"},
+                           queue_forms.stale_reds(root, kept, chain[0][0]) if kept.get("main") and chain else {})
     after = doc.get("after")
     if not isinstance(after, dict):
         unread = doc.get("unread")
@@ -1574,11 +1579,13 @@ def selftest() -> int:
         judged = {"items": {"id5": {**row, "state": queue_forms.UNJUDGED}, "id6": {**row, "state": queue_forms.RED}, "id7": {**row, "state": queue_forms.PASSED},
                             "old": {**row, "state": queue_forms.RED}},
                   "main": {extra: {"error": broken, "since": 900.0, "branch": "b", "item": "id1"}}}
-        reds, lines = queue_reds(judged, dict.fromkeys(("id5", "id6", "id7"), {}))
+        reds, lines = queue_reds(judged, dict.fromkeys(("id5", "id6", "id7"), {}), {})
         # Red if the verdicts of every item the queue ever held are said again.
         expect("of the queue's items the open ones that are red or not judged are said, and main's forms are reds of the table",
                reds == [Red(SET, extra, broken, "", 900.0, "b")] and lines[0].startswith("item 5 (id5): unjudged")
                and sum("does not compile" in x for x in lines) == 1, (reds, lines))
+        expect("a form whose files moved since it was red is no red of main, and is said",
+               queue_reds(judged, {}, {extra: "it moved"}) == ([], ["it moved"]), queue_reds(judged, {}, {extra: "it moved"}))
         expect("a form main's judge asks again at each main is as main is", "main as the queue judged it" in table(root, reds, filed, 1000.0, items_of)[3])
 
         # The hole. `turns` are oldest first.

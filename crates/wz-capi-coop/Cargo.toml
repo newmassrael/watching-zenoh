@@ -48,9 +48,9 @@ wz-capi-port = { path = "../wz-capi-port", default-features = false }
 # the TLS material an open carries: the platform's, its host half as the port's (`std` below).
 wz-platform = { path = "../wz-platform", default-features = false }
 # What a zenoh-pico client does on a session: publish (Put and Delete, with every
-# metadata field of pico's stable API), declare key expressions and subscribers and retract them, ask a
-# router who subscribes or answers (the write filter and the matching status),
-# batch, keep the lease, fragment what does not fit a batch and put back together
+# metadata field of pico's stable API, `push` below), declare key expressions and subscribers and
+# retract them, ask a router who subscribes or answers (the write filter and the matching status),
+# all three `declare` below, batch, keep the lease, fragment what does not fit a batch and put back together
 # what arrives fragmented, and match key expressions with their wildcards. The
 # local loop is not in the set: zenoh-pico's default build delivers nothing locally
 # (`Z_FEATURE_LOCAL_SUBSCRIBER` 0).
@@ -79,7 +79,6 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "transport-tx-lend",
     "codec-keep-alive",
     "codec-close",
-    "codec-declare",
     "transport-fragmentation",
     "pubsub-encoding",
     "pubsub-timestamp",
@@ -88,11 +87,6 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "pubsub-priority",
     "pubsub-congestion-control",
     "pubsub-express",
-    "declare-final",
-    "declare-keyexpr",
-    "declare-subscriber",
-    "declare-undeclare",
-    "declare-interest",
     "session-matching",
     "transport-batching",
     "keyexpr-wildcard-single",
@@ -228,6 +222,7 @@ default = [
     "engine-rows",
     "thread-names",
     "multicast-beside-unicast",
+    "declare",
     "push",
 ]
 std = [
@@ -486,6 +481,7 @@ request-put-del = ["wz-session-core/codec-request", "wz-session-core/request-put
 # a reply and the final of a query's replies from their parts where they wait only under
 # `wz-session-mcu`'s own names for the codecs, so the feature names them there too.
 queryable = [
+    "declare",
     "engine-rows",
     "wz-capi-port/queryable",
     "wz-runtime-coop/queryable",
@@ -560,6 +556,7 @@ udp-listen = ["listen", "wz-runtime-coop/udp-listen"]
 # (`CoopConfig::gossip`); a build without it holds none. A session that gossips admits its links
 # (`link-admission`), so two nodes told of each other at once keep one link between them.
 gossip = [
+    "declare",
     "listen",
     "link-admission",
     "dep:wz-router-core",
@@ -845,6 +842,7 @@ pubsub-ts-stack = ["wz-session-core/pubsub-ts-stack", "wz-router-core?/pubsub-ts
 # session that does not route: a peer that answers none becomes no node with its first client. The
 # feature puts `on` in the policy's domain (`wz-session-core`'s `carries-interest-answer`).
 interest-answer = [
+    "declare",
     "interest-future",
     "reader-never-waits",
     "wz-session-control/interest-answer",
@@ -1227,6 +1225,7 @@ app-transport-lend = [
 # A session holds one group and no unicast link beside it unless `multicast-beside-unicast` is
 # named too.
 group = [
+    "declare",
     # A group's stage writes and reads the Pushes of its members.
     "push",
     "dep:wz-session-mcu",
@@ -1550,6 +1549,7 @@ engine-rows = []
 # A group's stage writes a token reply where it waits only under `wz-session-mcu`'s own name for
 # the registry, so the feature names it there too.
 liveliness = [
+    "declare",
     "wz-capi-port/liveliness",
     "wz-session-control/liveliness",
     "wz-session-core/declare-token",
@@ -1571,6 +1571,18 @@ liveliness-to-self = ["liveliness"]
 # the ABI states it (`LivelinessToSelf::EachKey`): a key's `Put` as the first token on it comes and
 # its `Delete` as the last goes. zenoh-pico's session tells each token, so the pico ABI names none.
 liveliness-by-key = ["liveliness-to-self", "wz-session-core/liveliness-by-key"]
+# The Declare: what the session tells its peers of its entities and its keys and hears of theirs,
+# the Interests that ask for it and the Final that ends an answer. A build without it only puts, or
+# only listens and holds its links: it refuses a declared key, an entity, a write filter and a
+# matching listener as not built (`tests/no_declare.rs`), and drops a peer's Declare unread.
+declare = [
+    "wz-session-core/codec-declare",
+    "wz-session-core/declare-final",
+    "wz-session-core/declare-keyexpr",
+    "wz-session-core/declare-subscriber",
+    "wz-session-core/declare-undeclare",
+    "wz-session-core/declare-interest",
+]
 # The Push: what a put or a delete writes and what a subscriber reads, and the put pipeline that
 # writes it (`engine::put`). A build that only asks, answers and keeps tokens leaves both out.
 push = [
@@ -1583,6 +1595,7 @@ push = [
 # consolidation, attachment, parameters, source info, value) and everything a reply carries back
 # to it.
 query = [
+    "declare",
     "engine-rows",
     "wz-session-core/declare-queryable",
     "wz-session-core/query-get",
@@ -1645,7 +1658,7 @@ key-wire-forms = [
 # The `on-use` key-wire form: a link under it is told a key expression of the session only just
 # before the first message that names a key by it, and a token's declaration, a get and an
 # Interest name their keys whole there. Without it a session opened with `on-use` is refused.
-keyexpr-declare-on-use = ["key-wire-forms", "wz-session-core/keyexpr-declare-on-use"]
+keyexpr-declare-on-use = ["declare", "key-wire-forms", "wz-session-core/keyexpr-declare-on-use"]
 # The `south-on-interest` value of `key-declaration-demand`: a link to a node the session stands
 # north of keeps its peer's Interests in key expressions (`RecordActions::note_peer_key_interest`)
 # and is told a key expression as `on-use` tells one, once such an Interest matches it.
@@ -1658,6 +1671,7 @@ keyexpr-declare-on-interest = [
 # engine drives ends one whose peer's first declaration sync outlasts its time, which the session
 # core carries; a link it dialled is dialled again as `redial_ms` says.
 declaration-sync-lose-link = [
+    "declare",
     "wz-session-core/declaration-sync-lose-link",
     "wz-session-core/carries-declaration-sync-lose-link",
 ]
@@ -1711,8 +1725,8 @@ resource-snapshot = [
 # with `declarations-synced-event` a watch is also told when a link's peer ended its initial
 # declarations. The watch is in a build with either; without both a watch is refused by name, and
 # the observers, the queue and the settling after each frame are not in the text.
-remote-declaration-watch = []
-declarations-synced-event = []
+remote-declaration-watch = ["declare"]
+declarations-synced-event = ["declare"]
 # A hold of the links' transmit admission kept across the program's calls
 # (`SessionDrive::hold_transmit`), for a test that makes another thread's sends find every link
 # held. Kept where each link's send place is a lock of its own beside a read task (`threads` with
@@ -1962,7 +1976,7 @@ memory-rows = []
 # it adds a row (`wz_session_core::late_commit`). It needs a memory that reserves addresses apart from
 # pages (`ArenaMemory::reserve_late`, `HostPages`); every other memory's block is committed whole as
 # it is given.
-commit-rows = ["wz-session-core/commit-rows", "wz-host-sync/commit-rows", "wz-heap/commit-rows"]
+commit-rows = ["wz-session-core/commit-rows", "wz-heap/commit-rows"]
 # A session's links take their buffers of the heap as zenoh's pipeline shapes a link's (`build.rs`, `LinkSupply`; docs/design/link-buffer-supply.md): the batches of
 # each priority's queue, made at the open or on traffic as `transport/link/tx/queue/allocation/mode`
 # says, and as many receive buffers as `transport/link/rx/buffer_size` holds batches. Off, the
@@ -2099,6 +2113,7 @@ workspace = true
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
 liveliness-by-key = "upstream: zenoh's tables tell a key's end only where no region holds a token on it any longer (`zenoh/src/net/routing/dispatcher/token.rs` @ `hat.remote_tokens_of(ctx.tables, &res)`)"
+declare = "use: A node that only puts carries no code for declarations it neither makes nor reads."
 get-asks-answerers = "use: A get of a peer that holds many sessions waits only for those that can answer it, and one that nobody can answer ends at once, in place of waiting for each peer's end of an answer it has none of."
 callback-waits = "use: A callback that blocks for a reply another link brings gets it, and one whose wait would leave no thread to read any link is refused with the number that may wait, instead of hanging the session."
 app-transport-lend = "use: A program whose stack receives into a buffer handed to it ahead has a stream's bytes written where the session reads them, with no copy between."

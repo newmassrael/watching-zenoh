@@ -137,6 +137,11 @@ GENERATED = "out"
 EVERY = (".cargo/config.toml", "Cargo.toml", "deploy/wz-config.toml", "rust-toolchain.toml")
 #: The directories of a package its library and programs are not made of.
 ASIDE = frozenset({"tests", "benches", "examples"})
+#: The cores a build is given (`parallelism` of its plan line). bx gives a unit whose line says none one core, whatever its machine has
+#: free: cargo then compiles one crate at a time. The build of `wz-ap-demo`, 135 crates with nothing compiled before, is 61
+#: processor seconds; at three cores it took 38 and never held more than 2.4 of them. The session core's own compile, one process,
+#: is 19 of those, so more cores give nothing.
+CORES = 3
 #: What the units build for.
 HOST = f"{platform.machine()}-unknown-linux-gnu"
 
@@ -273,7 +278,7 @@ class Asked(NamedTuple):
 
     def line(self, form: leg_forms.Form) -> dict:
         """The line of a bx plan that asks for a build. Its pass is kept: it is of what the unit names."""
-        return {**leg_forms.unit(form, self.tree), "cache": True, "stamp": self.stamp(form)}
+        return {**leg_forms.unit(form, self.tree), "cache": True, "stamp": self.stamp(form), "parallelism": CORES}
 
 
 def wide_of(tree, forms: dict[str, leg_forms.Form]) -> leg_forms.Form:
@@ -656,6 +661,9 @@ def selftest() -> int:
                and set(broad.cargo()[7].partition("=")[2].split(",")) >= {"extra", "one", "two"} and "board" not in broad.cargo()[7], broad.cargo())
         expect("the set names it among its builds and gives it the stamp of its package", "compile:wz-capi-pico.host" in both.every()
                and both.line(broad)["stamp"] == both.stamp(broad) == both.made.whole[broad.key])
+        # Red if a build a landing waits for says no cores of its own, which bx reads as one.
+        said_cores = {both.line(form).get("parallelism") for form in both.every().values()}
+        expect("each build says the cores it is given", said_cores == {CORES} and CORES > 1, said_cores)
         try:
             asks(app, {path: text.replace('name = "host"', 'name = "hosted"') for path, text in fixture_tree().items()})
             lost = ""

@@ -9,11 +9,13 @@ use super::*;
 const LINKS: [&str; 2] = ["lt1", "lt2"];
 const CONTROLS: [&str; 2] = ["ac_lt1", "ac_lt2"];
 
-/// What a session holds of its channels, as [`Implementation`] does of those of its own.
+/// What a session holds of its channels and of what its peer declared, as [`Implementation`] does of
+/// those of its own.
 #[derive(Default)]
 struct Channels {
     taken: [[u64; PRIORITIES]; 2],
     fragments: [[Vec<u8>; PRIORITIES]; 2],
+    declared: Vec<(u8, String)>,
 }
 
 pub(super) struct Pair {
@@ -29,6 +31,7 @@ impl Pair {
     pub(super) fn above(mut node: Implementation) -> Self {
         // The clients ask for the numbers of 32 bits.
         node.largest = (1 << 28) - 1;
+        node.links.clear();
         Pair {
             node,
             places: Default::default(),
@@ -44,11 +47,32 @@ impl Pair {
             _ => (0..LINKS.len()).find(free).expect("a place"),
         };
         self.held[from] = Some(place);
+        self.node.links.push(LINKS[from]);
         let channels = &mut self.places[place];
         // The number before the initial one, which is 1.
         channels.taken = Default::default();
+        if self.node.fault != Fault::RemembersPeer {
+            channels.declared.clear();
+        }
         if self.node.fault != Fault::KeepsFragments {
             channels.fragments = Default::default();
+        }
+    }
+
+    /// Ends what it holds of the session on the link `from`.
+    fn ends(&mut self, from: usize) {
+        self.held[from] = None;
+        self.node.links.retain(|link| *link != LINKS[from]);
+        match self.node.fault {
+            Fault::EndsEverySession => {
+                self.node.queries.clear();
+                for channels in &mut self.places {
+                    channels.declared.clear();
+                }
+            }
+            // It holds no link of a query.
+            Fault::KnowsByRequest => {}
+            _ => self.node.queries.retain(|of| of.link != LINKS[from]),
         }
     }
 
@@ -59,7 +83,7 @@ impl Pair {
         self.node.link = LINKS[from];
         match message[0] & 0x1f {
             CLOSE => {
-                self.held[from] = None;
+                self.ends(from);
                 if self.node.fault != Fault::LeavesLink {
                     self.node.says(CONTROLS[from], now, Vec::new());
                 }
@@ -69,7 +93,14 @@ impl Pair {
                 if of == OPEN_SYN {
                     self.begins(from);
                 }
+                // An InitSyn comes before its session has a place.
+                let Some(place) = self.held[from] else {
+                    return self.node.accepts(message, now);
+                };
+                let declared = &mut self.places[place].declared;
+                std::mem::swap(&mut self.node.declared, declared);
                 self.node.accepts(message, now);
+                std::mem::swap(&mut self.node.declared, declared);
             }
         }
     }

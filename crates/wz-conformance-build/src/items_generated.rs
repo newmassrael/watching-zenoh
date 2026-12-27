@@ -239,7 +239,7 @@ pub const ARM: &[(&str, &[&str])] = &[
 /// Each limit, the environment name a build states it by, and its default.
 pub const LIMITS: &[(&str, &str, u64)] = &[
     ("MAX_KEYEXPR_BYTES", "WZ_LIMIT_MAX_KEYEXPR_BYTES", 256),
-    ("KEY_ARENA_BYTES", "WZ_LIMIT_KEY_ARENA_BYTES", 11984),
+    ("KEY_ARENA_BYTES", "WZ_LIMIT_KEY_ARENA_BYTES", 4194304),
     (
         "OPEN_COMMITTED_ROWS",
         "WZ_LIMIT_OPEN_COMMITTED_ROWS",
@@ -457,7 +457,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "SESSION_MAX_REMOTE_DECLS",
         "WZ_LIMIT_SESSION_MAX_REMOTE_DECLS",
-        16016,
+        17040,
     ),
     (
         "SESSION_MAX_INBOUND_SUB_INTERESTS",
@@ -689,6 +689,7 @@ pub const LIMIT_FLOORS: &[(&str, &[&str], u64, u64)] = &[(
 /// Each limit whose default is its own in a build for a platform with no operating system,
 /// as the session core compiles it on such a target: its environment name and that value.
 pub const NO_OS_LIMITS: &[(&str, u64)] = &[
+    ("WZ_LIMIT_KEY_ARENA_BYTES", 11984),
     ("WZ_LIMIT_MAX_REMOTE_DECLS", 16),
     ("WZ_LIMIT_MAX_LOCATOR_LEN", 64),
 ];
@@ -1364,12 +1365,6 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "at-open",
     ),
     (
-        "lease-expiry",
-        "WZ_POLICY_LEASE_EXPIRY",
-        &["after-last-receipt", "once-a-lease"],
-        "once-a-lease",
-    ),
-    (
         "endpoint-pair-rule",
         "WZ_POLICY_ENDPOINT_PAIR_RULE",
         &["pico", "zenoh"],
@@ -1595,8 +1590,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_INITIAL_PUSH_REMOTE", "zenoh", "north-bound-peer"),
     ("WZ_POLICY_LINK_REFUSAL", "zenoh-c", "close-with-reason"),
     ("WZ_POLICY_LINK_REFUSAL", "zenoh", "close-with-reason"),
-    ("WZ_POLICY_LEASE_EXPIRY", "zenoh-c", "after-last-receipt"),
-    ("WZ_POLICY_LEASE_EXPIRY", "zenoh", "after-last-receipt"),
     ("WZ_POLICY_ENDPOINT_PAIR_RULE", "zenoh-c", "zenoh"),
     ("WZ_POLICY_ENDPOINT_PAIR_RULE", "zenoh", "zenoh"),
     ("WZ_POLICY_KNOWN_PEER_MISMATCH", "zenoh-c", "end-transport"),

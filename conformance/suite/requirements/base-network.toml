@@ -318,7 +318,10 @@ implementation reads it as one without M, in the receiver's
 (`commons/zenoh-codec/src/core/wire_expr.rs` @ `mapping: Mapping::DEFAULT,`), and zenoh-pico in the
 sender's
 (`vendor/zenoh-pico/src/protocol/codec/declarations.c` @ `_z_wireexpr_decode(&decl->_keyexpr, zbf, _Z_HAS_FLAG(header, _Z_DECL_KEXPR_FLAG_N), true, mapping));`).
-Both send the scope 0 and the key whole, so no case declares one after another.
+wz reads an id that one side alone declared as that side's, and one that both declared where the two
+key expressions agree, and binds nothing where they differ, as nothing in the message says whose it is
+(`crates/wz-session-core/src/wireexpr_resolve.rs` @ `pub fn resolve_declared_keyexpr<`).
+The two send the scope 0 and the key whole, and so does wz, so no case declares one after another.
 '''
 
 [[requirement]]

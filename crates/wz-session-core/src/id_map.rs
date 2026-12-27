@@ -993,6 +993,7 @@ fn tallied<T, V>(
             Ok(bound)
         }
         Err(back) => {
+            core::hint::cold_path();
             *refused = refused.saturating_add(1);
             Err(back)
         }
