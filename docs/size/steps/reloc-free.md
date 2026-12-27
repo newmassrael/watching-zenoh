@@ -1454,7 +1454,7 @@ three calls are about as deep as each other, the build's 1,056, the prepare's 83
 `state_input`'s 736. The two steps take 607 off the second session's prepare in the plain cell and
 1,746 under the profile (M).
 
-#### 7.3.11 The steps the open's cells still need of the config's side (OD-7 to OD-22, SF1, SF2a, SF2b, SF5, RP-1)
+#### 7.3.11 The steps the open's cells still need of the config's side (OD-7 to OD-22, SF1, SF2a, SF2b, SF5, RP-1, TL)
 
 Estimates of the function table of `65c63f53d6f`, a second session's prepare in one thread, the
 plain cell and the profile. A line is a code line of 64 B an open touches, and counts only where
@@ -1591,6 +1591,13 @@ the whole line is gone.
   and followed by a bookkeeping that had none to do. The face's row now takes its own turn at its
   own instant, and the ledger falls due by the gets alone. A turn that spent its burst moves no
   link's count. About 130 to 300 data lines of a second session that settles (E, not measured).
+- **TL, no TLS channel that no link takes.** An open over the program's transport made the secure
+  channel of the host's links as any open does and let go of it unused. Where every link rides the
+  program's transport and the config states no certificate and no key, none is made now, and the
+  links' parts say so; material a config does state is judged as before, with the same refusal.
+  The channel cost such an open 28 lines (M, `065e639af00`): 9 in `state_open`, 5 in `dial_of`,
+  6 dropping it, 3 of data, and 5 in `read_asked`, which SF2b and the step before it may already
+  have saved. About 23 are this step's (E, not measured).
 - **SF5, one reader of a row, which lies in one place.** A row of a list was read by two bodies, one
   by the bytes of the row before (OD-10) and one token by token, and a row that differs in its last
   text was read twice. One loop now asks before each value whether the text is the last row's: it
