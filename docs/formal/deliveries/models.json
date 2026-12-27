@@ -19,12 +19,12 @@
         {
           "config": "Deliveries.cfg",
           "expect": "holds",
-          "states": 29765
+          "states": 44716
         },
         {
           "config": "Deliveries_live.cfg",
           "expect": "holds",
-          "states": 29765
+          "states": 44716
         },
         {
           "config": "Deliveries_live_without_fairness.cfg",
