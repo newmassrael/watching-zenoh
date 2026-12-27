@@ -704,13 +704,10 @@ impl<T: TransportFaces> Drop for RowWritten<T> {
 }
 
 /// A link whose session its owner steps itself, made ([`TransportState::place_wire`]): what its
-/// face's place keeps of it, what the session hands its reads to, and the link's record, in its
-/// place.
-pub struct PlacedWire<
-    'p,
-    T: TransportFaces,
-    K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>,
-> {
+/// face's place keeps of it and what the session hands its reads to. The link's record lies in the
+/// place its owner lent, its session not begun ([`LinkRecord::begin`]).
+pub struct PlacedWire<T: TransportFaces, K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>>
+{
     /// The session's half of the link.
     pub session: K::Session,
     /// What the owner waits on for the link's input, when its stack gives one, read off the link
@@ -718,8 +715,6 @@ pub struct PlacedWire<
     pub input_wait: Option<WaitOn>,
     /// What the owner waits on for room on the link, as [`Self::input_wait`].
     pub room_wait: Option<WaitOn>,
-    /// The link's record, in its place.
-    pub record: &'p mut LinkRecordOf<T, LinkOf<T>>,
     /// The link in the owner's row, with the gate's place on it ([`PumpPlace::gate`]): the owner
     /// keeps it until no send holds the link, and lets the link go with it, its drop retiring the
     /// gate first.
@@ -1009,7 +1004,8 @@ impl<T: TransportFaces> TransportState<T> {
     /// The record of a link built in `place`, which its owner
     /// holds, steps itself and drops once no step of it is under way
     /// ([`LinkRecord::with_router_in`]). Its receive stages its fragments in `stage`, written in
-    /// the transport's field. `None` when it could not be written in its place.
+    /// the transport's field. Its owner begins its session ([`LinkRecord::begin`]). `None` when
+    /// it could not be written in its place.
     // Always inlined: its one caller holds these values in its own frame.
     #[inline(always)]
     pub fn place_link<'p, P>(
@@ -1212,15 +1208,15 @@ impl<T: TransportFaces> TransportState<T> {
     /// answers `Ok`, and dropped there, holding nothing, on a refusal.
     // Always inlined: its one caller is never inlined.
     #[inline(always)]
-    pub fn place_wire<'p, 'r, K>(
+    pub fn place_wire<K>(
         &self,
         calls: &mut K,
         opened: PlacedOf<T>,
         opened_as: OpenedAs<'_>,
         params: ValueWritten<'_, LentInitParams>,
         making: WireMaking<'_, T::Clock, SharedOf<T>>,
-        (place, records): (PumpPlace<'p, T>, ValuePlace<'r, K::Dispatch>),
-    ) -> Result<PlacedWire<'p, T, K>, TransportRefusal>
+        (place, records): (PumpPlace<'_, T>, ValuePlace<'_, K::Dispatch>),
+    ) -> Result<PlacedWire<T, K>, TransportRefusal>
     where
         K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>,
     {
@@ -1443,8 +1439,7 @@ impl<T: TransportFaces> TransportState<T> {
                 max_iters: None,
             },
         };
-        let record = self
-            .place_link(place, fields, stage)
+        self.place_link(place, fields, stage)
             .ok_or(TransportRefusal::NoTask(SpawnRefusal::NoTaskCell))?;
         let (records, session) = made;
         records.keep();
@@ -1453,7 +1448,6 @@ impl<T: TransportFaces> TransportState<T> {
             session,
             input_wait,
             room_wait,
-            record,
             held,
         })
     }

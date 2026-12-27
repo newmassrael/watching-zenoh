@@ -29,15 +29,13 @@ use wz_session_core::app_transport::{AppTransport, DriveRefused, TransportHold};
 #[cfg(feature = "config-drive")]
 use crate::abi::z_loaned_config_t;
 #[cfg(feature = "config-drive")]
-use crate::config::ConfigState;
-#[cfg(feature = "config-drive")]
-use crate::ffi::guarded;
+use crate::config::stating;
 use crate::result::ZResult;
 use crate::result::ZEXT_ERR_NOT_DRIVE_THREAD;
 #[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
 use crate::result::ZEXT_ERR_STEP_REENTERED;
 #[cfg(feature = "config-drive")]
-use crate::result::{Z_EINVAL, Z_ERR_NULL, Z_OK};
+use crate::result::Z_EINVAL;
 
 /// How a session is driven (`zext_config_set_drive`).
 pub type zext_drive_t = u8;
@@ -82,18 +80,9 @@ pub unsafe extern "C" fn zext_config_set_drive(
     config: *mut z_loaned_config_t,
     drive: zext_drive_t,
 ) -> ZResult {
-    guarded(|| {
-        if config.is_null() || (*config).handle.is_null() {
-            return Z_ERR_NULL;
-        }
-        let Some(drive) = Drive::of(drive) else {
-            return Z_EINVAL;
-        };
-        {
-            let state = &mut *((*config).handle as *mut ConfigState);
-            state.drive = drive;
-            Z_OK
-        }
+    stating(config, |state| {
+        state.drive = Drive::of(drive).ok_or(Z_EINVAL)?;
+        Ok(())
     })
 }
 
@@ -279,6 +268,7 @@ pub(crate) fn refuses_library_drive(transport: &AppTransport) -> Option<ZResult>
 #[cfg(all(test, feature = "config-drive"))]
 mod tests {
     use super::*;
+    use crate::result::{Z_ERR_NULL, Z_OK};
     use crate::{
         z_config_default, z_config_drop, z_config_loan_mut, z_config_move, z_owned_config_t,
     };
@@ -389,7 +379,9 @@ mod world_tests {
     use crate::qos::{
         z_congestion_control_t, Z_CONGESTION_CONTROL_BLOCK, Z_CONGESTION_CONTROL_DROP,
     };
-    use crate::result::{ZEXT_ERR_APP_DRIVEN, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_TX_FAILED};
+    use crate::result::{
+        ZEXT_ERR_APP_DRIVEN, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
+    };
     use crate::session::{engine_held, session_handle};
     use crate::session_step::{zext_session_step, zext_session_step_report_t};
     use crate::sim_world::{Node, World, OPENED_BATCH, OPENED_FRAME};
@@ -1605,6 +1597,7 @@ mod one_thread_world_tests {
 
     use super::*;
     use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
+    use crate::result::Z_OK;
     use crate::session::{engine_held, session_handle};
     use crate::session_step::zext_session_step;
     use crate::sim_world::{Node, World};

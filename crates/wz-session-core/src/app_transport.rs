@@ -604,12 +604,19 @@ impl AppTransport {
     ///
     /// On a thread that may not call the program ([`Self::may_call`]) only the wakes are
     /// performed: the closes and drained stay due for the drive thread ([`Self::settle`]).
-    // Out of line: a send's frame holds none of what is due.
-    #[inline(never)]
+    #[inline(always)]
     pub fn perform(&self, effects: Effects) {
-        if effects.is_empty() {
-            return;
+        if !effects.is_empty() {
+            self.perform_due();
         }
+    }
+
+    /// [`Self::perform`] of a table method that left something due.
+    // Out of line: a send's frame holds none of what is due. Behind the call that leaves nothing,
+    // as in `Self::held_then_performed`.
+    #[cold]
+    #[inline(never)]
+    fn perform_due(&self) {
         let by = Performer::Thread(self.caller());
         let mut retired = None;
         let first = self.with(|table| self.take_due(table, by, &mut retired));
@@ -747,9 +754,7 @@ impl AppTransport {
             drop(mark);
             let (step, effects) =
                 self.with(|table| table.send_answered(ticket, bytes.len(), answer));
-            if !effects.is_empty() {
-                self.perform(effects);
-            }
+            self.perform(effects);
             match step {
                 SendStep::Retry => {}
                 SendStep::Wrote(taken) => return Sent::Took(taken),

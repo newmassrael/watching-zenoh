@@ -2843,10 +2843,11 @@ impl Default for EstablishmentFailure {
 /// open return before them, once it judged the config and took the session's memory: the
 /// first step made of the session begins them and the steps after it complete them, on the
 /// thread that makes each, the library's read task, a task the program runs or a step or a
-/// read of the program's. Links that do not come up then close the session, and the time
-/// the config gives its connection counts from the first step. A session never stepped, as
-/// one whose task is withdrawn before it runs, has no link, and its close has none to end.
-/// What the program declared meanwhile goes out in each link's first replay.
+/// read of the program's. Links that do not come up then close the session, a step, a read
+/// or a run of the program's answering what the open would have, and the time the config
+/// gives its connection counts from the first step. A session never stepped, as one whose
+/// task is withdrawn before it runs, has no link, and its close has none to end. What the
+/// program declared meanwhile goes out in each link's first replay.
 /// Upstream: Opens the session's links in its open: the runtime's start binds its listeners
 /// and dials its connect endpoints before the open returns (`zenoh/src/api/session.rs` @
 /// `runtime.start().await?;`).
