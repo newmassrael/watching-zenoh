@@ -523,6 +523,75 @@ fn a_query_leaves_with_what_it_was_asked_with() {
     }
 }
 
+/// Each message of the handshake leaves on the Control lane, which nothing outranks: a link's
+/// writer drains its lanes by priority, and the session's first Declare leaves on that lane, so an
+/// OpenAck on another is overtaken by it and upstream's opener ends the transport on the Frame it
+/// reads (`io/zenoh-transport/src/unicast/establishment/open.rs` @
+/// `Received an invalid message in response to an OpenSyn on`). Turned red by a message of the
+/// handshake sent at the default priority.
+#[cfg(all(
+    feature = "codec-init-body",
+    feature = "codec-open-body",
+    feature = "session-unicast-open",
+    feature = "session-unicast-accept"
+))]
+#[test]
+fn every_message_of_the_handshake_leaves_on_the_control_lane() {
+    use crate::entropy::{EntropySource, EntropyUnavailable};
+    use crate::session_fsm_unicast::SessionFsmUnicastActions;
+    use wz_codecs::wire_const::{T_MID_INIT, T_MID_OPEN};
+
+    struct Drawn;
+    impl EntropySource for Drawn {
+        fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
+            buf.fill(7);
+            Ok(())
+        }
+    }
+
+    let (actions, link) = handshaking(params());
+    let mut binding =
+        super::super::SessionActionsBinding::<PlainRuntime, StillClock>::new(actions, Drawn);
+    binding.send_init_syn();
+    binding.send_open_syn();
+    binding.send_init_ack_with_cookie();
+    binding.send_open_ack();
+    let sent: Vec<_> = link
+        .frames()
+        .iter()
+        .map(|(bytes, _, priority)| (bytes[0] & 0x1f, *priority))
+        .collect();
+    let on_control = [T_MID_INIT, T_MID_OPEN, T_MID_INIT, T_MID_OPEN];
+    assert_eq!(sent, on_control.map(|id| (id, Priority::Control)));
+}
+
+/// A put is handed to the link at its own priority where the handshake settled QoS and at the
+/// default one, the one lane of such a session, where it did not. Turned red by a send that hands
+/// over the priority its caller named whatever was settled, or the default always.
+#[cfg(all(feature = "transport-qos", feature = "codec-push"))]
+#[test]
+fn a_put_is_handed_over_at_its_priority_where_the_session_runs_qos() {
+    for qos in [true, false] {
+        let (actions, link) = established(params());
+        if qos {
+            assert!(actions.set_qos_offer(true));
+        }
+        let urgencies = [Priority::RealTime, Priority::Background];
+        for priority in urgencies {
+            actions
+                .send_push_literal_qos("home/temp", b"21", true, priority)
+                .expect("a put");
+        }
+        let lanes: Vec<_> = link.frames().iter().map(|frame| frame.2).collect();
+        let named = if qos {
+            urgencies
+        } else {
+            [Priority::DEFAULT; 2]
+        };
+        assert_eq!(lanes, named);
+    }
+}
+
 /// What a declaration does to the order of a session's sends.
 #[cfg(all(feature = "declare-keyexpr", feature = "codec-push"))]
 mod declared_order {
