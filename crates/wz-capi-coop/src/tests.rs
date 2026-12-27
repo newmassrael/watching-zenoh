@@ -983,6 +983,15 @@ struct Seen {
     /// The id of each subscriber the router was told went, in the order the retractions arrived
     /// (the direct read's tests read it).
     undeclared_subscribers: Vec<u64>,
+    /// The id of each queryable the router was told went, in the order the retractions arrived.
+    #[cfg(all(
+        feature = "router",
+        feature = "interest-answer",
+        feature = "query",
+        feature = "queryable",
+        feature = "local-queryable"
+    ))]
+    undeclared_queryables: Vec<u64>,
     /// Each subscriber's declaration (`true`) and retraction (`false`) the router was told, by
     /// id, in the one order they arrived in.
     subscriber_changes: Vec<(bool, u64)>,
@@ -1815,6 +1824,18 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 queryable,
                             ) => {
                                 seen.queryables.push(queryable.id);
+                            }
+                            #[cfg(all(
+                                feature = "router",
+                                feature = "interest-answer",
+                                feature = "query",
+                                feature = "queryable",
+                                feature = "local-queryable"
+                            ))]
+                            wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclQueryable(
+                                gone,
+                            ) => {
+                                seen.undeclared_queryables.push(gone.id);
                             }
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclKexpr(gone) => {
                                 seen.undeclared_keyexprs.push(gone.id);

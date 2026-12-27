@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A client that asked a router for the subscribers and queryables to come is told when one of them ends because the client that declared it left. Until now a router told such a client of the leaving of tokens alone: the subscribers and queryables of a face that went were taken out of the router's tables, and the other regions were told, but a client that had been told of one for an interest of its own kept it as standing. What a face declared is taken back now as an undeclaration of each would take it, whether its session closed, its lease ran out or its link was lost, and is not taken back while another face still declares the key; a queryable that is worth less for the going is told again as what is left of it. Upstream's face does the same on its close.
+
+There is one body for it. The going of a face and the going of nodes of a mesh each took the three planes out by loops of their own, and only the second told everyone; both now go through the same one. What a face itself asked for is dropped before what it declared, so nothing of its going is told to the face that goes.
+'''
+changes = '''
+- wz-router-core: a face that leaves and nodes that leave a mesh have their subscribers, queryables and tokens withdrawn by one body, which tells the regions whose fold moved and the clients that were told of the key
+- Removed: the two loops of a leaving face and the two of a leaving node that told the regions alone or the clients beside them, and the list of a leaving face's token keys kept for a telling after them
+- wz-router-core tests: two tests of the tokens plane follow what a node sends now, one that did not build without the pending interests and one that counted the asks of a second gateway without the question put to it first
+'''
+verification = '''
+- wz-capi-coop, one scene in the simulated world over the three ends of a client's session (its Close, its lease with the client silent, its link lost): red on the body before the change at the Close, which it tries first and stops at, where the client that asked was told of no end; green after at all three, with the 101 tests run beside it. The lease and the lost link were not each seen red
+- wz-router-core, 70 tests by name with the token tables, 74 with every feature, 53 with the router alone: green
+- The two new tests of the router core were seen red on a body that takes the declarations out and tells no one who asked
+- clippy with warnings denied, every target: wz-router-core by default, with the router alone and with every feature; wz-capi-coop by default, in the form the scene runs in and with every feature
+- Not run: a live router beside upstream's, and the images
+'''
+carry = '''
+- A key that only the asking client itself still declares is not taken back from it, as the undeclaration of one is not; upstream takes it back there
+- The cooperative engine's node and the older router engine both let a face go through this one function, so both have the repair; the scenes of the three ends run on the cooperative engine alone
+'''
