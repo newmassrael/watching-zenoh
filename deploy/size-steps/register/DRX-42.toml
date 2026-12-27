@@ -1,0 +1,12 @@
+title = "a retraction shuts the filter its declaration opened, with no row of a peer's read"
+design = "docs/size/steps/decl-receive.md"
+section = "38"
+status = "branch"
+branch = "drx-met-1227"
+change = "I530c574f4abe017bd83caf524fb97c7afa0f0bff"
+families = ["declare", "matching"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-41"]
+estimate = [0, 192]
+deletes = []

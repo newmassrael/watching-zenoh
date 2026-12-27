@@ -900,6 +900,60 @@ fn a_link_of_the_shared_form_takes_no_memory_once_it_is_made() {
     );
 }
 
+/// The bytes of the heap a world of `seed` keeps past its end, whose one session was opened with
+/// the ids `ids` makes and held one link: the one it dialled (`dials`) or the one its port took.
+/// The world leaves some of its own work out of the count, so it is read against another's.
+#[cfg(feature = "push")]
+fn kept_past_a_session(seed: u64, dials: bool, ids: impl FnOnce() -> Option<KeyIds>) -> i64 {
+    super::redial_heap::held_after(|| {
+        let sim = Sim::new(seed);
+        let router = dials.then(|| {
+            sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::None)
+        });
+        let config = match dials {
+            true => sim.config(),
+            false => client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa1),
+                    ..config
+                })
+                .listen(vec![listen_at()]),
+        };
+        let engine = open_keyed(&sim, config, ids(), policy_of(KeyWireForm::Declared))
+            .expect("the session opens");
+        let peer = (!dials).then(|| {
+            let at = crate::tests::listened(&engine).pop().expect("a port");
+            let at = at.trim_start_matches("tcp/").parse().expect("an address");
+            sim.tcp_stand_in_dialling(host(3), at, 0xc1, WhatAmI::Client)
+        });
+        sim.reads_until(&engine, "CONTROL: the session's face", || {
+            sim.turn();
+            engine.faces_up() == 1
+        });
+        drop((engine, router, peer));
+    })
+}
+
+/// A session opened with the key ids every node shares gives back every byte of the heap it took
+/// as it goes, the dictionary's among them, whichever end its link came from, and so does the
+/// next. The CONTROL is the session that holds none, past whose end the world keeps what it keeps
+/// past the others'. Turned red by a face that keeps a hold of the dictionary its going does not
+/// give back.
+#[test]
+#[cfg(feature = "push")]
+fn a_session_gives_the_dictionary_back_as_it_goes() {
+    each_seed(|seed| {
+        let kept = [false, true].map(|dials| {
+            // What the process and the thread keep from their first session on is no session's.
+            let _ = kept_past_a_session(seed, dials, || Some(dictionary()));
+            let control = kept_past_a_session(seed, dials, || None);
+            [(); 2].map(|()| kept_past_a_session(seed, dials, || Some(dictionary())) - control)
+        });
+        assert_eq!(kept, [[0; 2]; 2], "seed {seed:#x}");
+    });
+}
+
 #[test]
 fn the_session_declares_no_other_key_expression_under_an_id_of_the_dictionary() {
     each_seed(|seed| {
@@ -919,6 +973,66 @@ fn the_session_declares_no_other_key_expression_under_an_id_of_the_dictionary() 
             without.acquire_keyexpr("lab/x").map(id),
             Ok(1),
             "CONTROL: without a dictionary the first id is 1"
+        );
+    });
+}
+
+/// What an open declares into its session before the engine is made is declared by the dictionary
+/// the session is opened with: a key of it under its id, and any other under none of its ids. The
+/// CONTROL is the same session with no dictionary. Turned red by tables handed the dictionary once
+/// the engine is made, which number the first keys as if there were none.
+#[test]
+fn a_key_declared_into_a_prepared_session_is_numbered_by_the_dictionary() {
+    use super::own_key;
+    use super::region::prepared_under;
+    use crate::arena::{AllocatorMemory, AnyMemory};
+    use wz_capi_port::OwnPrefix;
+    use wz_session_core::link_restriction::EntityLinks;
+
+    each_seed(|seed| {
+        let ids_with = |ids: Option<KeyIds>| {
+            let sim = Sim::new(seed);
+            let prepared = prepared_under(
+                &sim,
+                AnyMemory::of(&AllocatorMemory),
+                false,
+                &SessionPolicy::defaults(),
+                ids.map_or_else(OpenKeyIds::none, OpenKeyIds::shared),
+            );
+            // SAFETY: the holder is read through only once the engine is made.
+            let engine = unsafe { prepared.first_holder() };
+            for key in ["lab/x", "lab/two"] {
+                let sink = SubscriberSink::shared(|_: &SampleRef<'_>| {});
+                let mut order = Some(ListenerAsk::subscriber(Locality::Any, sink));
+                // SAFETY: the engine is made below.
+                let declared = unsafe {
+                    IpEngine::declare_prepared(
+                        &engine,
+                        key,
+                        own_key(OwnPrefix::Whole, None),
+                        EntityLinks::ANY,
+                        RowAsk::Listener(&mut order),
+                    )
+                };
+                assert!(declared.is_ok(), "{key}");
+            }
+            // SAFETY: what this session answered, handed once.
+            unsafe { prepared.build_held(&engine) };
+            let mut declared = engine.keyexpr_declarations();
+            declared.sort_unstable();
+            declared
+        };
+        let held = KeyIds::new([(1, "lab/one"), (2, "lab/two")]).expect("valid");
+        let of = |rows: [(ExprId, &str); 2]| rows.map(|(id, key)| (id, key.to_owned()));
+        assert_eq!(
+            ids_with(Some(held)),
+            of([(2, "lab/two"), (3, "lab/x")]),
+            "seed {seed:#x}"
+        );
+        assert_eq!(
+            ids_with(None),
+            of([(1, "lab/x"), (2, "lab/two")]),
+            "seed {seed:#x}: CONTROL"
         );
     });
 }

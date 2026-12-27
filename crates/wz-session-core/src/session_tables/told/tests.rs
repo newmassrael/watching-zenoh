@@ -123,22 +123,12 @@ fn sub_row(declared: &Declared<kind::Subscriber>) -> DeclaredRow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Said<'t> {
     Keyexpr(ExprId, &'t str),
-    #[cfg(any(
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token"
-    ))]
     Entity(DeclaredKind, EntityId, Option<&'t str>, bool),
     Ask(EntityId, &'t str),
     Interest(EntityId, &'t str),
     /// A write filter's ask of the groups alone, by the id and the key it names.
     Groups(EntityId, &'t str),
     KeyexprGone(ExprId),
-    #[cfg(any(
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token"
-    ))]
     EntityGone(DeclaredKind, EntityId),
     InterestEnds(EntityId),
 }
@@ -148,11 +138,6 @@ impl<'t> OwedAs<'t> for Said<'t> {
         Self::Keyexpr(id, key)
     }
 
-    #[cfg(any(
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token"
-    ))]
     fn entity(
         kind: DeclaredKind,
         id: EntityId,
@@ -183,11 +168,6 @@ impl<'t> OwedAs<'t> for Said<'t> {
         Self::KeyexprGone(id)
     }
 
-    #[cfg(any(
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token"
-    ))]
     fn entity_gone(
         kind: DeclaredKind,
         id: EntityId,
@@ -351,14 +331,12 @@ fn a_face_is_owed_the_standing_declarations_in_order_and_each_once() {
 #[cfg(feature = "shared-key-ids")]
 #[test]
 fn a_face_that_names_keys_by_the_shared_ids_is_told_none_of_them() {
-    use crate::session_tables::OwnIds;
     let ids = crate::shared_key_ids::KeyIds::new([(7, "demo/in")]).expect("valid");
     let mut tables = faces_up();
+    tables.hold_shared_key_ids(Some(ids));
     let [inside, apart, outside] = [("demo/in", false), ("demo/in", true), ("demo/out", false)]
         .map(|(key, apart)| {
-            let declared = tables
-                .declare_keyexpr_where(key, apart, OwnIds::beside(Some(&ids)))
-                .expect("a key");
+            let declared = tables.declare_keyexpr_where(key, apart).expect("a key");
             owe(&mut tables, DeclaredRow::of(declared.handle));
             declared
         });

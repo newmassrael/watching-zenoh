@@ -8,7 +8,7 @@
 
 One supply path for the reader of a TLA+ module in this tree that is not SCE's judge
 (`api_trace_check.py`): the Java and the TLC that the toolchain of the SCE revision wz pins names
-(`vendor/sce/sce-build/src/formal/toolchain.json`), at the places the judge keeps its own:
+(`vendor/sce/tools/formal/toolchain.json`), at the places the judge keeps its own:
 `~/.local/jdk/<version>` (a JDK's tree, `bin/java`) and `~/.local/tlc/<commit>` (`tla2tools.jar`,
 the digest its build gave it in `tla2tools.jar.sha256`, and `bin/tla2tools`, which answers
 `--version` while the jar is that one). The prover of the TLAPS proofs (`tlaps_proofs.py`) is the
@@ -17,7 +17,7 @@ back ends of its build, and the z3 among them (`lib/tlapm/backends/bin/z3`). `--
 of these places.
 
 This module installs neither. The one procedure that does is SCE's installer
-(`vendor/sce/sce-build/src/formal/install_tool.sh`), which fetches what a pin names, admits it by
+(`vendor/sce/tools/formal/install_tool.sh`), which fetches what a pin names, admits it by
 its digest and builds TLC from the source of the commit the pin names: a build machine's store
 runs it (`[tools.jdk]`, `[tools.tlc]` and `[tools.tlaps]` of bx.toml), Layer FM has the judge run it,
 and the hosted lane that runs the checker's selftest runs it at the place `--place tlc` prints.
@@ -41,7 +41,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
-FORMAL = os.path.join("vendor", "sce", "sce-build", "src", "formal")
+FORMAL = os.path.join("vendor", "sce", "tools", "formal")
 TOOLCHAIN = os.path.join(REPO, FORMAL, "toolchain.json")
 #: SCE's installer of the tools, as a person runs it from the repository's root.
 INSTALLER = os.path.join(FORMAL, "install_tool.sh")

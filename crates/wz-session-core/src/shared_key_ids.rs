@@ -18,7 +18,7 @@
 //! # The rules it states once
 //!
 //! * An id the dictionary holds names its key in this node's own space too: the node declares
-//!   that key under it and no other (`session_tables::OwnIds`), so an `M=0` id the dictionary
+//!   that key under it and no other (`SessionTables::hold_shared_key_ids`), so an `M=0` id the dictionary
 //!   holds cannot name anything else.
 //! * A receiver reads an id in the space its `M` bit names first, as it does without the
 //!   dictionary, and in the dictionary only when that space does not hold it
@@ -748,12 +748,12 @@ impl KeyIds {
     #[must_use]
     pub fn named<T: Copy + Send + Sync + 'static>(
         self,
-        beside: Option<(T, impl Iterator<Item = usize>)>,
+        beside: Option<(&T, impl Iterator<Item = usize>)>,
     ) -> Self {
         match Making::again(self.0) {
             Ok(mut block) => {
                 if let Some((value, numbers)) = beside {
-                    block.keep_beside(&value, numbers);
+                    block.keep_beside(value, numbers);
                 }
                 Self(block.named())
             }
@@ -929,7 +929,7 @@ pub enum KeyWire<'k> {
 /// How `key` goes on the wire to a peer under `form`, the `key-wire-form` policy's value for the
 /// link to it. `named` is the id the sender names the whole key by, 0 where it names it by none:
 /// one of the dictionary's is the dictionary's id for the key, as a node declares no other key
-/// under it ([`crate::session_tables::OwnIds`]), and no name costs less, so under `shared` the
+/// under it ([`crate::session_tables::SessionTables::hold_shared_key_ids`]), and no name costs less, so under `shared` the
 /// key goes as the sender names it. `peer_is_router` is what the peer announced at its handshake: a
 /// router is sent the declared form under `shared`.
 #[cfg(feature = "shared-key-ids")]
@@ -1582,7 +1582,7 @@ fn lexed_dictionary(
     let from = lex.pos();
     let mut placing = Placing::new(document, from, door);
     let alike = known.and_then(|ids| placing.place_alike(ids));
-    let mut take = |mut row: Row<'_>| {
+    let mut take = |row: &mut Row<'_>| {
         let id = row.whole(0).and_then(|id| ExprId::try_from(id).ok());
         let (Some(id), Some(key)) = (id, row.written(1)) else {
             return Err(Refused);
@@ -1625,7 +1625,7 @@ fn lexed_links(
         },
     ];
     let mut links: Vec<(String, KeyWireForm)> = Vec::new();
-    read_rows(lex, depth, &LINK, &mut |mut link| {
+    read_rows(lex, depth, &LINK, &mut |link| {
         let (Some(locator), Some(form)) = (link.text(0), link.text(1)) else {
             return Err(Refused);
         };
@@ -1866,7 +1866,7 @@ impl LinkKeys {
     /// Whether the retraction of this node's declaration `id` is withheld from the link: its
     /// declaration was ([`Self::withholds_declaration`]), which the id alone says, as a node
     /// declares no key but the dictionary's under an id of the dictionary
-    /// ([`crate::session_tables::OwnIds`]).
+    /// ([`crate::session_tables::SessionTables::hold_shared_key_ids`]).
     #[cfg(feature = "shared-key-ids")]
     pub fn withholds_retraction(&self, id: ExprId, peer_is_router: bool) -> bool {
         self.names_by_ids(peer_is_router)
@@ -3206,13 +3206,6 @@ mod registry_tests {
         let (mut registry, heard) = listening();
         push_by_id(&mut registry, 41, None);
         assert!(heard.lock().unwrap().is_empty());
-        registry.set_shared_key_ids(dictionary());
-        registry.clear_shared_key_ids();
-        push_by_id(&mut registry, 41, None);
-        assert!(
-            heard.lock().unwrap().is_empty(),
-            "a released dictionary answers nothing"
-        );
     }
 }
 
@@ -3810,7 +3803,7 @@ mod document_tests {
 
     /// What a dictionary is named with that keeps no document.
     #[cfg(feature = "process-runtime")]
-    const NOTHING: Option<(u8, core::iter::Empty<usize>)> = None;
+    const NOTHING: Option<(&u8, core::iter::Empty<usize>)> = None;
 
     /// The bytes of the place [`PLACED`] answers.
     #[cfg(feature = "process-runtime")]
@@ -3965,7 +3958,7 @@ mod document_tests {
         let other = format!("{{dictionary:{LIST}}}");
         let ids = placed_of(&whole);
         assert!(!ids.is_of(whole.as_bytes()), "not named");
-        let kept = ids.named(Some(((7u8, 40_000u32), [9, 0, usize::MAX].into_iter())));
+        let kept = ids.named(Some((&(7u8, 40_000u32), [9, 0, usize::MAX].into_iter())));
         assert!(kept.is_of(whole.as_bytes()) && !kept.is_of(other.as_bytes()));
         let (value, numbers) = kept.beside::<(u8, u32)>().expect("kept");
         assert_eq!(value, (7, 40_000));
@@ -3991,7 +3984,7 @@ mod document_tests {
     fn a_dictionary_is_kept_with_its_document_as_it_is_first_named() {
         let whole = format!("{{ dictionary: {LIST} }}");
         let keeps = |ids: KeyIds, document: &str| {
-            let named = ids.named(Some((1u8, core::iter::empty())));
+            let named = ids.named(Some((&1u8, core::iter::empty())));
             assert_eq!(
                 named.beside::<u8>().is_some(),
                 named.is_of(document.as_bytes())
@@ -4008,7 +4001,7 @@ mod document_tests {
         let ids = placed_of(&wide);
         assert_eq!(ids.list(), Some(LIST), "the list alone");
         assert!(!keeps(ids, &wide), "wider than the place");
-        let filled = placed_of(&whole).named(Some((1u8, 0..PLACE)));
+        let filled = placed_of(&whole).named(Some((&1u8, 0..PLACE)));
         assert!(!filled.is_of(whole.as_bytes()), "refused, nothing is kept");
         assert!(filled.beside::<u8>().is_none());
         assert_eq!(filled.key_of(9), Some("lab/b/two"));
