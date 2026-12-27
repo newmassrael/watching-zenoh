@@ -1,0 +1,19 @@
+title = "a put's decision is gone before its legs"
+design = "docs/size/steps/send-pico.md"
+section = "13"
+status = "branch"
+branch = "put-take-apart-1227"
+change = "I12dcc648206e9390bfb60dfecab3fd842115d579"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1220"
+# Judged by the deepest put of a session with one thread: 3,160 bytes at da6c62cf7f48, of which
+# put_on_faces is 1,120, to stand below 2,984.
+estimate = [-100, 300]
+deletes = [
+    "the reach and the decision under a put's legs",
+    "a report's places under a put that states none",
+    "the leg made in the take where each face has a place",
+]
+adds = ["take_for_faces", "put_on_faces_told", "named_of"]
+after = ["TL-2"]

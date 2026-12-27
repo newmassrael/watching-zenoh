@@ -9857,6 +9857,167 @@
         "a send held back by owed answers that no other thread writes waits out its whole wait, as before",
         "the size of the images was not measured on this tip"
       ]
+    },
+    "Round 8250": {
+      "decision_summary": "A put's decision is gone before its legs are sent\n\nA put to a session's faces took the session, decided what it sends and sent its legs in one frame, and\nthe whole of the decision lay there while the link was written. The take is a body of its own now. It\nleaves the record, the key's name and the faces it reached, and its frame is gone before the first\nleg. The places of a report are held for a put that states a report. What a put does is unchanged.",
+      "changes_bullets": [
+        "take_for_faces decides a put and answers what its legs read; put_on_faces sends the legs",
+        "put_on_faces_told holds the places a report is kept by, for a put that states one",
+        "TxRoute::send_filled is compiled where a unicast session sends data, which is where it is called"
+      ],
+      "verification_bullets": [
+        "Exit 0 on the step merged onto main eeb0180ee93: 950 tests of the one-thread engine, 16 of the puts to targets, 44 of the plain puts, 95 of the groups' puts",
+        "Clippy of the coop engine in two feature forms and of the session core with groups and no unicast session, exit 0",
+        "The 18 static gates and the landing preflight on the tip, exit 0",
+        "The sizes of the four images, the frames and the instructions of a put are not judged yet"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The sizes of the four images and the frames under a put are to be written in row TL-3",
+        "push_message_apart is to give back what a send in two bodies cost: 69 instructions a message and 64 bytes of stack"
+      ]
+    },
+    "Round 8251": {
+      "decision_summary": "Defect fix, of the item before: its new test named a type its module does not import, so the session core's tests did not compile where a build counts the messages a link loses and cuts them into fragments. The test names the type by its path, and stands where the method it calls does.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/send_place.rs: the test's path and condition; no code a library holds."
+      ],
+      "verification_bullets": [
+        "On the tip: the 59 tests of the send place passed, the new one among them, with the detail of a loss and fragmentation on."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Nothing new."
+      ]
+    },
+    "Round 8252": {
+      "decision_summary": "The forms of the cooperative engine main left unbuilt compile again: one with no listener and no group, one that counts its links under one send lock, and one with a group's place beside a link but no group",
+      "changes_bullets": [
+        "The close that waits for a link's send place read what a row holds in every build whose places are taken with no session lock before them, while the marks are kept, and their type imported, only where the session takes faces. One name now says where a row keeps its marks, and the field, the import and that read share it.",
+        "The reading of the links' counts lends each link through an act of the row's trait, which was built without it in a form of one thread that counts. One name now says where a link is lent with a wait, and the act and the trait share it.",
+        "The test of a link's snapshots beside a group's members named the capability of a group beside a link and not the group itself. It asks for both, and has a leg: none built the form it runs in."
+      ],
+      "verification_bullets": [
+        "The compiler passes on the crate in its default form on the tip merged onto main. On the fix before that merge it passes, with the tests, in the forms with the admin space and the open plan alone, with the counters and no threads, and with a listener and the liveliness but no group.",
+        "The test beside a group passes in its leg's form.",
+        "The static gates of the landing preflight pass on the tip."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8253": {
+      "decision_summary": "The interop tests of the integration crate started a foreign program again, up to a fixed number of times, when its session did not open, and some opened their own session to a running router again until it answered. A retry like that hides an answer that is lost once in a while and makes the verdict depend on how many tries the clock allows. What the retries stood for was not knowing when the other side was ready. Each foreign program is now started once, and the test waits until that program itself has opened its door: the listening socket it holds, or the line it says. Then it dials once. The six helpers share one body for this. The foreign query readiness gate now also refuses a program started in a loop and a session opened in a loop, with a fixture for each form it reads.",
+      "changes_bullets": [
+        "crates/wz-integration-tests/src/lib.rs: one body that waits for a started program's own door and starts it once; the helpers that start foreign programs go through it",
+        "crates/wz-integration-tests/tests: the loops that started a program or opened a session again are gone; each opens once",
+        "tools/wz-verify: foreign_query_readiness_gate refuses a repeated start and a repeated open; four loops that watch a state are listed by name",
+        "close_frame_on_teardown.rs: one Close is counted at z_close of the C library, which tells each link its close unless close-tells-peers is off; zenoh-pico's z_close writes none"
+      ],
+      "verification_bullets": [
+        "wz-integration-tests lib: the 4 tests of the door body passed",
+        "wz-verify foreign_query: 7 passed; a program started again and a session opened again are each refused in its fixtures",
+        "clippy of wz-integration-tests and wz-verify, all targets: exit 0",
+        "the changed interop tests run by name, 42 of them: 33 passed; 8 need a demo or an asker built with features or packaging this run lacked and are for the lanes that build them",
+        "the ninth, who_sends_a_session_close_at_teardown of Layer E10, failed on a pin of no session Close and passes with the pin at the one a session is meant to tell",
+        "the gate over the whole tree was not run by its own door in this lane"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the comment of Layer E10 in run-ci.sh still quotes the zero measured on the engine before the cooperative one",
+        "repeats that remain and are not a start or an open: the REST re-puts of wz_rest_zenohd_interop, the re-puts that warm a link in pico_link_harness, the state polls the gate lists, and the fixed 300 ms sleeps of close_frame_on_teardown",
+        "wz-capi-pico's region_pages system test and wz-runtime-tokio's multilink re-add test loop on an open outside the gate's population"
+      ]
+    },
+    "Round 8254": {
+      "decision_summary": "A message a program may drop waited its queue's whole wait_before_drop for a link's room and never read what the session's lease leaves the link's KeepAlive, where a message that may not be dropped did. Where the two waits are the same time, five seconds, a droppable put on a full link kept its caller, and the KeepAlive behind it, past a lease of one second or of ten, and longer than a blocking put. One place now sets the deadline of both: the queue's wait, never past what the lease leaves, the waits its fragments add with it. Whether the message may be dropped says only what happens at the deadline.",
+      "changes_bullets": [
+        "tx_deadline.rs: PushDeadline::within bounds a droppable message as it does a blocking one, and what its fragments add where they add anything",
+        "session_actions.rs: deadline_at bounds every message; the branch that left a droppable one alone is gone",
+        "engine/room_wait.rs, engine.rs: SendWait::deadline names one deadline for both; the wait behind another sender (held_wait_us) and the one of an owed answer read wait_within_lease_us, blocking_wait_us before",
+        "build.rs: wz_blocking_waits is gone"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-session-core --lib -- tx_deadline:: bundle_tests:: (189 passed)",
+        "cargo test -p wz-capi-coop --lib -- tests::tx_expiry:: tests::congestion:: tests::send_lock::, in the form whose sends end in their call and in the threaded one (81 and 69 passed), a droppable and a blocking put held on a simulated clock under a short lease, the default one and a short wait"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a put that waits when its peer closes the session is still told late, and in a threaded build told it was sent",
+        "the lease's share is read again for each message; the next step reads it once where the link is made"
+      ]
+    },
+    "Round 8255": {
+      "decision_summary": "A key's text no block may keep is walked for in none, and a table given back unlinks no row\n\nThe key arena keeps a text once, so each key made is looked for among the blocks held first. A peer that declares names a key not named before, and the walk read every block to find none. Each text a block is made of now leaves one of 31 marks, made of its length and last bytes, and a text whose mark is not set is in no block. The marks lie beside the far area's flag, in the word that held it alone, so no session grows. A walk that finds nothing makes the marks of a small arena again, and asks nothing of the far blocks where none was laid.\n\nA table was given back by the walk that keeps some of its rows, asked to keep none, which unlinked each row of a table that is empty a moment later. It is now of no row from the start, and each row is given back once the next is known.\n\nA declaration's read asked at each step whether its record is one of an Interest nobody here is handed. That Interest is now read and judged in a body of its own, and the arms a new block takes rarely lie behind its run.",
+      "changes_bullets": [
+        "KeySpace::kept answers a text of no mark with no walk of the blocks, near or far",
+        "RawRows::clear gives a table's rows back in one walk of its own, a tree's last rows first; retain and detach serve the tables whose owners filter them",
+        "An arena of near blocks alone, in a build that opens no larger one, walks as before",
+        "An Interest that is passed is read and judged with no view lent, refused as one that is handed; the reads of the other kinds no longer ask",
+        "A freed block's walk, a refusal and the far index lie behind the body that takes a block"
+      ],
+      "verification_bullets": [
+        "On a6fa629c11: cargo test -p wz-session-core --lib --all-features by row_pool, own_key, slot_observer, session_tables and id_map, 509 passed; cargo clippy -p wz-session-core --all-targets in the default form and with all features, 18 static gates and the landing preflight, exit 0",
+        "On 59bb66247d, which differs from it in a type's name in one test: wz-session-core by network_message, key_arena, interned, alias_absorb, row_pool and lent_, 478 passed with all features and 163 with tx-lend-only alone; wz-capi-coop with all features by interest, remote_decls, alias, direct_receive and access_rules, 162 passed",
+        "On bbb5882545, below both: wz-session-core by row_pool, key_arena, interned, alias_absorb, own_key, slot_observer, session_tables and id_map, 629 passed with all features and 420 with tx-lend-only alone"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The instructions and lines are not measured; the estimate is 6 to 7 lines and 110 to 135 instructions for a key no block keeps, and 10 more instructions for one a block keeps"
+      ]
+    },
+    "Round 8256": {
+      "decision_summary": "Two peers that learn of each other through a router dial each other at once, and a session keeps one link to a node. Where the rule of one link per node gives up the session's own dial, the peer's link was let in at once and the dial closed when its OpenAck came. A peer that asks no such rule, as upstream's, had both links up by then, and upstream ends the whole session with a link closed after its OpenAck: neither link was left, and the two reached each other through the router alone. The link that comes in now waits until the session's own dial has ended. A dial the peer took is kept, and the other link refused before its own OpenAck; a dial that ended any other way lets the waiting link in. Nothing new is timed: the dial has its open timeout and the waiting link the time of an accepted handshake.\n\nThe scenario that shows it, two nodes and a router held to upstream's, also judged lines by the clock and by an order upstream does not keep. Its liveliness gets are asked until their final, once the token stands in the router. An upstream node that already knows a token answers its own get beside the router's answer, and the router's final may overtake the node's own reply, which is then told to the watcher: a run of three upstream nodes failed so, with no node of this library in it. That answer is read where upstream hands it, for upstream's nodes alone.",
+      "changes_bullets": [
+        "wz-session-core: the book of links answers a link that must wait for this node's own dial as neither let in nor refused; a handshake that waits is asked again when told to, and is let in or refused then",
+        "wz-capi-coop: a session asks the waiting links again at the one place its own dial ends, however it ends",
+        "The help of the one-link-per-node policy says how a node of ours and a peer without the rule settle a crossing",
+        "The differential scenarios wait for each get's final and for the counts of a node; the verdict's first line names what differs; the constant of one second is gone",
+        "An upstream node's liveliness get is read past its final, at the watcher of the same node"
+      ],
+      "verification_bullets": [
+        "wz-session-core: 36 tests of the book of links with every feature, among them each order of the crossing's steps, against a peer with the rule and one without; clippy with every feature",
+        "wz-capi-coop in the simulated world: 11 tests by name; the crossing where the peer takes the dial under both ways to refuse, where the dial is closed or runs out of time, and where the waiting link ends first by the peer or by its own time; clippy",
+        "The routed scenario of clients and its two reading tests pass on the tip; that of peers and the liveliness test of a link pass on the commit before the last, which changes how an upstream get is read",
+        "Not run: the repeated loop of the crossing pair on the changed body, the engine tests on a body without the change, the images"
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-21-router"
+      ],
+      "carry_forward_bullets": [
+        "A waiting link is held to the time of an accepted handshake, one second unless stated, and its own dial to the open timeout, ten: where the dial stays silent longer than the first, the peer's link ends and the dial goes on alone",
+        "The older engine's shared book of links does not wait and keeps the defect until that engine goes",
+        "That the router's final overtakes an upstream node's own answer is read in its source and fits the failed run; it is not shown by a trace",
+        "A liveliness get between two linked upstream peers could meet the same order while their first declarations are unfinished; it was not seen"
+      ]
+    },
+    "Round 8257": {
+      "decision_summary": "The batching example expects the code its doors answer for a NULL session.",
+      "changes_bullets": [
+        "examples/c/batching.c expects _Z_ERR_NULL of the three batch calls on a NULL session; it expected the closed session's code, which they stopped answering"
+      ],
+      "verification_bullets": [
+        "the doors' own test by name; the static gates; the example itself was not compiled or run here: the hosted examples job does that on Linux and Windows; forms not run: all"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

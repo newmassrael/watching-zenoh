@@ -6617,11 +6617,16 @@ mod tests {
 
     /// Which fragment the batch is and whether its chain lost one are kept apart in their byte:
     /// each is read back as it was said, whatever the other says.
-    #[cfg(all(feature = "link-loss-count", feature = "transport-fragmentation"))]
+    #[cfg(all(
+        wz_place_loss,
+        feature = "transport-fragmentation",
+        any(feature = "transport-tx-lend", feature = "alloc"),
+        wz_data_send
+    ))]
     #[test]
     fn a_chains_loss_and_its_batchs_fragment_are_kept_apart() {
         for lost in [false, true] {
-            let mut chain = ChainLoss::default();
+            let mut chain = super::ChainLoss::default();
             chain.set_lost(lost);
             assert_eq!(chain.take_fragment(), None);
             for more in [true, false] {

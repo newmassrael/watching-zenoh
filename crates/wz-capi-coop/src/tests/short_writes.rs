@@ -880,8 +880,7 @@ fn a_clients_batch_door_takes_no_session_where_its_link_owes_nothing() {
 /// each seed of `SEEDS`. A link that keeps no rest has none for a walk to write: its flush wrote it
 /// in the step (`a_clients_flush_returns_once_its_link_wrote_the_batch_whole`).
 #[cfg(all(
-    wz_blocking_waits,
-    wz_runtime_link_owes,
+    wz_window_waits,
     any(wz_face_places, wz_send_lock),
     any(feature = "push", all(feature = "listen", wz_face_places))
 ))]
