@@ -201,12 +201,6 @@ because = "unwritten"
 why = "No case sends or reads a transport OAM."
 
 [[unasked]]
-requirement = "B-FRAME-1"
-text = "bit 6 reserved"
-because = "unwritten"
-why = "No case judges the bit in a Frame it reads, or sets it in one it sends."
-
-[[unasked]]
 requirement = "B-FRAME-2"
 text = "its other bits are reserved."
 because = "unwritten"
@@ -285,18 +279,6 @@ because = "unwritten"
 why = "The case that reads it left out, and sends a message without it, does so of a Push alone."
 
 [[unasked]]
-requirement = "B-RESP-2"
-text = "bits 6 and 5 reserved"
-because = "unwritten"
-why = "No case judges the bits in a ResponseFinal it reads, or sets them in one it sends."
-
-[[unasked]]
-requirement = "B-DECL-1"
-text = "bit 6 reserved"
-because = "unwritten"
-why = "No case judges the bit in a Declare it reads, or sets it in one it sends."
-
-[[unasked]]
 requirement = "B-DECL-4"
 text = "and whose bits 23 to 8 are its distance"
 because = "unwritten"
@@ -345,12 +327,6 @@ why = "No case sends or judges a Put with one of them."
 
 [[unasked]]
 requirement = "B-DEL-1"
-text = "bit 6 reserved."
-because = "unwritten"
-why = "No case judges the reserved bit."
-
-[[unasked]]
-requirement = "B-DEL-1"
 text = "source info id 0x1 byte sequence and"
 because = "unwritten"
 why = "No case sends or judges a Del with a source info."
@@ -360,18 +336,6 @@ requirement = "B-DEL-1"
 text = "each with M = 0."
 because = "unwritten"
 why = "The case that reads the attachment does not judge the flag M of its header."
-
-[[unasked]]
-requirement = "B-REPLY-1"
-text = "bit 6 reserved."
-because = "unwritten"
-why = "No case judges the bit in a Reply it reads, or sets it in one it sends."
-
-[[unasked]]
-requirement = "B-ERR-1"
-text = "bit 5 reserved."
-because = "unwritten"
-why = "No case judges the bit in an Err it reads, or sets it in one it sends."
 
 [[unasked]]
 requirement = "B-ERR-1"

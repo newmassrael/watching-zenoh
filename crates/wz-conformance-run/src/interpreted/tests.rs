@@ -398,6 +398,18 @@ faults! {
     SendsNothing,
     /// It sends another payload than the user's.
     SendsOther,
+    /// It sets the reserved bit 6 of a Declare.
+    SetsDeclareBit,
+    /// It sets the reserved bit 6 of a Del.
+    SetsDelBit,
+    /// It sets the reserved bit 5 of an Err.
+    SetsErrBit,
+    /// It sets the reserved bit 6 of a ResponseFinal.
+    SetsFinalBit,
+    /// It sets the reserved bit 6 of a Frame.
+    SetsFrameBit,
+    /// It sets the reserved bit 6 of a Reply.
+    SetsReplyBit,
     /// It sends a message of its own beside a put that carries no quality of service.
     SharesBatch,
     /// It rejoins the Fragments of all its peer's channels as those of one.
@@ -624,6 +636,8 @@ const ENCODINGS: [&str; 2] = ["text/plain", "application/json"];
 const SUBSCRIBER: u8 = 0x02;
 const QUERYABLE: u8 = 0x04;
 const TOKEN: u8 = 0x06;
+/// The bit 6 of a header, which is reserved in a Frame, a Declare, a ResponseFinal, a Reply and a Del.
+const RESERVED: u8 = 0x40;
 /// The kind of a declaration, and whether it says of a queryable that it is complete.
 type Declared = (u8, bool);
 /// True, in CBOR.
@@ -820,7 +834,16 @@ impl Implementation {
 
     /// Sends `messages` of the priority 5.
     fn frames(&mut self, now: Instant, messages: &[u8]) {
-        self.frames_of(DATA, now, messages);
+        const DECLARE: u8 = 0x1e;
+        const RESPONSE_FINAL: u8 = 0x1a;
+        let mut messages = messages.to_vec();
+        match (self.fault, messages[0] & 0x1f) {
+            (Fault::SetsDeclareBit, DECLARE) | (Fault::SetsFinalBit, RESPONSE_FINAL) => {
+                messages[0] |= RESERVED;
+            }
+            _ => {}
+        }
+        self.frames_of(DATA, now, &messages);
     }
 
     /// Sends `messages` in a Frame of the priority `priority`, where the session has them, or in
@@ -838,6 +861,10 @@ impl Implementation {
         if head + messages.len() <= self.peer_takes || self.fault == Fault::IgnoresSize {
             let number = self.number(priority);
             let header = if says { 0x25 | EXTENDED } else { 0x25 };
+            let header = match self.fault {
+                Fault::SetsFrameBit => header | RESERVED,
+                _ => header,
+            };
             return self.puts(now, &[&[header], &number[..], said, messages].concat());
         }
         let marked = head + 1;
@@ -1081,13 +1108,25 @@ impl Implementation {
 
     /// Answers the Request `request` with a Reply of the Put or the Del `body` on `key`.
     fn answers_request(&mut self, now: Instant, request: u8, key: &str, body: &[u8]) {
+        const DEL: u8 = 0x02;
+        let mut body = [&[0x04], body].concat();
+        match self.fault {
+            Fault::SetsReplyBit => body[0] |= RESERVED,
+            Fault::SetsDelBit if body[1] & 0x1f == DEL => body[1] |= RESERVED,
+            _ => {}
+        }
+        self.responds(now, request, key, &body);
+    }
+
+    /// Sends a Response to the Request `request` on `key`, whose body is `body`.
+    fn responds(&mut self, now: Instant, request: u8, key: &str, body: &[u8]) {
         let (flags, key) = self.names(now, key);
         let request = match self.fault {
             Fault::AnswersOtherId => request + 2,
             _ => request,
         };
         let head = [0x1b | flags, request];
-        let message = [&head[..], &key, &[0x04], body].concat();
+        let message = [&head[..], &key, body].concat();
         self.frames(now, &message);
         if self.fault == Fault::AnswersTwice {
             self.frames(now, &message);
@@ -1567,6 +1606,18 @@ impl Implementation {
             let payload = after("payload").map(read_octets).unwrap();
             if self.fault == Fault::EndsFirst {
                 self.frames(now, &[0x1a, request]);
+            }
+            if after("is_error").is_some_and(|of| of[0] == TRUE) {
+                let header = match self.fault {
+                    Fault::SetsErrBit => 0x25,
+                    _ => 0x05,
+                };
+                let length = written_number(payload.len());
+                let body = [&[header], &length[..], &payload].concat();
+                if self.fault != Fault::SendsNothing {
+                    self.responds(now, request, &keyexpr, &body);
+                }
+                return;
             }
             let body = if holds("sample_kind") {
                 let attachment = after("attachment").map(read_octets).unwrap();

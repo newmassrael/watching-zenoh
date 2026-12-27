@@ -145,6 +145,7 @@ purposes = [
     "TP-REPLY-6",
     "TP-REPLY-7",
     "TP-NOAM-1",
+    "TP-RSV-1",
     "TP-ERR-1",
     "TP-INT-1",
     "TP-INT-2",

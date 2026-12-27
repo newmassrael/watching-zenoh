@@ -139,6 +139,7 @@
   <sce:import kind="test-case" src="cases/tp_reply_6.scxml" as="TpReply6"/>
   <sce:import kind="test-case" src="cases/tp_reply_7.scxml" as="TpReply7"/>
   <sce:import kind="test-case" src="cases/tp_noam_1.scxml" as="TpNoam1"/>
+  <sce:import kind="test-case" src="cases/tp_rsv_1.scxml" as="TpRsv1"/>
   <sce:import kind="test-case" src="cases/tp_err_1.scxml" as="TpErr1"/>
   <sce:import kind="test-case" src="cases/tp_int_1.scxml" as="TpInt1"/>
   <sce:import kind="test-case" src="cases/tp_int_2.scxml" as="TpInt2"/>
@@ -320,6 +321,7 @@
   <sce:execute test-case="TpReply6" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link, n-query)"/>
   <sce:execute test-case="TpReply7" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link, n-query)"/>
   <sce:execute test-case="TpNoam1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
+  <sce:execute test-case="TpRsv1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link, n-queryable)"/>
   <sce:execute test-case="TpErr1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link, n-query)"/>
   <sce:execute test-case="TpInt1" guard="60s" requires="all(t-unicast, t-acceptor, t-stream-link, n-interest)"/>
   <sce:execute test-case="TpInt2" guard="60s" requires="all(t-unicast, t-acceptor, t-stream-link, n-interest, n-token)"/>
