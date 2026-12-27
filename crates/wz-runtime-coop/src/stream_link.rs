@@ -5193,8 +5193,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         );
         if let (None, Some(through)) = (failed, &through) {
             if !WRITES_IN_CALL || through.taken != Some(0) {
+                // A frame the stream took whole was sent, whatever fails behind it or beside it: its
+                // sender is told of its own frame alone, and the link's failure is met by the next.
+                let whole = through.taken == Some(through.published);
                 self.settle(&tx, through);
-                return if self.unwritable() {
+                return if !whole && self.unwritable() {
                     LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
                 } else {
                     LinkSendOutcome::Sent

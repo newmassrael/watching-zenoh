@@ -12772,7 +12772,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 self.count_pushed(stage, route, conduit, priority, _count);
                 match pushed {
                     // The failure, to a sender that waits for the answer.
-                    Ok(PushOutcome::Lost) => self.answer_loss(told).map(|()| Dispatched::Sent),
+                    Ok(PushOutcome::Lost) => {
+                        self.answer_loss_as(told, true).map(|()| Dispatched::Sent)
+                    }
                     Ok(PushOutcome::Refused(refused)) => Err(SendWireError::Codec(refused)),
                     pushed => pushed.map(|_| Dispatched::Sent),
                 }
