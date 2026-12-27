@@ -37,7 +37,8 @@ pub use walk::HandedRx;
     any(feature = "session-unicast", feature = "session-multicast")
 ))]
 pub use walk::{
-    FaceRead, FaceRx, ReadInput, TakeEnd, ThroughInput, WalkBeside, Walked, WALKS_OF_A_BUFFER,
+    FaceRead, FaceRx, ReadInput, StoppedAt, TakeEnd, ThroughInput, WalkBeside, Walked,
+    WALKS_OF_A_BUFFER,
 };
 
 /// What a row of a table of faces holds, as a walk of the rows reads it.

@@ -144,12 +144,12 @@ use wz_session_core::driver_loop::DriverLoopOutcome;
 #[cfg(wz_push_runs)]
 use wz_session_core::driver_loop::RepeatSink;
 use wz_session_core::driver_loop::{InPlaceRecord, LentDeclare, RecordKind};
+#[cfg(feature = "queryable")]
+use wz_session_core::face_read::StoppedAt;
 use wz_session_core::face_read::ThroughInput;
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_session_core::face_read::{FaceMarks, RowKind};
-use wz_session_core::face_read::{
-    FaceRead, FaceRx, ReadInput, TakeEnd, WalkBeside, Walked, WALKS_OF_A_BUFFER,
-};
+use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, TakeEnd, Walked, WALKS_OF_A_BUFFER};
 use wz_session_core::link_life::{
     FaceIo, LetGoIo, LinkInput, LinkPhase, LoseIo, Refused, SessionEndedBy,
 };
@@ -4240,14 +4240,19 @@ pub(super) struct RowRx<'r, L: CoopLinks + 'static, C: ClockSource + 'static, Ab
 impl<'r, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
     RowRx<'r, L, C, Abi>
 {
-    /// The receive `rx` of the row whose peer's gates are `peer`.
-    pub(super) fn of(rx: &'r mut LinkRx<L, C, Abi>, peer: &'r PeerCommon<LinkWord>) -> Self {
-        Self {
-            rx,
-            peer,
-            rest: TakeRest::default(),
-        }
+    /// The receive `rx` of the row whose peer's gates are `peer`, holding `rest` of a walk before it.
+    fn of(rx: &'r mut LinkRx<L, C, Abi>, peer: &'r PeerCommon<LinkWord>, rest: TakeRest) -> Self {
+        Self { rx, peer, rest }
     }
+}
+
+/// Where a walk of a link's row ended at a record for the program (`Session::walk_read`): what the
+/// walk that goes on past it goes on by, and the place the record is handed from.
+#[cfg(feature = "queryable")]
+struct WalkStop {
+    at: StoppedAt,
+    rest: TakeRest,
+    asked: AskPlace,
 }
 
 // A link's receive: a group's row is stepped by one walk of its own reads (`Session::step_group`).
@@ -16188,102 +16193,114 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The walk of `face`'s link at `pass`'s reading of the clock: `input` walked by the row's receive
-    /// into the hand of the row (`Self::walk_read`), through `router` where the engine's holds the
-    /// link, each record a step ends at handed before the next. `held` is the session's lock the walk
-    /// is made under where it holds one. What the walk came to; `None` where the row holds no link's
-    /// records.
-    // One of this and `Self::walk_read` is out of line. A build that leaves records for the program
-    // runs the steps out of line: the program is called on this frame and none of a step's, for what a
-    // Query's callback answers inside it is the deepest a read goes. In any other build no step ends
-    // at a record, so the hand and what a step leaves the next lie in the one frame that uses them.
-    #[cfg_attr(feature = "queryable", inline(always))]
-    #[cfg_attr(not(feature = "queryable"), inline(never))]
-    fn walk_link(
+    /// (`LinkRx`), each record handed to the hand of the row (`DirectSink`), made here with the walk. A
+    /// link the engine's router holds, `router`, is read through the router's read of its face, which routes each
+    /// record and hands the session's hand every other event. The face's input and its own time served
+    /// alone are walked by one hand of one type, so the receive's bookkeeping is one body for both. What
+    /// the walk came to; `None` where the row holds no link's records, with nothing walked, and where it
+    /// ended at a record for the program, left in `stop`: the caller has it handed (`Self::hand_left`)
+    /// and calls this again, which goes on from there. A group's row is stepped by one walk of its own
+    /// reads (`Self::step_group`).
+    // Out of line, the one body of every link's walk, with the hand in its own frame: the program is
+    // called on none of it, for what a Query's callback answers inside it is the deepest a read goes,
+    // and a walk that leaves the program nothing writes nothing outside it.
+    #[inline(never)]
+    fn walk_read(
         &self,
         face: &DirectFace<L, C, Abi>,
         read: &mut RowRead<L, C, Abi>,
         input: ThroughInput,
         pass: &QuietPass<'_>,
-        #[cfg(feature = "threads")] held: Option<super::CoreGuard<'_, L, C, Abi>>,
+        #[cfg(feature = "queryable")] stop: &mut Option<WalkStop>,
         #[cfg(feature = "router")] router: Option<&super::router_role::CoopRouter<L, C, Abi>>,
     ) -> Option<Walked> {
+        #[cfg(feature = "queryable")]
+        let (at, rest) = match stop {
+            None => (None, TakeRest::default()),
+            Some(_) => {
+                cold_path();
+                stop.take().map_or((None, TakeRest::default()), |stop| {
+                    (Some(stop.at), stop.rest)
+                })
+            }
+        };
+        #[cfg(not(feature = "queryable"))]
+        let (at, rest) = (None, TakeRest::default());
         // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`): it is
         // asked while the walk's receive holds the unit the record lies in (`TakeEnd::Record`), before
         // the link is told the unit is over, and the row's read slot, held for the walk, keeps the
         // link and its buffer from every other reader and from their end, and the row's room from
-        // every other walk.
+        // every other walk. Where the walk ends at the record, `stop` holds the unit and this place
+        // until it is handed, and the place of the walk that goes on is made once that one is gone.
         #[cfg(feature = "queryable")]
         let mut asked = unsafe { AskPlace::after_take(face.body.ask_room()) };
-        let mut stepped = read.walk_beside(
-            // The row's receive judges each unit by the gates of the row's peer.
-            // SAFETY: the row's gates are written as the row is (`DirectFace::init_at`).
-            |rx| RowRx::of(rx, unsafe { face.common.place().as_ref() }),
-            |records| {
-                self.hand_of(
-                    #[cfg(any(
-                        feature = "queryable",
-                        feature = "interest-answer",
-                        wz_place_waits
-                    ))]
-                    face,
-                    records,
-                    #[cfg(feature = "query")]
-                    pass.now_us,
-                    #[cfg(feature = "queryable")]
-                    Some(&mut asked),
-                    #[cfg(feature = "threads")]
-                    held,
-                )
-            },
-        );
-        loop {
-            let walked = Self::walk_read(
-                &mut stepped,
-                input,
-                pass.now_ms,
-                #[cfg(feature = "router")]
-                face,
-                #[cfg(feature = "router")]
-                router,
-            );
-            if !stepped.leaves_record() {
-                break walked;
-            }
-            stepped.hand_left();
-        }
-    }
-
-    /// One step of the walk `walk` of a link's row at `now_ms`: `input` walked by the row's receive
-    /// (`LinkRx`), each record handed to the hand of the row (`DirectSink`). A link the engine's router
-    /// holds, `router`, is read through the router's read of its `face`, which routes each record and
-    /// hands the session's hand every other event. The face's input and its own time served alone are
-    /// walked by one hand of one type, so the receive's bookkeeping is one body for both. What the
-    /// walk came to; `None` where the row holds no link's records, with nothing walked, and where the
-    /// step ended at a record for the program (`WalkBeside::leaves_record`), which the caller has
-    /// handed on its own frame. A group's row is stepped by one walk of its own reads
-    /// (`Self::step_group`).
-    // Out of line, or its one caller is (`Self::walk_link`): the one body of every link's walk.
-    #[cfg_attr(feature = "queryable", inline(never))]
-    #[cfg_attr(not(feature = "queryable"), inline(always))]
-    fn walk_read(
-        walk: &mut WalkBeside<'_, RowRx<'_, L, C, Abi>, DirectSink<'_, L, C, Abi>>,
-        input: ThroughInput,
-        now_ms: u64,
-        #[cfg(feature = "router")] face: &DirectFace<L, C, Abi>,
-        #[cfg(feature = "router")] router: Option<&super::router_role::CoopRouter<L, C, Abi>>,
-    ) -> Option<Walked> {
+        let mut walk = read
+            .walk_beside(
+                // The row's receive judges each unit by the gates of the row's peer.
+                // SAFETY: the row's gates are written as the row is (`DirectFace::init_at`).
+                |rx| RowRx::of(rx, unsafe { face.common.place().as_ref() }, rest),
+                |records| {
+                    self.hand_of(
+                        #[cfg(any(
+                            feature = "queryable",
+                            feature = "interest-answer",
+                            wz_place_waits
+                        ))]
+                        face,
+                        records,
+                        #[cfg(feature = "query")]
+                        pass.now_us,
+                        #[cfg(feature = "queryable")]
+                        Some(&mut asked),
+                    )
+                },
+            )
+            .on_from(at);
+        #[cfg(not(feature = "router"))]
+        let walked = walk.step(input, pass.now_ms);
         #[cfg(feature = "router")]
-        if let Some(router) = router {
-            return walk.step_through(input, now_ms, |hand, step| {
+        let walked = match router {
+            None => walk.step(input, pass.now_ms),
+            Some(router) => walk.step_through(input, pass.now_ms, |hand, step| {
                 wz_router_core::router_inbound::RouterInbound::read_unit(
                     router,
                     Self::router_face_id(face),
                     hand,
                     step,
                 );
-            });
+            }),
+        };
+        #[cfg(feature = "queryable")]
+        if let Some((at, rx)) = walk.stopped() {
+            cold_path();
+            let rest = rx.rest;
+            *stop = Some(WalkStop { at, rest, asked });
         }
-        walk.step(input, now_ms)
+        walked
+    }
+
+    /// Hand the record `stop` was left at (`Self::walk_read`), by a hand of its own over none of the
+    /// walk's frame.
+    #[cfg(feature = "queryable")]
+    #[inline(never)]
+    fn hand_left(
+        &self,
+        face: &DirectFace<L, C, Abi>,
+        read: &mut RowRead<L, C, Abi>,
+        pass: &QuietPass<'_>,
+        stop: &mut WalkStop,
+    ) {
+        #[cfg(not(feature = "query"))]
+        let _ = pass;
+        if let Some(mut hand) = self.hand_of(
+            face,
+            read.beside_mut(),
+            #[cfg(feature = "query")]
+            pass.now_us,
+            Some(&mut stop.asked),
+        ) {
+            hand.hand_asked();
+        }
     }
 
     /// Hand the Requests the reader kept for `face`'s link (`DirectSink::hand_kept`) by a hand of
@@ -16314,8 +16331,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The hand of a walk of the link's row whose records beside its receive are `records`
-    /// (`Self::walk_read`), holding `held`, the session's lock the walk is made under where it
-    /// holds one. `None` where the row holds no link's records: a group's hand is made with its
+    /// (`Self::walk_read`), holding the session's lock where the form's step is made under it.
+    /// `None` where the row holds no link's records: a group's hand is made with its
     /// reads (`Self::step_group`).
     #[inline(always)]
     fn hand_of<'a>(
@@ -16325,8 +16342,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         records: &'a mut RowRecords<L, C, Abi>,
         #[cfg(feature = "query")] read_us: u64,
         #[cfg(feature = "queryable")] asked: Option<&'a mut AskPlace>,
-        #[cfg(feature = "threads")] held: Option<super::CoreGuard<'a, L, C, Abi>>,
     ) -> Option<DirectSink<'a, L, C, Abi>> {
+        // In the form whose values are all kept by the session's lock the step is made under it,
+        // taken before the link's input is read and let go of only while a record is handed out
+        // (`DirectSink`), as zenoh-pico's read task reads under its executor's lock; elsewhere the
+        // read slot and the faces' own locks keep what the step reaches, and nothing of the
+        // session is held.
+        #[cfg(wz_one_lock)]
+        let held = Some(self.lock());
+        #[cfg(all(feature = "threads", not(wz_one_lock)))]
+        let held = None;
         match records {
             RowRecords::Link(records) => Some(DirectSink::link(
                 self,
@@ -16459,27 +16484,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let room = read.rx().chain_room();
         read.rx_mut().sweep_chains(now_ms);
         let before = read.taken();
-        // In the form whose values are all kept by the session's lock the step is made under it,
-        // taken before the link's input is read and let go of only while a record is handed out
-        // (`DirectSink`), as zenoh-pico's read task reads under its executor's lock; elsewhere the
-        // read slot and the faces' own locks keep what the step reaches, and nothing of the
-        // session is held.
-        #[cfg(wz_one_lock)]
-        let held = Some(self.lock());
-        #[cfg(all(feature = "threads", not(wz_one_lock)))]
-        let held = None;
         // A link the engine's router holds is read through the router's read of its face.
         #[cfg(feature = "router")]
         let router = self
             .router()
             .filter(|_| face.words.routed.load(Ordering::Relaxed));
-        let walked = self.walk_link(
+        // Past each record for the program the walk is gone while it is handed, and goes on after.
+        #[cfg(feature = "queryable")]
+        let walked = {
+            let mut stop = None;
+            loop {
+                let walked = self.walk_read(
+                    face,
+                    read,
+                    input,
+                    pass,
+                    &mut stop,
+                    #[cfg(feature = "router")]
+                    router,
+                );
+                let Some(stop) = &mut stop else {
+                    break walked;
+                };
+                cold_path();
+                self.hand_left(face, read, pass, stop);
+            }
+        };
+        #[cfg(not(feature = "queryable"))]
+        let walked = self.walk_read(
             face,
             read,
             input,
             pass,
-            #[cfg(feature = "threads")]
-            held,
             #[cfg(feature = "router")]
             router,
         );

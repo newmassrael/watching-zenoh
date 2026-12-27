@@ -5328,7 +5328,16 @@ impl<
             rest.record = true;
             return TakeEnd::Record;
         }
-        TakeEnd::Unit
+        // Read off the machine, as the dispatch of the unit reads it, so a unit that moved it is
+        // known wherever in it the message that did lay.
+        if wz_session_core::link_step::LinkStep::of(self.engine.get_current_state())
+            == wz_session_core::link_step::LinkStep::Open
+        {
+            TakeEnd::Unit
+        } else {
+            core::hint::cold_path();
+            TakeEnd::Last
+        }
     }
 
     /// Let go of the unit `rest` holds of the last take, and whether the link holds input the next
@@ -8214,7 +8223,7 @@ mod wake_budget_tests {
         /// does.
         struct Whole {
             left: Cell<usize>,
-            keep_alive: Vec<u8>,
+            unit: Vec<u8>,
             /// The units held are handed to no receive now.
             shut: Cell<bool>,
             /// How often the link was asked whether it holds input.
@@ -8223,9 +8232,14 @@ mod wake_budget_tests {
 
         impl Whole {
             fn of(units: usize) -> Rc<Self> {
+                Self::of_unit(units, encode_keep_alive().to_vec())
+            }
+
+            /// Each unit held is `unit`.
+            fn of_unit(units: usize, unit: Vec<u8>) -> Rc<Self> {
                 Rc::new(Self {
                     left: Cell::new(units),
-                    keep_alive: encode_keep_alive().to_vec(),
+                    unit,
                     shut: Cell::new(false),
                     asked: Cell::new(0),
                 })
@@ -8238,7 +8252,7 @@ mod wake_budget_tests {
             fn next_unit(&self) -> Option<HeldUnit> {
                 // SAFETY: the bytes are the link's, never written.
                 (self.left.get() != 0 && !self.shut.get())
-                    .then(|| unsafe { HeldUnit::at(&self.keep_alive, 0) })
+                    .then(|| unsafe { HeldUnit::at(&self.unit, 0) })
             }
 
             fn holds_input(&self) -> bool {
@@ -8321,6 +8335,40 @@ mod wake_budget_tests {
             pump.record.session.engine.process_event(E::OpenAckReceived);
             assert!(pump.is_established(), "CONTROL: a take of several units");
             run(&mut pump)
+        }
+
+        /// The unit that carries the peer's Close is the last of its run, the Close behind another
+        /// message of the unit too: the units behind it stay the link's. Turned red by a take that
+        /// ends as another unit's does where its session left its establishment
+        /// (`LinkSession::take_input_now`).
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn a_take_that_read_the_peers_close_is_the_last_of_its_run() {
+            use wz_session_core::handshake_encode::encode_close;
+            let close = encode_close(0, true).to_vec();
+            let mut behind = encode_keep_alive().to_vec();
+            behind.extend_from_slice(&close);
+            for unit in [close, behind] {
+                let link = Whole::of_unit(3, unit);
+                over(&link, |SessionPump { record, peer, .. }| {
+                    let mut sink = Asked {
+                        on: true,
+                        asks: Cell::new(0),
+                    };
+                    let mut read = FaceRead::over(PumpRx {
+                        session: &mut record.session,
+                        transport: &mut record.transport,
+                        peer,
+                        rest: TakeRest::default(),
+                    });
+                    read.walk(ReadInput::Resume, START_US / 1_000, &mut sink);
+                    assert_eq!((read.taken(), link.left.get()), (1, 2));
+                    assert!(
+                        !record.session.is_established(),
+                        "CONTROL: the unit closed it"
+                    );
+                });
+            }
         }
 
         /// What a walk is told of the link past a take that brought nothing is what the link said as
