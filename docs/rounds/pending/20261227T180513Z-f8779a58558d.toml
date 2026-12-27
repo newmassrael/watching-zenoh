@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session also ends with no Close, when its client goes silent for the lease it stated. Whether the other faces of a router then hear the ends of what it had declared was asked only of a session a Close ended.
+TP-CLOSE-8 asks it. lt1 asks for the queryables and tokens of b/**, lt2 declares one of each and sends nothing more, and lt1 must read the undeclaration of both. The verdict is by the order of what comes: a fail is given only after the router was seen to end lt2's link and a whole wait for an answer passed after that. A router that does not end the link is inconclusive, as TP-LEASE-4 asks that.
+'''
+changes = '''
+- Added: TP-CLOSE-8 with its purpose, documents, expected verdicts and a kept run above wz-zenoh-c, and a template that declares a queryable and a token in one Frame.
+- Added: the made router of the interpreter's tests ends the session of a client that went silent for its lease, and a made fault, a router that takes back what a face declared only where a Close ended it.
+- Deleted: nothing.
+'''
+verification = '''
+- The live run of every case above the six upper testers, on the tree merged with main: all passed, 811 records. TP-CLOSE-8 passes above the four that route; the two pico libraries have no router role and are excluded.
+- wz-conformance-run's tests, 86 of its library and 8 that replay the kept runs, and wz-conformance-suite's, 168: all passed. The new fault passes TP-CLOSE-7 and fails TP-CLOSE-8.
+- Clippy of the two crates, the eighteen static gates and the preflight of the tip: no finding.
+'''
+carry = '''
+- The third end of a session, a link that breaks with no Close, waits for a message the lower tester's adapter does not have yet.
+'''
