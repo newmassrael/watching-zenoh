@@ -16082,22 +16082,25 @@ mod group_tx_tests {
         );
     }
 
-    /// Under zenoh's profile a droppable message behind another sender asks the link for room
+    /// Under a profile that waits for room, zenoh's or one that tells its sender of the drop, a
+    /// droppable message behind another sender asks the link for room
     /// within its own wait and is a congestion drop when there is none, while a message sent at
     /// once is still dropped at once. Turned red by a send that ignores the profile, or an at-once
     /// send that waits.
     #[cfg(feature = "tx-held-wait")]
     #[test]
     fn behind_a_holder_zenohs_profile_waits_for_room_within_the_messages_wait() {
-        let (group, link) = fillable_group(HeldDrop::WaitForRoom);
-        let (waited, at_once) = sent_behind_a_holder(&group, &link);
-        assert!(matches!(waited, Some(PushOutcome::Congested)));
-        assert!(matches!(at_once, Some(PushOutcome::Held)));
-        let conf = waits();
-        assert_eq!(
-            *link.asked.lock().expect("no test thread panicked"),
-            [conf.wait_before_close_us, conf.wait_before_drop_us]
-        );
+        for held_drop in [HeldDrop::WaitForRoom, HeldDrop::WaitThenTell] {
+            let (group, link) = fillable_group(held_drop);
+            let (waited, at_once) = sent_behind_a_holder(&group, &link);
+            assert!(matches!(waited, Some(PushOutcome::Congested)));
+            assert!(matches!(at_once, Some(PushOutcome::Held)));
+            let conf = waits();
+            assert_eq!(
+                *link.asked.lock().expect("no test thread panicked"),
+                [conf.wait_before_close_us, conf.wait_before_drop_us]
+            );
+        }
     }
 }
 
@@ -16859,6 +16862,40 @@ mod room_ask {
             !actions.take_room_refused(),
             "a drop is no refusal to send again"
         );
+    }
+
+    /// A droppable put its link has no room for is told to its caller where the session's queue
+    /// tells a drop (`HeldDrop::tells`) and answered `Ok` where it does not, after its whole wait
+    /// and, its wait spent, at once: nothing left, nothing closed, and one drop counted either way.
+    /// Turned red by a drop for want of room answered `Ok` under every queue.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_put_dropped_for_want_of_room_is_told_where_its_queue_tells() {
+        use crate::session_init_params::HeldDrop;
+        let told = Err(SendWireError::HeldConduit);
+        for (held_drop, answer) in [
+            (HeldDrop::WaitForRoom, Ok(())),
+            (HeldDrop::WaitThenTell, told),
+            (HeldDrop::DropAtOnce, told),
+        ] {
+            for ask in [RoomAsk::Waits, RoomAsk::Spent] {
+                let link = RoomLink::new(false);
+                let mut params = params();
+                params.tx_queue.held_drop = held_drop;
+                let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+                let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+                    sink, params, StillClock,
+                )
+                .expect("the heap has room");
+                actions.enter_established();
+                actions.set_room_ask(ask);
+                assert_eq!(put(&actions, 8), Some(answer), "{held_drop:?}");
+                assert!(link.sent().is_empty(), "nothing left");
+                assert!(!actions.congestion_close_ordered(), "nothing closed");
+                #[cfg(feature = "transport-stats")]
+                assert_eq!(actions.stats_report().tx.n_dropped, 1, "{held_drop:?}");
+            }
+        }
     }
 
     /// A reply and a Final their link has no room for, on a session that waits, each written with the

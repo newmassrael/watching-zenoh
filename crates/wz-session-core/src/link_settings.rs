@@ -862,7 +862,8 @@ impl LinkSettings {
     }
 
     /// How long, in microseconds, a message that may not be dropped waits for room on a link that
-    /// advertises the lease `lease_ms`, where the statement states a wait of the link's own: never
+    /// advertises the lease `lease_ms`, and one that may be dropped at most, where the statement
+    /// states a wait of the link's own: never
     /// past that lease, by the end of which a link whose peer reads nothing is ended anyway.
     #[cfg(feature = "link-times")]
     pub fn send_wait_us(&self, lease_ms: u64) -> Option<u64> {

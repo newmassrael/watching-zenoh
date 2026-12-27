@@ -656,7 +656,8 @@ pub struct TxQueueConf {
     pub allocation: crate::link::QueueAllocation,
     /// What a message that may be dropped does when another sender holds the conduit (or the
     /// session) it would be staged on: a blocking sender holds it across its own wait for room,
-    /// up to `wait_before_close`. The profile's, not a key of a zenoh configuration.
+    /// up to `wait_before_close`. And whether its sender is told of a drop, that one or one for
+    /// want of room ([`HeldDrop::tells`]). The profile's, not a key of a zenoh configuration.
     pub held_drop: HeldDrop,
     /// The `tx-fragment-credit` policy, in a build with that capability: whether a chain of
     /// fragments draws on the session's fragment budget (`set_fragment_tx_budget`). `true` is
@@ -716,11 +717,45 @@ pub enum HeldDrop {
     /// and drop it when there is none in that time: zenoh bounds a droppable message's whole wait
     /// so (`commons/zenoh-config/src/defaults.rs` @ `wait_before_drop: 1000,`).
     WaitForRoom,
+    /// Ask as [`Self::WaitForRoom`] does, and tell the sender where it is dropped.
+    WaitThenTell,
     /// Drop it at once, asking the link nothing: zenoh-pico's dropping send tries the transport's
     /// lock and drops the message when it is held
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`).
     DropAtOnce,
+}
+
+impl HeldDrop {
+    /// Whether a droppable message behind another sender asks its link for room before it is
+    /// dropped.
+    pub const fn waits(self) -> bool {
+        matches!(self, Self::WaitForRoom | Self::WaitThenTell)
+    }
+
+    /// Whether the sender of a droppable message is told that it was dropped, wherever it was:
+    /// zenoh answers a congestion drop as a message sent
+    /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `if !pushed && !msg.is_droppable() {`),
+    /// and zenoh-pico's put fails
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_Z_INFO("Dropping zenoh message because of congestion control");`).
+    pub const fn tells(self) -> bool {
+        !matches!(self, Self::WaitForRoom)
+    }
+}
+
+impl TxQueueConf {
+    /// The queue of a link that states `wait_us` for its wait for room: what a message that may
+    /// not be dropped waits, and the most that one that may be waits in all, whatever fragments of
+    /// it leave.
+    #[cfg(feature = "link-times")]
+    pub fn state_send_wait(&mut self, wait_us: u64) {
+        self.wait_before_close_us = wait_us;
+        self.wait_before_drop_us = self.wait_before_drop_us.min(wait_us);
+        self.max_wait_before_drop_fragments_us = self
+            .max_wait_before_drop_fragments_us
+            .min(wait_us.saturating_sub(self.wait_before_drop_us));
+    }
 }
 
 /// R2926 — upstream's default
@@ -875,7 +910,7 @@ impl TxQueueConf {
             batching_time_limit_us: crate::link::BATCHING_TIME_LIMIT_US,
             allocation: crate::link::QueueAllocation::Lazy,
             held_drop: if policy.tx_held_wait() {
-                HeldDrop::WaitForRoom
+                HeldDrop::WaitThenTell
             } else {
                 HeldDrop::DropAtOnce
             },
@@ -1530,7 +1565,8 @@ mod no_progress_tests {
     }
 
     /// A droppable message behind a held conduit: zenoh's profile waits for room out of
-    /// `wait_before_drop`, pico's drops it at once, as its try-lock does.
+    /// `wait_before_drop` and tells no drop, pico's drops it at once, as its try-lock does, or
+    /// waits under its policy, and tells the drop either way.
     #[test]
     fn each_profile_states_what_a_held_conduit_costs_a_droppable_message() {
         use super::HeldDrop;
@@ -1539,11 +1575,50 @@ mod no_progress_tests {
         assert_eq!(
             pico_queue().held_drop,
             if SessionPolicy::defaults().tx_held_wait() {
-                HeldDrop::WaitForRoom
+                HeldDrop::WaitThenTell
             } else {
                 HeldDrop::DropAtOnce
             }
         );
+        for (held_drop, waits, tells) in [
+            (HeldDrop::WaitForRoom, true, false),
+            (HeldDrop::WaitThenTell, true, true),
+            (HeldDrop::DropAtOnce, false, true),
+        ] {
+            assert_eq!(
+                (held_drop.waits(), held_drop.tells()),
+                (waits, tells),
+                "{held_drop:?}"
+            );
+        }
+    }
+
+    /// A link's own wait for room is the whole wait of a message that may not be dropped, shorter
+    /// or longer than the session's, and bounds all a droppable one waits, its fragments' share
+    /// with it, never making it longer. Turned red by a droppable wait left at the session's, or by
+    /// a fragments' share that takes it past the link's.
+    #[cfg(feature = "link-times")]
+    #[test]
+    fn a_links_own_wait_bounds_a_droppable_message_too() {
+        for (stated_us, drop_us, fragments_us) in
+            [(300, 300, 0), (1_200, 1_000, 200), (9_000, 1_000, 500)]
+        {
+            let mut conf = TxQueueConf {
+                wait_before_drop_us: 1_000,
+                max_wait_before_drop_fragments_us: 500,
+                wait_before_close_us: 5_000,
+                ..zenoh_queue()
+            };
+            conf.state_send_wait(stated_us);
+            assert_eq!(
+                (
+                    conf.wait_before_close_us,
+                    conf.wait_before_drop_us,
+                    conf.max_wait_before_drop_fragments_us
+                ),
+                (stated_us, drop_us, fragments_us)
+            );
+        }
     }
 
     /// zenoh's queue sends a reply and a `Final` by the congestion control of the QoS it carries, and
@@ -1597,16 +1672,16 @@ mod no_progress_tests {
     }
 
     /// pico's queue waits for room behind a held conduit only under the `tx-held-wait` policy, and
-    /// drops at once with it off, as zenoh-pico's try-lock does; zenoh's queue waits whatever the
-    /// snapshot says. Turned red by `pico_of_snapshot` reading anything but the policy, or
-    /// `of_snapshot` reading it.
+    /// drops at once with it off, as zenoh-pico's try-lock does, telling its sender either way;
+    /// zenoh's queue waits whatever the snapshot says. Turned red by `pico_of_snapshot` reading
+    /// anything but the policy, or `of_snapshot` reading it.
     #[test]
     fn a_pico_queue_waits_behind_a_held_conduit_only_under_its_policy() {
         use super::HeldDrop;
         use crate::policy::TxHeldWait;
         let limits = crate::limits::SessionLimits::BUILD;
         for (value, held_drop) in [
-            (TxHeldWait::On, HeldDrop::WaitForRoom),
+            (TxHeldWait::On, HeldDrop::WaitThenTell),
             (TxHeldWait::Off, HeldDrop::DropAtOnce),
         ] {
             let mut policy = SessionPolicy::defaults();

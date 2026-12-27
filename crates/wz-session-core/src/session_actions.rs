@@ -2725,8 +2725,9 @@ pub enum UnsentShared {
 /// What a message its link had no room for, and which is not its sender's again, is answered on the
 /// conduit `($reliability, $priority)` of `$route`: a congestion drop, refused as another sender's
 /// lane where that is what it met (`$lane_held`), told as no room where a group's
-/// (`$of_group`), and settled as the expiry of its wait where it is a blocking one. One answered as
-/// sent is `$messages` lost. The body of the send's own arm, written once for it and for a send held
+/// (`$of_group`), told its sender where the queue profile tells a drop (`HeldDrop::tells`), and
+/// settled as the expiry of its wait where it is a blocking one. One answered as sent is
+/// `$messages` lost. The body of the send's own arm, written once for it and for a send held
 /// back, and not a function: one inlined there grows the send of every build that holds none back.
 #[cfg(wz_data_send)]
 macro_rules! answer_no_room {
@@ -2745,7 +2746,11 @@ macro_rules! answer_no_room {
         if $of_group {
             return Ok(Dispatched::NoRoom);
         }
-        if !$droppable && $actions.settle_blocking_expiry() == TxExpiry::Kept {
+        if $droppable {
+            if $actions.params.tx_queue.held_drop.tells() {
+                return Err(SendWireError::HeldConduit);
+            }
+        } else if $actions.settle_blocking_expiry() == TxExpiry::Kept {
             return Err($actions.kept_expiry());
         }
         // Answered as sent and on no wire: lost on the link it was for. A sender told of its drop
@@ -11501,9 +11506,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// States how long, in microseconds, a message that may not be dropped waits for room on this
     /// link, in place of the session's `wait_before_close`: the engine that makes the link calls
     /// it before the handshake starts, for a link whose endpoint states one, and each sender that
-    /// waits apart from the link reads it back ([`Self::stated_send_wait_us`]). A wait made inside
-    /// the link's own send reads the parameters the link was opened with, which that engine
-    /// writes the same wait in.
+    /// waits apart from the link reads it back ([`Self::stated_send_wait_us`]). It bounds a
+    /// droppable message's wait too, which it never lengthens. A wait made inside the link's own
+    /// send reads the parameters the link was opened with, which that engine writes the same wait
+    /// in (`TxQueueConf::state_send_wait`).
     #[cfg(feature = "link-times")]
     pub fn state_send_wait(&self, wait_us: u64) {
         self.with_facts(|facts| facts.handshake.stated_send_wait_us = Some(wait_us));
@@ -12444,8 +12450,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // queue it so, behind the stage lock a blocking push keeps across its wait
         // (`io/zenoh-transport/src/common/pipeline.rs` @ `let mut queue = zlock!(self.stage_in[idx]);`).
         // So it tries the lock, and behind another sender waits for room out of its own deadline
-        // or is dropped at once, as the queue profile says (`HeldDrop`); the pico profile's drop
-        // is told to the sender (`SendWireError::HeldConduit`), as pico's put tells it. A sender
+        // or is dropped at once, as the queue profile says (`HeldDrop`); the pico profile's drop,
+        // here or for want of room, is told to the sender (`SendWireError::HeldConduit`), as pico's
+        // put tells it. A sender
         // under a reservation holds room already and waits for the lock. A build without the heap
         // waits for it whatever the message.
         #[cfg(feature = "alloc")]

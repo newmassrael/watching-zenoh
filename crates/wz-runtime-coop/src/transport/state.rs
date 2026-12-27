@@ -1234,7 +1234,7 @@ impl<T: TransportFaces> TransportState<T> {
             #[cfg(feature = "link-times")]
             {
                 if let Some(wait_us) = send_wait_us {
-                    params.tx_queue.wait_before_close_us = wait_us;
+                    params.tx_queue.state_send_wait(wait_us);
                 }
                 params.tx_queue.no_progress_us = no_progress_us.or(params.tx_queue.no_progress_us);
             }

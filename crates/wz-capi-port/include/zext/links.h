@@ -422,7 +422,8 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * that may not be dropped (a blocking put, a declaration, a query, a reply)
  * waits for room on the link or the group, in place of the session's wait for
  * room, and on a link at most the lease it advertises; 0 for the session's. A
- * message sent on several links waits on each for that link's: one whose wait
+ * message that may be dropped waits no longer than that, and never longer than
+ * it would without it. A message sent on several links waits on each for that link's: one whose wait
  * is spent is settled as the session settles an expired wait, and the message
  * goes on waiting on the rest. A put to a set of nodes, all of them or none,
  * ends at the first. retry_ms is how long the session waits after a first try

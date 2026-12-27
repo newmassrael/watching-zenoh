@@ -11,6 +11,9 @@
 //! stops reading is a stream whose room the world withholds, and a wait for that room spends its
 //! whole bound of the session's clock. A stream link keeps what its stream did not take, so the
 //! frames it owes when a put expires are written once the peer reads again.
+//!
+//! A droppable put that found no room is dropped, whatever the policy of the expiry, and told to
+//! its caller where the queue profile tells a drop (`HeldDrop::tells`).
 
 use wz_capi_port::{
     FanoutError, FilterId, FilterPlane, FilteredPut, KeyHold, SessionApi, SessionDrive, WireKey,
@@ -21,7 +24,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
-use wz_session_core::session_init_params::TxQueueConf;
+use wz_session_core::session_init_params::{HeldDrop, TxQueueConf};
 
 #[cfg(feature = "threads")]
 use std::cell::RefCell;
@@ -37,7 +40,9 @@ const CLOSE_WAIT_US: u64 = 2_000_000;
 /// The `tx-no-progress-deadline` window of the tests that set one, in microseconds: shorter than
 /// the whole wait, so it is the bound that ends the put.
 const NO_PROGRESS_US: u64 = 500_000;
-/// The most blocking puts made into the full link before one is refused: the stream takes the
+/// How long a droppable put waits for room, in microseconds: shorter than a blocking one's.
+const DROP_WAIT_US: u64 = 300_000;
+/// The most puts made into the full link before one is refused: the stream takes the
 /// first's frame or owes it, and a put after it asks for room it does not find.
 const PUT_AT_MOST: usize = 4;
 /// The puts made once the peer reads again.
@@ -60,13 +65,15 @@ fn blocking() -> PublishOptions<'static> {
 }
 
 /// pico's queue profile, as the package library opens its sessions, with
-/// `tx-expiry-keeps-session` on, the whole wait [`CLOSE_WAIT_US`] and the no-progress window
-/// `no_progress_us`. A lane holds one batch, as a link of the arena does whatever its queue says, so
-/// [`PUT_AT_MOST`] puts fill a link with lanes of its own (`link-pipeline`) too.
+/// `tx-expiry-keeps-session` on, the whole wait [`CLOSE_WAIT_US`], a droppable message's
+/// [`DROP_WAIT_US`] and the no-progress window `no_progress_us`. A lane holds one batch, as a link
+/// of the arena does whatever its queue says, so [`PUT_AT_MOST`] puts fill a link with lanes of its
+/// own (`link-pipeline`) too.
 fn keeping(no_progress_us: Option<u64>) -> TxQueueConf {
     TxQueueConf {
         sizes: [1; wz_session_core::qos::Priority::NUM],
         wait_before_close_us: CLOSE_WAIT_US,
+        wait_before_drop_us: DROP_WAIT_US,
         no_progress_us,
         expiry_keeps_session: true,
         ..TxQueueConf::pico_of_snapshot(
@@ -76,8 +83,7 @@ fn keeping(no_progress_us: Option<u64>) -> TxQueueConf {
     }
 }
 
-/// A droppable put on [`BESIDE_KEY`] with no subscriber of the session to reach.
-#[cfg(feature = "threads")]
+/// A droppable put with no subscriber of the session to reach.
 fn droppable() -> PublishOptions<'static> {
     PublishOptions::put()
         .with_locality(Locality::Remote)
@@ -415,6 +421,77 @@ fn a_blocking_put_lost_for_want_of_room_is_told_on_the_link_target() {
             sim.steps_until_closed(&publisher, "the expiry to close the session");
             sim.turns_to_rest();
             assert!(!peer.read_a_close(), "the peer read a Close");
+        }
+    });
+}
+
+/// Droppable puts on a link that takes nothing more: the one whose wait for room is spent is
+/// dropped, the session kept. pico's queue tells its caller, so every put answered as sent is
+/// received; zenoh's answers it as sent, as zenoh answers a congestion drop, and what the program
+/// sees of it is the drop counted (`transport-stats`), as under pico's. Turned red by a drop for
+/// want of room answered as sent under pico's queue, or told under zenoh's, or counted by neither.
+#[test]
+fn a_droppable_put_with_no_room_is_told_by_picos_queue_and_counted_by_every_one() {
+    each_seed(|seed| {
+        for held_drop in [keeping(None).held_drop, HeldDrop::WaitForRoom] {
+            let tells = held_drop.tells();
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let publisher = publisher(
+                &sim,
+                TxQueueConf {
+                    held_drop,
+                    ..keeping(None)
+                },
+            );
+            sim.rest(&publisher);
+            let put = |payload: &[u8]| {
+                publisher
+                    .publish_on_wire_all(KEY, &WireKey::literal(), payload, &droppable())
+                    .map(|_| ())
+            };
+            #[cfg(feature = "transport-stats")]
+            let before = publisher.transport_stats().tx.n_dropped;
+            sim.withhold_room(STAND_IN_AT);
+            let clock = sim.clock();
+            let mut taken = Vec::new();
+            let mut dropped = None;
+            for n in 0..PUT_AT_MOST {
+                let payload = format!("stalled {n}").into_bytes();
+                let started = clock.now_us();
+                let answer = put(&payload);
+                if clock.now_us() - started >= DROP_WAIT_US {
+                    dropped = Some(answer);
+                    break;
+                }
+                answer.expect("a put its link took at once is answered as sent");
+                taken.push(payload);
+            }
+            let told = if tells {
+                Err(FanoutError::HeldConduit)
+            } else {
+                Ok(())
+            };
+            assert_eq!(dropped, Some(told), "the put its wait ran out on: {tells}");
+            #[cfg(feature = "transport-stats")]
+            assert_eq!(
+                publisher.transport_stats().tx.n_dropped - before,
+                1,
+                "one drop, counted: {tells}"
+            );
+            assert!(!SessionDrive::is_closed(&*publisher), "a drop closes none");
+            sim.give_room(STAND_IN_AT);
+            put(b"after").expect("CONTROL: a put on a link with room is sent");
+            taken.push(b"after".to_vec());
+            sim.rest(&publisher);
+            let received: Vec<Vec<u8>> = peer.seen(|seen| {
+                seen.samples
+                    .iter()
+                    .filter(|(key, _)| key == KEY)
+                    .map(|(_, payload)| payload.clone())
+                    .collect()
+            });
+            assert_eq!(received, taken, "all but the drop: {tells}");
         }
     });
 }
@@ -782,11 +859,22 @@ fn publisher_stating(
 /// [`PUT_AT_MOST`]: the refusal, how long that put took on the world's clock, and its payload.
 #[cfg(feature = "link-times")]
 fn refused_put(sim: &Sim, publisher: &EngineHold<IpEngine>) -> (FanoutError, u64, Vec<u8>) {
+    refused_put_of(sim, publisher, &blocking())
+}
+
+/// [`refused_put`] of puts made with `options`.
+#[cfg(feature = "link-times")]
+fn refused_put_of(
+    sim: &Sim,
+    publisher: &EngineHold<IpEngine>,
+    options: &PublishOptions<'static>,
+) -> (FanoutError, u64, Vec<u8>) {
     let clock = sim.clock();
     for n in 0..PUT_AT_MOST {
         let payload = format!("stalled {n}").into_bytes();
         let started = clock.now_us();
-        if let Err(refusal) = Put::Options.put(publisher, &payload) {
+        let sent = publisher.publish_on_wire_all(KEY, &WireKey::literal(), &payload, options);
+        if let Err(refusal) = sent {
             return (refusal, clock.now_us() - started, payload);
         }
     }
@@ -821,6 +909,35 @@ fn a_links_own_wait_for_room_ends_its_blocking_put() {
                 !SessionDrive::is_closed(&*publisher),
                 "the policy closed the session"
             );
+        }
+    });
+}
+
+/// The wait a link's statement names bounds its droppable put's: a link that states a shorter one
+/// than the queue's `wait_before_drop` has its put dropped and told by then, and one that states a
+/// longer one has it dropped no later than one that states none. Turned red by a droppable put's
+/// wait that reads the session's queue alone, or one the link's statement lengthens.
+#[cfg(feature = "link-times")]
+#[test]
+fn a_links_own_wait_for_room_bounds_its_droppable_put() {
+    each_seed(|seed| {
+        for (stated, least_us, most_us) in [
+            (Some(SHORT_WAIT_MS), SHORT_WAIT_MS * 1_000, DROP_WAIT_US),
+            (Some(LONG_WAIT_MS), DROP_WAIT_US, CLOSE_WAIT_US),
+            (None, DROP_WAIT_US, CLOSE_WAIT_US),
+        ] {
+            let sim = Sim::new(seed);
+            let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let publisher = publisher_stating(&sim, &[(STAND_IN_AT, stated)]);
+            sim.rest(&publisher);
+            sim.withhold_room(STAND_IN_AT);
+            let (refusal, took_us, _) = refused_put_of(&sim, &publisher, &droppable());
+            assert_eq!(refusal, FanoutError::HeldConduit, "{stated:?}");
+            assert!(
+                (least_us..most_us).contains(&took_us),
+                "a link stated {stated:?} dropped its put after {took_us} us"
+            );
+            assert!(!SessionDrive::is_closed(&*publisher), "a drop closes none");
         }
     });
 }

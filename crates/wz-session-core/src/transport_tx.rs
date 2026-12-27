@@ -2967,7 +2967,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             #[cfg(not(all(feature = "alloc", feature = "tx-held-wait")))]
             let _ = held_drop;
             #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
-            if held_drop == crate::session_init_params::HeldDrop::WaitForRoom {
+            if held_drop.waits() {
                 let room =
                     self.room_within(class.reliability(), on.priority, false, deadline.made());
                 match room {

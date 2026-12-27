@@ -6569,7 +6569,11 @@ mod cut {
                 .with_locality(Locality::Remote)
                 .with_congestion_control(CongestionControl::Drop),
         );
-        assert_eq!(sent, Ok(0), "a dropped put succeeds, as zenoh's does");
+        assert_eq!(
+            sent,
+            Err(FanoutError::HeldConduit),
+            "pico's queue tells of a drop"
+        );
         assert_eq!(
             first.engine.group_congestion_drops(),
             crate::tests::group_congested::counted(1),

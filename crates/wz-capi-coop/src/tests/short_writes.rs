@@ -304,15 +304,19 @@ fn put_through_a_cut(
     for n in 0..FILL_AT_MOST {
         let payload = payload(2, n, PAYLOAD);
         let started = clock.now_us();
-        publisher
-            .publish_on_wire_all(
-                KEY,
-                &WireKey::literal(),
-                &payload,
-                &put(CongestionControl::Drop),
-            )
-            .expect("a droppable put succeeds whether it is written or dropped");
+        let answer = publisher.publish_on_wire_all(
+            KEY,
+            &WireKey::literal(),
+            &payload,
+            &put(CongestionControl::Drop),
+        );
         let took_us = clock.now_us() - started;
+        assert_eq!(
+            answer.is_ok(),
+            took_us == 0,
+            "a droppable put is answered as sent where the link took it, and told its drop once \
+             its wait is spent: {answer:?} after {took_us} us"
+        );
         droppable.push((payload, took_us));
         if took_us > 0 {
             break;
