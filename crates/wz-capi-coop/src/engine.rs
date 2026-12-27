@@ -20761,11 +20761,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// call runs begins none, so two calls of one never overlap: the verdict owed since is
     /// left to that call, whose end has its caller walk again. A listener undeclared since its verdict changed is handed
     /// nothing.
-    #[inline(never)]
+    #[inline(always)]
     fn tell_matching(&self, owed: bool) {
-        if !owed {
-            return;
+        if owed {
+            self.tell_owed_matching();
         }
+    }
+
+    /// [`Self::tell_matching`] of a listener owed its verdict.
+    #[cold]
+    #[inline(never)]
+    fn tell_owed_matching(&self) {
         let Some(held) = self.live() else {
             return;
         };
