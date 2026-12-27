@@ -80,7 +80,9 @@ use crate::link_properties::pico_link_properties;
 use crate::prelude::{String, ToOwned};
 use crate::query::PlainQueryable;
 use crate::result::{ZResult, Z_OK};
-use crate::session::{engine_held, session_of, z_loaned_session_t, PicoSessionHandle};
+#[cfg(feature = "resource-snapshot")]
+use crate::session::PicoSessionHandle;
+use crate::session::{engine_held, session_of, z_loaned_session_t};
 use crate::write_filter::PicoSession;
 use crate::zid::zid_hex;
 
@@ -1150,9 +1152,12 @@ mod tests {
     /// Turned red by a door that answers a loan of no session as a null pointer.
     #[test]
     fn a_null_session_and_a_loan_of_none_are_refused_apart_by_both_doors() {
-        let mut empty = crate::session::z_owned_session_t::null_value();
-        // SAFETY: a null pointer and a loan holding no session are what the doors refuse.
+        let mut empty = core::mem::MaybeUninit::<crate::session::z_owned_session_t>::uninit();
+        // SAFETY: the empty session is written before it is read; a null pointer and a loan holding
+        // no session are what the doors refuse.
         unsafe {
+            crate::session::z_internal_session_null(empty.as_mut_ptr());
+            let mut empty = empty.assume_init();
             assert_eq!(zp_start_admin_space(std::ptr::null_mut()), Z_ERR_NULL);
             assert_eq!(zp_stop_admin_space(std::ptr::null_mut()), Z_ERR_NULL);
             let loaned = crate::session::z_session_loan_mut(&mut empty);
