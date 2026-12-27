@@ -8695,12 +8695,11 @@ impl<
         })
     }
 
-    /// Purge every node in `removed` from BOTH interest tables OF `tier` — the
-    /// per-tier mirror of `purge_detached_interest`, called on a link-down (the
-    /// `remove_link` detached set) and on an ingest that detached nodes. A gone
-    /// node's interest must not keep a route gate spuriously armed. The subs
-    /// tables are populated by 1b and the qabls tables by 1c; the purge covers
-    /// BOTH so neither slice re-touches `deregister` / `forward`.
+    /// Purge every node in `removed` from the interest tables OF `tier`, called on a
+    /// link-down (the `remove_link` detached set) and on an ingest that detached nodes.
+    /// A gone node's interest must not keep a route gate spuriously armed, and what it
+    /// declared is withdrawn as its undeclaration would withdraw it
+    /// ([`withdraw_held`](Self::withdraw_held)).
     ///
     /// This is the SHARED CHOKE POINT for a native removal — its two callers are
     /// `deregister` (a local face-down) AND the `forward` Oam-ingest detach (a
@@ -8723,111 +8722,81 @@ impl<
         let Some(hat) = self.mesh_hat(tier) else {
             return;
         };
-        // Every plane diffs its fold against the state BEFORE the removal
-        // (R2876, see `Snapshot`), so the departed natives' keyexprs are read
-        // and snapshotted first, while they still count; the borrows drop
-        // before the propagate, which re-reads the tables.
-        let keys = &self.tables.keys;
-        let sub_snapshots: Vec<Snapshot<SubPlane>> = hat
-            .subs
-            .on(keys)
-            .keys_held_by(removed)
-            .iter()
-            .map(|keyexpr| self.snapshot(self.tables.keys.hashed(keyexpr)))
-            .collect();
-        let qabl_snapshots: Vec<Snapshot<QablPlane>> = hat
-            .qabls
-            .on(keys)
-            .keys_held_by(removed)
-            .iter()
-            .map(|keyexpr| self.snapshot(self.tables.keys.hashed(keyexpr)))
-            .collect();
-        self.moving_queryables(|this| {
-            let (hat, keys) = this.tables.mesh_rows_mut(tier);
-            for zid in removed {
-                hat.subs_mut().remove_peer_keys(keys, zid);
-                hat.qabls_mut().remove_peer_keys(keys, zid);
-            }
-        });
-        // §5.21 routing-token-tables — drain the departed natives' token entries,
-        // then (slice-2) withdraw self's CROSS-TIER advertisement where the
-        // removal emptied the fold — the token twin of the subs/qabls
-        // snapshots above. tier is a mesh region here (a leaf returned early),
-        // so `tokens_table` is `Some`. The snapshots are read before the scoped
-        // `borrow_mut` and the propagate runs AFTER it drops: the fold re-reads
-        // the same table, so propagating under the live borrow_mut would
-        // RefCell-panic.
+        let gone = hat.subs.on(&self.tables.keys).keys_held_by(removed);
+        let held = self.snapshots::<SubPlane>(gone.into_iter().map(|key| &**key));
+        self.withdraw_held(
+            held,
+            |this| {
+                let (hat, keys) = this.tables.mesh_rows_mut(tier);
+                for zid in removed {
+                    hat.subs_mut().remove_peer_keys(keys, zid);
+                }
+            },
+            Self::undeclare_push_subs,
+        );
+        let Some(hat) = self.mesh_hat(tier) else {
+            return;
+        };
+        let gone = hat.qabls.on(&self.tables.keys).keys_held_by(removed);
+        let held = self.snapshots::<QablPlane>(gone.into_iter().map(|key| &**key));
+        self.withdraw_held(
+            held,
+            |this| {
+                this.moving_queryables(|this| {
+                    let (hat, keys) = this.tables.mesh_rows_mut(tier);
+                    for zid in removed {
+                        hat.qabls_mut().remove_peer_keys(keys, zid);
+                    }
+                });
+            },
+            Self::undeclare_push_qabls,
+        );
         #[cfg(feature = "routing-token-tables")]
         if let Some(tokens) = self.tokens_table(tier) {
-            let token_snapshots: Vec<Snapshot<TokenPlane>> = tokens
-                .on(&self.tables.keys)
-                .keys_held_by(removed)
-                .iter()
-                .map(|keyexpr| self.snapshot(self.tables.keys.hashed(keyexpr)))
-                .collect();
-            {
-                let (hat, keys) = self.tables.mesh_rows_mut(tier);
-                let tokens = hat.tokens_mut();
-                for zid in removed {
-                    tokens.remove_peer_keys(keys, zid);
-                }
-            }
-            for snapshot in token_snapshots {
-                let keyexpr = snapshot.keyexpr.clone();
-                self.repropagate(snapshot);
-                // slice-5: the ungraceful node-detach twin of the graceful withdraw's
-                // notify (the token half of zenoh token_remove_node's
-                // propagate_forget_simple_token, the R311y152 detach-push for tokens).
-                self.undeclare_push_token(&keyexpr);
-            }
+            let gone = tokens.on(&self.tables.keys).keys_held_by(removed);
+            let held = self.snapshots::<TokenPlane>(gone.into_iter().map(|key| &**key));
+            self.withdraw_held(
+                held,
+                |this| {
+                    let (hat, keys) = this.tables.mesh_rows_mut(tier);
+                    for zid in removed {
+                        hat.tokens_mut().remove_peer_keys(keys, zid);
+                    }
+                },
+                Self::undeclare_push_token,
+            );
         }
-        // R311y152 — the UNGRACEFUL detach now fires the undeclare-push too (this
-        // was the "benign NAMED deferral" the R311y151 residual left OFF here): a
-        // native departing via face-down / link-down / topology-detach un-backs a
-        // co-attached CLIENT publisher's/querier's pushed reply ke exactly as a
-        // graceful UndeclareSubscriber/Queryable does, so the SAME
-        // undeclare_push_subs/qabls seam re-arms its pico write-filter here — zenoh's
-        // node-removal forget-to-simple-face `propagate_forget_simple_subscription`,
-        // reached on a node drop (router hat via `unregister_router_subscription`,
-        // `zenoh/src/net/routing/hat/router/pubsub.rs` @ `fn unregister_subscriber`;
-        // the peer hat via its own twin,
-        // `zenoh/src/net/routing/hat/peer/pubsub.rs` @ `fn unregister_subscriber`),
-        // and the queryable twin beside it.
-        // The two per-keyexpr retraction actions are co-located: the cross-tier mesh
-        // WITHDRAW (opposite-mesh wire advertisement) and the client undeclare-push
-        // (client-face pushed declarations) are DISJOINT and order-free. still_backed
-        // (any_sub/qabl_matches) is the post-removal GLOBAL existence fold, so a reply
-        // ke a surviving tier / client still backs is NOT undeclared. The undeclare
-        // fires INSIDE this choke point because BOTH router callers hold NO
-        // `self.tables.faces` borrow (deregister's let-else; the Oam-ingest arm of `forward`);
-        // the peer twin defers it PAST its if-let, which does hold that borrow.
-        //
-        // Cross-tier qabl withdraw (A2b): a partial removal that leaves a contributor
-        // DOWNGRADES via a re-declared DeclareQueryable; a full removal floods an
-        // explicit UndeclareQueryable retraction (expressible via the ext_wire_expr
-        // codec).
-        //
-        // Case (c) — the qabl completeness-DOWNGRADE on a PARTIAL withdrawal toward the
-        // CLIENT querier (a native leaves but the reply ke stays backed at a now-lower
-        // folded completeness) — is CLOSED (R311y153): undeclare_push_qabls fires BOTH
-        // the full-undeclare AND the value-aware downgrade re-push here, matching zenoh's
-        // ROUTER hat register_router_queryable-via-local_router_qabl_info re-declare on
-        // partial node-removal (`zenoh/src/net/routing/hat/router/queries.rs`
-        // @ `fn unregister_queryable`). See undeclare_push_qabls.
-        // Pre-existing + benign (named, not introduced here): any_sub/qabl_matches fold
-        // with NO destination-face exclusion (vs zenoh loop-2's remote_*_subs(&m, &face)),
-        // so a client that both publishes AND subscribes a ke keeps its OWN filter OFF
-        // after the other backer detaches (over-deliver, never a spurious undeclare) — a
-        // property of the reused graceful seam.
-        for snapshot in sub_snapshots {
+    }
+
+    /// The [`Snapshot`] of each of `keyexprs`, before a change that takes several away.
+    fn snapshots<'k, P: DeclPlane>(
+        &self,
+        keyexprs: impl IntoIterator<Item = &'k str>,
+    ) -> Vec<Snapshot<P>> {
+        keyexprs
+            .into_iter()
+            .map(|keyexpr| self.snapshot(self.tables.keys.hashed(keyexpr)))
+            .collect()
+    }
+
+    /// Take what a face or some nodes that left declared on one plane out of the tables with
+    /// `remove`, and tell of each key of it, read before (`held`,
+    /// [`snapshots`](Self::snapshots)), what an undeclaration of it would: the regions whose fold
+    /// it moved ([`repropagate`](Self::repropagate)), and, through `untell`, the faces told of it for
+    /// an interest of theirs that nothing backs any more, or of a queryable that is worth less.
+    fn withdraw_held<P: DeclPlane>(
+        &mut self,
+        held: Vec<Snapshot<P>>,
+        remove: impl FnOnce(&mut Self),
+        untell: fn(&mut Self, &str),
+    ) where
+        T: std::ops::DerefMut,
+    {
+        remove(self);
+        for snapshot in held {
             let keyexpr = snapshot.keyexpr.clone();
             self.repropagate(snapshot);
-            self.undeclare_push_subs(&keyexpr);
-        }
-        for snapshot in qabl_snapshots {
-            let keyexpr = snapshot.keyexpr.clone();
-            self.repropagate(snapshot);
-            self.undeclare_push_qabls(&keyexpr);
+            untell(self, &keyexpr);
         }
     }
 
@@ -17187,11 +17156,8 @@ impl<
         // this face as their OUT face (C5b) — mirrors the sibling forwarder's
         // `pending.remove_face`-first deregister; entries on OTHER faces that point
         // back to this one as their inbound target self-heal at send / timeout. (b)
-        // this face's hosted client queryables (C5b) — and, since A3 advertises a
-        // client queryable cross-tier, recompute self's advertisement per departed
-        // keyexpr via the withdraw seam (a DOWNGRADE if another contributor remains;
-        // a full `UndeclareQueryable` retraction if none — now expressible via the
-        // ext_wire_expr codec), mirroring the client sub withdraw.
+        // what it asked for and what it declared, each key of which is withdrawn or worth
+        // less as an undeclaration of it would make it (`withdraw_held`).
         //
         // A fan whose LAST answering branch died with this face is DRAINED: its
         // querier is owed the closing ResponseFinal NOW (zenoh
@@ -17232,119 +17198,61 @@ impl<
             .get(&id)
             .map(|state| state.runtime.tier)
             .filter(|region| self.broker_hat(*region).is_some());
-        // R2875/R2876 — snapshot the departing face's keyexprs on each plane
-        // while they still count, then propagate what the removal moved. A
-        // Client face is skipped by the peer/router fan-out (its tier), so
-        // flooding before its `faces` entry is dropped is harmless.
-        let qabl_snapshots: Vec<Snapshot<QablPlane>> = owner_region
-            .map(|region| {
-                face_keyexprs(
-                    self.tables.owner_broker(region).qabls.on(&self.tables.keys),
-                    id,
-                )
-                .into_iter()
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
-            .iter()
-            .map(|keyexpr| self.snapshot(self.tables.keys.hashed(keyexpr)))
-            .collect();
-        if let Some(region) = owner_region {
-            self.moving_queryables(|this| {
-                let (hat, keys) = this.tables.owner_broker_mut(region);
-                hat.qabls_mut().remove_face(keys, id);
-            });
-        }
-        for snapshot in qabl_snapshots {
-            self.repropagate(snapshot);
-        }
-        let sub_snapshots: Vec<Snapshot<SubPlane>> = owner_region
-            .map(|region| {
-                face_keyexprs(
-                    self.tables.owner_broker(region).subs.on(&self.tables.keys),
-                    id,
-                )
-                .into_iter()
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
-            .iter()
-            .map(|keyexpr| self.snapshot(self.tables.keys.hashed(keyexpr)))
-            .collect();
-        if let Some(region) = owner_region {
-            let (hat, keys) = self.tables.owner_broker_mut(region);
-            hat.subs_mut().remove_face(keys, id);
-        }
-        for snapshot in sub_snapshots {
-            self.repropagate(snapshot);
-        }
-        // §5.21 routing-token-tables (slice-3) — purge the FaceId-keyed CLIENT
-        // liveliness-token store too, withdrawing self's cross-tier advertisement
-        // for any keyexpr this was the LAST client of (the token twin of the
-        // client_subs purge above; the single client-token purge site — a Client
-        // face is link==None so it never reaches the Oam-detach graph teardown).
-        // The keyexprs are deduped (a face may hold one keyexpr under several
-        // decl ids) so each is snapshotted once, before the removal. They are
-        // HOISTED so the slice-5 reader-notify can run AFTER
-        // `future_tokens.purge_face` below (which removes the departed face, so
-        // it is not self-notified).
-        #[cfg(feature = "routing-token-tables")]
-        let departed_token_keys: Vec<String> = {
-            let keyexprs: HashSet<String> = owner_region
-                .map(|region| {
-                    face_keyexprs(
-                        self.tables
-                            .owner_broker(region)
-                            .tokens
-                            .on(&self.tables.keys),
-                        id,
-                    )
-                    .into_iter()
-                    .map(str::to_string)
-                    .collect()
-                })
-                .unwrap_or_default();
-            let snapshots: Vec<Snapshot<TokenPlane>> = keyexprs
-                .iter()
-                .map(|keyexpr| self.snapshot(self.tables.keys.hashed(keyexpr)))
-                .collect();
-            if let Some(region) = owner_region {
-                let (hat, keys) = self.tables.owner_broker_mut(region);
-                hat.tokens_mut().remove_face(keys, id);
-            }
-            for snapshot in snapshots {
-                self.repropagate(snapshot);
-            }
-            keyexprs.into_iter().collect()
-        };
-        // Purge this face's FUTURE-mode interest + pushed-declaration state
-        // (OBLIGATION 1, alongside client_subs/client_qabls): a client face is
-        // `link == None` so it never reaches the graph teardown below. The DEPARTED
-        // face owes itself no undeclare (pico clears its own write-filter targets on
-        // the transport drop, filtering.c CONNECTION_DROPPED); the SURVIVING readers of
-        // this face's tokens ARE owed one — the slice-5 loop below (subs leave this a
-        // benign over-deliver gap; a liveliness token's stale-live is not benign, so
-        // tokens close it — zenoh close_face retracts on face-down for BOTH planes,
-        // mod.rs:498/541).
+        // What the face asked for goes before what it declared, so nothing of its going is told to
+        // the face itself.
         let (store, keys) = self.tables.future_subs_mut();
         store.purge_face(keys, id);
         let (store, keys) = self.tables.future_qabls_mut();
         store.purge_face(keys, id);
-        // §5.21 routing-token-tables (slice-4): the token FUTURE store is client leaf
-        // state too — purge it alongside future_subs/future_qabls (OBLIGATION 1).
         #[cfg(feature = "routing-token-tables")]
         {
             let (store, keys) = self.tables.future_tokens_mut();
             store.purge_face(keys, id);
         }
-        // §5.21 slice-5: NOW notify the surviving future-push readers (future_tokens no
-        // longer holds the departed face). Runs before the `link == None` early-return
-        // so a Client face is covered.
-        #[cfg(feature = "routing-token-tables")]
-        for keyexpr in departed_token_keys {
-            self.undeclare_push_token(&keyexpr);
+        // Each plane's declarations of the face go as an undeclaration of each would take them, as
+        // the pin's face takes them on its close (`zenoh/src/net/routing/dispatcher/face.rs` @
+        // `hat.unpropagate_subscriber(ctx.reborrow(), res.clone());`). A client face is
+        // `link == None` and never reaches the graph teardown below, so they go here.
+        if let Some(region) = owner_region {
+            let subs = self.tables.owner_broker(region).subs.on(&self.tables.keys);
+            let held = self.snapshots::<SubPlane>(face_keyexprs(subs, id));
+            self.withdraw_held(
+                held,
+                |this| {
+                    let (hat, keys) = this.tables.owner_broker_mut(region);
+                    hat.subs_mut().remove_face(keys, id);
+                },
+                Self::undeclare_push_subs,
+            );
+            let qabls = self.tables.owner_broker(region).qabls.on(&self.tables.keys);
+            let held = self.snapshots::<QablPlane>(face_keyexprs(qabls, id));
+            self.withdraw_held(
+                held,
+                |this| {
+                    this.moving_queryables(|this| {
+                        let (hat, keys) = this.tables.owner_broker_mut(region);
+                        hat.qabls_mut().remove_face(keys, id);
+                    });
+                },
+                Self::undeclare_push_qabls,
+            );
+            #[cfg(feature = "routing-token-tables")]
+            {
+                let tokens = self
+                    .tables
+                    .owner_broker(region)
+                    .tokens
+                    .on(&self.tables.keys);
+                let held = self.snapshots::<TokenPlane>(face_keyexprs(tokens, id));
+                self.withdraw_held(
+                    held,
+                    |this| {
+                        let (hat, keys) = this.tables.owner_broker_mut(region);
+                        hat.tokens_mut().remove_face(keys, id);
+                    },
+                    Self::undeclare_push_token,
+                );
+            }
         }
         let Some((left, facts)) = self.tables.faces.remove(&id) else {
             return (false, None);
@@ -27756,6 +27664,102 @@ mod tests {
         );
     }
 
+    /// Whether the one declaration `frame` carries declares, and the id of the subscriber or the
+    /// queryable it is of.
+    fn declared_or_gone(frame: &[u8]) -> (bool, u64) {
+        match forwarded_declare(frame).body {
+            DeclareOwnedVariant::CodecZenohDeclSubscriber(d) => (true, d.id),
+            DeclareOwnedVariant::CodecZenohDeclQueryable(d) => (true, d.id),
+            DeclareOwnedVariant::CodecZenohUndeclSubscriber(u) => (false, u.id),
+            DeclareOwnedVariant::CodecZenohUndeclQueryable(u) => (false, u.id),
+            _ => panic!("expected a subscriber or a queryable, or the end of one"),
+        }
+    }
+
+    /// A client that asked for the declarations to come is told the end of a subscriber and of a
+    /// queryable as the face that declared it goes, by the id it was told each by, and not while
+    /// another face declares the key too. The face that goes asked the same, and is told nothing.
+    /// Turned red by a plane whose declarations go with the face untold
+    /// (`OnTables::withdraw_held` without its `untell`), or by a face whose own interests are
+    /// purged after them.
+    #[test]
+    fn a_face_that_goes_ends_what_those_who_asked_were_told_of_it() {
+        for queryables in [false, true] {
+            let fwd = RouterForwarder::new(zid(0x01));
+            let (goes, sink_goes) = face(zid(0xAA), WIRE_CLIENT);
+            let (asks, sink) = face(zid(0xBB), WIRE_CLIENT);
+            let (stays, _stays) = face(zid(0xCC), WIRE_CLIENT);
+            for (id, face) in [(0, &goes), (1, &asks), (2, &stays)] {
+                fwd.register(FaceId(id), face);
+            }
+            for id in [0, 1] {
+                let ask =
+                    interest_with_mode(7, "demo/**", true, true, !queryables, queryables, false);
+                forward_one(&fwd, FaceId(id), ask);
+            }
+            let declares = |face, id, keyexpr| {
+                let declare = match queryables {
+                    false => declare_sub_id(id, keyexpr),
+                    true => declare_qabl_id(id, keyexpr, true),
+                };
+                forward_one(&fwd, FaceId(face), declare);
+            };
+            sink.reset();
+            declares(0, 3, "demo/alone");
+            declares(0, 4, "demo/shared");
+            declares(2, 5, "demo/shared");
+            let sent = || -> Vec<_> {
+                let frames = 0..sink.frame_count();
+                frames
+                    .map(|at| declared_or_gone(&sink.frame_bytes(at)))
+                    .collect()
+            };
+            let told = sent();
+            let [(true, alone), (true, shared)] = told[..] else {
+                panic!("queryables {queryables}: each key is told once, not {told:?}");
+            };
+            sink.reset();
+            sink_goes.reset();
+            fwd.deregister(FaceId(0));
+            assert_eq!(sent(), [(false, alone)], "queryables {queryables}");
+            assert_eq!(sink_goes.frame_count(), 0, "queryables {queryables}");
+            sink.reset();
+            fwd.deregister(FaceId(2));
+            assert_eq!(sent(), [(false, shared)], "queryables {queryables}");
+        }
+    }
+
+    /// A queryable that goes with its face while another face's stands on the key is told again as
+    /// what is left of it, under the id it was told by. Turned red by a face whose queryables go
+    /// with no look at what is left (`OnTables::undeclare_push_qabls`).
+    #[test]
+    fn a_complete_queryable_that_goes_with_its_face_leaves_what_the_other_is_worth() {
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (goes, _goes) = face(zid(0xAA), WIRE_CLIENT);
+        let (asks, sink) = face(zid(0xBB), WIRE_CLIENT);
+        let (stays, _stays) = face(zid(0xCC), WIRE_CLIENT);
+        for (id, face) in [(0, &goes), (1, &asks), (2, &stays)] {
+            fwd.register(FaceId(id), face);
+        }
+        let ask = interest_with_mode(7, "demo/**", true, true, false, true, false);
+        forward_one(&fwd, FaceId(1), ask);
+        let told = || match forwarded_declare(&sink.frame_bytes(sink.frame_count() - 1)).body {
+            DeclareOwnedVariant::CodecZenohDeclQueryable(d) => {
+                let extensions = wz_session_core::held_list::HeldList::entries(&d.extensions);
+                (d.id, read_queryable_info(extensions).complete)
+            }
+            _ => panic!("expected a DeclareQueryable"),
+        };
+        forward_one(&fwd, FaceId(0), declare_qabl_id(3, "demo/q", true));
+        forward_one(&fwd, FaceId(2), declare_qabl_id(4, "demo/q", false));
+        let (id, complete) = told();
+        assert!(complete, "CONTROL: one of the two is complete");
+        sink.reset();
+        fwd.deregister(FaceId(0));
+        assert_eq!(sink.frame_count(), 1);
+        assert_eq!(told(), (id, false));
+    }
+
     #[test]
     fn interest_with_no_matching_sub_replies_only_a_final() {
         // A CURRENT interest whose keyexpr no sub matches: wz still terminates it
@@ -31748,10 +31752,9 @@ mod tests {
     #[cfg(feature = "routing-token-tables")]
     #[test]
     fn client_face_down_undeclares_its_token_to_a_pushed_reader() {
-        // slice-5 the LIVELINESS 4th site (subs do NOT do this; a token's stale-live is
-        // not benign): client A's token pushed to reader B; A's client FACE going down
-        // retracts A's token to B (zenoh close_face -> undeclare_simple_token ->
-        // propagate_forget). Load-bearing for liveliness correctness.
+        // slice-5 the LIVELINESS 4th site: client A's token pushed to reader B; A's client
+        // FACE going down retracts A's token to B (zenoh close_face -> undeclare_simple_token
+        // -> propagate_forget). Load-bearing for liveliness correctness.
         let fwd = RouterForwarder::new(zid(0x01));
         let (a, _sa) = face(zid(0xAA), WIRE_CLIENT); // token holder (faces down)
         let (b, sink_b) = face(zid(0xBB), WIRE_CLIENT); // reader
