@@ -5062,7 +5062,7 @@ impl<
 
     /// Whether the walk of a take that left a record in `unit` ([`TakeEnd::Record`]), handed since, is
     /// over with it, as its next take would find: `Ok` with whether the link holds input the next walk
-    /// reads with no wait ([`Self::over`]), and `Err` with what the walk that goes on takes, the rest of
+    /// reads with no wait, its own end among it ([`Self::over`]), and `Err` with what the walk that goes on takes, the rest of
     /// the unit or the next one, which the link was asked for as a take asks it.
     pub fn ends_with(&mut self, unit: HeldUnit) -> Result<bool, TakeRest> {
         let more = self.session.ends_with(&mut self.transport, unit)?;
@@ -8490,6 +8490,29 @@ mod wake_budget_tests {
                 assert!(matches!(record.ends_with(second), Ok(false)));
                 assert_eq!(link.left.get(), 0);
                 assert_eq!(link.asked.get(), 0, "told as a unit was let go of");
+            });
+        }
+
+        /// A link that gives no unit behind a handed record's own and says its session reads on, as one
+        /// that ended there says, ends the walk with a next one that waits for nothing. Turned red by
+        /// an end that says the link holds none (`LinkSession::ends_with`), whose session would hear
+        /// of its link's end at the next input alone.
+        #[test]
+        fn a_link_with_no_unit_behind_a_handed_record_has_its_session_read_on() {
+            let link = Whole::of(2);
+            over(&link, |SessionPump { record, peer, .. }| {
+                let mut sink = Asked {
+                    on: true,
+                    asks: Cell::new(0),
+                };
+                let mut rest = TakeRest::default();
+                let took = record.take_input_now(peer, START_US / 1_000, &mut rest, &mut sink);
+                assert_eq!(took, TakeEnd::Unit);
+                let (Some(unit), false) = rest.unit() else {
+                    panic!("CONTROL: the unit is the walk's still");
+                };
+                link.shut.set(true);
+                assert!(matches!(record.ends_with(unit), Ok(true)));
             });
         }
 

@@ -600,7 +600,7 @@ fn taken_of_three_queries(seed: u64) -> usize {
 /// queries in datagrams of their own, each handed in one of its own. Turned red by a take that
 /// gives its unit back to the link at a query (`LinkSession::take_input_now`), whose link hands it
 /// again for each. A walk is over with the frame's last query alone, and with none before it: turned
-/// red by one said to be over in a unit read short of its end (`LinkSession::stops_short`), and by one
+/// red by one said to be over in a unit read short of its end (`LinkSession::ends_with`), and by one
 /// made again to find its link holds nothing (`Session::hand_left`).
 #[cfg(all(feature = "push", feature = "queryable"))]
 #[test]
