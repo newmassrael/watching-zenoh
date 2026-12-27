@@ -59,6 +59,10 @@
 //! again where they were and none took it, as the cfg `wz_puts_let_go` reads it: every form whose
 //! put may pass its faces more than once. Where it writes each face once, under the send lock, the
 //! write that finds no link says what the put comes to, as the cfg `wz_lane_finds_lost` reads it.
+//! Where it passes a face again, after a wait for the face's room or the pause of its retry, the
+//! wait says so of the links it lost, as the cfg `wz_waits_find_lost` reads it. A form that
+//! answers a write no link took off the session's policy with no take of its lock keeps that
+//! answer beside the lock, as the cfg `wz_answers_unsent` reads it.
 //! A hold of every face's send place kept across the program's calls (`transmit-hold`) is built,
 //! as the cfg `wz_transmit_hold` reads it, where those places are locks a read task beside the
 //! program's calls waits on: a `threads` build with the face's locks.
@@ -162,8 +166,9 @@ const VALUE_LOCKS: &str = "WZ_COOP_VALUE_LOCKS";
 /// The form the bytes of a group's holders are written down in, whole: `std,group-host,connectivity`
 /// and what they turn on. Any feature beside them may size a holder anew, so a build of one more
 /// is another form (`wz_group_bytes`, `src/tests/arena.rs`).
-const GROUP_BYTES_FORM: [&str; 6] = [
+const GROUP_BYTES_FORM: [&str; 7] = [
     "CARGO_FEATURE_CONNECTIVITY",
+    "CARGO_FEATURE_DECLARE",
     "CARGO_FEATURE_ENGINE_ROWS",
     "CARGO_FEATURE_GROUP",
     "CARGO_FEATURE_GROUP_HOST",
@@ -269,6 +274,8 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_in_place)");
     println!("cargo:rustc-check-cfg=cfg(wz_puts_let_go)");
     println!("cargo:rustc-check-cfg=cfg(wz_lane_finds_lost)");
+    println!("cargo:rustc-check-cfg=cfg(wz_waits_find_lost)");
+    println!("cargo:rustc-check-cfg=cfg(wz_answers_unsent)");
     println!("cargo:rustc-check-cfg=cfg(wz_reads_out_beside)");
     println!("cargo:rustc-check-cfg=cfg(wz_runtime_link_owes)");
     println!("cargo:rustc-check-cfg=cfg(wz_links_wait)");
@@ -693,8 +700,25 @@ fn main() {
     // A flush or a stop of a client waits after its step for what its link still owes its stack
     // (`Session::written_or_wait`), where a link of the runtime may be left owing
     // (`wz_runtime_link_owes`). Where each write ends in its call, the step answers it.
-    if (send_waits || one_link || in_place || owes_answers) && stated(LINK_OWES) == Some(true) {
+    let window_waits =
+        (send_waits || one_link || in_place || owes_answers) && stated(LINK_OWES) == Some(true);
+    if window_waits {
         println!("cargo:rustc-cfg=wz_window_waits");
+    }
+    // A put that passes a face again, after a wait for its room or a retry's pause, may find the
+    // link it waited on gone, and is then the send that link failed.
+    let waits_find_lost =
+        pushes && !one_link && (send_waits || (send_legs && !dial_alone && many_legs));
+    if waits_find_lost {
+        println!("cargo:rustc-cfg=wz_waits_find_lost");
+    }
+    // What the session's policy answers of a write no link took is read with no take of its lock.
+    if window_waits
+        || waits_find_lost
+        || (pushes && send_lock && !many_legs)
+        || (pushes && set("CARGO_FEATURE_LOCAL_SUBSCRIBER"))
+    {
+        println!("cargo:rustc-cfg=wz_answers_unsent");
     }
     // A droppable publish that finds the session, or its face's place, held by another send asks
     // the faces for room (`tx-held-wait`): not where one thread runs the one link, whose send no

@@ -20949,7 +20949,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Ok(Some(held)) => held,
                 // The leg answers for a put whose link was lost as it waited: the pass that found it
                 // no room had decided it.
-                Ok(None) if !first_pass => return send(FaceTx { wire: None }),
+                Ok(None) if !first_pass => {
+                    let sent = send(FaceTx { wire: None });
+                    self.lost_in_wait(&wait);
+                    return sent;
+                }
                 Ok(None) => return Ok(0),
                 Err(told) => return dropped.take().map_or(Ok(0), |dropped| dropped(told)),
             };
@@ -20960,7 +20964,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(0);
         let made = pass(false, None, &mut no_room);
-        self.until_room(
+        let sent = self.until_room(
             0,
             wait,
             (made, no_room),
@@ -20969,7 +20973,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.count_unsent_drop();
                 Err(why)
             },
-        )
+        );
+        // A put its lost link did not take is the failed send it is, whatever the leg answered.
+        if sent.is_ok() && wait.lost() {
+            Err(FanoutError::LinkLost)
+        } else {
+            sent
+        }
     }
 
     /// `put` on the dial role's face, the one face of a session one thread runs, under a hold of

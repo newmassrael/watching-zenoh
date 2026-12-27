@@ -218,7 +218,7 @@ fn a_put_its_door_took_before_the_close_began_is_sent() {
 /// the lease at once, as on a host that slept, and the next read finds the end. The CONTROL is the
 /// put the stream owes when the lease runs out, where a link keeps a rest; where none does the Close
 /// alone finds the stream full. Turned red by a close of a link lost to its lease
-/// that waits for its stream's room (`SessionLinkActions::lease_lost`).
+/// that waits for its stream's room (`SessionLinkActions::note_end`).
 #[test]
 fn a_link_whose_lease_ran_out_is_closed_waiting_for_nothing() {
     /// What the read may spend on the lease's end: under the finest wait of the close's clock.

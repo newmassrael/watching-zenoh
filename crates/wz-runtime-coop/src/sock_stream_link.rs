@@ -27,7 +27,9 @@ use crate::session_drive::{
     BodyPlace, KeepDial, LinkListener, LinkWait, ListenerBeside, Locator, PendingDial,
     SessionLinks, WaitOn,
 };
-use crate::stream_link::{SockFamily, StreamEnds, StreamFlow, StreamSocket, Taken, OPEN_WAIT_US};
+use crate::stream_link::{
+    SockFamily, StreamEnds, StreamFlow, StreamSocket, Taken, WriteWake, OPEN_WAIT_US,
+};
 
 /// One connected socket of a family, as a platform reads and writes it: what a [`SockStream`]
 /// holds. Only the one thread that drives the link touches it.
@@ -65,6 +67,14 @@ pub trait FamilySocket: Sized {
     fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
         let _ = timeout_us;
         (true, 0)
+    }
+
+    /// Wait up to `timeout_us` microseconds for room, the peer's end or, where `input`, input
+    /// ([`StreamSocket::wait_to_write`]).
+    fn wait_to_write(&self, timeout_us: u64, input: bool) -> (WriteWake, u64) {
+        let _ = input;
+        let (room, took_us) = self.wait_writable(timeout_us);
+        (WriteWake::of_room(room), took_us)
     }
 
     /// End the stream's sending direction ([`StreamSocket::shutdown`]).
@@ -182,6 +192,10 @@ impl<T: FamilySocket> StreamSocket for SockStream<T> {
 
     fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
         self.socket.wait_writable(timeout_us)
+    }
+
+    fn wait_to_write(&self, timeout_us: u64, input: bool) -> (WriteWake, u64) {
+        self.socket.wait_to_write(timeout_us, input)
     }
 
     fn try_read_by(

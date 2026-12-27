@@ -431,8 +431,8 @@ What a send does is unchanged.
 | the group's mark set twice on the route | `message_route` |
 | the tail that told the link's writer in a session whose links have none | `SessionRuntime::LINKS_HEAR_STAGED` |
 
-The sizes and the frames are not measured yet; they go in row TL-2. The change lowers the frames that
-stand under a send's write, and is judged by the second session's stack as well as by the bytes.
+The split did not stand (section 14): the writing body's frame was as deep as the one it left, and the
+two bodies cost every message 69 instructions.
 
 ## 13. TL-3, taken back (TL-3b): a put's decision is gone before its legs
 
@@ -488,3 +488,67 @@ The take is a body of its own, `take_for_faces`, whose frame is gone before the 
 
 What a put does is unchanged. The frame and the bytes go in row TL-3 once measured; the put's chain
 stands at 3,160 bytes and is to stand below 2,984.
+
+## 14. TL-4: a send in one body, its chain of fragments out of it
+
+Section 12's split left 144 bytes under the link's write and put 448 under the message's encoder, and
+the encoder is the deeper of the two wherever a put brings an encoding. What a message ran, d9's count
+at 6223d1bba190 against 545bf673f81, one put of 8 bytes:
+
+| body | before the split | after |
+|---|--:|--:|
+| `dispatch_network_message_in` | 294 | 128 |
+| the writing body | - | 235 |
+| both | 294 | 363 |
+
+The 69 are what a second body costs and nothing the message needs:
+
+| what is done twice | how |
+|---|---|
+| a frame entered and left | the six saved registers, the reservation, the call |
+| the route made | the group's mark, the link, the session's transmit state |
+| the message's band, channel and ride read | off the message, in each body |
+| the answer | packed as the write returns, unpacked, and packed again once the batch left |
+
+What lay on the writing body's frame, read off its code in the image of one thread and one link (320
+bytes):
+
+| slots | bytes | who reads them |
+|---|--:|---|
+| the chain of fragments: its plan, its span, its bounds, its own copy of the deadline | about 130 | a message that does not fit one frame |
+| the answers of the two encoder calls | 48 | every message, one of them |
+| the deadline | 32 | a message that waits for room |
+| the route, the body, what the registers do not hold | the rest | every message |
+
+So the chain is a body of its own, `PlaceState::chain`, with its plan and its bounds on its frame, and
+the send is one body again. A chain kept for its sender is the same body, gone on with from what the
+place keeps.
+
+| deleted | what stands for it |
+|---|---|
+| `push_message_apart`, `SessionRuntime::SENDS_UNDER_ONE_HOLD`, `PushOn::behind` | the one body |
+| `Pushed::Filled`, `TxRoute::send_filled`, `SendPlace::write_riding`, `filled`, `send_filled`, the place's `waits` | the batch sent where it is filled |
+| `chain_from` beside `chain`, the deadline copied into each | `chain`, which spends the sender's own |
+
+The step is judged by three numbers: what a message runs no more than before the split, the send's one
+frame below 336 bytes, and no image larger. Frames read off the built images, in bytes with the
+return address:
+
+| image | a message, before | with the step | a chain of fragments, before | with the step |
+|---|--:|--:|--:|--:|
+| one thread, no std | 384 | 208 | 384 | 464 |
+| default | 464 | 272 | 464 | 528 |
+
+The images grew (row TL-4): 16 bytes in the one of one thread, 320 to 384 in the others. Read on the
+default image, call site by call site, there are two causes:
+
+- The send and its chain are 2,958 bytes in two bodies, where the two bodies before were 2,831: the
+  chain lends, releases and refuses for itself.
+- Each body that sends grew by 1 to 37 bytes, some 200 together, though it is written as it was. A
+  session's handle is two pointers, its core and its link. While the send handed the handle on to its
+  second body it took the handle's address; now it only reads the two pointers, so the compiler has
+  every caller load both and pass them, and the callers of those callers too.
+
+The second is paid by a handle of one pointer in a build whose session has one link, its core and its
+link in one place, not by keeping the compiler from passing the two. What a message runs is not
+measured yet.

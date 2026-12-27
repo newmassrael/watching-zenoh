@@ -227,13 +227,14 @@ impl Default for UdpInterfaceBind {
     }
 }
 
-/// `send-without-link`: What a client's write tells its program where its link failed it: a
-/// put, a delete, a publisher's put or a get whose link was gone or failed the write, and
-/// the flush or the stop of a batch window whose link failed what it held, where no other
-/// link or group took it. `refuse`, as zenoh-pico's client does, answers that the transport
-/// did not send it, and hands the session's own subscribers nothing of the put. `accept`,
-/// as zenoh does, answers it sent, and a get so answered reached nobody. A peer writes to
-/// each of its peers and answers by none of their writes under either value.
+/// `send-without-link`: What a write tells its program where its link failed it: a put, a
+/// delete, a publisher's put or a get whose link was gone or failed the write, and the
+/// flush or the stop of a batch window whose link failed what it held, where no other link
+/// or group took it. `refuse`, as zenoh-pico's client does, answers that the transport did
+/// not send it, and hands the session's own subscribers nothing of the put. `accept`, as
+/// zenoh does, answers it sent, and a get so answered reached nobody. A peer answers as a
+/// client does where a link it sent on, or waited on, failed and no other took the message;
+/// one that had no link when the call was made answers it sent under either value.
 /// Upstream: Answers a put or a get its transport did not send as sent: the session hands
 /// the message to its primitives, a call that answers nothing (`zenoh/src/api/session.rs` @
 /// `primitives.send_push_consume(`).
