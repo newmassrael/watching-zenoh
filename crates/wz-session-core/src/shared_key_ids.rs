@@ -3815,7 +3815,7 @@ mod document_tests {
 
     /// What a dictionary is named with that keeps no document.
     #[cfg(feature = "process-runtime")]
-    const NOTHING: Option<(u8, core::iter::Empty<usize>)> = None;
+    const NOTHING: Option<(&u8, core::iter::Empty<usize>)> = None;
 
     /// The bytes of the place [`PLACED`] answers.
     #[cfg(feature = "process-runtime")]
