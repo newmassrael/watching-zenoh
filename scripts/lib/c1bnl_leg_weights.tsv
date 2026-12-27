@@ -189,6 +189,7 @@ wz-capi-coop:scout::tests:::9cdf9a9d 2  # wz-capi-coop --features <4> scout::tes
 wz-capi-coop:scout_answer:8b2bc525 0  # wz-capi-coop --features <2> scout_answer
 wz-capi-coop:searches:::ef0eca03 265  # wz-capi-coop --features <12> searches::
 wz-capi-coop:tests:::3190dcc0 69  # wz-capi-coop --features <6> tests::
+wz-capi-coop:tests:::44e96b1d 44  # wz-capi-coop --features <7> tests::
 wz-capi-coop:tests::a_read_task_starts_with_the_attributes:a4cc6a35 0  # wz-capi-coop --features <1> tests::a_read_task_starts_with_the_attributes
 wz-capi-coop:tests::a_session_built_without_the_push_refuses_each_publish_by_name:34595c67 0  # wz-capi-coop --features <3> tests::a_session_built_without_the_push_refuses_each_publish_by_name
 wz-capi-coop:tests::a_session_built_without_the_push_refuses_each_publish_by_name:e71b3f34 0  # wz-capi-coop --features <7> tests::a_session_built_without_the_push_refuses_each_publish_by_name
@@ -429,7 +430,6 @@ wz-capi-coop:tests::sync_timeout:::5576e5dd 0  # wz-capi-coop --features <2> tes
 wz-capi-coop:tests::the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid:d6a3fc7b 0  # wz-capi-coop --features <1> tests::the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid
 wz-capi-coop:tests::timestamps::a_bare_put_received_is_stamped_where_the_sessions_role_stamps:9015caf0 0  # wz-capi-coop --features <1> tests::timestamps::a_bare_put_received_is_stamped_where_the_sessions_role_stamps
 wz-capi-coop:tests::told_at_once:::34d2097d 0  # wz-capi-coop --features <8> tests::told_at_once::
-wz-capi-coop:tests::told_at_once:::44e96b1d 0  # wz-capi-coop --features <7> tests::told_at_once::
 wz-capi-coop:tests::told_at_once:::688f24e7 0  # wz-capi-coop --features <5> tests::told_at_once::
 wz-capi-coop:tests::told_at_once:::e0f31c71 0  # wz-capi-coop --features <20> tests::told_at_once::
 wz-capi-coop:tests::traffic_rules:::9184561c 1  # wz-capi-coop --features <5> tests::traffic_rules::

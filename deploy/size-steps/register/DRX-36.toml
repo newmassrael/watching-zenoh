@@ -1,0 +1,13 @@
+title = "a declaration told as it was answered"
+design = "docs/size/steps/decl-receive.md"
+section = "33"
+status = "branch"
+branch = "drx-values-1227"
+change = "Ibdb63e4247652190f70a659c2342d3636439978e"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-35"]
+# A step for instructions and lines.
+estimate = [-128, 512]
+deletes = ["the second and third reading of a row its declaration just wrote", "untold_entity"]

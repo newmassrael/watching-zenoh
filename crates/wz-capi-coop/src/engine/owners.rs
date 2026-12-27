@@ -73,7 +73,7 @@ use wz_capi_port::{DriveHandle, DrivenOwner, DrivenTurn};
 use wz_platform::caller_span::CallerSpan;
 use wz_platform::os;
 use wz_runtime_coop::kept::{KeptHold, Shared};
-use wz_runtime_coop::session_drive::{ReadySet, WaitOn};
+use wz_runtime_coop::session_drive::{AnySet, WaitOn};
 
 use super::direct::SeatCalls;
 use super::leader_seat::LentSet;
@@ -668,7 +668,7 @@ impl Owned {
         &mut self,
         entry: impl FnOnce() -> Option<WaitOn>,
         base: usize,
-        set: &dyn ReadySet,
+        set: &AnySet,
     ) -> Option<WaitOn> {
         if self.on.is_none() {
             let on = entry()?;
@@ -714,7 +714,7 @@ pub(crate) trait PooledSession: Send + Sync {
         base: usize,
         mine: &mut OwnedRun,
         came: &[usize],
-        set: &dyn ReadySet,
+        set: &AnySet,
     ) -> Pass;
 
     /// Row `at`, `from`'s of the run `run`, is `to`'s from here on, moved under the row's read
@@ -752,7 +752,7 @@ enum PoolCall<'a> {
         base: usize,
         mine: &'a mut OwnedRun,
         came: &'a [usize],
-        set: &'a dyn ReadySet,
+        set: &'a AnySet,
         pass: &'a mut Pass,
     },
     Hand {
@@ -861,7 +861,7 @@ impl Reach {
         base: usize,
         mine: &mut OwnedRun,
         came: &[usize],
-        set: &dyn ReadySet,
+        set: &AnySet,
     ) -> Pass {
         let mut pass = Pass {
             gone: LentSet::new(),
@@ -959,7 +959,7 @@ wz_session_core::thin_fn! {
 
 wz_session_core::thin_fn! {
     /// The set of an owner made for the session, `None` where none could be made.
-    pub(crate) struct MakeSet: Fn() -> Option<Box<dyn ReadySet>>;
+    pub(crate) struct MakeSet: Fn() -> Option<AnySet>;
 }
 
 /// A session as the pool reaches it: the word it names itself by (`session`), its record of
@@ -1187,7 +1187,7 @@ struct Laid {
 struct Place {
     /// The owner's set, made with its first thread and kept with the pool, so a wake reaches it
     /// with no lock: a box leaked once, never freed or moved.
-    set: AtomicPtr<Box<dyn ReadySet>>,
+    set: AtomicPtr<AnySet>,
     /// Whether the owner's thread runs.
     live: AtomicBool,
     /// Moved at every change of the owner's share, which the owner reads its share again at.
@@ -1530,14 +1530,14 @@ impl OwnerPool {
     }
 
     /// The set of the owner `member`, once one was made.
-    fn set(&self, member: usize) -> Option<&dyn ReadySet> {
+    fn set(&self, member: usize) -> Option<&AnySet> {
         let at = self
             .place(member)
             .map(|place| &place.set)?
             .load(Ordering::Acquire);
         // SAFETY: a set placed here is a box leaked for the rest of the process (`Self::spawn`),
         // never freed nor moved, and a set is reached from any thread.
-        unsafe { at.as_ref() }.map(|set| &**set)
+        unsafe { at.as_ref() }
     }
 
     /// Whether the owner `member` is in a turn now.
@@ -1926,7 +1926,7 @@ impl OwnerPool {
     /// One wait of `owner`'s thread on its set `set`, of up to `ms`: awake first where the owner
     /// holds faces and its last looks found some ready (`Self::set_read_spin`), then asleep.
     /// How many faces it found ready.
-    fn wait(&self, owner: &mut OwnerLoop, set: &dyn ReadySet, ms: u32) -> usize {
+    fn wait(&self, owner: &mut OwnerLoop, set: &AnySet, ms: u32) -> usize {
         let budget_ns = self.read_spin_ns.load(Ordering::Relaxed);
         if ms > 0 && budget_ns > 0 && !owner.entries.is_empty() && owner.spin.due() {
             let found = set.wait_awake(&mut owner.keys, budget_ns);
@@ -1944,7 +1944,7 @@ impl OwnerPool {
     /// another owner is in a turn and [`IDLE_LOOK_MS`] otherwise; nothing where it took a stuck
     /// owner's faces. `None` once it holds no face and the pool's last session closed, which ended
     /// it (`Self::end`).
-    fn owner_turn(&'static self, owner: &mut OwnerLoop, set: &dyn ReadySet) -> Option<u32> {
+    fn owner_turn(&'static self, owner: &mut OwnerLoop, set: &AnySet) -> Option<u32> {
         let me = owner.me;
         let now = self
             .place(me)
@@ -2634,7 +2634,7 @@ mod tests {
     use core::num::NonZeroUsize;
     use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-    use wz_runtime_coop::session_drive::{ReadySet, WaitOn};
+    use wz_runtime_coop::session_drive::{AnySet, ReadySet, WaitOn};
 
     use wz_runtime_coop::kept::Shared;
 
@@ -2827,7 +2827,18 @@ mod tests {
         sleeps: AtomicUsize,
     }
 
-    impl ReadySet for FakeSet {
+    impl FakeSet {
+        /// A set of an owner's, for the rest of the process as an owner's is.
+        fn kept() -> &'static Self {
+            Box::leak(Box::default())
+        }
+
+        fn owned() -> AnySet {
+            AnySet::new(Self::kept())
+        }
+    }
+
+    impl ReadySet for &'static FakeSet {
         fn hold(&self, on: WaitOn, _key: usize, _room: bool) -> bool {
             let mut held = self.held.lock().unwrap();
             if !held.contains(&on) {
@@ -2953,7 +2964,7 @@ mod tests {
                 session: self.at(),
                 owners: &self.owners,
                 reach: HoldSession::new(&|| Some(Reach::of(self.clone()))),
-                made: MakeSet::new(&|| Some(Box::new(FakeSet::default()) as Box<dyn ReadySet>)),
+                made: MakeSet::new(&|| Some(FakeSet::owned())),
             })
         }
 
@@ -2963,7 +2974,7 @@ mod tests {
                     session: self.at(),
                     owners: &self.owners,
                     reach: HoldSession::new(&|| Some(Reach::of(self.clone()))),
-                    made: MakeSet::new(&|| Some(Box::new(FakeSet::default()) as Box<dyn ReadySet>)),
+                    made: MakeSet::new(&|| Some(FakeSet::owned())),
                 })
         }
 
@@ -2978,9 +2989,7 @@ mod tests {
                         session: self.at(),
                         owners: &self.owners,
                         reach: HoldSession::new(&|| Some(Reach::of(self.clone()))),
-                        made: MakeSet::new(&|| {
-                            Some(Box::new(FakeSet::default()) as Box<dyn ReadySet>)
-                        }),
+                        made: MakeSet::new(&|| Some(FakeSet::owned())),
                     },
                     run,
                     at,
@@ -3000,7 +3009,7 @@ mod tests {
             base: usize,
             mine: &mut OwnedRun,
             _came: &[usize],
-            set: &dyn ReadySet,
+            set: &AnySet,
         ) -> Pass {
             if let Some(first) = self.first.lock().unwrap().take() {
                 first();
@@ -3603,7 +3612,7 @@ mod tests {
         let pool = pool(2);
         let other = Fake::new();
         for member in 0..2 {
-            let set: Box<dyn ReadySet> = Box::new(FakeSet::default());
+            let set = FakeSet::owned();
             pool.lay().places[member]
                 .set
                 .store(Box::into_raw(Box::new(set)), Ordering::Release);
@@ -3725,7 +3734,7 @@ mod tests {
         let pool = pool(2);
         let other = Fake::new();
         for member in 0..2 {
-            let set: Box<dyn ReadySet> = Box::new(FakeSet::default());
+            let set = FakeSet::owned();
             pool.lay().places[member]
                 .set
                 .store(Box::into_raw(Box::new(set)), Ordering::Release);
@@ -3770,7 +3779,7 @@ mod tests {
     fn owners_by_hand(owners: usize) -> &'static OwnerPool {
         let pool = pool(owners);
         for place in &pool.lay().places[..owners] {
-            let set: Box<dyn ReadySet> = Box::new(FakeSet::default());
+            let set = FakeSet::owned();
             place
                 .set
                 .store(Box::into_raw(Box::new(set)), Ordering::Release);
@@ -3909,7 +3918,8 @@ mod tests {
     fn an_owner_looks_awake_while_its_looks_find_its_faces() {
         let pool = pool(1);
         let fake = Fake::new();
-        let set = FakeSet::default();
+        let set = FakeSet::kept();
+        let asked = AnySet::new(set);
         let mut owner = OwnerLoop::new(0);
         owner.entries.push(Entry {
             place: 0,
@@ -3926,33 +3936,33 @@ mod tests {
                 set.sleeps.load(Ordering::SeqCst),
             )
         };
-        assert_eq!(pool.wait(&mut owner, &set, 1), 0);
+        assert_eq!(pool.wait(&mut owner, &asked, 1), 0);
         assert_eq!(made(), (0, 1), "CONTROL: no budget, no look");
         pool.set_read_spin(Duration::from_micros(50));
         *set.awake.lock().unwrap() = vec![Some(2), Some(0), None, Some(1), Some(1)];
-        assert_eq!(pool.wait(&mut owner, &set, 1), 2, "what the look found");
+        assert_eq!(pool.wait(&mut owner, &asked, 1), 2, "what the look found");
         assert_eq!(made(), (1, 1), "found awake: no sleep");
-        pool.wait(&mut owner, &set, 0);
+        pool.wait(&mut owner, &asked, 0);
         assert_eq!(made(), (1, 2), "a wait bounded at nothing looks once");
-        assert_eq!(pool.wait(&mut owner, &set, 1), 0, "a wake");
+        assert_eq!(pool.wait(&mut owner, &asked, 1), 0, "a wake");
         assert_eq!(made(), (2, 2), "which ends the wait");
-        pool.wait(&mut owner, &set, 1);
+        pool.wait(&mut owner, &asked, 1);
         assert_eq!(made(), (2, 3), "one look found no face: one wait skips");
-        pool.wait(&mut owner, &set, 1);
+        pool.wait(&mut owner, &asked, 1);
         assert_eq!(
             made(),
             (3, 4),
             "the next looks, and sleeps for finding nothing"
         );
         for _ in 0..3 {
-            pool.wait(&mut owner, &set, 1);
+            pool.wait(&mut owner, &asked, 1);
         }
         assert_eq!(made(), (3, 7), "two in a row: three waits skip");
-        assert_eq!(pool.wait(&mut owner, &set, 1), 1);
-        assert_eq!(pool.wait(&mut owner, &set, 1), 1);
+        assert_eq!(pool.wait(&mut owner, &asked, 1), 1);
+        assert_eq!(pool.wait(&mut owner, &asked, 1), 1);
         assert_eq!(made(), (5, 7), "a face found starts over");
         owner.entries.clear();
-        pool.wait(&mut owner, &set, 1);
+        pool.wait(&mut owner, &asked, 1);
         assert_eq!(made(), (5, 8), "an owner of no face sleeps");
     }
 
@@ -4561,7 +4571,7 @@ mod tests {
         use wz_host_sync::model::{check_with, scope, Sampled, Search};
         use wz_platform::os;
         use wz_runtime_coop::kept::Shared;
-        use wz_runtime_coop::session_drive::{ReadySet, WaitOn};
+        use wz_runtime_coop::session_drive::{AnySet, ReadySet, WaitOn};
 
         use super::super::{
             LaterMarks, LentSet, OwnedRun, OwnerLoop, OwnerPool, Owners, Pass, PooledSession,
@@ -4660,7 +4670,7 @@ mod tests {
                 base: usize,
                 mine: &mut OwnedRun,
                 _came: &[usize],
-                set: &dyn ReadySet,
+                set: &AnySet,
             ) -> Pass {
                 let mut gone = LentSet::new();
                 if self.stopped.load(Ordering::Acquire) {
@@ -4759,7 +4769,7 @@ mod tests {
             // once the last session that started its read closed (`OwnerPool::end`).
             pool.lay().lock().opened = 1;
             for (member, set) in sets.iter().enumerate() {
-                let set: Box<dyn ReadySet> = Box::new(*set);
+                let set = AnySet::new(*set);
                 pool.lay().places[member]
                     .set
                     .store(Box::into_raw(Box::new(set)), Ordering::Release);

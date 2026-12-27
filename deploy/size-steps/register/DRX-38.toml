@@ -1,0 +1,13 @@
+title = "the refusals of a declaration behind its body"
+design = "docs/size/steps/decl-receive.md"
+section = "35"
+status = "branch"
+branch = "drx-rare-1227"
+change = "I7ede85bc548a6a588a1710226a3229aa114a7ce4"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-36"]
+# A step for lines.
+estimate = [-256, 256]
+deletes = []

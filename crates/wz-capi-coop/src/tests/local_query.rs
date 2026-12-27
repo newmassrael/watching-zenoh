@@ -1536,24 +1536,17 @@ fn keeping(
 
 /// A get its deadline ends while a subscriber and a queryable stand on its key is handed what it
 /// held, then its timeout, by one walk of the one hand-out from its row taken out of the tables,
-/// and no other row is read: no subscriber's or queryable's call is made by its end. What it held
-/// is handed where the build's `held-replies-at-deadline` holds `deliver`, zenoh's, which the
-/// session selects, and let go of under `discard` alone, zenoh-pico's. The CONTROL is the reply,
-/// held and not handed before the deadline. Turned red by the timeout handed
-/// before what the get held, either handed twice, a row of the one table pinned for the end, or
+/// and no other row is read: no subscriber's or queryable's call is made by its end. The CONTROL
+/// is the reply, held and not handed before the deadline. Turned red by the timeout handed
+/// before what the get held, what it held let go of unread, either handed twice, a row of the one table pinned for the end, or
 /// the end handed by a body of its own (the one hand-out's count short of one).
 #[test]
 fn a_gets_deadline_hands_what_it_held_then_its_timeout_and_reads_no_other_row() {
-    use wz_session_core::policy::HeldRepliesAtDeadline;
-
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let config = sim.config();
-        let mut policy = super::delivering_locally(&config);
-        let hands_held = policy
-            .select_held_replies_at_deadline(HeldRepliesAtDeadline::Deliver)
-            .is_ok();
+        let policy = super::delivering_locally(&config);
         let engine = sim
             .open_ip_keyed(
                 super::sim::SESSION_HOST,
@@ -1603,14 +1596,12 @@ fn a_gets_deadline_hands_what_it_held_then_its_timeout_and_reads_no_other_row() 
             takes.pinned_queries.load(Ordering::SeqCst),
         );
         sim.steps_with_time(&engine, 10, "the deadline", || seen.dropped() > 0);
-        let held_reply = hands_held.then(|| (ReplyKind::Put, b"held".to_vec()));
-        let expected: Vec<_> = held_reply
-            .into_iter()
-            .chain([(ReplyKind::Err, b"Timeout".to_vec())])
-            .collect();
         assert_eq!(
             seen.replies(),
-            expected,
+            [
+                (ReplyKind::Put, b"held".to_vec()),
+                (ReplyKind::Err, b"Timeout".to_vec())
+            ],
             "what it held, then its timeout, each once"
         );
         assert_eq!(seen.dropped(), 1);

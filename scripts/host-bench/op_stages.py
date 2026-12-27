@@ -81,6 +81,9 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 RULES = HERE / "op_stages.tsv"
+#: What the selftest reads the counter of the declarations from, and the sources of the functions it names.
+PICO_COMPARE = HERE.parent / "pico-compare.sh"
+REMOTE_ROWS = HERE.parents[1] / "crates/wz-session-core/src/declare/remote.rs"
 CALLER = "@caller"
 UNCLASSIFIED = "unclassified"
 STAGE_WORD = re.compile(r"^(@caller|[a-z][a-z0-9-]*)$")
@@ -651,6 +654,30 @@ def cmd_declares(args: argparse.Namespace) -> int:
 
 # -- the selftest -----------------------------------------------------------------------------------
 
+
+def wz_declare_patterns(script: str) -> list[str]:
+    """The functions whose calls count the declarations a session of wz received, as pico-compare.sh names them."""
+    found = re.search(r'PICO_CMP_OPPROF_DECLARES_ADD_W:-([^}"]+)\}', script)
+    if found is None:
+        raise Refused(f"{PICO_COMPARE.name} names no function of wz's declarations")
+    return found[1].split("|")
+
+
+def out_of_line(source: str, function: str) -> bool:
+    """Whether each `fn` of that name in a Rust source stands under `#[inline(never)]`, and there is one."""
+    lines = source.splitlines()
+    at = [n for n, line in enumerate(lines) if re.match(rf"\s*(pub(\([^)]*\))? )?fn {re.escape(function)}\b", line)]
+
+    def held(n: int) -> bool:
+        while n and re.match(r"\s*(#\[|//)", lines[n - 1]):
+            n -= 1
+            if lines[n].strip() == "#[inline(never)]":
+                return True
+        return False
+
+    return bool(at) and all(held(n) for n in at)
+
+
 SELFTEST_RULES = (
     "# a comment\n"
     "*\t*\t@caller\tmemcpy\n"
@@ -915,19 +942,19 @@ def cmd_selftest() -> int:
         rargs.messages = 0
         refused("received: no message past the smaller run", lambda: cmd_received(rargs))
 
-        # The declarations a cell received: a run whose dispatch of a Declare is called once for each
-        # declaration and each Final, the Finals' own reader taken off by the counter; 64 operations
-        # past the smaller run, each one declaration and its undeclaration.
+        # The declarations a cell received: a run that binds a row for each declaration and ends one for
+        # each undeclaration, and reads each Final besides; 64 operations past the smaller run, each one
+        # declaration and its undeclaration.
+        final = "<wz_codecs::decl_final::DeclFinalView>::read_with::<X>"
+
         def declare_text(declares: int, finals: int) -> str:
-            lines = ["events: Ir", f"summary: {1 + declares + 2 * finals}", "fn=(1) main", "0 1"]
-            if declares + finals:
-                read = declares + finals
-                lines += ["cfn=(2) <wz_session_core::slot_observer::SlotObserverOf<S>>::dispatch_declare_record::<L>",
-                          f"calls={read} 0",
-                          f"0 {read}", "fn=(2)", f"0 {read}"]
-            if finals:
-                lines += ["fn=(1)", "cfn=(3) <wz_codecs::decl_final::DeclFinalView>::read_with::<X>",
-                          f"calls={finals} 0", f"0 {finals}", "fn=(3)", f"0 {finals}"]
+            read = {"<wz_session_core::declare::remote::RemoteDeclPeer<S>>::bind": declares - declares // 2,
+                    "<wz_session_core::declare::remote::RemoteDeclTable<A, B, S, W>>::apply_undeclared::<S>": declares // 2,
+                    final: finals}
+            lines = ["events: Ir", f"summary: {1 + declares + finals}", "fn=(1) main", "0 1"]
+            for at, (name, calls) in enumerate(read.items(), 2):
+                if calls:
+                    lines += ["fn=(1)", f"cfn=({at}) {name}", f"calls={calls} 0", f"0 {calls}", f"fn=({at})", f"0 {calls}"]
             return "\n".join(lines) + "\n"
 
         def declare_run(op: str, lo: tuple[int, int, int], hi: tuple[int, int, int]) -> None:
@@ -937,11 +964,10 @@ def cmd_selftest() -> int:
 
         decl_tsv = run / "declares.tsv"
         dargs = argparse.Namespace(run=str(run), op="declare-recv", arm="W", base=16, count=80, per_op=2,
-                                   fixed=None, add=["*SlotObserverOf<*>>::dispatch_declare_record*"],
-                                   less=["<wz_codecs::decl_final::DeclFinalView>::read_with::<*>"],
-                                   thread="", tsv=str(decl_tsv))
+                                   fixed=None, add=wz_declare_patterns(PICO_COMPARE.read_text(encoding="utf-8")),
+                                   less=[], thread="", tsv=str(decl_tsv))
         declare_run("declare-recv", (16, 2 * 16 + 2, 1), (80, 2 * 80 + 2, 3))
-        expect("declares: two an operation past the smaller run, the Finals taken off, is valid",
+        expect("declares: two an operation past the smaller run, by the functions the script names, is valid",
                cmd_declares(dargs), 0)
         expect("declares: the tsv row of a valid cell", decl_tsv.read_text().splitlines(),
                ["declare-recv\tW\t34\t162\t2.00\tvalid"])
@@ -960,10 +986,28 @@ def cmd_selftest() -> int:
                cmd_declares(oargs), 1)
         expect("declares: the judge alone, a fixed count off in the smaller run",
                judge_declarations(3, 3, 20, 120, 0, 0)[0], False)
+        declare_run("open", (20, 0, 20), (120, 0, 117))
+        oargs.add, oargs.less = [*dargs.add, "*DeclFinalView>::read_with*"], ["*DeclFinalView>::read_with*"]
+        expect("declares: what --less names is taken off", cmd_declares(oargs), 0)
+        oargs.less = []
+        expect("declares: and counted where it does not", cmd_declares(oargs), 1)
         oargs.add = []
         refused("declares: a counter with no --add pattern", lambda: cmd_declares(oargs))
-        oargs.add, oargs.arm = ["dispatch_declare_record"], "X"
+        oargs.add, oargs.arm = ["*"], "X"
         refused("declares: an arm that is not P or W", lambda: cmd_declares(oargs))
+
+    # Red if a function the counter names is written into its caller, renamed or gone: the cells that hold
+    # a declaration then count none and are measured by no run.
+    remote = REMOTE_ROWS.read_text(encoding="utf-8")
+    named = wz_declare_patterns(PICO_COMPARE.read_text(encoding="utf-8"))
+    for pattern in named:
+        expect(f"the sources keep out of line what {pattern} counts", out_of_line(remote, pattern.rpartition("::")[2].rstrip("*")), True)
+    expect("a function written into its caller is not", out_of_line("    #[inline(always)]\n    fn bind(&self) {}\n", "bind"), False)
+    expect("nor one inline in some builds",
+           out_of_line('    #[cfg_attr(not(feature = "a"), inline(never))]\n    fn bind(&self) {}\n', "bind"), False)
+    expect("nor one whose neighbour is out of line",
+           out_of_line("    #[inline(never)]\n    fn other() {}\n\n    // One.\n    fn bind(&self) {}\n", "bind"), False)
+    expect("nor one the sources have not", out_of_line("    #[inline(never)]\n    fn binds() {}\n", "bind"), False)
 
     committed = parse_rules(RULES.read_text(encoding="utf-8"), str(RULES))
     expect("the committed rules read whole and name the get's stages",

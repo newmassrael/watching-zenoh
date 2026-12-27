@@ -688,6 +688,27 @@ the C library's fill lie there, 10 of them of memory nothing else in the phase t
 Sizes against its base: nostd -16, pdef -16, api -16, ship -32, RAM +0. 13 lines of data **E**; the
 lines are not counted yet.
 
+### 8.11 EC: a plain link reads no config, no statement and no link it has not
+
+A link's endpoint is most often an address alone, in a session that states nothing of any link. Its
+making still read the empty config through the reader of every key, three bodies down, and read the
+statement of its endpoint, its path and its node, all empty, to write each of the session's own
+values over itself. A face was read the same way: its dial was asked for before its link, though it
+is dialled once and read at every step after.
+
+| what | how |
+|---|---|
+| a text that ends with its address | names its link before any reading of a config span (`reading`); neither rule reads anything of it |
+| a statement | read only where the session makes one or the endpoint's config holds something (`link_settings_of`, an `Option`), by the link's making and by its life's times alike |
+| what a statement says | written by two bodies of their own, `offer_stated` over the parameters and `state_on` on the actions, which a plain link does not enter |
+| the stack a link rides | `Config` at once where no statement is made (`LinkStatements::carrier_of`) |
+| a face's link | matched once and first (`read_face`); the dial's answer, a stand-by and a departure are read behind it, where there is none |
+| a quiet link | one whose reading is a tick and not over is judged by no node |
+
+About 28 lines of code of the second session's first link **E**: 11 of the text, 12 to 16 of the
+statement, 5 of the face; not counted yet. Sizes against its base: nostd -32, pdef -92, api -176,
+ship -240, RAM +0.
+
 ## 9. Completion
 
 The default call no dearer than before OE-1; no image larger than before the redial's dial (OE-2b);

@@ -15,8 +15,8 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use wz_capi_coop::arena::{
-    admitted_faces, admitted_handshakes, ArenaMemory, HeldPlaces, OpenRegions, OpenStorage,
-    PlanFrom, PlanShape,
+    admitted_faces, admitted_handshakes, AnyMemory, ArenaMemory, HeldPlaces, OpenRegions,
+    OpenStorage, PlanFrom, PlanShape,
 };
 use wz_capi_coop::open_source::{Counted, OpenInput, RowText};
 use wz_capi_coop::{CoopConfig, EngineHold, OpenKeyIds, Session};
@@ -136,7 +136,7 @@ fn assembled(regions: &'static OpenRegions) -> EngineHold<Engine> {
         SessionPolicy::defaults(),
         OpenKeyIds::none(),
         OpenStorage {
-            memory: &Counting,
+            memory: AnyMemory::of(&Counting),
             plan: PlanFrom::Regions { regions, at: 0 },
         },
     )

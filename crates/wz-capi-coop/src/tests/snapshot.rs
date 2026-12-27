@@ -373,12 +373,14 @@ fn a_snapshot_of_one_peer_holds_the_session_once_for_its_leg() {
 #[cfg(feature = "liveliness-to-self")]
 #[test]
 fn a_session_with_no_token_of_its_own_answers_itself_in_no_hold_more() {
+    /// Each way the build has for a session to answer itself.
+    const WAYS: &[crate::LivelinessToSelf] = &[
+        crate::LivelinessToSelf::EachToken,
+        #[cfg(feature = "liveliness-by-key")]
+        crate::LivelinessToSelf::EachKey,
+    ];
     each_seed(|seed| {
-        for to_self in [
-            crate::LivelinessToSelf::EachToken,
-            #[cfg(feature = "liveliness-by-key")]
-            crate::LivelinessToSelf::EachKey,
-        ] {
+        for &to_self in WAYS {
             let sim = Sim::new(seed);
             let _router = sim.stand_in(CatchAll::None);
             let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
@@ -419,8 +421,8 @@ fn holds_once<L: CoopLinks + 'static>(sim: &Sim, engine: &Session<L, SetClock>, 
     });
 }
 
-/// The session's table of snapshots holds `MAX_PENDING_LIVELINESS_GETS` of them: a snapshot past
-/// it is refused whole as a table that is full, its callback dropped in the call and no Interest
+/// The session's one table of gets holds `MAX_PENDING_QUERIES` of them, a snapshot as a query: a
+/// snapshot past it is refused whole as a table that is full, its callback dropped in the call and no Interest
 /// sent, as zenoh-pico refuses a liveliness get it cannot register. The CONTROL is the first
 /// snapshot, held and sent. Turned red by a snapshot whose row is begun at its first leg with no
 /// look at the table before the walk, which answers `Ok(0)`, a snapshot that reached nobody.
@@ -428,9 +430,8 @@ fn holds_once<L: CoopLinks + 'static>(sim: &Sim, engine: &Session<L, SetClock>, 
 fn a_snapshot_past_its_table_is_refused_whole_and_sends_nothing() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let limits = super::entity_tables::lowered(|l| {
-            l.select_max_pending_liveliness_gets(Quota::at_most(1))
-        });
+        let limits =
+            super::entity_tables::lowered(|l| l.select_max_pending_queries(Quota::at_most(1)));
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config().under(limits));
         settle(&sim, &router, &engine, Command::MuteInterests);
