@@ -1360,20 +1360,6 @@ register = []
 why = "one compound name in 2 crates, 4 member(s) in common"
 
 [[type_twin]]
-key = "name:InFlight"
-count = 2
-bytes = 389
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api"]
-sites = [
-  "crates/wz-ext-pubsub/src/advanced_subscriber/plans.rs:411",
-  "crates/wz-runtime-tokio/src/uring_reactor.rs:840",
-]
-source = "crates/wz-ext-pubsub/src/advanced_subscriber/plans.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
 key = "name:InterceptorFlow"
 count = 2
 bytes = 158

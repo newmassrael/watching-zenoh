@@ -827,10 +827,10 @@ runtime-tokio = [
     "wz-runtime-tokio/interest-answer",
     "wz-runtime-tokio/zenoh-session-rules",
 ]
-# A name that turns nothing on: it does not forward to `wz-runtime-tokio/runtime-tokio-uring`, so a
-# build that asks for it, the presets included, reads its links as one that does not. Recorded as
-# `debt-facade-io-uring-feature-turns-nothing-on`.
-runtime-tokio-uring = ["runtime-tokio"]
+# Not built: no engine of wz reads a link through io_uring. The name is declared so that a build that
+# asks for it is told so by the build script (`NOT_BUILT`), and no bundle or preset names it. The
+# capability is owed by `debt-coop-engine-has-no-io-uring-read`.
+runtime-tokio-uring = []
 # R311y589 — no longer `[]`. Weak-forwards to the tokio host's pooled
 # reassembly arena, which is the first consumer any `sce:kind="buffer-pool"`
 # emit has had. Weak (`?/`) like its `reassembly` neighbour so selecting it in a
@@ -1751,7 +1751,6 @@ domain-runtime = [
     "runtime-coop",
     "runtime-no-std",
     "runtime-tokio",
-    "runtime-tokio-uring",
     "runtime-zero-copy",
 ]
 domain-scouting = [
@@ -2192,7 +2191,6 @@ preset-ap-router = [
 preset-ap-full = [
     "platform-linux",
     "runtime-tokio",
-    "runtime-tokio-uring",
     "runtime-zero-copy",
     "transport-link-tcp",
     "transport-link-tls",
@@ -2743,6 +2741,10 @@ says = "needs a form of the task pool"
 when = ["platform-zephyr-fixed"]
 one-of = ["wz-runtime-zephyr/session-slot", "platform-zephyr"]
 says = "needs a form of the task pool"
+
+[[package.metadata.wz.each-feature.refused]]
+features = ["runtime-tokio-uring"]
+says = "the feature `runtime-tokio-uring` is not built"
 
 [[package.metadata.wz.each-feature.excludes]]
 together = ["platform-freertos", "platform-zephyr"]

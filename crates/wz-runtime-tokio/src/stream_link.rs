@@ -34,7 +34,6 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use wz_codecs::stream_envelope::StreamEnvelope;
 
 use crate::frame_arena::{link_arena, link_arena_settler, LinkArena, LinkArenaSettler, LinkFrame};
-use crate::link_ring_fd::RingReadable;
 use crate::writer_queue::{OutboundQueue, OutboundTx};
 use crate::{poll_framed, LinkDriver, LinkEvent, ReadState, Reliability, TxFrame};
 use wz_session_core::link::BoxedLinkDriver;
@@ -94,65 +93,6 @@ pub struct StreamReadDriver<R> {
     /// What this link has taken off the wire, counted for the link's outbound queue
     /// ([`Self::hearing`]); `None` on a link whose queue does not ask.
     hearing: Option<crate::writer_queue::LinkHearing>,
-    /// R2750 — WHICH READ BODY this link uses, decided once, lazily.
-    ///
-    /// Upstream dispatches at rx-task start
-    /// (`io/zenoh-transport/src/unicast/universal/link.rs` @
-    /// `if transport.manager.state.uring.is_some() && link.link.get_fd().is_ok() {`)
-    /// and never revisits it; this is the same decision at the same moment, the
-    /// moment a link first asks to read.
-    ///
-    /// WHY NOT IN THE CONSTRUCTOR: the question costs an `attach` and a
-    /// channel, and a driver that is built and never read should not pay it.
-    ///
-    /// ⚠ R2755 — THIS PARAGRAPH USED TO GIVE A DIFFERENT REASON AND THE REASON
-    /// WAS A FALSE JOIN. It said the ring is attached with a FIXED prefix
-    /// width, that `lowlatency` is flipped at Established after every `wire_*`
-    /// has built its driver, and therefore that "first poll is the earliest
-    /// moment the width is knowable". The two premises are true and the
-    /// conclusion does not follow: a link's FIRST POLL IS ITS HANDSHAKE, which
-    /// happens before Established, so first poll pinned exactly the universal
-    /// width onto a lowlatency link that the paragraph said it was avoiding.
-    /// A lowlatency session over real TCP measured it. The repair is in
-    /// [`crate::uring_reactor::UringReactor::attach`], which no longer takes a
-    /// width at all — so this moment no longer has to be the one the width is
-    /// knowable at, and the only thing left to justify is the cost.
-    #[cfg(all(
-        feature = "runtime-tokio-uring",
-        feature = "transport-link-tcp",
-        target_os = "linux"
-    ))]
-    ring: RingChoice,
-    /// R2750 — WHOSE reactor [`Self::choose_ring`] consults. `None` is the
-    /// node's. See that method for why a caller may need to own one.
-    #[cfg(all(
-        feature = "runtime-tokio-uring",
-        feature = "transport-link-tcp",
-        target_os = "linux"
-    ))]
-    reactor: Option<Arc<crate::uring_reactor::UringReactor>>,
-}
-
-/// R2750 — the read body [`StreamReadDriver`] dispatched to, or the fact that it
-/// has not asked yet.
-///
-/// Three states rather than an `Option<UringRx>`, because "not asked" and
-/// "asked, and the answer was no" must not collapse: the question costs a
-/// channel send and an `attach`, and a link that declined must not re-ask on
-/// every frame.
-#[cfg(all(
-    feature = "runtime-tokio-uring",
-    feature = "transport-link-tcp",
-    target_os = "linux"
-))]
-enum RingChoice {
-    /// Not asked yet — see the field's doc for why the question waits.
-    Undecided,
-    /// Asked and answered no. This link reads through [`poll_framed`], which is
-    /// what every link did before this round and what most still do.
-    Framed,
-    /// This link's bytes come off the ring.
-    Ring(Box<crate::uring_reactor::UringRx>),
 }
 
 /// R2608 — the one-shot "this link's certificate chain has expired" signal,
@@ -354,13 +294,7 @@ pub(crate) fn peer_chain_credential_zid(
     ))
 }
 
-// R2750 — `RingReadable` is bounded HERE, on the constructors, not only on the
-// `LinkDriver` impl that consumes it: the discipline is that a stream link
-// cannot be BUILT without stating whether a ring can read it, which is the
-// force upstream gets from `get_fd` being a required trait method. It is the
-// same reason `StreamWriteDriver` takes its `subject` through the constructor —
-// a new stream pipeline must state what only it can know, to compile.
-impl<R: AsyncRead + Unpin + RingReadable> StreamReadDriver<R> {
+impl<R: AsyncRead + Unpin> StreamReadDriver<R> {
     // `pub(crate)` so each transport's `wire_*` constructs it over its own split
     // read half; the type is transport-neutral. `lowlatency` is the flag the
     // lowlatency open helper flips at Established (the TCP dial/accept path
@@ -391,18 +325,6 @@ impl<R: AsyncRead + Unpin + RingReadable> StreamReadDriver<R> {
             expiry: None,
             hearing: None,
             arena,
-            #[cfg(all(
-                feature = "runtime-tokio-uring",
-                feature = "transport-link-tcp",
-                target_os = "linux"
-            ))]
-            ring: RingChoice::Undecided,
-            #[cfg(all(
-                feature = "runtime-tokio-uring",
-                feature = "transport-link-tcp",
-                target_os = "linux"
-            ))]
-            reactor: None,
         }
     }
 
@@ -427,82 +349,6 @@ impl<R: AsyncRead + Unpin + RingReadable> StreamReadDriver<R> {
     /// that batch at Established.
     pub(crate) fn rx_settler(&self) -> LinkArenaSettler {
         link_arena_settler(&self.arena)
-    }
-
-    /// R2750 — the same driver over a reactor the CALLER owns, for the reason
-    /// [`Self::with_arena`] exists over an arena the caller owns.
-    ///
-    /// Must be called BEFORE the first [`poll_event`](LinkDriver::poll_event):
-    /// the choice is made once, at first read, and this is what it consults.
-    ///
-    /// ⚠ `test` IS IN THE GATE, and narrowing it is the point rather than a
-    /// concession. Nothing in the tree owns a node yet — production links take
-    /// the node's reactor through the `None` arm — so ungated this is dead code
-    /// in every build, which `-D warnings` reds. Same reasoning, same shape, as
-    /// [`Self::set_expiry`] being gated on its one consumer's feature. When a
-    /// node object exists, this loses the `test` and gains a caller in the same
-    /// change.
-    #[cfg(all(
-        test,
-        feature = "runtime-tokio-uring",
-        feature = "transport-link-tcp",
-        target_os = "linux"
-    ))]
-    pub(crate) fn on_reactor(mut self, reactor: Arc<crate::uring_reactor::UringReactor>) -> Self {
-        self.reactor = Some(reactor);
-        self
-    }
-
-    /// R2750 — which body this link settled on.
-    ///
-    /// The decision is otherwise invisible: both bodies answer the same
-    /// [`LinkEvent`]s, which is precisely what makes them two bodies rather than
-    /// two behaviours, so a witness cannot tell them apart from the frames. It
-    /// reports state and changes none, so it is not a knob: the same link reads
-    /// the same way whether or not anybody asks.
-    ///
-    /// Gated with its consumers for the reason [`Self::on_reactor`] is.
-    #[cfg(all(
-        test,
-        feature = "runtime-tokio-uring",
-        feature = "transport-link-tcp",
-        target_os = "linux"
-    ))]
-    pub(crate) fn reads_through_ring(&self) -> bool {
-        matches!(self.ring, RingChoice::Ring(_))
-    }
-
-    /// R2751 — what THIS driver's own half answers to `RingReadable::ring_fd`,
-    /// for a witness that must check the answer WITHOUT a reactor.
-    ///
-    /// The distinction from [`Self::reads_through_ring`] is the point: that one
-    /// reports a DECISION, which needs a ring to have been available; this one
-    /// reports the HALF'S ANSWER, which a host with no `io_uring` can still be
-    /// asked. vsock's witness needs exactly that — AF_VSOCK loopback and
-    /// `io_uring` are separate host capabilities, and demanding both would make
-    /// the test unrunnable in strictly more places than demanding one.
-    ///
-    /// ⚠ `transport-link-vsock` IS IN THE GATE, and narrowly on purpose: this
-    /// accessor's only consumer is that pipeline's witness, and Layer C1br
-    /// builds `runtime-tokio-uring` WITHOUT vsock — where an ungated helper is
-    /// dead code that `-D warnings` reds. Same rule, same shape, as
-    /// [`Self::set_expiry`] being gated on its one consumer's feature. A second
-    /// transport wanting this widens the gate in the change that adds the
-    /// caller, not before.
-    ///
-    /// R2973 — and on the consumer's HOST as well as its feature: the vsock
-    /// pipeline is `target_os = "linux"`, so on any other host a build naming
-    /// the feature compiled this against a witness that is not there
-    /// (`platform_link_matrix.py`'s site arm).
-    #[cfg(all(
-        test,
-        feature = "runtime-tokio-uring",
-        feature = "transport-link-tcp",
-        feature = "transport-link-vsock",
-        target_os = "linux"
-    ))]
-    pub(crate) fn reader_ring_fd(&self) -> Option<std::os::fd::RawFd> {
-        self.reader.ring_fd()
     }
 
     /// R2608 — arm `close_link_on_expiration` on this read half. Called by the
@@ -531,79 +377,9 @@ impl<R: AsyncRead + Unpin + RingReadable> StreamReadDriver<R> {
     pub fn expiry_armed(&self) -> bool {
         self.expiry.is_some()
     }
-
-    /// R2750 — THE SELECTION POINT. Which read body this link gets, asked once.
-    ///
-    /// Upstream's two conjuncts, in upstream's order
-    /// (`io/zenoh-transport/src/unicast/universal/link.rs` @
-    /// `if transport.manager.state.uring.is_some() && link.link.get_fd().is_ok() {`):
-    /// a ring at node scope, and a link that can name a descriptor. Everything
-    /// else reads the way it always has.
-    ///
-    /// ⚠ THE CONJUNCTS ARE ASKED IN THE OPPOSITE ORDER TO UPSTREAM'S, and that
-    /// is derived rather than stylistic. Upstream's `uring.is_some()` READS a
-    /// manager field that configuration already built, so asking it first costs
-    /// nothing. [`UringReactor::node`](crate::uring_reactor::UringReactor::node)
-    /// BUILDS one on first call — it registers the node table and spawns a
-    /// worker. Asking it first would mean a process whose links are all TLS, or
-    /// a test framing over an in-memory duplex, pins ~4.2 MB and spawns a thread
-    /// for a ring no link can use. The descriptor question is local, free and
-    /// decides the same thing, so it goes first and the reactor is built only
-    /// for a link that can actually be put on it.
-    #[cfg(all(
-        feature = "runtime-tokio-uring",
-        feature = "transport-link-tcp",
-        target_os = "linux"
-    ))]
-    fn choose_ring(&self) -> RingChoice {
-        let Some(fd) = self.reader.ring_fd() else {
-            return RingChoice::Framed;
-        };
-        // A THIRD CONJUNCT WZ NEEDS AND UPSTREAM DOES NOT, declared rather than
-        // discovered later: a link that armed `close_link_on_expiration` has
-        // its read RACED against that signal (see the `expiry` field), and the
-        // ring body has no such arm — its `poll_event` awaits a delivery and
-        // nothing else. Putting an expiring link on the ring would silently
-        // lose the expiry, so it keeps the framed body instead. No link can
-        // reach both arms today (only a `tls/...` locator arms expiry, and
-        // `ReadHalf<T>` answers `None` above), which is exactly why this is
-        // written down: the guard is what keeps that true if either side moves.
-        if self.expiry.is_some() {
-            return RingChoice::Framed;
-        }
-        // WHOSE ring: the node's, or one this caller owns. Same pair and same
-        // argument as `with_arena` beside `new` — "a caller that owns a node, or
-        // a witness that must observe one reactor without the rest of the
-        // process drawing from it, needs a way to say which". For a witness that
-        // is not a convenience: the node's reactor is a `OnceLock` that never
-        // drops, so a test triggering it would pin a second pool's worth of
-        // locked memory for the whole test process and put a hosted runner's
-        // 8 MiB ceiling permanently out of reach — which is the exact shape of
-        // the red R2749 paid for.
-        let reactor = match self.reactor.as_deref() {
-            Some(owned) => owned,
-            None => match crate::uring_reactor::UringReactor::node() {
-                Some(node) => node,
-                None => return RingChoice::Framed,
-            },
-        };
-        // R2755 — THE FLAG, NOT A WIDTH READ OFF IT NOW. Handing over a width
-        // computed here pinned whatever the flag said at this instant, and this
-        // instant is inside the handshake: see [`UringReactor::attach`] for the
-        // measurement. The ring body reads the width as each frame starts, which
-        // is the same rule `poll_framed` follows on the arm below.
-        match reactor.attach(fd, Arc::clone(&self.lowlatency)) {
-            Ok(rx) => RingChoice::Ring(Box::new(rx)),
-            // A reactor whose worker has stopped is not this link's failure to
-            // report — the framed body reads the same socket correctly. Falling
-            // back is the honest answer; failing the link would turn a lost
-            // optimisation into a lost session.
-            Err(_) => RingChoice::Framed,
-        }
-    }
 }
 
-impl<R: AsyncRead + Unpin + RingReadable> LinkDriver for StreamReadDriver<R> {
+impl<R: AsyncRead + Unpin> LinkDriver for StreamReadDriver<R> {
     async fn open(&mut self) -> io::Result<()> {
         // The stream is already connected (split from a live stream); open is
         // unconditionally Ok.
@@ -635,24 +411,9 @@ impl<R: AsyncRead + Unpin + RingReadable> LinkDriver for StreamReadDriver<R> {
     }
 }
 
-impl<R: AsyncRead + Unpin + RingReadable> StreamReadDriver<R> {
+impl<R: AsyncRead + Unpin> StreamReadDriver<R> {
     /// The next event of the link's read half: a frame, or the link's end.
     async fn read_event(&mut self) -> LinkEvent {
-        // R2750 — the dispatch, at the moment upstream dispatches: the first
-        // time this link asks to read. See `RingChoice` and the `ring` field.
-        #[cfg(all(
-            feature = "runtime-tokio-uring",
-            feature = "transport-link-tcp",
-            target_os = "linux"
-        ))]
-        {
-            if matches!(self.ring, RingChoice::Undecided) {
-                self.ring = self.choose_ring();
-            }
-            if let RingChoice::Ring(rx) = &mut self.ring {
-                return rx.poll_event().await;
-            }
-        }
         // Destructured so the read future and the signal borrow disjoint
         // fields; `select!` over `&mut self` twice would not compile.
         let Self {
@@ -688,9 +449,9 @@ impl StreamReadDriver<crate::link_pipeline::TcpRead> {
     /// Give the link's read to a thread of its own (`crate::face_pump::StreamLink::with_held`):
     /// its socket, a duplicate of the descriptor, and the bytes this driver read past the last
     /// unit it handed, which a handshake's read can hold. A link this driver reads in a way that
-    /// thread's link does not is kept here (`None`): a lowlatency prefix, the ring, a hearing the
-    /// writer reads, a certificate's expiry raced against the read; so is one whose descriptor
-    /// cannot be duplicated. The driver is left holding the socket it read and none of the bytes
+    /// thread's link does not is kept here (`None`): a lowlatency prefix, a hearing the writer
+    /// reads, a certificate's expiry raced against the read; so is one whose descriptor cannot be
+    /// duplicated. The driver is left holding the socket it read and none of the bytes
     /// it held: it is not polled again, and is let go of with the session.
     // TCP-TUNING-NOT-A-LINK: a second descriptor of the link's own socket, made by
     // `TcpRead::std_stream` and read by the thread the link's read is handed to. It carries
@@ -704,14 +465,6 @@ impl StreamReadDriver<crate::link_pipeline::TcpRead> {
         {
             return None;
         }
-        #[cfg(all(
-            feature = "runtime-tokio-uring",
-            feature = "transport-link-tcp",
-            target_os = "linux"
-        ))]
-        if matches!(self.ring, RingChoice::Ring(_)) {
-            return None;
-        }
         let stream = self.reader.std_stream().ok()?;
         let held = core::mem::take(&mut self.read_state).held().to_vec();
         Some((stream, held))
@@ -719,19 +472,10 @@ impl StreamReadDriver<crate::link_pipeline::TcpRead> {
 
     /// Give the socket to the reactor of the runtime the caller runs in
     /// ([`crate::link_pipeline::TcpRead::rebind_to_current_runtime`]), for a driver whose reads
-    /// are polled by a thread that has a reactor of its own. A link whose reads go through the
-    /// ring is left as it is: the ring holds the descriptor of the half it was attached to. A
-    /// refusal is logged and the driver keeps reading as it did.
+    /// are polled by a thread that has a reactor of its own. A refusal is logged and the driver
+    /// keeps reading as it did.
     #[cfg(unix)]
     pub fn rebind_to_current_runtime(&mut self) {
-        #[cfg(all(
-            feature = "runtime-tokio-uring",
-            feature = "transport-link-tcp",
-            target_os = "linux"
-        ))]
-        if matches!(self.ring, RingChoice::Ring(_)) {
-            return;
-        }
         if let Err(e) = self.reader.rebind_to_current_runtime() {
             log::warn!("wz-runtime-tokio: could not register a link's socket with this thread's reactor ({e}); reads keep their old wake-up");
         }
@@ -2350,203 +2094,5 @@ mod tests {
         assert!(!driver.expiry_armed(), "a new read half has no expiry");
         driver.set_expiry(Arc::new(ExpirySignal::default()));
         assert!(driver.expiry_armed(), "set_expiry arms the read half");
-    }
-}
-
-/// R2750 — THE SELECTION POINT's own witnesses.
-///
-/// A module of their own, not arms of `tests` above, because Layer C1br selects
-/// what it runs BY MODULE PATH and R2748 paid for the lesson that a sibling is
-/// not a child: `uring::` does not match `uring_reactor::`, and neither reaches
-/// `stream_link::`. Naming this module lets the lane run exactly these and not
-/// the whole of `stream_link`'s framing suite, which has no ring in it.
-#[cfg(all(
-    test,
-    feature = "runtime-tokio-uring",
-    feature = "transport-link-tcp",
-    target_os = "linux"
-))]
-mod ring_selection {
-    use super::*;
-    use crate::link_rx_arena::LinkRxArena;
-    use crate::uring_reactor::UringReactor;
-    use wz_session_core::session_init_params::RX_BUFFER_SIZE;
-
-    fn framed(payload: &[u8]) -> Vec<u8> {
-        let mut wire = (payload.len() as u16).to_le_bytes().to_vec();
-        wire.extend_from_slice(payload);
-        wire
-    }
-
-    fn payload_of(event: LinkEvent) -> Vec<u8> {
-        match event {
-            LinkEvent::Rx(frame) => frame.bytes.into_vec(),
-            other => panic!("expected a frame, got {other:?}"),
-        }
-    }
-
-    /// Bounded so a defect reds instead of hanging the lane.
-    async fn within<F: std::future::Future>(f: F) -> F::Output {
-        tokio::time::timeout(std::time::Duration::from_secs(10), f)
-            .await
-            .expect("the link must answer")
-    }
-
-    /// A connected TCP pair, as an owned read half plus the peer end.
-    ///
-    /// Built through the PRODUCTION constructors — `dial_tcp` and
-    /// `accept_tcp_on` — rather than `TcpStream::connect` and
-    /// `listener.accept()`. `scripts/lib/tcp_tuning_seam_gate.py` caught the
-    /// first draft doing the latter and it was right to: a socket that backs a
-    /// wz link driver must be tuned the way a wz link is, and a witness whose
-    /// half was built differently from a production half is measuring a
-    /// different object than the one it claims to. That gate's not-a-link
-    /// escape hatch would have been a false statement here — this socket is
-    /// driven by a real [`StreamReadDriver`] — so the sockets are tuned rather
-    /// than excused. (Writing that hatch's marker into this very comment is how
-    /// R2750 found that the gate read it as a CLAIM; see its own header.)
-    async fn tcp_pair() -> (tokio::net::tcp::OwnedReadHalf, tokio::net::TcpStream) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        let dialed = crate::link_pipeline::dial_tcp(addr, &crate::link_socket::LinkSocket::NONE)
-            .await
-            .expect("dial");
-        let (accepted, _) = crate::link_pipeline::accept_tcp_on(&listener)
-            .await
-            .expect("accept");
-        let (read, _write) = accepted.into_split();
-        // `_write` is dropped: this witness only reads, and TCP keeps the read
-        // half usable after the local write half shuts down.
-        (read, dialed)
-    }
-
-    /// A REACTOR THIS TEST OWNS, never the node's.
-    ///
-    /// The node's is a `OnceLock` that never drops, so triggering it would pin a
-    /// second pool's worth of locked memory for the REST of the test process —
-    /// on a host provisioned to exactly one registration (which is what hosted
-    /// CI is) every later registering test would then fail permanently, with
-    /// nothing transient for `FixedSlotRing::register` to wait out. That is the
-    /// red R2749 paid for, and this is how it stays paid.
-    fn own_reactor() -> Arc<UringReactor> {
-        Arc::new(UringReactor::start(LinkRxArena::new()).expect("a reactor"))
-    }
-
-    /// THE CLAIM OF THIS ROUND: a production stream half that can name a
-    /// descriptor is READ THROUGH THE RING, and the frames are the same frames.
-    ///
-    /// Both halves of that matter. `reads_through_ring` alone would pass on a
-    /// link that chose the ring and then delivered nothing; the payload alone
-    /// would pass on a link that quietly stayed framed — which is exactly the
-    /// state the tree was in before this round, so the payload assertion on its
-    /// own is the test that could not fail.
-    ///
-    /// CONTROL: make `ring_fd` answer `None` for TCP, or delete the dispatch
-    /// from `poll_event`, and the `reads_through_ring` assertion reds while the
-    /// payload one still passes — which is the pair saying the two assertions
-    /// are not measuring one thing twice.
-    #[tokio::test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test opens a socket, which the interpreter refuses with its isolation on"
-    )]
-    async fn a_descriptor_bearing_half_is_read_through_the_ring() {
-        let (read, mut peer) = tcp_pair().await;
-        let mut driver =
-            StreamReadDriver::new(read, Arc::new(AtomicBool::new(false)), RX_BUFFER_SIZE)
-                .on_reactor(own_reactor());
-
-        peer.write_all(&framed(b"alpha")).await.expect("write");
-        assert_eq!(payload_of(within(driver.poll_event()).await), b"alpha");
-        assert!(
-            driver.reads_through_ring(),
-            "a TCP half names a descriptor and a reactor was supplied, so this \
-             link must have been put on the ring"
-        );
-    }
-
-    /// A half with NO descriptor keeps the framed body — and still delivers.
-    ///
-    /// The negative arm of the same question, and the reason the trait's
-    /// `None` is a real answer rather than a gap: an in-memory duplex is not a
-    /// socket, so there is nothing to register, and the link must go on working
-    /// exactly as it did.
-    #[tokio::test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test starts an io_uring ring, a call the interpreter does not have"
-    )]
-    async fn a_half_with_no_descriptor_keeps_the_framed_body() {
-        let (near, mut far) = tokio::io::duplex(64);
-        let mut driver =
-            StreamReadDriver::new(near, Arc::new(AtomicBool::new(false)), RX_BUFFER_SIZE)
-                .on_reactor(own_reactor());
-
-        far.write_all(&framed(b"beta")).await.expect("write");
-        assert_eq!(payload_of(within(driver.poll_event()).await), b"beta");
-        assert!(
-            !driver.reads_through_ring(),
-            "a duplex half has no descriptor, so it must not have been put on \
-             the ring even though a reactor was available"
-        );
-    }
-
-    /// WITHOUT A REACTOR there is no ring to choose, and the link still reads.
-    ///
-    /// This is the arm that says the node lookup is genuinely consulted rather
-    /// than the choice being made by the descriptor alone: same TCP half as the
-    /// first witness, same bytes, and the only difference is that no reactor was
-    /// supplied. It relies on the node's `OnceLock` being unbuilt in this
-    /// process, which the ORDER in `choose_ring` is what guarantees — the
-    /// descriptor question is asked first, so no earlier test in this lane can
-    /// have built one behind this test's back.
-    #[tokio::test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test opens a socket, which the interpreter refuses with its isolation on"
-    )]
-    async fn a_descriptor_alone_does_not_put_a_link_on_a_ring() {
-        let (read, mut peer) = tcp_pair().await;
-        let mut driver =
-            StreamReadDriver::new(read, Arc::new(AtomicBool::new(false)), RX_BUFFER_SIZE);
-
-        peer.write_all(&framed(b"gamma")).await.expect("write");
-        assert_eq!(payload_of(within(driver.poll_event()).await), b"gamma");
-    }
-
-    /// AN EXPIRING LINK KEEPS THE FRAMED BODY, which is the third conjunct
-    /// `choose_ring` adds to upstream's two.
-    ///
-    /// The ring body awaits a delivery and nothing else, so a link put on it
-    /// would never observe its expiry signal. No link reaches both arms today —
-    /// only a `tls/...` locator arms expiry and `ReadHalf<T>` answers `None` —
-    /// so this witness is built on a TCP half with the signal armed by hand:
-    /// the combination the guard exists to refuse, which the tree cannot
-    /// otherwise produce.
-    ///
-    /// CONTROL: drop the `expiry.is_some()` arm from `choose_ring` and this
-    /// reds, alone.
-    #[cfg(feature = "transport-link-tls")]
-    #[tokio::test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test opens a socket, which the interpreter refuses with its isolation on"
-    )]
-    async fn an_expiring_link_keeps_the_framed_body() {
-        let (read, mut peer) = tcp_pair().await;
-        let mut driver =
-            StreamReadDriver::new(read, Arc::new(AtomicBool::new(false)), RX_BUFFER_SIZE)
-                .on_reactor(own_reactor());
-        driver.set_expiry(Arc::new(ExpirySignal::default()));
-
-        peer.write_all(&framed(b"delta")).await.expect("write");
-        assert_eq!(payload_of(within(driver.poll_event()).await), b"delta");
-        assert!(
-            !driver.reads_through_ring(),
-            "a link whose read is raced against an expiry signal must keep the \
-             body that has that race"
-        );
     }
 }
