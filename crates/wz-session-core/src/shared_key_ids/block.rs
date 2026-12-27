@@ -24,40 +24,65 @@ use crate::kept_text;
 /// The alignment of the block a [`BlockDoor`] answers.
 pub const BLOCK_ALIGN: usize = align_of::<Head>();
 
-/// Where the block of a dictionary is taken and given back.
-pub struct BlockDoor {
-    take: fn(usize) -> Option<(NonNull<u8>, usize)>,
-    give: unsafe fn(NonNull<u8>, usize),
+/// What a [`BlockDoor`] is asked.
+pub enum BlockAsk {
+    /// A block of at least this many bytes.
+    Take(usize),
+    /// To take the block back that lies here and has this many bytes.
+    Give(NonNull<u8>, usize),
 }
 
+/// Where a program's pools keep the block of a dictionary, before the global heap, which any block
+/// they have no place for is taken of: one body for the taking and the giving back, so a door is an
+/// address its reader names in code and no table a loader writes.
+#[derive(Clone, Copy)]
+pub struct BlockDoor(unsafe fn(BlockAsk) -> Option<(NonNull<u8>, usize)>);
+
 impl BlockDoor {
-    /// The door that takes a block of at least as many bytes as it is asked for by `take`, which
-    /// answers how many it has, and gives it back by `give`, handed those bytes again.
+    /// The door `answer` is: a block and how many bytes it has for [`BlockAsk::Take`], or `None`
+    /// where it has none; and for [`BlockAsk::Give`] `None`, or the block again where it is none of
+    /// its own.
     ///
     /// # Safety
-    /// A block `take` answers is aligned to [`BLOCK_ALIGN`], and its bytes are valid for reads and
-    /// writes from any thread and nothing else's until `give` is handed it. Handing `give` such a
-    /// block, once, from any thread, is sound.
-    pub const unsafe fn new(
-        take: fn(usize) -> Option<(NonNull<u8>, usize)>,
-        give: unsafe fn(NonNull<u8>, usize),
-    ) -> Self {
-        Self { take, give }
+    /// A block it answers is aligned to [`BLOCK_ALIGN`], and its bytes are valid for reads and
+    /// writes from any thread and nothing else's until it is handed back. Asking it to take back such
+    /// a block, once, or one of the heap, from any thread, is sound.
+    pub const unsafe fn new(answer: unsafe fn(BlockAsk) -> Option<(NonNull<u8>, usize)>) -> Self {
+        Self(answer)
     }
 
-    /// The global heap's.
-    // SAFETY: `heap_block` answers a block of the heap of the alignment, and `give_heap_block`
-    // gives back one it answered.
-    pub const HEAP: &'static Self = &unsafe { Self::new(heap_block, give_heap_block) };
+    /// A block of at least `bytes` bytes, of the door where there is one that has it and else of the
+    /// heap, and how many it has.
+    fn take(door: Option<Self>, bytes: usize) -> Option<(NonNull<u8>, usize)> {
+        // SAFETY: a door is asked for a block at any time.
+        door.and_then(|door| unsafe { (door.0)(BlockAsk::Take(bytes)) })
+            .or_else(|| heap_block(bytes))
+    }
+
+    /// Give back a block [`Self::take`] answered.
+    ///
+    /// # Safety
+    /// `take` of the same door answered `at` and `bytes`, and the block is given back once and read by
+    /// nothing after.
+    unsafe fn give(door: Option<Self>, at: NonNull<u8>, bytes: usize) {
+        let block = match door {
+            // SAFETY: the caller's: the door's own, or the heap's.
+            Some(door) => unsafe { (door.0)(BlockAsk::Give(at, bytes)) },
+            None => Some((at, bytes)),
+        };
+        if let Some((at, bytes)) = block {
+            // SAFETY: the caller's: a block that is none of the door's is the heap's.
+            unsafe { give_heap_block(at, bytes) };
+        }
+    }
 }
 
 fn heap_layout(bytes: usize) -> Option<Layout> {
     Layout::from_size_align(bytes, BLOCK_ALIGN).ok()
 }
 
-/// A block of `bytes` bytes of the global heap: [`BlockDoor::HEAP`]'s, for a door that falls back
-/// to it.
-pub fn heap_block(bytes: usize) -> Option<(NonNull<u8>, usize)> {
+/// A block of `bytes` bytes of the global heap.
+fn heap_block(bytes: usize) -> Option<(NonNull<u8>, usize)> {
     Some((wz_heap::take_block(heap_layout(bytes)?, false)?, bytes))
 }
 
@@ -65,7 +90,7 @@ pub fn heap_block(bytes: usize) -> Option<(NonNull<u8>, usize)> {
 ///
 /// # Safety
 /// `heap_block` answered `at` for `bytes`, and it is given back once and read by nothing after.
-pub unsafe fn give_heap_block(at: NonNull<u8>, bytes: usize) {
+unsafe fn give_heap_block(at: NonNull<u8>, bytes: usize) {
     if let Some(layout) = heap_layout(bytes) {
         // SAFETY: the caller's contract; the layout is the one the block was taken with.
         unsafe { wz_heap::give_block(at, layout) };
@@ -82,8 +107,8 @@ pub const PLACE_BYTES: usize =
 #[repr(C)]
 struct Head {
     holders: DynCount,
-    door: &'static BlockDoor,
-    /// The bytes the door answered.
+    door: Option<BlockDoor>,
+    /// The bytes the block has.
     bytes: usize,
     /// How many rows the block has room for, and how many it holds.
     row_room: u32,
@@ -140,7 +165,7 @@ unsafe fn let_go(count: NonNull<DynCount>) {
     // given to the door that answered it, with the bytes it answered.
     unsafe {
         let (door, bytes) = (at.as_ref().door, at.as_ref().bytes);
-        (door.give)(at.cast(), bytes);
+        BlockDoor::give(door, at.cast(), bytes);
     }
 }
 
@@ -244,14 +269,14 @@ pub(super) struct Making(IdsBlock);
 
 impl Making {
     /// A block with room for `rows` rows and `text` bytes of text at least, of `door`.
-    pub(super) fn taken(door: &'static BlockDoor, rows: usize, text: usize) -> Option<Self> {
+    pub(super) fn taken(door: Option<BlockDoor>, rows: usize, text: usize) -> Option<Self> {
         let asked = size_of::<Head>()
             .checked_add(rows.checked_mul(size_of::<Entry>())?)?
             .checked_add(text)?;
-        let (at, bytes) = (door.take)(asked)?;
+        let (at, bytes) = BlockDoor::take(door, asked)?;
         let (Ok(row_room), Some(text_room)) = (u32::try_from(rows), text_room(bytes, rows)) else {
             // SAFETY: the door answered the block just now.
-            unsafe { (door.give)(at, bytes) };
+            unsafe { BlockDoor::give(door, at, bytes) };
             return None;
         };
         let head = at.cast::<Head>();
@@ -525,33 +550,40 @@ mod tests {
         static OUT: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
     }
 
-    fn counted(bytes: usize) -> Option<(NonNull<u8>, usize)> {
-        let taken = heap_block(bytes)?;
-        OUT.with(|out| out.set((out.get().0 + bytes, out.get().1 + 1)));
-        Some(taken)
+    unsafe fn counted(ask: BlockAsk) -> Option<(NonNull<u8>, usize)> {
+        match ask {
+            BlockAsk::Take(bytes) => {
+                let taken = heap_block(bytes)?;
+                OUT.with(|out| out.set((out.get().0 + bytes, out.get().1 + 1)));
+                Some(taken)
+            }
+            BlockAsk::Give(at, bytes) => {
+                OUT.with(|out| out.set((out.get().0 - bytes, out.get().1)));
+                // SAFETY: the caller's contract, of a block taken of the heap above.
+                unsafe { give_heap_block(at, bytes) };
+                None
+            }
+        }
     }
 
-    unsafe fn give_counted(at: NonNull<u8>, bytes: usize) {
-        OUT.with(|out| out.set((out.get().0 - bytes, out.get().1)));
-        // SAFETY: the caller's contract, of a block `counted` took of the heap.
-        unsafe { give_heap_block(at, bytes) };
-    }
-
-    // SAFETY: the heap's door, counted.
-    static COUNTED: BlockDoor = unsafe { BlockDoor::new(counted, give_counted) };
+    // SAFETY: the heap's blocks, counted.
+    const COUNTED: Option<BlockDoor> = Some(unsafe { BlockDoor::new(counted) });
 
     /// A place of its own size, whatever is asked of it within that.
     const PLACE: usize = 512;
 
-    fn place(bytes: usize) -> Option<(NonNull<u8>, usize)> {
-        if bytes > PLACE {
-            return None;
+    unsafe fn place(ask: BlockAsk) -> Option<(NonNull<u8>, usize)> {
+        // SAFETY: the caller's contract, of a block of the place's bytes.
+        match ask {
+            BlockAsk::Take(bytes) if bytes <= PLACE => unsafe { counted(BlockAsk::Take(PLACE)) },
+            BlockAsk::Take(_) => None,
+            BlockAsk::Give(at, PLACE) => unsafe { counted(BlockAsk::Give(at, PLACE)) },
+            BlockAsk::Give(at, bytes) => Some((at, bytes)),
         }
-        counted(PLACE)
     }
 
     // SAFETY: as `COUNTED`: a block of the place's bytes, which it says.
-    static PLACED: BlockDoor = unsafe { BlockDoor::new(place, give_counted) };
+    const PLACED: Option<BlockDoor> = Some(unsafe { BlockDoor::new(place) });
 
     fn row(id: u16) -> Entry {
         Entry {
@@ -572,7 +604,7 @@ mod tests {
     /// a block kept.
     #[test]
     fn a_block_written_past_its_room_moves_whole() {
-        let mut making = Making::taken(&COUNTED, 1, 2).expect("a block");
+        let mut making = Making::taken(COUNTED, 1, 2).expect("a block");
         for id in [2, 4, 6] {
             making.insert(making.rows().len(), row(id)).expect("room");
             making.push_text("ab").expect("room");
@@ -595,7 +627,7 @@ mod tests {
     /// that takes no count.
     #[test]
     fn a_block_is_given_back_by_its_last_holder() {
-        let mut making = Making::taken(&COUNTED, 1, 1).expect("a block");
+        let mut making = Making::taken(COUNTED, 1, 1).expect("a block");
         making.push_text("a").expect("room");
         making.insert(0, row(1)).expect("room");
         let block = making.fitted();
@@ -611,10 +643,12 @@ mod tests {
     }
 
     /// A place of its own size is written past what was asked of it before another block is taken,
-    /// and is not given up for one that fits. Turned red by a door's answer read as what was asked.
+    /// and is not given up for one that fits; a dictionary wider than the place takes a block of the
+    /// heap, and gives it back there. Turned red by a door's answer read as what was asked, or by a
+    /// block of the heap handed to the place's door as its own.
     #[test]
     fn a_place_of_its_own_size_is_used_whole() {
-        let mut making = Making::taken(&PLACED, 1, 1).expect("the place");
+        let mut making = Making::taken(PLACED, 1, 1).expect("the place");
         for id in 1..=4 {
             making.insert(making.rows().len(), row(id)).expect("room");
             making.push_text("text").expect("room");
@@ -627,6 +661,10 @@ mod tests {
             block.place_for_text(),
             PLACE - size_of::<Head>() - 4 * size_of::<Entry>()
         );
-        assert!(Making::taken(&PLACED, 40, 0).is_none(), "past the place");
+        let wide = Making::taken(PLACED, 40, 0).expect("the heap's").fitted();
+        assert_eq!(OUT.with(Cell::get), (PLACE, 1), "past the place");
+        assert_eq!(wide.place_for_text(), 0);
+        drop((wide, block));
+        assert_eq!(OUT.with(Cell::get), (0, 1));
     }
 }

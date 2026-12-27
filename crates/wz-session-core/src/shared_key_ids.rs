@@ -105,19 +105,14 @@ mod block;
 #[cfg(all(feature = "shared-key-ids", feature = "process-runtime"))]
 use block::live;
 #[cfg(feature = "shared-key-ids")]
-pub use block::{give_heap_block, heap_block, BlockDoor, BLOCK_ALIGN, PLACE_BYTES};
+pub use block::{BlockAsk, BlockDoor, BLOCK_ALIGN, PLACE_BYTES};
 #[cfg(feature = "shared-key-ids")]
 use block::{IdsBlock, Making};
 
 /// Where the block of a dictionary is taken: nowhere, in a build that reads none.
 #[cfg(not(feature = "shared-key-ids"))]
-pub struct BlockDoor;
-
-#[cfg(not(feature = "shared-key-ids"))]
-impl BlockDoor {
-    /// The one door of such a build.
-    pub const HEAP: &'static Self = &Self;
-}
+#[derive(Clone, Copy)]
+pub enum BlockDoor {}
 
 /// Why a dictionary, or a form that needs one, was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -477,7 +472,7 @@ struct Placing<'a> {
     document: Option<&'a str>,
     /// Where the document's list begins.
     from: usize,
-    door: &'static BlockDoor,
+    door: Option<BlockDoor>,
     /// What is placed so far; none before the first entry.
     ids: Option<Making>,
 }
@@ -485,7 +480,7 @@ struct Placing<'a> {
 #[cfg(feature = "shared-key-ids")]
 impl<'a> Placing<'a> {
     /// Of the list `document` has at `from`, its block taken at `door`.
-    fn new(document: &'a str, from: usize, door: &'static BlockDoor) -> Self {
+    fn new(document: &'a str, from: usize, door: Option<BlockDoor>) -> Self {
         Self {
             document: Some(document),
             from,
@@ -711,8 +706,8 @@ impl KeyIds {
         let mut placing = Placing {
             document: None,
             from: 0,
-            door: BlockDoor::HEAP,
-            ids: Some(Making::taken(BlockDoor::HEAP, given.len(), text)?),
+            door: None,
+            ids: Some(Making::taken(None, given.len(), text)?),
         };
         for &(_, id, key) in given {
             placing.place_key(id, |ids| ids.push_text(key).is_some())?;
@@ -1520,7 +1515,7 @@ pub struct DictionaryReading<'r> {
     #[cfg(feature = "shared-key-ids")]
     document: &'r str,
     #[cfg(feature = "shared-key-ids")]
-    door: &'static BlockDoor,
+    door: Option<BlockDoor>,
     /// The dictionary a list is known by ([`KeyIds::live`]).
     #[cfg(feature = "shared-key-ids")]
     live: Option<&'r KeyIds>,
@@ -1529,8 +1524,8 @@ pub struct DictionaryReading<'r> {
 }
 
 impl<'r> DictionaryReading<'r> {
-    /// Of `document`, the block of the dictionary taken at `door`.
-    pub const fn of(document: &'r str, door: &'static BlockDoor) -> Self {
+    /// Of `document`, the block of the dictionary taken at `door`, or of the heap for none.
+    pub const fn of(document: &'r str, door: Option<BlockDoor>) -> Self {
         #[cfg(not(feature = "shared-key-ids"))]
         let _ = (document, door);
         Self {
@@ -3742,7 +3737,7 @@ mod document_tests {
     /// anything follows it.
     fn lexed(member: &str, max_depth: usize) -> Option<KeyIdsAtOpen> {
         let mut lex = Lexer::new(member);
-        let reading = DictionaryReading::of(member, BlockDoor::HEAP);
+        let reading = DictionaryReading::of(member, None);
         let read = read_member_in(&mut lex, max_depth, reading, form_in_domain).ok()?;
         lex.skip_trivia().ok()?;
         lex.at_end().then_some(read)
@@ -3808,7 +3803,7 @@ mod document_tests {
         live: Option<&KeyIds>,
     ) -> Result<(Option<KeyIds>, &'t str), Refused> {
         let mut lex = Lexer::new(list);
-        let reading = DictionaryReading::of(list, BlockDoor::HEAP).beside(live);
+        let reading = DictionaryReading::of(list, None).beside(live);
         let read = lexed_dictionary(&mut lex, 2, reading)?;
         Ok((read, lex.ahead()))
     }
@@ -3822,20 +3817,38 @@ mod document_tests {
     const PLACE: usize = 2048;
 
     #[cfg(feature = "process-runtime")]
-    fn place(bytes: usize) -> Option<(core::ptr::NonNull<u8>, usize)> {
-        (bytes <= PLACE).then(|| heap_block(PLACE)).flatten()
+    unsafe fn place(ask: BlockAsk) -> Option<(core::ptr::NonNull<u8>, usize)> {
+        /// The bytes of a place, on a block's alignment.
+        #[repr(C, align(16))]
+        struct Place([u8; PLACE]);
+        const _: () = assert!(core::mem::align_of::<Place>() >= BLOCK_ALIGN);
+        match ask {
+            BlockAsk::Take(bytes) => (bytes <= PLACE).then(|| {
+                let place = std::boxed::Box::new(Place([0; PLACE]));
+                (
+                    core::ptr::NonNull::from(std::boxed::Box::leak(place)).cast(),
+                    PLACE,
+                )
+            }),
+            BlockAsk::Give(at, PLACE) => {
+                // SAFETY: the caller's: a block of the place's bytes is one leaked above.
+                drop(unsafe { std::boxed::Box::from_raw(at.cast::<Place>().as_ptr()) });
+                None
+            }
+            BlockAsk::Give(at, bytes) => Some((at, bytes)),
+        }
     }
 
     /// A door that answers places of a size of their own, as a program's pool does.
-    // SAFETY: `place` answers a block of the heap, which `give_heap_block` takes back.
+    // SAFETY: `place` answers a block of its own, which it takes back.
     #[cfg(feature = "process-runtime")]
-    static PLACED: BlockDoor = unsafe { BlockDoor::new(place, give_heap_block) };
+    const PLACED: Option<BlockDoor> = Some(unsafe { BlockDoor::new(place) });
 
     /// The dictionary the member `dictionary` of the document `document` states, in a place.
     #[cfg(feature = "process-runtime")]
     fn placed_of(document: &str) -> KeyIds {
         let mut lex = Lexer::new(document);
-        let reading = DictionaryReading::of(document, &PLACED);
+        let reading = DictionaryReading::of(document, PLACED);
         let read = read_member_in(&mut lex, 16, reading, form_in_domain).expect("a member");
         read.ids.expect("entries")
     }
@@ -3921,7 +3934,7 @@ mod document_tests {
             lexed_dictionary(
                 &mut Lexer::new(LIST),
                 1,
-                DictionaryReading::of(LIST, BlockDoor::HEAP).beside(Some(&live))
+                DictionaryReading::of(LIST, None).beside(Some(&live))
             ),
             Err(Refused)
         );
@@ -4307,7 +4320,7 @@ mod forms_tests {
             read_member_in(
                 &mut lex,
                 8,
-                DictionaryReading::of(links, BlockDoor::HEAP),
+                DictionaryReading::of(links, None),
                 form_in_domain
             )
             .map(|read| read.links),
@@ -4333,7 +4346,7 @@ mod forms_tests {
             read_member_in(
                 &mut lex,
                 8,
-                DictionaryReading::of(dictionary, BlockDoor::HEAP),
+                DictionaryReading::of(dictionary, None),
                 form_in_domain
             ),
             Err(Refused)
