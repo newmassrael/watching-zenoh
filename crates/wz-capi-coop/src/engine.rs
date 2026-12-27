@@ -23384,7 +23384,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 .is_some_and(|(group, tx)| {
                                     group.ask(
                                         tx,
-                                        wz_session_core::session_tables::request_of(get),
+                                        wz_session_core::wire_id::RequestNames::on_group(
+                                            self.zid.as_slice(),
+                                        )
+                                        .turned(wz_session_core::session_tables::request_of(get)),
                                         keyexpr,
                                         sent,
                                         request,
