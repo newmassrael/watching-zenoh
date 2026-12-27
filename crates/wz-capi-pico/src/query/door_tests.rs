@@ -742,7 +742,6 @@ fn a_reply_its_link_has_no_room_for_answers_the_failed_send_at_every_door() {
     answering.ask_open(c"", &mut |query| code = unsafe { keep(query, &mut kept) });
     assert_eq!(code, Z_OK, "CONTROL: the query is kept");
     answering.world.turns_to_rest();
-    answering.world.cap_sends(0);
     // SAFETY: the kept query, live until it is dropped below, and values of this frame.
     unsafe {
         let query = z_query_loan(&kept);
@@ -766,7 +765,16 @@ fn a_reply_its_link_has_no_room_for_answers_the_failed_send_at_every_door() {
             let code = z_query_reply(query, own, moved, &options);
             (code, holds(&value) || holds(&attachment))
         };
-        let mut taken = 0;
+        assert_eq!(
+            put(),
+            (Z_OK, false),
+            "CONTROL: a reply its link has room for"
+        );
+        answering.world.turns_to_rest();
+        // A form whose sends wait in place holds no reply its link did not take, and another as
+        // many as its link keeps.
+        answering.world.cap_sends(0);
+        let mut taken = 1;
         let refused = loop {
             let (code, still) = put();
             assert!(
@@ -778,7 +786,6 @@ fn a_reply_its_link_has_no_room_for_answers_the_failed_send_at_every_door() {
             }
             taken += 1;
         };
-        assert!(taken > 0, "CONTROL: the link holds a reply");
         assert_eq!(refused, Z_ERR_TRANSPORT_TX_FAILED, "after {taken} replies");
 
         // A del's frame is small enough to lie in what room the replies left, so it is told by one
