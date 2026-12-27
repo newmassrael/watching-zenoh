@@ -486,9 +486,9 @@ fn a_get_whose_link_fails_its_send_asks_no_queryable_of_its_own_session() {
 
 /// Under `send-without-link = accept`, as zenoh answers a write it handed on, each write of the
 /// table answers `Z_OK` whatever its link made of it. The CONTROL is the same client's write on
-/// a link that takes it. Turned red by a session that answers a failed write by its role alone
-/// (`SendWithoutLink::fails_unsent` not reading the policy), or by a get that refuses a link a
-/// session under accept passes over (`Ending::passes_ended_links`).
+/// a link that takes it. Turned red by a session that answers a failed write whatever its policy
+/// says (`SessionLinkActions::fails_unsent`), or by a get that refuses a link a session under accept
+/// passes over (`Ending::passes_ended_links`).
 #[cfg(feature = "config-policy")]
 #[test]
 fn under_accept_a_write_whose_link_fails_its_send_answers_sent() {

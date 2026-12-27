@@ -51,12 +51,9 @@ impl BlockWord {
 }
 
 impl<T> EntityHandle<T> {
-    /// The handle of `entity` of `engine`'s session: a weak hold of the engine, for the block.
-    pub(crate) fn of(engine: &EngineHold, entity: T) -> Self {
-        Self {
-            engine: EngineHold::weak(engine),
-            entity,
-        }
+    /// The handle of `entity` of the session `engine` holds weakly, for the block.
+    pub(crate) fn of(engine: EngineWeak, entity: T) -> Self {
+        Self { engine, entity }
     }
 
     /// A holder of the session's engine for the length of a door's call, while one of the
@@ -94,7 +91,7 @@ impl EntityHandle {
     /// lends an entity's key from its session's record
     /// (`vendor/zenoh-pico/src/api/api.c` @ `Retrieve keyexpr from session`).
     pub(crate) fn declared(engine: &EngineHold, row: EntityRow) -> Self {
-        Self::of(engine, BlockWord::new(row.bits()))
+        Self::of(EngineHold::weak(engine), BlockWord::new(row.bits()))
     }
 
     /// The entity's row: read by the entity id door (`unstable-api`), the set read back

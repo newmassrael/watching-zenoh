@@ -706,7 +706,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         });
                     }
                     let into = DeclaredTable::of_listener(ask.kind);
-                    let row = RowWrite::Listener(ask.facts, links, make(ask.callback), left);
+                    let callback = make(ask.callback);
+                    let row = RowWrite::Listener(ask.kind, ask.facts, links, callback, left);
                     self.write_row(key, form, row)
                         .map(|declared| declared.entity_in(into))
                         .map_err(DeclareRefusal::at_entity)

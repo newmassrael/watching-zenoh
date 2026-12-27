@@ -54,7 +54,8 @@ pub(super) fn tell<
     let mut nibbles = [b'0'; 32];
     #[cfg(feature = "group")]
     if core.faces.kind(at) == Some(FaceKind::Group) {
-        let plan = group::group_row(at).and_then(|row| groups_of(&core.faces).plan(row));
+        let plan =
+            group::NthGroup::at_place(at).and_then(|nth| groups_of(&core.faces).plan(nth.row()));
         let endpoint = plan.map_or("", |plan| plan.locator().endpoint());
         #[cfg(wz_group_senders)]
         if let Some(member) = sender {
@@ -114,15 +115,17 @@ pub(super) fn tell_refused<
     #[cfg(wz_group_senders)] sender: Option<SessionZid>,
     declare: LentDeclare<'_, '_, '_>,
 ) {
-    let Some(kind) = DeclKind::named_by(&declare.view().body) else {
-        return;
+    let what = match DeclKind::named_by(&declare.view().body) {
+        Some(kind) => Dropped::Declaration(kind),
+        // The one other declaration that is refused.
+        None => Dropped::KeyId,
     };
     tell(
         core,
         face,
         #[cfg(wz_group_senders)]
         sender,
-        Dropped::Declaration(kind),
+        what,
     );
 }
 

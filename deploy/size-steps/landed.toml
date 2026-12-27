@@ -3438,3 +3438,27 @@ change = "I0c7032597c9a2a9ceafe06452583a80e2fda4191"
 [[landed]]
 step = "OD-25"
 change = "Id65e7aa98998c045f82748699ab8cee6d48594cb"
+
+[[landed]]
+step = "ALLOC-one-ask"
+change = "I422c95c62b68fa00bfa1a61c6d1db5a6fa2974cb"
+
+[[landed]]
+step = "DRX-65"
+change = "I3a99b66f70c61db1366c537bbbda781f06faea42"
+
+[[landed]]
+step = "DRX-67"
+change = "Ib00c5b59c05be1b75cc71f0e157a555a3f21685b"
+
+[[landed]]
+step = "S2K-14"
+change = "I9cf03492bff5a0626d652fd3bad85815a6943029"
+
+[[landed]]
+step = "DL-5"
+change = "I6e4b36f3de089b51f3b9f4b8b218f4920dbf873d"
+
+[[landed]]
+step = "TL-4"
+change = "Ica64e8defe85b42114f0f222e02cf094120f340a"

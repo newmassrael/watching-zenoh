@@ -2398,6 +2398,29 @@ names no row from the start to the end, so a drop that panics finds the table em
 
 The estimate is 150 to 350 bytes less in an image with a peer's tables; none of it is measured.
 
+## 59. A listener's kind is stated, and a door's rare arms lie behind it: DRX-65, DRX-67
+
+The run of section 57 told the kind of a listener three times in `SessionTables::write_row`, 126 bytes: once for its bound, once
+for the row and its counts, and once behind `DeclaredTable::of_listener`. The declaration knows the kind before it asks, as its
+order holds it beside the callback, so the row is handed it (DRX-65) and the callback is asked for nothing but its id.
+
+The door ran 32 lines for 1,374 bytes, which would lie in 22. What lay among them unrun, by the same run:
+
+| what lay unrun | bytes |
+|---|--:|
+| the background door's hold of its session, and the end of a door with no block | 103 |
+| a declaration that writes its own handle | 55 |
+| a publisher's stated room and listeners | 82 |
+| the refusals of the set, the node, the session and the key | 124 |
+| the second weak hold of the session, for the other kind of block | 32 |
+
+They are marked rare (DRX-67), and the weak hold is taken once, before the two kinds of block part. The handle is written by
+one body of the door and of an entity declared into a session its open prepared, whose three refusals are marked too. That is
+what is left of the plan for that body: the engine's half already lies in it since its ask is one.
+
+The estimate is 1 line of `write_row` and 2 to 4 of the door, 15 to 30 instructions, and 1 to 2 lines of each entity an open
+declares; no bytes, or 100 less. None of it is measured.
+
 ## 60. A row of the tree is stood in for by a link: DRX-72
 
 A row taken out of a tree of rows was replaced by the last row under it: its item was moved into the place, its own row given

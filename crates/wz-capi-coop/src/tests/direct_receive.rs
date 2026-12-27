@@ -355,6 +355,67 @@ fn a_query_shows_its_whole_key_however_the_peer_named_it() {
     });
 }
 
+/// A query whose composed key is past the buffer a build of a fixed one composes keys in is handed
+/// by its owned projection, once, under its whole key, and ended; composed and handed as any other
+/// where the buffer grows; and ended with no queryable asked in a build that keeps no projection.
+/// Turned red by `DirectSink::request` leaving a Request `request_in` owes to its projection, by
+/// `request_projected` handing it with no hold of the session, or by a projection made of a Request
+/// the lent form represents.
+#[cfg(all(feature = "push", feature = "queryable"))]
+#[test]
+fn a_query_past_the_key_buffer_is_handed_by_its_projection() {
+    use wz_session_core::driver_loop::OwedToProjection;
+    use wz_session_core::wireexpr_resolve::KEYEXPR_BUF_IS_FIXED;
+
+    const PREFIX: &str = "demo/h/";
+    const SUFFIX: &str = "/past/the/buffer";
+    let filled = wz_session_core::caps::MAX_KEYEXPR_BYTES - PREFIX.len() - SUFFIX.len() / 2;
+    let base: &'static str = Box::leak(format!("{PREFIX}{}", "b".repeat(filled)).into_boxed_str());
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let into = seen.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/h/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    crate::tests::answering(&engine, move |query, _out| {
+                        into.lock().unwrap().push(query.keyexpr.to_owned());
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+        sim.reads_until(&engine, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::DeclareKeyexpr(7, base));
+        router.send(Command::QueryById(4, 7, Some(SUFFIX)));
+        sim.reads_until(&engine, "the query's Final", || {
+            router.seen(|s| s.answers.len()) >= 1
+        });
+        let asked = !KEYEXPR_BUF_IS_FIXED || OwedToProjection::BUILT;
+        let whole = format!("{base}{SUFFIX}");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            if asked { vec![whole] } else { vec![] },
+            "the queryable is shown the whole key"
+        );
+        assert_eq!(router.seen(|s| s.answers.clone()), ["final"]);
+        assert_eq!(
+            engine.takes.projected_queries.load(Ordering::SeqCst),
+            usize::from(KEYEXPR_BUF_IS_FIXED && OwedToProjection::BUILT),
+            "the projection is made for a key past the buffer alone"
+        );
+    });
+}
+
 /// A query's callback runs while its session holds the datagram the query came in, as a sample's
 /// does, and a read it makes reads nothing: every query of the peer is handed once, in order, by
 /// the read that was under way, and answered. Turned red by a take that gives a unit back that left

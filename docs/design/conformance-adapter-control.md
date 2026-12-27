@@ -71,6 +71,22 @@ In, from the adapter to the LT:
 
 Nothing else is added until a purpose needs it.
 
+### Joining writes
+
+TP-OPEN-3 (`conformance/suite/purposes/transport.toml` @ `id = "TP-OPEN-3"`) needs the OpenAck and what
+the LT sends behind it to be there together when the implementation reads. Two sends are two writes,
+and which of them an implementation finds in one read is the hosts' to choose. So the LT has one more
+message out:
+
+- `join-next-write { more: uint8 }`: the adapter holds the next message the component sends on `link`
+  until `more` others were sent after it, and writes them all as one write. A `more` of 0 is a dynamic
+  error. While a message is held, so are a split, a join and an end of the link, and a run that ends
+  then has the messages that were not written among its faults. A datagram carries one message, so a
+  join on a multicast group is a dynamic error too.
+
+Whether the implementation reads the octets of one write at once is still its own choice: one that
+reads each batch by its length does not. The purpose asks the same of both.
+
 ### Holding the reading
 
 TP-FRAG-18 (`conformance/suite/purposes/transport.toml` @ `id = "TP-FRAG-18"`) needs the
