@@ -1,0 +1,28 @@
+format = "wz-conformance-expected"
+format_version = 1
+
+[libraries]
+zenoh-pico = "fail"
+wz-pico = "pass"
+zenoh = "pass"
+wz-zenoh = "pass"
+zenoh-c = "pass"
+wz-zenoh-c = "pass"
+
+[[why]]
+libraries = ["zenoh-pico"]
+text = '''
+zenoh ends a session with itself once the OpenAck is read, with a Close that says why. zenoh-pico does
+not compare the id of its peer with its own, and opens the session.
+'''
+sources = [
+    '`io/zenoh-transport/src/unicast/manager.rs` @ `if config.zid == self.zid() {`',
+    '`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `param->_remote_zid = iam._body._init._zid;`',
+]
+
+[faults]
+RefusesItselfLate = "pass"
+TakesItself = "fail"
+RefusesItselfAsInvalid = "fail"
+Silent = "inconc"
+NoUpperTester = "inconc"
