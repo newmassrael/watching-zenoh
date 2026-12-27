@@ -1,0 +1,17 @@
+title = "a word of the time base reads the clock only for a wait"
+design = "docs/size/steps/turn-work.md"
+section = "11"
+status = "branch"
+branch = "st-rx-clock-1227"
+change = "I3e9e0e5c3c6745bfe5f726bbba8cee791cf1b62d"
+families = ["declare"]
+cases = ["*"]
+owner = "st-rx"
+# Judged on the instructions and the L1 lines of a declaration whose program tells the time: about 65 and 6 less, estimated.
+# RAM: a session's watch is 8 B less on 64 bits, and the storage of the time base stays as it is, both by the types' sizes.
+estimate = [-400, 0]
+deletes = [
+  "WAKE_BATCH, WakeBatch and its drop, and the walk that filled it (take_watches)",
+  "link_watch, Links and NO_WORD, and the key of a watch",
+]
+after = ["ML-6"]

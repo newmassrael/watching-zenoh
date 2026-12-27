@@ -7452,6 +7452,104 @@
       "carry_forward_bullets": [
         "The finding was in the test alone: a refused Interest was already taken out of the replay, so a next link's peer is not asked what the caller was told failed"
       ]
+    },
+    "Round 8136": {
+      "decision_summary": "A close, and a stop of the read task, made inside a callback wait for no task of the session: each task reads the close and lets go of what it holds as it ends. A close made there joined the read task, or waited for the owners of a read team's faces or for a path's task, and stopped for good where that task was in a callback that waited for the closing one.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine.rs: the close joins the read task only from outside every callback, tells it otherwise, and the task hands the close over as it stands up; a stop of the read task made in a callback is refused whichever thread runs it. engine/owners.rs, engine/path_tasks.rs: the reclaim and the stop take whether they wait. engine/direct.rs: a row an owner still holds stands past such a close until the owner gives it back, and then goes. scripts/lib/nondefault_test_legs.toml: a leg for the read team's close."
+      ],
+      "verification_bullets": [
+        "The model search finds the deadlock in each new test on the engine before the change and none after it: closure_drops searches (2), listen searches (2), path_lease (1). Clippy of wz-capi-coop, default and all features."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The promise the headers and docs/formal/EntityLifecycleService.tla state is unchanged: a close from inside a callback returns at once, calls running on other threads end after it, and none begins after it. A read task start made inside a callback whose team is refused a thread still joins the threads it made."
+      ]
+    },
+    "Round 8137": {
+      "decision_summary": "One hundred of the 145 payload functions of zenoh-pico's C interface are held cell by cell against the real libzenohpico now, and leave the list of functions nobody compared, 523 lines to 423. Each row says what the two libraries do in one cell and is judged by the differential test, which runs one program against both. Where both answer, the rows are compared; where zenoh-pico reads a null or a length nobody can use, wz refuses it whole; where zenoh-pico says of a value it made itself that it is not one, against the text of its own check macro, the row is a defect of zenoh-pico's and wz keeps the promise. No product code changed: these hundred agreed as they stood. The other 45 differ somewhere wz has to change, and come with their fixes.",
+      "changes_bullets": [
+        "deploy/capi-pico-differential/cells.toml: 645 rows of 100 payload functions; their lines leave not-compared.toml",
+        "capi_pico_differential.py: makers of the empty, moved-from and lent values of a payload, a slice, a string and their writers, and readers of what a writer or an iterator holds",
+        "pico_cells_twice_and_diff.rs: the payload functions run against both libraries under one test"
+      ],
+      "verification_bullets": [
+        "the two cell tests of the differential lane, run by name against the real libzenohpico: 2 passed, 0 failed",
+        "clippy of wz-integration-tests, all targets: exit 0",
+        "capi_pico_differential.py --check and --selftest, the static gates and land_preflight --tip: exit 0 each"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "45 payload functions differ from zenoh-pico in a cell wz has to change, and stay in not-compared.toml until their fixes"
+      ]
+    },
+    "Round 8138": {
+      "decision_summary": "A reply an asking program is handed is left in its place by the read of its kind: each kind of record is left by the arm that read it, and an ask holds no body until its read writes one.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/driver_loop.rs: an ask's place is left by one arm for each kind of record; the body of an ask is a place its read writes, read only once it was written, and the node that answered and the QoS are read with the id and the key",
+        "crates/wz-session-core/src/network_message.rs, src/reply/in_place.rs, src/pubsub/in_place.rs: a body read in place is answered where it was written, for a reply and for a publication alike",
+        "docs/size/steps/session2-stack.md: section 9.28, with the step's row and landing record"
+      ],
+      "verification_bullets": [
+        "wz-session-core driver_loop, reply, network_message, bundle_tests, face_read and pubsub with every feature: 456 passed, 0 failed, at b456b07f562; the same names in the lend-only form: 596 passed, 0 failed",
+        "wz-capi-coop tests:: in the one-thread form with a send place for each face, at the merged tip a7b7471392b: 1,053 passed, 0 failed, 6 ignored",
+        "clippy of wz-session-core with every feature and target, at b456b07f562: rc 0",
+        "land_preflight rc 0 at the merged tip",
+        "not run: the full set of features of wz-capi-coop, its clippy and the narrow wz-capture check, which wait for a machine; the images, and the lines an asking loop runs"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The lines an asking loop runs and the images of the step are read after it, against what S2Q-16 and S2A-1 left."
+      ]
+    },
+    "Round 8139": {
+      "decision_summary": "A session whose key set is closed refuses a declaration of a key outside the set, and one of a key in a role the set does not write for it, by its own two codes. A session opened to be started later answered both with no error until it was started, and an open handed an array of declarations answered them with no error too: the gate was put on the tables by the step that opens the links, which comes after every declaration made before it. The gate goes on where the session is prepared, before its engine is made and before anything is declared into it, and the step that opens the links puts none. A refused element of the array undoes the ones before it as any other refusal does.",
+      "changes_bullets": [
+        "The gate of the closed key set is put on the tables of the application where the session is prepared, and again as the prepared session is handed its catalogue.",
+        "The table of the gets a local queryable answers takes the same gate as the engine is made.",
+        "The step that opens the links no longer puts a gate on.",
+        "A test of the engine asks the gate of a prepared session before and after its engine is made, and one of the open that declares asks each way to declare for each refusal."
+      ],
+      "verification_bullets": [
+        "wz-capi-pico with a closed key set, the open that declares: one test ran and passed, each way to declare asked for each refusal.",
+        "wz-capi-coop with a closed key set, the same test over the code before the fix: it failed on the prepared session, as it should.",
+        "The static gates and the landing's preflight: no refusal.",
+        "Queued: the engine's own key set tests over the fix, and clippy of both crates.",
+        "Not run: the whole suites, the sizes, and the count of instructions."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The debts of the open that declares, its deepest stack and the instructions a running declaration gained, are the next item's.",
+        "The instructions of an open whose key set is closed are to be read by the measuring session."
+      ]
+    },
+    "Round 8140": {
+      "decision_summary": "A word of a time base reads its clock for a linked wait only",
+      "changes_bullets": [
+        "A word told with no wait linked calls no clock",
+        "It wakes one waker at a time, by its place in the list of watches",
+        "The batch of wakers and the words that numbered it are gone"
+      ],
+      "verification_bullets": [
+        "8 interleavings under the model checker, read two commits before",
+        "The time base's own tests with threads and without them",
+        "Clippy of the crate in the model form and without its defaults"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The step is not measured; its cells are read after the landing",
+        "By estimate a declaration tells its word in 6 lines fewer"
+      ]
     }
   },
   "inventory_entries": {
