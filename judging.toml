@@ -1,0 +1,19 @@
+value = "5063a937597a9a95d25ad383de0c145dfa9fcabc"
+at = 1798413220
+
+[[prefixes]]
+items = [5119]
+verdict = "fail"
+said = "compile:wz-capi-pico-lib.host-peer-ext-admin, compile:wz-capi-pico-lib.host-peer-ext-admin-st: [gate N] reason before it was recorded."
+
+[[prefixes.units]]
+name = "compile:wz-capi-pico-lib.host-peer-ext-admin"
+state = "fail"
+exit = 1
+tail = ["39 + DeclWatch(wz_session_core::decl_watch::DeclWatchId),", "|", "For more information about this error, try `rustc --explain E0603`.", "warning: `wz-capi-coop` (lib) generated 1 warning", "error: could not compile `wz-capi-coop` (lib) due to 1 previous error; 1 warning emitted", "preflight: first error: error[E0603]: type alias `DeclWatchId` is private --> crates/wz-capi-coop/src/engine/let_go_later.rs:39:29"]
+
+[[prefixes.units]]
+name = "compile:wz-capi-pico-lib.host-peer-ext-admin-st"
+state = "fail"
+exit = 1
+tail = ["39 + DeclWatch(wz_session_core::decl_watch::DeclWatchId),", "|", "For more information about this error, try `rustc --explain E0603`.", "warning: `wz-capi-coop` (lib) generated 1 warning", "error: could not compile `wz-capi-coop` (lib) due to 1 previous error; 1 warning emitted", "preflight: first error: error[E0603]: type alias `DeclWatchId` is private --> crates/wz-capi-coop/src/engine/let_go_later.rs:39:29"]
