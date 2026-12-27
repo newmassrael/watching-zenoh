@@ -95,6 +95,10 @@ after it. bx's rules of that list are held here too (`bootstrap_findings`), sinc
 read by no bx, and so is what the action then lists by name (`unread_findings`): a file of the directory it reads
 that no pattern names is not in the copy it runs in, and the units of it would be left out in silence.
 
+And a product is of an action whose `network` is "deny" or "pinned" (`unkept_product_findings`). Unsaid it is "allow", and bx
+then uses what the action made and keeps none of it (bx RFC 0105, 4.3): each caller makes it again. `formal-units` lost
+its line with the build it no longer ran, and each asking for the units of a commit took 16 minutes.
+
 And no input goes below a file a derive writes (`below_file_findings`). bx reads two patterns as
 meeting once one of them is used up, so `deploy/*/Cargo.toml` of `cargo-locks` met the file
 `deploy/gate-landings.toml` of `file-round`, and the filing of a round stood before the locks and,
@@ -161,6 +165,9 @@ BX_TOML = Path("bx.toml")
 
 #: The key of bx.toml whose files an action reads as the tree holds them, as `critical` names it (bx RFC 0105, 34.1).
 BOOTSTRAP_KEY = "actions.*.bootstrap"
+
+#: What an action's `network` says where bx keeps what it makes (bx RFC 0105, 4.3).
+KEPT_NETWORKS = ("deny", "pinned")
 
 #: The directory each action reads every file of: `formal-units` lists the units of every model there
 #: (formal_units.PRODUCT_INPUTS).
@@ -570,6 +577,13 @@ def bootstrap_findings(actions: dict, critical: list[str]) -> list[str]:
     return findings
 
 
+def unkept_product_findings(actions: dict) -> list[str]:
+    """Each action whose products bx uses and does not keep, since it may reach the network."""
+    return [f"[actions.{name}] makes products and its network is {action.get('network', 'allow')!r}, so bx keeps none of them "
+            f"and each caller makes them again: declare {' or '.join(map(repr, KEPT_NETWORKS))}"
+            for name, action in actions.items() if action.get("products") and action.get("network") not in KEPT_NETWORKS]
+
+
 def unread_findings(actions: dict, tracked: Iterable[str]) -> list[str]:
     """Each of the `tracked` files of a directory an action reads whole (`READ_WHOLE`) that it does not name."""
     findings: list[str] = []
@@ -588,8 +602,8 @@ def unread_findings(actions: dict, tracked: Iterable[str]) -> list[str]:
 def declared_findings(decl: dict, root: Path) -> list[str]:
     """What the actions of the tree at `root` say wrong of its files, beside their order."""
     actions = decl.get("actions") or {}
-    return (bootstrap_findings(actions, decl.get("critical") or []) + unread_findings(actions, tracked_files(root))
-            + manifest_findings(actions, root))
+    return (bootstrap_findings(actions, decl.get("critical") or []) + unkept_product_findings(actions)
+            + unread_findings(actions, tracked_files(root)) + manifest_findings(actions, root))
 
 
 def tracked_files(root: Path) -> list[str]:
@@ -859,6 +873,11 @@ def selftest() -> int:
              "only an action that makes products")):
         found = bootstrap_findings({**held, **moved}, known)
         expect(f"a bootstrap with {what} is refused", len(found) == 1 and word in found[0], found)
+    # Red when a product bx keeps for nobody passes, or an action that makes none is asked for the word.
+    found = unkept_product_findings({**{word: {"products": ["products/x"], "network": word} for word in (*KEPT_NETWORKS, "allow")},
+                                     "unsaid": {"products": ["products/x"]}, "writer": {"outputs": ["f"]}})
+    expect("an action whose products are not kept is refused, its network said or not", [f.split("]")[0] for f in found]
+           == ["[actions.allow", "[actions.unsaid"] and all("network is 'allow'" in f for f in found), found)
     # Red when a file of a directory an action reads whole is left out of what it names, or one it names is not.
     whole = {"formal-units": {"inputs": ["docs/formal/*.json", "docs/formal/a/**"], "bootstrap": ["docs/formal/b/g.tla"]}}
     found = unread_findings(whole, ["docs/formal/m.json", "docs/formal/a/x/y", "docs/formal/b/g.tla", "docs/formal/b/h.tla",

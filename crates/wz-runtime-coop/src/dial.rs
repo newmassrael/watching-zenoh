@@ -14,7 +14,7 @@
 //! and not by the address the name resolved to) and resolves a name (`SessionLinks::resolve`).
 //! The faces take a dial's every step here where it lies in its face's row ([`Begun`],
 //! [`DialOver`]): begun, asked, and passed on when the network refuses the address it is under way to
-//! or its time there is spent, one body and one loop (`step`).
+//! or its time there is spent (`begin`, `ask`), every address begun by the one body of `walk_on`.
 
 use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
@@ -165,41 +165,40 @@ impl<D> Begun<D> {
     }
 }
 
-/// What a step of a dial does first ([`step`]).
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum DialTurn {
-    /// The dial is not begun: its endpoint is read and its first address begun over the stack
-    /// `over` names, and then asked where `asks` says.
-    Begin {
-        /// The stack the endpoint's link is stated to ride.
-        over: DialOver,
-        /// Whether the address begun is asked once in the same step.
-        asks: bool,
-    },
-    /// The dial is under way: the network is asked whether it answered the address.
-    Ask,
+/// Begin the dial of `peer`'s endpoint over `links` in `begun`, at its first address, over the stack
+/// `over` names, and ask it nothing: the dial left under way in `begun`, none for a link the stack
+/// made in the call, which is written in `place`, or the refusal. A caller asks it once this returned
+/// ([`ask`]), so nothing an answer is read by lies on the frames the stack's open runs under. The
+/// caller names the endpoint in the refusal it makes of one.
+#[inline(always)]
+pub(crate) fn begin<N: CountKind, L: SessionLinks<N>>(
+    peer: DialPeer<'_>,
+    links: &L,
+    begun: &mut Begun<L::Dial>,
+    over: DialOver,
+    place: &mut dyn BodyPlace<L::Body>,
+) -> Result<(), Refusal> {
+    walk_on::<N, L>(peer, links, begun, Walk::First(over), place)
 }
 
-/// Take the step `turn` names of the dial in `begun`, of the endpoint `peer` answers, over `links`:
-/// the link made, written in `place`; the refusal; or `None` while an address is under way. A dial
-/// under way is asked here, in its holder's own body: what an ask reads is the dial's place alone,
-/// and the endpoint is read only where an address is begun ([`walk_on`]). `late` answers whether the
-/// address under way is out of its time, to be given up for the host's next. The caller names the
-/// endpoint in the refusal it makes of one.
+/// Ask the network whether it answered the dial in `begun`, of the endpoint `peer` answers, over
+/// `links`: the link made, written in `place`; the refusal; or `None` while an address is under way.
+/// It is asked here, in its holder's own body: what an ask reads is the dial's place alone, and the
+/// endpoint is read only where an address is begun ([`walk_on`]). `late` answers whether the address
+/// under way is out of its time, to be given up for the host's next. The caller names the endpoint
+/// in the refusal it makes of one.
 #[inline(always)]
-pub(crate) fn step<'a, N: CountKind, L: SessionLinks<N>>(
+pub(crate) fn ask<'a, N: CountKind, L: SessionLinks<N>>(
     peer: impl Fn() -> DialPeer<'a>,
     links: &L,
     begun: &mut Begun<L::Dial>,
-    turn: DialTurn,
     late: impl Fn() -> bool,
     place: &mut dyn BodyPlace<L::Body>,
 ) -> Option<Result<(), Refusal>> {
-    take_turn(
-        turn,
+    ask_over(
         late,
         |dial, place| dial.poll_in(place),
-        |begun, walk, place| walk_on::<N, L>(peer(), links, begun, walk, place),
+        |begun, refused, place| walk_on::<N, L>(peer(), links, begun, Walk::Past(refused), place),
         begun,
         place,
     )
@@ -226,20 +225,6 @@ fn walk_on<N: CountKind, L: SessionLinks<N>>(
         begun,
         place,
     )
-}
-
-/// Begin a dial of `peer`'s endpoint over `links` in `begun`, over the stack a link that states none
-/// rides, and ask it nothing ([`step`]).
-#[cfg(test)]
-pub(crate) fn begin<N: CountKind, L: SessionLinks<N>>(
-    peer: DialPeer<'_>,
-    links: &L,
-    begun: &mut Begun<L::Dial>,
-    place: &mut dyn BodyPlace<L::Body>,
-) -> Result<(), Refusal> {
-    let over = DialOver::default();
-    let turn = DialTurn::Begin { over, asks: false };
-    step::<N, L>(|| peer, links, begun, turn, || false, place).unwrap_or(Ok(()))
 }
 
 /// The stack of a session's links its dial of one endpoint is begun on: the one the endpoint's
@@ -296,39 +281,28 @@ enum Walk {
     Past(LinkOpenError),
 }
 
-/// The step `turn` names of the dial in `begun`, its holder's room for it: a dial it begins is begun
-/// at its first address (`walk`), and asked once where the turn says so (`poll`); one under way is
-/// asked, and passes to the next address of its host where the one it is at is refused, or `late`
-/// with another left, which is asked only then. An address passed to is asked at the next step. `None` for a dial left under way,
-/// and for an ask of no dial. Over the calls rather than a stack, so its turns are held by tests
-/// that need no stack.
+/// Ask the dial in `begun`, its holder's room for it (`poll`): it passes to the next address of its
+/// host (`pass`) where the one it is at is refused, or `late` with another left, which is asked only
+/// then. An address passed to is asked at the next ask. `None` for a dial left under way, and for an
+/// ask of no dial. Over the calls rather than a stack, so its turns are held by tests that need no
+/// stack.
 // Always inlined: a dial under way is asked at every read of its face until it answers, and a body
 // of its own costs each ask more than the ask.
 #[inline(always)]
-fn take_turn<D, P: ?Sized>(
-    turn: DialTurn,
+fn ask_over<D, P: ?Sized>(
     late: impl Fn() -> bool,
     poll: impl Fn(&mut D, &mut P) -> Option<Result<(), LinkOpenError>>,
-    walk: impl Fn(&mut Begun<D>, Walk, &mut P) -> Result<(), Refusal>,
+    pass: impl Fn(&mut Begun<D>, LinkOpenError, &mut P) -> Result<(), Refusal>,
     begun: &mut Begun<D>,
     place: &mut P,
 ) -> Option<Result<(), Refusal>> {
-    if let DialTurn::Begin { over, asks } = turn {
-        let answer = walk(begun, Walk::First(over), place);
-        if answer.is_err() || begun.pending.is_none() {
-            return Some(answer);
-        }
-        if !asks {
-            return None;
-        }
-    }
     let refused = match poll(begun.pending.as_mut()?, place) {
         Some(Ok(())) => return Some(Ok(())),
         Some(Err(why)) => why,
         None if begun.walk.left() > 0 && late() => LinkOpenError::Refused,
         None => return None,
     };
-    let answer = walk(begun, Walk::Past(refused), place);
+    let answer = pass(begun, refused, place);
     (answer.is_err() || begun.pending.is_none()).then_some(answer)
 }
 
@@ -388,7 +362,7 @@ pub(crate) fn begin_held<N: CountKind, L: SessionLinks<N>>(
 ) -> Result<(Option<OpenedLink<L::Pump, N>>, Begun<L::Dial>), Refusal> {
     let mut begun = Begun::default();
     let (made, answer) = MadeHold::<L::Body, N>::open(&mut InCell, &links.link_cells(), |place| {
-        let answer = begin::<N, L>(peer, links, &mut begun, place);
+        let answer = begin::<N, L>(peer, links, &mut begun, DialOver::default(), place);
         Ok((answer.is_ok() && begun.pending.is_none(), answer))
     })
     .map_err(Refusal::Link)?;
@@ -405,8 +379,8 @@ mod tests {
     use std::vec;
     use std::vec::Vec;
 
-    use super::{take_turn, walk_addresses, Walk};
-    use super::{Begun, DialOver, DialTurn, LinkPlan, NamedHost, HOST_ADDRESSES};
+    use super::{ask_over, walk_addresses, Walk};
+    use super::{Begun, DialOver, LinkPlan, NamedHost, HOST_ADDRESSES};
     use crate::session_drive::{begin_in_place, KeepDial, LinkProto, Locator};
     use wz_session_core::transport_refusal::DialRefused;
     use wz_session_core::transport_refusal::LinkOpenError;
@@ -562,12 +536,21 @@ mod tests {
         answers: Option<Result<(), LinkOpenError>>,
     }
 
+    /// What a test does to a dial ([`stepped`]).
+    enum Turn {
+        /// Its first address is begun.
+        Begin,
+        /// It is asked, its address out of its time where the turn says so.
+        Ask { late: bool },
+    }
+
     /// The step `turn` of `begun`, a dial of [`HOST`] whose addresses answer as `says`, each
-    /// found by its row, the one under way out of its time where `late` says: what the step came to, the rows begun and the rows asked, in their order.
+    /// found by its row: what the step came to, `None` for a dial left under way, the rows begun
+    /// and the rows asked, in their order.
     #[allow(clippy::type_complexity)]
     fn stepped(
         begun: &mut Begun<usize>,
-        (turn, late): (DialTurn, bool),
+        turn: Turn,
         says: &[Says],
     ) -> (Option<Result<(), Refusal>>, Vec<usize>, Vec<usize>) {
         let (begins, asks) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
@@ -589,77 +572,80 @@ mod tests {
             says[row].begins.map(|waits| *dial = waits.then_some(row))
         };
         let plan = |_| LinkPlan::new(HOST, true, false);
-        let answer = take_turn(
-            turn,
-            || late,
-            |row, _| {
-                asks.borrow_mut().push(*row);
-                says[*row].answers
-            },
-            |begun, walk, place| walk_addresses(walk, plan, resolve, begin_at, begun, place),
-            begun,
-            &mut (),
-        );
+        let walk = |begun: &mut Begun<usize>, walk| {
+            walk_addresses(walk, plan, resolve, begin_at, begun, &mut ())
+        };
+        let answer = match turn {
+            Turn::Begin => {
+                let answer = walk(begun, Walk::First(DialOver::default()));
+                (answer.is_err() || begun.pending.is_none()).then_some(answer)
+            }
+            Turn::Ask { late } => ask_over(
+                || late,
+                |row, _| {
+                    asks.borrow_mut().push(*row);
+                    says[*row].answers
+                },
+                |begun, refused, _| walk(begun, Walk::Past(refused)),
+                begun,
+                &mut (),
+            ),
+        };
         (answer, begins.into_inner(), asks.into_inner())
     }
 
-    /// A dial begun and asked in one step asks the address it began once: a link that address
-    /// made is the step's, one the stack made in the call is asked nothing, and an address that
-    /// refuses as it is asked passes to the next, which is begun and left for the next step to
-    /// ask. Begun alone, it is asked nothing. Turned red by a step that asks an address it passed
-    /// to, one that asks a dial begun alone, or one that leaves the address it began unasked.
+    /// A dial is begun with nothing asked of it, and its ask asks the address it is at once: a link
+    /// that address made is the ask's answer, one the stack made in the call is asked nothing, and
+    /// an address that refuses as it is asked passes to the next, which is begun and left for the
+    /// next ask. Turned red by a begin that asks (`begin`), or an ask that asks an address it
+    /// passed to (`ask_over`).
     #[test]
-    fn a_dial_begun_is_asked_once_in_its_step() {
-        let over = DialOver::default();
+    fn a_dial_is_begun_unasked_and_its_ask_asks_one_address() {
         let waits = |answers| Says {
             begins: Ok(true),
             answers,
         };
-        let made_in_call = || Says {
+        let made_in_call = Says {
             begins: Ok(false),
             answers: None,
         };
         let refused = Some(Err(LinkOpenError::Refused));
-        for (asks, says, came, begun_rows, asked_rows, under_way) in [
+        let made = Some(Ok(()));
+        for (says, came, answer, begun_rows, asked_rows, under_way) in [
             (
-                true,
-                [waits(Some(Ok(()))), waits(None)],
-                Some(Ok(())),
-                &[0][..],
+                [waits(made), waits(None)],
+                None,
+                made,
+                &[][..],
                 &[0][..],
                 Some(0),
             ),
             (
-                true,
-                [made_in_call(), waits(None)],
+                [made_in_call, waits(None)],
                 Some(Ok(())),
-                &[0],
+                None,
+                &[],
                 &[],
                 None,
             ),
             (
-                true,
                 [waits(refused), waits(refused)],
                 None,
-                &[0, 1],
+                None,
+                &[1],
                 &[0],
                 Some(1),
             ),
-            (true, [waits(None), waits(None)], None, &[0], &[0], Some(0)),
-            (
-                false,
-                [waits(Some(Ok(()))), waits(None)],
-                None,
-                &[0],
-                &[],
-                Some(0),
-            ),
+            ([waits(None), waits(None)], None, None, &[], &[0], Some(0)),
         ] {
             let mut begun = Begun::default();
-            let turn = DialTurn::Begin { over, asks };
-            let (answer, begins, asked) = stepped(&mut begun, (turn, false), &says);
-            assert_eq!(answer, came);
-            assert_eq!((&begins[..], &asked[..]), (begun_rows, asked_rows));
+            assert_eq!(
+                stepped(&mut begun, Turn::Begin, &says),
+                (came, vec![0], vec![])
+            );
+            let (asked, begins, asks) = stepped(&mut begun, Turn::Ask { late: false }, &says);
+            assert_eq!(asked, answer.map(|made| made.map_err(Refusal::Link)));
+            assert_eq!((&begins[..], &asks[..]), (begun_rows, asked_rows));
             assert_eq!(begun.pending, under_way);
         }
     }
@@ -678,16 +664,17 @@ mod tests {
             begins: Ok(true),
             answers: Some(Err(LinkOpenError::Exhausted)),
         };
-        let over = DialOver::default();
-        let begin = (DialTurn::Begin { over, asks: false }, false);
-        let ask = |late| (DialTurn::Ask, late);
+        let ask = |late| Turn::Ask { late };
         let mut begun = Begun::default();
         let says = [silent(), silent()];
         assert_eq!(
             stepped(&mut begun, ask(true), &says),
             (None, vec![], vec![])
         );
-        assert_eq!(stepped(&mut begun, begin, &says), (None, vec![0], vec![]));
+        assert_eq!(
+            stepped(&mut begun, Turn::Begin, &says),
+            (None, vec![0], vec![])
+        );
         assert_eq!(
             stepped(&mut begun, ask(false), &says),
             (None, vec![], vec![0])
@@ -704,7 +691,10 @@ mod tests {
 
         let mut begun = Begun::default();
         let says = [refuses(), refuses()];
-        assert_eq!(stepped(&mut begun, begin, &says), (None, vec![0], vec![]));
+        assert_eq!(
+            stepped(&mut begun, Turn::Begin, &says),
+            (None, vec![0], vec![])
+        );
         assert_eq!(
             stepped(&mut begun, ask(false), &says),
             (None, vec![1], vec![0])

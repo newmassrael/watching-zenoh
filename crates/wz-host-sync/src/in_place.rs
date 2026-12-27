@@ -233,6 +233,14 @@ impl<T, R: NotedRawMutex> Mutex<T, R> {
         (MutexGuard::taken(self), notes)
     }
 
+    /// [`Self::lock_noted`] within `wait_ns` of waiting ([`NotedRawMutex::try_lock_noted_for`]):
+    /// `None` once that time ran out with another thread holding the lock.
+    #[inline]
+    pub fn try_lock_noted_for(&self, wait_ns: u64) -> Option<(MutexGuard<'_, T, R>, u8)> {
+        let notes = self.raw.try_lock_noted_for(wait_ns)?;
+        Some((MutexGuard::taken(self), notes))
+    }
+
     /// Leave `notes` to the lock's holder ([`NotedRawMutex::leave`]): `None` while one holds it,
     /// whose let go is handed them ([`MutexGuard::unlock_noted`]); the lock, taken by this leave,
     /// where none did, the notes kept by nobody and the caller's to make.

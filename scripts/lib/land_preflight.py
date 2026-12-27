@@ -400,7 +400,7 @@ TIP_GATES = (
     # either, and an item that moves neither table nor a crate can add none.
     TipGate("pico-diff", "scripts/lib/capi_pico_differential.py",
             ("python3", "-I", "-B", "scripts/lib/capi_pico_differential.py", "--added", "{base}..{head}"),
-            reads=("deploy/capi-pico-differential/not-compared.toml", "deploy/capi-pico-differential/cells.toml",
+            reads=("deploy/capi-pico-differential/not-compared", "deploy/capi-pico-differential/cells.toml",
                    "crates")),
     # a size step whose change the item carries and no record of it files
     # (size_register_gate.py, "Landing"). Landed so, the register says of a body main holds that it
