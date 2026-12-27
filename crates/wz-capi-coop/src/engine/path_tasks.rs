@@ -269,7 +269,33 @@ impl PathTasks {
     /// one block. A lane's area is as long as its path's statement names, which no build bounds:
     /// `None`, every task and lane made before it let go of, when the heap has no room for the
     /// block or for a lane.
+    // Inlined, the making apart: most opens state no path, and theirs is the empty value written
+    // in place.
+    #[inline(always)]
     pub(super) fn of(
+        statements: &LinkStatements,
+        #[cfg(feature = "link-dispatch")] limits: &SessionLimits,
+    ) -> Option<Self> {
+        if asking(statements).next().is_none() {
+            return Some(Self {
+                tasks: Box::default(),
+                reads: 0,
+                #[cfg(feature = "link-dispatch")]
+                dispatches: 0,
+                members: Vec::new(),
+                of_row: core::array::from_fn(|_| AtomicU8::new(NO_PATH)),
+            });
+        }
+        Self::made(
+            statements,
+            #[cfg(feature = "link-dispatch")]
+            limits,
+        )
+    }
+
+    /// [`Self::of`] of statements a path of which asks a task.
+    #[inline(never)]
+    fn made(
         statements: &LinkStatements,
         #[cfg(feature = "link-dispatch")] limits: &SessionLimits,
     ) -> Option<Self> {
@@ -301,13 +327,10 @@ impl PathTasks {
                 }
             }
         };
-        // An open whose paths ask no task, the most common one, walks its statements no more.
-        if count != 0 {
-            make(0, None);
-            make(1, Some(LEASE_TASK));
-            #[cfg(feature = "link-dispatch")]
-            make(2, Some(DISPATCH_TASK));
-        }
+        make(0, None);
+        make(1, Some(LEASE_TASK));
+        #[cfg(feature = "link-dispatch")]
+        make(2, Some(DISPATCH_TASK));
         // SAFETY: the loop made a task in every place: there are as many as the paths ask, which it
         // walked as the count did.
         let tasks = unsafe { tasks.assume_init() };
