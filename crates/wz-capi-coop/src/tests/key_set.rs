@@ -6,19 +6,20 @@
 //! asked of once the open has installed it, a closed session holding none admits no key, and an
 //! open one admits every key whatever it holds. The keys are synthetic.
 
-use wz_capi_port::{OwnPrefix, Refusal, SubscriberSink};
+use wz_capi_port::{DeclareRefusal, OwnPrefix, PortCallbacks, Refusal, SubscriberSink};
 use wz_session_core::key_catalogue::{EntityId, EntityKind, EntityRow, KeyCatalogue, KeyId};
 use wz_session_core::key_gate::Refusal as KeyRefusal;
 use wz_session_core::link_restriction::EntityLinks;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{KeySet, SessionPolicy};
-use wz_session_core::session_tables::own_key::{Asking, RowAsk};
+use wz_session_core::session_tables::own_key::{Asking, KeyStated, RowAsk};
 use wz_session_core::session_tables::{ListenerAsk, Plane};
 use wz_session_core::sink::SampleRef;
 
-use super::sim::{Sim, SimEngine};
+use super::sim::{SetClock, Sim, SimEngine, SimLinks};
+use crate::engine::BuiltCallback;
 use crate::EngineHold;
-use crate::{OpenKeyIds, OpenUntil, Session};
+use crate::{OpenKeyIds, OpenUntil, Prepared, Session};
 
 // Two keys, "lab/ks/out" and "lab/ks/pub", sorted by bytes ('o' before 'p'): a publisher on the
 // second, and no entity on the first, a key of the set all the same.
@@ -35,13 +36,12 @@ const CATALOGUE: KeyCatalogue<'static> =
         Err(_) => panic!("the test catalogue is a table"),
     };
 
-/// A session of `sim` under `key_set`, holding `held` before its open, taken as far as its
-/// first dial: nothing of a peer is needed to ask its gate.
-fn opened(
+/// A session of `sim` under `key_set`, prepared and holding `held`, its engine not made.
+fn prepared(
     sim: &Sim,
     key_set: KeySet,
     held: Option<KeyCatalogue<'static>>,
-) -> EngineHold<SimEngine> {
+) -> Prepared<SimLinks, SetClock> {
     use crate::open_source::OpenSource;
     let config = sim.config();
     let mut policy: SessionPolicy = crate::engine::resolve_policy(&config);
@@ -68,20 +68,35 @@ fn opened(
             if let Some(catalogue) = held {
                 prepared.hold_key_set(catalogue);
             }
-            prepared.build().engine
+            prepared
         })
-        .and_then(|engine| Session::open_assembled_until(engine, OpenUntil::DialBegun))
-        .expect("the session opens")
+        .expect("the session is prepared")
 }
 
-/// What the session answers a local declaration of `kind` on `key`, which its gate is asked of.
-fn asked(engine: &SimEngine, key: &str, kind: EntityKind) -> Result<(), Refusal> {
-    let every = EntityLinks::ANY;
+/// [`prepared`], its engine made and its links taken as far as its first dial: nothing of a peer is
+/// needed to ask its gate.
+fn opened(
+    sim: &Sim,
+    key_set: KeySet,
+    held: Option<KeyCatalogue<'static>>,
+) -> EngineHold<SimEngine> {
+    let engine = prepared(sim, key_set, held).build().engine;
+    Session::open_assembled_until(engine, OpenUntil::DialBegun).expect("the session opens")
+}
+
+/// What `declare` answers a declaration of `kind`, handed what it states of its key and of its row.
+fn declared_by<T>(
+    kind: EntityKind,
+    declare: impl FnOnce(
+        KeyStated,
+        RowAsk<'static, '_, BuiltCallback<PortCallbacks>>,
+    ) -> Result<T, DeclareRefusal>,
+) -> Result<(), Refusal> {
     let declared = if kind == EntityKind::Subscriber {
         let sink = SubscriberSink::shared(|_: &SampleRef<'_>| {});
         let mut order = Some(ListenerAsk::subscriber(Locality::Any, sink));
         let ask = RowAsk::Listener(&mut order);
-        engine.declare_row(key, super::own_key(OwnPrefix::Whole, None), every, ask)
+        declare(super::own_key(OwnPrefix::Whole, None), ask)
     } else {
         let plane = if kind == EntityKind::Querier {
             Plane::Queryables {
@@ -100,9 +115,16 @@ fn asked(engine: &SimEngine, key: &str, kind: EntityKind) -> Result<(), Refusal>
             schema: None,
             plain: false,
         };
-        engine.declare_row(key, super::filter_key(None), every, ask)
+        declare(super::filter_key(None), ask)
     };
-    declared.map(|_| ()).map_err(crate::engine::declined)
+    declared.map(drop).map_err(crate::engine::declined)
+}
+
+/// What the session answers a local declaration of `kind` on `key`, which its gate is asked of.
+fn asked(engine: &SimEngine, key: &'static str, kind: EntityKind) -> Result<(), Refusal> {
+    declared_by(kind, |stated, ask| {
+        engine.declare_row(key, stated, EntityLinks::ANY, ask)
+    })
 }
 
 /// A closed session that holds a catalogue admits a declaration in a role the catalogue declares
@@ -145,6 +167,50 @@ fn a_closed_session_with_no_catalogue_admits_nothing_and_an_open_one_everything(
     assert_eq!(asked(&open, "lab/ks/out", EntityKind::Subscriber), Ok(()));
     #[cfg(feature = "query")]
     assert_eq!(asked(&open, "lab/ks/pub", EntityKind::Querier), Ok(()));
+}
+
+/// A session asks its gate of what is declared into it while it is prepared, and once its engine is
+/// made with its links not opened yet, as it does once they are: a key of the set in the role the set
+/// declares, one in a role it does not, a key outside it, and a session that holds no set. Turned red
+/// by tables given the session's gate as its links are opened, which take each declaration before.
+#[test]
+fn a_prepared_session_asks_its_gate_as_an_opened_one_does() {
+    let asks = [
+        ("lab/ks/pub", EntityKind::Publisher),
+        ("lab/ks/out", EntityKind::Publisher),
+        ("lab/ks/other", EntityKind::Subscriber),
+        ("lab/ks/pub", EntityKind::Subscriber),
+    ];
+    let sessions = [
+        (KeySet::Closed, Some(CATALOGUE)),
+        (KeySet::Closed, None),
+        (KeySet::Open, Some(CATALOGUE)),
+    ];
+    for (at, (key_set, held)) in sessions.into_iter().enumerate() {
+        let sim = Sim::new(3);
+        let open = opened(&sim, key_set, held);
+        let answers = asks.map(|(key, kind)| asked(&open, key, kind));
+        drop(open);
+
+        let sim = Sim::new(3);
+        let session = prepared(&sim, key_set, held);
+        // SAFETY: the holder is read through by nothing until the engine is made.
+        let engine = unsafe { session.first_holder() };
+        let before = asks.map(|(key, kind)| {
+            declared_by(kind, |stated, ask| {
+                // SAFETY: the session is prepared, its engine not made, and nothing else reaches it.
+                unsafe { SimEngine::declare_prepared(&engine, key, stated, EntityLinks::ANY, ask) }
+            })
+        });
+        // SAFETY: what this session answered, handed once.
+        unsafe { session.build_held(&engine) };
+        assert_eq!(before, answers, "session {at}: before its engine is made");
+        assert_eq!(
+            asks.map(|(key, kind)| asked(&engine, key, kind)),
+            answers,
+            "session {at}: before its links are opened"
+        );
+    }
 }
 
 /// A refusal crosses the port as one byte in a build with the closed key set as in one without it

@@ -6266,6 +6266,18 @@
 "wz-capi-pico:files::open_declared_sessions:::416211b0 session-step" = ""
 "wz-capi-pico:files::open_declared_sessions:::416211b0 time-base" = ""
 
+# The same over a closed key set (`key-set-closed`), stated by a policy of the config, which each way
+# to declare asks.
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c" = "wz-capi-pico|hook|files::open_declared_sessions::|"
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c app-transport" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c config-drive" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c config-policy" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c key-set-closed" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c object-pool" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c open-declared" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c session-step" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c time-base" = ""
+
 # A session opened and closed with its declarations through the C doors
 # (`files::open_declared_sessions::`), its sessions in the simulated world.
 "wz-capi-pico:files::open_declared_sessions:::d7fc8de2" = "wz-capi-pico|hook|files::open_declared_sessions::|"
