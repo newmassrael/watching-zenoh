@@ -6098,8 +6098,8 @@ mod node_interest_timeout {
         stood_ms
     }
 
-    /// A node ends a client's Interest its gateway never answers once the bound it states has
-    /// passed, and not before. The CONTROLs are a gateway that answers, which ends it at once, and
+    /// A node ends a client's Interest its gateway never answers once the bound it states (the
+    /// document's `routing/interests/timeout`) has passed, and not before. The CONTROLs are a gateway that answers, which ends it at once, and
     /// a node that states none, which waits the router's own bound. Turned red by a router made
     /// without the bound its node states (`Session::router_of`).
     #[test]
