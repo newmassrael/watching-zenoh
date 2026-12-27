@@ -1,0 +1,37 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The units of Layer FM are had again for any commit
+
+bx refused the product action formal-units for every commit: "runs after formal-transport-models, which
+has no key: it reads products and writes the tree". Its inputs covered the six modules of the transport
+chart that formal-transport-models writes, so bx put that action before it. Since the models are written by
+the generator the fleet keeps, that action reads a product, and an action that writes the tree and reads a
+product has a key only in a set that makes the product. The comment in bx.toml said cache = true gave it one.
+
+The committed modules are the source of the list. formal-units names them in its bootstrap: bx reads them as
+the tree holds them, in the key by their bytes, and puts nothing before the list but the pinned judge. bx takes
+a bootstrap only of files whose writer runs after the product, so formal-transport-models names formal-units in
+its deps. The landing still writes the modules, and a set that changes them makes the list again.
+
+The gate of the landing's actions now refuses a product that hangs on an action with no key. Asked of the
+declaration as it stood, it named this action and no other. It also holds the rules bx has for a bootstrap and
+that each tracked file of docs/formal is named, since the inputs now name that directory in parts.
+
+What it costs: a commit that gives models.json a module the tree does not hold must carry that module's first
+writing, and a landing that moves docs/formal calls the action that writes the models.
+'''
+changes = '''
+- bx.toml: formal-units reads the six written modules as bootstrap and the rest of docs/formal by name
+- bx.toml: formal-transport-models runs after formal-units; critical names actions.*.bootstrap
+- scripts/lib/derive_outputs_gate.py: keyless_product_findings, bootstrap_findings, unread_findings
+- docs/formal/transport/README.md: a new module's first writing is committed
+'''
+verification = '''
+- derive_outputs_gate.py --check: refused the declaration as it stood, naming formal-units alone; passes now
+- derive_outputs_gate.py --selftest: 80 cases, the refused bootstraps and the unread file among them
+- the 14 static gates, the 4 gates of tools/wz-verify, the land preflight of the tip: pass
+- Not run: bx was not asked for the product at this commit, and no landing derived it yet
+'''
+carry = '''
+- None.
+'''
