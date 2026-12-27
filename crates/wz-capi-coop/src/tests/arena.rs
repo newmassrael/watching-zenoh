@@ -1849,10 +1849,21 @@ fn the_dial_roles_link_and_face_are_laid_out_only_for_a_session_that_dials() {
     assert_eq!(link_places(&dialling), 1 + 3 + handshakes);
     assert_eq!((only.peers().tables, dialling.peers().tables), (3, 1 + 3));
     assert!(dialling.peers().dial && !only.peers().dial);
-    // The bytes are the arena's, which lays a face's tables out only where it lends them.
+    // The bytes are the arena's, which lays a face's tables out only where it lends them. The
+    // peers' pools are counted by their rows: those of few enough rows may lie with their slots
+    // beside one another (`ROWS_BESIDE`), whose places past the shorter pool's rows are reserved
+    // and never written, so a session of fewer faces may span more there.
+    let of_rows = |plan: &crate::arena::ArenaPlan| {
+        let pools = plan.peers().pools;
+        let laid = pools.laid_bytes(crate::arena::ROWS_BESIDE)?;
+        plan.reserved_bytes()?
+            .checked_sub(laid)?
+            .checked_add(pools.laid_bytes(false)?)
+    };
+    let (only_bytes, dialling_bytes) = (of_rows(&only), of_rows(&dialling));
     assert!(
-        only.reserved_bytes() < dialling.reserved_bytes(),
-        "the listener that dials nothing reserves less"
+        only_bytes.is_some() && only_bytes < dialling_bytes,
+        "the listener that dials nothing holds fewer: {only_bytes:?}, not {dialling_bytes:?}"
     );
     let nothing = client_config().with(|config| CoopConfig {
         max_faces: 0,
