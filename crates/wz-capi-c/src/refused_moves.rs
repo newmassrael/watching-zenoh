@@ -5,7 +5,9 @@
 //! `drop(context)` has run once when the call returns, and the slot of each moved value reads as
 //! its gravestone. The refusals here are the ones a door answers before it reaches a session: no
 //! place to write its handle to, no session, no closure. Each is turned red by a door that refuses
-//! before it takes what it was handed ([`crate::abi::take`]).
+//! before it takes what it was handed ([`crate::abi::take`]). The one refusal that leaves the
+//! program its value, as zenoh-c's does, is a scout's of a `what` that names no roles
+//! ([`crate::scout::z_scout`]).
 
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};

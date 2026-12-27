@@ -505,13 +505,13 @@ pub unsafe extern "C" fn z_closure_hello_drop(closure_: *mut z_moved_closure_hel
 /// signal `z_scout.c` prints "Dropping scout" on.
 ///
 /// Refused with `Z_EINVAL`, as zenoh-c refuses them: a `what` that names no set
-/// of roles; no config; and a config whose scouting group is not a socket address.
-/// A refusal consumes the config with the closure, where zenoh-c leaves a config it
-/// has not reached the caller's: the drop a program follows its refusal with is of a
-/// gravestone here, and does nothing.
+/// of roles, which leaves the config the caller's (zenoh-c `src/scouting.rs` @
+/// `let Ok(what) = WhatAmIMatcher::try_from(options.what as u8) else {`, above the line that takes
+/// the config); no config; and a config whose scouting group is not a socket address. Every other
+/// refusal consumes the config.
 ///
 /// # Safety
-/// `config` must be null or a valid moved config, which is consumed;
+/// `config` must be null or a valid moved config, which is consumed as stated above;
 /// `callback` must be null or a valid moved closure, which is consumed;
 /// `options` must be null or a valid scout options struct.
 #[no_mangle]
@@ -526,17 +526,19 @@ pub unsafe extern "C" fn z_scout(
         // signal that never comes.
         // SAFETY: the caller's contract.
         let closure = unsafe { CHelloClosure::take(callback) };
-        // SAFETY: the caller's contract; a live handle is a leaked `Box<ConfigState>`.
-        let cfg =
-            unsafe { crate::abi::retire(config, |v| Box::from_raw(v.handle as *mut ConfigState)) };
-        let Some(closure) = closure else {
-            return Z_ENULL;
-        };
+        // Read before the config is taken: a `what` refused here leaves the config the caller's,
+        // as zenoh-c leaves it.
         // SAFETY: the caller's contract: `options` is null or a valid struct.
         let Some(ScoutRequest { what, budget_ms }) =
             ScoutRequest::read(unsafe { options.as_ref() })
         else {
             return Z_EINVAL;
+        };
+        // SAFETY: the caller's contract; a live handle is a leaked `Box<ConfigState>`.
+        let cfg =
+            unsafe { crate::abi::retire(config, |v| Box::from_raw(v.handle as *mut ConfigState)) };
+        let Some(closure) = closure else {
+            return Z_ENULL;
         };
         // A scout of no config is refused, as zenoh-c refuses it ("Config not provided").
         let Some(cfg) = cfg else {
@@ -661,7 +663,7 @@ mod tests {
     }
 
     /// A scout zenoh-c refuses is refused with `Z_EINVAL` and its closure dropped once: a `what`
-    /// that names a bit no role has, which consumes the config too, and no config at all.
+    /// that names a bit no role has, which leaves the config the caller's, and no config at all.
     #[test]
     fn a_scout_zenoh_c_refuses_is_refused_and_drops_its_closure() {
         use crate::abi::{z_moved_config_t, z_owned_config_t};
@@ -700,8 +702,8 @@ mod tests {
         // SAFETY: the owned config, read and then dropped once.
         unsafe {
             assert!(
-                !z_internal_config_check(&cfg),
-                "a refused what consumes the config"
+                z_internal_config_check(&cfg),
+                "a refused what leaves the config the caller's"
             );
             z_config_drop((&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>());
         }
