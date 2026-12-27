@@ -903,8 +903,9 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
 }
 
 /// Refuse the message the link's step awaits for what it carries ([`crate::link_step::judge_refused`]):
-/// `event` for the engine and `outcome` under `fail`, and the message dropped with nothing of it
-/// recorded, the step waiting on for one it takes, under `ignore`.
+/// `event` for the engine and `outcome` under `fail`, and over a link that brings each message
+/// once whatever the policy; elsewhere the message dropped with nothing of it recorded, the step
+/// waiting on for one it takes, under `ignore`.
 #[cfg(all(
     wz_frame_admission,
     any(
@@ -919,7 +920,8 @@ fn refuse_awaited<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
 ) -> DriverLoopOutcome {
     use crate::link_step::{judge_refused, Verdict};
-    if judge_refused(actions.params.policy.handshake_stray_message()) == Verdict::Reject {
+    let policy = actions.params.policy.handshake_stray_message();
+    if judge_refused(policy, actions.link.brings_each_once()) == Verdict::Reject {
         note_refused(&outcome, actions);
         *to_engine = Some(event);
         return outcome;
@@ -929,8 +931,8 @@ fn refuse_awaited<R: SessionRuntime, T: TimeSource>(
 
 /// Tell the session its handshake ended on an answer this end refused, where `outcome` names one
 /// the reason of its Close does not say apart: an InitAck past the sizes or the patch offered, and a
-/// message out of its step. Told before the machine is handed the end, whose own cause then finds it told; any
-/// other outcome tells nothing here.
+/// message out of its step. Told before the machine is handed the end, whose own cause then finds
+/// it told; any other outcome tells nothing here.
 #[cfg(feature = "codec-frame")]
 fn note_refused<R: SessionRuntime, T: TimeSource>(
     outcome: &DriverLoopOutcome,

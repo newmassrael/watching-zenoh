@@ -9347,7 +9347,7 @@ mod coop_open_refusal_tests {
         );
         assert_eq!(
             first(Refusal::HandshakeEnded(HandshakeLoss::PatchRefused)),
-            Z_ERR_GENERIC
+            crate::result::Z_ERR_GENERIC
         );
         for control in [
             Refusal::NoAnswerInTime,

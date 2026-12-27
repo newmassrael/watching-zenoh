@@ -2428,6 +2428,22 @@ impl<R: SessionRuntime> LinkState<R> {
         })
     }
 
+    /// Whether the link brings each message its peer sends once: a stream, by the length its
+    /// batches are written behind, or a link whose protocol delivers reliably. A driver that says
+    /// neither may lose a message or bring it again.
+    #[cfg(all(
+        wz_frame_admission,
+        any(
+            feature = "codec-init-body",
+            all(feature = "session-unicast-accept", feature = "codec-open-body")
+        )
+    ))]
+    pub(crate) fn brings_each_once(&self) -> bool {
+        let facts = self.tx.facts();
+        facts.length_prefixed_for(crate::reliability::Reliability::Reliable)
+            || facts.kind().is_some_and(|kind| kind.is_reliable())
+    }
+
     /// R3111 -- whether this link is reliable BY ITS PROTOCOL, which is the fact upstream hands
     /// the shared-memory extension's Open messages (`io/zenoh-transport/src/unicast/establishment/open.rs`
     /// @ `.send_open_syn(link.link.is_reliable().into())`) and not the class a multilink session

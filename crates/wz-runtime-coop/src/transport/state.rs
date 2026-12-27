@@ -1181,8 +1181,9 @@ impl<T: TransportFaces> TransportState<T> {
     }
 
     /// End the handshake of the face at `at` that is over, and say why, `loss` being how its
-    /// session's one record of the end reads (`LinkSupervisor::end_handshake`). Its task is told to stop, and ends
-    /// in the session's next pass of its tasks; the face holds no link after.
+    /// session's one record of the end reads (`LinkSupervisor::end_handshake`). Its
+    /// task is told to stop, and ends in the session's next pass of its tasks; the face holds no
+    /// link after.
     pub fn end_handshake(
         &mut self,
         faces: &mut FaceRowsOf<T>,

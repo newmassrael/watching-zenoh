@@ -6453,9 +6453,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         told.established = actions.handshake_completed();
         told.close_word = actions.close_reason_word();
         // Read only where the build may take a peer's Close as final: elsewhere no life asks it.
+        let loss = actions.handshake_loss();
         told.peer_closed = wz_session_core::link_life::PEER_CLOSE_MAY_BE_FINAL
-            && actions.handshake_loss()
-                == Some(wz_session_core::transport_refusal::HandshakeLoss::ClosedByPeer);
+            && loss == Some(wz_session_core::transport_refusal::HandshakeLoss::ClosedByPeer);
+        told.refused_answer = loss.is_some_and(|loss| loss.is_refusal());
         if left.waits_room {
             told.waits_for_room = true;
         }
