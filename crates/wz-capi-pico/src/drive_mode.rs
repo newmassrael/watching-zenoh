@@ -1133,7 +1133,7 @@ mod world_tests {
                 "under {congestion:?} {taken} puts taken by a program that takes nothing: the \
                  ring was passed with no refusal"
             );
-            world.cap_sends(usize::MAX);
+            world.take_sends_whole();
             world.turns_until("the puts taken heard", || {
                 heard.load(Ordering::SeqCst) >= taken
             });

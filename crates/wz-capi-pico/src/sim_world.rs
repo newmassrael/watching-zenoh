@@ -692,6 +692,12 @@ impl World {
         self.state().send_cap = Some(most);
     }
 
+    /// Have the program take every send whole again and block after none, from the next pass on
+    /// for an end one blocked ([`Self::cap_sends`]).
+    pub(crate) fn take_sends_whole(&self) {
+        self.state().send_cap = None;
+    }
+
     /// A client session dialling the listening session; its face stands on the listener once the
     /// open returns.
     pub(crate) fn dialling(self: &Arc<Self>) -> Node {

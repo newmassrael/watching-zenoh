@@ -638,7 +638,7 @@ mod tests {
                 assert_eq!(answered, Some(ZEXT_ERR_BUSY), "no room on any pass");
                 assert_eq!(put(), ZEXT_ERR_BUSY, "nor for the next");
 
-                world.cap_sends(usize::MAX);
+                world.take_sends_whole();
                 world.turns_to_rest();
                 let before = heard.load(Ordering::SeqCst);
                 assert_eq!(put(), Z_OK, "the link takes bytes again");
