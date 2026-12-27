@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The let-go of a hold judges the write filters only where a judgement can be read. A hold that declared a subscriber or a queryable moved the count the filters' verdicts are kept by whether or not a filter stood, so its let-go read every part anew, noted them and left. The count now moves for such a row only while a filter stands; a filter declared or undeclared moves it whatever stands, so one declared after such rows is judged by them. The question is asked once, where the row is written, and each let-go compares one count fewer. A publisher declared before the session's first link had its filter judged and its word written, though no peer had said anything and a filter with no word is read the same. The let-go now leaves it with no word until a link came up, unless the session's own entities stand, a port listens, or the policy sends a write with no link. A put before the first link finds no word and is answered by the take that refuses it, as before.
+'''
+changes = '''
+- crates/wz-session-core/src/session_tables.rs: the count the write filters' verdicts are kept by moves for a subscriber or a queryable only while a write filter stands, and with a filter declared or undeclared
+- crates/wz-capi-coop/src/engine.rs: a let-go compares the subscribers' epoch no more, and leaves the filters with no word before the first link where nothing of the session's own could answer them
+- docs/size/steps/decl-receive.md, deploy/size-steps: sections 36 and 37, and the rows of DRX-40 and DRX-41
+'''
+verification = '''
+- On 2cc85e5f792, before the merge with main: cargo test -p wz-session-core --lib --all-features, the named tests of the area, 1,313 ran, none failed
+- On 2cc85e5f792: cargo test -p wz-capi-coop --lib, the named tests, none failed: default form 272 ran, value locks off 268, one link 324, all features 1,212
+- On 2cc85e5f792: clippy --all-targets with warnings denied, exit 0: wz-session-core default and all features, wz-capi-coop default, one link and all features
+- On a55a6c2ed1d, merged with main: cargo test -p wz-capi-coop --lib in the one-thread form, 402 passed; cargo test -p wz-session-core --lib with tx-lend-only, 1,270 passed, the test whose stack outgrew its thread left out, which main has repaired since
+- On a55a6c2ed1d: the static gates and the landing preflight, exit 0
+- Not run: clippy of wz-capi-coop in the one-thread form, the whole suites, the size of the four images
+'''
+carry = '''
+- The instructions and the cache misses of the two steps are not measured; the numbers of sections 36 and 37 are estimates over measured bodies
+- A session with a publisher asks one word more for each subscriber or queryable it declares
+- The step of section 35 measured -16, -64, -64 and -16 bytes on the four images with no RAM moved; the four images of these two steps were not sized when this was written
+'''

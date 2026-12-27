@@ -1,0 +1,12 @@
+title = "no write filter is judged before the session's first link came up"
+design = "docs/size/steps/decl-receive.md"
+section = "37"
+status = "branch"
+branch = "drx-epoch-land-1227"
+change = "Iad269406649ed8d90417a1c7dea3a190203dae32"
+families = ["declare", "open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-40"]
+estimate = [0, 96]
+deletes = []
