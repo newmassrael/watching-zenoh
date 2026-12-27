@@ -13421,7 +13421,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             face,
             FaceKind::Group,
             (times, LinkRole::Dial, 1),
-            link_sets::group(at),
+            link_sets::group(group::NthGroup::of_config(at)),
         ) {
             return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
         }
@@ -13493,7 +13493,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         let tables = tables(&self.app);
         let rows = tables.liveliness_subscribers().iter();
         for (handle, _) in
-            rows.filter(|(_, row)| link_sets::reaches_group(row.links(), group.row()))
+            rows.filter(|(_, row)| link_sets::reaches_group(row.links(), group.nth()))
         {
             let ask = tables.declared_as::<replay::Delta<'_>>(
                 DeclaredRow::of(handle),
@@ -13685,7 +13685,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // A group whose session ended holds no members to read; its leg notes it once.
             if !group.has_ended() {
-                report.keep_members(at, link_sets::group(at), group);
+                report.keep_members(at, link_sets::group(group.nth()), group);
             }
         }
     }
@@ -18497,10 +18497,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "memory-rows")]
     pub fn waiting_bytes(&self) -> usize {
         #[cfg(wz_rows_late)]
-        if let Some((_, late)) = self.lock_called().0.holds._state.late() {
-            return late.block().waiting();
+        {
+            self.lock_called().0.holds._state.waiting()
         }
-        0
+        #[cfg(not(wz_rows_late))]
+        {
+            0
+        }
+    }
+
+    /// The rows the session's peers hold of the pool of the keys they name by id, where the faces
+    /// keep none themselves.
+    #[cfg(all(test, wz_rows_late, feature = "memory-rows", feature = "push", unix))]
+    pub(crate) fn peer_aliases_held(&self) -> Option<usize> {
+        let keys = self.lock_called().0.keys;
+        wz_session_core::peer_tables::peer_pool_counts(keys).map(|pools| pools.aliases.used)
     }
 
     /// The session's node clock (`CoopConfig::node_clock`), borrowed for as long as the engine is:
@@ -23896,7 +23907,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 link_report::LinkOutcome::Dropped
                             };
                             reported.note_group_of(
-                                link_sets::group(at),
+                                link_sets::group_at(at),
                                 group.map(|group| group as &dyn link_report::MemberIds),
                                 outcome,
                             );
@@ -24979,7 +24990,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Locality::Any,
                 )
                 .is_some();
-            if !group.has_ended() && announced && link_sets::reaches_group(token.links, group.row())
+            if !group.has_ended() && announced && link_sets::reaches_group(token.links, group.nth())
             {
                 // A group no face holds the place of has no link a set names.
                 let link = core

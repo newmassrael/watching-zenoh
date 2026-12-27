@@ -64,7 +64,7 @@
     <data id="base" sce:type="bytes[4096]" expr="'base'"/>
     <data id="payload" sce:type="bytes[4096]" expr="'body'"/>
     <data id="body_ext" sce:type="uint8" expr="3"/>
-    <data id="value" sce:type="bytes[1024]" expr="''"/>
+    <data id="value" sce:type="bytes[4096]" expr="''"/>
     <data id="asked" sce:type="bool" expr="false"/>
     <data id="valued" sce:type="bool" expr="false"/>
   </datamodel>

@@ -62,7 +62,8 @@ pub(super) fn keep() {
 /// The warnings this thread wrote since it last asked.
 #[cfg(any(
     feature = "query",
-    all(feature = "liveliness-get", feature = "open-plan")
+    all(feature = "liveliness-get", feature = "open-plan"),
+    wz_push_runs
 ))]
 pub(super) fn take() -> Vec<String> {
     WARNED.take()

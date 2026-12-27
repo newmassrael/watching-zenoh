@@ -212,6 +212,17 @@ fn blocking_put(payload: &[u8]) -> NetworkMessage {
     ))
 }
 
+/// The same Put sent block-first.
+fn block_first_put(payload: &[u8]) -> NetworkMessage {
+    let meta = PushMetadata {
+        qos: Some(QosLevel::DEFAULT.with_congestion(CongestionControl::BlockFirst)),
+        ..PushMetadata::default()
+    };
+    NetworkMessage::Push(Box::new(
+        build_push_literal_with_meta("demo/x", payload, &meta).expect("build push"),
+    ))
+}
+
 /// The same Put with the default congestion control, which drops.
 fn droppable_put(payload: &[u8]) -> NetworkMessage {
     NetworkMessage::Push(Box::new(
@@ -335,6 +346,30 @@ fn a_blocking_put_that_finds_no_room_is_held_and_leaves_when_there_is_room() {
     assert_eq!(rig.fwd.egress_held(), 0);
     assert_eq!(rig.fwd.egress_released(), 1);
     assert_eq!(rig.fwd.egress_abandoned(), 0, "and nothing was lost");
+}
+
+/// A block-first Put is held only where its destination's link keeps no such message for its room.
+/// Where the link does, the first waits there and the second is dropped, and the face that sent
+/// them is owed nothing; the one that waits leaves with the next message once the link has room.
+/// Turned red by a block-first Put held where its link would keep it, or sent past the credit stage
+/// where it would not.
+#[test]
+fn a_block_first_put_is_held_only_where_its_link_keeps_none() {
+    let keeps = wz_session_core::session_actions::KEEPS_FIRSTS;
+    let rig = Rig::new(true);
+    let puts = vec![block_first_put(b"first"), block_first_put(b"second")];
+    forward_frame(&rig.fwd, SOURCE, puts);
+    assert_eq!(rig.link.sent(), rig.baseline, "nothing left a full link");
+    assert_eq!(rig.fwd.egress_held(), if keeps { 0 } else { 2 });
+    assert_eq!(rig.dest.firsts_wait(), keeps);
+    rig.link.set_full(false);
+    if keeps {
+        forward_frame(&rig.fwd, SOURCE, vec![droppable_put(b"next")]);
+    } else {
+        rig.fwd.on_tables().drain_egress();
+    }
+    assert_eq!(rig.link.sent(), rig.baseline + 2);
+    assert!(!rig.dest.firsts_wait());
 }
 
 /// A frame finds its face by its id once, as it begins, however many Puts it carries and however

@@ -162,8 +162,9 @@ const VALUE_LOCKS: &str = "WZ_COOP_VALUE_LOCKS";
 /// The form the bytes of a group's holders are written down in, whole: `std,group-host,connectivity`
 /// and what they turn on. Any feature beside them may size a holder anew, so a build of one more
 /// is another form (`wz_group_bytes`, `src/tests/arena.rs`).
-const GROUP_BYTES_FORM: [&str; 6] = [
+const GROUP_BYTES_FORM: [&str; 7] = [
     "CARGO_FEATURE_CONNECTIVITY",
+    "CARGO_FEATURE_DECLARE",
     "CARGO_FEATURE_ENGINE_ROWS",
     "CARGO_FEATURE_GROUP",
     "CARGO_FEATURE_GROUP_HOST",
@@ -348,10 +349,10 @@ fn main() {
     if set("CARGO_FEATURE_MEMORY_ROWS") {
         println!("cargo:rustc-cfg=wz_rows_held");
     }
-    // Whether a session commits its block in parts: the far blocks of its keys as a key first lies
-    // there, on Windows, which charges a page to the system's commit limit as it is committed and not
-    // as it is written; and with `commit-rows`, on every host, the rows past its tables' guaranteed
-    // counts too, as they are first used.
+    // Whether a session commits its block in parts: the far blocks of its keys and the rows its peers
+    // share, as one is first used, on Windows, which charges a page to the system's commit limit as it
+    // is committed and not as it is written; and with `commit-rows`, on every host, those and the rows
+    // past its tables' guaranteed counts.
     println!("cargo:rustc-check-cfg=cfg(wz_rows_late)");
     if set("CARGO_FEATURE_COMMIT_ROWS") || set("CARGO_CFG_WINDOWS") {
         println!("cargo:rustc-cfg=wz_rows_late");

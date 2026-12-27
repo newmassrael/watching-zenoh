@@ -246,3 +246,51 @@ fn a_dial_role_that_stood_by_dials_again_once_the_session_is_lost() {
         }
     });
 }
+
+/// A dial role that stands by for a node another face holds is looked at when the session's links
+/// move and not again: with the world at rest and its clock standing still, a turn of the session
+/// looks at no life. Turned red by a look at a life standing by that counts as a move of the links
+/// (`Session::look_life`), after which each pass wakes that life and looks at it again: a session
+/// that never waits.
+#[test]
+fn a_dial_role_standing_by_is_looked_at_once_a_move_of_the_links() {
+    let mixes = [
+        (Holds::KeepEach, Holds::TieByZid),
+        (Holds::TieByZid, Holds::KeepEach),
+        #[cfg(feature = "link-admission")]
+        (Holds::Admits, Holds::Admits),
+    ];
+    each_seed(|seed| {
+        for (holds_a, holds_b) in mixes {
+            for (zid_a, zid_b) in [(0x11, 0x99), (0x99, 0x11)] {
+                let sim = Sim::new(seed);
+                let first = node(&sim, 4, zid_b, holds_b, None);
+                let dialler = node(&sim, 3, zid_a, holds_a, Some(4));
+                sim.turns_until("the dial role's link up", || dialler.faces_up() == 1);
+                drop(first);
+                sim.turns_until("the dial role's link lost", || dialler.faces_up() == 0);
+                sim.advance_ms(100);
+                let back = node(&sim, 4, zid_b, holds_b, Some(3));
+                let from_us = sim.clock().now_us();
+                sim.turns_with_time(10, "the dial role to meet the node held", || {
+                    sim.clock().now_us() - from_us >= WATCHED_US
+                });
+                sim.turns_to_rest();
+                let polls = [dialler.link_polls(), back.link_polls()];
+                sim.turns_to_rest();
+                let said =
+                    format!("seed {seed:#x}, a {holds_a:?} {zid_a:#x}, b {holds_b:?} {zid_b:#x}");
+                assert_eq!(
+                    [dialler.link_polls(), back.link_polls()],
+                    polls,
+                    "looks at a life with nothing moved: {said}"
+                );
+                assert_eq!(
+                    [dialler.faces_up(), back.faces_up()],
+                    [1, 1],
+                    "CONTROL: the pair holds each other: {said}"
+                );
+            }
+        }
+    });
+}

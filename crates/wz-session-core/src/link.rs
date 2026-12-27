@@ -2823,6 +2823,10 @@ pub struct LocalHeld;
 ///   awaiting their finals (`DeclarationSync`), noted by the thread that sends one and answered
 ///   by the read.
 ///
+/// - with `link-pipeline`, the block-first messages that wait for a link's room (`FirstWaits`),
+///   left there by the thread that sends one and offered the link again by the read and by every
+///   other send.
+///
 /// Each is reached under the locks of its own path alone. The list is the impls of this trait and
 /// no other: it is sealed, so no other value takes a lock of its own by naming the family.
 ///
@@ -2865,6 +2869,9 @@ mod own_locked {
 
     #[cfg(all(feature = "session-reconnect", feature = "session-unicast"))]
     impl Listed for crate::declaration_sync::DeclarationSync {}
+
+    #[cfg(wz_first_waits)]
+    impl Listed for crate::session_actions::FirstWaits {}
 }
 
 #[cfg(feature = "session-unicast")]
@@ -2896,6 +2903,9 @@ impl OwnLocked for crate::reconnect::DeclarationCache {}
 
 #[cfg(all(feature = "session-reconnect", feature = "session-unicast"))]
 impl OwnLocked for crate::declaration_sync::DeclarationSync {}
+
+#[cfg(wz_first_waits)]
+impl OwnLocked for crate::session_actions::FirstWaits {}
 
 /// The heap had no room for a value a runtime keeps behind its pointer
 /// ([`ShareValues::share`], `WrapsActions::wrap_actions` with `alloc` and no `session-slot`).
@@ -3145,13 +3155,6 @@ pub trait SessionRuntime: Runtime + Sized {
     /// to ask but [`Self::LINKS_WAIT_FOR_ROOM`]'s wait and keeps a message for no sender, and
     /// compiles neither (`RoomAsk`, a heap profile's alone, so named and not linked).
     const SENDS_END_IN_CALL: bool = false;
-
-    /// Whether one hold of the session's owner covers a send whole, from the write of its message
-    /// to the leaving of its frame, so nothing else reaches the conduit between the two: the
-    /// frame then leaves once the body that wrote it returned, over its caller's frame, and the
-    /// numbers still leave in the order they were taken. A profile whose conduits are held by a
-    /// lock of their own, let go as the write returns, says `false`.
-    const SENDS_UNDER_ONE_HOLD: bool = false;
 
     /// Whether a link of this profile has a writer of its own to tell of a frame a send left in the
     /// link's window ([`BoxedLinkDriver::tx_staged`]): a profile whose links are written by the

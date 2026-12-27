@@ -801,6 +801,32 @@ before the link's first frame leaves, not after it. A link the building refuses 
 
 Estimated at 2,400 to 2,500 bytes for this chain. The peak is then another's, at about 3,000; neither is measured yet.
 
+### 8.16 DL-5: a dial's begin and its ask are two calls of one body
+
+DL-3 parted the begin from the ask by giving each its own body in its caller. The frames of the plain
+image say what that cost **M** (`f89ea869240` to `277846b78bd`, x86-64, the bytes a body takes of the stack):
+
+| body | before DL-3 | after it |
+|---|---:|---:|
+| the engine's `dial`, which `LinkSupervisor::dial` is laid in | 56 | 168 |
+| the closure the holder's place is handed to at a begin | - | 88 |
+| `step_dial` | 120 | 104 |
+| on the stack where an address is first begun | 176 | 256 |
+| code of the image | - | +288 |
+
+What had to leave the stack under a begin is the placing of an answer, and it did, in `place_answer`. The begin's own
+body holds the link made and the refusal a second time.
+
+| what | how |
+|---|---|
+| a dial begun | `LinkSupervisor::step_dial`, told the stack to begin it on, which returns with nothing asked |
+| the first ask | a second call of the same body, once the first returned |
+| either step | `dial::step`: the walk's first address, or the one after the address refused, both by one call of `walk_on` |
+| deleted | `Dial::begin_on`, `Dial::ask_on`, `dial::ask`, `dial::ask_over`; `dial::begin` is the tests' alone |
+
+Estimated: 200 to 400 bytes less code, and a first address begun 80 to 100 bytes less deep. In a build whose links are
+the program's the frame of `step_dial` is larger than these; it is read once that build is measured.
+
 ## 9. Completion
 
 The default call no dearer than before OE-1; no image larger than before the redial's dial (OE-2b);

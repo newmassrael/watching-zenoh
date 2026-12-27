@@ -4076,9 +4076,8 @@ mod sessions {
     /// A publisher whose declared encoding has a schema reads that schema from its filter's row once
     /// for each put it sends: the first, which no plan stands for, those a take sends until one
     /// does, and those its plan sends. One its filter holds back reads none: it is put before any
-    /// subscriber stands, for a dial's open reads what the listener declares behind its answer.
-    /// Turned red by a put that is filled for a plan none is kept of, and filled again by the
-    /// family.
+    /// subscriber stands. Turned red by a put that is filled for a plan none is kept of, and filled
+    /// again by the family.
     // Of a build that counts the reads (`row_reads`).
     #[cfg(feature = "link-tcp")]
     #[test]
