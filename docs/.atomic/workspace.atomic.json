@@ -10107,6 +10107,34 @@
       "carry_forward_bullets": [
         "The action is not declared yet: it is the third step's, and no record exists until it runs."
       ]
+    },
+    "Round 8263": {
+      "decision_summary": "A get ends with the last face that still owes it an answer, in every build. A build without the capability get-legs-by-face kept only a count of the Finals a get waited for, so a face lost with its Final unsent left the get to its own deadline, and what the get held for its callback was lost there. The get's row now names the faces that owe it, as a set of bits, in every build; the count, the capability and its switch are gone, one body left.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/get_legs.rs: OwedLegs is the one form; FinalCount is gone",
+        "crates/wz-capi-coop and crates/wz-session-core/src/session_tables: a lost face ends the legs it owed, and the last of them hands out what the get holds and ends it",
+        "the capability get-legs-by-face is gone from deploy/wz-config.toml, the presets, the profiles and the crates' features; docs/abi/pending/get-legs-by-face.toml records the header's line",
+        "the tests of a get that waited out its deadline are gone, each named in deploy/test-sets/removed.toml",
+        "docs/design/query-area-one-structure.md and one-session-core.md state the one form"
+      ],
+      "verification_bullets": [
+        "wz-session-core --all-features, get_legs session_tables: 412 passed, 0 failed",
+        "wz-capi-coop --all-features, the get, loss, group and face-table names: 427 passed, 0 failed, 11 ignored; the same names on the library's form of zenoh-pico: 148 passed, 0 failed, 4 ignored",
+        "wz-capi-pico get_completion: 7 passed, 0 failed, c_get_completes_once_when_the_face_dies_mid_flight among them",
+        "wz-capi-c with app-transport, config-drive and session-step, queries get_refusals: 9 passed, 0 failed",
+        "clippy with -D warnings: wz-session-core and wz-capi-coop with --all-features, wz-capi-pico and wz-capi-c in the default form: exit 0",
+        "zenoh_c_archive_arm.py --selftest 46 of 46 and --check: exit 0; the fourteen static gates and four of wz-verify: exit 0",
+        "land_preflight.py --tip: rc 0 on d9bd848ef4b2 onto a772d678a289"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Flash against c9f8848a74f2: nostd +0, pdef +496, api +560, ship not measured when this was written; RAM +0 in each. The growth is one body, SessionTables::settle_leg (+452), which now finds the face's bit and its group's count where it took one from a number.",
+        "A row of a pending get keeps eight bytes for each 64 faces and four for each group the session joins, where it kept a count of four.",
+        "zenoh-pico ends no get when a face that owes a Final is lost (`vendor/zenoh-pico/src/session/query.c` @ `pen_qry->_remaining_finals--;` is reached by a Final alone), so the get stands until its deadline there. The differential table has no cell of it: a cell is judged by a test that runs both libraries, which is not written.",
+        "The table's readings of a get's time are not taken again: the answer's path reads its word once, and whether a get's cells moved is for the measured pair to say."
+      ]
     }
   },
   "inventory_entries": {
