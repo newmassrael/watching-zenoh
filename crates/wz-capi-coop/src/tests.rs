@@ -8053,7 +8053,12 @@ mod path_lease;
 #[cfg(feature = "listen")]
 mod dial_set;
 mod direct_receive;
-#[cfg(all(feature = "push", feature = "threads", feature = "std"))]
+#[cfg(all(
+    feature = "push",
+    feature = "threads",
+    feature = "std",
+    feature = "declare"
+))]
 mod direct_receive_host;
 #[cfg(feature = "runtime-plan")]
 mod open_walk_time;
@@ -8489,6 +8494,13 @@ mod close_tells;
 mod close_beside;
 #[cfg(feature = "push")]
 mod close_drain;
+#[cfg(all(
+    feature = "listen",
+    feature = "push",
+    feature = "threads",
+    feature = "model"
+))]
+mod close_told;
 // The locators a listening session's ports are reached at.
 #[cfg(feature = "host-locators")]
 mod listen_locators;
@@ -8732,6 +8744,8 @@ mod scout_autoconnect;
 mod sim;
 #[cfg(all(feature = "admission-retry", feature = "listen", feature = "push"))]
 pub(crate) use sim::beside_a_retry_pause;
+#[cfg(wz_behind_waiters)]
+pub(crate) use sim::passes_in_the_world;
 pub(crate) use sim::sleeps_in_the_world;
 #[cfg(feature = "liveliness-get")]
 mod snapshot;

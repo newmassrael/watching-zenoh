@@ -1,0 +1,13 @@
+title = "a table given back unlinks no row"
+design = "docs/size/steps/decl-receive.md"
+section = "54"
+status = "branch"
+branch = "drx-one-clear-1227"
+change = "I76de18b326b79b0e19db0c260b85c3859b0ab76f"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-60"]
+# The image without a peer's tables holds none of the bodies this deletes.
+estimate = [-560, 16]
+deletes = ["RawRows::retain and RawRows::detach in the images whose owners filter no table", "the unlink of each row of a table given back"]

@@ -606,7 +606,7 @@ Next: the transmit types into `transport_tx`, regated for a group; then T3b with
   the conduit accessors). The three lend sums are `TxConduits`' (`batch_lend_counts`,
   `fragment_lend_counts`, `frame_lend_counts`), and the session's public accessors of the
   same names answer them, their signatures as they were. The public counts are reached at
-  `wz_session_core::transport_tx::` (`wz-capi-coop`, `wz-runtime-tokio`'s `lent_slot_send`,
+  `wz_session_core::transport_tx::` (`wz-capi-coop`, the core's own `lent_slot_send`,
   `wz-session-lwip`'s `tx_allocations` follow), and `sn.rs`' links to `FrameTxConduits`
   with them (the reduced-docs ledger line of `sn.rs` names the new path).
 - **The write is the module's.** What the session's dispatch did from its conduit's lock on is
@@ -625,7 +625,7 @@ where it held the same lines); receive Ir none; arm W's send Ir unchanged.
 Held by the tests that moved with their subjects, unchanged: `transport_tx`'s
 `conduit_tx_sn_tests`, `sender_inside_tests`, `window_word_tests`, `window_join_tests`;
 `session_actions`' `bundle_tests` (every send goes through `write`); the lend counts, which
-they read through the sums, by `wz-runtime-tokio`'s `lent_slot_send` and `wz-capi-coop`'s
+they read through the sums, by the core's own `lent_slot_send` and `wz-capi-coop`'s
 `arena` tests, the refusals by `wz-session-lwip`'s `tx_allocations`.
 
 ### 16.1 The gate for a group, read: not a move

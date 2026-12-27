@@ -620,6 +620,41 @@ mod models {
         });
     }
 
+    /// A note left beside a holder, and beside a take that waits for it no longer than its time, is
+    /// made once in every schedule: by the holder, by the leaver, or by the timed take where it was
+    /// handed the lock with the note; a take whose time ran out leaves it to the holder. CONTROL:
+    /// the search has a take that got the lock and one that gave up.
+    #[test]
+    fn a_note_left_beside_a_timed_take_is_made_once() {
+        static TOOK: AtomicBool = AtomicBool::new(false);
+        static GAVE_UP: AtomicBool = AtomicBool::new(false);
+        check(|| {
+            let lock = Noted::const_new(wz_host_sync::RawLock::new(), 0);
+            model::scope(|threads| {
+                threads.spawn(|| {
+                    // The clock moves only as every thread sleeps, so a take gives up beside a
+                    // holder that sleeps for longer.
+                    let (mut held, notes) = lock.lock_noted();
+                    wz_host_sync::sleep_ms(1);
+                    *held += u32::from(notes);
+                    let_go_making(held);
+                });
+                threads.spawn(|| leave_one(&lock));
+                if let Some((mut held, notes)) = lock.try_lock_noted_for(1_000) {
+                    TOOK.store(true, Ordering::Relaxed);
+                    *held += u32::from(notes);
+                    let_go_making(held);
+                } else {
+                    GAVE_UP.store(true, Ordering::Relaxed);
+                }
+            });
+            assert_eq!(lock.noted(), 0, "no note left");
+            assert_eq!(*lock.lock(), 1, "made once");
+        });
+        assert!(TOOK.load(Ordering::Relaxed), "CONTROL: a take got the lock");
+        assert!(GAVE_UP.load(Ordering::Relaxed), "CONTROL: one gave up");
+    }
+
     /// A note left beside a holder's take and let go is made once in every schedule: by the leaver,
     /// which finds the lock free, or by the holder, whose let go fails on the note and is handed it,
     /// and no note is left after. Turned red by a release that frees a word with a note in it

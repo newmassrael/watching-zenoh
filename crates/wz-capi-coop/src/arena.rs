@@ -5794,6 +5794,13 @@ impl AnyMemory {
         self.says(MemoryFact::ReservesZeroed)
     }
 
+    /// See [`ArenaMemory::reserve_late`]. In a build no owner of which commits a block in parts
+    /// (`build.rs`, `wz_rows_late`) every block is given whole, as [`Self::reserve`] gives it.
+    #[cfg(not(wz_rows_late))]
+    pub fn reserve_late(self, layout: Layout) -> Option<(NonNull<u8>, Option<CommitDoor>)> {
+        self.reserve(layout).map(|block| (block, None))
+    }
+
     /// See [`ArenaMemory::reserve_late`].
     #[cfg(wz_rows_late)]
     pub fn reserve_late(self, layout: Layout) -> Option<(NonNull<u8>, Option<CommitDoor>)> {
@@ -6133,11 +6140,11 @@ mod any_memory_tests {
             // SAFETY: the block was given for the layout, and is given back once.
             unsafe { memory.release(block, layout) };
             assert_eq!(memory.reserves_zeroed(), says);
-            #[cfg(wz_rows_late)]
             {
                 let (late, commits) = memory.reserve_late(layout).expect("it was given back");
                 assert_eq!(late, block);
-                assert_eq!(commits.is_some(), says);
+                // A build whose rows are not late takes the block whole of either memory.
+                assert_eq!(commits.is_some(), says && cfg!(wz_rows_late));
                 if let Some(commits) = commits {
                     // SAFETY: the test's door reads nothing at the place.
                     assert!(unsafe { commits(late, 7) }, "the memory's own door");
