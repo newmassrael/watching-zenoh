@@ -133,7 +133,7 @@ use wz_session_core::row_callback::{EntityCallback, Finish, Listener, RowCallbac
 ))]
 use wz_session_core::row_callback::ThreadForm;
 use wz_session_core::session_state::SessionParts;
-use wz_session_core::session_tables::own_key::{Asking, DeclareSide, KeyStated, RowAsk};
+use wz_session_core::session_tables::own_key::{Asking, DeclareSide, FilterAsk, KeyStated, RowAsk};
 #[cfg(feature = "open-plan")]
 use wz_session_core::session_tables::EntityAsk;
 use wz_session_core::session_tables::{
@@ -7154,21 +7154,18 @@ fn filter_admitted<C>(
     entity: &RowAsk<'_, '_, C>,
     not_taken: impl FnOnce(Declined) -> DeclareRefusal,
 ) -> Result<(), DeclareRefusal> {
-    let RowAsk::WriteFilter {
-        plane, word, node, ..
-    } = entity
-    else {
+    let RowAsk::WriteFilter(ask) = entity else {
         return Ok(());
     };
     // A kind this build keeps no row of is refused at the entity, a key the session cannot hold at
     // the key first, as the key step reads the key before the entity.
-    if !filter_built(*plane, QosLevels::of_bits(*word).destination) {
+    if !filter_built(ask.plane, QosLevels::of_bits(ask.word).destination) {
         cold_path();
         return Err(not_taken(Declined::NotBuilt));
     }
     // Writes to one node are sent where the build sends them, and refused by name elsewhere: the
     // filter would hold writes back by every node's answer.
-    if node.is_some() && cfg!(not(feature = "publish-target")) {
+    if ask.node.is_some() && cfg!(not(feature = "publish-target")) {
         cold_path();
         return Err(DeclareRefusal::Entity(Declined::NotHonoured(
             wz_capi_port::StatementNotHonoured::TargetPeer,
@@ -21638,7 +21635,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "router")]
         let hosted = match &entity {
             RowAsk::Listener(place) => place.as_ref().and_then(hosted_as),
-            RowAsk::WriteFilter { .. } => None,
+            RowAsk::WriteFilter(_) => None,
         };
         filter_admitted(&entity, not_taken)?;
         // A close that has begun takes no new row, though the session is not marked closed until
@@ -25886,29 +25883,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(_) => Asking::Always,
             None => Asking::Never,
         };
-        let filter = RowAsk::WriteFilter {
-            plane: plane_of(plane),
-            // Where the entity sends is the one level the port states of it here; its ABI writes
-            // the others in its row's word.
-            word: QosLevels {
-                destination,
-                ..QosLevels::of_bits(0)
-            }
-            .to_bits(),
-            timeout_ms: 0,
-            node: None,
-            aggregate: ask.is_some_and(|ask| ask.aggregate),
-            asks,
-            schema,
-            plain: false,
+        // Where the entity sends is the one level the port states of it here; its ABI writes the
+        // others in its row's word.
+        let levels = QosLevels {
+            destination,
+            ..QosLevels::of_bits(0)
         };
+        let mut filter = FilterAsk::new(plane_of(plane), levels.to_bits(), asks);
+        filter.aggregate = ask.is_some_and(|ask| ask.aggregate);
+        filter.schema = schema;
         // Its Interest's end names no key: its id alone does.
         let (row, _) = self
             .declare_row(
                 keyexpr,
                 KeyStated::on_callers(wire.declared(), false),
                 links,
-                filter,
+                RowAsk::WriteFilter(&mut filter),
             )
             .map_err(declined)?;
         // The row is the filter's: its id is the handle's bits, as `Handle::to_word` makes it.

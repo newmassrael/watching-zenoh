@@ -28,7 +28,7 @@ use wz_session_core::policy::EntityKeyDeclaration;
 use crate::session_ext::EntityKeys;
 use wz_session_core::sample::EncodingRef;
 pub(crate) use wz_session_core::session_tables::own_key::KeyedKind;
-use wz_session_core::session_tables::own_key::{KeyStated, OwnKeyRule};
+use wz_session_core::session_tables::own_key::{FilterAsk, KeyStated, OwnKeyRule};
 use wz_session_core::session_tables::KEY_LOAN_WORDS;
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::WhatAmI;
@@ -99,17 +99,21 @@ pub(crate) type OrderPlace<'o> = ValuePlace<'o, Option<Order>>;
 pub(crate) type OrderWritten<'o> = ValueWritten<'o, Option<Order>>;
 
 /// A filter's ask of the engine, the one move typed by the kind: the options read where they lie
-/// (null for pico's defaults), the encoding taken from them, the session's handle and the one node
-/// its door admitted (`None` for every node), or the code of what the session does not admit, nothing
-/// declared.
+/// (null for pico's defaults), the encoding taken from them, the session's handle, the one node
+/// its door admitted (`None` for every node) and where the ask is written, which the engine fills
+/// and its row is written from; or the code of what the session does not admit, nothing declared.
 ///
 /// Its options are null or valid options of the kind.
-pub(crate) type FilterOf = for<'k> unsafe fn(
+pub(crate) type FilterOf = for<'k, 's> unsafe fn(
     *const c_void,
     Option<EncodingRef<'k>>,
     &PicoSessionHandle,
     Option<SessionZid>,
-) -> Result<RowAsk<'k, 'static>, ZResult>;
+    FilterPlace<'k, 's>,
+) -> Result<RowAsk<'k, 's>, ZResult>;
+
+/// Where a filter's ask is written ([`FilterOf`]).
+pub(crate) type FilterPlace<'k, 's> = &'s mut MaybeUninit<FilterAsk<'k>>;
 
 /// The declaration of a kind that writes its own handle: the session and the key the door was
 /// handed, the closure it moved in (null for a kind that takes none), the options read where they
@@ -569,7 +573,7 @@ unsafe fn declare_entity(
     let existing = unsafe { crate::keyexpr::declared_of(keyexpr) };
     // A listener's order lies here until the engine takes it, and a refusal leaves it, let go of as
     // this call ends.
-    let mut place = MaybeUninit::uninit();
+    let (mut place, mut filter) = (MaybeUninit::uninit(), MaybeUninit::uninit());
     let mut order;
     let ask = match moves {
         Moves::Listener(order_of) => {
@@ -588,6 +592,7 @@ unsafe fn declare_entity(
                 encoding.as_ref().map(OwnedEncoding::view),
                 handle,
                 node,
+                &mut filter,
             )
         }?,
         #[cfg(any(feature = "connectivity", test))]
@@ -687,7 +692,7 @@ pub(crate) unsafe fn declare_prepared(
         // made.
         unsafe { crate::session::Engine::named_link_set_prepared(engine, facts.gated_kind()?, key) }
     }));
-    let mut place = MaybeUninit::uninit();
+    let (mut place, mut filter) = (MaybeUninit::uninit(), MaybeUninit::uninit());
     let mut order;
     let ask = match moves {
         Moves::Listener(order_of) => {
@@ -703,6 +708,7 @@ pub(crate) unsafe fn declare_prepared(
                 encoding.as_ref().map(OwnedEncoding::view),
                 handle,
                 None,
+                &mut filter,
             )
         }?,
         #[cfg(any(feature = "connectivity", test))]

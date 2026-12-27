@@ -119,6 +119,7 @@ use crate::slot_map::{
 };
 use crate::wire_id::{EntityId, ExprId, RequestId};
 use crate::wire_key::MappedId;
+use own_key::FilterAsk;
 use row_fact::RowFact;
 use told::{Quota, RowTold, Telling, ToldOn, ToldTable};
 
@@ -5260,28 +5261,6 @@ fn includes(superset: &str, subset: &str) -> bool {
     superset == subset
 }
 
-/// A key a table refused to keep, as the declaration's refusal.
-/// What a write filter is put as ([`SessionTables::put_filter`]): what it counts, the key it is
-/// on, whether the session's own entities and the peers' count, the schema of its entity's
-/// encoding, and what its row keeps of the entity from its put: its id (`0` for none), its word,
-/// the timeout of a querier's gets and the one node its writes are addressed to, and whether a
-/// write of it that brings nothing of its own is sent plain, the way made of the word's levels as
-/// the row is written ([`PlainWay::of`]).
-struct FilterAsk<'a> {
-    plane: Plane,
-    key: &'a str,
-    count_local: bool,
-    count_peers: bool,
-    schema: Option<&'a [u8]>,
-    entity: EntityId,
-    word: u32,
-    timeout_ms: u32,
-    #[cfg(feature = "publish-statements")]
-    node: Option<SessionZid>,
-    #[cfg(feature = "alloc")]
-    plain: bool,
-}
-
 /// What a row of either table keeps beside its key, which the one body that writes a row takes
 /// ([`SessionTables::write_row`]).
 enum RowWrite<'a, F: RowCallbacks> {
@@ -5293,9 +5272,9 @@ enum RowWrite<'a, F: RowCallbacks> {
         ListenerCallback<F>,
         &'a mut Option<TakenRow<F>>,
     ),
-    /// A write filter's, in the write filters' table: what it counts and how its entity writes, what
-    /// numbers it on the wire, whose bound it is counted under, and the links its entity writes on.
-    Filter(&'a FilterAsk<'a>, FilterNumber, FilterOwner, RowLinks),
+    /// A write filter's, in the write filters' table: its ask, read where its door wrote it, and the
+    /// links its entity writes on.
+    Filter(&'a FilterAsk<'a>, RowLinks),
 }
 
 impl<F: RowCallbacks> RowWrite<'_, F> {
@@ -5320,6 +5299,7 @@ fn lower_due(get_due: &mut u64, deadline: u64) {
     }
 }
 
+/// A key a table refused to keep, as the declaration's refusal.
 fn unkept(why: KeyUnkept) -> RegisterError {
     match why {
         KeyUnkept::TooLong => RegisterError::KeyexprTooLong,
@@ -6960,32 +6940,28 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     fn write_row(
         &mut self,
         key: &str,
-        form: KeyForm,
+        mut form: KeyForm,
         what: RowWrite<'_, F>,
     ) -> Result<Declared<()>, RegisterError> {
-        let (quota, bound, spends, form) = match &what {
+        let (quota, bound, spends) = match &what {
             RowWrite::Listener(stated, _, callback, _) => {
                 let kind = callback.kind();
                 // A listener is named on no wire, so it spends none of the bounded ids.
                 let spends = kind != ListenerKind::Matching;
                 let quota = Quota::of_entity(kind, stated.history);
-                (quota, self.entity_bound(kind), spends, form)
+                (quota, self.entity_bound(kind), spends)
             }
-            RowWrite::Filter(ask, number, owner, _) => {
+            RowWrite::Filter(ask, _) => {
                 // A filter's retraction is its Interest's Final, which names no key, and its row
                 // holds the one declaration its key is named by: the caller's own hold of it where
                 // the caller hands it.
-                let form = KeyForm {
-                    own: form
-                        .own
-                        .filter(|own| own.handed.is_some() && Some(own.handle) == form.prefix),
-                    ..form
-                };
+                form.own = form
+                    .own
+                    .filter(|own| own.handed.is_some() && Some(own.handle) == form.prefix);
                 (
-                    Quota::of_filter(ask.plane, *owner),
-                    self.plane_bounds.of_filter(ask.plane, *owner),
-                    !matches!(number, FilterNumber::Quiet),
-                    form,
+                    Quota::of_filter(ask.plane, ask.owner),
+                    self.plane_bounds.of_filter(ask.plane, ask.owner),
+                    !matches!(ask.number, FilterNumber::Quiet),
                 )
             }
         };
@@ -7039,38 +7015,26 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 self.count_kind(kind, 1);
                 Ok(Declared { handle, id, loan }.retag())
             }
-            RowWrite::Filter(ask, number, owner, links) => {
-                let &FilterAsk {
-                    plane,
-                    count_local,
-                    count_peers,
-                    entity,
-                    word,
-                    timeout_ms,
-                    #[cfg(feature = "publish-statements")]
-                    node,
-                    #[cfg(feature = "alloc")]
-                    plain,
-                    ..
-                } = ask;
+            RowWrite::Filter(ask, links) => {
                 #[cfg(not(any(
                     feature = "carries-local-subscriber",
                     feature = "carries-local-queryable"
                 )))]
-                let _ = count_peers;
+                let _ = ask.count_peers;
                 // SAFETY: a filter's slot is one of the write filters' table.
                 let vacant =
                     unsafe { vacant.retyped::<kind::WriteFilter, WriteFilterRow<P::Key>>() };
                 #[cfg(feature = "alloc")]
-                let plain = plain
+                let plain = ask
+                    .plain
                     .then(|| {
-                        let bodied = FilterFacts::encoding_in(word).is_some();
-                        PlainWay::of(QosLevels::of_bits(word), bodied)
+                        let bodied = FilterFacts::encoding_in(ask.word).is_some();
+                        PlainWay::of(QosLevels::of_bits(ask.word), bodied)
                     })
                     .flatten();
                 let (handle, row) = vacant.insert(WriteFilterRow {
-                    plane,
-                    named: match number {
+                    plane: ask.plane,
+                    named: match ask.number {
                         FilterNumber::Asks { aggregate } => FilterName::Asks { id, aggregate },
                         FilterNumber::Names => FilterName::Names(id),
                         FilterNumber::Spends => FilterName::Spent(id),
@@ -7079,17 +7043,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     key: admitted.key,
                     meets_itself: Cell::new(false),
                     own: admitted.prefix,
-                    count_local: Cell::new(CountsOwn::new(plane, count_local)),
+                    count_local: Cell::new(CountsOwn::new(ask.plane, ask.count_local)),
                     #[cfg(any(
                         feature = "carries-local-subscriber",
                         feature = "carries-local-queryable"
                     ))]
-                    count_peers: Cell::new(count_peers),
-                    owner,
+                    count_peers: Cell::new(ask.count_peers),
+                    owner: ask.owner,
                     listeners: 0,
                     words: FilterWords {
                         loan: KeyLoan::zero(),
-                        facts: FilterFacts::of(entity, word, timeout_ms),
+                        facts: FilterFacts::of(ask.entity, ask.word, ask.timeout_ms),
                     },
                     schema,
                     #[cfg(feature = "filter-room")]
@@ -7101,7 +7065,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     verdict_at: Cell::new(0),
                     links: Cell::new(links),
                     #[cfg(feature = "publish-statements")]
-                    node,
+                    node: ask.node,
                     #[cfg(feature = "alloc")]
                     lifted: Cell::new(false),
                     #[cfg(feature = "alloc")]
@@ -7172,16 +7136,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Ok((vacant, admitted, schema))
     }
 
-    /// The write filter `ask` states put for `owner` ([`Self::write_row`]).
+    /// The write filter `ask` states put on `key` ([`Self::write_row`]).
     fn put_filter(
         &mut self,
-        ask: &FilterAsk<'_>,
-        number: FilterNumber,
+        key: &str,
         form: KeyForm,
-        owner: FilterOwner,
+        ask: &FilterAsk<'_>,
         links: RowLinks,
     ) -> Result<Declared<kind::WriteFilter>, RegisterError> {
-        self.write_row(ask.key, form, RowWrite::Filter(ask, number, owner, links))
+        self.write_row(key, form, RowWrite::Filter(ask, links))
             .map(Declared::retag)
     }
 
@@ -7266,25 +7229,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 ask,
                 schema,
             } => {
-                let filter = FilterAsk {
-                    plane,
-                    key,
-                    count_local,
-                    count_peers,
-                    schema,
-                    entity: 0,
-                    word: 0,
-                    timeout_ms: 0,
-                    #[cfg(feature = "publish-statements")]
-                    node: None,
-                    #[cfg(feature = "alloc")]
-                    plain: false,
-                };
                 let number = ask.map_or(FilterNumber::Spends, |aggregate| FilterNumber::Asks {
                     aggregate,
                 });
+                let filter = FilterAsk {
+                    count_peers,
+                    schema,
+                    ..FilterAsk::counting(plane, count_local, number, FilterOwner::Entity)
+                };
                 return self
-                    .put_filter(&filter, number, form, FilterOwner::Entity, links)
+                    .put_filter(key, form, &filter, links)
                     .map(Declared::entity)
                     .map_err(|why| Refused::new(why, TakenRow::WriteFilter));
             }
@@ -7892,28 +7846,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// publishers under it declare filters that ask nothing and judge by their own keys.
     #[cfg(feature = "declaration-aggregation")]
     pub fn declare_aggregate_filter(&mut self, key: &str) -> Result<DeclaredEntity, RegisterError> {
-        let filter = FilterAsk {
-            plane: Plane::Subscribers,
-            key,
-            count_local: false,
-            count_peers: true,
-            schema: None,
-            entity: 0,
-            word: 0,
-            timeout_ms: 0,
-            #[cfg(feature = "publish-statements")]
-            node: None,
-            #[cfg(feature = "alloc")]
-            plain: false,
-        };
-        self.put_filter(
-            &filter,
+        let filter = FilterAsk::counting(
+            Plane::Subscribers,
+            false,
             FilterNumber::Asks { aggregate: false },
-            KeyForm::default(),
             FilterOwner::Aggregate,
-            RowLinks::ANY,
-        )
-        .map(Declared::entity)
+        );
+        self.put_filter(key, KeyForm::default(), &filter, RowLinks::ANY)
+            .map(Declared::entity)
     }
 
     /// [`Self::declare_write_filter_as`] for `owner`: an entity, or the matching listener declared
@@ -7933,26 +7873,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         });
         // An entity declared here and a listener on a key count the peers: a listener that counts
         // none says so by its owner.
-        let ask = FilterAsk {
-            plane,
-            key,
-            count_local,
-            count_peers: true,
-            schema: None,
-            entity: 0,
-            word: 0,
-            timeout_ms: 0,
-            #[cfg(feature = "publish-statements")]
-            node: None,
-            #[cfg(feature = "alloc")]
-            plain: false,
-        };
+        let ask = FilterAsk::counting(plane, count_local, number, owner);
         let form = KeyForm {
             prefix: own.map(|own| own.handle),
             own,
             ..KeyForm::default()
         };
-        self.put_filter(&ask, number, form, owner, RowLinks::ANY)
+        self.put_filter(key, form, &ask, RowLinks::ANY)
             .map(|declared| Watching {
                 handle: declared.handle,
                 interest: asks.then_some(declared.handle),

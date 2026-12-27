@@ -4146,6 +4146,7 @@ mod arena_key_tests {
                 needs_link: false,
                 owner: core::ptr::null(),
             };
+            let mut filter = core::mem::MaybeUninit::uninit();
             let ask = crate::write_filter::filter_ask(
                 wz_session_core::WhatAmI::Peer,
                 wz_session_core::session_tables::Plane::Subscribers,
@@ -4153,6 +4154,7 @@ mod arena_key_tests {
                 None,
                 None,
                 false,
+                &mut filter,
             );
             let links = wz_session_core::link_restriction::EntityLinks::ANY;
             engine

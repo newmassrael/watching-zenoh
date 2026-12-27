@@ -26,14 +26,15 @@ use crate::qos::QosLevels;
 use crate::registry_error::RegisterError;
 use crate::row_callback::ListenerKind;
 use crate::session_zid::SessionZid;
+use crate::wire_id::EntityId;
 
 use super::told::{told_entity, EntitySays, MadeSays, ToldFacts};
 #[cfg(doc)]
 use super::FilterFacts;
 use super::{
-    DeclaredEntity, DeclaredTable, FilterAsk, KeyForm, KeyGoes, KeyexprGone, KeyexprHandle,
-    KeyexprRef, ListenerAsk, ListenerCallback, OfMatch, OwnDeclaration, Plane, Retraction,
-    RowCallbacks, RowWrite, SessionTables, TakenRow, HOLDS_FOR_MATCH,
+    DeclaredEntity, DeclaredTable, FilterNumber, FilterOwner, KeyForm, KeyGoes, KeyexprGone,
+    KeyexprHandle, KeyexprRef, ListenerAsk, ListenerCallback, OfMatch, OwnDeclaration, Plane,
+    Retraction, RowCallbacks, RowWrite, SessionTables, TakenRow, HOLDS_FOR_MATCH,
 };
 use crate::bounded::Storage;
 use crate::policy::{
@@ -354,26 +355,85 @@ pub enum RowAsk<'k, 's, C> {
     /// its door made, in the caller's place, which the row's callback is made of once, at the
     /// row's write. The order leaves the place only for the write; a refusal leaves it there.
     Listener(&'s mut Option<ListenerAsk<C>>),
-    /// A write filter, as its row keeps it: what it counts; the word of what every write of its
-    /// entity is sent with ([`FilterFacts::word`]), whose destination says whether the session's
-    /// own entities and the peers' declarations count; the timeout every get of a querier is asked
-    /// with, zero for a publisher; the one node its writes are addressed to, `None` for every
-    /// node, kept in a build with `publish-statements`; whether its Interest asks for aggregated
-    /// answers and when the session's faces are asked it; the schema of its entity's encoding;
-    /// and whether a write of its entity that brings nothing of its own is sent plain, which its
-    /// row keeps where the entity's own declaration names its key and it is addressed to no one
-    /// node.
-    WriteFilter {
+    /// A write filter: what its door states of it, in the caller's place, where the tables write
+    /// what they find of it beside ([`FilterAsk`]).
+    WriteFilter(&'s mut FilterAsk<'k>),
+}
+
+/// What a write filter is put as: what its door states, written once, and what the tables find of
+/// it as they declare it, which the row is written from as it lies.
+#[derive(Clone, Copy)]
+pub struct FilterAsk<'k> {
+    /// What it counts.
+    pub plane: Plane,
+    /// The word of what every write of its entity is sent with ([`FilterFacts::word`]), whose
+    /// destination says whether the session's own entities and the peers' declarations count.
+    pub word: u32,
+    /// The timeout every get of a querier is asked with, zero for a publisher.
+    pub timeout_ms: u32,
+    /// The one node its writes are addressed to, `None` for every node, kept in a build with
+    /// `publish-statements`.
+    pub node: Option<SessionZid>,
+    /// Whether its Interest asks for aggregated answers.
+    pub aggregate: bool,
+    /// When the session's faces are asked its Interest.
+    pub asks: Asking,
+    /// The schema of its entity's encoding.
+    pub schema: Option<&'k [u8]>,
+    /// Whether a write of its entity that brings nothing of its own is sent plain, the way made of
+    /// the word's levels as the row is written ([`PlainWay::of`](super::PlainWay::of)): kept where
+    /// the entity's own declaration names its key and it is addressed to no one node.
+    #[cfg(feature = "alloc")]
+    pub plain: bool,
+    /// Whether the session's own entities count, and whether the peers' declarations do.
+    pub(super) count_local: bool,
+    pub(super) count_peers: bool,
+    /// The id of its entity, `0` for none.
+    pub(super) entity: EntityId,
+    /// What numbers it on the wire.
+    pub(super) number: FilterNumber,
+    /// Whose bound it is counted under.
+    pub(super) owner: FilterOwner,
+}
+
+impl<'k> FilterAsk<'k> {
+    /// The filter of an entity whose writes are sent with `word`, counting `plane`, its Interest
+    /// asked as `asks` says and its answers not aggregated: with no timeout, node or schema, and no
+    /// write sent plain.
+    pub const fn new(plane: Plane, word: u32, asks: Asking) -> Self {
+        Self {
+            word,
+            asks,
+            ..Self::counting(plane, false, FilterNumber::Names, FilterOwner::Entity)
+        }
+    }
+
+    /// The filter `owner` holds with no entity's word behind it, numbered as `number` says:
+    /// counting the peers' declarations of `plane`, and the session's own entities where
+    /// `count_local`.
+    pub(super) const fn counting(
         plane: Plane,
-        word: u32,
-        timeout_ms: u32,
-        node: Option<SessionZid>,
-        aggregate: bool,
-        asks: Asking,
-        schema: Option<&'k [u8]>,
-        #[cfg(feature = "alloc")]
-        plain: bool,
-    },
+        count_local: bool,
+        number: FilterNumber,
+        owner: FilterOwner,
+    ) -> Self {
+        Self {
+            plane,
+            word: 0,
+            timeout_ms: 0,
+            node: None,
+            aggregate: false,
+            asks: Asking::Never,
+            schema: None,
+            #[cfg(feature = "alloc")]
+            plain: false,
+            count_local,
+            count_peers: true,
+            entity: 0,
+            number,
+            owner,
+        }
+    }
 }
 
 /// What the one declaration reads of the session beside its tables, from its caller, which holds
@@ -439,7 +499,7 @@ impl<C> RowAsk<'_, '_, C> {
                 Some(ListenerKind::Tokens) => Ok(Retraction::ById),
                 Some(_) => Ok(Retraction::Own),
             },
-            Self::WriteFilter { .. } => Ok(Retraction::ById),
+            Self::WriteFilter(_) => Ok(Retraction::ById),
         }
     }
 
@@ -454,11 +514,10 @@ impl<C> RowAsk<'_, '_, C> {
                 ListenerKind::Token => Some(EntityKind::LivelinessToken),
                 _ => None,
             },
-            Self::WriteFilter {
-                plane: Plane::Subscribers,
-                ..
-            } => Some(EntityKind::Publisher),
-            Self::WriteFilter { .. } => Some(EntityKind::Querier),
+            Self::WriteFilter(ask) => Some(match ask.plane {
+                Plane::Subscribers => EntityKind::Publisher,
+                Plane::Queryables { .. } => EntityKind::Querier,
+            }),
         }
     }
 }
@@ -544,7 +603,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> Result<Made, DeclareRefusal> {
         let refused = |why| stated.refused(key, longest, why);
         let retract = or_refuse!(entity.retract(), why => refused(why));
-        let filters = matches!(entity, RowAsk::WriteFilter { .. });
+        let filters = matches!(entity, RowAsk::WriteFilter(_));
         let cut = or_refuse!(stated.cut(key, longest), why => DeclareRefusal::at_key(why));
         if links.is_some() && !self.declare_rules.honours() {
             cold_path();
@@ -655,17 +714,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             },
             // A write filter counts the session's own entities only where the session delivers
             // to them, and asks nothing of the peers under `write-filter-scope = off`.
-            RowAsk::WriteFilter {
-                plane,
-                word,
-                timeout_ms,
-                node,
-                aggregate,
-                asks,
-                schema,
-                #[cfg(feature = "alloc")]
-                plain,
-            } => 'filter: {
+            RowAsk::WriteFilter(ref mut ask) => 'filter: {
                 // zenoh-pico takes a writer's id once its key is declared and before its filter is
                 // made, whose Interest takes the next (`vendor/zenoh-pico/src/net/primitives.c` @
                 // `publisher->_id = _z_get_entity_id(_Z_RC_IN_VAL(zn));`).
@@ -680,45 +729,40 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     }
                 }
                 let rules = self.declare_rules;
-                let destination = QosLevels::of_bits(word).destination;
-                #[cfg(not(feature = "publish-statements"))]
-                let _ = node;
-                // The row keeps the entity's facts and its plain way as it is put, under this
-                // take: the way only where the entity's own declaration names its key, whose head
-                // a plain Put writes.
-                let filter = FilterAsk {
-                    plane,
-                    key,
-                    count_local: destination.allows_local() && rules.counts_own(plane),
-                    count_peers: destination.allows_remote(),
-                    schema,
-                    entity: id,
-                    word,
-                    timeout_ms,
-                    #[cfg(feature = "publish-statements")]
-                    node,
-                    #[cfg(feature = "alloc")]
-                    plain: plain && own.id != 0,
-                };
+                let destination = QosLevels::of_bits(ask.word).destination;
+                ask.count_local = destination.allows_local() && rules.counts_own(ask.plane);
+                ask.count_peers = destination.allows_remote();
+                ask.entity = id;
+                // The plain way only where the entity's own declaration names its key, whose head a
+                // plain Put writes.
+                #[cfg(feature = "alloc")]
+                {
+                    ask.plain &= own.id != 0;
+                }
+                let asks = ask.asks;
                 // A publisher's filter an aggregate includes asks nothing of its own where it would
                 // ask: the aggregate's filter asks for it, once for every publisher under it.
                 #[cfg(feature = "declaration-aggregation")]
                 let asks = match asks.asks(|| side.router_peer()) {
-                    true if matches!(plane, Plane::Subscribers) && side.stands_on(key, None) => {
+                    true if matches!(ask.plane, Plane::Subscribers)
+                        && side.stands_on(key, None) =>
+                    {
                         Asking::Never
                     }
                     true => Asking::Always,
                     false => Asking::Never,
                 };
                 // The groups are asked by the id whether the faces are asked by it or not.
-                let number = if rules.filters_ask_none() {
-                    super::FilterNumber::Spends
+                ask.number = if rules.filters_ask_none() {
+                    FilterNumber::Spends
                 } else if asks.asks(|| side.router_peer()) {
-                    super::FilterNumber::Asks { aggregate }
+                    FilterNumber::Asks {
+                        aggregate: ask.aggregate,
+                    }
                 } else {
-                    super::FilterNumber::Names
+                    FilterNumber::Names
                 };
-                let row = RowWrite::Filter(&filter, number, super::FilterOwner::Entity, links);
+                let row = RowWrite::Filter(ask, links);
                 self.write_row(key, form, row)
                     .map(|declared| declared.entity_in(DeclaredTable::Interests))
                     .map_err(DeclareRefusal::at_entity)

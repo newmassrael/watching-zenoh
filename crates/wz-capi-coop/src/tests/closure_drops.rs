@@ -139,7 +139,9 @@ fn an_entitys_undeclaration_takes_a_write_filters_row() {
                 "demo/be/filter",
                 super::filter_key(None),
                 wz_session_core::link_restriction::EntityLinks::ANY,
-                super::publisher_ask(super::levels_to(Locality::Any), false),
+                wz_session_core::session_tables::own_key::RowAsk::WriteFilter(
+                    &mut super::publisher_ask(super::levels_to(Locality::Any), false),
+                ),
             )
             .expect("a row is free");
         let filter = row.row_id();
@@ -268,7 +270,9 @@ fn a_write_filters_row_stands_past_the_close() {
                 "demo/drop/filter",
                 super::filter_key(None),
                 wz_session_core::link_restriction::EntityLinks::ANY,
-                super::publisher_ask(super::levels_to(Locality::Any), false),
+                wz_session_core::session_tables::own_key::RowAsk::WriteFilter(
+                    &mut super::publisher_ask(super::levels_to(Locality::Any), false),
+                ),
             )
             .expect("a row is free");
         let filter = row.row_id();
