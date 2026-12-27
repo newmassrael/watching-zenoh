@@ -28,6 +28,8 @@ pub struct CalledFromReadTask;
 pub enum ReadTaskStartRefused {
     /// The start was made from inside one of the session's own callbacks ([`CalledFromReadTask`]).
     CalledFromReadTask,
+    /// The session is closed ([`SessionClosed`]): there is nothing left for the task to read.
+    Closed,
     /// The system gave no thread for the task. zenoh-pico answers the error its task creation
     /// reported, `_Z_ERR_SYSTEM_GENERIC` where `pthread_create` refuses
     /// (`vendor/zenoh-pico/src/system/unix/system.c` @ `_Z_CHECK_SYS_ERR(pthread_create(task, attr, fun, arg));`),
@@ -157,7 +159,7 @@ pub trait SessionDrive: Send + Sync + 'static {
 
     /// Start the read task (zenoh-pico `zp_start_read_task`); idempotent. A system that gives
     /// no thread is an answer, never a panic: the task is not running and a later start tries
-    /// again.
+    /// again. A closed session starts none, and says so.
     fn start_read_task(&self) -> Result<(), ReadTaskStartRefused>;
 
     /// Stop the read task (zenoh-pico `zp_stop_read_task`); idempotent. It returns once no

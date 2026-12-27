@@ -24812,7 +24812,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the start's deadline the program stated (`ReaderBody::start_by`, which `spawn` hands the
     /// system), a start past it refused with the threads made joined; and while a stop is under
     /// way, or one gave up at its deadline and no stop has seen the rest of the task end, a start
-    /// is refused (`Stopping`).
+    /// is refused (`Stopping`). A closed session starts none and answers so (`Closed`).
     #[cfg(feature = "threads")]
     pub(crate) fn start_reader(
         &self,
@@ -24856,10 +24856,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // closed one.
         #[cfg(feature = "held-close")]
         if self.close_held() {
-            return Ok(());
+            return Err(ReadTaskStartRefused::Closed);
         }
         let Some(engine) = self.hold() else {
-            return Ok(());
+            return Err(ReadTaskStartRefused::Closed);
         };
         // The pool's owners are made here, the width's and no more, before anything of the run:
         // none is made past the start, and a host that gives no thread refuses it, as zenoh-pico's
@@ -24943,7 +24943,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         break;
                     }
                     None => {
-                        short = Some(ReadTaskStartRefused::NoThread);
+                        short = Some(ReadTaskStartRefused::Closed);
                         break;
                     }
                 }
