@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Fourteen more scenes are asked. Four are at the edge of what a node holds: 30 gets that wait for their answers at once (TP-REQ-16, B-RESP-4), 20 liveliness tokens that stand at once (TP-DECL-14, B-DECL-4), and a reply of 2000 bytes, sent (TP-REPLY-5) and received (TP-REPLY-6). Two ask that a node refuses a Push and a Request that have a mandatory extension it does not know (TP-EXT-8, TP-EXT-9, B-EXT-4): the node may end the session over it or go on, but may not give what the message holds. Seven send the extensions the base defines and no case had sent: the QoS, the timestamp, the timestamp stack, the budget and the responder id (TP-PUSH-7, TP-REQ-17, TP-REPLY-7), the node id (TP-PUSH-8, TP-REQ-18, TP-DECL-15), and the source info and the attachment of a Query (TP-QUERY-5). One reads that no reserved bit of a Frame, a Declare, a ResponseFinal, a Reply, a Del and an Err is set (TP-RSV-1). zenoh-pico fails the three of the node id, whose M bit is 1: it does not know the extension and refuses the message. wz refuses its user a ninth token, and with the interface of zenoh-pico a 25th get, so those cases end inconclusive there: no message is wrong, but the upstream libraries hold them.
+'''
+changes = '''
+- TP-EXT-8, TP-EXT-9, TP-PUSH-7, TP-PUSH-8, TP-DECL-14, TP-DECL-15, TP-REQ-16, TP-REQ-17, TP-REQ-18, TP-QUERY-5, TP-REPLY-5, TP-REPLY-6, TP-REPLY-7 and TP-RSV-1, with their documents, their expected verdicts on the six libraries, the causes of what does not pass, their made faults and their records
+- ten templates: a message with each of the extensions, a Push and a Request with an unknown mandatory one, and the command that replies to a query with an error
+- the made implementation refuses a message with a mandatory extension it does not know, replies with an error, writes and reads a reply of 128 bytes and more and holds 24 handles and more; it has eleven faults more
+- 16 rows of unasked.toml are gone
+'''
+verification = '''
+- cargo test -p wz-conformance-run --lib, interpreted and catalog: 74 passed
+- cargo test -p wz-conformance-run --test wz_conformance_run_it records: 4 passed
+- cargo test -p wz-conformance-suite --lib, ats, documents, structure, expected, coverage and purposes: 51 passed
+- both live groups over the six libraries, before the two records of TP-RSV-1 were added: each verdict is the expected one
+- cargo clippy of wz-conformance-run and wz-conformance-suite, all targets, -D warnings: clean
+'''
+carry = '''
+- TP-REQ-16 is expected inconclusive of wz-pico and TP-DECL-14 of wz-pico, wz-zenoh and wz-zenoh-c: when a session may have more than 24 gets waiting and more than 8 tokens of its own, the change that lifts the limit makes them pass, takes the cause out of the expected file and makes the wz-zenoh-c record of TP-DECL-14 again
+- TP-EXT-8 and TP-EXT-9 ask of an extension on the message itself: a mandatory one on what it holds, on a Response and on a Declare is not asked yet
+'''
