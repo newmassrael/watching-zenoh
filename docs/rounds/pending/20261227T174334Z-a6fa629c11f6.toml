@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A key's text no block may keep is walked for in none, and a table given back unlinks no row
+
+The key arena keeps a text once, so each key made is looked for among the blocks held first. A peer that declares names a key not named before, and the walk read every block to find none. Each text a block is made of now leaves one of 31 marks, made of its length and last bytes, and a text whose mark is not set is in no block. The marks lie beside the far area's flag, in the word that held it alone, so no session grows. A walk that finds nothing makes the marks of a small arena again, and asks nothing of the far blocks where none was laid.
+
+A table was given back by the walk that keeps some of its rows, asked to keep none, which unlinked each row of a table that is empty a moment later. It is now of no row from the start, and each row is given back once the next is known.
+
+A declaration's read asked at each step whether its record is one of an Interest nobody here is handed. That Interest is now read and judged in a body of its own, and the arms a new block takes rarely lie behind its run.
+'''
+changes = '''
+- KeySpace::kept answers a text of no mark with no walk of the blocks, near or far
+- RawRows::clear gives a table's rows back in one walk of its own, a tree's last rows first; retain and detach serve the tables whose owners filter them
+- An arena of near blocks alone, in a build that opens no larger one, walks as before
+- An Interest that is passed is read and judged with no view lent, refused as one that is handed; the reads of the other kinds no longer ask
+- A freed block's walk, a refusal and the far index lie behind the body that takes a block
+'''
+verification = '''
+- On a6fa629c11: cargo test -p wz-session-core --lib --all-features by row_pool, own_key, slot_observer, session_tables and id_map, 509 passed; cargo clippy -p wz-session-core --all-targets in the default form and with all features, 18 static gates and the landing preflight, exit 0
+- On 59bb66247d, which differs from it in a type's name in one test: wz-session-core by network_message, key_arena, interned, alias_absorb, row_pool and lent_, 478 passed with all features and 163 with tx-lend-only alone; wz-capi-coop with all features by interest, remote_decls, alias, direct_receive and access_rules, 162 passed
+- On bbb5882545, below both: wz-session-core by row_pool, key_arena, interned, alias_absorb, own_key, slot_observer, session_tables and id_map, 629 passed with all features and 420 with tx-lend-only alone
+'''
+carry = '''
+- The instructions and lines are not measured; the estimate is 6 to 7 lines and 110 to 135 instructions for a key no block keeps, and 10 more instructions for one a block keeps
+'''
