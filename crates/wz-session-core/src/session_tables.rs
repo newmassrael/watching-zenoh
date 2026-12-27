@@ -2264,7 +2264,8 @@ pub const WRITE_FILTER_ROW_FEATURES: u16 = cfg!(any(
     | (cfg!(feature = "key-matching-listener") as u16) << 6
     | (cfg!(feature = "declaration-aggregation") as u16) << 7
     | (cfg!(feature = "link-sets") as u16) << 8
-    | (cfg!(feature = "storage-profile") as u16) << 9;
+    | (cfg!(feature = "storage-profile") as u16) << 9
+    | (cfg!(feature = "peer-row-pools") as u16) << 10;
 
 /// The facts of a write filter's entity its declaring ABI keeps in the filter's row, read where
 /// they lie while the row stands, so the ABI keeps no record of the entity of
