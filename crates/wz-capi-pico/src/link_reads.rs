@@ -1023,6 +1023,169 @@ mod tests {
             }
         }
 
+        /// The bytes the sessions of `world` sent on their link for `step`, the world at rest
+        /// before it and after it.
+        #[cfg(feature = "keyexpr-declare-on-use")]
+        fn bytes_of(world: &World, step: impl FnOnce()) -> usize {
+            world.turns_to_rest();
+            let _ = world.take_carried();
+            step();
+            world.turns_to_rest();
+            world.take_carried()
+        }
+
+        /// The bytes each step of a key declared on a set sends, in the order they are made.
+        #[cfg(feature = "keyexpr-declare-on-use")]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        struct Steps {
+            /// The key's declaration.
+            told: usize,
+            /// A put on the declared key, which may go to any link.
+            put: usize,
+            /// The first put of a publisher of the set, and the one after it.
+            published: [usize; 2],
+            /// The key's undeclaration, the publisher gone before it.
+            gone: usize,
+        }
+
+        /// The steps of a key declared on `links` by a client whose session names its keys in
+        /// `form`, a subscriber of the key at the one peer hearing every put.
+        #[cfg(feature = "keyexpr-declare-on-use")]
+        fn steps_of(form: &'static core::ffi::CStr, links: zext_link_set_t) -> Steps {
+            use crate::keyexpr::{z_keyexpr_loan, z_keyexpr_move, z_undeclare_keyexpr};
+            use crate::link_sets::tests::sessions::state;
+            use crate::link_sets::{zext_declare_keyexpr, zext_keyexpr_options_t};
+            use crate::{
+                z_bytes_copy_from_str, z_bytes_move, z_owned_bytes_t, z_publisher_put, z_put,
+            };
+            let world = World::new();
+            // SAFETY: every pointer is to a live value of this frame or the config the world lends
+            // the statement; each owned block starts null and is let go of once.
+            unsafe {
+                let payload = || {
+                    let mut payload: z_owned_bytes_t = core::mem::zeroed();
+                    assert_eq!(z_bytes_copy_from_str(&mut payload, c"x".as_ptr()), Z_OK);
+                    payload
+                };
+                let listener = world.listening();
+                world.configure_next_open(move |config| {
+                    state(config, c"on");
+                    let stated = crate::config_policy::zext_config_set_policy(
+                        config,
+                        c"key-wire-form".as_ptr(),
+                        form.as_ptr(),
+                    );
+                    assert_eq!(stated, Z_OK, "{form:?} is in the test build's domain");
+                });
+                let dialler = world.dialling();
+                let zs = z_session_loan(&*dialler);
+                let text = key("demo/sets/steps");
+                let heard = AtomicUsize::new(0);
+                let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+                let counter = core::ptr::from_ref(&heard).cast_mut().cast();
+                assert_eq!(
+                    z_closure_sample(&mut closure, Some(count_sample), None, counter),
+                    Z_OK
+                );
+                let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+                assert_eq!(
+                    z_declare_subscriber(
+                        z_session_loan(&*listener),
+                        &mut subscriber,
+                        &text,
+                        z_closure_sample_move(&mut closure),
+                        core::ptr::null(),
+                    ),
+                    Z_OK
+                );
+                let mut declared: crate::abi::z_owned_keyexpr_t = core::mem::zeroed();
+                let told = bytes_of(&world, || {
+                    let on = zext_keyexpr_options_t::on(links);
+                    let answered = zext_declare_keyexpr(zs, &mut declared, &text, &on);
+                    assert_eq!(answered, Z_OK, "{form:?}");
+                });
+                let put = bytes_of(&world, || {
+                    let key = z_keyexpr_loan(&declared);
+                    let sent = z_put(zs, key, z_bytes_move(&mut payload()), core::ptr::null());
+                    assert_eq!(sent, Z_OK);
+                });
+                let mut publisher = publisher_on(&dialler, z_keyexpr_loan(&declared), Some(&links));
+                let published = [(); 2].map(|()| {
+                    bytes_of(&world, || {
+                        let sent = z_publisher_put(
+                            z_publisher_loan(&publisher),
+                            z_bytes_move(&mut payload()),
+                            core::ptr::null(),
+                        );
+                        assert_eq!(sent, Z_OK);
+                    })
+                });
+                let of_set = if links.slots & 1 == 1 { 2 } else { 0 };
+                assert_eq!(
+                    heard.load(core::sync::atomic::Ordering::SeqCst),
+                    1 + of_set,
+                    "{form:?}: each put that goes to the peer is heard once"
+                );
+                z_publisher_drop(z_publisher_move(&mut publisher));
+                let gone = bytes_of(&world, || {
+                    let answered = z_undeclare_keyexpr(zs, z_keyexpr_move(&mut declared));
+                    assert_eq!(answered, Z_OK);
+                });
+                z_subscriber_drop(z_subscriber_move(&mut subscriber));
+                world.end([dialler, listener]);
+                Steps {
+                    told,
+                    put,
+                    published,
+                    gone,
+                }
+            }
+        }
+
+        /// A key declared on a set is told to the set's peer when the session's key-wire form says
+        /// so: as it is declared under `declared`, before the first put that names it under
+        /// `on-use`, never under `literal`; and it is retracted from a peer that was told it alone.
+        /// A put that may go to any link names the key whole under every form. The CONTROL is
+        /// `declared`, upstream's. A set whose link is down sends the put on any link and nothing
+        /// else. Turned red by a declaration on a set told by another rule than one on every link,
+        /// or by one told outside its set.
+        #[cfg(feature = "keyexpr-declare-on-use")]
+        #[test]
+        fn a_key_on_a_set_is_told_when_its_key_wire_form_says() {
+            let dialled = zext_link_set_t { slots: 1 };
+            let at_once = steps_of(c"declared", dialled);
+            let on_use = steps_of(c"on-use", dialled);
+            let whole = steps_of(c"literal", dialled);
+            assert!(at_once.told > 0 && at_once.gone > 0, "CONTROL: {at_once:?}");
+            let [first, second] = at_once.published;
+            assert_eq!(first, second, "each put names the key told before it");
+            assert!(second < at_once.put, "by its id: {at_once:?}");
+            let expected = Steps {
+                told: 0,
+                published: [at_once.told + second, second],
+                ..at_once
+            };
+            assert_eq!(on_use, expected, "on-use");
+            let expected = Steps {
+                told: 0,
+                put: at_once.put,
+                published: [at_once.put; 2],
+                gone: 0,
+            };
+            assert_eq!(whole, expected, "literal");
+            let port = wz_session_core::link_restriction::LISTENER_SLOTS.start;
+            let elsewhere = zext_link_set_t { slots: 1 << port };
+            for form in [c"declared", c"on-use", c"literal"] {
+                let expected = Steps {
+                    told: 0,
+                    put: at_once.put,
+                    published: [0; 2],
+                    gone: 0,
+                };
+                assert_eq!(steps_of(form, elsewhere), expected, "{form:?}");
+            }
+        }
+
         /// A sample closure that counts nothing.
         unsafe fn quiet_samples() -> z_owned_closure_sample_t {
             let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
