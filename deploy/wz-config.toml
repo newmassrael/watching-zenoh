@@ -4829,7 +4829,7 @@ reason = "No key of upstream's configuration bounds it: a zenoh session keeps ea
 
 [limit.no_os]
 value = 11984
-reason = "A microcontroller's image reserves the arena's memory whether a key goes there or not. The value holds, with keys of the 20 bytes the keys of zenoh-pico's c11 examples average (`vendor/zenoh-pico/examples/unix/c11/z_pub.c` @ `demo/example/zenoh-pico-pub`) in blocks of 28 bytes, one key for each of the 332 entities a session holds at the build's defaults (100 subscribers, 100 queryables, 100 publishers, 16 queriers, 8 tokens and 8 liveliness subscribers, whose declarations, write filters, Interests and matching listeners name the same key and share its block), the 16 of one face's pending gets and the 80 rows of what one face's peer declares and asks, 428 keys and 11,984 bytes. Every keyed row holding a key of MAX_KEYEXPR_BYTES (256) apart would take 908 blocks of 264 bytes, 239,712 bytes (the one table set's 548, the engine record's 264, then 16 and 80). A declaration past the budget is refused with an out-of-memory error (crates/wz-capi-pico/src/keyexpr.rs, KeyNotHeld::NoRoom)."
+reason = "A microcontroller's image reserves the arena's memory whether a key goes there or not. The value holds, with keys of the 20 bytes the keys of zenoh-pico's c11 examples average (`vendor/zenoh-pico/examples/unix/c11/z_pub.c` @ `demo/example/zenoh-pico-pub`) in blocks of 28 bytes, one key for each of the 332 entities a session holds at the defaults for no operating system (100 subscribers, 100 queryables, 100 publishers, 16 queriers, 8 tokens and 8 liveliness subscribers, whose declarations, write filters, Interests and matching listeners name the same key and share its block), the 16 of one face's pending gets and the 80 rows of what one face's peer declares and asks, 428 keys and 11,984 bytes. Every keyed row holding a key of MAX_KEYEXPR_BYTES (256) apart would take 908 blocks of 264 bytes, 239,712 bytes (the one table set's 548, the engine record's 264, then 16 and 80). A declaration past the budget is refused with an out-of-memory error (crates/wz-capi-pico/src/keyexpr.rs, KeyNotHeld::NoRoom)."
 
 [[limit]]
 id = "OPEN_COMMITTED_ROWS"
@@ -5300,7 +5300,7 @@ kind = "bound"
 open_count = true
 driven = "local"
 on_heap = "advisory"
-default = 8
+default = 100
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -5318,8 +5318,12 @@ reason = "zenoh-pico keeps its liveliness subscribers on its heap, bounded by no
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds it: a zenoh session holds its liveliness subscribers in a map that grows with each declaration."
+reason = "No key of upstream's configuration bounds it: a zenoh session holds its liveliness subscribers in a map that grows with each declaration. The default is that of MAX_SUBSCRIPTIONS, as a session of upstream's holds both kinds alike."
 cite = ["`zenoh/src/api/session.rs` @ `pub(crate) liveliness_subscribers: HashMap<Id, Arc<SubscriberState>>,`"]
+
+[limit.no_os]
+value = 8
+reason = "A microcontroller's image reserves the row of each, and of the key it declares, whether one is declared or not. An advanced subscriber holds two at once: the one its history detects late publishers with and the one its program detects publishers with."
 
 [[limit]]
 id = "MAX_LOCAL_TOKENS"
@@ -5328,7 +5332,7 @@ kind = "bound"
 open_count = true
 driven = "local"
 on_heap = "advisory"
-default = 8
+default = 100
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -5348,7 +5352,11 @@ reason = "zenoh-pico keeps its liveliness tokens on its heap, bounded by no cons
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the liveliness tokens a session declares."
+reason = "No key of upstream's configuration bounds the liveliness tokens a session declares. The default is that of MAX_SUBSCRIPTIONS, the most entities of one kind zenoh-pico's own tests hold on one session at once, so a program that marks each entity of a kind with a token is refused none."
+
+[limit.no_os]
+value = 8
+reason = "A microcontroller's image reserves the row of each token, and of the key it declares, whether one is declared or not. zenoh-pico's own test of tokens holds two on one session at once (`vendor/zenoh-pico/tests/z_api_liveliness_test.c` @ `assert_ok(z_liveliness_declare_token(z_session_loan(&s2), &t2, z_view_keyexpr_loan(&k2), NULL));`)."
 
 [[limit]]
 id = "MAX_PUBLISHERS"
@@ -5556,7 +5564,7 @@ kind = "bound"
 open_count = true
 driven = "local"
 on_heap = "advisory"
-default = 332
+default = 516
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -5575,7 +5583,11 @@ reason = "zenoh-pico keeps the key expressions it declared on its heap, bounded 
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the key expressions a session declares, and zenoh-pico has no constant for them; the default is one key for each entity the other defaults admit (100 subscribers, 100 queryables, 8 tokens, 8 liveliness subscribers, 100 publishers, 16 queriers)."
+reason = "No key of upstream's configuration bounds the key expressions a session declares, and zenoh-pico has no constant for them; the default is one key for each entity the other defaults admit (100 subscribers, 100 queryables, 100 tokens, 100 liveliness subscribers, 100 publishers, 16 queriers)."
+
+[limit.no_os]
+value = 332
+reason = "One key for each entity the defaults for no operating system admit: 8 tokens and 8 liveliness subscribers in place of a hundred of each."
 
 [[limit]]
 id = "HELD_SESSIONS"

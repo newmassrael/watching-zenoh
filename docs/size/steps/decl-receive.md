@@ -2397,3 +2397,54 @@ of the rows left was read from it, and emptied again before the next drop. The r
 names no row from the start to the end, so a drop that panics finds the table empty and leaks the rows after it, as before.
 
 The estimate is 150 to 350 bytes less in an image with a peer's tables; none of it is measured.
+
+## 60. A row of the tree is stood in for by a link: DRX-72
+
+A row taken out of a tree of rows was replaced by the last row under it: its item was moved into the place, its own row given
+back. The move swapped the two rows' bytes whatever the kind's size, and every caller was told which of the two rows had gone.
+The last row under one that goes is now linked in its place, and the row that goes is the one given back. No item moves, so a
+value lies where it was put for as long as its table holds it, in a tree as in a run. A test reads the place of each of 40
+values as the others go in forty orders.
+
+`RawRows::unhang` was 456 bytes and `RawRows::take_lent_id` 734 (section 58). The estimate is 120 to 420 bytes less in an
+image with a peer's tables; none of it is measured.
+
+## 61. A key that comes and goes is walked for in no block: DRX-73, DRX-74 and DRX-75
+
+At a6d260ba69e a received key's declaration ran 72 instructions more than before DRX-60 (one thread, the default settings). By
+the bodies:
+
+| body | instructions | lines |
+|---|--:|--:|
+| `KeySpace::kept` | 15 | 2 |
+| `KeySpace::walked` | 136 | 7 |
+| `KeySpace::mark_again` | 125 | 4 |
+| `KeySpace::block` | 96 | 8 |
+
+The arena marked the texts its blocks may keep, one bit for each class of them, and no bit was taken back as a key went. A
+walk that found none made every mark again, by a second walk. Where a peer declares one key, takes it back and declares it
+again, each declaration found the mark of the last, walked, and made the marks again for a next that never read them.
+
+The bits are now counts, ten of three bits in the same word: a block of a text counts one more of its class as it is made, one
+fewer as it goes. A class of none is walked for in no block, at once after its last key went. A count of seven says seven or
+more from then on and is counted off by none, which costs that class the walk and nothing else. `mark_again` is gone, and
+with it the bound on the arena it was made in. An arena with no far block makes no call for one.
+
+`KeySpace::block` tried the free blocks, the bump area and the far blocks in one body, 11 lines of which 8 ran. A block at the
+bump area of an arena with no free one, which is nearly each a session's peer declares, is now one run of code, and the rest
+is a body of its own. So are the questions asked of a Push in the walk of records of other kinds, and the arms of a slot's
+taking that add a slot or refuse.
+
+The estimate, of lines and instructions of a received declaration:
+
+| cell | form | at a6d260ba69e | the walks and marks | the block | left (E) | the reference |
+|---|---|--:|--:|--:|--:|--:|
+| a key, session 2, instructions | threads, default | 3,967 | -245 | -15 | 3,707 | 3,787 |
+| a key, session 2, instructions | one thread, default | 3,629 | -245 | -15 | 3,369 | 4,420 |
+| a key, session 2, lines | one thread, default | 296 | -11 | -3 | 282 | 274 |
+| a key, session 2, lines | threads, default | 323 | -11 | -3 | 309 | 302 |
+| a token, session 2, lines | one thread, the named profile | 317 | -11 | -3 | 303 | 294 |
+| a token, session 2, lines | threads, the named profile | 336 | -11 | -1 | 324 | 305 |
+
+The instructions win in every form by it. Four cells of lines are 7 to 19 short, and DRX-65 and DRX-67 do not pay for them:
+they act on a session's own declarations. None of the last three columns is measured.

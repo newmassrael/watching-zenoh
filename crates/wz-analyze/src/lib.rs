@@ -4736,8 +4736,8 @@ fn unresolved_text(cause: wz_capture::agg::UnresolvedCause) -> &'static str {
         }
         UnresolvedCause::LetGo => {
             " -- a message no longer held declared that id, or may have, and \
-             its key is not known: the byte ceiling let go of it, or it was \
-             written after another id in a session of several links"
+             its key is not known: the byte ceiling let go of it, or of the \
+             one it is written after"
         }
     }
 }
@@ -8580,7 +8580,6 @@ mod tests {
         use wz_capture::agg::UnresolvedCause;
         let let_go = super::unresolved_text(UnresolvedCause::LetGo);
         assert!(let_go.contains("the byte ceiling let go of it"), "{let_go}");
-        assert!(let_go.contains("written after another id"), "{let_go}");
         for other in [UnresolvedCause::NoSession, UnresolvedCause::NoDeclaration] {
             assert_ne!(super::unresolved_text(other), let_go);
         }

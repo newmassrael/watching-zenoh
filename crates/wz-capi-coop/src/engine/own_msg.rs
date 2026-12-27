@@ -178,10 +178,6 @@ where
     pub(super) session: &'a Session<L, C, Abi>,
     pub(super) answer: &'a query::Answer,
     pub(super) parts: &'a ReplyParts<'a>,
-    /// Whether the reply raises the hold on its link's replies: no earlier one of the turn did.
-    pub(super) raises: bool,
-    /// Whether it raised it.
-    pub(super) raised: Cell<bool>,
     /// What the reply came to: sent or kept for its link, or why it is refused to its caller, past
     /// the session's bound, no room for it, or its own bytes unwritable and no Err in its place
     /// (`unwritable-reply`), which zenoh-pico's reply answers as its failed send. `None` until a
@@ -251,11 +247,12 @@ where
     fn on_link(&self, actions: &LinkActions<C, SinkOf<L>>) {
         #[cfg(not(wz_owes_answers))]
         let answer = self.answer;
-        // A reply the link had no room for is written again by the write's next pass once it
-        // has (`Session::answer_after_take`): the hold an earlier try raised stands, and is not
-        // raised twice.
-        if self.raises && !self.raised.get() {
-            self.raised.set(actions.hold_replies());
+        // Held from the turn's first reply on. One the link had no room for is written again by the
+        // write's next pass once it has (`Session::answer_after_take`): the hold an earlier try
+        // raised stands, and is not raised twice.
+        let raised = &self.answer.raised;
+        if !raised.get() {
+            raised.set(actions.hold_replies());
         }
         #[cfg(wz_owes_answers)]
         let went = {

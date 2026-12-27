@@ -1792,7 +1792,7 @@ mod lent_get_tallies {
 mod reply_tallies {
     use super::*;
     use crate::qos::{CongestionControl, Priority};
-    use crate::reply_stage::{PartsBody, PartsKind, ReplyParts};
+    use crate::reply_stage::{AnswerParts, PartsBody, PartsKind, ReplyParts};
     use crate::sample::QosLevel;
     use crate::stats::{MessageLabel, NetworkStatsClass, StatMessage, StatSpace};
 
@@ -1821,24 +1821,27 @@ mod reply_tallies {
         )
     }
 
-    /// A reply's parts: of `body` with `attachment`, stamped with `keyexpr`, on the band
-    /// `DataHigh`.
-    fn parts<'a>(
-        keyexpr: &'a str,
-        body: PartsBody<'a>,
-        attachment: Option<&'a [u8]>,
-    ) -> ReplyParts<'a> {
+    /// An answer of `body` with `attachment`.
+    fn answer<'a>(body: PartsBody<'a>, attachment: Option<&'a [u8]>) -> AnswerParts<'a> {
+        AnswerParts::stated(
+            body,
+            None,
+            None,
+            attachment.map(crate::byte_run::ReplyRun::of),
+            None,
+        )
+    }
+
+    /// The parts of the reply of `answer`, stamped with `keyexpr`, on the band `DataHigh`.
+    fn parts<'a>(keyexpr: &'a str, answer: &'a AnswerParts<'a>) -> ReplyParts<'a> {
         ReplyParts::new(
             9,
             keyexpr,
             Some((&[1, 2, 3, 4], 5)),
             QosLevel::from_parts(Priority::DataHigh, CongestionControl::Block, false),
             PartsKind::Reply {
-                body,
-                encoding: None,
-                timestamp: None,
-                attachment: attachment.map(crate::byte_run::ReplyRun::of),
-                source_info: None,
+                answer,
+                stamp: None,
             },
         )
     }
@@ -1856,7 +1859,8 @@ mod reply_tallies {
                 PartsBody::Del,
             ] {
                 for attachment in [None, Some(&b"att"[..])] {
-                    let parts = parts(keyexpr, body, attachment);
+                    let answer = answer(body, attachment);
+                    let parts = parts(keyexpr, &answer);
                     let expected = owned(&parts);
                     assert_eq!(
                         read(
@@ -1882,8 +1886,10 @@ mod reply_tallies {
                 &multicast_tx_reply_parts(
                     &parts(
                         "@/a",
-                        PartsBody::Put(crate::byte_run::ReplyRun::of(b"answer")),
-                        Some(&b"att"[..])
+                        &answer(
+                            PartsBody::Put(crate::byte_run::ReplyRun::of(b"answer")),
+                            Some(&b"att"[..])
+                        )
                     ),
                     |m| m.count
                 )
