@@ -47,7 +47,7 @@
     <data id="sn" sce:type="uint64" expr="1"/>
     <data id="keyexpr" sce:type="string[1024]" expr="'a/b'"/>
     <data id="key" sce:type="string[256]" expr="'a/b'"/>
-    <data id="attachment" sce:type="bytes[1024]" expr="'beside'"/>
+    <data id="attachment" sce:type="bytes[4096]" expr="'beside'"/>
   </datamodel>
   <xi:include href="../states/greeting.scxml"/>
   <xi:include href="../states/opening.scxml"/>
