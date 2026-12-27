@@ -80,6 +80,20 @@ pub(crate) fn deny_policy(deny_keyexpr: &str) -> wz::runtime_tokio::interceptor:
     })
 }
 
+/// What a session says of the policy its group is held to: the key denied, and whether the group
+/// obeys it, so a document that wrote a policy and sees nothing denied is told why.
+#[cfg(any(feature = "access-acl-multicast", feature = "engine-coop"))]
+pub(crate) fn access_line(acl_deny: &str, governed: bool) -> String {
+    format!(
+        "access: deny {acl_deny} -- {}",
+        if governed {
+            "the group is held to it"
+        } else {
+            "installed, and the group is left alone (govern-multicast is off)"
+        }
+    )
+}
+
 /// What a session's `access` block asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AccessSpec {

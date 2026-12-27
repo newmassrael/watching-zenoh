@@ -7,7 +7,9 @@ change = "I390f8d7e3bec61de8bfb1d57503ec8f8e7b8d0a9"
 families = ["query"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "s2stack-1222"
-# The images are read after the step and recorded here; the lines are the measuring lane's.
+# Read at f1532c63681 over 9f2a0c69adc: nostd 0, pdef 240 and api 224 bytes of flash, and no byte of
+# RAM. What grew is the take of a get, which its retirement is compiled into. Where it is repaid:
+# S2W-8 and S2R-8. The lines are the measuring lane's.
 deletes = [
     "SessionTables::retire_marked, the retirement over a lent mark",
     "the walk of every pending get for the one get a claim holds",

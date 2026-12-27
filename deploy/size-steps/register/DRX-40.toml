@@ -1,0 +1,12 @@
+title = "a declaration with no write filter moves nothing a let-go compares"
+design = "docs/size/steps/decl-receive.md"
+section = "36"
+status = "branch"
+branch = "drx-epoch-land-1227"
+change = "I8c6e3b439604a2a721591c9f38e4819d6ac8b5aa"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-38"]
+estimate = [-128, 32]
+deletes = []
