@@ -25,7 +25,7 @@ model covers, or TLC failing. The last line of the output is one JSON object:
 {"trace": PATH, "accepted": BOOL, "events": N, "reason": TEXT}.
 
 Tools: `formal_tools.py`, the one supply path of the TLA+ tools: --java, else JAVA, else
-JAVA_HOME/bin/java, else the JDK SCE's judge pins (`vendor/sce/sce-build/src/formal/toolchain.json`)
+JAVA_HOME/bin/java, else the JDK SCE's judge pins (`vendor/sce/tools/formal/toolchain.json`)
 where the judge keeps it, else java on PATH; --tla2tools, else TLA2TOOLS_JAR, else the TLC that
 judge pins where it keeps it (`[tools.jdk]` and `[tools.tlc]` of bx.toml give a machine both).
 
