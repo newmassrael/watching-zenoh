@@ -12624,6 +12624,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // room ([`Self::lost_for_room`]), whose number is spent, as zenoh-pico's is, which takes
             // it before it writes (`vendor/zenoh-pico/src/transport/common/tx.c` @
             // `sn = _z_transport_tx_get_sn(ztc, reliability);`).
+            // One that may be dropped is dropped there, as one no room was found for before it was
+            // written is: no expiry of a blocking message, whatever the expiry policy.
+            Pushed::Written(Ok(PushOutcome::Lost)) if droppable && self.lost_for_room() => {
+                #[cfg(feature = "transport-stats")]
+                self.count_congestion_drop(&route, wire_reliability, priority, _count.class());
+                self.note_lost_for_room();
+                if self.params.tx_queue.held_drop.tells() {
+                    return Err(SendWireError::HeldConduit);
+                }
+                // The link counted the frame's messages lost.
+                Ok(Dispatched::Sent)
+            }
             Pushed::Written(Ok(PushOutcome::Lost))
                 if self.lost_for_room() && self.settle_lost() == TxExpiry::Kept =>
             {
@@ -12981,16 +12993,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         R::SENDS_END_IN_CALL && self.session_send_available()
     }
 
-    /// Settle a frame lost for want of room ([`Self::lost_for_room`]): where the face holds its
-    /// replies, one told as sent may have been in it, which the hold's end tells
-    /// ([`Self::release_replies`]).
+    /// Settle a frame lost for want of room ([`Self::lost_for_room`]) that no droppable message
+    /// was written for, as the expiry of a blocking one.
     #[cfg(wz_data_send)]
     fn settle_lost(&self) -> TxExpiry {
+        self.note_lost_for_room();
+        self.settle_blocking_expiry()
+    }
+
+    /// Note a frame lost for want of room where the face holds its replies: one told as sent may
+    /// have been in it, which the hold's end tells ([`Self::release_replies`]).
+    #[cfg(wz_data_send)]
+    #[inline(always)]
+    fn note_lost_for_room(&self) {
         #[cfg(all(feature = "transport-batching", feature = "query-replies-with-final"))]
         if self.tx.conduits.replies_held() {
             self.note_replies_lost();
         }
-        self.settle_blocking_expiry()
     }
 
     #[cfg(all(feature = "transport-batching", feature = "query-replies-with-final"))]

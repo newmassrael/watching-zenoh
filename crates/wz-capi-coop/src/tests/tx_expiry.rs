@@ -815,9 +815,11 @@ fn a_blocking_put_one_face_took_is_answered_sent_though_another_faces_wait_was_s
 #[cfg(feature = "link-times")]
 const SHORT_WAIT_MS: u64 = 150;
 
-/// How long a link's statement has one wait past the session's whole wait, in milliseconds.
+/// How long a link's statement has one wait past the session's whole wait, in milliseconds: within
+/// what the lease a stand-in announces leaves the link's KeepAlive, which bounds a wait made in the
+/// send itself (`SessionLinkActions::lease_left_us`).
 #[cfg(feature = "link-times")]
-const LONG_WAIT_MS: u64 = 5_000;
+const LONG_WAIT_MS: u64 = 3_000;
 
 /// A publisher whose queue is [`keeping`]'s with no window, dialling every one of `links`, each a
 /// stand-in's address and how long its statement says a blocking put waits for its room, in
@@ -991,7 +993,7 @@ fn a_blocking_put_waits_on_each_link_for_that_links_wait() {
     each_seed(|seed| {
         for (first, second, reads_at_us, most_us) in [
             (Some(SHORT_WAIT_MS), None, 1_000_000, CLOSE_WAIT_US),
-            (None, Some(LONG_WAIT_MS), 3_000_000, LONG_WAIT_MS * 1_000),
+            (None, Some(LONG_WAIT_MS), 2_500_000, LONG_WAIT_MS * 1_000),
         ] {
             let sim = Sim::new(seed);
             let gone = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
