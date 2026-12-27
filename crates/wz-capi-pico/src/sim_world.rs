@@ -173,6 +173,13 @@ struct State {
     /// whose connect the network refuses at once does: `usize::MAX` for every one
     /// (`World::refuse_dials`), a count that runs down for the next few.
     refusing: usize,
+    /// The opens of a listener the program was asked for.
+    #[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+    listens: usize,
+    /// How many of the listeners the program is asked to open from now on it refuses, as a stack
+    /// whose port another program holds does.
+    #[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+    refusing_listens: usize,
     /// The transports whose next send the program answers as one that would block, the link
     /// failing before it is writable again (`Fault::SendFails`).
     send_fails: Vec<usize>,
@@ -778,6 +785,19 @@ impl World {
         self.state().refusing = count;
     }
 
+    /// Have the program refuse the next `count` listeners it is asked to open, each counted
+    /// ([`Self::listens`]) and answered closed at once, and take the ones after them.
+    #[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+    pub(crate) fn refuse_next_listens(&self, count: usize) {
+        self.state().refusing_listens = count;
+    }
+
+    /// How many listeners the program was asked to open, every session's.
+    #[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+    pub(crate) fn listens(&self) -> usize {
+        self.state().listens
+    }
+
     /// The world's time, in whole milliseconds, which only a rest that waits or
     /// [`Self::advance_ms`] moves.
     pub(crate) fn now_ms(&self) -> u64 {
@@ -893,6 +913,12 @@ impl World {
     /// and no session then. Nothing of a refused open is stepped.
     pub(crate) fn try_listening(self: &Arc<Self>) -> Result<Node, ZResult> {
         self.try_open(Z_CONFIG_LISTEN_KEY, false)
+    }
+
+    /// [`Self::try_listening`], the session driven by the application where `driven`.
+    #[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+    pub(crate) fn try_listening_driven(self: &Arc<Self>, driven: bool) -> Result<Node, ZResult> {
+        self.try_open(Z_CONFIG_LISTEN_KEY, driven)
     }
 
     /// A session opened from a config whose `key` names the world's locator, over a transport of
@@ -1529,6 +1555,14 @@ unsafe extern "C" fn opened(
     };
     if kind == network.listen {
         let mut state = side.world.state();
+        #[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+        {
+            state.listens += 1;
+            if state.refusing_listens > 0 {
+                state.refusing_listens -= 1;
+                return ZEXT_LINK_CLOSED;
+            }
+        }
         if core::mem::take(&mut state.listen_late) {
             state.late = Some(end);
             ZEXT_LINK_WOULD_BLOCK
