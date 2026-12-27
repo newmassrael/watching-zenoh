@@ -2961,6 +2961,7 @@ impl SystemAdapter for Implementation {
                         self.first_write = Some(usize::from(split.first_octets));
                     }
                     Asked::Hold(held) => self.held(held, now),
+                    Asked::Close => panic!("no case ends the one link of an implementation"),
                 }
                 return;
             }

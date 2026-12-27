@@ -239,6 +239,8 @@ pub enum Asked {
     Split(Split),
     /// A `hold-reads`: whether the link's reading is held from here on.
     Hold(bool),
+    /// A `close-link`: the lower tester ends the link, with no message on it.
+    Close,
 }
 
 /// The adapter control port of a test link, and the readers and makers of its values, which
@@ -271,6 +273,8 @@ enum Connection {
     Up(Link),
     /// The implementation ended the link.
     Closed,
+    /// The lower tester ended the link, as the run asked.
+    Ended,
     /// The link could not be made, or brought a frame or more in all past its bound.
     Failed,
 }
@@ -636,6 +640,7 @@ impl LiveAdapter {
         let next = match &mut slot.connection {
             Connection::Up(_) => return Ok(()),
             Connection::Closed => return Err(unsent(Unsent::AfterClose)),
+            Connection::Ended => return Err(unsent(Unsent::AfterOwnEnd)),
             Connection::Failed => return Err(unsent(Unsent::AfterFailure)),
             Connection::Accepting { link, .. } => match link.try_recv() {
                 Ok(up) => Ok(Link::Stream(up)),
@@ -746,6 +751,17 @@ impl LiveAdapter {
                     _ => Err(unsent(Unsent::AfterFailure)),
                 }
             }
+            Asked::Close => {
+                self.settle(key)?;
+                let slot = &mut self.slots[key];
+                if let Connection::Up(Link::Group(_)) = &slot.connection {
+                    return Err(unsent(Unsent::GroupEnded));
+                }
+                // The link goes, and with it its end of the stream and its reader.
+                slot.connection = Connection::Ended;
+                slot.split = None;
+                Ok(())
+            }
         }
     }
 
@@ -761,6 +777,11 @@ impl LiveAdapter {
                 let port = slot.name.clone();
                 self.crossed(&port, Direction::FromImplementation, Some(pieces), None);
                 return Some((port, taken));
+            }
+            // What its reader found as the lower tester ended the link is no word of the
+            // implementation's.
+            LinkEvent::Closed { .. } if matches!(slot.connection, Connection::Ended) => {
+                return None
             }
             LinkEvent::Closed { how } => {
                 slot.connection = Connection::Closed;

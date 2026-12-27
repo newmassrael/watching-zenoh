@@ -10289,6 +10289,134 @@
       "carry_forward_bullets": [
         "config.rs and advanced_subscriber.rs of the tokio engine, 101 tests, are the next to be paired"
       ]
+    },
+    "Round 8272": {
+      "decision_summary": "A slice's and a string's bytes are read by a plain load again, four instructions on a live value where a repair had made them seven. The value of no bytes is what differs now, not the reading of it: a slice the library makes of none starts nowhere and carries a mark of its own that says it is a value, and a string of none starts at a terminator of the library's. An encoding whose words are the whole of it is copied with no stack asked, fourteen instructions where they were fifteen. A record read out of a payload is copied as a whole payload is, in one walk, so the body that made a slice's own block of a payload is gone.",
+      "changes_bullets": [
+        "wz-capi-pico bytes.rs: z_slice_data and z_string_data load the start as it lies; empty_slice makes the slice of no bytes, null and marked, and z_internal_slice_check reads the mark; a take clears the mark of its source; z_string_as_slice reads the terminator string as a slice of none",
+        "wz-capi-pico encoding.rs: clone_apart holds every copy that needs stack or refuses; z_encoding_clone copies the words alone",
+        "wz-capi-pico serde.rs: a record is copied by store_copied, the body z_bytes_to_slice uses",
+        "wz-capi-port payload.rs: the empty text; ByteBuf::kept, into_block and Joined::into_owned are gone",
+        "wz-capi-pico string_array.rs: an entry of a null string by alias starts at the terminator, no longer at address 1"
+      ],
+      "verification_bullets": [
+        "cells_of_the_* against the real libzenohpico, with --ignored: 7 passed, none not measured",
+        "wz-capi-pico unit tests of bytes, serde, string_array, encoding, owned_rows, owned_rule, abi, message_payload, heap_refusal, connectivity, scout and lent_query: 170 passed",
+        "wz-capi-port payload::: 35 passed",
+        "clippy of wz-capi-pico and of wz-capi-port, default, and cargo check of wz-capi-c: exit 0 each",
+        "the static gates and land_preflight --tip: exit 0 each",
+        "size of 1f0d95333db against 54649a291b7: pico-client-coop-nostd flash -415, RAM 0; the other three images were still being measured"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "z_internal_slice_check takes one instruction more on a live slice, and z_string_as_slice five more; no C source of this repository calls either"
+      ]
+    },
+    "Round 8273": {
+      "decision_summary": "A link's session is built whole before the first word of it is sent",
+      "changes_bullets": [
+        "LinkSession::init_in builds and sends nothing; begin(role) sends",
+        "Session::begin_handshake begins once place_link_session has returned",
+        "The doors that state a config take its state through one body",
+        "StatedPolicies are admitted against the opening policy handed in",
+        "Five questions a message answers no are asked where they stand",
+        "A link's admission reads its statements from the config it is given",
+        "Two items are built in the forms that use them, by the same names",
+        "A port's told text is tested in place, in builds without alloc too"
+      ],
+      "verification_bullets": [
+        "wz-session-core default form: 333 tests, exit 0",
+        "wz-capi-coop default form 153, one-thread form 330 tests, exit 0",
+        "wz-capi-pico default form 110, document form 276 tests, exit 0",
+        "wz-runtime-coop session-slot form: 22 tests, exit 0",
+        "wz-runtime-coop default form ran no test under its filter",
+        "Before the last merge: held-sessions form 21 tests, exit 0",
+        "Before it too: three wz-capi-pico --tests checks, exit 0",
+        "Eighteen static gates and land_preflight --tip: exit 0",
+        "Size, DL-3 to its head: nostd +288, api +192, pdef +160, RAM +0",
+        "Not run: clippy, and the size of this tip"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The stack and the lines of the three steps are estimates, not runs",
+        "The bytes DL-3 added to the nostd image, 288, are still owed",
+        "Clippy of the changed crates follows this landing"
+      ]
+    },
+    "Round 8274": {
+      "decision_summary": "A test's asking thread ends before its session closes\n\nA test of the engine's lock gave a second thread a hold of its session and let go of its own once that\nthread had answered, not once it had ended. When the test ended first, the thread was the session's\nlast holder and closed it itself, under no lock, and the lockset check ended the whole run inside\nwhichever test ran by then. The test joins the thread before it lets the session go.",
+      "changes_bullets": [
+        "an_operation_lets_the_session_go_for_the_next_one_on_another_thread joins the thread it asks on"
+      ],
+      "verification_bullets": [
+        "The one-thread engine's tests, 951 passed, and clippy of the crate in its default form, exit 0",
+        "The 18 static gates and the landing preflight on the tip, exit 0",
+        "The abort was seen once and not provoked again; its cause is read from its backtrace and the source"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8275": {
+      "decision_summary": "A read that waits while another read of its session has a face's row out waits on nothing of that row, so the row given back always wakes such a wait, whatever the row came back with, and the entries put while a dialling row was out are not kept for the wait after. The gather itself tells that a dial under way names its answer, put or left out with its row.",
+      "changes_bullets": [
+        "The rows lent say whether a wait gathered beside them stands, and the row given back wakes it: the list of what a row may have brought, and the clock the leader kept for that list alone, are deleted. The session's half of a wait answers whether a dial names its answer, so a wait keeps its entries only with none. A search over two reads of one session begins a dial at each step of the read that sleeps."
+      ],
+      "verification_bullets": [
+        "The search was red before the first change and red again with it alone, and green with both: features of the listening build and the default build with the model. 111, 11 and 25 tests of the neighbours in three forms, 4 of the supervisor's waits. Clippy of the engine in four forms and of the runtime in two."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8276": {
+      "decision_summary": "Two tests of the C door's connect set counted a dial made at the very end of a client's budget. The engine stopped making that dial on purpose: a stated schedule ends its retry with its time, as zenoh bounds the whole of a retry, its waits with it. The tests now expect the dials before the end alone, and still read that the session ends when the budget is spent. A door a test opens into the engine was built in forms whose test of it is not built, and was then unused code; it is built with its test now.",
+      "changes_bullets": [
+        "crates/wz-capi-c/src/session/coop_engine/tests/connect_set.rs: no dial is expected at the end of a stated budget, in the two tests that counted it",
+        "crates/wz-capi-coop/src/engine/room_wait.rs: looks_for_a_slot is built where tx-held-wait is, as its one test"
+      ],
+      "verification_bullets": [
+        "the two tests failed on main in both forms of the C door that hold time-base, reading four dials for five and five for six",
+        "connect_set: 12 passed in each of the two forms",
+        "clippy of wz-capi-coop, all targets, in a form without tx-held-wait: exit 0",
+        "clippy of wz-capi-c in the first form ends on a clone in admin_space.rs that this item does not touch"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8277": {
+      "decision_summary": "A router can be asked what it does when the link of a face breaks with no Close",
+      "changes_bullets": [
+        "close-link, a third message of the lower tester's control port: the adapter ends its test link, with no message of the protocol on it. A later send on that link, and the end of a multicast group, are dynamic errors.",
+        "TP-CLOSE-9 asks B-CLOSE-5, B-ROUTE-3 and B-INT-3 of it: the router takes back the queryable and the token of the face whose link broke, each by the id it was declared under.",
+        "CaseEntry::asks_adapter names what a case asks of the adapter. A run over an adapter that lacks one ends as a failure of the test system that names the message, with no verdict.",
+        "ac.toml may no longer have a message without a field: SCE makes no record of one."
+      ],
+      "verification_bullets": [
+        "The live run over the six libraries passed: TP-CLOSE-9 passes on zenoh, wz-zenoh, zenoh-c and wz-zenoh-c, and is excluded on zenoh-pico and wz-pico, which are no router. It ran before main was merged in.",
+        "The made router that ends a face on a Close alone fails TP-CLOSE-9, as its expected file says.",
+        "After the merge of main: wz-conformance-run 87 unit tests and 8 of its files, wz-conformance-suite 169, and then the one test that was added passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Two adapters are in the library, the live one and the replay. A door for an adapter of a consumer's own does not exist yet."
+      ]
     }
   },
   "inventory_entries": {

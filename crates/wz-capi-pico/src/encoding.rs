@@ -1171,6 +1171,26 @@ pub extern "C" fn z_encoding_loan_default() -> *const z_loaned_encoding_t {
     z_encoding_zenoh_bytes()
 }
 
+/// [`z_encoding_clone`] of an encoding that lies apart from its words, and of none.
+///
+/// # Safety
+/// As the export's, `dst` null or valid.
+// Out of line, so the copy of an encoding its words are the whole of asks for no stack.
+#[inline(never)]
+unsafe fn clone_apart(dst: *mut z_owned_encoding_t, this_: *const z_loaned_encoding_t) -> ZResult {
+    if dst.is_null() {
+        return Z_ERR_NULL;
+    }
+    *dst = z_owned_encoding_t::null_value();
+    match encoding_view(this_) {
+        Some(view) => store_encoding(dst, view),
+        // A spent source clones to a null destination, which is the shape
+        // `z_internal_encoding_check` reports as absent, as zenoh-pico copies an empty encoding; no
+        // source at all is refused.
+        None => crate::abi::vacant_code(this_, Z_OK),
+    }
+}
+
 /// Duplicate an encoding into a fresh owned one (pico `z_encoding_clone`).
 ///
 /// A DEEP copy, unlike the sibling zenoh-c ABI's handle copy. It has to be: the
@@ -1189,25 +1209,12 @@ pub unsafe extern "C" fn z_encoding_clone(
     this_: *const z_loaned_encoding_t,
 ) -> ZResult {
     guarded(|| {
-        if dst.is_null() {
-            return Z_ERR_NULL;
+        if dst.is_null() || !this_.as_ref().is_some_and(|this_| is_mark(this_.handle)) {
+            return clone_apart(dst, this_);
         }
-        let handle = this_
-            .as_ref()
-            .map_or(core::ptr::null_mut(), |this_| this_.handle);
-        if is_mark(handle) {
-            // Its words are the whole of it, wherever they lie.
-            this_.cast::<z_owned_encoding_t>().copy_to(dst, 1);
-            return Z_OK;
-        }
-        *dst = z_owned_encoding_t::null_value();
-        match encoding_view(this_) {
-            Some(view) => store_encoding(dst, view),
-            // A null / spent source clones to a null destination, which is the
-            // shape `z_internal_encoding_check` reports as absent. Upstream
-            // copies an empty encoding here rather than failing; no source at all is refused.
-            None => crate::abi::vacant_code(this_, Z_OK),
-        }
+        // Its words are the whole of it, wherever they lie.
+        this_.cast::<z_owned_encoding_t>().copy_to(dst, 1);
+        Z_OK
     })
 }
 

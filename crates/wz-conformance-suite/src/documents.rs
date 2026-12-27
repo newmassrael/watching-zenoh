@@ -12,6 +12,8 @@ macro_rules! documents {
 
 /// Every SCE document under `conformance/suite/`, by its path there, in the order of the paths.
 pub const DOCUMENTS: &[(&str, &str)] = documents![
+    "ac/ac_close_link.scxml",
+    "ac/ac_close_link_how.scxml",
     "ac/ac_hold_reads.scxml",
     "ac/ac_hold_reads_step.scxml",
     "ac/ac_link_closed.scxml",
@@ -28,6 +30,7 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/cases/tp_close_6.scxml",
     "ats/cases/tp_close_7.scxml",
     "ats/cases/tp_close_8.scxml",
+    "ats/cases/tp_close_9.scxml",
     "ats/cases/tp_decl_1.scxml",
     "ats/cases/tp_decl_10.scxml",
     "ats/cases/tp_decl_11.scxml",
@@ -187,6 +190,7 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/components/tp_close_6_lt.scxml",
     "ats/components/tp_close_7_lt.scxml",
     "ats/components/tp_close_8_lt.scxml",
+    "ats/components/tp_close_9_lt.scxml",
     "ats/components/tp_decl_10_lt.scxml",
     "ats/components/tp_decl_11_lt.scxml",
     "ats/components/tp_decl_12_lt.scxml",
@@ -346,6 +350,7 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/configurations/tp_close_6_configuration.scxml",
     "ats/configurations/tp_close_7_configuration.scxml",
     "ats/configurations/tp_close_8_configuration.scxml",
+    "ats/configurations/tp_close_9_configuration.scxml",
     "ats/configurations/tp_decl_10_configuration.scxml",
     "ats/configurations/tp_decl_11_configuration.scxml",
     "ats/configurations/tp_decl_12_configuration.scxml",
@@ -568,6 +573,7 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/templates/send_declare_subscriber.scxml",
     "ats/templates/send_declare_subscriber_of.scxml",
     "ats/templates/send_declare_token.scxml",
+    "ats/templates/send_end_of_link.scxml",
     "ats/templates/send_fragment.scxml",
     "ats/templates/send_fragment_drop.scxml",
     "ats/templates/send_fragment_marked.scxml",

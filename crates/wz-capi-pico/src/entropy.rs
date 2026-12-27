@@ -29,7 +29,7 @@ use wz_session_core::entropy::{EntropyHolding, EntropySource, EntropyUnavailable
 use wz_session_core::program_storage::StorageHold;
 
 use crate::abi::z_loaned_config_t;
-use crate::config::ConfigState;
+use crate::config::stating;
 use crate::ffi::{guard_val, guarded};
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
 
@@ -287,16 +287,10 @@ pub unsafe extern "C" fn zext_config_set_entropy(
     config: *mut z_loaned_config_t,
     entropy: *const zext_loaned_entropy_t,
 ) -> ZResult {
-    guarded(|| {
-        if config.is_null() || (*config).handle.is_null() {
-            return Z_ERR_NULL;
-        }
-        let Some(hold) = hold_of(entropy) else {
-            return Z_ERR_NULL;
-        };
-        let state = &mut *((*config).handle as *mut ConfigState);
+    stating(config, |state| {
+        let hold = hold_of(entropy).ok_or(Z_ERR_NULL)?;
         state.entropy = Some(EntropyHold::clone(&hold));
-        Z_OK
+        Ok(())
     })
 }
 
@@ -375,7 +369,9 @@ mod tests {
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     use crate::abi::z_owned_config_t;
-    use crate::config::{z_config_default, z_config_drop, z_config_loan_mut, z_config_move};
+    use crate::config::{
+        z_config_default, z_config_drop, z_config_loan_mut, z_config_move, ConfigState,
+    };
 
     std::thread_local! {
         /// Whether the system's randomness is refused on this thread (`in_the_world::SystemRefused`).
