@@ -526,6 +526,13 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.shape_rx_pool(shape))
     }
 
+    // Links whose records are lanes alone serve their priorities out of the order handed over.
+    #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+    #[inline(never)]
+    fn tx_fence(&self) {
+        on_flow!(self, flow => flow.tx_fence())
+    }
+
     // A stream link may carry its best-effort frames apart (`StreamSocket::apart_mtu`); a
     // datagram link carries both classes alike, and a link the set adds answers for itself.
     #[cfg(feature = "quic")]

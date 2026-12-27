@@ -1895,7 +1895,6 @@ reasoning, so (1) was taken back and the held parts are the confined value's las
 | `wanted_here` | `engine.rs` | engine: policy; session: app | `Declarations` |
 | `passes_ended_links` | `engine.rs` | engine: config | `Ending` |
 | `free_place` | `engine.rs` | session: faces | wz-session-core `FaceTable::first_free_place` |
-| `install_key_gates` | `engine.rs` | engine: key_gate; session: app, gets | `Declarations` |
 | `keep_peer_interests` | `engine.rs` | engine: policy; session: app | `Declarations` |
 | `open_ports` | `engine.rs` | engine: port_wake, transport, config, policy; calls: listen_behind, listen_retrying, goes_on_without | `LinkPlan` |
 | `listen_behind` | `engine.rs` | engine: transport; calls: now_us, listen_again_pace | `LinkPlan` |

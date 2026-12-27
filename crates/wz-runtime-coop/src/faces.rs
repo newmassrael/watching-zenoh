@@ -1107,19 +1107,13 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// Whether another holder has the place now, a tell then left with it
     /// ([`Self::tell_reader_or_next`]): what a read asks once it knows it leaves something owed,
     /// so it waits for that holder ([`ReadFacts::waits_for_place`]) and not for room its link may
-    /// have. A place found free is let go of with nothing told: what is owed waits for room, and
-    /// a wait that finds some brings the read back to a free place.
+    /// have. A place found free is left so with nothing told, never held for an instant: a send that
+    /// tries it beside the read would find it held and be lost, with no holder to wait for. What is
+    /// owed then waits for room, and a wait that finds some brings the read back to a free place.
     #[must_use = "a read that owes waits for the holder only where its facts say so"]
     pub fn tell_reader_if_held(&self) -> bool {
         const { assert!(Self::TELLS) };
-        Self::check_order();
-        match self.place.leave(NEXT_TELL) {
-            Some(free) => {
-                self.let_go(free);
-                false
-            }
-            None => true,
-        }
+        self.place.leave_held(NEXT_TELL)
     }
 
     /// Tell the facts what the read's step of `link`, begun at `mark`, left owed on it
@@ -1129,8 +1123,10 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// ([`Self::tell_reader_or_next`]), and the read waits on the link's input alone meanwhile
     /// ([`ReadFacts::waits_for_place`]). A wait for the room the facts still owe would end at
     /// once on a link with room, and the read would turn again without sleeping while the holder
-    /// waits for a turn to finish its write. A kind no other thread holds, or parts whose holders
-    /// wake no reader, leave `told` as it is.
+    /// waits for a turn to finish its write. A place found free meanwhile has no holder to wait for,
+    /// and is not held for the tell ([`Self::tell_reader_if_held`]): the one that wrote told what it
+    /// left before it let go. A kind no other thread holds, or parts whose holders wake no reader,
+    /// leave `told` as it is.
     #[cfg(wz_link_owes)]
     pub fn read_wrote<L: ?Sized + SessionDatagramLink>(
         &self,
@@ -1142,8 +1138,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
             return;
         }
         core::hint::cold_path();
-        told.waits_for_place = true;
-        self.leave(NEXT_TELL);
+        told.waits_for_place = self.place.leave_held(NEXT_TELL);
     }
 
     /// Let go of the parts the place holds, as the face's link goes, where the caller holds a lock
@@ -5292,6 +5287,9 @@ impl<
                 let input = if role == LinkRole::Dial && phase == LinkPhase::Held {
                     let id = place.id;
                     self.read_stand_by(faces, id).unwrap_or(input)
+                } else if place.life.stays_beside() && phase == LinkPhase::Held {
+                    let id = place.id;
+                    self.read_stand_beside(faces, at, id).unwrap_or(input)
                 } else {
                     input
                 };
@@ -5327,7 +5325,11 @@ impl<
         // A link that did nothing the life reads is judged by no node.
         #[cfg(feature = "listen")]
         let input = if read.over || read.input != LinkInput::Tick {
-            self.read_node(faces, at, id, role, phase, read)
+            let input = self.read_node(faces, at, id, role, phase, read);
+            if input == LinkInput::HeldElsewhere {
+                self.stand_beside(faces, at, id, phase);
+            }
+            input
         } else {
             read.input
         };
@@ -5355,6 +5357,68 @@ impl<
         } else {
             Some(LinkInput::NodeFree)
         }
+    }
+
+    /// The face at `at`, numbered `id`, whose link ended in `phase` at a node another face holds,
+    /// stands by for that node, where it is one added to an endpoint and stays
+    /// ([`UnicastLink::stays_beside`]): kept in its own life, as each such face stands by for a
+    /// node of its own. The dial role's is these links' to keep (`Self::read_node`).
+    #[cfg(feature = "listen")]
+    fn stand_beside<P: FacePlaces<K, N>>(
+        &self,
+        faces: &mut P,
+        at: usize,
+        id: FaceId,
+        phase: LinkPhase,
+    ) {
+        let Some(node) = faces
+            .face(at)
+            .filter(|place| place.life.stays_beside())
+            .and_then(|place| place.link.wire()?.node())
+        else {
+            return;
+        };
+        let reached = phase == LinkPhase::Up || self.reaches(faces, &node, id);
+        if let Some(place) = faces.face_mut(at) {
+            place.life.stand_by(node, reached);
+        }
+    }
+
+    /// What the added face at `at`, numbered `id`, reads of the node it stands by for, as the dial
+    /// role's does (`Self::read_stand_by`): that no other face holds it, `None` while one does. A
+    /// link that reached the node is noted while the face reads it, so one that came up and ended
+    /// between two of its reads leaves the node read unreached, which its next wait dials.
+    #[cfg(feature = "listen")]
+    fn read_stand_beside<P: FacePlaces<K, N>>(
+        &self,
+        faces: &mut P,
+        at: usize,
+        id: FaceId,
+    ) -> Option<LinkInput> {
+        let stood_by = faces.face(at).and_then(|place| place.life.stood_by());
+        let Some((node, reached)) = stood_by else {
+            return Some(LinkInput::NodeFree);
+        };
+        if !self.node_is_held(faces, node.as_slice(), id) {
+            return Some(if reached {
+                LinkInput::NodeFree
+            } else {
+                LinkInput::NodeUnreached
+            });
+        }
+        if !reached && self.reaches(faces, &node, id) {
+            if let Some(place) = faces.face_mut(at) {
+                place.life.stand_by(node, true);
+            }
+        }
+        None
+    }
+
+    /// Whether a link of a face other than `id` completed its handshake at `node`.
+    #[cfg(feature = "listen")]
+    fn reaches<P: FacePlaces<K, N>>(&self, faces: &P, node: &SessionZid, id: FaceId) -> bool {
+        self.link_to_node(faces, node.as_slice(), id, false, NodeLinks::Reached)
+            .is_some()
     }
 
     /// Take a step of the dial in `row` over these links, where it lies: begun and asked once, or
@@ -5447,7 +5511,9 @@ impl<
     /// up at a node another face holds is held elsewhere too, whichever face's it is, and the
     /// face's life answers by its role: the dial role's stands by, and dials again once no other
     /// face holds the node; one taken or added beside it goes with its link, so that a face added
-    /// to an endpoint of a node the session holds dials that node no further. A node the dial
+    /// to an endpoint of a node the session holds dials that node no further, unless its session
+    /// dials a lost endpoint again ([`UnicastLink::stays_beside`]), where it stands by as the dial
+    /// role's does. A node the dial
     /// role stood by for is free where a link reached it, the dial role's own or one it stood by
     /// for, and unreached where the stand-by began at a handshake cut and every link it stood by
     /// for went without completing its own: the node then answered nothing, and the life walks on
@@ -5498,18 +5564,21 @@ impl<
         #[cfg(feature = "link-settings")]
         let keeps_each = self.keeps_each(own.as_ref().and_then(FaceSession::crossing));
         let node = own.as_ref().and_then(FaceSession::node);
-        // The dial role's link that ended up, its node reached, stands by as a handshake cut there.
-        let cut_up = role == LinkRole::Dial && input == LinkInput::Ended && phase == LinkPhase::Up;
+        // The link of a face that stays, ended up with its node reached, stands by as a handshake
+        // cut there.
+        let cut_up = input == LinkInput::Ended
+            && phase == LinkPhase::Up
+            && (role == LinkRole::Dial
+                || faces
+                    .face(at)
+                    .is_some_and(|place| place.life.stays_beside()));
         if cut_up || over {
             if let Some(node) = node.filter(|node| self.node_is_held(faces, node.as_slice(), id)) {
                 if role == LinkRole::Dial {
                     self.stood_by = Some(node);
                     // A handshake over here reached no node; whether a link it stands by for
                     // did is read off those links.
-                    self.unreached = !cut_up
-                        && self
-                            .link_to_node(faces, node.as_slice(), id, false, NodeLinks::Reached)
-                            .is_none();
+                    self.unreached = !cut_up && !self.reaches(faces, &node, id);
                 }
                 return LinkInput::HeldElsewhere;
             }
@@ -7066,7 +7135,8 @@ mod tests {
         let times = wz_session_core::link_life::LinkTimes {
             open_timeout_ms: 10_000,
             open_counts: wz_session_core::link_life::OpenCounts::APART,
-            redial_ms: core::num::NonZeroU64::new(5),
+            // The session dials the dial role's endpoints alone again.
+            redial_ms: core::num::NonZeroU64::new(5).filter(|_| role == LinkRole::Dial),
             dial_look_ms: DIAL_LOOK_MS,
             accept_timeout_ms: 1,
             open_retry,
@@ -17118,6 +17188,47 @@ mod tests {
                     });
                 });
             }
+        }
+
+        /// A read that meets a send on its link holds the face's place for no instant, in every order
+        /// of its tell and the send's let go: a send that tries the place after, as an operation
+        /// under the send lock tries it, finds it free. Turned red by a tell that takes a free place
+        /// to wake its reader (`FaceSite::read_wrote` through `FaceSite::leave`): the try finds it
+        /// held, and what it had to write is lost.
+        #[cfg(wz_link_owes)]
+        #[test]
+        fn a_read_that_tells_a_send_never_holds_the_place_itself() {
+            check(|| {
+                let reader = alloc::sync::Arc::new(ParkedReader(Parker::new()));
+                let site = FaceSite::<crate::sync::Shared, ReadParts>::empty();
+                let parts = ReadParts(
+                    ApartWire {
+                        holds: false,
+                        owes: false,
+                        finished: false,
+                        aborted: Rc::new(Cell::new(0)),
+                        ended: Ended::default(),
+                    },
+                    core::task::Waker::from(reader),
+                    Ended::default(),
+                );
+                assert!(site.hold(parts).is_none());
+                scope(|threads| {
+                    threads.spawn(|| {
+                        let link = Sending {
+                            sending: Rc::new(Cell::new(true)),
+                        };
+                        let mark = site.facts().write_mark();
+                        site.read_wrote(mark, &link, &mut ReadFacts::default());
+                    });
+                    drop(site.hold_send().expect("the place holds parts"));
+                    let tried = site.try_hold_send();
+                    assert!(
+                        matches!(tried, Lend::Lent(_)),
+                        "a send that tries the place finds the read there"
+                    );
+                });
+            });
         }
 
         /// A placing that finds the face's place held while it holds no parts, by a send that

@@ -1575,10 +1575,12 @@ fn a_bare_put_on_a_group_session_takes_the_session_where_the_build_keeps_none() 
 }
 
 /// A put kept for the groups is forgotten by each write it stands on as the hold that wrote lets
-/// go, and the next bare put takes the session: a declaration of the session's own, and a
+/// go, and the next bare put takes the session: a subscriber of the session's own, and a
 /// member's declaration or retraction that moves a filter's verdict, its own filter's or
 /// another's, as every verdict published forgets every kept put. A member that joins or leaves
-/// leaves it kept: its key, its way and the groups it goes to are the session's alone. Each
+/// leaves it kept: its key, its way and the groups it goes to are the session's alone. So does
+/// another write filter declared
+/// (`a_put_kept_for_the_groups_stands_through_another_filters_declaration`). Each
 /// member is stepped by its read task. Turned red by a write that moves none of the inputs the
 /// let-go compares (`VerdictInputs`), by a let-go that leaves the put kept after one
 /// (`Declarations::write_verdicts_at`), or by a member's join or leave that forgets it; and by a
@@ -1673,9 +1675,6 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
         ("a subscriber of the session declared", &|| {
             let _ = subscriber(&first, "other/own/**");
         }),
-        ("a write filter of the session declared", &|| {
-            let _ = write_filter("other/own/x");
-        }),
         (
             "a member's declaration moved another filter's verdict",
             &|| {
@@ -1756,6 +1755,86 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
 
     SessionDrive::close(&*second);
     SessionDrive::close(&*first);
+}
+
+/// A put kept for the groups stands where the session declares another write filter: each filter
+/// judges the puts of its own publisher alone, so what the kept put was judged by did not move. The
+/// publisher's next bare put is sent as kept and heard, and the new filter, judged for its own
+/// publisher's first put, lets it go: the filters do not ask a group told of entities alone.
+/// zenoh-pico sends the kept put too, since each publisher reads a filter of its own
+/// (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`). Run under each
+/// seed of `SEEDS`, every member stepped by the test's turns. Turned red by a filter's declaration that moves a count the kept
+/// put is compared by (`VerdictInputs`).
+#[cfg(all(wz_prepared_puts, feature = "prepared-group-puts", feature = "std"))]
+#[test]
+fn a_put_kept_for_the_groups_stands_through_another_filters_declaration() {
+    use wz_capi_port::{FilteredPut, FilteredWrite};
+    use wz_session_core::publish_options::{QosLevels, WriteOwn};
+
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let (first, second) =
+            two_world_members(&turns, &network, |number| member_config(number, GROUP));
+        members_know_each_other(&turns, &first, &second);
+        let heard = subscribe(&second, "demo/group/**");
+        let write_filter = |key: &str| {
+            first
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    key,
+                    &WireKey::literal(),
+                    None,
+                    Locality::Remote,
+                    None,
+                )
+                .expect("a session with ids left declares")
+                .id
+        };
+        let filter = write_filter("demo/group/x");
+        turns.until("the announcement to open the first's filter", || {
+            !first.write_filter_active(filter)
+        });
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        let levels = QosLevels::of_plain(&params);
+        let bare = || FilteredWrite::Bare(crate::tests::facts_of(levels), WriteOwn::NONE);
+        let put = |filter, body: &[u8]| first.put_as_door(filter, body, bare());
+        first.keep_write_filter_plain(filter, Some((levels, WireKey::literal().declared())));
+        assert_eq!(put(filter, b"kept"), FilteredPut::Sent(Ok(0)));
+        assert!(
+            first.prepared_stands(filter),
+            "CONTROL: a put is kept before the declaration"
+        );
+
+        let other = write_filter("other/own/x");
+        assert!(
+            first.prepared_stands(filter),
+            "another filter's declaration leaves the put kept"
+        );
+        let ready = first.takes.prepared.load(Ordering::SeqCst);
+        assert_eq!(put(filter, b"after"), FilteredPut::Sent(Ok(0)));
+        assert_eq!(
+            first.takes.prepared.load(Ordering::SeqCst) - ready,
+            1,
+            "the put after it is sent as kept"
+        );
+        turns.until("the second to hear both puts", || {
+            heard.lock().unwrap().len() == 2
+        });
+        assert_eq!(
+            heard.lock().unwrap()[..],
+            [b"kept".to_vec(), b"after".to_vec()]
+        );
+        assert_eq!(
+            first.put_plain_filtered(other, b"unheard", &params),
+            FilteredPut::Sent(Ok(0)),
+            "the new filter lets its own publisher's put go"
+        );
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    });
 }
 
 /// A put to the groups that states levels of its own is sent as the publisher's bare put was kept,
@@ -5372,6 +5451,155 @@ mod alive {
         SessionDrive::read(&*member, false).expect("the session reads");
         assert_eq!(asked(), 2, "and once only");
         SessionDrive::close(&*member);
+    }
+}
+
+/// A liveliness get of the group: it asks the members which tokens they hold now, as zenoh-pico
+/// asks one over whatever transport it holds, and each member ends its answer with a DeclFinal.
+#[cfg(feature = "liveliness-get")]
+mod alive_now {
+    use std::sync::Arc;
+
+    use wz_capi_port::group::GroupDeclarations;
+    use wz_capi_port::{ListenerAsk, PeerLists, SessionDrive, WireKey};
+
+    use super::super::group_stack::WorldMember;
+    use super::super::snapshot::{ask, keys};
+    use super::{each_seed, member_config, Network, Turns, GROUP};
+    use crate::EngineHold;
+
+    /// Hold a token on `key` in `engine`.
+    fn hold(engine: &EngineHold<WorldMember>, key: &str) {
+        engine
+            .declare_entity_on_wire(key, WireKey::literal(), None, ListenerAsk::token(()))
+            .expect("the engine has liveliness");
+    }
+
+    /// Turn the world until each of `members` lists every other.
+    fn until_each_lists_the_others(turns: &Turns, members: &[EngineHold<WorldMember>]) {
+        turns.until("each member to list the others", || {
+            members
+                .iter()
+                .all(|member| member.group_member_zids().len() == members.len() - 1)
+        });
+    }
+
+    /// A session of a group alone hears the tokens each of its members holds, and its get ends once
+    /// every member ended its answer. The CONTROLs are the get asked while the group holds no
+    /// member, which asks nobody and is over at once, and the token on a key it does not ask.
+    /// Turned red by a get of tokens that asks its links alone (`beside` in
+    /// `Session::issue_order`), or one owed fewer Finals than the group has members
+    /// (`GroupFace::token_finals`).
+    #[test]
+    fn a_liveliness_get_is_answered_by_every_member_of_the_group() {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let open = |member: u8| {
+                turns
+                    .open(&network, member, member_config(member, GROUP))
+                    .expect("the member joins")
+            };
+            let asker = open(1);
+            let (issued, leg) = ask(&asker, "demo/now/**", 0, None);
+            assert_eq!(issued, Ok(0), "a group with no member is asked nothing");
+            assert!(leg.lock().unwrap().ended, "and the get is over");
+
+            let members = [asker, open(2), open(3)];
+            hold(&members[1], "demo/now/two");
+            hold(&members[1], "demo/else/two");
+            hold(&members[2], "demo/now/three");
+            until_each_lists_the_others(&turns, &members);
+
+            let (issued, leg) = ask(&members[0], "demo/now/**", 0, None);
+            assert_eq!(issued, Ok(1), "one leg: the group's");
+            assert!(!leg.lock().unwrap().ended, "owed the Final of each member");
+            turns.until("the get to end", || leg.lock().unwrap().ended);
+            assert_eq!(keys(&leg), ["demo/now/three", "demo/now/two"]);
+            for member in &members {
+                SessionDrive::close(&**member);
+            }
+        });
+    }
+
+    /// Members that ask at once are each answered by the others alone: every one of them hears the
+    /// answers to every Interest, and each has drawn the same id for its own. Turned red by a get
+    /// asked under the id as the session drew it, or an answer read by it
+    /// (`registry::own_interest`): a member then hears a token once for each member that asked, or
+    /// ends at the Finals of another's.
+    #[test]
+    fn members_that_ask_for_tokens_at_once_are_each_answered_alone() {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let members = [1, 2, 3].map(|member| {
+                turns
+                    .open(&network, member, member_config(member, GROUP))
+                    .expect("the member joins")
+            });
+            let held = ["demo/now/one", "demo/now/two", "demo/now/three"];
+            for (member, key) in members.iter().zip(held) {
+                hold(member, key);
+            }
+            until_each_lists_the_others(&turns, &members);
+
+            let legs = members.each_ref().map(|member| {
+                let (issued, leg) = ask(member, "demo/now/**", 0, None);
+                assert_eq!(issued, Ok(1), "one leg: the group's");
+                leg
+            });
+            turns.until("every get to end", || {
+                legs.iter().all(|leg| leg.lock().unwrap().ended)
+            });
+            for (leg, own) in legs.iter().zip(held) {
+                let mut others: Vec<&str> = held.into_iter().filter(|key| *key != own).collect();
+                others.sort_unstable();
+                assert_eq!(keys(leg), others, "asked by the member that holds {own}");
+            }
+            for member in &members {
+                SessionDrive::close(&**member);
+            }
+        });
+    }
+
+    /// A get of tokens asks the members of a group told the session's entities, by each of
+    /// zenoh-pico's two ways, and no member of one joined as zenoh joins a group, whose members
+    /// answer no Interest. Turned red by a get that reads no dialect
+    /// (`GroupDeclarations::asks_for_liveliness`): it stands until its deadline.
+    #[test]
+    fn a_liveliness_get_asks_no_group_joined_as_zenoh_joins_one() {
+        each_seed(|seed| {
+            for (told, asked) in [
+                (GroupDeclarations::None, false),
+                (GroupDeclarations::Subscribers, false),
+                (GroupDeclarations::Entities, true),
+                (GroupDeclarations::Mapped, true),
+            ] {
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let mut config = member_config(1, GROUP);
+                config.groups[0].declarations = told;
+                let members = [
+                    turns.open(&network, 1, config).expect("the first joins"),
+                    turns
+                        .open(&network, 2, member_config(2, GROUP))
+                        .expect("the second joins"),
+                ];
+                hold(&members[1], "demo/now/two");
+                until_each_lists_the_others(&turns, &members);
+                let (issued, leg) = ask(&members[0], "demo/now/**", 0, None);
+                assert_eq!(issued, Ok(usize::from(asked)), "{told:?}");
+                if !asked {
+                    assert!(leg.lock().unwrap().ended, "{told:?}: over at once");
+                }
+                turns.until("the get to end", || leg.lock().unwrap().ended);
+                let expected: &[&str] = if asked { &["demo/now/two"] } else { &[] };
+                assert_eq!(keys(&leg), expected, "{told:?}");
+                for member in &members {
+                    SessionDrive::close(&**member);
+                }
+            }
+        });
     }
 }
 
