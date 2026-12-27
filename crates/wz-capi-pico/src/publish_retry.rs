@@ -553,7 +553,8 @@ mod tests {
         /// A publisher given a retry by its settings is told when no link had room for a put on any
         /// pass (`ZEXT_ERR_BUSY`), the session kept; every put before it, which the link took, is
         /// `Z_OK`, and so is one made once the link takes bytes again, the CONTROL. The program
-        /// takes a byte a pass and no pass is made, so the link's queue fills. Turned red by a
+        /// takes no byte, so a queue the link has fills, and a link whose puts end in their call
+        /// has begun none of the message, which would end the link with it. Turned red by a
         /// spent retry answered as sent (`publish_code`), by one that waits for room, or by a put
         /// the link took answered as busy.
         #[cfg(feature = "publisher-settings")]
@@ -630,7 +631,7 @@ mod tests {
                 });
                 world.turns_to_rest();
 
-                world.cap_sends(1);
+                world.cap_sends(0);
                 let answered = (0..FILL_AT_MOST)
                     .map(|_| put())
                     .find(|&answered| answered != Z_OK);
