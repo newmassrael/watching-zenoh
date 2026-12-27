@@ -819,7 +819,7 @@ defect below) every codec and algorithm unit compiles. The sources number 136:
 |---|---|---|
 | Codecs (`sources/codecs/`) | 65 | Each header compiled alone, weighed, its vectors run on the host and, for the codecs, on the Rust emission too. Until `66e9b2b9536` the 39 units that include a codec imported under an alias were refused: SCE called it by the alias |
 | Algorithms (`sources/algorithms/`) | 41 | As the codecs |
-| Statecharts (`sources/session/` 12, `reassembly_slot`) | 13 | 11 compiled as SCE's gate compiles a machine, its `.c` with D3's flags; each leaves undefined only memory functions and libgcc. `clock_quality` and `session_fsm_unicast` are refused by the generator: they carry feature conditions, C11 generates one variant at a time, and `orchestrate` takes no `--features` |
+| Statecharts (`sources/session/` 12, `reassembly_slot`) | 13 | 11 compiled as SCE's gate compiles a machine, its `.c` with D3's flags, and linked with the one engine of SCE's C runtime (SCE ADR 0224), which is weighed once, in the row `sce_c_engine`; each leaves undefined only memory functions and libgcc. `clock_quality` and `session_fsm_unicast` are refused by the generator: they carry feature conditions, C11 generates one variant at a time, and `orchestrate` takes no `--features` |
 | Buffer pools (`sources/network/*_pool_*`) | 13 | Each header compiles and calls `__assert_func`: `sce/sample.h` traps with `assert` |
 | Links (`sources/links/`) | 2 | Refused by the generator: the codec deployment declares no machine to hold a link (W5) |
 | Event schema (`hello_received_schema`) | 1 | Compiled alone and weighed. `fragment_chunk_schema` left `sources/` with `efae340bfb` |
