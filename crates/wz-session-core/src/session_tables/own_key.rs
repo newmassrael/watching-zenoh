@@ -32,8 +32,8 @@ use super::told::{told_entity, EntitySays, MadeSays, ToldFacts};
 use super::FilterFacts;
 use super::{
     DeclaredEntity, DeclaredTable, FilterAsk, KeyForm, KeyGoes, KeyexprGone, KeyexprHandle,
-    KeyexprRef, ListenerAsk, ListenerCallback, OwnDeclaration, Plane, Retraction, RowCallbacks,
-    RowWrite, SessionTables, TakenRow,
+    KeyexprRef, ListenerAsk, ListenerCallback, OfMatch, OwnDeclaration, Plane, Retraction,
+    RowCallbacks, RowWrite, SessionTables, TakenRow, HOLDS_FOR_MATCH,
 };
 use crate::bounded::Storage;
 use crate::policy::{
@@ -108,6 +108,12 @@ impl DeclareRules {
     /// Whether a write filter asks no Interest of the peers.
     fn filters_ask_none(self) -> bool {
         self.filter_scope.get() == WriteFilterScope::Off
+    }
+
+    /// Whether a write filter sends its entity's writes to the links whose peer declared what it
+    /// counts alone.
+    pub(super) fn filters_by_link(self) -> bool {
+        self.filter_scope.get() == WriteFilterScope::Link
     }
 
     /// Whether a write filter counts the session's own entities of `plane`.
@@ -384,14 +390,6 @@ pub trait DeclareSide {
     fn stands_on(&mut self, _key: &str, _origin: Option<Locality>) -> bool {
         false
     }
-
-    /// Whether a peer of the session declared a subscriber or a queryable whose key meets `key` or
-    /// one beneath it: what tells a write filter's key as the filter is declared, where the session
-    /// holds it back for a peer's match ([`SessionTables::holds_for_match`]). None where the
-    /// caller reads no peer.
-    fn peer_reaches(&self, _key: &str) -> bool {
-        false
-    }
 }
 
 impl<R: Fn() -> bool> DeclareSide for R {
@@ -479,9 +477,27 @@ pub struct Made {
     /// The declarations of the key that go to the wire with the entity, in the order they are
     /// told: the entity's own, then the one the caller named it by.
     pub told: [Option<KeyexprHandle>; 2],
+    /// Whether those of `told` were not moved, as a write filter's key waits for a peer to declare
+    /// what meets it: the caller asks the peers for the filter and its key alike
+    /// ([`SessionTables::peers_meet`]) and moves them ([`SessionTables::tell_waiting`]). Read where
+    /// the session holds a key for that alone ([`SessionTables::holds_for_match`]), so a build that
+    /// holds none compiles the asking out.
+    pub waits: OfMatch,
+    /// Whether a link that stands may lack a declaration the entity's key is named by, its own or
+    /// the one the caller named it by, once those of `told` are told: where one was told before, to
+    /// the links that matched it alone. Read as `waits` is.
+    pub in_part: OfMatch,
 }
 
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
+    /// Whether the entity declared finds the declaration `handle`, of which `told` says whether the
+    /// peers were told it, told as it needs it: a write filter (`filters`) on whichever links, any
+    /// other entity, whose own declaration names it, on every one
+    /// ([`Self::told_by_match`]).
+    fn told_for(&self, handle: KeyexprHandle, told: bool, filters: bool) -> bool {
+        told && (!HOLDS_FOR_MATCH || filters || !self.told_by_match(handle))
+    }
+
     /// Declare the entity on `key`, its key named as `stated` says, whose row keeps what `entity`
     /// asks, in one take, in zenoh-pico's order: a set the session honours none of refused by
     /// name (`links`, `None` for every link), the key admitted by the closed key gate in the
@@ -562,19 +578,31 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
             Some(named) => named,
         };
-        let own_row = match taken {
+        let mut own_row = match taken {
             Some(own) => Some((own.handle, own.at, own.told, Some(cut.prefix.len()))),
             // The id `0` names no declaration, so none is looked for.
             None if own.id == 0 => None,
             None => self.named_row(own, key),
         };
+        // What is asked for a peer's match is asked behind the constant, of the rows: a build that
+        // holds no key back keeps nothing of it across the declaration.
+        if HOLDS_FOR_MATCH {
+            if let Some((handle, _, told, _)) = &mut own_row {
+                *told = self.told_for(*handle, *told, filters);
+            }
+        }
         // Found once where the caller's key names both by one.
         let named = stated.named(key);
-        let given = match named == own {
+        let mut given = match named == own {
             true => own_row,
             false if named.id == 0 => None,
             false => self.named_row(named, key),
         };
+        if HOLDS_FOR_MATCH {
+            if let Some((handle, _, told, _)) = &mut given {
+                *told = self.told_for(*handle, *told, filters);
+            }
+        }
         let form = KeyForm {
             prefix: match stated.announced {
                 true => given.map(|(handle, ..)| handle),
@@ -718,19 +746,28 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // The caller's declaration and the entity's own, each moved to the wire with this first
         // entity; one made now goes whatever the session rules of a key declared alone. Where each
         // stood was read as it was found, so no row is looked for again but to move it. A write
-        // filter's Interest names its key whole as well, so its key is held back where the
-        // session holds one for a peer's match and none stands yet.
+        // filter's Interest names its key whole as well, so its key waits where the session holds
+        // one for a peer's match, which the caller asks for as it judges the filter.
         let untold = || {
             own_row.is_some_and(|(_, _, told, _)| !told)
                 || given.is_some_and(|(_, _, told, _)| !told)
         };
-        let held_back = filters && self.holds_for_match() && {
+        let waits = filters && self.holds_for_match() && {
             cold_path();
-            untold() && !side.peer_reaches(key)
+            untold()
         };
+        let in_part = HOLDS_FOR_MATCH
+            && self.tells_by_match()
+            && [own_row.map(|(own, ..)| own), given.map(|(given, ..)| given)]
+                .into_iter()
+                .flatten()
+                .any(|handle| {
+                    self.keyexpr(handle)
+                        .is_some_and(|row| row.told_in_part(self.held_by_peers()))
+                });
         let own_told = own_row.and_then(|(own, _, told, _)| match told {
             true => made.then_some(own),
-            false if held_back => None,
+            false if waits => None,
             false => self.tell_keyexpr(own),
         });
         let own_stands = own_told.is_some() || own_row.is_some_and(|(_, _, told, _)| told);
@@ -739,18 +776,24 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let again = match own_row {
             Some(own) if own_told.is_none() && taken.is_some() => {
                 cold_path();
-                (!held_back && self.tells_again()).then_some(own)
+                (!waits && self.tells_again()).then_some(own)
             }
             _ => None,
         };
         let given_told = given
-            .filter(|&(given, _, told, _)| !told && !held_back && Some(given) != own_row)
+            .filter(|&(given, _, told, _)| !told && !waits && Some(given) != own_row)
             .and_then(|(given, ..)| self.tell_keyexpr(given));
         // What the telling says of the two rows, worked out of what the steps above found.
         if let Some(place) = says {
             let says = place.insert(MadeSays::on(links));
             if let Some(own) = taken.as_ref().filter(|_| own_stands) {
                 says.tells_key(own, cut.prefix.len());
+            }
+            // The entity's own that waits is told, once it is, as it was found here.
+            if HOLDS_FOR_MATCH && waits {
+                if let Some(own) = &taken {
+                    says.tells_key(own, cut.prefix.len());
+                }
             }
             if let Some(facts) = told_with {
                 // The declaration the entity is announced on, whether the peers hold it, the bytes of
@@ -784,7 +827,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             entity,
             made,
             again,
-            told: [own_told, given_told],
+            told: if HOLDS_FOR_MATCH && waits {
+                // Those that wait are named with none moved.
+                [
+                    own_told.or(own_row.filter(|_| !own_stands)),
+                    given
+                        .filter(|&(given, _, told, _)| !told && Some(given) != own_row)
+                        .map(|(given, ..)| given),
+                ]
+            } else {
+                [own_told, given_told]
+            },
+            waits: OfMatch::new(waits),
+            in_part: OfMatch::new(in_part),
         })
     }
 

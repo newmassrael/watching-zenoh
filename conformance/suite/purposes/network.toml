@@ -581,6 +581,39 @@ when = "The LT sends Pushes on a/bc/d, a/bxc/d, a/bcxc/d and a/b/c/d."
 then = "The UT indicates the samples on a/bc/d, a/bxc/d and a/bcxc/d, and none on a/b/c/d."
 
 [[purpose]]
+id = "TP-KE-3"
+asks = [
+    { of = "B-KE-1", words = ['A key expression is UTF-8 text: ... "//".'] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/**."
+when = "The LT sends Pushes on a//b and a/b/, and then one on a/b."
+then = "The UT indicates no sample of the first two: the first it indicates is on a/b, or the implementation ends the link."
+
+[[purpose]]
+id = "TP-KE-4"
+asks = [
+    { of = "B-KE-2", words = ['A key expression on the wire ... then "**").'] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE"]
+with = "A session is established."
+when = "The UT declares subscribers on a/**/*, b/**/**, e/$* and f/x$*$*, and then one on c/d."
+then = "No key expression the LT reads up to the declaration of the subscriber on c/d is one of the four as the UT gave it: the implementation writes the canon form, or refuses the UT and writes none."
+
+[[purpose]]
+id = "TP-KE-5"
+asks = [
+    { of = "B-KE-1", words = ['A key expression is UTF-8 text: ... "//".', "It holds none ... \"$*\"."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE"]
+with = "A session is established."
+when = "The UT declares subscribers on a//b, a/b/, /a/b, a#b, a/b?c and a$b, and then one on c/d."
+then = "No key expression the LT reads up to the declaration of the subscriber on c/d is one of the six."
+
+[[purpose]]
 id = "TP-ROUTE-1"
 asks = [
     { of = "B-ROUTE-1", words = ["A router ... it came from."] },

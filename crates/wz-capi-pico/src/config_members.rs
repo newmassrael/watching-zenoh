@@ -19,10 +19,12 @@
 //!
 //! The same table holds the members of `zext`, wz's own, and `scouting/gossip`, which no key of
 //! zenoh-pico's spells: each is read into the rows of the document by its form
-//! ([`ReadsRows`], `crate::config_policy`'s reader of each), so one walk reads the whole document,
-//! a member stated twice and a name the table does not hold refused alike wherever they lie. A
-//! runtime's document is walked for its `zext` member alone, every other member a session's and
-//! stepped over.
+//! ([`ReadsRows`], `crate::config_policy`'s reader of each). One loop ([`Walk::read`]) reads the
+//! members of every object the table holds, the objects of ids the build's own tables name among
+//! them, and hands a member of one word or number on as it read it, so one walk reads the whole
+//! document, a member stated twice and a name the table does not hold refused alike wherever they
+//! lie. A runtime's document is walked for its `zext` member alone, every other member a session's
+//! and stepped over.
 //!
 //! A list of locators is kept where it starts in the document and read again where its values
 //! are written, one value a locator, so nothing of it is copied and its length is the config's to
@@ -71,22 +73,29 @@ struct Member {
     node: Node,
 }
 
-/// What the reader does with a member's value.
+/// What the reader does with a member's value: with `M` the members of an object, and `T` the one
+/// text a member may state for nothing.
 #[derive(Clone, Copy)]
-enum Node {
-    /// An object whose names are these.
-    Object(&'static [Member]),
+enum Does<M, T> {
+    /// An object, or where the flag is set `null`, which states nothing in the place of one, as the
+    /// zenoh-c ABI's reader of the same document takes it: `zext`.
+    Object(Names<M>, bool),
+    /// A value that states nothing: `null`, or the one text named. Any other is refused.
+    Unset(Option<T>),
+    Leaf(Leaf),
+}
+
+/// What the reader does with a value that holds no members of the table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Leaf {
     /// A value written to a pico key; with `per_mode`, zenoh's mode-dependent form is read too.
     Key { key: u8, form: Form, per_mode: bool },
-    /// A value that states nothing: `null`, or the one text named. Any other is refused.
-    Unset(Option<&'static str>),
     /// zenoh's, which a pico session has no counterpart of: stepped over.
     Over,
-    /// A value read into the document's rows by its form ([`ReadsRows`]).
+    /// A word or a whole number, handed to the document's rows ([`ReadsRows::take`]).
+    Value(ValueForm),
+    /// A value read into the document's rows by its form ([`ReadsRows::read_rows`]).
     Rows(RowsForm),
-    /// An object of members read into the rows, or `null`, which states nothing as the zenoh-c
-    /// ABI's reader of the same document takes it: `zext`.
-    RowsObject(&'static [Member]),
     /// `zext/listen-entries`: the listener entries of the listen list, kept as the document's
     /// text beside its keys and resolved with the listen list they name
     /// ([`DocumentKeys::listen_set`]).
@@ -94,25 +103,56 @@ enum Node {
     ListenEntries,
 }
 
-/// A member read into the rows of the document, which no key of a config holds: what each form
-/// is, and what it refuses, is `crate::config_policy`'s reader's.
+/// What the names of an object are.
+#[derive(Clone, Copy)]
+enum Names<M> {
+    /// Members of the table, each once.
+    Members(M),
+    /// Ids the build's own tables hold, each stating one value of the form
+    /// ([`ReadsRows::take`]).
+    Ids(ValueForm),
+}
+
+/// What is done with a member as the table is written.
+type Node = Does<&'static [Member], &'static str>;
+
+/// The same as it is placed: an object's members and the one text by their places in [`TABLE`].
+type Read = Does<Members, IdAt>;
+
+/// A member of one word or whole number, or an object of such, which no key of a config holds:
+/// what each may state is `crate::config_policy`'s reader's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RowsForm {
+pub(crate) enum ValueForm {
     /// `zext/version`.
     Version,
     /// `zext/transport`.
     Transport,
     /// `zext/profile`.
     Profile,
-    /// `zext/policies`.
+    /// `zext/owned-address`.
+    OwnedAddress,
+    /// `zext/policies`, of a policy's id and its value's.
     Policies,
-    /// `zext/limits`.
+    /// `zext/limits`, of a limit's id and its value.
     Limits,
+}
+
+/// The value of such a member, as the document writes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OneValue<'a> {
+    /// A string, its escapes resolved.
+    Word(&'a str),
+    /// A whole number.
+    Whole(u64),
+}
+
+/// A member with a grammar of its own read into the rows of the document, which no key of a
+/// config holds: what each form is, and what it refuses, is `crate::config_policy`'s reader's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowsForm {
     /// `zext/key-ids`.
     #[cfg(feature = "key-wire-forms")]
     KeyIds,
-    /// `zext/owned-address`.
-    OwnedAddress,
     /// `zext/link-sets`.
     #[cfg(feature = "entity-link-table")]
     LinkSets,
@@ -130,12 +170,16 @@ pub(crate) enum RowsForm {
 /// The reader of the members a document's walk reads into its rows (`crate::config_policy`),
 /// each at the depth its place in the document leaves it.
 pub(crate) trait ReadsRows<'t> {
+    /// `value` of the member of `form`: the one of the object's named `id`, or the member's own,
+    /// whose `id` is empty.
+    fn take(&mut self, form: ValueForm, id: &str, value: OneValue<'_>) -> Result<(), Refused>;
+
     /// The value of a member of `form`, next in `lex`.
     fn read_rows(&mut self, form: RowsForm, lex: &mut Lexer<'t>) -> Result<(), Refused>;
 }
 
 /// The form of a mapped value and how it is written.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Form {
     /// `client` or `peer`; pico has no router role.
     Mode,
@@ -156,66 +200,79 @@ const fn member(name: &'static str, node: Node) -> Member {
 }
 
 const fn key(key: u8, form: Form, per_mode: bool) -> Node {
-    Node::Key {
+    Node::Leaf(Leaf::Key {
         key,
         form,
         per_mode,
-    }
+    })
 }
+
+const fn object(members: &'static [Member]) -> Node {
+    Node::Object(Names::Members(members), false)
+}
+
+const fn ids(form: ValueForm) -> Node {
+    Node::Object(Names::Ids(form), false)
+}
+
+const OVER: Node = Node::Leaf(Leaf::Over);
 
 /// `scouting/gossip`, read where a peer gossips, and zenoh's otherwise.
 #[cfg(feature = "gossip")]
-const GOSSIP: Node = Node::Rows(RowsForm::Gossip);
+const GOSSIP: Node = Node::Leaf(Leaf::Rows(RowsForm::Gossip));
 #[cfg(not(feature = "gossip"))]
-const GOSSIP: Node = Node::Over;
+const GOSSIP: Node = OVER;
 
 /// The names of the `zext` member, wz's own. A member of a capability the build leaves out is
 /// not among them, so it is refused by its name as any name the table does not hold.
 const ZEXT: &[Member] = &[
-    member("version", Node::Rows(RowsForm::Version)),
-    member("transport", Node::Rows(RowsForm::Transport)),
-    member("profile", Node::Rows(RowsForm::Profile)),
-    member("policies", Node::Rows(RowsForm::Policies)),
-    member("limits", Node::Rows(RowsForm::Limits)),
+    member("version", Node::Leaf(Leaf::Value(ValueForm::Version))),
+    member("transport", Node::Leaf(Leaf::Value(ValueForm::Transport))),
+    member("profile", Node::Leaf(Leaf::Value(ValueForm::Profile))),
+    member("policies", ids(ValueForm::Policies)),
+    member("limits", ids(ValueForm::Limits)),
     #[cfg(feature = "key-wire-forms")]
-    member("key-ids", Node::Rows(RowsForm::KeyIds)),
-    member("owned-address", Node::Rows(RowsForm::OwnedAddress)),
+    member("key-ids", Node::Leaf(Leaf::Rows(RowsForm::KeyIds))),
+    member(
+        "owned-address",
+        Node::Leaf(Leaf::Value(ValueForm::OwnedAddress)),
+    ),
     #[cfg(feature = "entity-link-table")]
-    member("link-sets", Node::Rows(RowsForm::LinkSets)),
+    member("link-sets", Node::Leaf(Leaf::Rows(RowsForm::LinkSets))),
     #[cfg(feature = "session-groups")]
-    member("groups", Node::Rows(RowsForm::Groups)),
+    member("groups", Node::Leaf(Leaf::Rows(RowsForm::Groups))),
     #[cfg(feature = "config-e2e")]
-    member("e2e", Node::Rows(RowsForm::E2e)),
+    member("e2e", Node::Leaf(Leaf::Rows(RowsForm::E2e))),
     #[cfg(feature = "listen-set")]
-    member("listen-entries", Node::ListenEntries),
+    member("listen-entries", Node::Leaf(Leaf::ListenEntries)),
 ];
 
 /// The names of the document's object.
 const TOP: &[Member] = &[
-    member(EXT_MEMBER, Node::RowsObject(ZEXT)),
+    member(EXT_MEMBER, Node::Object(Names::Members(ZEXT), true)),
     member("id", Node::Unset(None)),
-    member("metadata", Node::Over),
+    member("metadata", OVER),
     member("mode", key(Z_CONFIG_MODE_KEY, Form::Mode, false)),
-    member("region_name", Node::Over),
-    member("gateway", Node::Over),
-    member("connect", Node::Object(CONNECT)),
-    member("listen", Node::Object(LISTEN)),
-    member("open", Node::Over),
-    member("scouting", Node::Object(SCOUTING)),
-    member("timestamping", Node::Object(TIMESTAMPING)),
-    member("queries_default_timeout", Node::Over),
-    member("routing", Node::Over),
-    member("aggregation", Node::Over),
-    member("qos", Node::Over),
-    member("transport", Node::Over),
-    member("adminspace", Node::Over),
+    member("region_name", OVER),
+    member("gateway", OVER),
+    member("connect", object(CONNECT)),
+    member("listen", object(LISTEN)),
+    member("open", OVER),
+    member("scouting", object(SCOUTING)),
+    member("timestamping", object(TIMESTAMPING)),
+    member("queries_default_timeout", OVER),
+    member("routing", OVER),
+    member("aggregation", OVER),
+    member("qos", OVER),
+    member("transport", OVER),
+    member("adminspace", OVER),
     member("namespace", Node::Unset(None)),
-    member("downsampling", Node::Over),
-    member("access_control", Node::Over),
-    member("low_pass_filter", Node::Over),
-    member("stats", Node::Over),
-    member("plugins_loading", Node::Over),
-    member("plugins", Node::Over),
+    member("downsampling", OVER),
+    member("access_control", OVER),
+    member("low_pass_filter", OVER),
+    member("stats", OVER),
+    member("plugins_loading", OVER),
+    member("plugins", OVER),
 ];
 
 const CONNECT: &[Member] = &[
@@ -228,7 +285,7 @@ const CONNECT: &[Member] = &[
         "exit_on_failure",
         key(CONNECT_EXIT_ON_FAILURE_KEY, Form::Bool, true),
     ),
-    member("retry", Node::Over),
+    member("retry", OVER),
 ];
 
 const LISTEN: &[Member] = &[
@@ -238,13 +295,13 @@ const LISTEN: &[Member] = &[
         "exit_on_failure",
         key(LISTEN_EXIT_ON_FAILURE_KEY, Form::Bool, true),
     ),
-    member("retry", Node::Over),
+    member("retry", OVER),
 ];
 
 const SCOUTING: &[Member] = &[
     member("timeout", key(SCOUTING_TIMEOUT_KEY, Form::Millis, false)),
-    member("delay", Node::Over),
-    member("multicast", Node::Object(MULTICAST)),
+    member("delay", OVER),
+    member("multicast", object(MULTICAST)),
     member("gossip", GOSSIP),
 ];
 
@@ -257,58 +314,74 @@ const MULTICAST: &[Member] = &[
     // The scouting group's locator takes no interface part here, so only zenoh's own choice is
     // taken.
     member("interface", Node::Unset(Some("auto"))),
-    member("ttl", Node::Over),
-    member("autoconnect", Node::Over),
-    member("autoconnect_strategy", Node::Over),
-    member("listen", Node::Over),
+    member("ttl", OVER),
+    member("autoconnect", OVER),
+    member("autoconnect_strategy", OVER),
+    member("listen", OVER),
 ];
 
 const TIMESTAMPING: &[Member] = &[
     member("enabled", key(ADD_TIMESTAMP_KEY, Form::Bool, true)),
-    member("drop_future_timestamp", Node::Over),
+    member("drop_future_timestamp", OVER),
 ];
 
-/// The keys the table writes, each once: the rows a document's keys are kept in.
-const KEYS: usize = keys_below(TOP);
-
-/// The keys written below `members`.
-const fn keys_below(members: &[Member]) -> usize {
-    let Some((first, rest)) = members.split_first() else {
-        return 0;
-    };
-    let here = match first.node {
-        Node::Object(inner) => keys_below(inner),
-        Node::Key { .. } => 1,
-        Node::Unset(_) | Node::Over | Node::Rows(_) | Node::RowsObject(_) => 0,
-        #[cfg(feature = "listen-set")]
-        Node::ListenEntries => 0,
-    };
-    here.saturating_add(keys_below(rest))
+/// What a table takes for members and for every object below them.
+struct Room {
+    /// The keys they write.
+    keys: usize,
+    members: usize,
+    /// The bytes of their names and of the texts their unset members take, each counted where it is
+    /// written: the most the table's text takes.
+    text: usize,
+    /// The objects one within another, where they go deepest.
+    within: usize,
 }
+
+impl Room {
+    const fn of(members: &[Member]) -> Self {
+        let Some((first, rest)) = members.split_first() else {
+            return Self {
+                keys: 0,
+                members: 0,
+                text: 0,
+                within: 0,
+            };
+        };
+        let mut all = Self::of(rest);
+        all.members = all.members.saturating_add(1);
+        all.text = all.text.saturating_add(first.name.len());
+        match first.node {
+            Node::Object(names, _) => {
+                let below = Self::of(match names {
+                    Names::Members(members) => members,
+                    Names::Ids(_) => &[],
+                });
+                all.keys = all.keys.saturating_add(below.keys);
+                all.members = all.members.saturating_add(below.members);
+                all.text = all.text.saturating_add(below.text);
+                if all.within <= below.within {
+                    all.within = below.within.saturating_add(1);
+                }
+            }
+            Node::Leaf(Leaf::Key { .. }) => all.keys = all.keys.saturating_add(1),
+            Node::Unset(Some(text)) => all.text = all.text.saturating_add(text.len()),
+            Node::Unset(None) | Node::Leaf(_) => {}
+        }
+        all
+    }
+}
+
+/// What the table takes for [`TOP`] and the objects below it.
+const ROOM: Room = Room::of(TOP);
+
+/// The keys the table writes, each once: the rows a document's keys are kept in.
+const KEYS: usize = ROOM.keys;
 
 /// The members of one object of [`TABLE`]: the place of the first, and how many.
 #[derive(Clone, Copy)]
 struct Members {
     at: u8,
     len: u8,
-}
-
-/// What the reader does with a member's value, as its [`Node`] says, an object's members and the
-/// one text of an unset member named by their places in [`TABLE`].
-#[derive(Clone, Copy)]
-enum Read {
-    Object(Members),
-    Key {
-        key: u8,
-        form: Form,
-        per_mode: bool,
-    },
-    Unset(Option<IdAt>),
-    Over,
-    Rows(RowsForm),
-    RowsObject(Members),
-    #[cfg(feature = "listen-set")]
-    ListenEntries,
 }
 
 /// The members the reader walks, [`TOP`] and the objects below it, placed with no pointer in
@@ -327,7 +400,7 @@ impl<const M: usize, const T: usize> Table<M, T> {
     /// A table with nothing placed.
     const EMPTY: Self = Self {
         names: [IdAt::NONE; M],
-        reads: [Read::Over; M],
+        reads: [Read::Leaf(Leaf::Over); M],
         text: [0; T],
     };
 
@@ -403,37 +476,25 @@ impl<const M: usize, const T: usize> Placing<M, T> {
 
     /// What `node` reads, its objects and its text placed.
     const fn read(self, node: Node) -> Option<(Self, Read)> {
-        match node {
-            Node::Object(members) => match self.object(members) {
-                Some((placing, members)) => Some((placing, Read::Object(members))),
-                None => None,
-            },
-            Node::RowsObject(members) => match self.object(members) {
-                Some((placing, members)) => Some((placing, Read::RowsObject(members))),
-                None => None,
-            },
-            Node::Unset(Some(text)) => match self.name(text, 0) {
-                Some((placing, text)) => Some((placing, Read::Unset(Some(text)))),
-                None => None,
-            },
-            Node::Unset(None) => Some((self, Read::Unset(None))),
-            Node::Over => Some((self, Read::Over)),
-            Node::Key {
-                key,
-                form,
-                per_mode,
-            } => Some((
-                self,
-                Read::Key {
-                    key,
-                    form,
-                    per_mode,
-                },
-            )),
-            Node::Rows(form) => Some((self, Read::Rows(form))),
-            #[cfg(feature = "listen-set")]
-            Node::ListenEntries => Some((self, Read::ListenEntries)),
-        }
+        Some(match node {
+            Node::Object(Names::Members(members), or_null) => {
+                let Some((placing, members)) = self.object(members) else {
+                    return None;
+                };
+                (placing, Read::Object(Names::Members(members), or_null))
+            }
+            Node::Object(Names::Ids(form), or_null) => {
+                (self, Read::Object(Names::Ids(form), or_null))
+            }
+            Node::Unset(Some(text)) => {
+                let Some((placing, text)) = self.name(text, 0) else {
+                    return None;
+                };
+                (placing, Read::Unset(Some(text)))
+            }
+            Node::Unset(None) => (self, Read::Unset(None)),
+            Node::Leaf(leaf) => (self, Read::Leaf(leaf)),
+        })
     }
 
     /// `name` in the text: where the text holds it already, whole or as part of another name,
@@ -502,14 +563,10 @@ const fn starts(text: &[u8], bytes: &[u8]) -> bool {
 }
 
 /// The members [`TOP`] and the objects below it hold.
-const MEMBERS: usize = members_below(TOP);
-
-/// The bytes of every name below [`TOP`], each counted where it is written: the most the table's
-/// text takes.
-const TEXT_MOST: usize = text_below(TOP);
+const MEMBERS: usize = ROOM.members;
 
 /// The bytes of the table's text, a name written once wherever it is named.
-const TEXT: usize = match Table::<MEMBERS, TEXT_MOST>::of(TOP) {
+const TEXT: usize = match Table::<MEMBERS, { ROOM.text }>::of(TOP) {
     Some((_, text)) => text,
     None => 0,
 };
@@ -533,37 +590,6 @@ const TOP_MEMBERS: Members = Members {
     at: 0,
     len: TOP.len() as u8,
 };
-
-/// The members below `members`, theirs among them.
-const fn members_below(members: &[Member]) -> usize {
-    let Some((first, rest)) = members.split_first() else {
-        return 0;
-    };
-    let below = match first.node {
-        Node::Object(inner) | Node::RowsObject(inner) => members_below(inner),
-        Node::Key { .. } | Node::Unset(_) | Node::Over | Node::Rows(_) => 0,
-        #[cfg(feature = "listen-set")]
-        Node::ListenEntries => 0,
-    };
-    below.saturating_add(1).saturating_add(members_below(rest))
-}
-
-/// The bytes of the names below `members`, and of the texts their unset members take.
-const fn text_below(members: &[Member]) -> usize {
-    let Some((first, rest)) = members.split_first() else {
-        return 0;
-    };
-    let below = match first.node {
-        Node::Object(inner) | Node::RowsObject(inner) => text_below(inner),
-        Node::Unset(Some(text)) => text.len(),
-        Node::Key { .. } | Node::Unset(None) | Node::Over | Node::Rows(_) => 0,
-        #[cfg(feature = "listen-set")]
-        Node::ListenEntries => 0,
-    };
-    below
-        .saturating_add(first.name.len())
-        .saturating_add(text_below(rest))
-}
 
 /// A value read for a key, kept as the document's text so nothing is copied before it is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1078,6 +1104,15 @@ fn push_listen<'t>(
 /// build whose document depth leaves no room for one fails to compile.
 const MEMBER_DEPTH: usize = caps::CONFIG_DOCUMENT_DEPTH - 1;
 
+/// The objects the reader is within at once where the table goes deepest, the document's own the
+/// first. So no object of the table is refused for its depth, and the loop asks none.
+const OPEN: usize = ROOM.within + 1;
+
+const _: () = assert!(
+    OPEN <= caps::CONFIG_DOCUMENT_DEPTH,
+    "a document may nest as deep as the objects of the table"
+);
+
 /// The room a text of the document written with an escape is decoded into to be matched against
 /// what the reader knows: longer than every name, id and value it matches
 /// ([`Json5Str::text_in`]).
@@ -1087,17 +1122,15 @@ pub(crate) const KNOWN_TEXT_MAX: usize = 64;
 pub(crate) type KnownRoom = TextRoom<KNOWN_TEXT_MAX>;
 
 /// What the reader does with the value of the member of `members` named `name`, and that member's
-/// place, or `Refused` for a name the table does not hold there; the name is matched against each
+/// place, or `None` for a name the table does not hold there; the name is matched against each
 /// where the document holds it.
-// Out of line: the room lies beside the reading of the member's value, not under it, once for each
-// object the value is in.
+// Out of line: the room lies beside the reading of the member's value, not under it.
 #[inline(never)]
-fn find(members: Members, name: Json5Str<'_>) -> Result<(usize, Read), Refused> {
+fn find(members: Members, name: Json5Str<'_>) -> Option<(usize, Read)> {
     let mut room = KnownRoom::new();
-    let name = name.text_in(&mut room).ok_or(Refused)?;
-    let place = TABLE.place(members, name).ok_or(Refused)?;
-    let read = *TABLE.reads.get(place).ok_or(Refused)?;
-    Ok((place.saturating_sub(usize::from(members.at)), read))
+    let place = TABLE.place(members, name.text_in(&mut room)?)?;
+    let read = *TABLE.reads.get(place)?;
+    Some((place.saturating_sub(usize::from(members.at)), read))
 }
 
 /// Whether `text`, its escapes resolved, is `known`, a text of the table.
@@ -1116,77 +1149,136 @@ struct Walk<'w, 't, R: ?Sized> {
     rows: &'w mut R,
 }
 
+/// An object the reader is within: what its names are, and which of the table's were read.
+#[derive(Clone, Copy)]
+struct Within {
+    names: Names<Members>,
+    seen: u64,
+}
+
 impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
-    /// The value of a member that `node` reads, next in `lex` and nesting at most `depth` deep.
-    fn read_node(&mut self, node: Read, lex: &mut Lexer<'t>, depth: usize) -> Result<(), Refused> {
-        match node {
-            Read::Over => Ok(lex.skip_value(depth)?),
-            Read::Unset(states_nothing) => {
-                if at_keyword(lex) {
-                    return match lex.keyword()? {
-                        Json5Keyword::Null => Ok(()),
-                        Json5Keyword::True | Json5Keyword::False => Err(Refused),
-                    };
+    /// The document's object, next in `lex`, and every object of the table within it, to the
+    /// `}` of the document's: the one loop that reads a member's name, finds what is done with its
+    /// value and reads it, each member of the table at most once. Without `keys`, a runtime's
+    /// document, a member of the document's own object but `zext` is a session's: stepped over and
+    /// still checked, whatever its name.
+    fn read(&mut self, lex: &mut Lexer<'t>) -> Result<(), Refused> {
+        open_object(lex)?;
+        let top = Within {
+            names: Names::Members(TOP_MEMBERS),
+            seen: 0,
+        };
+        let mut open = [top; OPEN];
+        let mut within = 0usize;
+        loop {
+            let Some(name) = lex.next_member()? else {
+                let Some(outer) = within.checked_sub(1) else {
+                    return Ok(());
+                };
+                within = outer;
+                after_member(lex)?;
+                continue;
+            };
+            let object = open.get_mut(within).ok_or(Refused)?;
+            let (read, id) = match object.names {
+                Names::Ids(form) => (Read::Leaf(Leaf::Value(form)), Some(name)),
+                Names::Members(members) => {
+                    let found = find(members, name);
+                    let or_null = matches!(found, Some((_, Read::Object(_, true))));
+                    if within == 0 && self.keys.is_none() && !or_null {
+                        (Read::Leaf(Leaf::Over), None)
+                    } else {
+                        let (at, read) = found.ok_or(Refused)?;
+                        // `null` for `zext` states nothing and is not counted, as the zenoh-c
+                        // ABI's reader of the same document keeps the last value of a member
+                        // stated twice.
+                        if !or_null || lex.peek() == Some(b'{') {
+                            mark(&mut object.seen, at)?;
+                        }
+                        (read, None)
+                    }
                 }
-                match states_nothing {
-                    Some(text) if lex.at_string() && is_text(lex.string()?, text) => Ok(()),
-                    _ => Err(Refused),
+            };
+            let depth = MEMBER_DEPTH.saturating_sub(within);
+            match read {
+                Read::Object(names, _) if lex.peek() == Some(b'{') => {
+                    lex.bump();
+                    within = within.saturating_add(1);
+                    *open.get_mut(within).ok_or(Refused)? = Within { names, seen: 0 };
+                    continue;
+                }
+                Read::Object(_, or_null) => {
+                    if !or_null || !read_null(lex)? {
+                        return Err(Refused);
+                    }
+                }
+                Read::Unset(text) => read_unset(text, lex)?,
+                Read::Leaf(Leaf::Over) => lex.skip_value(depth)?,
+                Read::Leaf(Leaf::Key {
+                    key,
+                    form,
+                    per_mode,
+                }) => {
+                    let keys = self.keys.as_deref_mut().ok_or(Refused)?;
+                    keys.read_key(key, form, per_mode, lex, depth)?;
+                }
+                Read::Leaf(Leaf::Value(form)) => self.read_one(form, id, lex)?,
+                Read::Leaf(Leaf::Rows(form)) => self.rows.read_rows(form, lex)?,
+                #[cfg(feature = "listen-set")]
+                Read::Leaf(Leaf::ListenEntries) => {
+                    let keys = self.keys.as_deref_mut().ok_or(Refused)?;
+                    keys.read_entries(lex, depth)?;
                 }
             }
-            Read::Object(members) => {
-                let inner = depth.checked_sub(1).ok_or(Refused)?;
-                open_object(lex)?;
-                self.read_members(members, lex, inner)
-            }
-            Read::RowsObject(members) => {
-                if lex.peek() != Some(b'{') {
-                    let unset = !lex.at_string()
-                        && !lex.at_number()
-                        && lex.peek() != Some(b'[')
-                        && lex.keyword()? == Json5Keyword::Null;
-                    return if unset { Ok(()) } else { Err(Refused) };
-                }
-                open_object(lex)?;
-                self.read_members(members, lex, depth.saturating_sub(1))
-            }
-            Read::Key {
-                key,
-                form,
-                per_mode,
-            } => {
-                let keys = self.keys.as_deref_mut().ok_or(Refused)?;
-                keys.read_key(key, form, per_mode, lex, depth)
-            }
-            Read::Rows(form) => self.rows.read_rows(form, lex),
-            #[cfg(feature = "listen-set")]
-            Read::ListenEntries => {
-                let keys = self.keys.as_deref_mut().ok_or(Refused)?;
-                keys.read_entries(lex, depth)
-            }
+            after_member(lex)?;
         }
     }
 
-    /// The members of an object whose `{` was read, each a name of `members` and each once, and
-    /// its `}`: each value nesting at most `depth` deep.
-    fn read_members(
+    /// The word or the whole number next in `lex`, handed to the rows as `form`'s, of the id
+    /// `named` where an object of ids states it.
+    // Out of line, as `find` is.
+    #[inline(never)]
+    fn read_one(
         &mut self,
-        members: Members,
+        form: ValueForm,
+        named: Option<Json5Str<'t>>,
         lex: &mut Lexer<'t>,
-        depth: usize,
     ) -> Result<(), Refused> {
-        let mut seen = 0u64;
-        while let Some(name) = lex.next_member()? {
-            let (at, read) = find(members, name)?;
-            // `null` for `zext` states nothing and is not counted, as the zenoh-c ABI's reader
-            // of the same document keeps the last value of a member stated twice.
-            if !matches!(read, Read::RowsObject(_)) || lex.peek() == Some(b'{') {
-                mark(&mut seen, at)?;
-            }
-            self.read_node(read, lex, depth)?;
-            after_member(lex)?;
-        }
-        Ok(())
+        let (mut id_room, mut word_room) = (KnownRoom::new(), KnownRoom::new());
+        let id = match named {
+            Some(name) => name.text_in(&mut id_room).ok_or(Refused)?,
+            None => "",
+        };
+        let value = if lex.at_string() {
+            OneValue::Word(lex.string()?.text_in(&mut word_room).ok_or(Refused)?)
+        } else {
+            OneValue::Whole(read_whole(lex)?)
+        };
+        self.rows.take(form, id, value)
     }
+}
+
+/// `null`, zenoh's spelling of a value left unset, read: `true`; `false`, with nothing read, for
+/// a value that is no keyword; `Refused` for `true` or `false`, which no value read here is.
+pub(crate) fn read_null(lex: &mut Lexer<'_>) -> Result<bool, Refused> {
+    if !at_keyword(lex) {
+        return Ok(false);
+    }
+    match lex.keyword()? {
+        Json5Keyword::Null => Ok(true),
+        Json5Keyword::True | Json5Keyword::False => Err(Refused),
+    }
+}
+
+/// A value that states nothing, next in `lex`: `null`, or the text of the table `text` names;
+/// any other is refused.
+fn read_unset(text: Option<IdAt>, lex: &mut Lexer<'_>) -> Result<(), Refused> {
+    let unset = read_null(lex)?
+        || match text {
+            Some(text) if lex.at_string() => is_text(lex.string()?, text),
+            _ => false,
+        };
+    unset.then_some(()).ok_or(Refused)
 }
 
 /// The whole document `lex` holds: an object and nothing after it, at most
@@ -1200,25 +1292,7 @@ pub(crate) fn read_document<'t, R: ReadsRows<'t> + ?Sized>(
     rows: &mut R,
 ) -> Result<(), Refused> {
     lex.skip_trivia()?;
-    open_object(lex)?;
-    let mut walk = Walk { keys, rows };
-    if walk.keys.is_some() {
-        walk.read_members(TOP_MEMBERS, lex, MEMBER_DEPTH)?;
-    } else {
-        let mut seen = 0u64;
-        while let Some(name) = lex.next_member()? {
-            match find(TOP_MEMBERS, name) {
-                Ok((at, read @ Read::RowsObject(_))) => {
-                    if lex.peek() == Some(b'{') {
-                        mark(&mut seen, at)?;
-                    }
-                    walk.read_node(read, lex, MEMBER_DEPTH)?;
-                }
-                _ => lex.skip_value(MEMBER_DEPTH)?,
-            }
-            after_member(lex)?;
-        }
-    }
+    Walk { keys, rows }.read(lex)?;
     lex.skip_trivia()?;
     if lex.at_end() {
         Ok(())
@@ -1242,7 +1316,7 @@ fn mark(seen: &mut u64, at: usize) -> Result<(), Refused> {
 }
 
 /// Whether the next value is a keyword: `true`, `false` or `null`.
-fn at_keyword(lex: &Lexer<'_>) -> bool {
+pub(crate) fn at_keyword(lex: &Lexer<'_>) -> bool {
     !lex.at_string() && !lex.at_number() && matches!(lex.peek(), Some(b't' | b'f' | b'n'))
 }
 
@@ -1390,7 +1464,7 @@ mod tests {
                     "{path}/{}",
                     member.name
                 );
-                if let Node::Key { key, .. } = member.node {
+                if let Node::Leaf(Leaf::Key { key, .. }) = member.node {
                     assert!(!keys.contains(&key), "{path}/{}", member.name);
                     keys.push(key);
                 }
@@ -1410,33 +1484,24 @@ mod tests {
                 let path = alloc::format!("{path}/{}", member.name);
                 assert_eq!(TABLE.place(placed, member.name), Some(place), "{path}");
                 match (member.node, TABLE.reads[place]) {
-                    (Node::Object(inner), Read::Object(at))
-                    | (Node::RowsObject(inner), Read::RowsObject(at)) => same(&path, inner, at),
-                    (
-                        Node::Key {
-                            key,
-                            form,
-                            per_mode,
-                        },
-                        Read::Key {
-                            key: placed_key,
-                            form: placed_form,
-                            per_mode: placed_per_mode,
-                        },
-                    ) => assert!(
-                        key == placed_key && form == placed_form && per_mode == placed_per_mode,
-                        "{path}"
-                    ),
+                    (Node::Object(names, or_null), Read::Object(placed_names, placed_or_null)) => {
+                        assert_eq!(or_null, placed_or_null, "{path}");
+                        match (names, placed_names) {
+                            (Names::Members(inner), Names::Members(at)) => same(&path, inner, at),
+                            (Names::Ids(form), Names::Ids(placed_form)) => {
+                                assert_eq!(form, placed_form, "{path}");
+                            }
+                            _ => panic!("{path} holds other names than the source says"),
+                        }
+                    }
                     (Node::Unset(Some(text)), Read::Unset(Some(name))) => {
                         let found = place_of(&TABLE.text, &[name], text.as_bytes());
                         assert_eq!(found, Some(0), "{path}");
                     }
-                    (Node::Rows(form), Read::Rows(placed_form)) => {
-                        assert_eq!(form, placed_form, "{path}");
+                    (Node::Unset(None), Read::Unset(None)) => {}
+                    (Node::Leaf(leaf), Read::Leaf(placed_leaf)) => {
+                        assert_eq!(leaf, placed_leaf, "{path}");
                     }
-                    (Node::Unset(None), Read::Unset(None)) | (Node::Over, Read::Over) => {}
-                    #[cfg(feature = "listen-set")]
-                    (Node::ListenEntries, Read::ListenEntries) => {}
                     _ => panic!("{path} is read otherwise than the source says"),
                 }
             }
@@ -1444,7 +1509,7 @@ mod tests {
         same("", TOP, TOP_MEMBERS);
         assert_eq!(MEMBERS, TABLE.names.len());
         // `listen`, `transport` and `enabled`, among others, are named more than once.
-        const { assert!(TEXT < TEXT_MOST) };
+        const { assert!(TEXT < ROOM.text) };
     }
 
     /// The keys the table writes are pico's own numbers, and none is the limits key, whose value a
@@ -1477,7 +1542,7 @@ mod tests {
         );
         for (path, members) in objects() {
             for member in members {
-                if let Node::Key { key, .. } = member.node {
+                if let Node::Leaf(Leaf::Key { key, .. }) = member.node {
                     assert_ne!(
                         key,
                         crate::config_limits::ZEXT_CONFIG_LIMITS_KEY,
@@ -1489,28 +1554,47 @@ mod tests {
         }
     }
 
-    /// The forms a walk hands its reader of rows, in the document's order, each value stepped over.
+    /// What a walk hands its reader of rows.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Handed {
+        /// A word, of the id of an object of them or of none.
+        Word(ValueForm, alloc::string::String, alloc::string::String),
+        /// A whole number, as a word is.
+        Whole(ValueForm, alloc::string::String, u64),
+        /// A member of a grammar of its own, stepped over.
+        Rows(RowsForm),
+    }
+
+    /// Each value a walk hands its reader of rows, in the document's order.
     #[derive(Default)]
-    struct Forms(Vec<RowsForm>);
+    struct Forms(Vec<Handed>);
 
     impl<'t> ReadsRows<'t> for Forms {
+        fn take(&mut self, form: ValueForm, id: &str, value: OneValue<'_>) -> Result<(), Refused> {
+            self.0.push(match value {
+                OneValue::Word(word) => Handed::Word(form, id.into(), word.into()),
+                OneValue::Whole(whole) => Handed::Whole(form, id.into(), whole),
+            });
+            Ok(())
+        }
+
         fn read_rows(&mut self, form: RowsForm, lex: &mut Lexer<'t>) -> Result<(), Refused> {
-            self.0.push(form);
+            self.0.push(Handed::Rows(form));
             Ok(lex.skip_value(MEMBER_DEPTH)?)
         }
     }
 
-    /// The forms read from `text` walked as a config's document, and the number of keys it
+    /// What is read from `text` walked as a config's document, and the number of keys it
     /// wrote, or `None` for a document the walk refused.
-    fn config_walk(text: &str) -> Option<(Vec<RowsForm>, usize)> {
+    fn config_walk(text: &str) -> Option<(Vec<Handed>, usize)> {
         let mut keys = DocumentKeys::new();
         let mut forms = Forms::default();
         read_document(&mut Lexer::new(text), Some(&mut keys), &mut forms).ok()?;
         Some((forms.0, keys.read().len()))
     }
 
-    /// The forms read from `text` walked as a runtime's document, or `None` for one refused.
-    fn runtime_walk(text: &str) -> Option<Vec<RowsForm>> {
+    /// What is read from `text` walked as a runtime's document, or `None` for one refused.
+    fn runtime_walk(text: &str) -> Option<Vec<Handed>> {
         let mut forms = Forms::default();
         read_document(&mut Lexer::new(text), None, &mut forms).ok()?;
         Some(forms.0)
@@ -1605,20 +1689,31 @@ mod tests {
     /// read by a build without the capability that reads it.
     #[test]
     fn each_zext_member_is_read_by_its_form_or_refused_by_name() {
-        let form = |name: &str| match ZEXT.iter().find(|member| member.name == name) {
-            Some(Member {
-                node: Node::Rows(form),
-                ..
-            }) => Some(*form),
-            None => None,
-            Some(_) => panic!("{name} is a member of zext not read into rows"),
+        let node = |name: &str| {
+            let member = ZEXT.iter().find(|member| member.name == name)?;
+            Some(member.node)
         };
-        assert_eq!(form("version"), Some(RowsForm::Version));
-        assert_eq!(form("transport"), Some(RowsForm::Transport));
-        assert_eq!(form("profile"), Some(RowsForm::Profile));
-        assert_eq!(form("policies"), Some(RowsForm::Policies));
-        assert_eq!(form("limits"), Some(RowsForm::Limits));
-        assert_eq!(form("owned-address"), Some(RowsForm::OwnedAddress));
+        let form = |name: &str| match node(name)? {
+            Node::Leaf(Leaf::Rows(form)) => Some(form),
+            _ => panic!("{name} is a member of zext not read into rows"),
+        };
+        for (name, value) in [
+            ("version", ValueForm::Version),
+            ("transport", ValueForm::Transport),
+            ("profile", ValueForm::Profile),
+            ("owned-address", ValueForm::OwnedAddress),
+        ] {
+            let read = matches!(node(name), Some(Node::Leaf(Leaf::Value(form))) if form == value);
+            assert!(read, "{name}");
+        }
+        for (name, value) in [
+            ("policies", ValueForm::Policies),
+            ("limits", ValueForm::Limits),
+        ] {
+            let read =
+                matches!(node(name), Some(Node::Object(Names::Ids(form), _)) if form == value);
+            assert!(read, "{name}");
+        }
         #[cfg(feature = "key-wire-forms")]
         assert_eq!(form("key-ids"), Some(RowsForm::KeyIds));
         #[cfg(not(feature = "key-wire-forms"))]
@@ -1639,9 +1734,10 @@ mod tests {
         #[cfg(not(feature = "listen-set"))]
         assert_eq!(form("listen-entries"), None);
         assert!(ZEXT.iter().all(|member| match member.node {
-            Node::Rows(_) => true,
+            Node::Object(names, _) => matches!(names, Names::Ids(_)),
+            Node::Leaf(Leaf::Value(_) | Leaf::Rows(_)) => true,
             #[cfg(feature = "listen-set")]
-            Node::ListenEntries => member.name == "listen-entries",
+            Node::Leaf(Leaf::ListenEntries) => member.name == "listen-entries",
             _ => false,
         }));
     }
@@ -1653,18 +1749,20 @@ mod tests {
     /// `zext` it does not know.
     #[test]
     fn a_configs_document_is_walked_once_by_the_table() {
+        let version = Handed::Whole(ValueForm::Version, "".into(), 1);
+        let profile = Handed::Word(ValueForm::Profile, "".into(), "one".into());
         assert_eq!(
             config_walk("{ zext: { version: 1, limits: {} }, mode: \"peer\" }"),
-            Some((vec![RowsForm::Version, RowsForm::Limits], 1))
+            Some((vec![version], 1))
         );
         assert_eq!(config_walk("{ zext: null }"), Some((vec![], 0)));
         assert_eq!(
-            config_walk("{ zext: { profile: 1 }, zext: null }"),
-            Some((vec![RowsForm::Profile], 0))
+            config_walk("{ zext: { profile: 'one' }, zext: null }"),
+            Some((vec![profile.clone()], 0))
         );
         assert_eq!(
-            config_walk("{ zext: null, zext: { profile: 1 } }"),
-            Some((vec![RowsForm::Profile], 0))
+            config_walk("{ zext: null, zext: { profile: 'one' } }"),
+            Some((vec![profile], 0))
         );
         for refused in [
             "{ zext: {}, zext: {} }",
@@ -1684,7 +1782,7 @@ mod tests {
         #[cfg(feature = "gossip")]
         assert_eq!(
             config_walk("{ scouting: { timeout: 10, gossip: {} } }"),
-            Some((vec![RowsForm::Gossip], 1))
+            Some((vec![Handed::Rows(RowsForm::Gossip)], 1))
         );
         #[cfg(not(feature = "gossip"))]
         assert_eq!(
@@ -1699,17 +1797,18 @@ mod tests {
     /// `scouting/gossip` or a key, or that refuses a member of zenoh's it does not read.
     #[test]
     fn a_runtimes_document_is_walked_for_its_zext_member_alone() {
+        let limit = Handed::Whole(ValueForm::Limits, "a".into(), 1);
         assert_eq!(
-            runtime_walk("{ mode: 1, unknown: [], zext: { limits: {} } }"),
-            Some(vec![RowsForm::Limits])
+            runtime_walk("{ mode: 1, unknown: [], zext: { limits: { a: 1 } } }"),
+            Some(vec![limit.clone()])
         );
         assert_eq!(
             runtime_walk("{ scouting: { gossip: { bogus: 1 } }, mode: 1, mode: 2 }"),
             Some(vec![])
         );
         assert_eq!(
-            runtime_walk("{ zext: { limits: {} }, zext: null }"),
-            Some(vec![RowsForm::Limits])
+            runtime_walk("{ zext: { limits: { a: 1 } }, zext: null }"),
+            Some(vec![limit])
         );
         for refused in [
             "{ zext: {}, zext: {} }",
@@ -1728,14 +1827,69 @@ mod tests {
     fn a_refusal_of_the_reader_of_rows_refuses_the_document() {
         struct Refusing;
         impl<'t> ReadsRows<'t> for Refusing {
+            fn take(&mut self, _: ValueForm, _: &str, _: OneValue<'_>) -> Result<(), Refused> {
+                Err(Refused)
+            }
+
             fn read_rows(&mut self, _: RowsForm, _: &mut Lexer<'t>) -> Result<(), Refused> {
                 Err(Refused)
             }
         }
-        let text = "{ zext: { version: 1 } }";
-        let mut keys = DocumentKeys::new();
-        assert!(read_document(&mut Lexer::new(text), Some(&mut keys), &mut Refusing).is_err());
-        assert!(read_document(&mut Lexer::new(text), None, &mut Refusing).is_err());
+        for text in [
+            "{ zext: { version: 1 } }",
+            "{ zext: { limits: { a: 1 } } }",
+            #[cfg(feature = "key-wire-forms")]
+            "{ zext: { 'key-ids': {} } }",
+        ] {
+            let mut keys = DocumentKeys::new();
+            assert!(read_document(&mut Lexer::new(text), Some(&mut keys), &mut Refusing).is_err());
+            assert!(read_document(&mut Lexer::new(text), None, &mut Refusing).is_err());
+        }
+    }
+
+    /// The loop goes on with the object around the one it leaves: its members after an inner
+    /// object are its own, still each once, at every depth of the table; an object of ids hands
+    /// each id with its value, its escapes resolved, and leaves an id stated twice to the reader
+    /// of rows. Turned red by a loop that leaves two objects at one `}`, that forgets which members
+    /// of the outer object it read, or that takes the names of one for those of the other.
+    #[test]
+    fn a_member_after_an_inner_object_is_the_outer_ones() {
+        assert_eq!(
+            config_walk(
+                "{ scouting: { multicast: { enabled: true }, timeout: 10, }, mode: 'peer', }"
+            ),
+            Some((vec![], 3))
+        );
+        assert_eq!(
+            config_walk(
+                r#"{ zext: { policies: { a: "b", "\u0061": 'c' }, limits: { d: 2 }, version: 1 } }"#
+            ),
+            Some((
+                vec![
+                    Handed::Word(ValueForm::Policies, "a".into(), "b".into()),
+                    Handed::Word(ValueForm::Policies, "a".into(), "c".into()),
+                    Handed::Whole(ValueForm::Limits, "d".into(), 2),
+                    Handed::Whole(ValueForm::Version, "".into(), 1),
+                ],
+                0
+            ))
+        );
+        for refused in [
+            "{ scouting: { timeout: 10, multicast: { enabled: true }, timeout: 10 } }",
+            "{ scouting: { multicast: { enabled: true } }, scouting: {} }",
+            "{ scouting: { multicast: { enabled: true }, enabled: true } }",
+            "{ zext: { limits: { a: 1 }, limits: { b: 1 } } }",
+            "{ zext: { limits: { a: 1 }, a: 1 } }",
+            "{ zext: { limits: { a: 1 } }",
+            "{ zext: { limits: { a: 1 } } } }",
+            "{ zext: { limits: { a: 1 } limits: {} } }",
+            "{ zext: { limits: [] } }",
+            "{ zext: { limits: null } }",
+            "{ zext: { policies: { a: true } } }",
+            "{ zext: { version: {} } }",
+        ] {
+            assert_eq!(config_walk(refused), None, "{refused}");
+        }
     }
 
     /// A whole number's text reads with its sign, and a number past an `i64` reads as none.
