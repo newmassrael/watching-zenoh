@@ -1,0 +1,148 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The scenes a release of the C library is recorded from (docs/design/release-profile.md section 4), each run by
+# scripts/host-bench/profile_scene.c against an instrumented build of the library. They are what programs do with
+# it, at sizes and peer counts no measured cell has: scripts/lib/profile_scenes.py --check refuses a scene of a
+# measured size, and one of an operation without a size between one pair of nodes, which is how those are measured.
+#
+# A scene: its name, the operation and the transport (the header of profile_scene.c), the bytes of one payload (0
+# for an operation that carries none), the peers beside the hub, and how many times each does it.
+#
+# The list is in the key of every record, so a change here asks for new records.
+
+[[scene]]
+name = "state-samples"
+operation = "put"
+transport = "tcp"
+size = 24
+peers = 3
+count = 6000
+
+[[scene]]
+name = "sensor-frames"
+operation = "put"
+transport = "tcp"
+size = 420
+peers = 2
+count = 6000
+
+[[scene]]
+name = "camera-tiles"
+operation = "put"
+transport = "tcp"
+size = 6100
+peers = 2
+count = 1200
+
+[[scene]]
+name = "windowed-samples"
+operation = "put-window"
+transport = "tcp"
+size = 40
+peers = 2
+count = 8000
+
+[[scene]]
+name = "described-samples"
+operation = "put-worded"
+transport = "tcp"
+size = 150
+peers = 2
+count = 4000
+
+[[scene]]
+name = "one-to-many"
+operation = "fan-out"
+transport = "tcp"
+size = 90
+peers = 4
+count = 5000
+
+[[scene]]
+name = "command-and-answer"
+operation = "echo"
+transport = "tcp"
+size = 48
+peers = 1
+count = 4000
+
+[[scene]]
+name = "group-samples"
+operation = "put"
+transport = "multicast"
+size = 30
+peers = 2
+count = 5000
+
+[[scene]]
+name = "group-frames"
+operation = "put"
+transport = "multicast"
+size = 700
+peers = 2
+count = 3000
+
+[[scene]]
+name = "group-windows"
+operation = "put-window"
+transport = "multicast"
+size = 56
+peers = 1
+count = 5000
+
+[[scene]]
+name = "group-command-and-answer"
+operation = "echo"
+transport = "multicast"
+size = 36
+peers = 1
+count = 3000
+
+[[scene]]
+name = "parameter-reads"
+operation = "get"
+transport = "tcp"
+size = 100
+peers = 3
+count = 2500
+
+[[scene]]
+name = "table-reads"
+operation = "get"
+transport = "tcp"
+size = 3300
+peers = 2
+count = 800
+
+[[scene]]
+name = "group-reads"
+operation = "get"
+transport = "multicast"
+size = 72
+peers = 2
+count = 800
+
+[[scene]]
+name = "entities-come-and-go"
+operation = "declare"
+transport = "tcp"
+size = 0
+peers = 3
+count = 3000
+
+[[scene]]
+name = "presence"
+operation = "token"
+transport = "tcp"
+size = 0
+peers = 2
+count = 1200
+
+[[scene]]
+name = "sessions-come-and-go"
+operation = "open"
+transport = "tcp"
+size = 0
+peers = 2
+count = 400

@@ -13449,7 +13449,7 @@ mod opening_policy_tests {
     /// declared default rather than zenoh's, or by a table that lost zenoh's own value of one.
     #[test]
     fn a_node_opens_at_zenohs_own_values_not_the_declared_defaults() {
-        const MOVED: [(&str, &str); 24] = [
+        const MOVED: [(&str, &str); 22] = [
             ("tx-expiry-keeps-session", "off"),
             ("multicast-link-requires-iface", "off"),
             ("crossing-links", "tie-by-zid"),
@@ -13466,13 +13466,11 @@ mod opening_policy_tests {
             ("unwritable-reply", "answer-err"),
             ("join-sn-resolution", "default"),
             ("open-initial-sn", "zid-hash"),
-            ("link-lease", "peers"),
             ("droppable", "best-effort-or-drop"),
             ("initial-push-remote", "north-bound-peer"),
             ("retraction-naming", "none"),
             ("entity-key-declaration", "zenoh"),
             ("link-refusal", "close-with-reason"),
-            ("lease-expiry", "after-last-receipt"),
             ("endpoint-pair-rule", "zenoh"),
         ];
         let opened = resolve_policy();

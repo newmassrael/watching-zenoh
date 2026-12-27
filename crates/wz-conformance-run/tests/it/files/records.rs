@@ -20,6 +20,7 @@ use sce_rust_runtime::test::Trace;
 use wz_codegen_build::data_dir;
 use wz_conformance_run::{
     cases, prepare, run, At, Cancel, Clock, Outcome, Over, Pics, Pixit, Record, Verdict,
+    MOST_LOG_OCTETS,
 };
 use wz_conformance_suite::expected;
 use wz_conformance_suite::upper::{pics_of, UpperTesterFile};
@@ -103,7 +104,7 @@ fn answers(tester: &str) -> Pics {
     pics.expect("the library's answers")
 }
 
-fn replayed(tester: &str, case: &str, record: &Record) -> Outcome {
+fn replayed(tester: &str, case: &str, record: &Record, log: &mut Vec<String>) -> Outcome {
     let prepared = prepare(case, &answers(tester), &environment())
         .unwrap_or_else(|why| panic!("{case} on {tester} is not run: {why}"));
     let over = Over::Recorded(record);
@@ -111,7 +112,7 @@ fn replayed(tester: &str, case: &str, record: &Record) -> Outcome {
         &prepared,
         over,
         Arc::new(Still),
-        &mut |_| {},
+        &mut |line| log.push(line.json.to_string()),
         &Cancel::default(),
     )
 }
@@ -122,15 +123,24 @@ fn record_of(tester: &str, case: &str) -> String {
     of.expect("a record of the case").text
 }
 
+/// How many times over a log holds what any run here writes: another implementation, or a run on a
+/// slower host, sends more than these did.
+const TIMES_OVER: usize = 8;
+
 #[test]
 fn each_record_replays_to_the_verdict_of_its_run() {
     for kept in records() {
         let (tester, case) = (&kept.tester, &kept.case);
         let record = Record::parse(&kept.text);
         let record = record.unwrap_or_else(|why| panic!("{tester} {case}: {why}"));
-        match replayed(tester, case, &record) {
+        let mut log = Vec::new();
+        match replayed(tester, case, &record, &mut log) {
             Outcome::Judged { verdict, .. } => {
-                assert_eq!(verdict.name(), kept.expected, "{case} on {tester}");
+                let octets: usize = log.iter().map(String::len).sum();
+                let (verdict, log) = (verdict.name(), log.join("\n"));
+                assert_eq!(verdict, kept.expected, "{case} on {tester}:\n{log}");
+                let holds = octets * TIMES_OVER <= MOST_LOG_OCTETS;
+                assert!(holds, "{case} on {tester} wrote {octets} octets");
             }
             other => panic!("{case} on {tester} has no verdict: {other:?}"),
         }
@@ -159,7 +169,7 @@ fn a_record_less_the_message_judged_no_longer_passes() {
         .inputs
         .remove(close.expect("the implementation's Close"));
     let less = Record::parse(&trace.canonical_text()).expect("a record");
-    let outcome = replayed(tester, case, &less);
+    let outcome = replayed(tester, case, &less, &mut Vec::new());
     let Outcome::Judged { verdict, .. } = outcome else {
         panic!("no verdict: {outcome:?}");
     };
@@ -169,7 +179,7 @@ fn a_record_less_the_message_judged_no_longer_passes() {
 #[test]
 fn a_record_of_another_case_is_refused() {
     let record = Record::parse(&record_of("zenoh-pico", "TP-INIT-1")).expect("a record");
-    let outcome = replayed("zenoh-pico", "TP-INIT-2", &record);
+    let outcome = replayed("zenoh-pico", "TP-INIT-2", &record, &mut Vec::new());
     let Outcome::TestSystem { at, why, .. } = outcome else {
         panic!("a verdict: {outcome:?}");
     };

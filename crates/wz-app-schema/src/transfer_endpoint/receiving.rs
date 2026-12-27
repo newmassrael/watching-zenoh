@@ -683,6 +683,10 @@ impl Endpoint<'_, '_> {
     /// or held while the program judges it. Refused, for its cause, otherwise.
     #[inline(never)]
     fn open(&mut self, heard: &Heard<'_>) -> Result<(), Refusal> {
+        // With no place there is never room, and a busy answer would have its sender ask again.
+        if self.places.is_empty() {
+            return Err(Refusal::Unsupported);
+        }
         let message = &heard.message;
         let total = message.role(Role::Total);
         match total {

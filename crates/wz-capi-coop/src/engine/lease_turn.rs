@@ -127,9 +127,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if config.lease_beside_read.is_none() {
                     return Err(LeaseTurnRefused::InRead);
                 }
-                let tick_ms = config
-                    .keep_alive
-                    .interval_ms(config.lease_ms, config.lease_ms);
+                let tick_ms = config.keep_alive.interval_ms(config.lease_ms);
                 let now_us = core.now_us();
                 let now_ms = core.engine.session_time.ms_at(now_us);
                 lease.judge_at(now_ms);

@@ -65,8 +65,10 @@ default = ["engine-coop", "transport_tcp", "transport_udp"]
 # opens.
 engine-coop = [
     "dep:wz-capi-coop",
-    # A session's put, delete and publisher write the Push.
+    # A session's put, delete and publisher write the Push, and its entities are declared to the
+    # peers.
     "wz-capi-coop/push",
+    "wz-capi-coop/declare",
     "wz-capi-coop/open-plan",
     "wz-capi-coop/runtime-plan",
     "wz-capi-coop/lease-beside-read",

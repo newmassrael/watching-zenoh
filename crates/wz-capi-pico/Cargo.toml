@@ -196,8 +196,10 @@ default = [
 os-zephyr = [
     "dep:wz-capi-coop",
     "dep:wz-runtime-zephyr",
-    # zenoh-pico's put, delete and publisher write the Push.
+    # zenoh-pico's put, delete and publisher write the Push, and its entities are declared to the
+    # peers.
     "wz-capi-coop/push",
+    "wz-capi-coop/declare",
     # zenoh-pico's decoder reads a Request whose body is a Put or a Del.
     "wz-capi-coop/request-put-del",
     "wz-capi-coop/c-library-form",
@@ -218,8 +220,10 @@ os-lwip = [
     "dep:freertos-sys",
     "wz-link-lwip/coop",
     "wz-link-lwip/alloc",
-    # zenoh-pico's put, delete and publisher write the Push.
+    # zenoh-pico's put, delete and publisher write the Push, and its entities are declared to the
+    # peers.
     "wz-capi-coop/push",
+    "wz-capi-coop/declare",
     # zenoh-pico's decoder reads a Request whose body is a Put or a Del.
     "wz-capi-coop/request-put-del",
     "wz-capi-coop/c-library-form",
@@ -255,8 +259,10 @@ os-host = [
     # gives back (`wz-host-sync`'s `spawn_fn`).
     "wz-host-sync/alloc",
     "dep:wz-runtime-posix",
-    # zenoh-pico's put, delete and publisher write the Push.
+    # zenoh-pico's put, delete and publisher write the Push, and its entities are declared to the
+    # peers.
     "wz-capi-coop/push",
+    "wz-capi-coop/declare",
     # zenoh-pico's decoder reads a Request whose body is a Put or a Del.
     "wz-capi-coop/request-put-del",
     "wz-capi-coop/host-sys",
@@ -1893,7 +1899,7 @@ gossip = [
     "wz-router-core/gossip",
 ]
 # `zenoh-session-rules`: the rules of a session that zenoh's transport and session follow and
-# zenoh-pico's does not, each a value of a policy of its own (`link-lease`, `open-initial-sn` and
+# zenoh-pico's does not, each a value of a policy of its own (`open-initial-sn`, `droppable` and
 # the others deploy/wz-config.toml names), which the build's domain then holds beside zenoh-pico's
 # value; the engine runs each under its policy (`wz-capi-coop`'s `zenoh-session-rules`). Off in a
 # build that names nothing and in the zenoh-pico preset, whose sessions hold zenoh-pico's value of

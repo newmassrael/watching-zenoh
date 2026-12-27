@@ -89,15 +89,6 @@ for it.
 '''
 
 [[unasked]]
-requirement = "B-EXT-3"
-text = "An extension is known ... the encoding together."
-because = "unwritten"
-why = '''
-The unknown extensions the cases send are of an id the base does not define: none has the id of
-one it does with another M bit or encoding.
-'''
-
-[[unasked]]
 requirement = "B-EXT-5"
 because = "unwritten"
 why = '''
@@ -163,7 +154,7 @@ why = "No case sends or reads a region name."
 [[unasked]]
 requirement = "B-INIT-8"
 text = "and the session runs at the value the InitAck states."
-beside = ["TP-SN-2"]
+beside = ["TP-SN-2", "TP-SN-10"]
 because = "unwritten"
 why = '''
 It is asked of the sequence numbers: no InitAck a case sends states less for the request ids
@@ -205,15 +196,6 @@ because = "unwritten"
 why = "No configuration has a session of two links."
 
 [[unasked]]
-requirement = "B-CLOSE-5"
-text = "A session whose last link has ended is closed."
-because = "unwritten"
-why = '''
-The case reads that the link ends: none asks what the implementation still does with the
-session.
-'''
-
-[[unasked]]
 requirement = "B-TOAM-1"
 because = "unwritten"
 why = "No case sends or reads a transport OAM."
@@ -226,12 +208,6 @@ why = "No case judges the bit in a Frame it reads, or sets it in one it sends."
 
 [[unasked]]
 requirement = "B-FRAME-2"
-text = "(0 control to 7 background)"
-because = "unwritten"
-why = "The cases of priorities have Frames and Fragments of the priorities 2 and 5 alone."
-
-[[unasked]]
-requirement = "B-FRAME-2"
 text = "its other bits are reserved."
 because = "unwritten"
 why = "No case judges the bits in an extension it reads, or sets them in one it sends."
@@ -239,11 +215,11 @@ why = "No case judges the bits in an extension it reads, or sets them in one it 
 [[unasked]]
 requirement = "B-SN-1"
 text = "2^14 - 1 for 16 bits"
-beside = ["TP-SN-6"]
+beside = ["TP-SN-6", "TP-SN-10"]
 because = "unwritten"
 why = '''
-It is asked of what the implementation takes. What it sends itself is followed to the largest of
-8 bits alone.
+It is asked of what the implementation takes and of the first number it states itself. What it
+sends after that is followed to the largest of 8 bits alone.
 '''
 
 [[unasked]]
@@ -295,12 +271,6 @@ requirement = "B-NET-1"
 text = "OAM 0x1f"
 because = "unwritten"
 why = "No case sends or reads a network OAM."
-
-[[unasked]]
-requirement = "B-NET-2"
-text = "(UTF-8 text)"
-because = "unwritten"
-why = "No key expression of the cases has a character of more than one byte."
 
 [[unasked]]
 requirement = "B-NET-4"
@@ -398,14 +368,6 @@ why = "The one case whose Interest sets it judges no answer by it."
 
 [[unasked]]
 requirement = "B-INT-1"
-text = "bit 6 M"
-because = "unwritten"
-why = '''
-The Interests the cases send have their key expression whole, with no id that is anyone's.
-'''
-
-[[unasked]]
-requirement = "B-INT-1"
 text = "Then the extensions when Z is set ... node id 0x3)."
 because = "unwritten"
 why = "No case sends or judges one of them."
@@ -420,25 +382,6 @@ why = "The lower tester of the cases is a client."
 requirement = "B-NOAM-1"
 because = "unwritten"
 why = "No case sends or reads a network OAM."
-
-[[unasked]]
-requirement = "B-KE-1"
-because = "unwritten"
-why = '''
-Every key expression of the cases is well formed: none asks what the implementation does with
-one that is not.
-'''
-
-[[unasked]]
-requirement = "B-KE-2"
-text = '''
-no two "$*" in a row, no two "**" chunks in a row, no chunk that is "$*" alone (it is written
-"*"), and no "**" chunk followed by a "*" chunk (written "*" then "**")
-'''
-because = "unwritten"
-why = '''
-The key expressions the cases have the implementation write are in canon form as they are given.
-'''
 
 [[unasked]]
 requirement = "B-BODY-1"

@@ -52,20 +52,14 @@
 //! clock: each live peer carries `last_seen_ms`, refreshed on every inbound
 //! message; [`MulticastDispatcher::sweep`] drives `peer.lost` into only the
 //! peers whose hold window has elapsed (a recycled slot is `Free` and
-//! cannot see a stale lease). Under `after-last-receipt` the window is PER
+//! cannot see a stale lease). The window is PER
 //! PEER: each peer is held for the lease ITS OWN JOIN advertised, as zenoh's
 //! transport times each member it adds
 //! (`io/zenoh-transport/src/multicast/transport.rs` @
 //! `tokio::time::interval_at(tokio::time::Instant::now() + join.lease, join.lease);`),
-//! capped by the local [`MulticastConfig::lease_ms`] bound (without the cap
-//! one absurd advertisement would pin a bounded pool slot forever). Under
-//! `once-a-lease` the members are judged together, at the least lease of
-//! the group, by whether each was heard since the judgment before, as
-//! zenoh-pico's lease task judges them
-//! (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
-//! `return !peer->common._received;`). Mirrors
-//! the reassembly Router's deadline split: value = wire advertisement +
-//! local cap, transition = statechart, clock = runtime.
+//! whatever the group's own lease. Mirrors
+//! the reassembly Router's deadline split: value = wire advertisement,
+//! transition = statechart, clock = runtime.
 //!
 //! ## Duty bindings
 //!
@@ -203,12 +197,9 @@ const MAX_SUBS_PER_PEER: usize = 256;
 /// follow-up; callers pass spec values today.
 #[derive(Debug, Clone, Copy)]
 pub struct MulticastConfig {
-    /// The group's own lease in milliseconds. A peer is held for the lease its own JOIN advertised
-    /// ([`JoinBaseline::lease_ms`]), and under `link-lease` = `dialler-adopts` never longer than
-    /// this (`MulticastDispatcher::member_lease_cap`): [`MulticastDispatcher::sweep`] evicts a
-    /// peer whose `last_seen + min(advertised, lease_ms)` has elapsed, the deadline-model
-    /// equivalent of zenoh-pico's group-min sweep cadence (lease.c
-    /// `_z_get_minimum_lease(peers, local_lease)`).
+    /// The group's own lease in milliseconds, which holds none of its peers: each is held for the
+    /// lease its own JOIN advertised ([`JoinBaseline::lease_ms`]), longer or shorter
+    /// ([`MulticastDispatcher::sweep`]).
     pub lease_ms: u64,
     /// `transport/multicast/max_sessions`: how many members the group's table may hold at once,
     /// or `None` when the host states no cap, as zenoh-pico states none. zenoh ignores the Join of
@@ -240,14 +231,6 @@ pub struct MulticastConfig {
     pub known_peer_mismatch: crate::policy_binding::Bound<
         crate::policy::KnownPeerMismatch,
         { <crate::policy::KnownPeerMismatch as crate::policy_binding::PolicyValue>::HELD },
-    >,
-    /// Whether a member is held for at most [`Self::lease_ms`] or for the lease its Join
-    /// advertised (`link-lease`, `MulticastDispatcher::member_lease_cap`): the group's session's
-    /// where the config is a group session's (`Self::of_group`), the build's for one built of
-    /// the lease alone. Held in no byte where the build's domain is one value.
-    pub link_lease: crate::policy_binding::Bound<
-        crate::policy::LinkLease,
-        { <crate::policy::LinkLease as crate::policy_binding::PolicyValue>::HELD },
     >,
     /// What a start marker on a member's fragment past a gap does to the message under way in the
     /// member's own buffers (`fragment-first-after-gap`, `MulticastDispatcher::first_after_gap`):
@@ -286,7 +269,6 @@ impl MulticastConfig {
             scope_members: false,
             chain_rules: crate::ext_admit::ChainRules::BUILD,
             known_peer_mismatch: crate::policy_binding::Bound::build_default(),
-            link_lease: crate::policy_binding::Bound::build_default(),
             first_after_gap: crate::policy_binding::Bound::build_default(),
         }
     }
@@ -355,7 +337,6 @@ impl MulticastConfig {
             known_peer_mismatch: crate::policy_binding::Bound::inside(
                 params.policy.known_peer_mismatch(),
             ),
-            link_lease: crate::policy_binding::Bound::inside(params.policy.link_lease()),
             first_after_gap: crate::policy_binding::Bound::inside(
                 params.policy.fragment_first_after_gap(),
             ),
@@ -433,9 +414,8 @@ pub struct JoinBaseline {
     /// The lease window the announcer advertises, in milliseconds (the
     /// JOIN wire T-flag seconds form is already projected back by the
     /// decoder, R311kr). The Router holds the peer alive for
-    /// `min(this, MulticastConfig::lease_ms)` after each inbound
-    /// message (R311ks; zenoh-pico `entry->_lease = msg->_lease`,
-    /// multicast/rx.c:393/456).
+    /// it after each inbound message (R311ks; zenoh-pico
+    /// `entry->_lease = msg->_lease`, multicast/rx.c:393/456).
     pub lease_ms: u64,
     /// The announcer's node role, from the JOIN's whatami wire field: one the
     /// protocol defines, as the judge refuses a Join of any other
@@ -2412,8 +2392,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// A member was admitted or restated its lease, `lease_ms`, by a JOIN heard at `now_ms`: the
-    /// first lapse comes down to its own where that is earlier, whatever the session's
-    /// `lease-expiry`, so a member is let go its own lease after it was last heard and no later,
+    /// first lapse comes down to its own where that is earlier,
+    /// so a member is let go its own lease after it was last heard and no later,
     /// however long the group's own lease or the wait for the walk due before it. The group's
     /// least lease is at most its from now on, as the next walk of the members may be a lease away.
     // The JOIN's own words and not its row's, read back: each of the two that call it holds them.
@@ -2422,8 +2402,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         {
             self.least_lease_ms = self.least_lease_ms.min(lease_ms);
         }
-        let held_to_ms = lease_ms.min(self.member_lease_cap());
-        let lapse_ms = crate::dues::deadline_after(now_ms, held_to_ms);
+        let lapse_ms = crate::dues::deadline_after(now_ms, lease_ms);
         self.first_lapse_ms = self.first_lapse_ms.min(lapse_ms);
     }
 
@@ -2779,13 +2758,13 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     }
 
     /// Evict every live peer whose hold window
-    /// (`last_seen + min(advertised lease, MulticastConfig::lease_ms)`)
+    /// (`last_seen + advertised lease`)
     /// has wholly elapsed at `now_ms`, counted from the end of the
     /// millisecond `last_seen` names, driving `peer.lost` (`emit_peer_lost`) +
     /// recycle into only those slots (a recycled slot is Free and cannot
     /// fire a stale lease). R311ks — each peer is held per ITS OWN
     /// JOIN-advertised lease (zenoh-pico evicts against `peer->_lease`,
-    /// multicast/lease.c:124), capped by the local config bound. Returns
+    /// multicast/lease.c:124). Returns
     /// the number of peers expired (§3.1 PeerSweep).
     pub fn sweep(&mut self, now_ms: u64) -> usize {
         self.sweep_with(now_ms, |_| {}, |_| {})
@@ -2840,7 +2819,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
     /// (`PeerCommon::lapse_due_ms`), as a link's is. One member a call, so a host that tells each
     /// departure while the table is not held lets each go apart.
     ///
-    /// Each member is judged at its own lapse whatever the session's `lease-expiry`: a group holds
+    /// Each member is judged at its own lapse: a group holds
     /// no judgment of its own, so a member quiet for its lease is let go then, never later than
     /// zenoh-pico's lease task, which judges every member at once each least lease of the group
     /// (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
@@ -2852,7 +2831,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         on_evict: &mut impl FnMut(usize, &mut W::Chains),
     ) -> Option<Option<MulticastPeerLost>> {
         // A session that is not running holds no member for the walk to find.
-        let cap = self.member_lease_cap();
         // It moves on only once a walk has passed every row, so each call of one walk reads the same.
         if now_ms < self.first_lapse_ms {
             return None;
@@ -2861,7 +2839,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             let at = walk.at;
             walk.at = at.wrapping_add(1);
             // A free row holds no member, and so no lease to judge.
-            let Some(due_ms) = slot.rx.lapse_due_ms(cap).filter(|_| slot.stands()) else {
+            let Some(due_ms) = slot.rx.lapse_due_ms().filter(|_| slot.stands()) else {
                 continue;
             };
             if now_ms >= due_ms {
@@ -2880,20 +2858,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         }
         self.first_lapse_ms = walk.first_lapse_ms;
         None
-    }
-
-    /// The most a member is held for once quiet, as the session's `link-lease` says: the
-    /// group's own lease under `dialler-adopts`, as zenoh-pico's lease task wakes at the least of
-    /// its own lease and its members' (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
-    /// `return _z_fut_fn_result_wake_up_after(min_lease);`), and no bound under `peers`, as
-    /// zenoh's timer of a member ticks at the lease its Join advertised
-    /// (`io/zenoh-transport/src/multicast/transport.rs` @
-    /// `tokio::time::interval_at(tokio::time::Instant::now() + join.lease, join.lease);`).
-    fn member_lease_cap(&self) -> u64 {
-        match self.config.link_lease.get() {
-            crate::policy::LinkLease::DiallerAdopts => self.config.lease_ms,
-            crate::policy::LinkLease::Peers => u64::MAX,
-        }
     }
 
     /// What a start marker on a member's fragment past a gap does to the message under way, as
@@ -4751,9 +4715,8 @@ mod tests {
         assert_eq!(d.ingest_join(ZID_C, SRC_C, sn0(), 2), JoinOutcome::Admitted);
     }
 
-    /// Each member is let go a lease after it was last heard, whatever the session's
-    /// `lease-expiry`: A and B, admitted at 1 s with a 5 s lease, and B heard at 3 s, A at 6.001 s
-    /// and B at 8.001 s. The CONTROL is the walk a millisecond before each due, which lets nobody
+    /// Each member is let go a lease after it was last heard: A and B, admitted at 1 s with a 5 s
+    /// lease, and B heard at 3 s, A at 6.001 s and B at 8.001 s. The CONTROL is the walk a millisecond before each due, which lets nobody
     /// go. Turned red by a member let go a lease after a judgment of the group's, or kept by a
     /// receipt before it.
     #[test]
@@ -4838,9 +4801,8 @@ mod tests {
     }
 
     /// A member that joins after the group's walk with a lease shorter than the time to the next
-    /// due brings the due down to its own lapse, and is let go a lease after it was last heard,
-    /// whatever the session's `lease-expiry`: B, held to 3 s and admitted at 5 s beside A, held
-    /// to 9 s, is let go at 8.001 s, and a frame it sends after is read from no member. The
+    /// due brings the due down to its own lapse, and is let go a lease after it was last heard:
+    /// B, held to 3 s and admitted at 5 s beside A, held to 9 s, is let go at 8.001 s, and a frame it sends after is read from no member. The
     /// CONTROL is A, heard at 7 s, which stands. Turned red by an admission that leaves the due
     /// where the walk before it put it (`MulticastDispatcher::hold_lapse`), under which B stood
     /// and its frame was read until a judgment of the group's.
@@ -5351,62 +5313,21 @@ mod tests {
         assert_eq!(d.active_peers(), 0);
     }
 
-    /// R311ks — the local config bound caps the hold window: a peer
-    /// advertising an absurd lease (u64::MAX) cannot pin its bounded
-    /// pool slot past the cap (the deadline-model equivalent of pico's
-    /// group-min sweep cadence).
+    /// A member is held for the lease its Join advertised, past the group's own; one that
+    /// advertised the longest a wire can say is not let go by a sweep. Turned red by a walk that
+    /// bounds a member by the group's lease, or a lapse whose sum wraps.
     #[test]
-    fn sweep_caps_advertised_lease_at_local_bound() {
+    fn a_member_is_held_for_the_lease_its_join_said() {
         let mut d = running_dispatcher::<4>(5_000);
-        d.ingest_join(
-            ZID_A,
-            SRC_A,
-            JoinBaseline {
-                lease_ms: u64::MAX,
-                ..sn0()
-            },
-            0,
-        );
+        let of = |lease_ms| JoinBaseline { lease_ms, ..sn0() };
+        d.ingest_join(ZID_A, SRC_A, of(8_000), 0);
+        d.ingest_join(ZID_B, SRC_B, of(u64::MAX), 0);
         assert_eq!(d.sweep(0), 0, "the admissions' walk");
-        let (held, lost) = (5_000, 5_001);
-        assert_eq!(d.sweep_with(held, |_| {}, |_| {}), 0, "inside the cap");
-        assert_eq!(d.sweep_with(lost, |_| {}, |_| {}), 1, "cap bounds the hold");
-    }
-
-    /// Under `link-lease` = `peers` a member is held for the lease its Join advertised past the
-    /// group's own, and under `dialler-adopts` for the group's. Turned red by a
-    /// `member_lease_cap` that bounds a member by the group's lease under `peers`.
-    #[test]
-    fn a_member_is_held_for_the_lease_its_link_lease_says() {
-        use crate::policy::LinkLease;
-        use crate::policy_binding::Bound;
-        let mut read = 0;
-        for (value, held, lost) in [
-            (LinkLease::Peers, 8_000, 8_001),
-            (LinkLease::DiallerAdopts, 5_000, 5_001),
-        ] {
-            let Ok(link_lease) = Bound::select(value) else {
-                continue;
-            };
-            read += 1;
-            let mut d = running_with::<4>(MulticastConfig {
-                link_lease,
-                ..MulticastConfig::new(5_000)
-            });
-            d.ingest_join(
-                ZID_A,
-                SRC_A,
-                JoinBaseline {
-                    lease_ms: 8_000,
-                    ..sn0()
-                },
-                0,
-            );
-            assert_eq!(d.sweep(0), 0, "{value:?}: the admission's walk");
-            assert_eq!(d.sweep(held), 0, "{value:?}: held at {held}");
-            assert_eq!(d.sweep(lost), 1, "{value:?}: let go at {lost}");
-        }
-        assert!(read > 0, "the build's domain holds a value of link-lease");
+        assert_eq!(d.sweep(8_000), 0, "held for its own lease");
+        assert_eq!(d.sweep(8_001), 1, "and let go once it passed");
+        assert_eq!(d.peer_state(&ZID_A), None);
+        assert_eq!(d.sweep(u64::MAX / 2), 0);
+        assert_eq!(d.peer_state(&ZID_B), Some(MulticastPeerState::Active));
     }
 
     /// R311ks — a re-JOIN re-stores the advertised lease (zenoh-pico
@@ -5445,8 +5366,8 @@ mod tests {
         assert_eq!(d.sweep_with(lost, |_| {}, |_| {}), 1);
     }
 
-    /// The least lease of the members that stand is the one each stated, uncapped by the local
-    /// bound, read by the walk the leases are judged by, and a member that went counts no more
+    /// The least lease of the members that stand is the one each stated, whatever the group's
+    /// own, read by the walk the leases are judged by, and a member that went counts no more
     /// from the next walk on. A member's is read as it is admitted too, the next walk being a lapse
     /// that may be a lease away. CONTROL: none before
     /// a member stood. Turned red by a walk that caps the leases, keeps the greatest, counts a

@@ -419,7 +419,7 @@ fn flush_one(
     }
 }
 
-/// The core responder's verdict on a reply this ABI already ADMITTED.
+/// The core responder's verdict on the KEY of a reply this ABI already ADMITTED.
 ///
 /// `z_query_reply` / `z_query_reply_del` apply [`reply_keyexpr_is_covered`]
 /// before a reply is ever queued, and return the refusal to the C program
@@ -428,10 +428,14 @@ fn flush_one(
 /// reading ([`parameters_has_anyke`] delegates to it), so a refusal here means
 /// the two gates disagree. That is a wz defect with no C caller left to tell,
 /// so a debug build stops on it rather than dropping the reply unseen.
+///
+/// Every other refusal is of a reply its link did not carry, which the C program is not told
+/// either way: zenoh's reply answers `Ok` whatever its send came to (`zenoh/src/api/queryable.rs` @
+/// `self.inner.primitives.send_response(&mut response);`), and zenoh-c's answers what that says.
 fn admitted_at_the_abi(staged: Result<(), wz_session_core::query_sink::ReplyError>) {
-    debug_assert_eq!(
+    debug_assert_ne!(
         staged,
-        Ok(()),
+        Err(wz_session_core::query_sink::ReplyError::KeyExprNotMatch),
         "the core reply gate refused a reply z_query_reply had admitted"
     );
 }

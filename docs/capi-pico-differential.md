@@ -236,6 +236,7 @@ harness checks its own fixtures first, constructors and readers before verbs.
 |---|---|
 | defined (it checks the input, or the input is valid) | the two records are equal, a return code to its exact value |
 | undefined: a NULL it dereferences, an enum it indexes past, junk it reads | the **stronger guarantee** (owner 2026-12-18), the same for every function: wz answers `_Z_ERR_NULL` for a NULL a parameter requires (`crates/wz-capi-pico/src/result.rs:127-129`) and `Z_EINVAL` (-75) for any other input it cannot use (`result.rs:172-175`, rule E2 of `docs/design/zext-conventions.md:331`); an owned out parameter holds the gravestone, so the program's drop is safe; a view is left empty, for the header names it an uninitialized place (`vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `view: An uninitialized memory location where a contiguous view on data will be constructed.`), so what it held before the call says nothing; a plain out parameter is untouched; a function returning a pointer returns NULL, a `bool` false, a size 0; nothing crashes, nothing leaks |
+| a refusal of its own that has written part of a plain out parameter (a fixed-width read of a payload that ends early, `vendor/zenoh-pico/include/zenoh-pico/api/serialization.h` @ `if (z_bytes_reader_read(&deserializer->_reader, (uint8_t *)val, sizeof(uint16_t)) != sizeof(uint16_t)) {`) | the **stronger guarantee** too: wz answers zenoh-pico's code to its exact value and leaves the parameter untouched, for no program can use what the refused call left there |
 | defective, named by a row (4.5) | wz equals the row's expected record |
 
 Which classes are undefined in zenoh-pico is a property of the class and the function's body, so
@@ -248,8 +249,11 @@ being wrong.
 ### 4.4 Cells that cannot be equal
 
 zenoh-pico's platform API (clocks, sleeps, random numbers, tasks, mutexes) answers what the machine
-answers. Its rows name a property instead of equality (a clock does not go back, a sleep of 0
-returns, a mutex locked twice by a non-recursive lock is a refusal on both), and say so.
+answers. What a cell of it records is a property a program leans on instead of the answer (a clock
+stands between two readings of the system's own, a sleep lasts at least what it was asked, a random
+number varies, a fill reaches the bytes it was given and none past them, a block that grew keeps what
+it held, a mutex locked twice by a non-recursive lock is a refusal on both), so two such records are
+held equal like any others. A sleep of the greatest durations ends in no run and is an exemption.
 
 ### 4.5 When zenoh-pico is the defective side
 
@@ -670,6 +674,13 @@ length no object has is refused, where a payload had answered another length. Wh
 zenoh-pico's: it lends a reply's sample or error whichever the reply holds, calls a reply no
 queryable made one answered with an OK, sends a reply on the key of no text to a query that takes
 any, and says an error reply of no byte it copied is not valid.
+
+The 26 functions of the platform came next, each cell a property (4.4), and moved nothing in wz. What
+stays apart is zenoh-pico's: a null clock or time crashes it, a fill of no bytes or of no buffer never
+returns, a clock offset by the greatest numbers of seconds goes back, and a time that does not fit its
+buffer is answered as a text with no end. The values of the options' enums that no scene had played
+followed (`pico_option_values_twice_and_diff.rs`): what is held equal is the Push of a put and its
+Frame, the bytes of a scout, and what a program's own callbacks hear; all of them are.
 
 ## 10. What each part would have caught, and what it still would not
 

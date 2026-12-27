@@ -1011,55 +1011,6 @@ config WZ_POLICY_OPEN_INITIAL_SN_ALLOWS_ZID_HASH
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
-choice WZ_POLICY_LINK_LEASE
-	prompt "link-lease"
-	default WZ_POLICY_LINK_LEASE_DIALLER_ADOPTS
-	depends on WZ_CAP_ZENOH_SESSION_RULES
-	help
-	  The lease a quiet peer is let go for. `peers`, as zenoh does, holds each
-	  unicast link for the lease its peer advertised in its Open and each group member
-	  for the lease its Join advertised, whether longer or shorter than the node's
-	  own. `dialler-adopts`, as zenoh-pico does, holds a link the node dialled for
-	  the smaller of its own lease and the one the OpenAck advertised, a link it
-	  accepted for its own lease whatever the OpenSyn advertised, and a group member
-	  for at most the node's own lease. The keepalives of a session that paces them
-	  by the lease it adopted (zenoh-pico's) are paced by the same lease.
-	  A build without the zenoh-session-rules capability has only dialler-adopts.
-	  Upstream: Ends a unicast link that has been quiet for the lease its peer
-	  advertised in its Open, longer or shorter than its own
-	  (`io/zenoh-transport/src/unicast/establishment/open.rs` @
-	  `other_lease: open_ack.lease,`,
-	  `io/zenoh-transport/src/unicast/establishment/accept.rs` @
-	  `other_lease: open_syn.lease,`), and a group member that has been quiet for
-	  the lease its Join advertised (`io/zenoh-transport/src/multicast/transport.rs`
-	  @
-	  `tokio::time::interval_at(tokio::time::Instant::now() + join.lease, join.lease);`).
-
-config WZ_POLICY_LINK_LEASE_DIALLER_ADOPTS
-	bool "dialler-adopts"
-
-config WZ_POLICY_LINK_LEASE_PEERS
-	bool "peers"
-
-endchoice
-
-config WZ_POLICY_LINK_LEASE_ALLOWS_DIALLER_ADOPTS
-	bool "link-lease allows dialler-adopts" if !WZ_POLICY_LINK_LEASE_DIALLER_ADOPTS
-	default y
-	help
-	  Whether `dialler-adopts` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
-
-config WZ_POLICY_LINK_LEASE_ALLOWS_PEERS
-	bool "link-lease allows peers" if !WZ_POLICY_LINK_LEASE_PEERS
-	default y
-	depends on WZ_CAP_ZENOH_SESSION_RULES
-	help
-	  Whether `peers` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
-
 choice WZ_POLICY_DROPPABLE
 	prompt "droppable"
 	default WZ_POLICY_DROPPABLE_CONGESTION_CONTROL
@@ -4216,7 +4167,11 @@ choice WZ_POLICY_DECLARED_KEY_ANNOUNCE
 	  key, and keeps a publisher's and a querier's key, and one the program only
 	  declared, in the session until a peer declares a subscriber or a queryable whose
 	  key meets it or a key beneath it: every link is told the key then, once, and
-	  each later link as it comes up. Until then a put, a delete, a get and the
+	  each later link as it comes up. Where `write-filter-scope` is `link`, so that a
+	  publisher's puts go to the links whose peer declared a match alone, the key is
+	  told on those links alone, and on each other link as its peer declares one; a
+	  put sent to every link names the key whole while one of them was not told it.
+	  Until then a put, a delete, a get and the
 	  Interest a publisher or a querier asks send the key whole, so it suits a session
 	  most of whose publishers no peer listens to. A peer's declaration is known only
 	  where the peer is asked for it, so a key put on with no publisher declared may
@@ -4688,49 +4643,6 @@ config WZ_POLICY_LINK_ACTIVATION_ALLOWS_AT_FIRST_RUN
 	  Whether `at-first-run` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
-
-choice WZ_POLICY_LEASE_EXPIRY
-	prompt "lease-expiry"
-	default WZ_POLICY_LEASE_EXPIRY_ONCE_A_LEASE
-	help
-	  When a link whose peer has gone quiet is let go for its lease.
-	  `after-last-receipt` is zenoh's: a message received stamps its time, the lease
-	  counts from the later of the establishment and the last message, and ends once
-	  it has passed. `once-a-lease` is zenoh-pico's: the lease is judged a lease after
-	  the judgment before, the establishment standing for the first one before, and a
-	  judgment keeps a peer heard since the one before and lets go of one that was not.
-	  A message received stamps its time under either value. So a peer is let go after
-	  between one and two leases of quiet. Either way the lease is the one the two ends
-	  adopted. A group member is let go a lease after it was last heard under either
-	  value, its lease bounded as `link-lease` says, so no member outlives its own.
-	  The library is built with one value, which no session or document chooses.
-	  Upstream: Ends a link whose peer has sent nothing for the lease since the last
-	  batch it read: a link's reader restarts a tracker on each batch, and the
-	  tracker, woken at its last restart plus the lease, finds no restart since and
-	  expires the link (`io/zenoh-transport/src/unicast/universal/link.rs` @
-	  `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`).
-
-config WZ_POLICY_LEASE_EXPIRY_AFTER_LAST_RECEIPT
-	bool "after-last-receipt"
-
-config WZ_POLICY_LEASE_EXPIRY_ONCE_A_LEASE
-	bool "once-a-lease"
-
-endchoice
-
-config WZ_POLICY_LEASE_EXPIRY_ALLOWS_AFTER_LAST_RECEIPT
-	bool "lease-expiry allows after-last-receipt" if !WZ_POLICY_LEASE_EXPIRY_AFTER_LAST_RECEIPT
-	default y if WZ_POLICY_LEASE_EXPIRY_AFTER_LAST_RECEIPT
-	help
-	  Whether `after-last-receipt` is allowed beside the chosen value. Nothing after the build
-	  selects this policy, so only the chosen value is allowed unless this is set here.
-
-config WZ_POLICY_LEASE_EXPIRY_ALLOWS_ONCE_A_LEASE
-	bool "lease-expiry allows once-a-lease" if !WZ_POLICY_LEASE_EXPIRY_ONCE_A_LEASE
-	default y if WZ_POLICY_LEASE_EXPIRY_ONCE_A_LEASE
-	help
-	  Whether `once-a-lease` is allowed beside the chosen value. Nothing after the build
-	  selects this policy, so only the chosen value is allowed unless this is set here.
 
 choice WZ_POLICY_ENDPOINT_PAIR_RULE
 	prompt "endpoint-pair-rule"

@@ -217,7 +217,7 @@ fn an_open_reads_all_its_peer_declared_behind_its_answer() {
 
 /// An open whose link holds input however much it read of it returns all the same, after the walks a
 /// whole buffer takes. Turned red, as an open that never returns, by a read of the held input with no
-/// bound (`Session::reads_held`).
+/// bound (`walks` in `Session::read_until_open`).
 #[test]
 fn an_open_returns_from_a_peer_that_keeps_sending() {
     let sim = Sim::new(SEEDED);
