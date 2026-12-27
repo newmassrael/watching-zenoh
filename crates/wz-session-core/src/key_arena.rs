@@ -170,7 +170,7 @@ struct FarArea {
     /// Whether its state is laid there.
     laid: Cell<bool>,
     /// How much of it is committed.
-    #[cfg(feature = "commit-rows")]
+    #[cfg(wz_keys_late)]
     late: Cell<wz_heap::late_commit::LateRows>,
 }
 
@@ -182,7 +182,7 @@ impl FarArea {
             // At most `MAX_KEY_ARENA_BYTES`, a `u32`.
             bytes: Cell::new(bytes.saturating_sub(NEAR_KEY_BYTES) as u32),
             laid: Cell::new(false),
-            #[cfg(feature = "commit-rows")]
+            #[cfg(wz_keys_late)]
             late: Cell::new(wz_heap::late_commit::LateRows::WHOLE),
         })
     }
@@ -678,7 +678,7 @@ impl KeySpace {
     /// The arena's blocks lie there in the walk's block, after every column walked before them, no
     /// key having been made; and no column of the block grows but under the lock that guards the
     /// arena.
-    #[cfg(feature = "commit-rows")]
+    #[cfg(wz_keys_late)]
     pub unsafe fn leave_far(&self, walk: &mut wz_heap::late_commit::OpenCommit, at: usize) -> bool {
         let store = self.store();
         let Some(far) = store.far.first() else {

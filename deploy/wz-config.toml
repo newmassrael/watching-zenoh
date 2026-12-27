@@ -4832,7 +4832,9 @@ block for each row: a declaration of the session whose key finds no room is
 refused with an out-of-memory error, as one that finds its table full is; one a
 peer sends is dropped and counted. A key given back is taken again. An open
 reserves the arena's addresses and writes none of it: a page is taken as keys
-first reach it. It must be at least 1.
+first reach it. On Windows, which charges memory as it is committed, the bytes
+past the first 11,984 are committed only then, and a key whose page the system
+refuses is refused as one that finds no room. It must be at least 1.
 '''
 
 [limit.pico]

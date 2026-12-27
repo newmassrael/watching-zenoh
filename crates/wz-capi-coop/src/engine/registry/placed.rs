@@ -22,7 +22,7 @@ use wz_capi_port::EngineCallbacks;
 
 #[cfg(wz_rows_late)]
 use wz_heap::late_commit::{LateRef, OpenCommit};
-#[cfg(wz_rows_late)]
+#[cfg(feature = "commit-rows")]
 use wz_session_core::bounded::{commit_laid_out, late_room};
 use wz_session_core::bounded::{
     laid_out_bytes, write_laid_out, LaidLine, LaidLines, LayoutRefused, RegionLines, ZeroEmpty,
@@ -237,14 +237,14 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> RegistryRe
 
     /// The most rows of a table of the half that waits for its pages (`commit-rows`): an open that
     /// guarantees so many leaves none of them waiting.
-    #[cfg(wz_rows_late)]
+    #[cfg(feature = "commit-rows")]
     pub(in crate::engine) const LATE_ROOM: usize = late_room(Self::APP_LAID);
 
     /// Commit the rows the open lent the half of the placed registry region at `at`
-    /// ([`Self::open`]): of each table its first `kept`, and what lies beside the tables' rows and
-    /// past them in the block's `bytes`, the rest of each a chunk at a time as the table first adds
-    /// a row there, and the far blocks of `keys` as a key first lies there. `false` when the memory
-    /// has no page to give, and then the open is refused.
+    /// ([`Self::open`]): of each table every row, or with `commit-rows` its first `kept`, and what
+    /// lies beside the tables' rows and past them in the block's `bytes`, the rest of each a chunk at
+    /// a time as the table first adds a row there, and the far blocks of `keys` as a key first lies
+    /// there. `false` when the memory has no page to give, and then the open is refused.
     ///
     /// # Safety
     /// `at` points at a `RegistryRegion` [`Self::open`] lent the rows [`AfterArena::rows_in`] finds
@@ -258,23 +258,28 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> RegistryRe
         (block, account): (NonNull<u8>, LateRef),
         (span, bytes): (NonNull<u8>, usize),
         keys: KeySpace,
-        kept: usize,
+        #[cfg(feature = "commit-rows")] kept: usize,
     ) -> bool {
         let into = |at: NonNull<u8>| (at.as_ptr() as usize).wrapping_sub(block.as_ptr() as usize);
         // SAFETY: the caller's contract: a field of a region at a pointer that is not null, lent
         // its rows by these very writes, and the block is the account's. The walk starts where the
         // block is committed to, so the bytes left before the rows are committed too.
         unsafe {
-            let half = addr_of_mut!((*at.as_ptr()).app).cast::<u8>();
             let mut walk = OpenCommit::new(block, into(span), account);
             let rows = into(AfterArena::<Abi>::rows_in(span));
-            commit_laid_out(
-                NonNull::new_unchecked(half),
+            #[cfg(feature = "commit-rows")]
+            if !commit_laid_out(
+                NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).app).cast::<u8>()),
                 Self::APP_LAID,
                 rows,
                 kept,
                 &mut walk,
-            ) && keys.leave_far(&mut walk, rows.wrapping_add(app_row_bytes::<Abi>()))
+            ) {
+                return false;
+            }
+            #[cfg(not(feature = "commit-rows"))]
+            let _ = at;
+            keys.leave_far(&mut walk, rows.wrapping_add(app_row_bytes::<Abi>()))
                 && walk.finish(bytes)
         }
     }
@@ -506,6 +511,7 @@ mod tests {
                     (base, LateRef::new(NonNull::from(&account))),
                     (span, off + past),
                     keys,
+                    #[cfg(feature = "commit-rows")]
                     1,
                 );
                 (rows.as_ptr() as usize - span.as_ptr() as usize, whole)
