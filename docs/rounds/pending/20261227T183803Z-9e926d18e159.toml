@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A commit that writes main's older text back is now refused unless it names the landing it takes back. On 2026-12-27 a lane laid its work on a newer main with `git reset --soft origin/main`: the reset moves the parent and leaves the files, so the commit held the lane's work and the reverse of two landings made since its old base. No merge is made, so nothing conflicts, and what it takes back built before, so no gate said so. The rule: a commit whose parent is main's is compared with the older commits of main; where every path main moved since one of them is nearer to that older text, and at least three quarters of the lines main moved there are undone, the commit is refused, and the refusal names the paths and the landings. A commit that means it says `Supersedes: <Change-Id>` of each commit it takes back. It is asked twice: by the commit-msg hook, which also reads the old base from the reflog of HEAD and so needs no guess after a reset, and before a landing, of each commit of the item (gate `stale` of land_preflight.py). The hook is commit-msg and not pre-commit because the message is what may say the revert is meant. Measured with a prototype of the same rule over the last 500 landings: 299 commits had a parent on main and none was refused; of 107 landed items whose paths main had moved, laid again from their old files on the main they met, 103 were found; the commit that made the case was found. An item takes 0.3 s at the median and 2.2 s at most. Not covered: the second commit of a branch, whose parent is not main's, unless the reflog knows the reset; a stale base of which less than three quarters is undone; a clone with no reflog of the move.
+'''
+changes = '''
+- scripts/lib/stale_base_gate.py: new, the rule, its two callers' forms and its selftest.
+- .githooks/commit-msg: rule 7 asks it of the commit being made; the landing integrator's clone is not asked.
+- scripts/lib/land_preflight.py: gate `stale` asks it of each commit of an item.
+- COMMIT_FORMAT.md: section 3a says how a commit that takes a landing back says so.
+- scripts/lib/git_tree.py, scripts/lib/tool_budgets.toml, scripts/run-ci.sh, docs/deterministic-tests/python-system-layer.tsv: the hook's tree write, the tool's budgets, its selftest's leg and its layer row.
+'''
+verification = '''
+- selftests of the modules the branch changed: stale_base_gate (23 cases), git_tree, land_preflight: pass; shellcheck of .githooks/commit-msg: pass.
+- the static gates of scripts/lib and the four of tools/wz-verify a lane runs itself: exit 0. The landing's own checks (land_preflight.py --tip): exit 0.
+- the figures of 500 landings and of the 107 laid again are of a prototype of the same rule, not of the module.
+- not run: `stale_base_gate.py --range` by hand on the commit that made the case; the lanes after the landing.
+'''
+carry = '''
+- None.
+'''
