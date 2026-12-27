@@ -20,8 +20,8 @@
   <sce:import kind="test-case" src="cases/tp_init_8.scxml" as="TpInit8"/>
   <sce:import kind="test-case" src="cases/tp_init_9.scxml" as="TpInit9"/>
   <sce:import kind="test-case" src="cases/tp_init_10.scxml" as="TpInit10"/>
-  <sce:import kind="test-case" src="cases/tp_init_11.scxml" as="TpInit11"/>
-  <sce:import kind="test-case" src="cases/tp_init_12.scxml" as="TpInit12"/>
+  <sce:import kind="test-case" src="cases/tp_init_13.scxml" as="TpInit13"/>
+  <sce:import kind="test-case" src="cases/tp_init_14.scxml" as="TpInit14"/>
   <sce:import kind="test-case" src="cases/tp_open_1.scxml" as="TpOpen1"/>
   <sce:import kind="test-case" src="cases/tp_open_2.scxml" as="TpOpen2"/>
   <sce:import kind="test-case" src="cases/tp_open_3.scxml" as="TpOpen3"/>
@@ -211,8 +211,8 @@
   <sce:execute test-case="TpInit8" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link, t-qos)"/>
   <sce:execute test-case="TpInit9" guard="60s" requires="all(t-unicast, t-acceptor, t-stream-link)"/>
   <sce:execute test-case="TpInit10" guard="60s" requires="all(t-unicast, t-acceptor, t-stream-link)"/>
-  <sce:execute test-case="TpInit11" guard="60s" requires="all(t-role-router, t-unicast, t-acceptor, t-stream-link)"/>
-  <sce:execute test-case="TpInit12" guard="60s" requires="all(t-unicast, t-acceptor, t-stream-link)"/>
+  <sce:execute test-case="TpInit13" guard="60s" requires="all(t-role-router, t-unicast, t-acceptor, t-stream-link)"/>
+  <sce:execute test-case="TpInit14" guard="60s" requires="all(t-unicast, t-acceptor, t-stream-link)"/>
   <sce:execute test-case="TpOpen1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpOpen2" guard="60s" requires="all(t-unicast, t-acceptor, t-stream-link)"/>
   <sce:execute test-case="TpOpen3" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>

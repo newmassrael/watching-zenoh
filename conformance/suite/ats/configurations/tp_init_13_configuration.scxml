@@ -4,13 +4,13 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  CF-ROUTER-ONE for TP-INIT-11: one lower tester component, the main one, which holds the
+  CF-ROUTER-ONE for TP-INIT-13: one lower tester component, the main one, which holds the
   test management protocol's end and the test link's.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
-       version="1.0" sce:kind="test-configuration" name="tp_init_11_configuration">
-  <sce:import kind="test-component" src="../components/tp_init_11_lt.scxml" as="Lt"/>
+       version="1.0" sce:kind="test-configuration" name="tp_init_13_configuration">
+  <sce:import kind="test-component" src="../components/tp_init_13_lt.scxml" as="Lt"/>
   <sce:import kind="test-port-type" src="../ports/tmp_port.scxml" as="TmpPort"/>
   <sce:import kind="test-port-type" src="../ports/wire_port.scxml" as="WirePort"/>
   <sce:mtc type="Lt"/>

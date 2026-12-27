@@ -141,7 +141,7 @@ when = "The LT sends an InitSyn of the version 0x09."
 then = "The first message the LT reads is an InitAck, or a Close."
 
 [[purpose]]
-id = "TP-INIT-11"
+id = "TP-INIT-13"
 asks = [
     { of = "B-ENC-5", words = ["The role field of an Init", "is two bits: 0b00 router"] },
 ]
@@ -152,7 +152,7 @@ when = "The LT sends an InitSyn of a client."
 then = "The role field of the InitAck is 0b00."
 
 [[purpose]]
-id = "TP-INIT-12"
+id = "TP-INIT-14"
 asks = [
     { of = "B-ENC-5", words = ["The role field of an Init", "is two bits", "0b01 peer"] },
 ]
