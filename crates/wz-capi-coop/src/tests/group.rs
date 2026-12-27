@@ -5382,7 +5382,7 @@ mod alive_now {
     use std::sync::Arc;
 
     use wz_capi_port::group::GroupDeclarations;
-    use wz_capi_port::{ListenerAsk, SessionDrive, WireKey};
+    use wz_capi_port::{ListenerAsk, PeerLists, SessionDrive, WireKey};
 
     use super::super::group_stack::WorldMember;
     use super::super::snapshot::{ask, keys};
