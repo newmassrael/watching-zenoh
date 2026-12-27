@@ -7530,6 +7530,26 @@
         "The debts of the open that declares, its deepest stack and the instructions a running declaration gained, are the next item's.",
         "The instructions of an open whose key set is closed are to be read by the measuring session."
       ]
+    },
+    "Round 8140": {
+      "decision_summary": "A word of a time base reads its clock for a linked wait only",
+      "changes_bullets": [
+        "A word told with no wait linked calls no clock",
+        "It wakes one waker at a time, by its place in the list of watches",
+        "The batch of wakers and the words that numbered it are gone"
+      ],
+      "verification_bullets": [
+        "8 interleavings under the model checker, read two commits before",
+        "The time base's own tests with threads and without them",
+        "Clippy of the crate in the model form and without its defaults"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The step is not measured; its cells are read after the landing",
+        "By estimate a declaration tells its word in 6 lines fewer"
+      ]
     }
   },
   "inventory_entries": {
