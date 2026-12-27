@@ -106,8 +106,10 @@ file, and `--added` refuses a range that raises the count: what such a test hold
 
 ## The ratchet
 
-`NOT_COMPARED`, a row table: `"<function>" = "not compared"`, one row a function wz exports that no
-cell row names. A function of the inventory is compared whole (a row for every cell) or listed;
+`NOT_COMPARED`, a directory of row tables, `"<function>" = "not compared"`, one row a function wz
+exports that no cell row names. A file is a group of functions one change compares, so two changes
+that compare two groups touch no file in common: a name is in one file, and a file whose last row
+goes goes with it (one with no row is refused). A function of the inventory is compared whole (a row for every cell) or listed;
 one that is neither is red. A listed function that has rows, that the inventory no longer has or
 that wz does not export is red too, so the number the list states is the number measured.
 
@@ -157,18 +159,20 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import row_table  # noqa: E402  the form of the three tables
+import row_table  # noqa: E402  the form of the tables
 from decl_toml import read_decl_toml  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 #: What `--check` reads of the tree (changed_gate_selftests.py): a row's evidence and a test's cell are
 #: each held to the other, so a change of either is judged before it lands.
-ARM_READS = {"--check": ("crates/**/*.rs", "crates/wz-zenoh/DEFAULT_CONFIG.json5", "deploy/capi-pico-differential/*",
+ARM_READS = {"--check": ("crates/**/*.rs", "crates/wz-zenoh/DEFAULT_CONFIG.json5", "deploy/capi-pico-differential/**",
                          "deploy/wz-config.toml", "vendor/zenoh-pico")}
 REFERENCE = "deploy/capi-pico-differential/reference.json"
 FAMILIES = "deploy/capi-pico-differential/families.toml"
 CELLS = "deploy/capi-pico-differential/cells.toml"
-NOT_COMPARED = "deploy/capi-pico-differential/not-compared.toml"
+NOT_COMPARED = "deploy/capi-pico-differential/not-compared"
+#: The one file the list was, which the base of a range may still hold and the tree may not.
+NOT_COMPARED_BEFORE = NOT_COMPARED + ".toml"
 PICO_ROOT = "vendor/zenoh-pico/"
 #: The gitlink the reference is drawn at.
 PICO_PIN = PICO_ROOT.rstrip("/")
@@ -669,6 +673,22 @@ def table_rows(text: str, path: str) -> dict[str, str]:
         raise ValueError(f"{path}: {err}") from err
 
 
+def listed_rows(texts: dict[str, str]) -> dict[str, str]:
+    """The rows of the list's files, their texts by path; ValueError for a file with no row and for a
+    name two files hold."""
+    rows: dict[str, str] = {}
+    held: dict[str, str] = {}
+    for path, text in sorted(texts.items()):
+        group = table_rows(text, path)
+        if not group:
+            raise ValueError(f"{path}: a group with no function left: take the file out")
+        for fn, value in group.items():
+            if fn in held:
+                raise ValueError(f"{path}: {fn} is listed in {held[fn]} too")
+            held[fn], rows[fn] = path, value
+    return rows
+
+
 def tree_pin(root: pathlib.Path) -> str | None:
     """The commit the index's gitlink of zenoh-pico names, or None where it holds no gitlink there."""
     entry = _git(root, "ls-files", "-s", "--", PICO_PIN).decode("utf-8").split()
@@ -679,8 +699,11 @@ def load(root: pathlib.Path, pin_of: Callable[[pathlib.Path], str | None] | None
     """The tree's inputs, and the findings of reading them: a reference that is not drawn, not in
     the form `--draw` writes, or drawn at another pin than the one `pin_of` reads of the tree
     (`tree_pin`; None leaves the pin unjudged, as the selftest, which runs no git, does)."""
-    tables = [table_rows((root / path).read_text(encoding="utf-8"), path)
-              for path in (FAMILIES, CELLS, NOT_COMPARED)]
+    if (root / NOT_COMPARED_BEFORE).exists():
+        raise ValueError(f"{NOT_COMPARED_BEFORE}: the list is the files of {NOT_COMPARED}/: move its rows there")
+    tables = [table_rows((root / path).read_text(encoding="utf-8"), path) for path in (FAMILIES, CELLS)]
+    tables.append(listed_rows({f"{NOT_COMPARED}/{at.name}": at.read_text(encoding="utf-8")
+                               for at in (root / NOT_COMPARED).glob("*")}))
     path = root / REFERENCE
     if not path.is_file():
         return Inputs({}, *tables), [f"{REFERENCE}: no reference is drawn, so there is no inventory: draw it from a "
@@ -792,12 +815,14 @@ def _blobs(root: pathlib.Path, rev: str, paths: list[str]) -> dict[str, bytes]:
 
 
 def at_commit(root: pathlib.Path, rev: str) -> tuple[dict[str, str] | None, set[str] | None, dict[str, str]]:
-    """At the commit `rev`: the rows of the list (None where it has none), the functions and values of
-    its drawn reference (None where it has none) and its cell rows."""
-    present = set(_git(root, "ls-tree", "--name-only", rev, "--", NOT_COMPARED, REFERENCE, CELLS)
+    """At the commit `rev`: the rows of the list (None where it has neither list nor cell, as before
+    both were born), the functions and values of its drawn reference (None where it has none) and its
+    cell rows."""
+    present = set(_git(root, "ls-tree", "-r", "--name-only", rev, "--", NOT_COMPARED, NOT_COMPARED_BEFORE, REFERENCE, CELLS)
                   .decode("utf-8").splitlines())
     blobs = _blobs(root, rev, sorted(present))
-    rows = table_rows(blobs[NOT_COMPARED].decode("utf-8"), f"{rev[:12]}:{NOT_COMPARED}") if NOT_COMPARED in present else None
+    groups = {f"{rev[:12]}:{path}": blobs[path].decode("utf-8") for path in present - {REFERENCE, CELLS}}
+    rows = listed_rows(groups) if groups or CELLS in present else None
     drawn = None
     if REFERENCE in present:
         doc = json.loads(blobs[REFERENCE])
@@ -2836,6 +2861,21 @@ def selftest() -> int:
             or held_refusals(decl, set(), frozenset())):
         failures.append("a switch a policy holds is refused off only where the package carries its capability")
 
+    # The list's files.
+    group = '# A group.\n\n"{}" = "not compared"\n'.format
+    if listed_rows({"n/a.toml": group("z_a"), "n/b.toml": group("z_b")}) != dict.fromkeys(("z_a", "z_b"), NOT_COMPARED_VALUE):
+        failures.append("the rows of the list's files are not the rows of the list")
+    for what, texts, needle in (
+        ("a name two files hold", {"n/a.toml": group("z_a"), "n/b.toml": group("z_a")}, "n/b.toml: z_a is listed in n/a.toml too"),
+        ("a file with no row left", {"n/a.toml": group("z_a"), "n/b.toml": "# A group.\n\n"}, "n/b.toml: a group with no function left"),
+    ):
+        try:
+            got = str(listed_rows(texts))
+        except ValueError as err:
+            got = str(err)
+        if needle not in got:
+            failures.append(f"the list's files, {what}: expected {needle!r}, got {got!r}")
+
     # The cause of a line the list gains (--added).
     listed = {"z_old": NOT_COMPARED_VALUE}
     grown = {**listed, "z_new": NOT_COMPARED_VALUE}
@@ -2990,15 +3030,23 @@ def _range_selftest(same: str, stronger: str) -> list[str]:
             commit({CELLS: row(stronger)})
             commit({record: 'change = "meaning"\n'})
             commit({record: None, REGISTER: "revision = 2\n"})
-            for what, range_, want in (
-                ("an answer that parts", "HEAD~3..HEAD~2", 1),
-                ("one a record says", "HEAD~3..HEAD~1", 0),
-                ("one the register says", "HEAD~3..HEAD", 0),
+            one = '# A group.\n\n"z_a" = "not compared"\n'
+            commit({NOT_COMPARED_BEFORE: one + '"z_b" = "not compared"\n'})
+            commit({NOT_COMPARED_BEFORE: None, f"{NOT_COMPARED}/a.toml": one, f"{NOT_COMPARED}/b.toml": one.replace("z_a", "z_b")})
+            commit({f"{NOT_COMPARED}/a.toml": None, f"{NOT_COMPARED}/b.toml": None})
+            commit({f"{NOT_COMPARED}/a.toml": one})
+            for what, range_, want, needle in (
+                ("an answer that parts", "HEAD~7..HEAD~6", 1, "z_put 0 call: `compared` at the base"),
+                ("one a record says", "HEAD~7..HEAD~5", 0, ""),
+                ("one the register says", "HEAD~7..HEAD~4", 0, ""),
+                ("the list parted into files", "HEAD~3..HEAD~2", 0, "adds 0 line(s)"),
+                ("the last of its files taken out", "HEAD~2..HEAD~1", 0, "adds 0 line(s)"),
+                ("a line where the base's list is empty", "HEAD~1..HEAD", 1, "z_a: a line the range adds"),
             ):
                 said = io.StringIO()
                 with contextlib.redirect_stdout(said):
                     got = run_added(root, range_)
-                if got != want or (want == 1) != ("z_put 0 call: `compared` at the base" in said.getvalue()):
+                if got != want or needle not in said.getvalue():
                     failures.append(f"--added over a range, {what}: ended {got}, expected {want}: {said.getvalue()!r}")
     finally:
         os.environ.update(saved)

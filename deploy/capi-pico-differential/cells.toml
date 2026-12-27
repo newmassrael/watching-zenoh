@@ -2,7 +2,7 @@
 # the parameter counted from 1 (0 for the one cell "call" of a function of no parameter), the
 # classes those of the parameter's family in families.toml. The verdicts and their forms are
 # those of scripts/lib/capi_pico_differential.py (docs/capi-pico-differential.md, section 5): a
-# function has a row for every cell or none, and with none it is listed in not-compared.toml. A
+# function has a row for every cell or none, and with none it is listed in not-compared/. A
 # function wz does not export has the one cell "<function> 0 missing", which only an exemption judges.
 # A value of an option's enum has the one cell "<value> 0 scene", and a function may have scenes beside
 # its cells, "<function> 0 scene-<name>".

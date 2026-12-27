@@ -8,7 +8,7 @@
 //! `--compare`), which read the inventory, the families and the cell rows, so the cells run here
 //! are the cells its check counts. This file compiles the program once, links it twice, runs both
 //! and hands the two records to the judgement. A cell whose row says compared, stronger or
-//! pico-defect is held to that row; a cell of a function still in not-compared.toml is told with
+//! pico-defect is held to that row; a cell of a function still in not-compared/ is told with
 //! both records and judges nothing, which is what its rows are written from.
 //!
 //! A cell whose row says pico-defect has zenoh-pico's place and the promise it breaks in the row
@@ -66,7 +66,7 @@ use wz_integration_tests::common::{
     zenoh_pico_shared_library, PicoHeaderArm,
 };
 
-/// The functions whose cells run here. One leaves not-compared.toml when every cell of it has a
+/// The functions whose cells run here. One leaves not-compared/ when every cell of it has a
 /// row in cells.toml that names this file's test.
 const FUNCTIONS: [&str; 271] = [
     "z_keyexpr_is_canon",
@@ -820,7 +820,7 @@ fn differential(args: &[&OsStr]) -> Output {
     // What the program and the judgement read of the tree, besides the module itself.
     wz_codegen_build::data("deploy/capi-pico-differential/families.toml");
     wz_codegen_build::data("deploy/capi-pico-differential/cells.toml");
-    wz_codegen_build::data("deploy/capi-pico-differential/not-compared.toml");
+    wz_codegen_build::data_dir("deploy/capi-pico-differential/not-compared");
     wz_codegen_build::data_dir("docs/abi/capi-pico");
     Command::new("python3")
         .arg("-I")
