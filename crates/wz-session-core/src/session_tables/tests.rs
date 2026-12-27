@@ -1550,6 +1550,24 @@ fn a_key_of_the_dictionary_is_declared_under_its_id_and_no_other_is() {
     assert_eq!(none.map(|declared| declared.id), Ok(1), "CONTROL");
 }
 
+/// The id the session's mint names `key` by under `usable`, which stands where the session's own rule
+/// does (`SessionTables::mint_expr`).
+fn mint_under<P: Storage>(
+    tables: &mut SessionTables<Calls, P>,
+    key: &str,
+    usable: impl KeyIdRule,
+) -> Option<ExprId> {
+    let (lend, keyexprs) = (tables.keyexprs_lend(), &tables.keyexprs);
+    let minted = mint_by(
+        key,
+        usable,
+        &mut tables.next_expr,
+        &mut tables.exprs_reused,
+        |id| keyexpr_row_by_id(keyexprs.lend_ref(lend), id).is_some(),
+    );
+    minted.map(|minted| minted.id)
+}
+
 /// A rule that refuses the ids up to `held` and those from `end` on, and counts how often it is
 /// asked.
 struct HeldIds<'a> {
@@ -1569,29 +1587,30 @@ impl KeyIdRule for HeldIds<'_> {
 /// up to the last sends the count round as the last id does: from there on the rows are searched,
 /// so an id still declared is not minted twice. Turned red by a mint that asks for each id, or one
 /// that searches no row where the rule and not the count passed the last id
-/// (`SessionTables::mint_by`).
+/// (`mint_by`).
 #[test]
 fn ids_refused_in_a_row_are_passed_at_once_and_past_the_last_the_rows_are_searched() {
     let asked = core::cell::Cell::new(0);
-    let mut tables = of_build::<Calls>();
-    let minted = |tables: &SessionTables<Calls, _>| {
+    let minted = |tables: &mut SessionTables<Calls, _>| {
         asked.set(0);
         let rule = HeldIds {
             held: 24,
             end: 60_000,
             asked: &asked,
         };
-        let (minted, next, reused) = tables.mint_by("minted", rule);
-        (asked.get(), minted.map(|minted| minted.id), next, reused)
+        let id = mint_under(tables, "minted", rule);
+        (asked.get(), id, tables.next_expr, tables.exprs_reused)
     };
-    assert_eq!(minted(&tables), (1, Some(25), 26, false));
+    let first = minted(&mut of_build::<Calls>());
+    assert_eq!(first, (1, Some(25), 26, false));
+    let mut tables = of_build::<Calls>();
     tables.expr_ids_from(25);
     for (key, id) in [("a", 25), ("b", 26)] {
         assert_eq!(tables.declare_keyexpr(key).map(|made| made.id), Ok(id));
     }
     tables.expr_ids_from(60_000);
     // None is left from the count on, then 25 and 26 are declared.
-    assert_eq!(minted(&tables), (4, Some(27), 28, true));
+    assert_eq!(minted(&mut tables), (4, Some(27), 28, true));
 }
 
 #[test]
@@ -7462,7 +7481,7 @@ fn a_declaration_apart_takes_an_id_of_its_own_and_skips_the_unusable_ones() {
     let apart = tables.declare_keyexpr_where("k", true).unwrap();
     assert!(apart.new);
     assert_ne!(apart.id, shared.id);
-    let minted = |usable: fn(ExprId) -> bool| tables.mint_by("j", usable).0.map(|made| made.id);
+    let mut minted = |usable: fn(ExprId) -> bool| mint_under(&mut tables, "j", usable);
     assert_eq!(minted(|id| id != 3), Some(4));
     assert_eq!(minted(|_| false), None, "every id is refused");
 }

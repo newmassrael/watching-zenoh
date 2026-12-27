@@ -4992,7 +4992,7 @@ struct MintedId {
 }
 
 /// Which ids a key expression declaration of the session's own may take
-/// ([`SessionTables::mint_by`]).
+/// ([`mint_by`]).
 trait KeyIdRule {
     /// The first id from `from` on, never 0, that a declaration may take; `None` when it may take
     /// none up to the last. One question however many ids lie refused in a row, as a dictionary's
@@ -5018,22 +5018,6 @@ struct OwnIds<'a> {
     shared: core::marker::PhantomData<&'a ()>,
 }
 
-impl<'a> OwnIds<'a> {
-    /// Beside the dictionary `tables` hold ([`SessionTables::shared_key_ids`]); any id where they
-    /// hold none.
-    #[inline(always)]
-    fn of<F: RowCallbacks, P: Storage>(tables: &'a SessionTables<F, P>) -> Self {
-        #[cfg(not(feature = "shared-key-ids"))]
-        let _ = tables;
-        Self {
-            #[cfg(feature = "shared-key-ids")]
-            shared: tables.shared_key_ids(),
-            #[cfg(not(feature = "shared-key-ids"))]
-            shared: core::marker::PhantomData,
-        }
-    }
-}
-
 impl KeyIdRule for OwnIds<'_> {
     fn next_from(&self, from: ExprId) -> Option<ExprId> {
         #[cfg(feature = "shared-key-ids")]
@@ -5054,6 +5038,63 @@ impl<R: Fn(ExprId) -> bool> KeyIdRule for R {
     fn next_from(&self, from: ExprId) -> Option<ExprId> {
         (from..=ExprId::MAX).find(|id| self(*id))
     }
+}
+
+/// The id of a declaration of `key`: the one `usable` names for it while no declaration `stands` under
+/// that, and the next otherwise: from 1, past any still declared, any `usable` refuses and any of the
+/// build's table, which every node holds declared already; `None` when every id is one of those. The
+/// rows are searched for the next id only once ids are minted again: two keys share none before then.
+///
+/// `next` and `reused` are the session's count, moved where it lies: kept beside it until the end,
+/// the count made the declaration's body longer.
+#[inline(always)]
+fn mint_by(
+    key: &str,
+    usable: impl KeyIdRule,
+    next: &mut ExprId,
+    reused: &mut bool,
+    stands: impl Fn(ExprId) -> bool,
+) -> Option<MintedId> {
+    let own = usable.own_id(key);
+    if let Some(id) = own.filter(|id| !stands(*id)) {
+        return Some(MintedId {
+            id,
+            #[cfg(feature = "shared-key-ids")]
+            in_dictionary: true,
+        });
+    }
+    // Every id once, those `usable` passes at once among them.
+    let mut left = usize::from(ExprId::MAX).saturating_add(1);
+    while left != 0 {
+        let from = (*next).max(1);
+        let found = usable.next_from(from);
+        // A rule that refuses every id up to the last refuses the last.
+        let id = found.unwrap_or(ExprId::MAX);
+        let passed = usize::from(id.saturating_sub(from)).saturating_add(1);
+        left = left.saturating_sub(passed);
+        *next = id.wrapping_add(1);
+        // The last id is none the count went past yet: no row holds it but where one below was
+        // minted again.
+        let searched = *reused;
+        *reused = searched || *next == 0;
+        #[cfg(feature = "static-key-ids")]
+        if crate::static_key_ids::BUILT.slot_of_id(id).is_some() {
+            continue;
+        }
+        let free = !searched || {
+            cold_path();
+            !stands(id)
+        };
+        if found.is_some() && free {
+            return Some(MintedId {
+                id,
+                #[cfg(feature = "shared-key-ids")]
+                in_dictionary: false,
+            });
+        }
+        cold_path();
+    }
+    None
 }
 
 /// The session's one table set. See the module.
@@ -6585,65 +6626,22 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// The id of a declaration of `key`, under the ids the session may take beside the dictionary it
-    /// holds ([`OwnIds`]), the count moved past it ([`Self::mint_by`]).
+    /// holds ([`OwnIds`]), the count moved past it ([`mint_by`]).
     fn mint_expr(&mut self, key: &str) -> Option<MintedId> {
-        let (minted, next, reused) = self.mint_by(key, OwnIds::of(self));
-        self.next_expr = next;
-        self.exprs_reused = reused;
-        minted
-    }
-
-    /// The id of a declaration of `key`, and the count of ids as the mint leaves it: the next id to
-    /// try and whether one from it on may have been minted already. The id is the one `usable` names
-    /// for the key while no declaration stands under that, and the next otherwise: from 1, past any
-    /// still declared, any `usable` refuses and any of the build's table, which every node holds
-    /// declared already; `None` when every id is one of those. The rows are searched for the next id
-    /// only once ids are minted again: two keys share none before then.
-    #[inline(always)]
-    fn mint_by(&self, key: &str, usable: impl KeyIdRule) -> (Option<MintedId>, ExprId, bool) {
-        let (mut next, mut reused) = (self.next_expr, self.exprs_reused);
-        let own = usable.own_id(key);
-        if let Some(id) = own.filter(|id| keyexpr_row_by_id(self.keyexprs(), *id).is_none()) {
-            let minted = MintedId {
-                id,
-                #[cfg(feature = "shared-key-ids")]
-                in_dictionary: true,
-            };
-            return (Some(minted), next, reused);
-        }
-        // Every id once, those `usable` passes at once among them.
-        let mut left = usize::from(ExprId::MAX).saturating_add(1);
-        while left != 0 {
-            let from = next.max(1);
-            let found = usable.next_from(from);
-            // A rule that refuses every id up to the last refuses the last.
-            let id = found.unwrap_or(ExprId::MAX);
-            let passed = usize::from(id.saturating_sub(from)).saturating_add(1);
-            left = left.saturating_sub(passed);
-            next = id.wrapping_add(1);
-            // The last id is none the count went past yet: no row holds it but where one below was
-            // minted again.
-            let searched = reused;
-            reused |= next == 0;
-            #[cfg(feature = "static-key-ids")]
-            if crate::static_key_ids::BUILT.slot_of_id(id).is_some() {
-                continue;
-            }
-            let free = !searched || {
-                cold_path();
-                keyexpr_row_by_id(self.keyexprs(), id).is_none()
-            };
-            if found.is_some() && free {
-                let minted = MintedId {
-                    id,
-                    #[cfg(feature = "shared-key-ids")]
-                    in_dictionary: false,
-                };
-                return (Some(minted), next, reused);
-            }
-            cold_path();
-        }
-        (None, next, reused)
+        let (lend, keyexprs) = (self.keyexprs_lend(), &self.keyexprs);
+        let usable = OwnIds {
+            #[cfg(feature = "shared-key-ids")]
+            shared: self.shared_key_ids.as_ref(),
+            #[cfg(not(feature = "shared-key-ids"))]
+            shared: core::marker::PhantomData,
+        };
+        mint_by(
+            key,
+            usable,
+            &mut self.next_expr,
+            &mut self.exprs_reused,
+            |id| keyexpr_row_by_id(keyexprs.lend_ref(lend), id).is_some(),
+        )
     }
 
     // ---- entity ids ------------------------------------------------------------------------
