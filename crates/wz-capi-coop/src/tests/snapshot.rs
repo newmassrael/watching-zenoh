@@ -682,12 +682,13 @@ fn a_snapshot_ends_with_its_link() {
 
 /// Snapshots asked of a link beside a group stand through what the group's members say to one
 /// another: a member that asks the group for its tokens draws its Interest's id from a count of its
-/// own, which gives the ids the snapshots were asked under, and the member that answers names no
-/// more than that id in its token and its DeclFinal. Asked of the link alone, the snapshots are
-/// owed the link's peer's answer and take neither. The CONTROLs are the token, which the member
-/// that asked was told, and the ids, one of which its Interest was asked under. Turned red, in a
-/// build whose gets count their Finals (without `get-legs-by-face`), by a token or a DeclFinal of
-/// a group's member taken for a snapshot's by its id alone (`registry::may_answer_snapshots`).
+/// own, which gives the ids the snapshots were drawn, and the member that answers names no more than
+/// that id in its token and its DeclFinal. Each snapshot takes the members' answers to its own
+/// Interest, asked in the session's own names on the group, and stands on the link's peer's. The
+/// CONTROLs are the token, which the member that asked was told, and the ids, one of which its
+/// Interest was asked under. Turned red, in a build whose gets count their Finals (without
+/// `get-legs-by-face`), by a token or a DeclFinal of a group's member read by its id as it came
+/// (`registry::own_interest`).
 #[cfg(all(
     feature = "liveliness",
     feature = "multicast-beside-unicast",
@@ -736,7 +737,7 @@ fn a_links_snapshots_stand_through_the_answer_to_a_group_members_interest() {
         let legs: Vec<_> = (0..ASKED)
             .map(|_| {
                 let (issued, leg) = ask(&asker, "demo/snap/**", 0, None);
-                assert_eq!(issued, Ok(1), "one leg: the link's");
+                assert_eq!(issued, Ok(2), "two legs: the link's and the group's");
                 leg
             })
             .collect();
@@ -777,7 +778,8 @@ fn a_links_snapshots_stand_through_the_answer_to_a_group_members_interest() {
         for leg in &legs {
             let leg = leg.lock().unwrap();
             assert!(!leg.ended, "the link's peer has yet to answer");
-            assert!(leg.replies.is_empty(), "{:?}", leg.replies);
+            let heard: Vec<&str> = leg.replies.iter().map(|(_, key, _)| key.as_str()).collect();
+            assert_eq!(heard, ["demo/snap/held"], "the member's answer to it alone");
         }
     });
 }
