@@ -469,7 +469,7 @@ where
     #[cfg(feature = "app-link")]
     unsafe fn lend_word(
         &mut self,
-        word: core::ptr::NonNull<wz_session_core::app_link_table::SessionWord>,
+        word: core::ptr::NonNull<wz_session_core::app_link_table::LinkCallsWord>,
     ) {
         // SAFETY: the caller's, which is the wrapped stack's.
         unsafe { self.links.lend_word(word) }

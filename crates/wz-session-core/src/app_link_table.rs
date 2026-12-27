@@ -1067,14 +1067,14 @@ const fn at_least_one(most: usize) -> usize {
 /// ([`crate::app_transport::AppTransport::with`]), the stage's as the calls': the lock is what a
 /// call's crossings hold already, so counting one takes no exclusive access of its own.
 #[derive(Debug)]
-pub struct SessionWord(AtomicU32);
+pub struct LinkCallsWord(AtomicU32);
 
 /// The word a call is counted in for no session: a link no session opened, and what a program's own
 /// thread performs. Nothing reads it, so the counts several tables lose to each other there are
 /// nobody's.
-static NOBODY: SessionWord = SessionWord::new();
+static NOBODY: LinkCallsWord = LinkCallsWord::new();
 
-impl SessionWord {
+impl LinkCallsWord {
     /// How many stages the low bits tell apart.
     const STAGES: u32 = 8;
     /// Every bit above those that hold the stage.
@@ -1137,14 +1137,14 @@ impl SessionWord {
     }
 }
 
-impl Default for SessionWord {
+impl Default for LinkCallsWord {
     fn default() -> Self {
         Self::new()
     }
 }
 
 /// What the doors a program made from inside its transport's call left for the session to do
-/// ([`SessionWord::leave`]), in the order they did, each a `T` naming a row of the session's tables.
+/// ([`LinkCallsWord::leave`]), in the order they did, each a `T` naming a row of the session's tables.
 /// It takes memory as the first is left and gives it back as they are taken, so a session whose
 /// program lets go of nothing there holds none.
 #[derive(Debug)]
@@ -1187,9 +1187,9 @@ const COUNTED: Ordering = if NAMES_CALLER {
 };
 
 /// Where the calls a link makes into the program are counted: the word of the session that opened
-/// the link ([`SessionWord`]), or nobody's.
+/// the link ([`LinkCallsWord`]), or nobody's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CallsAt(NonNull<SessionWord>);
+pub struct CallsAt(NonNull<LinkCallsWord>);
 
 // SAFETY: the word is an atomic, shared with every thread that makes a call of the session's.
 unsafe impl Send for CallsAt {}
@@ -1206,11 +1206,11 @@ impl CallsAt {
     /// `at` is a session's word, which stays where it is, valid for reads and writes as an atomic,
     /// until every link opened with it, or accepted on one, was released
     /// ([`HeldTable::release`]).
-    pub const unsafe fn of(at: NonNull<SessionWord>) -> Self {
+    pub const unsafe fn of(at: NonNull<LinkCallsWord>) -> Self {
         Self(at)
     }
 
-    fn word(&self) -> &SessionWord {
+    fn word(&self) -> &LinkCallsWord {
         // SAFETY: the maker's word (`Self::of`), or a static.
         unsafe { self.0.as_ref() }
     }
@@ -1220,14 +1220,14 @@ impl CallsAt {
     pub(crate) fn begin(self) {
         let word = &self.word().0;
         let out = word.load(Ordering::Relaxed);
-        word.store(out.wrapping_add(SessionWord::CALL), COUNTED);
+        word.store(out.wrapping_add(LinkCallsWord::CALL), COUNTED);
     }
 
     #[inline(always)]
     pub(crate) fn end(self) {
         let word = &self.word().0;
         let out = word.load(Ordering::Relaxed);
-        word.store(out.wrapping_sub(SessionWord::CALL), COUNTED);
+        word.store(out.wrapping_sub(LinkCallsWord::CALL), COUNTED);
     }
 }
 

@@ -11,7 +11,9 @@
 //! nothing there holds none. Where that memory is refused, what was to be left stays the session's
 //! until its close, which lets go of everything it holds.
 
-use core::sync::atomic::Ordering;
+use core::ffi::c_void;
+use core::ptr::NonNull;
+use core::sync::atomic::{AtomicPtr, Ordering};
 
 use wz_capi_port::EngineCallbacks;
 use wz_runtime_coop::session_drive::LinkWaits;
@@ -23,10 +25,7 @@ use crate::prelude::*;
 
 /// A place of the ABI's own a door gives back ([`Session::give_back_place`]): the two addresses its
 /// giving back reads.
-pub type LeftPlace = (
-    core::ptr::NonNull<core::ffi::c_void>,
-    core::ptr::NonNull<core::ffi::c_void>,
-);
+pub type LeftPlace = (NonNull<c_void>, NonNull<c_void>);
 
 /// One thing the program let go of, named as the door that lets it go was handed it.
 pub(super) enum LetGoLater<Abi: EngineCallbacks> {
@@ -50,13 +49,26 @@ pub(super) enum LetGoLater<Abi: EngineCallbacks> {
     /// A periodic job.
     #[cfg(feature = "ticker")]
     Ticker(wz_capi_port::TickerId),
-    /// A place of the ABI's own, and what gives it back.
-    Place(LeftPlace, fn(&mut Abi::Places, LeftPlace)),
+    /// A place of the ABI's own, by its two addresses, and what gives it back.
+    // Atomic pointers alone cross threads by their type: each is written once, here, and read once,
+    // by the thread that steps the session.
+    Place(
+        AtomicPtr<c_void>,
+        AtomicPtr<c_void>,
+        fn(&mut Abi::Places, LeftPlace),
+    ),
 }
 
-// SAFETY: a place's addresses are read by what gives it back alone, on whichever thread steps the
-// session, which reaches the place under the session's lock as every thread does.
-unsafe impl<Abi: EngineCallbacks> Send for LetGoLater<Abi> {}
+impl<Abi: EngineCallbacks> LetGoLater<Abi> {
+    /// `place`, given back by `give_back`.
+    pub(super) fn place((at, by): LeftPlace, give_back: fn(&mut Abi::Places, LeftPlace)) -> Self {
+        Self::Place(
+            AtomicPtr::new(at.as_ptr()),
+            AtomicPtr::new(by.as_ptr()),
+            give_back,
+        )
+    }
+}
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
@@ -136,8 +148,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     LetGoLater::Gets(owner) => self.cancel_gets_of(owner, false),
                     #[cfg(feature = "ticker")]
                     LetGoLater::Ticker(id) => self.stop_ticker(id),
-                    LetGoLater::Place(place, give_back) => {
-                        give_back(&mut self.lock_called().0.holds.places, place);
+                    LetGoLater::Place(at, by, give_back) => {
+                        let place =
+                            NonNull::new(at.into_inner()).zip(NonNull::new(by.into_inner()));
+                        if let Some(place) = place {
+                            give_back(&mut self.lock_called().0.holds.places, place);
+                        }
                     }
                 }
             }

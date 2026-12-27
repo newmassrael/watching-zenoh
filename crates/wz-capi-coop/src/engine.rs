@@ -3670,14 +3670,14 @@ pub(crate) mod seams {
 ///
 /// Over a transport the program supplies the word holds beside the stage how many calls the
 /// session's links have out into the program
-/// ([`wz_session_core::app_link_table::SessionWord`]), so the one read each door makes of it finds
+/// ([`wz_session_core::app_link_table::LinkCallsWord`]), so the one read each door makes of it finds
 /// a session closed and a door called from inside such a call. [`Session::shut`] is where both are
 /// read, and [`Session::raise`] where the stage is written.
 struct Standing(StandingWord);
 
 /// The word a session's [`Standing`] lies in.
 #[cfg(feature = "app-transport")]
-type StandingWord = wz_session_core::app_link_table::SessionWord;
+type StandingWord = wz_session_core::app_link_table::LinkCallsWord;
 #[cfg(not(feature = "app-transport"))]
 type StandingWord = crate::atomic::portable::AtomicU8;
 
@@ -29186,7 +29186,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// program.
     #[cfg(feature = "app-transport")]
     pub fn give_back_place(&self, place: LeftPlace, give_back: fn(&mut Abi::Places, LeftPlace)) {
-        if !self.leaves(let_go_later::LetGoLater::Place(place, give_back)) {
+        if !self.leaves(let_go_later::LetGoLater::place(place, give_back)) {
             give_back(&mut self.lock_called().0.holds.places, place);
         }
     }

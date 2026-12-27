@@ -2710,7 +2710,7 @@ where
         Ok(())
     }
 
-    unsafe fn lend_word(&mut self, word: NonNull<wz_session_core::app_link_table::SessionWord>) {
+    unsafe fn lend_word(&mut self, word: NonNull<wz_session_core::app_link_table::LinkCallsWord>) {
         // SAFETY: the caller's: each link these open is released as it is dropped (`Held`).
         unsafe { self.transport.lend_word(word) };
     }

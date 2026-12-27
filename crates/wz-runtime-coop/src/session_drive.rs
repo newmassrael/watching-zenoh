@@ -3599,7 +3599,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     #[cfg(feature = "app-link")]
     unsafe fn lend_word(
         &mut self,
-        word: core::ptr::NonNull<wz_session_core::app_link_table::SessionWord>,
+        word: core::ptr::NonNull<wz_session_core::app_link_table::LinkCallsWord>,
     ) {
         let _ = word;
     }

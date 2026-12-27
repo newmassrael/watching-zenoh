@@ -66,7 +66,7 @@ use crate::app_link_table::{
 use crate::app_link_table::{Committed, LentPlace};
 #[cfg(target_has_atomic = "ptr")]
 use crate::app_link_table::{
-    KeepsStorage, KeptQueues, LentQueues, QueueRows, RunKeep, SessionWord,
+    KeepsStorage, KeptQueues, LentQueues, LinkCallsWord, QueueRows, RunKeep,
 };
 use crate::limit_binding::Quota;
 #[cfg(target_has_atomic = "ptr")]
@@ -1173,7 +1173,7 @@ impl SessionTransport {
     ///
     /// # Safety
     /// As [`CallsAt::of`]'s, for each of those links.
-    pub unsafe fn lend_word(&mut self, word: core::ptr::NonNull<SessionWord>) {
+    pub unsafe fn lend_word(&mut self, word: core::ptr::NonNull<LinkCallsWord>) {
         // SAFETY: the caller's.
         self.calls_at = unsafe { CallsAt::of(word) };
     }
@@ -2026,8 +2026,8 @@ mod tests {
 
     /// `transport` as a session that counts its links' calls in a word opens links over it, and the
     /// word, which stands for the test's length.
-    fn counting(transport: &TransportHold) -> (SessionTransport, &'static SessionWord) {
-        let word: &'static SessionWord = Box::leak(Box::new(SessionWord::new()));
+    fn counting(transport: &TransportHold) -> (SessionTransport, &'static LinkCallsWord) {
+        let word: &'static LinkCallsWord = Box::leak(Box::new(LinkCallsWord::new()));
         let mut session = SessionTransport {
             transport: transport.clone(),
             queue: Quota::at_most(64),
@@ -2063,7 +2063,7 @@ mod tests {
         let read = move |transport: &AppTransport, session: CallsAt| {
             let beside = elsewhere(|| transport.calls_program_for(session));
             let seen = word.load(Ordering::Acquire);
-            assert!(SessionWord::calls(seen) && SessionWord::stage(seen) == 0);
+            assert!(LinkCallsWord::calls(seen) && LinkCallsWord::stage(seen) == 0);
             assert_eq!(others.load(Ordering::Acquire), 0);
             assert!(transport.calls_program_for(session));
             assert_eq!(beside, !NAMES_CALLER, "another thread is not inside it");
@@ -2087,7 +2087,7 @@ mod tests {
         let word_inside = word;
         *calls.on_close.lock() = Some(Box::new(move || {
             assert!(read(&inner, at), "bound to this thread");
-            assert_eq!(word_inside.load(Ordering::Acquire), 2 * SessionWord::CALL);
+            assert_eq!(word_inside.load(Ordering::Acquire), 2 * LinkCallsWord::CALL);
         }));
         let _ = opened_with(&calls, &session, move |_| {
             held.release(link);
@@ -2152,22 +2152,22 @@ mod tests {
         word.raise(2);
         word.raise(1);
         let seen = word.load(Ordering::Acquire);
-        assert!(SessionWord::calls(seen) && SessionWord::stage(seen) == 2);
+        assert!(LinkCallsWord::calls(seen) && LinkCallsWord::stage(seen) == 2);
         session.calls_at.end();
         let seen = word.load(Ordering::Acquire);
-        assert!(!SessionWord::calls(seen) && SessionWord::stage(seen) == 2);
-        assert!(!SessionWord::left(seen), "CONTROL: nothing was left");
+        assert!(!LinkCallsWord::calls(seen) && LinkCallsWord::stage(seen) == 2);
+        assert!(!LinkCallsWord::left(seen), "CONTROL: nothing was left");
         word.leave();
         word.leave();
         session.calls_at.begin();
         word.raise(3);
         session.calls_at.end();
         let seen = word.load(Ordering::Acquire);
-        assert!(SessionWord::left(seen) && SessionWord::stage(seen) == 3);
-        assert!(!SessionWord::calls(seen), "what is left is no call");
+        assert!(LinkCallsWord::left(seen) && LinkCallsWord::stage(seen) == 3);
+        assert!(!LinkCallsWord::calls(seen), "what is left is no call");
         word.take_left();
         let seen = word.load(Ordering::Acquire);
-        assert!(!SessionWord::left(seen) && SessionWord::stage(seen) == 3);
+        assert!(!LinkCallsWord::left(seen) && LinkCallsWord::stage(seen) == 3);
     }
 
     /// What was left is taken once, whole and in the order it was left. Turned red by a take that
