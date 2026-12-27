@@ -3966,6 +3966,15 @@ impl Sim {
     /// waited for and the world is not turned, so the handshake is left to the steps the test makes.
     pub(super) fn open_begun(&self, config: crate::tests::Stated) -> EngineHold<SimEngine> {
         let policy = crate::engine::resolve_policy(&config);
+        self.open_begun_under(config, policy)
+    }
+
+    /// [`Self::open_begun`] under `policy`.
+    pub(super) fn open_begun_under(
+        &self,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<SimEngine> {
         self.begun_over(self.links(), config, policy)
     }
 

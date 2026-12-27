@@ -126,6 +126,10 @@ fn a_change_of_a_fact_the_kind_lacks_or_of_a_row_that_went_is_refused() {
     let mut tables = faces_up();
     let sub = subscribe(&mut tables, "demo/refused");
     let row = sub_row(&sub);
+    // A write filter stands to be judged by the change (`SessionTables::count_declared`).
+    tables
+        .declare_write_filter(Plane::Subscribers, "demo/judged", true)
+        .expect("a row is free");
     let (epoch, declared) = (tables.subscriber_epoch, tables.declared_epoch());
     let complete = EntityChange::NONE.with_complete(Some(true));
     assert_eq!(

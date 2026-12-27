@@ -1013,7 +1013,8 @@ def provider_of(root: Path, lanes: Iterable[str]):
             self.kept = plan_store.store(OWN_DIGESTS_STORE, checkout=root_)
 
         def lanes(self, rev: str, *, decls_from: str | None = None, judged: bool = True) -> list[dict]:
-            return list(self._read(lambda: self.module.lanes(self.root, rev, decls_from=decls_from, judged=False,
+            import lane_digest  # noqa: PLC0415 -- read by the name it calls, as `gate_ledger.LaneDigest` reads it
+            return list(self._read(lambda: lane_digest.lanes(self.root, rev, decls_from=decls_from, judged=False,
                                                              only=only)))
 
         def digest(self, rev: str, lane_id: str, *, decls_from: str | None = None) -> str:
@@ -1074,11 +1075,12 @@ def provider_of(root: Path, lanes: Iterable[str]):
         def _files(self, reader: str | None, commit: str, ids: list[str]) -> dict[str, Path]:
             """The record of each unit of `ids` at `commit` by `reader` on this machine; none
             where the reader or what the machine reports cannot be read."""
+            import lane_digest  # noqa: PLC0415 -- as in `lanes`
             if reader is None:
                 return {}
             try:
-                machine = self._read(lambda: self.module.machine_reader(
-                    self.module._tree_env(self.module._tree(self.root, commit))[0]))
+                machine = self._read(lambda: lane_digest.machine_reader(
+                    lane_digest._tree_env(lane_digest._tree(self.root, commit))[0]))
             except gate_ledger.LedgerError:
                 return {}
             out = {}
@@ -2600,6 +2602,13 @@ def _selftest() -> int:
         expect("a commit's own reader is run beside its own table, and one of another table is another reader",
                own_digests(fx.root, tabled, ["L"]) == {"L": "one-L"} and own_digests(fx.root, retabled, ["L"]) == {"L": "two-L"}
                and len({reader_tree(fx.root, c) for c in (first, tabled, retabled)}) == 3)
+        # Red if the provider's own reading of a tree's lanes reaches for what the reader's adapter does not hold.
+        try:
+            provider_of(fx.root, ["L"]).lanes(first)
+            laneless = "read"
+        except gate_ledger.LedgerError as err:
+            laneless = str(err)
+        expect("a tree with no dispatch script is refused by the lane reader's own sentence", "scripts/run-ci.sh is not in the tree" in laneless, laneless)
         provider = provider_of(fx.root, ["L"])
         provider.lanes = lambda rev, **_kw: [{"id": "L", "class": "D", "unit": {"name": "L"}},
                                               {"id": "X", "class": "D", "unit": {"name": "X"}}]
@@ -2622,7 +2631,7 @@ def _selftest() -> int:
         # later reading runs that reader again; if a reader that could not run is kept as an
         # answer; or if a commit whose reader is the running one is given a reader of its own.
         spawned: list[str] = []
-        real_own, real_running = own_digests, running_reader
+        real_own, real_running, real_digest = own_digests, running_reader, gate_ledger.LaneDigest.digest
 
         def counted_own(root_: Path, commit_: str, ids_: list[str]) -> dict[str, object]:
             spawned.append(commit_)
@@ -2642,11 +2651,12 @@ def _selftest() -> int:
             globals()["running_reader"] = lambda: reader_tree(fx.root, second)
             here = provider_of(fx.root, ["L"])
             here.lanes = provider.lanes
-            here.module = types.SimpleNamespace(digest=lambda _root, rev, unit_id, decls_from=None: f"here-{unit_id}-{rev[:7]}",
-                                                keep_stores=lambda: here_kept.append("kept"))
+            here.keep = lambda: here_kept.append("kept")
+            gate_ledger.LaneDigest.digest = lambda _self, rev, unit_id, decls_from=None: f"here-{unit_id}-{rev[:7]}"
             here_said = [here.digest(second, "L"), here.digest(second, "X")]
         finally:
             globals()["own_digests"], globals()["running_reader"] = real_own, real_running
+            gate_ledger.LaneDigest.digest = real_digest
         expect("a commit's own digests are read back by a later reading; its own reader runs only where none is kept",
                kept_said[:3] == said[:3] and "could not run (3)" in kept_said[3] and spawned == [broken]
                and here_said == [f"here-L-{second[:7]}", f"here-X-{second[:7]}"] and here_kept == ["kept"]
