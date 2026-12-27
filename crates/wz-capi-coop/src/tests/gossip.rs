@@ -40,6 +40,15 @@ fn shipped() -> Option<GossipAsk> {
     Some(GossipAsk::of(GossipPolicy::shipped(WhatAmI::Peer)))
 }
 
+/// [`shipped`], whose open waits for no node it is told of: what a test asserts of a dial after the
+/// open asks, as an open under the shipped window returns with the node reached.
+fn shipped_with_no_window() -> Option<GossipAsk> {
+    shipped().map(|ask| GossipAsk {
+        start_window_ms: 0,
+        ..ask
+    })
+}
+
 /// A peer that gossips and dials no node it is told of (an autoconnect that names no role).
 fn dialling_nobody() -> Option<GossipAsk> {
     let mut nobody = GossipPolicy::shipped(WhatAmI::Peer);
@@ -302,7 +311,52 @@ fn a_node_told_of_is_dialled_at_its_next_locator_once_where_a_dial_ends() {
     each_locator_of_a_node_told_of_is_dialled_once(|config| config);
 }
 
-/// What the test above says of a session, for one whose configuration `stated` states more of.
+/// An open reads the list that came with its hub's answer, dials the node the list names and returns
+/// once the node is reached, no time passing: upstream's open adds each such node to the conditions
+/// it waits for within `scouting/delay` (`zenoh/src/net/protocol/gossip.rs` @
+/// `runtime.start_conditions().add_peer_connector_zid(zid);`). An open that states no window returns
+/// with that dial under way. Turned red by an open that returns before it read what came with the
+/// answer, which dialled nobody, or by one that waits for a named node past the window it states.
+#[test]
+fn an_open_returns_with_the_node_its_hub_names_reached_within_its_window() {
+    for (gossip, faces) in [(shipped(), 2), (shipped_with_no_window(), 1)] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (_hub, hub_at) = peer(&sim, 2, 0xa1, None, shipped());
+            let (b, b_at) = peer(&sim, 3, 0xb2, Some(&hub_at), shipped());
+            let b_at: SocketAddr = b_at
+                .strip_prefix("tcp/")
+                .and_then(|at| at.parse().ok())
+                .expect("a tcp address");
+            sim.turns_until("B to hold the hub", || b.faces_up() == 1);
+            let asked = sim.clock().now_us();
+            let session = sim.hand(
+                sim.open_ip_on(
+                    host(4),
+                    client_config()
+                        .with(|config| CoopConfig {
+                            whatami: WhatAmI::Peer,
+                            zid: config_zid(0xc3),
+                            gossip,
+                            ..config
+                        })
+                        .dial(vec![hub_at]),
+                ),
+            );
+            assert_eq!(
+                (session.faces_up(), sim.dialled(host(4), b_at).made),
+                (faces, 1),
+                "the faces the open returned with, B dialled once"
+            );
+            assert_eq!(sim.clock().now_us(), asked, "no time was waited for");
+            sim.turns_until("the session to hold B", || session.faces_up() == 2);
+        });
+    }
+}
+
+/// What [`a_node_told_of_is_dialled_at_its_next_locator_once_where_a_dial_ends`] says of a session,
+/// for one whose configuration `stated` states more of. Its open waits for no node it is told of, so
+/// the dials it cuts are made after the open.
 pub(super) fn each_locator_of_a_node_told_of_is_dialled_once(
     stated: impl Fn(CoopConfig) -> CoopConfig,
 ) {
@@ -325,12 +379,7 @@ pub(super) fn each_locator_of_a_node_told_of_is_dialled_once(
                             stated(CoopConfig {
                                 whatami: WhatAmI::Peer,
                                 zid: config_zid(0xc3),
-                                // The hub's list may come with its answer to the open, which would
-                                // wait for the dial of B this test is to cut.
-                                gossip: shipped().map(|ask| GossipAsk {
-                                    start_window_ms: 0,
-                                    ..ask
-                                }),
+                                gossip: shipped_with_no_window(),
                                 ..config
                             })
                         })

@@ -898,7 +898,7 @@ pub fn member_locator(addr: &core::net::SocketAddr) -> Option<alloc::string::Str
 
 /// `mac` as a locator writes it, `aa:bb:cc:dd:ee:ff`, the form [`parse_mac`] reads.
 #[cfg(feature = "alloc")]
-pub fn mac_text(mac: &[u8; MAC_LEN]) -> alloc::string::String {
+fn mac_text(mac: &[u8; MAC_LEN]) -> alloc::string::String {
     use core::fmt::Write as _;
     let mut text = alloc::string::String::with_capacity(MAC_TEXT_LEN);
     for (at, octet) in mac.iter().enumerate() {

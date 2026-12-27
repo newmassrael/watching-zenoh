@@ -61,6 +61,9 @@ use wz_capi_pico::{Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY};
 use crate::streams::Streams;
 use crate::world::{Node, World};
 
+/// pico `_Z_ERR_NULL` (`utils/result.h`).
+const NULL: i8 = -127;
+
 /// pico `_Z_ERR_SESSION_CLOSED` (`utils/result.h`).
 const SESSION_CLOSED: i8 = -73;
 /// pico `_Z_ERR_TRANSPORT_NOT_AVAILABLE` (`utils/result.h`).
@@ -264,12 +267,12 @@ fn a_closed_sessions_put_and_delete_answer_that_it_has_no_transport() {
 }
 
 #[test]
-fn the_batch_calls_answer_a_null_session_as_a_closed_one() {
+fn the_batch_calls_refuse_a_null_session() {
     let _program = crate::programs::admit();
     unsafe {
-        assert_eq!(zp_batch_start(std::ptr::null()), SESSION_CLOSED);
-        assert_eq!(zp_batch_flush(std::ptr::null()), SESSION_CLOSED);
-        assert_eq!(zp_batch_stop(std::ptr::null()), SESSION_CLOSED);
+        assert_eq!(zp_batch_start(std::ptr::null()), NULL);
+        assert_eq!(zp_batch_flush(std::ptr::null()), NULL);
+        assert_eq!(zp_batch_stop(std::ptr::null()), NULL);
     }
 }
 
