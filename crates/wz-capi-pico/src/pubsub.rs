@@ -81,18 +81,19 @@ use wz_capi_port::{FanoutError, FilteredPut, FilteredWrite};
 /// a link (a chain of fragments longer than the link's queue), and a publication to an engine built
 /// without the Push. A blocking publication its link took nothing of within the deadline, the
 /// session kept by `tx-expiry-keeps-session`, is pico's failed send too, the code pico's stream
-/// write answers when the stream did not take the whole frame (`vendor/zenoh-pico/src/link/link.c`
-/// @ `if (link_is_streamed && wb != n) {`), and so is one a callback made that its link had no room
-/// for, which the reader may not wait for. A publication that stated a retry, whose passes ended
+/// write answers when the stream did not take the whole frame
+/// (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`), and so is one a
+/// callback made that its link had no room for, which the reader may not wait for. A publication that stated a retry, whose passes ended
 /// with no link having taken it, is `ZEXT_ERR_BUSY`; one that any link took is `Z_OK`, as is a
 /// congestion drop under a queue profile that tells of none (zenoh's). A publication whose link was
 /// lost (`FanoutError::LinkLost`), a group's or a client's one link that was gone or failed the
 /// write, is pico's failed send as well, the code pico's put answers where its link failed the send
-/// of its batch (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t
-/// _z_transport_tx_flush_buffer(`). So is every other refusal, a publication its links' codec
-/// cannot encode among them: pico's write tells any failure of its send, its encoding's too, so
-/// (`vendor/zenoh-pico/src/net/primitives.c` @ `if (_z_send_n_msg(zn, &msg, reliability, cong_ctrl,
-/// NULL) != _Z_RES_OK) {`).
+/// of its batch
+/// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_buffer(`).
+/// So is every other refusal, a publication its links' codec cannot encode among them: pico's write
+/// tells any failure of its send, its encoding's too, so
+/// (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `if (_z_send_n_msg(zn, &msg, reliability, cong_ctrl, NULL) != _Z_RES_OK) {`).
 #[inline]
 pub(crate) fn publish_code(sent: Result<usize, FanoutError>) -> ZResult {
     match sent {
