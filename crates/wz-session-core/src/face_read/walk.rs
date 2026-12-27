@@ -303,7 +303,7 @@ impl<R, B> FaceRead<R, B> {
     ) -> WalkBeside<'s, X, H> {
         WalkBeside {
             hand: hand(&mut self.beside),
-            rx: rx(&mut self.rx),
+            rx: Some(rx(&mut self.rx)),
             taken: &mut self.taken,
             left: None,
         }
@@ -315,7 +315,8 @@ impl<R, B> FaceRead<R, B> {
 /// caller has it handed ([`Self::hand_left`]) and steps on, so what the program does in it runs on
 /// the caller's frame and on none of the step's, the deepest of a read.
 pub struct WalkBeside<'s, X, H> {
-    rx: X,
+    /// None once a step walked to the walk's end.
+    rx: Option<X>,
     hand: Option<H>,
     taken: &'s mut usize,
     left: Option<Left>,
@@ -324,19 +325,20 @@ pub struct WalkBeside<'s, X, H> {
 impl<X: FaceRx, H: EventSink> WalkBeside<'_, X, H> {
     /// `input` walked at `now_ms`, or on from the record the last step ended at: an input of the
     /// face's as [`FaceRead::walk`] walks it, or the face's own time served alone. What the walk came
-    /// to; `None`, with nothing walked, where no hand was made, and where it ended at a record
-    /// ([`Self::leaves_record`]).
+    /// to; `None`, with nothing walked, where no hand was made or a step before it came to the walk's
+    /// end, and where it ended at a record ([`Self::leaves_record`]).
+    // The receive is the step's own while it walks, and given back where the walk goes on: what it
+    // keeps from a unit to the next is then no write of the caller's frame for each unit.
     #[inline(always)]
     pub fn step(&mut self, input: ThroughInput, now_ms: u64) -> Option<Walked> {
         let hand = self.hand.as_mut()?;
-        walk_rx(
-            &mut self.rx,
-            self.taken,
-            &mut self.left,
-            input,
-            now_ms,
-            hand,
-        )
+        let mut rx = self.rx.take()?;
+        let (taken, left) = (&mut *self.taken, &mut self.left);
+        let walked = walk_rx(&mut rx, taken, left, input, now_ms, hand);
+        if walked.is_none() {
+            self.rx = Some(rx);
+        }
+        walked
     }
 
     /// [`Self::step`] run by `through`, which is handed the hand made and the walk, to run with a hand
@@ -356,7 +358,7 @@ impl<X: FaceRx, H: EventSink> WalkBeside<'_, X, H> {
             taken,
             left,
         } = self;
-        let hand = hand.as_mut()?;
+        let (hand, rx) = (hand.as_mut()?, rx.as_mut()?);
         let mut walked = None;
         through(hand, &mut |around| {
             let around = &mut Around(around);
@@ -608,6 +610,9 @@ fn run_rx<R: FaceRx, H: EventSink>(
             if stood {
                 rx.runs(true, hand);
             }
+            // Read once for the run: a unit whose face's time came, or of a link in its handshake,
+            // is the last of its own.
+            let most = if due || !stood { 1 } else { R::RUN };
             let took = loop {
                 let took = rx.take(now_ms, run != 0, hand);
                 if matches!(took, TakeEnd::Nothing) {
@@ -615,7 +620,7 @@ fn run_rx<R: FaceRx, H: EventSink>(
                 }
                 run = run.wrapping_add(1);
                 stands = stands && rx.stands();
-                if matches!(took, TakeEnd::Record) || due || !stands || run >= R::RUN {
+                if matches!(took, TakeEnd::Record) || !stands || run >= most {
                     break took;
                 }
             };
@@ -998,6 +1003,12 @@ mod tests {
                 "end", "out"
             ]
         );
+        assert_eq!(
+            walk.step(ThroughInput::Walk(ReadInput::Due), 0),
+            None,
+            "a walk that came to its end walks nothing more"
+        );
+        assert!(told.take().is_empty(), "and asks its receive nothing");
         assert_eq!(read.taken(), 2, "each unit counted once");
     }
 
