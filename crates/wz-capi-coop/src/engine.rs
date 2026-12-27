@@ -478,19 +478,6 @@ type AppStore<Abi> = RegionField<AppHold<Abi>>;
 )))]
 struct NoDeclWatches;
 
-/// How the session's state holds its gets' part (`SessionParts::Gets`), by value in every form: the
-/// read of its own queryables' replies where it answers its own gets, nothing otherwise. A get's
-/// legs are a column of its row (`registry::GetColumn`), not a part of the state.
-#[cfg(feature = "local-queryable")]
-type GetsStore = registry::OwnReplies;
-#[cfg(not(feature = "local-queryable"))]
-type GetsStore = NoGets;
-
-/// The gets' part of a session that asks nothing of its own queryables: every leg is its get's row.
-#[cfg(not(feature = "local-queryable"))]
-#[derive(Default)]
-struct NoGets;
-
 /// The store the rows of the session's tables keep their keys in, as the session's state holds it
 /// (`SessionParts::Keys`): the session's key arena, where the tables take their memory at the open.
 type KeyStore = KeySpace;
@@ -8990,8 +8977,6 @@ impl<Rec: registry::RowParts, Abi: EngineCallbacks, Eng, Held> SessionParts
     type Queryables = Placed<QueryPlane<Abi>>;
     #[cfg(not(feature = "queryable"))]
     type Queryables = ();
-    /// A get is a row of the session's tables; the legs it is asked by on each face are kept apart.
-    type Gets = GetsStore;
     /// The session's own gets carry their rows' request ids (`request_of`): no counter apart.
     type LocalRequests = ();
     type Holds = Held;
@@ -14960,9 +14945,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = of;
         let answer = self.engine.policy.query_unanswerable_final();
         let reply_keys = self.engine.config.reply_keys;
-        #[cfg(all(feature = "key-set-closed", feature = "query"))]
-        // SAFETY: the half lies in the state of a session whose engine is made.
-        let gate = unsafe { EngineHalf::key_gate(core::ptr::from_ref(&self.engine)) };
         // A link begins with no shared memory negotiated, whatever an earlier link of the face
         // had, and its handshake stamps what it negotiates (`direct::RecordsLent`). A group of
         // shared memory negotiates nothing with its members: its face reads every descriptor a
@@ -15009,8 +14991,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     stamp.stamp(set);
                 }
             }
-            #[cfg(all(feature = "key-set-closed", feature = "query"))]
-            set.replies.set_key_gate(gate);
             #[cfg(feature = "multicast-declarations")]
             if members_keyexprs {
                 set.hold_aliases_for(crate::arena::GROUP_FACE_ALIASES);
@@ -15454,8 +15434,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         match (policy.key_set(), key_set) {
             (wz_session_core::policy::KeySet::Open, _) => KeyGate::open(),
             // SAFETY: the catalogue lies in the session's state, which is not moved once the open
-            // placed it, and is written once, before any gate borrows it; every gate made here is
-            // held by that state (its tables, its faces' and its own replies), dropped with it.
+            // placed it, and is written once, before any gate borrows it; the one gate made here is
+            // held by that state's tables, dropped with it.
             (wz_session_core::policy::KeySet::Closed, Some(catalogue)) => {
                 KeyGate::closed(unsafe { &*core::ptr::from_ref(catalogue) })
             }
@@ -16895,21 +16875,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 admit,
             )
         };
-        // The replies of the session's own queryables are judged by the gate its tables are.
-        #[cfg(all(feature = "key-set-closed", feature = "local-queryable"))]
-        {
-            // SAFETY: the prepare wrote the policy and the key set where they stay, and the lend the
-            // gets' tables, which nothing else reaches until the engine is handed out.
-            let (gate, gets) = unsafe {
-                (
-                    EngineHalf::gate_past_build(core::ptr::addr_of!((*at).engine)),
-                    &mut (*at).gets,
-                )
-            };
-            if let Some(gate) = gate {
-                gets.set_key_gate(gate);
-            }
-        }
         // What goes to the transport and to the judges apart from the config the engine keeps. The
         // authentication goes to the transport, which builds each link's dispatch from it, once
         // the plan has read the handshake its credentials make (`arena::PlanShape::of`), whose
@@ -17411,7 +17376,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 matching: _,
                 replay_pacing: _,
                 plane: _,
-                gets: _,
                 holds:
                     StateHolds {
                         places: _,
@@ -18422,6 +18386,43 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         self.count_unsent_write();
         true
+    }
+
+    /// The number of the set of links the session's closed key set states for its entity of `kind`
+    /// on exactly `key` (`EntityRow::link_set`), read off the one catalogue the session holds
+    /// ([`Prepared::hold_key_set`]): 0 for a row that names none, `None` for an entity the key set
+    /// declares no row of, a session that holds none, and a closed one, which tells no link of a
+    /// declaration.
+    #[cfg(feature = "key-set-closed")]
+    pub fn named_link_set(
+        &self,
+        kind: wz_session_core::key_gate::EntityKind,
+        key: &str,
+    ) -> Option<u8> {
+        let core = self.live()?;
+        let row = core.0.engine.key_set.as_ref()?.declared(kind, key)?;
+        Some(row.link_set)
+    }
+
+    /// [`Self::named_link_set`] of a session whose engine is still to be made ([`Prepared`]), read
+    /// where [`Self::declare_prepared`] declares: no lock is taken, as no other thread reaches the
+    /// session.
+    ///
+    /// # Safety
+    /// As [`Self::declare_prepared`]'s for `prepared`.
+    #[cfg(feature = "key-set-closed")]
+    pub unsafe fn named_link_set_prepared(
+        prepared: &EngineHold<Self>,
+        kind: wz_session_core::key_gate::EntityKind,
+        key: &str,
+    ) -> Option<u8> {
+        // SAFETY: the caller's: the engine's place holds the key set the prepare wrote or
+        // `Prepared::hold_key_set` wrote over it, and nothing else reaches it during the call.
+        let held = unsafe {
+            let at = Self::state_place(EngineHold::address(prepared)).as_ptr();
+            &*core::ptr::addr_of!((*at).engine.key_set)
+        };
+        Some(held.as_ref()?.declared(kind, key)?.link_set)
     }
 
     /// Whether a declaration made now cannot be told to the session's links: a client whose link

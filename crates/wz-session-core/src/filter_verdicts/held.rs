@@ -235,6 +235,22 @@ pub struct PutSlots<const WORDS: usize>([MaybeUninit<Slot<WORDS>>; FILTER_ROWS])
 // SAFETY: a slot's type allows any bytes, and none is read before a keep wrote it.
 unsafe impl<const WORDS: usize> ZeroEmpty for PutSlots<WORDS> {}
 
+/// Where the slots of prepared puts lie ([`HeldPuts`]): in the puts, or apart, where a session's
+/// block has them among its late rows.
+pub trait PutPlaces<const WORDS: usize>: Borrow<PutSlots<WORDS>> {
+    /// Whether the first row's slot is the last one: so where the slots lie apart, before rows an
+    /// open writes, and the first puts kept touch no page of their own.
+    const FROM_THE_END: bool;
+}
+
+impl<const WORDS: usize> PutPlaces<WORDS> for PutSlots<WORDS> {
+    const FROM_THE_END: bool = false;
+}
+
+impl<const WORDS: usize> PutPlaces<WORDS> for crate::placed::PlacedRef<PutSlots<WORDS>> {
+    const FROM_THE_END: bool = true;
+}
+
 // SAFETY: at zero no mark is set, so no slot is read, and the word is even, which is no keep under
 // way; the slots are empty there too, and nothing of the puts is given back.
 unsafe impl<const WORDS: usize> ZeroEmpty for HeldPuts<WORDS> {}
@@ -266,7 +282,20 @@ impl<const WORDS: usize, S> HeldPuts<WORDS, S> {
     }
 }
 
-impl<const WORDS: usize, S: Borrow<PutSlots<WORDS>>> HeldPuts<WORDS, S> {
+impl<const WORDS: usize, S: PutPlaces<WORDS>> HeldPuts<WORDS, S> {
+    /// The slot of the row at `at` of the filters, `None` past them.
+    #[inline(always)]
+    fn slot(&self, at: usize) -> Option<&MaybeUninit<Slot<WORDS>>> {
+        const LAST: usize = FILTER_ROWS.saturating_sub(1);
+        let PutSlots(slots) = self.slots.borrow();
+        // A place past the rows wraps past the slots.
+        slots.get(if S::FROM_THE_END {
+            LAST.wrapping_sub(at)
+        } else {
+            at
+        })
+    }
+
     /// # Safety
     /// As for [`Self::keep`].
     unsafe fn put(
@@ -279,8 +308,7 @@ impl<const WORDS: usize, S: Borrow<PutSlots<WORDS>>> HeldPuts<WORDS, S> {
         reached: &FaceSlots<WORDS>,
     ) {
         let at = filter.place();
-        let PutSlots(slots) = self.slots.borrow();
-        let Some(slot) = slots.get(at) else {
+        let Some(slot) = self.slot(at) else {
             return;
         };
         // SAFETY: the slot lies in the puts, aligned and theirs. It is words that are stored to
@@ -411,8 +439,7 @@ impl<const WORDS: usize, S: Borrow<PutSlots<WORDS>>> HeldPuts<WORDS, S> {
         }
         // SAFETY: the place was marked with release after every word of its slot was stored, and
         // read marked with acquire, so each word loaded below was stored once at least.
-        let PutSlots(slots) = self.slots.borrow();
-        let slot = unsafe { slots.get(at)?.assume_init_ref() };
+        let slot = unsafe { self.slot(at)?.assume_init_ref() };
         let key = slot.key.load(Ordering::Relaxed);
         let key_len = slot.key_len.load(Ordering::Relaxed);
         let head = slot.head.load();
@@ -636,8 +663,9 @@ mod tests {
     }
 
     /// Puts over slots that lie apart are kept there and read back as those over their own are, and
-    /// take no byte for them but the handle they are reached by. Turned red by a keep or a read of
-    /// slots other than the ones the puts were made over (`HeldPuts::over`).
+    /// take no byte for them but the handle they are reached by; the first row's slot is the last.
+    /// Turned red by a keep or a read of slots other than the ones the puts were made over
+    /// (`HeldPuts::over`), or by slots that lie apart from their start (`PutPlaces`).
     #[test]
     fn puts_over_slots_apart_are_kept_there() {
         use crate::placed::PlacedRef;
@@ -656,7 +684,7 @@ mod tests {
         assert_eq!(unsafe { kept.text() }, "demo/apart");
         let PutSlots(written) = &slots;
         // SAFETY: the keep above wrote the slot of its row whole.
-        let slot = unsafe { written[row.place()].assume_init_ref() };
+        let slot = unsafe { written[FILTER_ROWS - 1 - row.place()].assume_init_ref() };
         assert_eq!(slot.key_len.load(Ordering::Relaxed), "demo/apart".len());
         assert_eq!(
             size_of::<Apart>() + size_of::<PutSlots<WORDS>>(),
