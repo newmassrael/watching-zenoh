@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A send's stage is one word, and a wait is made where a link can wait
+
+A send was told its pass by an enumeration of up to ten cases and a flag, which its body matched again
+for each of nine questions. The stage is now one word with a bit for each question. The deadline of a
+message is made out of line, and only where a frame opens on a link that may be waited for; a lender is
+told how long to wait and answers what it waited, so the wait is spent in one place. What a send does
+is unchanged.
+'''
+changes = '''
+- DispatchStage is a word of marks; HeldRoom and DispatchPass are deleted
+- deadline_at makes a message's deadline, out of the dispatch's body
+- PlaceWire::waits_for_room says whether a link is waited for; one that is not is asked with no deadline
+- BatchLend::reserve takes a RoomWait and answers the time waited, which claim_up_to alone spends
+'''
+verification = '''
+- On main 7e1c2fe27f7 merged into the step, exit 0: 157 tests of the session core in its storage form, 1107 of the engine with several threads
+- On main da6751c7b49 merged into the step, exit 0: 529 tests of the session core in its selection form, 685 of the one-thread engine, clippy of the selection form
+- The 18 static gates and the landing preflight on the tip, exit 0
+- The storage form's clippy, and the sizes of the four images, are not judged yet
+'''
+carry = '''
+- The sizes of the four images are to be written in row TL-1
+- The split of the send into its two halves (TL-2) and S2W-2 are built on this step
+'''

@@ -2342,7 +2342,7 @@ fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_drop
                         crate::lent_control::response_final_len(9, blocking)
                     });
                     let dispatched = actions.dispatch_network_message_at(
-                        super::DispatchStage::Fresh,
+                        super::DispatchStage::FRESH,
                         crate::transport_tx::OutboundMessage::response_final(
                             blocking,
                             true,
@@ -4234,7 +4234,7 @@ mod egress_gate {
     /// of what they hold of it, and the group stays open for the next sender. CONTROL: a sender
     /// behind the kept chain is promised nothing. Turned red by a cut that keeps the chain
     /// (`FramesRoom::on_group`), or by a cut made as a peer's promised send, which answers that the
-    /// put was sent (`DispatchStage::OfGroupOver`).
+    /// put was sent (`DispatchStage::GROUP_OVER`).
     #[cfg(all(wz_chain_to_end, wz_group_promises))]
     #[test]
     fn a_groups_promised_put_is_cut_once_its_sender_comes_no_more_and_closes_nothing() {
@@ -19286,7 +19286,7 @@ mod link_place {
         let wire = LinkWire::new(&route);
         let mut lend = LinkLend::new();
         assert_eq!(
-            lend.reserve(&wire, 4, FRAME, Some(&mut deadline())),
+            lend.reserve(&wire, 4, FRAME, Some(deadline().ask())).0,
             Reserved::Claimed
         );
         assert_eq!(
@@ -19345,7 +19345,7 @@ mod link_place {
         let wire = LinkWire::new(&route);
         let mut lend = LinkLend::new();
         assert_eq!(
-            lend.reserve(&wire, 4, FRAME, Some(&mut deadline())),
+            lend.reserve(&wire, 4, FRAME, Some(deadline().ask())).0,
             Reserved::Claimed,
             "CONTROL: room, and the slot claimed"
         );
@@ -19354,7 +19354,7 @@ mod link_place {
 
         link.full.store(true, Ordering::SeqCst);
         assert_eq!(
-            lend.reserve(&wire, 4, FRAME, Some(&mut deadline())),
+            lend.reserve(&wire, 4, FRAME, Some(deadline().ask())).0,
             Reserved::NoRoom(LinkRoom::Congested)
         );
         assert_eq!(link.acquired.load(Ordering::SeqCst), 2);
@@ -20843,9 +20843,9 @@ mod ring_lend {
         let route = group.route();
         let wire = LinkWire::new(&route);
         let mut lend = RingLend::new();
-        let mut deadline = PushDeadline::new(false, &tx_queue());
+        let deadline = PushDeadline::new(false, &tx_queue());
         assert_eq!(
-            lend.reserve(&wire, 8, batch(), Some(&mut deadline)),
+            lend.reserve(&wire, 8, batch(), Some(deadline.ask())).0,
             Reserved::Claimed
         );
         assert_eq!(lend.bytes().len(), 8, "held to the eight bytes asked");
@@ -20875,16 +20875,16 @@ mod ring_lend {
         let route = group.route();
         let wire = LinkWire::new(&route);
         let mut lend = RingLend::new();
-        let mut deadline = PushDeadline::new(false, &tx_queue());
+        let deadline = PushDeadline::new(false, &tx_queue());
         assert_eq!(
-            lend.reserve(&wire, 8, batch(), Some(&mut deadline)),
+            lend.reserve(&wire, 8, batch(), Some(deadline.ask())).0,
             Reserved::NoRoom(LinkRoom::Congested)
         );
         assert!(lend.bytes().is_empty(), "nothing claimed");
         assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
         *link.room.lock().expect("the room") = LinkRoom::Free;
         assert_eq!(
-            lend.reserve(&wire, 8, batch(), Some(&mut deadline)),
+            lend.reserve(&wire, 8, batch(), Some(deadline.ask())).0,
             Reserved::Claimed
         );
         lend.release(&wire);
@@ -20905,13 +20905,13 @@ mod ring_lend {
         let route = group.route();
         let wire = LinkWire::new(&route);
         let mut lend = RingLend::new();
-        let mut deadline = PushDeadline::new(false, &tx_queue());
+        let deadline = PushDeadline::new(false, &tx_queue());
         let frame = BatchFor {
             kind: BatchKind::Frame,
             ..batch()
         };
         assert_eq!(
-            lend.reserve(&wire, 1024, frame, Some(&mut deadline)),
+            lend.reserve(&wire, 1024, frame, Some(deadline.ask())).0,
             Reserved::Claimed
         );
         assert_eq!(
@@ -20922,7 +20922,7 @@ mod ring_lend {
         lend.release(&wire);
         assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
         assert_eq!(
-            lend.reserve(&wire, 1024, batch(), Some(&mut deadline)),
+            lend.reserve(&wire, 1024, batch(), Some(deadline.ask())).0,
             Reserved::Unlent
         );
         assert_eq!(link.aborted.load(Ordering::SeqCst), 2);
@@ -21040,9 +21040,9 @@ mod ring_lend {
         let route = group.route();
         let wire = LinkWire::new(&route);
         let mut lend = RingLend::new();
-        let mut deadline = PushDeadline::new(false, &tx_queue());
+        let deadline = PushDeadline::new(false, &tx_queue());
         assert_eq!(
-            lend.reserve(&wire, 8, batch(), Some(&mut deadline)),
+            lend.reserve(&wire, 8, batch(), Some(deadline.ask())).0,
             Reserved::Claimed
         );
         assert!(!lend.move_off(route.own, 4, route.tx));
