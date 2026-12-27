@@ -255,15 +255,20 @@ fn a_declaration_that_moved_nothing_lets_the_session_go_as_a_read() {
         ),
         moving
     );
-    let asked = router
-        .seen(|s| s.interest_ids.last().copied())
-        .expect("the router read both filters' Interests");
+    // An answer is known by its id alone, any but the initial Interest's. A router built to answer
+    // Interests answered the filters' as it read them, so it is known to already.
+    let first = if cfg!(feature = "interest-answer") {
+        quiet
+    } else {
+        moving
+    };
+    let asked = wz_session_core::extbound::INITIAL_INTEREST_ID + 1;
     assert_eq!(
         ends(
             Command::AnswerSubscriber(asked, 3, ELSEWHERE),
             "the first answer to an Interest"
         ),
-        moving
+        first
     );
 }
 
