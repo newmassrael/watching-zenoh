@@ -9483,6 +9483,47 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8232": {
+      "decision_summary": "Five more scenes are asked, four of them at the edge of what a node holds. TP-REQ-15 has the user hold the queries of 20 Requests and answer them afterwards, one after the other: each must be given to the user, and each must read one Response and then one ResponseFinal (B-RESP-3). TP-INT-9 sends 17 Interests of mode future in key expressions none of which another matches, and the declaration that the last alone asks for must be told (B-INT-3). TP-DECL-13 has a client close its session, come back with the same zenoh id and declare another key expression under the expression id it had used (B-NET-3, B-CLOSE-5). TP-REPLY-4 has two links answer one get, the first of them to its end before the second begins: the reply of the second must be given, and the end of the get after it (B-RESP-4). TP-NOAM-1 puts three network OAMs of an unknown id, one of each encoding, before a Push in one Frame (B-NOAM-1), which no case had sent. wz fails one of them: it lets a session owe the end of 8 queries, ends the ninth Request with a ResponseFinal at once and tells its user nothing. The libraries pass the others where they are asked them.",
+      "changes_bullets": [
+        "TP-REQ-15, TP-INT-9, TP-DECL-13, TP-REPLY-4 and TP-NOAM-1, with their documents, their expected verdicts on the six libraries, the cause of the one fail of wz, their made faults and their records",
+        "the template of a Frame of three network OAMs and a Push",
+        "the made implementation sends a get on each of its links and ends it with the last of them, leaves a network OAM, and writes and reads a key of 24 bytes and more; it has six faults more: it ends a get with the first of its Requests, ends the session over an OAM, takes nothing of a Frame after one, holds 16 Interests of its peer and no more, gives no query while 16 are not ended, and holds what a client declared past the end of its session",
+        "the rows of unasked.toml for a network OAM are gone"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-conformance-run --lib, interpreted and catalog: 73 passed, before the merge of main, which moved nothing of that crate",
+        "cargo test -p wz-conformance-run --test wz_conformance_run_it records: 4 passed",
+        "cargo test -p wz-conformance-suite --lib, ats, documents, structure, expected, coverage and purposes: 51 passed",
+        "both live groups over the six libraries on the tip: each verdict is the expected one",
+        "cargo clippy of wz-conformance-run and wz-conformance-suite, all targets, -D warnings: clean"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "TP-REQ-15 is an expected fail of wz-pico, wz-zenoh and wz-zenoh-c: when a session may owe the end of more than 8 queries, the three become pass, the cause leaves the expected file and the wz-zenoh-c record is made again",
+        "TP-INT-9 does not see the limit of 16 Interests a session holds (MAX_INBOUND_SUB_INTERESTS) on the side of zenoh-pico's interface: the case needs a peer that answers Interests, and zenoh-pico and wz-pico are excluded from it"
+      ]
+    },
+    "Round 8233": {
+      "decision_summary": "The list of the units of the formal models is a product bx makes from the files of a commit, and it was made and thrown away. Its action said nothing of the network, bx reads that as leave to reach it, and what such an action makes is used and not kept. The line went out with the build the action stopped running, whose crates were what it fetched. Each caller that asked for the units of a commit then made them again, two runs of 971 s in all where it was measured.\n\nThe action says now that it reaches no network, which is so: it reads the models by the judge bx lays beside them, and refuses where none is laid. The gate that holds the actions of bx.toml to their scripts refuses a product whose action does not say \"deny\" or \"pinned\", so the word cannot be lost again unseen.",
+      "changes_bullets": [
+        "bx.toml: actions.formal-units says network = \"deny\", and its comment why",
+        "scripts/lib/derive_outputs_gate.py: unkept_product_findings, asked by --check and --order, with one selftest case"
+      ],
+      "verification_bullets": [
+        "scripts/lib/derive_outputs_gate.py --selftest and --check: exit 0",
+        "the static gates and the four gates of tools/wz-verify a lane runs itself: exit 0",
+        "not run: the action itself, no build, no test suite, no lane"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
