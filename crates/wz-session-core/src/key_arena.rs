@@ -359,38 +359,56 @@ impl KeyStore {
         }
     }
 
-    /// A block of at least `need` bytes, its length written in its header, or `None` when no free
-    /// block holds it and neither does the bump area.
-    fn take(&self, need: u32) -> Option<u32> {
-        let (mut prev, mut at) = (NIL, self.free.get());
-        while at != NIL {
-            // The bump area's own block lies in one run of code, a freed one's walk past it.
-            cold_path();
-            let (size, next) = (self.word(at, SIZE), self.word(at, LINK));
-            if let Some(rest) = size.checked_sub(need) {
-                if rest >= MIN_BLOCK {
-                    // The block ends inside the blocks, so its first `need` bytes do too.
-                    let tail = at.wrapping_add(need);
-                    self.set_word(tail, SIZE, rest);
-                    self.set_word(tail, LINK, next);
-                    self.link(prev, tail);
-                    self.set_word(at, SIZE, need);
-                } else {
-                    self.link(prev, next);
-                }
-                return Some(at);
-            }
-            prev = at;
-            at = next;
-        }
+    /// The block at `at` with the header of one of `kind` that keeps `len` bytes, its bytes `slack`
+    /// more than such a block takes, for one holder.
+    #[inline]
+    fn hold(&self, at: u32, len: u32, kind: BlockKind, slack: u32) {
+        self.set_word(at, SIZE, held_word(len, kind, slack));
+        self.set_word(at, LINK, 1);
+    }
+
+    /// A block of `kind` that keeps `len` bytes, held once, and the `need` bytes it takes at the start
+    /// of the bump area, or `None` when that does not hold it.
+    #[inline]
+    fn take_top(&self, need: u32, len: u32, kind: BlockKind) -> Option<(u32, u32)> {
         let top = self.top.get();
         // `top` is never past `bytes`, so the difference is exact and the sum fits.
         if self.bytes.wrapping_sub(top) < need {
             return None;
         }
         self.top.set(top.wrapping_add(need));
-        self.set_word(top, SIZE, need);
-        Some(top)
+        self.hold(top, len, kind, 0);
+        Some((top, need))
+    }
+
+    /// [`Self::take_top`] of an arena with a free block, whose first that holds the bytes is taken
+    /// before the bump area is, or of one whose near blocks do not hold them.
+    #[cold]
+    #[inline(never)]
+    fn take_past_top(&self, need: u32, len: u32, kind: BlockKind) -> Option<(u32, u32)> {
+        let (mut prev, mut at) = (NIL, self.free.get());
+        while at != NIL {
+            let (size, next) = (self.word(at, SIZE), self.word(at, LINK));
+            let Some(rest) = size.checked_sub(need) else {
+                (prev, at) = (at, next);
+                continue;
+            };
+            let slack = if rest >= MIN_BLOCK {
+                // The block ends inside the blocks, so its first `need` bytes do too.
+                let tail = at.wrapping_add(need);
+                self.set_word(tail, SIZE, rest);
+                self.set_word(tail, LINK, next);
+                self.link(prev, tail);
+                0
+            } else {
+                self.link(prev, next);
+                rest
+            };
+            self.hold(at, len, kind, slack);
+            return Some((at, need.wrapping_add(slack)));
+        }
+        self.take_top(need, len, kind)
+            .or_else(|| FAR.then(|| self.take_far(len, kind)).flatten())
     }
 
     /// Give back the held block at `at`, whose last holder just went: the bytes `used` counts, the
@@ -627,26 +645,23 @@ impl KeySpace {
             store.refused.set(store.refused.get().wrapping_add(1));
             KeysExhausted { asked }
         };
-        let Some(need) = block_bytes(len).filter(|_| len <= MAX_KEY_LEN) else {
+        // The length first: the bytes of a block of one not past the bound are never too many.
+        let Some(need) = (len <= MAX_KEY_LEN).then(|| block_bytes(len)).flatten() else {
             return Err(refused(None));
         };
-        let (at, size) = match store.take(need as u32) {
-            Some(at) => {
-                let size = store.word(at, SIZE);
-                // `take` gave a block of at least `need` bytes, so the slack does not wrap.
-                store.set_word(
-                    at,
-                    SIZE,
-                    held_word(len as u32, kind, size.wrapping_sub(need as u32)),
-                );
-                store.set_word(at, LINK, 1);
-                (at, size)
-            }
-            None => match FAR.then(|| store.take_far(len as u32, kind)).flatten() {
-                Some(taken) => taken,
-                None => return Err(refused(Some(need))),
-            },
+        // The bump area's own block lies in one run of code, every other in a body of its own.
+        let (need32, len32) = (need as u32, len as u32);
+        let top = match store.free.get() {
+            NIL => store.take_top(need32, len32, kind),
+            _ => None,
         };
+        let Some((at, size)) = top.or_else(|| store.take_past_top(need32, len32, kind)) else {
+            return Err(refused(Some(need)));
+        };
+        // `used` counts held blocks, which lie inside the `u32` bytes of blocks: it does not wrap.
+        let used = store.used.get().wrapping_add(size);
+        store.used.set(used);
+        store.peak.set(store.peak.get().max(used));
         // SAFETY: the block at `at` holds its header and at least `len` bytes after it, inside the
         // blocks, and no key reads them until this one is made.
         write(unsafe { store.blocks.as_ptr().add(at as usize).add(BLOCK_HEADER) });
@@ -657,10 +672,6 @@ impl KeySpace {
                 store.index_far(at);
             }
         }
-        // `used` counts held blocks, which lie inside the `u32` bytes of blocks: it does not wrap.
-        let used = store.used.get().wrapping_add(size);
-        store.used.set(used);
-        store.peak.set(store.peak.get().max(used));
         Ok(ArenaBytes {
             store: self.store,
             at,
