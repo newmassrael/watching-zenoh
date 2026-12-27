@@ -496,8 +496,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Make the library's threads of the path tasks of the run `run` that no thread of the
     /// program's is armed for, each with the attributes stated of it: the refusal of the first the
-    /// host gave no thread to, or did not start as stated, the threads made already left to the
-    /// stop the caller makes.
+    /// host gave no thread to, or did not start as stated, the threads made already left to
+    /// [`Self::join_refused_paths`]. None runs its task before the start stands
+    /// (`Session::start_stands`).
     pub(super) fn start_path_tasks(
         &self,
         run: usize,
@@ -524,7 +525,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The task runs in the tracing span current where the read task is started, as the
             // read task's threads do.
             let caller = wz_platform::caller_span::CallerSpan::current();
-            let body = move || caller.in_scope(|| engine.run_task(index, run));
+            let body = move || {
+                caller.in_scope(|| {
+                    if engine.start_stands() {
+                        engine.run_task(index, run);
+                    }
+                })
+            };
             #[cfg(all(feature = "task-attributes", not(feature = "task-deadlines")))]
             let started = os::spawn_attributed(None, &held.attributes, body).map_err(start_refusal);
             #[cfg(feature = "task-deadlines")]
@@ -536,6 +543,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             held.run = Some(PathRun::Own(thread));
         }
         Ok(())
+    }
+
+    /// Wait for the library's threads of the path tasks a start that is refused made, each of which
+    /// ends with nothing run (`Session::start_stands`), the caller holding the reader's lock: a run
+    /// of the program's is left as it was.
+    pub(super) fn join_refused_paths(&self) {
+        for task in (0..self.paths.tasks.len()).filter_map(|index| self.paths.tasks.get(index)) {
+            let mut held = lock(&task.held);
+            match held.run.take() {
+                Some(PathRun::Own(thread)) => {
+                    drop(held);
+                    thread.join();
+                }
+                program => held.run = program,
+            }
+        }
     }
 
     /// State the attributes of the thread the library starts the session's path task `door` on,

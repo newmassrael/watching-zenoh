@@ -78,7 +78,11 @@ unsafe extern "C" fn on_reply(reply: *mut z_loaned_reply_t, _ctx: *mut c_void) {
         return;
     }
     let loaned = z_slice_loan(&slice);
-    let bytes = std::slice::from_raw_parts(z_slice_data(loaned), z_slice_len(loaned));
+    // A slice of no bytes starts nowhere.
+    let bytes = match z_slice_len(loaned) {
+        0 => &[],
+        len => std::slice::from_raw_parts(z_slice_data(loaned), len),
+    };
     println!("reply {}", String::from_utf8_lossy(bytes));
     z_slice_drop(z_slice_move(&mut slice));
 }

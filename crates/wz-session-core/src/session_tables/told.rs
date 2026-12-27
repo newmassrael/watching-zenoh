@@ -45,8 +45,8 @@ use crate::row_callback::{ListenerKind, RowCallback};
 use crate::slot_map::{Entry, Handle, RawHandle};
 
 use super::{
-    DeclaredRow, DeclaredTable, FilterInterest, Plane, Presence, RowCallbacks, SessionTables,
-    Subscriber, WireForm, WriteFilters, FILTER_ROWS, SUBSCRIBER_ROWS,
+    DeclaredRow, DeclaredTable, FilterInterest, OfMatch, Plane, Presence, RowCallbacks,
+    SessionTables, Subscriber, WireForm, WriteFilters, FILTER_ROWS, SUBSCRIBER_ROWS,
 };
 
 /// The faces a row's peers hold it on: a bit for each place of the engine's face table, `WORDS`
@@ -371,6 +371,13 @@ pub struct MadeRows<const ROWS: usize> {
     /// The change whose refusal by a link is the operation's answer: the declaration it fails whole,
     /// or the retraction of the row it undeclares.
     pub whole: Option<Owed>,
+    /// Whether a peer declared what meets the key of the write filter the operation declares
+    /// ([`SessionTables::peers_meet`]).
+    pub met: OfMatch,
+    /// Whether the write filter's key is one no face lacks once these rows are told
+    /// ([`own_key::Made::named`](super::own_key::Made::named)), so its Interest names it by its id
+    /// with no row asked.
+    pub named: OfMatch,
     /// What the rows it declares are told as, where its declaration answered it, while they stand:
     /// a row it says nothing of is read ([`SessionTables::say_owed`]).
     pub says: Option<MadeSays>,
@@ -381,6 +388,8 @@ impl<const ROWS: usize> MadeRows<ROWS> {
     pub const NONE: Self = Self {
         rows: [None; ROWS],
         whole: None,
+        met: OfMatch::new(false),
+        named: OfMatch::new(false),
         says: None,
     };
 
@@ -1897,7 +1906,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             None => found.key.told_by(telling),
         }?;
         self.keyexpr(declared)
-            .is_some_and(|key| key.told())
+            .is_some_and(|key| key.told() && !key.by_match())
             .then(|| DeclaredRow::of(declared))
     }
 

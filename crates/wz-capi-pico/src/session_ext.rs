@@ -84,10 +84,11 @@ pub(crate) struct PicoSessionExt {
     /// build that has it (`ext_interface`'s capabilities and `query`).
     #[cfg(wz_limits_told)]
     pub(crate) limits: LimitsTold,
-    /// The sets of links of the config the session was opened from and the entities of its
-    /// closed key set that name them (`crate::link_table`).
+    /// The sets of links of the config the session was opened from, which the entities of its
+    /// closed key set name by number (`crate::link_table`); the key set itself is the engine's
+    /// (`wz_capi_coop::Session::named_link_set`).
     #[cfg(feature = "entity-link-table")]
-    pub(crate) entity_sets: crate::link_table::EntitySets,
+    pub(crate) link_sets: crate::link_table::LinkSets,
     /// What the session runs of its config's `zext/e2e`, whose supervisor
     /// `zext_session_get_stream_supervisor` hands out; the engine holds it too, as its judge.
     #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
@@ -152,7 +153,7 @@ pub(crate) struct ExtParts<'a> {
     pub(crate) limits: LimitsTold,
     /// The sets of links the entities of the closed key set name.
     #[cfg(feature = "entity-link-table")]
-    pub(crate) entity_sets: crate::link_table::EntitySets,
+    pub(crate) link_sets: crate::link_table::LinkSets,
     /// What the session runs of its config's `zext/e2e`.
     #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
     pub(crate) e2e: Option<alloc::sync::Arc<crate::config_e2e::SessionE2e>>,
@@ -188,7 +189,7 @@ impl PicoSessionExt {
             #[cfg(wz_limits_told)]
             limits,
             #[cfg(feature = "entity-link-table")]
-            entity_sets,
+            link_sets,
             #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
             e2e,
             #[cfg(feature = "admin-space")]
@@ -241,7 +242,7 @@ impl PicoSessionExt {
                 #[cfg(wz_limits_told)]
                     limits: _,
                 #[cfg(feature = "entity-link-table")]
-                    entity_sets: _,
+                    link_sets: _,
                 #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
                     e2e: _,
                 #[cfg(feature = "advanced")]
@@ -283,7 +284,7 @@ impl PicoSessionExt {
             #[cfg(wz_limits_told)]
             addr_of_mut!((*at).limits).write(limits);
             #[cfg(feature = "entity-link-table")]
-            addr_of_mut!((*at).entity_sets).write(entity_sets);
+            addr_of_mut!((*at).link_sets).write(link_sets);
             #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
             addr_of_mut!((*at).e2e).write(e2e);
             #[cfg(feature = "advanced")]
@@ -394,7 +395,7 @@ mod heapless_tests {
                             &wz_session_core::limits::SessionLimits::defaults(),
                         ),
                         #[cfg(feature = "entity-link-table")]
-                        entity_sets: crate::link_table::EntitySets::default(),
+                        link_sets: crate::link_table::LinkSets::default(),
                         #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
                         e2e: None,
                     },
