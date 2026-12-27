@@ -8866,22 +8866,27 @@ mod locator_kind_tests {
     #[test]
     fn a_port_is_told_with_what_its_endpoint_states() {
         use super::PortLocator;
-        use alloc::string::ToString;
+        use core::fmt::Write;
+        use wz_session_core::text_out::FixedText;
+        // In place: a build without `alloc` runs this too.
+        let told = |at: Locator, endpoint: &str, text: &str| {
+            let mut written = FixedText::<64>::new();
+            write!(written, "{}", PortLocator::of(at, endpoint)).expect("room for the text");
+            assert_eq!(written.finish(), Ok(text), "{endpoint}");
+        };
         let at = SocketAddr::from(([192, 0, 2, 1], 7447));
-        let told = |at: Locator, endpoint: &str| PortLocator::of(at, endpoint).to_string();
         let plain = Locator::tcp(at);
-        assert_eq!(told(plain, "tcp/192.0.2.1:0"), "tcp/192.0.2.1:7447");
-        assert_eq!(
-            told(plain, "tcp/192.0.2.1:0?prio=0-3;rel=1#iface=eth0"),
-            "tcp/192.0.2.1:7447?prio=0-3;rel=1"
+        told(plain, "tcp/192.0.2.1:0", "tcp/192.0.2.1:7447");
+        told(
+            plain,
+            "tcp/192.0.2.1:0?prio=0-3;rel=1#iface=eth0",
+            "tcp/192.0.2.1:7447?prio=0-3;rel=1",
         );
         #[cfg(feature = "quic")]
-        assert_eq!(
-            told(
-                Locator::quic_carrying(at, wz_session_core::locator::QuicCarriage::Datagrams),
-                "quic/192.0.2.1:0?prio=2;rel=0"
-            ),
-            "quic/192.0.2.1:7447?rel=0;prio=2"
+        told(
+            Locator::quic_carrying(at, wz_session_core::locator::QuicCarriage::Datagrams),
+            "quic/192.0.2.1:0?prio=2;rel=0",
+            "quic/192.0.2.1:7447?rel=0;prio=2",
         );
         #[cfg(feature = "serial")]
         {
@@ -8895,7 +8900,7 @@ mod locator_kind_tests {
                 "serial/7.8#baudrate=115200"
             };
             let line = crate::locator_text::parse_locator(endpoint).expect("a pin pair");
-            assert_eq!(told(line, endpoint), endpoint);
+            told(line, endpoint, endpoint);
         }
     }
 
