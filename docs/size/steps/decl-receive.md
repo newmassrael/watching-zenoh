@@ -1917,3 +1917,40 @@ of the links, so its let-go judges every filter.
 A put before the first link finds no word and is answered by the take that refuses it, as a put whose filter let it on was.
 
 The estimate is 15 to 20 lines for a session that declares a publisher before its first link. The step itself is not measured.
+
+## 42. A write filter is judged for the first that asks: DRX-46
+
+A publisher's declaration moved the count the write filters' verdicts are kept by, so its let-go judged the new filter and wrote
+its word, though nothing had asked for it yet. The reference library reads its filter at the put.
+
+| lines of a publisher's declaration that judge its filter (6217813ccf0, threads, profile build, one declaration, measured) | lines |
+|---|---:|
+| `write_verdicts_at` | 30 |
+| `own_reach` | 7 |
+| `keep_words` | 4 |
+| what is asked of the peers: `reaches`, `relate`, `write_filter_row_open`, `any_declares` | 19 |
+
+`write_verdicts_at` runs 531 instructions there.
+
+A declaration now writes no word and moves no count, and a filter with no word is one nobody asked about. No state is added: a
+word already says whose it is. Four things have it judged:
+
+- its first put, or the question a door asks before it makes a body. A put that may be dropped does not wait for the session to be
+  judged in: it finds it free, or goes the general way;
+- a program that asks whether the filter holds back;
+- any hold that moves what the verdicts are read off, as before: a peer's declaration, an own subscriber, a link;
+- the loss of a link, before what the link's peer declared goes. A session that refuses a write no link takes keeps the answer
+  of its last link, so the answer has to be there when the link goes.
+
+A matching listener reads the peers itself as it is registered and never read the word.
+
+| scene | what goes | where it goes |
+|---|---:|---|
+| a publisher declared, nothing else | 60 lines | the first put |
+| a publisher and its listener declared | 41 lines | the first put; the listener asks the peers in the same scene, so those 19 lines stay |
+| a publisher declared and undeclared, never put | 60 lines, and the clearing of a word | nowhere |
+| a peer declares between the declaration and the put | one judging of two | the peer's declaration |
+| every put after the first | nothing | the word is read as before |
+
+The first put pays the 531 instructions once, so a declaration and its first put together cost what they did. The step itself is
+not measured.

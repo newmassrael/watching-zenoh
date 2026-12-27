@@ -1530,8 +1530,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// of the session taken, as the session's last hold published it (`Declarations::publish_verdicts`),
     /// as zenoh-pico's put reads its filter before it tries its transmit lock
     /// (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`). `None` for
-    /// a put no filter names, a filter with no word, and a closed session, whose put a take
-    /// answers.
+    /// a put no filter names, a filter with no word, whose first put has it judged
+    /// ([`Self::way_judged_first`]), and a closed session, whose put a take answers.
     pub(in crate::engine) fn way_of(&self, put: &PutOn<'_>) -> Option<PutWay> {
         #[cfg(test)]
         self.takes.ways.fetch_add(1, Ordering::Relaxed);
@@ -1544,6 +1544,46 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             PutBy::Bare(..) => PutBrings::Nothing,
         };
         self.verdicts.way(row_of(put.filter()?)?, brings)
+    }
+
+    /// [`Self::way_of`] of `put`, whose filter has no word, once the filter was judged
+    /// ([`Self::judged_first`]). A session no link of which came up yet still writes no word, so
+    /// its puts go on to the take that refuses them. A put that may be dropped (`droppable`) and
+    /// finds the session held is judged by none: what it brings of its own then goes the general
+    /// way, which hands it to the session's own subscribers whatever its filter would say.
+    // Out of line: a filter's first put alone comes here.
+    #[cold]
+    #[inline(never)]
+    fn way_judged_first(&self, put: &PutOn<'_>, droppable: bool) -> Option<PutWay> {
+        if self.judged_first(row_of(put.filter()?)?, !droppable) {
+            return self.way_of(put);
+        }
+        match put.by {
+            PutBy::Options(_) => None,
+            PutBy::Plain(_) | PutBy::Bare(..) => Some(PutWay::NotPlain),
+        }
+    }
+
+    /// Have the write filter `filter`, which has no word, judged, as its declaration left to the
+    /// first that asks (`Declarations::judge_first`): `false` where another holds the session and
+    /// the caller does not wait for it (`waits`). A closed session judges none and is answered
+    /// `true`, as what is asked of it next says so.
+    #[cold]
+    #[inline(never)]
+    fn judged_first(&self, filter: WriteFilterHandle, waits: bool) -> bool {
+        let core = if waits {
+            self.live().map(LiveCore::into_guard)
+        } else {
+            match self.try_lock() {
+                Some(core) => Some(core),
+                None => return false,
+            }
+        };
+        // A close that took the session first is seen under it, as `Self::live` sees it.
+        if let Some(core) = core.filter(|_| !self.closed.load(Ordering::Acquire)) {
+            core.0.judge_first(self.published(), filter);
+        }
+        true
     }
 
     /// The plain way a dropped plain put is handed to the next holder by (`Self::hand_off`): the
@@ -1660,8 +1700,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // a holder of the session.
         // The put's way, read once in its filter's word with nothing taken: a put its filter holds
         // back, or a plain put not plain on this session, is answered here, and no take asks
-        // again. A row the word names no more is left to the take, which finds it gone.
-        match self.way_of(put) {
+        // again. A filter nothing asked for its verdict yet is judged for its first put. A row the
+        // word names no more is left to the take, which finds it gone.
+        let way = match self.way_of(put) {
+            None if put.filter().is_some() => self.way_judged_first(put, droppable),
+            way => way,
+        };
+        match way {
             Some(PutWay::HeldBack) => return self.count_held_back(put.filter()),
             Some(PutWay::NotPlain) => return FilteredPut::NotPlain,
             Some(PutWay::Goes) | None => {}
@@ -6204,11 +6249,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::holds_back`]: the word `Self::way_of` reads, for a write not
-    /// made yet. A closed session holds none back: its write is refused by the take.
+    /// made yet. A filter with no word is judged first ([`Self::judged_first`]), where nobody else
+    /// holds the session; where one does it is said to hold none back, and the write made of it
+    /// has it judged. A closed session holds none back: its write is refused by the take.
     pub fn holds_back(&self, filter: FilterId) -> bool {
+        let way = |row| self.verdicts.way(row, PutBrings::Nothing);
         let held = !self.closed.load(Ordering::Acquire)
-            && row_of(filter).and_then(|row| self.verdicts.way(row, PutBrings::Nothing))
-                == Some(PutWay::HeldBack);
+            && row_of(filter).and_then(|row| {
+                way(row).or_else(|| self.judged_first(row, false).then(|| way(row)).flatten())
+            }) == Some(PutWay::HeldBack);
         if held {
             self.count_held_back(Some(filter));
         }

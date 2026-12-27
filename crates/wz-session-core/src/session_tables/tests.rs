@@ -3299,17 +3299,18 @@ fn a_plain_put_of_a_filter_addressed_to_one_node_is_plain_whoever_wants_its_key_
     }
 }
 
-/// Every write filter, and while one stands every subscriber and queryable, declared or undeclared,
-/// moves the declared epoch once: a filter that counts the session's own entities reads them anew
-/// after any of them. While none stands a subscriber and a queryable move nothing, as no verdict is
-/// kept of them, and the filter declared next moves the epoch past them. A token and a liveliness subscriber, which no verdict reads, move neither it nor the epoch a
-/// sample's match cache is read under, as they come and as they go. A refusal and an undeclaration
+/// Every write filter undeclared, and while one stands every subscriber and queryable declared or
+/// undeclared, moves the declared epoch once: a filter that counts the session's own entities reads
+/// them anew after any of them. While none stands a subscriber and a queryable move nothing, as no
+/// verdict is kept of them, and the filter declared next moves nothing either: it is judged for the
+/// first that asks. A token and a liveliness subscriber, which no verdict reads, move neither it nor
+/// the epoch a sample's match cache is read under, as they come and as they go. A refusal and an undeclaration
 /// of a row already gone move nothing. The CONTROL of each kind that moves nothing is that its row
 /// stands. Turned red by a kind a verdict reads whose declaration or undeclaration leaves the count
 /// where it was while a filter stands, or moves it while none does
 /// (`SessionTables::count_declared`), by a kind none reads that moves it
-/// (`ListenerKind::judges_writes`), or by a filter declared or undeclared without it (`put_filter`,
-/// `undeclare_write_filter`).
+/// (`ListenerKind::judges_writes`), by a filter whose declaration moves it
+/// (`SessionTables::write_row`), or by one undeclared without it (`undeclare_write_filter`).
 #[test]
 fn every_row_a_verdict_reads_moves_the_declared_epoch_once() {
     let mut tables = of_build::<Calls>();
@@ -3334,7 +3335,7 @@ fn every_row_a_verdict_reads_moves_the_declared_epoch_once() {
         .declare_write_filter(Plane::Subscribers, "m", true)
         .unwrap()
         .handle;
-    moved(&tables, "a write filter declared", 1);
+    moved(&tables, "a write filter declared: none judged it yet", 0);
     filters.moved();
     assert_eq!(
         tables.filter_moves(),

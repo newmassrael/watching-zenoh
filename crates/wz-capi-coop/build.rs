@@ -680,9 +680,10 @@ fn main() {
     if set("CARGO_FEATURE_TX_HELD_WAIT") && !one_link {
         println!("cargo:rustc-cfg=wz_held_waits");
     }
-    // A try of the session's lock that waits for nothing (`Session::try_lock`): a put's take
-    // where another send may hold the session and no send lock is tried before it.
-    if pushes && !send_lock && !one_link {
+    // A try of the session's lock that waits for nothing (`Session::try_lock`): a droppable put's
+    // take where another send may hold the session and no send lock is tried before it, and in
+    // every build the one its filter is judged under (`Session::way_judged_first`).
+    if pushes {
         println!("cargo:rustc-cfg=wz_session_tries");
     }
     // The program's own writes, a put and a get: each names a key of the program's (`sent_wire`)

@@ -8289,11 +8289,13 @@ pub struct BlockedOwner {
 /// What the write filters' verdicts are read off, as one hold leaves it (`Declarations::publish_verdicts`):
 /// the count of the links' changes, which moves as a link comes up or goes and as one names a key its
 /// own way; the count of the faces' writes, which moves at every change of what a peer declared; the
-/// count of the session's own declarations a verdict reads, which moves at every filter declared or
-/// undeclared, and while one stands at every subscriber and queryable; whether the session holds a
+/// count of the session's own declarations a verdict reads, which moves at every filter undeclared, and
+/// while one stands at every subscriber and queryable; whether the session holds a
 /// group the filters do not ask; and whether the session speaks for itself on its faces, where a
 /// router may come to speak for it. The policy that scopes them is fixed at the open. Equal at two
-/// holds, the verdicts published at the first are the verdicts at the second.
+/// holds, the verdicts published at the first are the verdicts at the second. A filter declared
+/// since moves none of them: it has no verdict until one is asked for
+/// ([`Declarations::judge_first`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct VerdictInputs {
     links: u64,
@@ -13500,6 +13502,16 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// session that keeps no write filter judges none, and leaves no word of one that went.
     fn write_verdicts_at(&self, published: Published<'_>);
 
+    /// Judge the write filter `filter` where no verdict of it was written yet: a filter's
+    /// declaration leaves it unjudged, and the first that asks for its verdict has it judged, with
+    /// every other, as a hold that moved what they are read off would. Nothing for a filter the
+    /// session does not hold.
+    fn judge_first(&self, published: Published<'_>, filter: WriteFilterHandle);
+
+    /// [`Self::judge_first`] of every filter with no verdict yet: what a hold does before it
+    /// takes away what the filters would have been judged by.
+    fn judge_unasked(&self, published: Published<'_>);
+
     /// Whether a key held back for a peer's match has one now, which the verdicts' writer finds
     /// ([`Self::write_verdicts_at`]) and the hold's thread tells with the session free
     /// (`Session::tell_matching`). Always `false` where the session holds back none so.
@@ -13705,6 +13717,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         let unmoved = unmoved && speaks == self.engine.speaks_on_faces();
         // Last: with groups it walks them, where every other part is one load.
         unmoved && unasked == self.filters_left_unasked()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn judge_first(&self, published: Published<'_>, filter: WriteFilterHandle) {
+        if tables(&self.app).kept_write_filter(filter).is_some()
+            && published.verdicts.holds_back(filter).is_none()
+        {
+            self.write_verdicts_at(published);
+        }
+    }
+
+    #[inline(always)]
+    fn judge_unasked(&self, published: Published<'_>) {
+        let tables = tables(&self.app);
+        if !tables.keeps_no_write_filter() {
+            for (filter, _) in tables.kept_write_filter_rows() {
+                self.judge_first(published, filter);
+            }
+        }
     }
 
     // Out of line: every hold's let-go that moves the verdicts' inputs comes here.
@@ -24282,7 +24314,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// answer, which a matching status reports, is the same under every scope.
     ///
     /// Read as the filter's verdict was published (`Declarations::publish_verdicts`), published first
-    /// when what it is read off moved under this take: the one answer a put reads with nothing
+    /// when what it is read off moved under this take and where none was asked for before
+    /// (`Declarations::judge_first`): the one answer a put reads with nothing
     /// taken (`Self::way_of`), nothing held back once a router speaks for the session. A filter
     /// the session does not hold holds nothing back.
     fn holds_back_in(
@@ -24291,9 +24324,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         id: FilterId,
     ) -> bool {
         core.publish_verdicts(published);
-        row_of(id)
-            .and_then(|filter| published.verdicts.holds_back(filter))
-            .unwrap_or(false)
+        let Some(filter) = row_of(id) else {
+            return false;
+        };
+        published.verdicts.holds_back(filter).unwrap_or_else(|| {
+            core.judge_first(published, filter);
+            published.verdicts.holds_back(filter).unwrap_or(false)
+        })
     }
 
     /// How often what the peers declared was searched since the open: what a test of the cost of
