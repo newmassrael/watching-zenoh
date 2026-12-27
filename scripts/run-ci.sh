@@ -28385,10 +28385,10 @@ layer_c1cc_api_compat_c() {
         --exact "${WZ_TEST_PREFIX}an_open_announces_the_origin_its_original_does_on_wz_and_on_the_original"
     _runci_leg router -- _runci_fixture zenohd
     wz_test_args wz-integration-tests link_lease_twice_and_diff
-    _runci_leg a-quiet-peer-is-held-as-its-original-holds-it --after pico.default,capi-c.oracle-coop,zenoh-c-oracle,router -- _runci_guarded_test "C1cc a quiet peer is held as its original holds it" \
+    _runci_leg a-quiet-peer-is-held-for-the-lease-it-said --after pico.default,capi-c.oracle-coop,zenoh-c-oracle,router -- _runci_guarded_test "C1cc a quiet peer is held for the lease it said" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_quiet_peer_is_held_for_the_lease_its_original_holds_it_for_on_wz_and_on_the_original"
+        --exact "${WZ_TEST_PREFIX}a_quiet_peer_is_held_for_the_lease_it_said_on_wz_and_by_zenoh_pico_for_its_own"
     wz_test_args wz-integration-tests group_leave_twice_and_diff
     _runci_leg a-member-leaves-its-group-as-its-original-does --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a member leaves its group as its original does" \
         cargo test -p wz-integration-tests \

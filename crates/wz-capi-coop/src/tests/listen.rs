@@ -523,16 +523,6 @@ fn a_place_owing_a_departure_refuses_a_face_until_it_is_told() {
     });
 }
 
-/// The session's policies, with `link-lease` at `peers`: a listener takes the lease each peer's
-/// Open states, as zenoh holds each peer for the lease it advertised.
-fn leasing_peers(config: &CoopConfig) -> wz_session_core::policy::SessionPolicy {
-    let mut policy = crate::engine::resolve_policy(config);
-    policy
-        .select_link_lease(wz_session_core::policy::LinkLease::Peers)
-        .expect("policy-selection keeps every value in the test build's domain");
-    policy
-}
-
 /// The session's policies, with `link-refusal` at `value`.
 fn refusing(
     config: &CoopConfig,
@@ -4453,9 +4443,8 @@ fn a_quiet_read_sends_the_keep_alive_on_time() {
 }
 
 /// A face's own deadlines are served by its look and its step, not by the session's bookkeeping:
-/// a listener whose one client holds it to a short lease (its policy `link-lease` at `peers`,
-/// which takes the lease the client's Open states: under `dialler-adopts` the listener keeps its
-/// own) sends that client a keep-alive at each third of the lease, and runs its bookkeeping at none
+/// a listener whose one client holds it to a short lease, which its Open states, sends that client
+/// a keep-alive at each third of the lease, and runs its bookkeeping at none
 /// of the eight KeepAlives counted after the bring-up's. CONTROL: the bookkeeping ran as the
 /// client's face came up, and the client's link is still up after them. Turned red by a ledger due by a face's own deadline
 /// (`Timing::settle_ledger`), which the look reads before its step moves it, or by a keep-alive's
@@ -4474,7 +4463,7 @@ fn a_faces_keep_alive_runs_no_bookkeeping() {
                 config.idle_wait_ms = 10_000;
                 config.lease_ms = 60_000;
             },
-            leasing_peers,
+            crate::engine::resolve_policy,
         );
         let listener = sim.hand(listener);
         let before_up = listener.services();

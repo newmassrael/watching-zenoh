@@ -766,7 +766,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             .get(held)
             .least_member_lease_ms()
             .map_or(own_ms, |member_ms| member_ms.min(own_ms));
-        let end_ms = next_due(self.alive_due_ms, now, conf.interval_ms(own_ms, least_ms));
+        let end_ms = next_due(self.alive_due_ms, now, conf.interval_ms(least_ms));
         if self.alive_due_ms == 0 {
             self.alive_due_ms = end_ms;
             return None;
@@ -2763,7 +2763,7 @@ mod tests {
             ..params([0xAA, 0xBB, 0xCC, 0xDD])
         };
         let conf = mine.keep_alive().expect("a pico group keeps alive");
-        let tick = conf.interval_ms(mine.lease_ms, mine.lease_ms);
+        let tick = conf.interval_ms(mine.lease_ms);
         assert!(
             tick < mine.join_interval_ms,
             "the ticks fall between two JOINs"
@@ -2872,8 +2872,8 @@ mod tests {
             &MulticastTxConduits::new(mask_from_res(member.seq_num_res)),
         );
         let conf = mine.keep_alive().expect("a pico group keeps alive");
-        let own_tick = conf.interval_ms(mine.lease_ms, mine.lease_ms);
-        let short_tick = conf.interval_ms(mine.lease_ms, member.lease_ms);
+        let own_tick = conf.interval_ms(mine.lease_ms);
+        let short_tick = conf.interval_ms(member.lease_ms);
         assert!(short_tick < own_tick);
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(10_000));
         let mut wire = Wire::default();
@@ -2917,7 +2917,7 @@ mod tests {
             ..params([0xAA, 0xBB, 0xCC, 0xDD])
         };
         let conf = pico.keep_alive().expect("a pico group keeps alive");
-        let tick = conf.interval_ms(pico.lease_ms, pico.lease_ms);
+        let tick = conf.interval_ms(pico.lease_ms);
         let mine = MulticastParams {
             join_interval_ms: 2 * tick,
             ..pico
@@ -2979,7 +2979,7 @@ mod tests {
             ..params([0xAA, 0xBB, 0xCC, 0xDD])
         };
         let conf = mine.keep_alive().expect("a pico group keeps alive");
-        let tick = conf.interval_ms(mine.lease_ms, mine.lease_ms);
+        let tick = conf.interval_ms(mine.lease_ms);
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         let mut wire = Wire::default();
         let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
@@ -3032,7 +3032,7 @@ mod tests {
             ..params([0xAA, 0xBB, 0xCC, 0xDD])
         };
         let conf = quiet.keep_alive().expect("a pico group keeps alive");
-        let tick = conf.interval_ms(quiet.lease_ms, quiet.lease_ms);
+        let tick = conf.interval_ms(quiet.lease_ms);
         for late in (0..tick).step_by(37).chain([tick - 1]) {
             let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
             let mut wire = Wire::default();

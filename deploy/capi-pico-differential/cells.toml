@@ -1233,6 +1233,13 @@
 "z_liveliness_token_options_default 1 null" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_liveliness_token_options_default 1 zeroed" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 
+# The lease a node's Open says is the one its peer lets it go after, and it paces what it sends by it.
+# zenoh-pico's dialler takes the smaller of the two, so it lets a quiet peer of a longer lease go before
+# that peer owes it a word, and its listener keeps its own, so it holds a dead peer past the lease that
+# peer said. wz holds each peer for the lease it said on either side.
+"z_open 0 scene-accepted-lease" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/transport.c` @ `param->_lease = Z_TRANSPORT_LEASE;` against `io/zenoh-transport/src/unicast/establishment/accept.rs` @ `other_lease: open_syn.lease,` by crates/wz-integration-tests/tests/it/files/link_lease_twice_and_diff.rs::a_quiet_peer_is_held_for_the_lease_it_said_on_wz_and_by_zenoh_pico_for_its_own"
+"z_open 0 scene-dialled-lease" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/transport.c` @ `param->_lease = (oam._body._open._lease < Z_TRANSPORT_LEASE) ? oam._body._open._lease : Z_TRANSPORT_LEASE;` against `io/zenoh-transport/src/unicast/establishment/open.rs` @ `other_lease: open_ack.lease,` by crates/wz-integration-tests/tests/it/files/link_lease_twice_and_diff.rs::a_quiet_peer_is_held_for_the_lease_it_said_on_wz_and_by_zenoh_pico_for_its_own"
+
 # An endpoint's `tout` is how long a read the program makes itself waits. With a wait of no end that
 # read never returns (zenoh-pico: still in it after 25 s), and the leases and keep-alives, which are
 # the same thread's to run, stop with it. A library that reads by a thread of its own opens the

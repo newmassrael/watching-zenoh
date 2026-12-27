@@ -815,9 +815,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let lease = OnLease::new();
         let tick_ms = self.planned_with(Some(&OwnMsg::Lease(&lease)), |core, legs| {
             let config = &core.engine.config;
-            let tick_ms = config
-                .keep_alive
-                .interval_ms(config.lease_ms, config.lease_ms);
+            let tick_ms = config.keep_alive.interval_ms(config.lease_ms);
             lease.judge_at(core.engine.session_time.ms_at(core.now_us()));
             let mut entry = None;
             for (at, wire) in core.established_wires_at() {
