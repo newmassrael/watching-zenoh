@@ -41,8 +41,8 @@ use wz_session_core::link_restriction::LinkRestriction;
 
 use crate::abi::{
     z_loaned_keyexpr_t, z_loaned_liveliness_token_t, z_loaned_session_t, z_moved_closure_sample_t,
-    z_moved_liveliness_token_t, z_owned_closure_sample_t, z_owned_liveliness_token_t,
-    z_owned_subscriber_t, z_sample_kind_t, Handle, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
+    z_moved_liveliness_token_t, z_owned_liveliness_token_t, z_owned_subscriber_t, z_sample_kind_t,
+    Handle, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
 };
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::keyexpr_str;
@@ -381,17 +381,15 @@ pub(crate) unsafe fn declare_subscriber_on(
     links: Result<LinkRestriction, ZResult>,
 ) -> ZResult {
     guarded(|| {
-        if subscriber.is_null() || callback.is_null() {
-            return Z_ENULL;
-        }
-        unsafe { *subscriber = z_owned_subscriber_t::null_value() };
-
         // Consume the moved closure FIRST (consume-on-all-paths), so every early
         // return below still runs the C `drop(context)` exactly once.
         // SAFETY: the caller's contract.
-        let owned = unsafe { &mut (*callback)._this };
-        let cclosure = CClosure::new(owned.context, owned.call, owned.drop);
-        *owned = z_owned_closure_sample_t::null_value();
+        let taken = unsafe { CClosure::take(callback) };
+        let (Some(cclosure), false) = (taken, subscriber.is_null()) else {
+            return Z_ENULL;
+        };
+        // SAFETY: the caller's contract.
+        unsafe { *subscriber = z_owned_subscriber_t::null_value() };
         // A refusal returns with the closure adopted above, which is dropped with the frame.
         let links = match links {
             Ok(links) => links,
@@ -579,18 +577,18 @@ pub(crate) unsafe fn liveliness_get_on(
     links: Result<LinkRestriction, ZResult>,
 ) -> ZResult {
     crate::ffi::guarded(|| {
-        if callback.is_null() {
-            return crate::result::Z_ENULL;
-        }
         // Adopt the closure FIRST (consume-on-all-paths): the C `drop(context)`
         // IS the completion signal, so every early return correctly reports
         // "this snapshot is over".
         // SAFETY: the caller's contract.
-        let closure = unsafe { crate::get::adopt_reply_closure(callback) };
+        let closure = unsafe { crate::get::CReplyClosure::take(callback) };
         // R2949 — the token, TAKEN on the same every-path line as the closure,
         // as upstream's `z_liveliness_get` takes it.
         // SAFETY: the caller's contract.
         let token = unsafe { liveliness_get_token(options) };
+        let Some(closure) = closure else {
+            return crate::result::Z_ENULL;
+        };
         // A refusal returns with the closure and the token adopted above, which drop with the
         // frame.
         let links = match links {
@@ -653,7 +651,7 @@ mod tests {
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use crate::abi::z_loaned_sample_t;
+    use crate::abi::{z_loaned_sample_t, z_owned_closure_sample_t};
 
     /// How many puts, deletes and drops the C closure below saw.
     static PUTS: AtomicUsize = AtomicUsize::new(0);

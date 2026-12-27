@@ -1655,7 +1655,7 @@ mod tests {
         let ids = caps::MAX_REMOTE_DECLS as u64;
         let mut table = DeclaredAliases::<Static>::new_static();
         let keys = crate::bounded::InlineKeys;
-        let slot = PeerSlot::SubRepeats;
+        let slot = PeerSlot::Repeats;
         // SAFETY: here and below, the static policy keeps its rows itself and is lent no space.
         assert!(unsafe { table.take_rows_lent(&keys, slot) }, "inline rows");
         for id in 0..ids {
@@ -1716,7 +1716,7 @@ mod tests {
     fn lent_aliases_need_no_arena_without_pools() {
         let mut table = DeclaredAliases::<crate::bounded::Lent>::default();
         let keys = crate::key_arena::LentKeys::default();
-        let slot = crate::row_pool::PeerSlot::SubRepeats;
+        let slot = crate::row_pool::PeerSlot::Repeats;
         // SAFETY: here and below, without `peer-row-pools` the aliases keep their rows inline: no
         // space is lent.
         unsafe { table.insert_lent(&keys, slot, 3, 1) };
@@ -1934,7 +1934,7 @@ mod tests {
 
         fn said<H: Default, T: PeerIds<u32, H>>() -> [bool; 3] {
             let keys = H::default();
-            let slot = PeerSlot::Subscribers;
+            let slot = PeerSlot::Declarations;
             let mut table = T::default();
             let made = table.holds_none();
             // SAFETY: the table keeps its own rows, and the handle names no space.
@@ -1963,7 +1963,7 @@ mod tests {
 
         fn answered<H: Default, T: PeerIds<u32, H>>() -> [(Option<u32>, bool); 3] {
             let keys = H::default();
-            let slot = PeerSlot::Subscribers;
+            let slot = PeerSlot::Declarations;
             let mut table = T::default();
             let mut bind = |value: u32, keep: bool| {
                 // SAFETY: the table keeps its own rows, and the handle names no space.

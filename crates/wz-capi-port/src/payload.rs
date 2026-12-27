@@ -12,10 +12,10 @@
 use core::ffi::c_void;
 use core::marker::PhantomData;
 use core::ptr::NonNull;
-use core::sync::atomic::{fence, AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use wz_own::ONE_THREAD_LETS_GO;
-use wz_session_core::byte_cells::{CellHead, PayloadCell};
+use wz_session_core::byte_cells::{CellHead, CountCell, PayloadCell};
 
 mod reservation;
 #[cfg(any(test, feature = "test-doors"))]
@@ -446,14 +446,15 @@ impl<M: PayloadMemory> Block<M> {
     /// line: a table's last holder, a writer cut back and an append refused all end here.
     ///
     /// # Safety
-    /// The block is a table whose pieces are this holder's to let go (its one holder, or its last),
-    /// and `keep` is at most its count.
+    /// `head` is a table's whose pieces are the caller's to let go (its one holder, or its last), and
+    /// `keep` is at most its count.
     #[inline(never)]
-    unsafe fn let_go_past(&self, keep: usize) {
-        let held = self.count_word().read();
-        self.count_word().write(keep);
+    unsafe fn let_go_past(head: NonNull<BlockHead>, keep: usize) {
+        let table = core::mem::ManuallyDrop::new(Self::headed(head));
+        let held = table.count_word().read();
+        table.count_word().write(keep);
         core::ptr::drop_in_place(core::ptr::slice_from_raw_parts_mut(
-            self.pieces_at().add(keep),
+            table.pieces_at().add(keep),
             held.wrapping_sub(keep),
         ));
     }
@@ -558,18 +559,18 @@ impl<M: PayloadMemory> Drop for Block<M> {
         let refs = &self.head().refs;
         // Read and written apart where the library's calls alone, one at a time, let go of counts,
         // as the counts of a session's memory are (`wz_own::DynCount`).
-        let before = if ONE_THREAD_LETS_GO {
+        let last = if ONE_THREAD_LETS_GO {
             let held = refs.load(Ordering::Relaxed);
             refs.store(held.wrapping_sub(1), Ordering::Relaxed);
-            held
+            held == 1 && !receive
+        } else if receive {
+            refs.sub();
+            false
         } else {
-            refs.fetch_sub(1, Ordering::Release)
+            refs.let_go()
         };
-        if before != 1 || receive {
+        if !last {
             return;
-        }
-        if !ONE_THREAD_LETS_GO {
-            fence(Ordering::Acquire);
         }
         if M::SLOTS && self.is_reserved() {
             // SAFETY: a slot of a reservation, whose last holder this was.
@@ -583,7 +584,7 @@ impl<M: PayloadMemory> Drop for Block<M> {
             unsafe { core::ptr::drop_in_place(self.contents().cast::<Alias>()) };
         } else if self.is_table() {
             // SAFETY: the last holder of a table lets the pieces its count word names go once.
-            unsafe { self.let_go_past(0) };
+            unsafe { Self::let_go_past(self.head, 0) };
         }
         // SAFETY: the block was taken with `bytes` bytes and no holder is left.
         unsafe { M::give_back(self.head.cast::<u8>(), bytes) };
@@ -1394,7 +1395,7 @@ impl<M: PayloadMemory> ChainWriter<M> {
                     }
                     let end = &mut *at.add(kept.saturating_sub(1));
                     end.extent = end.extent.wrapping_sub(sum.wrapping_sub(size));
-                    table.let_go_past(kept);
+                    Block::<M>::let_go_past(table.head, kept);
                 }
                 self.chain.extent = size | MARKED;
             }
@@ -1483,7 +1484,7 @@ impl<M: PayloadMemory> ChainWriter<M> {
             // shares past the writer's own pieces are let go once.
             if unsafe { table.take_in(had, &mut other) }.is_err() {
                 // SAFETY: as above.
-                unsafe { table.let_go_past(had) };
+                unsafe { Block::<M>::let_go_past(table.head, had) };
                 return Err(NoRoom);
             }
             self.chain.extent = size | MARKED;

@@ -50,6 +50,8 @@ macro_rules! faults {
 faults! {
     /// It answers an Interest with what it matches of the kinds it does not ask for, too.
     AnswersEveryKind,
+    /// It answers an Interest with the first of the kinds it asks for alone.
+    AnswersFirstKind,
     /// It answers no Interest.
     AnswersNoInterest,
     /// It answers under another id than the Request's.
