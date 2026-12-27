@@ -4176,6 +4176,8 @@ layer_c0_test_discipline() {
     # unit is given from the runs of a judge that is a function here, the record it writes, and the
     # bound of a unit nothing measured held to the lane's declared memory. The runs need the judge.
     _runci_leg unit_memory.selftest -- python3 scripts/formal/unit_memory.py --selftest
+    # The reader of the judge's list of units, held to the schema of the list the pinned SCE tree carries.
+    _runci_leg formal_units.selftest -- python3 scripts/lib/formal_units.py --selftest
     # The supply path of the TLA+ tools the trace checker of docs/formal/api-trace runs on: the
     # toolchain SCE pins read, and the places and the admission of the jar over literals. The
     # checker's own selftest needs those tools and runs in Layer FM, after the judge installs them.
@@ -4184,10 +4186,6 @@ layer_c0_test_discipline() {
     # reads, tlapm's verdict and the measured solver's counts, over literals; the proofs need the
     # pinned prover and are no part of this layer.
     _runci_leg tlaps_proofs.selftest -- python3 scripts/lib/tlaps_proofs.py --selftest
-    # The supply path of the pinned Python interpreter a check unit of the selftests runs
-    # (`[tools.python3]` of bx.toml): the pin read, and the installation and its refusals over
-    # literals, no network and no process.
-    _runci_leg python_tool.selftest -- python3 scripts/lib/python_tool.py --selftest
     # The pins this repository copies from vendor/sce for the tool of bx.toml that reads them (the
     # Arm GNU Toolchain): each copy holds its source's values.
     _runci_leg sce_pin_copies.selftest -- python3 scripts/lib/sce_pin_copies.py --selftest

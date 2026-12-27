@@ -1,8 +1,8 @@
 # What a lane of scripts/run-ci.sh asks of a machine that neither its function nor its hosted job says, how it is cut
 # into parts, and what a machine must hold for a flag a lane arms. One table of two readers: the planner
-# (scripts/lib/lane_units.py, for scripts/lib/runci_plan.py and scripts/lib/armed_oracle_census.py) and its port
-# (src/lane_units.rs). It stands here because the port is built from this directory and from nothing beside it
-# ([actions.wz-verify] of bx.toml). Both read the table of the checkout they run from, never of the tree they plan.
+# (scripts/lib/lane_units.py, for scripts/lib/runci_plan.py and scripts/lib/armed_oracle_census.py), which reads the
+# table of the checkout it runs from and never of the tree it plans, and the gate `scripts/wz-verify.sh
+# armed_oracle_census`, which reads the armings and what provides them of the tree it judges.
 #
 # [[lane]], an entry per lane that needs one:
 #   id          the dispatch id of `run_layer <id> <fn>`

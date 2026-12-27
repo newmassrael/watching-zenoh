@@ -415,7 +415,7 @@ KCONFIG_PROVISIONER = re.compile(r"^[ \t]*[^#\s].*\bscripts/provision-kconfiglib
 KCONFIG_TOOL = "kconfiglib"
 KCONFIG_TOOL_PACKAGES = ("python3-venv",)
 
-# The planner's lane tables, the columns of `tools/wz-verify/wz-plan/lane_units.toml`, which says of each lane why it
+# The planner's lane tables, the columns of `scripts/lib/lane_units.toml`, which says of each lane why it
 # asks what it asks: the programs a lane fails without that its function does not say, the packages that are no
 # program, the tools of bx.toml it asks by another way than `KCONFIG_PROVISIONER`, and the kernel modules.
 LANE_COMMANDS = lane_units.UNITS.needs
