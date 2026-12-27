@@ -8136,6 +8136,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 break;
             }
         }
+        // A close from inside a call of the session's waits for no task: one that found this
+        // thread in the seat left it the session's links.
+        drop(seat);
+        self.engine.hand_over_close();
     }
 }
 
@@ -13609,15 +13613,6 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// caller to tell it.
     fn tells_matched(&mut self, declared: &KeyexprDeclared, key: &str) -> bool;
 
-    /// Install the session's gate ([`Self::key_gate`]) on its tables, where a peer's message, a
-    /// key it declares and a local declaration are judged, and on the replies of its own
-    /// queryables; each face is given it as its link comes up (`Self::link_tables`). Before the
-    /// first link is opened, so nothing reaches the session past a gate it has not.
-    #[cfg(feature = "key-set-closed")]
-    fn install_key_gates(&mut self)
-    where
-        C: Clone;
-
     /// Tell the session's tables whether they keep a row of each subscriber Interest a peer asks,
     /// as the session's `interest-future` policy says; off, an Interest is answered by
     /// subscription and nothing of it is kept. A session whose links answer (`interest-answer`
@@ -13925,17 +13920,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         if moved {
             self.matching.owe();
         }
-    }
-
-    #[cfg(feature = "key-set-closed")]
-    fn install_key_gates(&mut self)
-    where
-        C: Clone,
-    {
-        let gate = self.engine.key_gate();
-        tables_mut(&mut self.app).set_key_gate(gate);
-        #[cfg(feature = "local-queryable")]
-        self.gets.set_key_gate(gate);
     }
 
     #[cfg(wz_interest_future)]
@@ -14910,7 +14894,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let answer = self.engine.policy.query_unanswerable_final();
         let reply_keys = self.engine.config.reply_keys;
         #[cfg(all(feature = "key-set-closed", feature = "query"))]
-        let gate = self.engine.key_gate();
+        // SAFETY: the half lies in the state of a session whose engine is made.
+        let gate = unsafe { EngineHalf::key_gate(core::ptr::from_ref(&self.engine)) };
         // A link begins with no shared memory negotiated, whatever an earlier link of the face
         // had, and its handshake stamps what it negotiates (`direct::RecordsLent`). A group of
         // shared memory negotiates nothing with its members: its face reads every descriptor a
@@ -15388,12 +15373,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     EngineHalf<L, C, Abi>
 {
-    /// The gate the session's `key-set` policy states, as its open resolved it: open, or closed over
-    /// the catalogue the ABI held for it ([`Prepared::hold_key_set`]) and over no key where it
-    /// held none, which is the safe way for a closed session to be wrong.
+    /// The gate of the engine's half at `half`, whose other parts may not be written yet, as the
+    /// session's `key-set` policy states it: open, or closed over the catalogue the ABI held for it
+    /// ([`Prepared::hold_key_set`]) and over no key where it held none, which is the safe way for a
+    /// closed session to be wrong.
+    ///
+    /// # Safety
+    /// `half` lies where the session's state stays, its policy and its key set written.
     #[cfg(feature = "key-set-closed")]
-    fn key_gate(&self) -> KeyGate<'static> {
-        match (self.policy.key_set(), &self.key_set) {
+    unsafe fn key_gate(half: *const Self) -> KeyGate<'static> {
+        // SAFETY: the caller's.
+        let (policy, key_set) = unsafe { ((*half).policy, &(*half).key_set) };
+        match (policy.key_set(), key_set) {
             (wz_session_core::policy::KeySet::Open, _) => KeyGate::open(),
             // SAFETY: the catalogue lies in the session's state, which is not moved once the open
             // placed it, and is written once, before any gate borrows it; every gate made here is
@@ -15405,6 +15396,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 KeyGate::closed(&KeyCatalogue::EMPTY)
             }
         }
+    }
+
+    /// [`Self::key_gate`] where it is another than the one tables start with ([`KeyGate::of_build`]):
+    /// what the session's tables are given before anything is declared into them.
+    ///
+    /// # Safety
+    /// As [`Self::key_gate`]'s.
+    #[cfg(feature = "key-set-closed")]
+    unsafe fn gate_past_build(half: *const Self) -> Option<KeyGate<'static>> {
+        // SAFETY: the caller's.
+        let gate = unsafe { Self::key_gate(half) };
+        (gate.is_closed() || KeyGate::of_build().is_closed()).then_some(gate)
     }
 
     /// The cookie key of a link's session, its own for the attempt ([`Self::link_params`]).
@@ -15616,17 +15619,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.taken.links_held = held::of_start(after);
     }
 
-    /// Hold `catalogue` as the session's closed key set: once its open has opened its links, a
-    /// session whose `key-set` policy resolved `closed` takes a peer's message, a key a peer
-    /// declares, a reply and a local declaration only as the catalogue admits them. The catalogue's
-    /// arrays stay readable while the session stands.
+    /// Hold `catalogue` as the session's closed key set: from here on a session whose `key-set`
+    /// policy resolved `closed` takes a local declaration, a peer's message, a key a peer declares
+    /// and a reply only as the catalogue admits them. Held once, before anything is declared into the
+    /// session; until then a closed one admits no key. The catalogue's arrays stay readable while
+    /// the session stands.
     #[cfg(feature = "key-set-closed")]
     pub fn hold_key_set(&mut self, catalogue: KeyCatalogue<'static>) {
-        // SAFETY: the claim holds the engine's place, whose key set the prepare wrote as none and
-        // which nothing else reaches before the build.
+        // SAFETY: the claim holds the engine's place, whose key set the prepare wrote as none, whose
+        // policy and application's tables it wrote, and which nothing else reaches before the build.
         unsafe {
             let core = Session::state_place(self.taken.claim.value()).as_ptr();
             addr_of_mut!((*core).engine.key_set).write(Some(catalogue));
+            if let Some(gate) = EngineHalf::gate_past_build(core::ptr::addr_of!((*core).engine)) {
+                tables_mut(&mut *addr_of_mut!((*core).app)).set_key_gate(gate);
+            }
         }
     }
 
@@ -16718,6 +16725,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // When the program's declarations go on the wire, whether they leave it before the close
         // and what a declaration is refused is the session's, stated before any is made.
         tables_mut(&mut app).rule(policy);
+        // The gate the session's `key-set` policy states is its tables' before the first declaration,
+        // over no key until the ABI holds the session's set (`Prepared::hold_key_set`).
+        // SAFETY: the half's policy and its key set were written above, where they stay.
+        #[cfg(feature = "key-set-closed")]
+        if let Some(gate) =
+            unsafe { EngineHalf::gate_past_build(core::ptr::addr_of!((*at).engine)) }
+        {
+            tables_mut(&mut app).set_key_gate(gate);
+        }
         // The key ids every node of the deployment shares are the tables' before the first
         // declaration, which is numbered by them.
         #[cfg(feature = "shared-key-ids")]
@@ -16812,6 +16828,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 admit,
             )
         };
+        // The replies of the session's own queryables are judged by the gate its tables are.
+        #[cfg(all(feature = "key-set-closed", feature = "local-queryable"))]
+        {
+            // SAFETY: the prepare wrote the policy and the key set where they stay, and the lend the
+            // gets' tables, which nothing else reaches until the engine is handed out.
+            let (gate, gets) = unsafe {
+                (
+                    EngineHalf::gate_past_build(core::ptr::addr_of!((*at).engine)),
+                    &mut (*at).gets,
+                )
+            };
+            if let Some(gate) = gate {
+                gets.set_key_gate(gate);
+            }
+        }
         // What goes to the transport and to the judges apart from the config the engine keeps. The
         // authentication goes to the transport, which builds each link's dispatch from it, once
         // the plan has read the handshake its credentials make (`arena::PlanShape::of`), whose
@@ -24741,7 +24772,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ended >> 1
     }
 
-    /// Have the session's read task read that its run is over, which its caller counted.
+    /// Have the session's read task read that its run is over, which its caller counted, or that
+    /// the session is closed.
     #[cfg(feature = "threads")]
     // Out of line where a close that keeps its session closing tells it too.
     #[cfg_attr(feature = "held-close", inline(never))]
@@ -24847,18 +24879,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The faces the run gave to the pool's owners come back first: each owner lets go of them
         // after the turn it is in, so none is turned past the stop (`owners`).
         #[cfg(all(wz_owners, not(feature = "task-deadlines")))]
-        self.reclaim_owned(Some(stopped));
+        self.reclaim_owned(Some(stopped), true);
         #[cfg(all(wz_owners, feature = "task-deadlines"))]
         {
-            ended &= self.reclaim_owned(Some(stopped), by);
+            ended &= self.reclaim_owned(Some(stopped), true, by);
         }
         // The paths' tasks of the run end at their next turn, which reads the run over, and give
         // their faces back to the seat as they end.
         #[cfg(all(feature = "link-tasks", not(feature = "task-deadlines")))]
-        self.stop_path_tasks(Some(stopped));
+        self.stop_path_tasks(Some(stopped), true);
         #[cfg(all(feature = "link-tasks", feature = "task-deadlines"))]
         {
-            ended &= self.stop_path_tasks(Some(stopped), by);
+            ended &= self.stop_path_tasks(Some(stopped), true, by);
         }
         // Each thread of a team past the first ends at its next sit, which reads the run over
         // (`Session::lead_read`): the seat's sitter is ended by the wake, and the threads that
@@ -26946,13 +26978,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_transmit_hold)]
         let _ = self.let_go_transmit();
         // The read task stops first, so the close is the last thing the session does. A close
-        // from the read task itself stops nothing and leaves the thread to see the session
-        // closed.
-        #[cfg(all(feature = "threads", not(feature = "task-deadlines")))]
-        let _ = self.stop_reader();
-        // The close waits as long as the task takes, what a stop that gave up left too.
-        #[cfg(feature = "task-deadlines")]
-        let _ = self.stop_reader(None);
+        // from inside a call of the session's, whichever thread runs it, stops nothing: a task may
+        // be in a call that waits for this one. Each task is told below, once the session is
+        // closed, and lets go of what it holds as it ends.
+        #[cfg(feature = "threads")]
+        if joins {
+            #[cfg(not(feature = "task-deadlines"))]
+            let _ = self.stop_reader();
+            // The close waits as long as the task takes, what a stop that gave up left too.
+            #[cfg(feature = "task-deadlines")]
+            let _ = self.stop_reader(None);
+        }
         // Whether the close may wait for a reader or for a close before it: one from inside a call of
         // the session's, or by the thread that sits in the reader's seat, may be what they wait for.
         #[cfg(feature = "threads")]
@@ -26961,6 +26997,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.closed.begin_close();
         #[cfg(not(feature = "threads"))]
         self.closed.mark();
+        #[cfg(feature = "threads")]
+        if !joins {
+            self.tell_run_over();
+        }
         // What a step left quiet would end the next ones as the steps of a session that stands.
         #[cfg(any(feature = "listen", feature = "group"))]
         self.look_moved();
@@ -26971,24 +27011,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_push_runs)]
         self.cut_runs();
         // The paths' tasks end before anything of the session goes, as the read task did: one the
-        // program runs with no read task beside it among them, waited for as the stop waits.
+        // program runs with no read task beside it among them, waited for as the stop waits, where
+        // the close waits at all.
         #[cfg(all(feature = "link-tasks", not(feature = "task-deadlines")))]
-        self.stop_path_tasks(None);
+        self.stop_path_tasks(None, joins);
         #[cfg(all(feature = "link-tasks", feature = "task-deadlines"))]
-        let _ = self.stop_path_tasks(None, None);
+        let _ = self.stop_path_tasks(None, joins, None);
         // The watchers of the faces end first, so no face the close ends is told, as zenoh's and
         // zenoh-pico's closes take their listeners of transports and links out before anything of
         // the session goes (`FacePlane::close`); each sink is let go of here, with no lock held.
         #[cfg(feature = "connectivity")]
         self.faces.close();
         // Every face the pool's owners hold goes back before the links go, so no set waits on a
-        // descriptor the close frees for another socket: a close the stop refused (from a callback
-        // in a turn of this session) waits for the other owners' turns, and lets go of its own
-        // owner's faces itself.
+        // descriptor the close frees for another socket. A close from inside a call of the
+        // session's lets go of its own owner's faces and waits for no other: a row another owner
+        // holds stands until that owner gives it back (`Self::let_go_after_the_close`).
         #[cfg(all(wz_owners, not(feature = "task-deadlines")))]
-        self.reclaim_owned(None);
+        self.reclaim_owned(None, joins);
         #[cfg(all(wz_owners, feature = "task-deadlines"))]
-        let _ = self.reclaim_owned(None, None);
+        let _ = self.reclaim_owned(None, joins, None);
         // The owners stand while a session that started its read in the pool is open: the last
         // close ends them.
         #[cfg(wz_owners)]
@@ -27279,6 +27320,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// deadline the program stated (`Self::set_read_task_timing`).
     #[cfg(feature = "threads")]
     pub fn stop_read_task(&self) -> Result<(), ReadTaskStopRefused> {
+        // Whichever thread the call of the session's runs on: the task may be in one that waits
+        // for it.
+        if self.delivers_here() && lock(&self.reader).is_some() {
+            return Err(ReadTaskStopRefused::CalledFromReadTask);
+        }
         self.stop_reader_as_stated()
     }
 
