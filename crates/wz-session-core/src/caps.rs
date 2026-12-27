@@ -490,9 +490,22 @@ pub const MAX_INBOUND_KEY_INTERESTS: usize = generated::MAX_INBOUND_KEY_INTEREST
 ///
 /// A fixed backing allocates this many rows of [`MAX_KEYEXPR_BYTES`] text per
 /// SESSION, which is why it is a number the deploy file states and not a hidden
-/// constant: `deploy/mcu_client_and_group.yaml` carries the same 16, and
+/// constant: `deploy/mcu_client_and_group.yaml` carries the 16 of a
+/// microcontroller's image, and
 /// `tests/system/files/session_slot_pool_deploy.rs` holds the two equal.
 pub const MAX_PEER_KEYEXPR_ALIASES: usize = generated::MAX_PEER_KEYEXPR_ALIASES;
+
+/// The aliases of a table that lays its rows out in itself, on a policy with no pool and no
+/// allocator behind it: [`MAX_PEER_KEYEXPR_ALIASES`], but the 16 of a microcontroller's image where
+/// a host's build bounds a peer by more than 1,024, whose rows are addresses in a pool and would be
+/// memory of every face here.
+pub const INLINE_KEY_ALIASES: usize = if MAX_PEER_KEYEXPR_ALIASES > 1024
+    && !cfg!(any(target_os = "none", feature = "bounded-heapless"))
+{
+    16
+} else {
+    MAX_PEER_KEYEXPR_ALIASES
+};
 
 /// Maximum number of entries of the key-id dictionary every node of a deployment shares
 /// (`shared-key-ids`, the `shared_key_ids` module): a dictionary of more is refused when it is

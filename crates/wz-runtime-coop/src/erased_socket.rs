@@ -61,6 +61,8 @@ use crate::session_drive::PostedRead;
 use crate::session_drive::WaitOn;
 #[cfg(feature = "placed-reads")]
 use crate::stream_link::HeldInput;
+#[cfg(not(feature = "keeps-rest"))]
+use crate::stream_link::WriteWake;
 use crate::stream_link::{NoStream, StreamEnds, StreamSocket};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::udp_link::datagram_fits;
@@ -452,6 +454,14 @@ impl SocketFault {
         lost_datagram: None,
     };
 
+    /// The peer of a stream left it while a send waited for its room (`stream_link::in_call`): the
+    /// link ends for it.
+    #[cfg(not(feature = "keeps-rest"))]
+    pub const PEER_LEFT: Self = Self {
+        lost: Some(LostCause::PeerClosed),
+        lost_datagram: None,
+    };
+
     /// What a link that ends for this failure lost its link for: the cause the socket named, or
     /// the host's unnamed failure where it named none.
     pub fn cause(self) -> LostCause {
@@ -527,6 +537,8 @@ pub struct SocketOps {
     #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
     expiry_left_ms: unsafe fn(&SocketPlace) -> Option<u64>,
     wait_writable: unsafe fn(&SocketPlace, u64) -> (bool, u64),
+    #[cfg(not(feature = "keeps-rest"))]
+    wait_to_write: unsafe fn(&SocketPlace, u64, bool) -> (WriteWake, u64),
     set_send_low_water: unsafe fn(&SocketPlace, usize),
     try_read: ReadStream,
     #[cfg(feature = "posted-reads")]
@@ -725,6 +737,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
             expiry_left_ms: stream_expiry_left_ms::<S>,
             wait_writable: stream_wait_writable::<S>,
+            #[cfg(not(feature = "keeps-rest"))]
+            wait_to_write: stream_wait_to_write::<S>,
             set_send_low_water: stream_set_send_low_water::<S>,
             try_read: stream_try_read::<S>,
             #[cfg(feature = "posted-reads")]
@@ -863,6 +877,8 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
                 wz_room_promises
             )))]
             wait_writable: no_room,
+            #[cfg(not(feature = "keeps-rest"))]
+            wait_to_write: no_wait_to_write,
             set_send_low_water: no_low_water,
             try_read: no_read,
             #[cfg(feature = "posted-reads")]
@@ -999,6 +1015,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
         expiry_left_ms: no_expiry,
         wait_writable: line_wait_writable::<S>,
+        #[cfg(not(feature = "keeps-rest"))]
+        wait_to_write: line_wait_to_write::<S>,
         // A line's frame grows with the bytes it stuffs: its link states no mark for it.
         set_send_low_water: no_low_water,
         try_read: line_try_read::<S>,
@@ -1475,6 +1493,14 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     pub fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
         // SAFETY: as in `Self::wait_readable`.
         self.with_table(|table| unsafe { (table.wait_writable)(self.place(), timeout_us) })
+    }
+
+    /// Wait up to `timeout_us` for room on the stream, its peer's leaving or, where `input`, its
+    /// input (`StreamSocket::wait_to_write`).
+    #[cfg(not(feature = "keeps-rest"))]
+    pub fn wait_to_write(&self, timeout_us: u64, input: bool) -> (WriteWake, u64) {
+        // SAFETY: as in `Self::wait_readable`.
+        self.with_table(|table| unsafe { (table.wait_to_write)(self.place(), timeout_us, input) })
     }
 
     /// Whether a link over the socket asks it for the room of each message
@@ -2023,6 +2049,16 @@ unsafe fn stream_wait_writable<S: StreamSocket>(
     unsafe { socket::<S>(place) }.wait_writable(timeout_us)
 }
 
+#[cfg(not(feature = "keeps-rest"))]
+unsafe fn stream_wait_to_write<S: StreamSocket>(
+    place: &SocketPlace,
+    timeout_us: u64,
+    input: bool,
+) -> (WriteWake, u64) {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.wait_to_write(timeout_us, input)
+}
+
 unsafe fn stream_set_send_low_water<S: StreamSocket>(place: &SocketPlace, bytes: usize) {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.set_send_low_water(bytes)
@@ -2236,6 +2272,18 @@ unsafe fn line_write_lane<S: SerialDevice>(
 unsafe fn line_wait_writable<S: SerialDevice>(place: &SocketPlace, timeout_us: u64) -> (bool, u64) {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.wait_writable(timeout_us)
+}
+
+/// A line has no end to tell of: its wait is for room alone.
+#[cfg(all(feature = "serial", not(feature = "keeps-rest")))]
+unsafe fn line_wait_to_write<S: SerialDevice>(
+    place: &SocketPlace,
+    timeout_us: u64,
+    _input: bool,
+) -> (WriteWake, u64) {
+    // SAFETY: the caller's contract.
+    let (room, took_us) = unsafe { line_wait_writable::<S>(place, timeout_us) };
+    (WriteWake::of_room(room), took_us)
 }
 
 #[cfg(feature = "serial")]
@@ -2493,6 +2541,11 @@ unsafe fn no_expiry(_: &SocketPlace) -> Option<u64> {
 )))]
 unsafe fn no_room(_: &SocketPlace, _: u64) -> (bool, u64) {
     (true, 0)
+}
+
+#[cfg(not(feature = "keeps-rest"))]
+unsafe fn no_wait_to_write(_: &SocketPlace, _: u64, _: bool) -> (WriteWake, u64) {
+    (WriteWake::Room, 0)
 }
 
 unsafe fn no_read(

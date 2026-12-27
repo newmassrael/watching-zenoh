@@ -337,15 +337,48 @@ fn put_until_heard(
 /// that sends nothing the router routes to it (`DirectFace::relay_to_group`).
 #[test]
 fn a_node_routes_between_its_group_and_a_client() {
+    let config = node_config(vec![join(GROUP, 0)]);
+    let policy = crate::engine::resolve_policy(&config);
+    routes_between_its_group_and_a_client(config, policy);
+}
+
+/// A peer whose document has it listen and join a group routes between the group and a client of
+/// it, as a router does ([`a_node_routes_between_its_group_and_a_client`]): upstream's peer routes
+/// by its role alone. Turned red by a group that keeps the peer the document opens from being a
+/// node (`open_plan::opens_as_node`), whose client then hears that peer alone.
+#[cfg(all(feature = "open-plan", feature = "interest-answer"))]
+#[test]
+fn a_peer_in_a_group_routes_between_it_and_a_client() {
+    let document = format!(
+        r#"{{ mode: "peer", listen: {{ endpoints: ["{AT}", "{GROUP}"] }}, scouting: {{ multicast: {{ enabled: false }}, gossip: {{ enabled: false }} }} }}"#
+    );
+    let planned = crate::open_plan::tests::opened(&document, Some("peer"), &[]);
+    assert_eq!(planned.config.whatami, WhatAmI::Peer);
+    let config = client_config()
+        .with(|config| CoopConfig {
+            zid: config_zid(Side::Node.id()),
+            lease_ms: 60_000,
+            // What the rows of the build's own limits hold, as the program's other sessions do.
+            batch_size: config.batch_size,
+            idle_wait_ms: config.idle_wait_ms,
+            ..planned.config
+        })
+        .joining(vec![join(GROUP, 0)])
+        .listen(vec![AT.to_owned()]);
+    routes_between_its_group_and_a_client(config, planned.policy);
+}
+
+/// A session opened with `config` under `policy`, which listens on [`AT`] and joins [`GROUP`], hands
+/// a put of the group's member to a client of it and to its own subscriber, and the client's to the
+/// member, none of them read as its session's own.
+fn routes_between_its_group_and_a_client(
+    config: crate::tests::Stated,
+    policy: wz_session_core::policy::SessionPolicy,
+) {
     let turns = Turns::new(SEED);
     let program = Arc::new(Program::default());
-    let node = open_on(
-        &turns,
-        &program,
-        Side::Node,
-        node_config(vec![join(GROUP, 0)]),
-    )
-    .expect("a node that joins one group opens");
+    let node = open_under(&turns, &program, Side::Node, config, policy)
+        .expect("a node that joins one group opens");
     let member = open_on(
         &turns,
         &program,

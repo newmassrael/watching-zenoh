@@ -574,7 +574,11 @@ enum Command {
     /// Send the final of the initial declarations, as a peer does once it has declared what it
     /// held when the link came up.
     #[cfg(any(
-        all(feature = "push", any(feature = "listen", feature = "std")),
+        all(
+            feature = "push",
+            any(feature = "listen", feature = "std"),
+            feature = "declare"
+        ),
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event",
         feature = "declaration-sync-lose-link"
@@ -2673,7 +2677,11 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 return false;
             }
             #[cfg(any(
-                all(feature = "push", any(feature = "listen", feature = "std")),
+                all(
+                    feature = "push",
+                    any(feature = "listen", feature = "std"),
+                    feature = "declare"
+                ),
                 feature = "remote-declaration-watch",
                 feature = "declarations-synced-event",
                 feature = "declaration-sync-lose-link"
@@ -8223,7 +8231,7 @@ mod link_accessors_host;
 #[cfg(all(feature = "link-facts", feature = "listen", feature = "threads"))]
 mod link_facts_host;
 // The second face is dialled beside the dial role's (`attach_face`).
-#[cfg(all(feature = "push", feature = "listen"))]
+#[cfg(all(feature = "push", feature = "listen", feature = "declare"))]
 mod filter_scope;
 #[cfg(feature = "query")]
 mod get;
@@ -8424,7 +8432,11 @@ mod joins_host;
 #[cfg(feature = "key-set-closed")]
 mod key_set;
 // A peer's Interest on a face the listener took off its port, asked as zenoh-pico's client asks it.
-#[cfg(all(any(feature = "push", feature = "interest-answer"), feature = "listen"))]
+#[cfg(all(
+    any(feature = "push", feature = "interest-answer"),
+    feature = "listen",
+    feature = "declare"
+))]
 mod link_interest;
 // A session asks no node it stands north of: its Interests and snapshots go to the others alone.
 #[cfg(feature = "listen")]
@@ -8652,6 +8664,10 @@ mod calls_beside_a_loss;
 // The sends of a read task's session whose faces share the session's send lock.
 #[cfg(wz_send_lock)]
 mod send_lock;
+// The sends that wait for room as their link's peer leaves: in every form but the one whose send
+// waits on its link while another thread reads it, whose peer's end that thread tells the wait.
+#[cfg(all(feature = "push", any(not(wz_in_place), not(feature = "threads"))))]
+mod lost_in_a_wait;
 // The sends of a build whose reader waits, each ended in the call that makes it.
 #[cfg(all(feature = "queryable", feature = "push", wz_in_place))]
 mod ends_in_the_call;
@@ -8742,7 +8758,12 @@ mod plain_put;
 #[cfg(feature = "push")]
 mod key_at_first_match;
 // The same told to the links whose peer declared it alone (`write-filter-scope = link`).
-#[cfg(all(feature = "push", feature = "listen", not(wz_told_at_once)))]
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    feature = "declare",
+    not(wz_told_at_once)
+))]
 mod key_told_by_link;
 mod program_clock;
 // The Pushes of one publisher a link's read hands as a run.

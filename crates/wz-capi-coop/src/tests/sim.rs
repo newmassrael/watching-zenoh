@@ -113,7 +113,7 @@ use wz_runtime_coop::session_drive::{
 #[cfg(all(wz_owners, feature = "driven-reader"))]
 use wz_runtime_coop::session_drive::{AnySet, ReadySet};
 use wz_runtime_coop::stream_link::{
-    NoDial, StreamDial, StreamEnds, StreamListen, StreamSocket, Taken,
+    NoDial, StreamDial, StreamEnds, StreamListen, StreamSocket, Taken, WriteWake,
 };
 use wz_runtime_coop::udp_link::{DatagramSocket, Received};
 use wz_runtime_coop::ClockSource;
@@ -1233,6 +1233,23 @@ impl NetState {
             .is_some_and(|end| end.shut || end.ended)
     }
 
+    /// What a wait to write on the end `id`, for its input too where `input`, is told now
+    /// (`StreamSocket::wait_to_write`): `Spent` for nothing yet.
+    fn told_to_write(&self, id: usize, input: bool) -> WriteWake {
+        let Some(end) = self.streams.get(&id) else {
+            return WriteWake::Room;
+        };
+        if self.has_room(WaitOn::Socket(id)) || end.shut || self.reset.contains(&id) {
+            WriteWake::Room
+        } else if end.sends_ended() {
+            WriteWake::PeerLeft
+        } else if input && !end.inbox.is_empty() && !self.in_flight.contains(&id) {
+            WriteWake::Input
+        } else {
+            WriteWake::Spent
+        }
+    }
+
     /// Whether `on` names a stream end its own side shut ([`Self::shut`]).
     fn shut_end(&self, on: WaitOn) -> bool {
         matches!(on, WaitOn::Socket(id) if self.shut(id))
@@ -1977,6 +1994,59 @@ pub(super) fn end_stream_beside(at: SocketAddr) {
     }
 }
 
+/// How the peer of a stream leaves it ([`leave_stream_beside`]).
+#[cfg(all(feature = "push", any(not(wz_in_place), not(feature = "threads"))))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Leaves {
+    /// It sends its Close and reads nothing more, both halves of the stream left open.
+    Close,
+    /// It sends its Close and ends the stream.
+    CloseThenEnd,
+    /// It ends the stream, no Close sent.
+    End,
+    /// It resets the stream: what waited at the other end is gone, and a read of it fails.
+    Reset,
+}
+
+/// Have the peer whose stream end is bound at `at` leave its stream as `leaves` says, where no
+/// borrow of the simulation reaches: inside what a test set beside a wait
+/// (`Sim::beside_withheld_room`).
+#[cfg(all(feature = "push", any(not(wz_in_place), not(feature = "threads"))))]
+pub(super) fn leave_stream_beside(at: SocketAddr, leaves: Leaves) {
+    use wz_session_core::close_reason::CloseReason;
+    let net = WORLD.with(World::net);
+    let mut net = net.state();
+    let (id, other) = net
+        .streams
+        .iter()
+        .find(|(_, end)| end.local == at)
+        .map(|(&id, end)| (id, end.other))
+        .expect("a stream end is bound at the peer's address");
+    match leaves {
+        Leaves::Close | Leaves::CloseThenEnd => {
+            // A stream's unit is led by its length, two bytes little-endian.
+            let close = [
+                2,
+                0,
+                wz_codecs::wire_const::T_MID_CLOSE,
+                CloseReason::Expired as u8,
+            ];
+            assert_eq!(uncounted(|| net.write(id, &close)).ok(), Some(close.len()));
+            if leaves == Leaves::CloseThenEnd {
+                net.end_stream(id);
+            }
+        }
+        Leaves::End => net.end_stream(id),
+        Leaves::Reset => {
+            net.reset.insert(other);
+            if let Some(end) = net.streams.get_mut(&other) {
+                end.inbox.clear();
+            }
+            net.end_stream(id);
+        }
+    }
+}
+
 /// [`Sim::beside_withheld_room`] where no borrow of the simulation reaches: inside what was set
 /// beside an earlier wait, which is taken before it runs, so that what a test sets beside one wait
 /// of a long send can set itself beside the next and act at a point of the session's clock it
@@ -2327,6 +2397,10 @@ impl ReadySet for SimSet {
         if let Some(set) = state.sets.get_mut(&self.id) {
             set.woken = false;
         }
+        drop(state);
+        // A task of a search waits on the set in a thread of its own. It is blocked there, or looks
+        // again at a face whose slot another thread holds: that thread goes on.
+        give_way_in_a_wait();
         found
     }
 
@@ -3260,6 +3334,28 @@ impl StreamSocket for SimStream {
         (room, clock.now_us().saturating_sub(from))
     }
 
+    // As a host's stack tells a send: an end its own side shut, or one reset, has room for the write
+    // that fails; one its peer ended has none, and is told as that.
+    fn wait_to_write(&self, timeout_us: u64, input: bool) -> (WriteWake, u64) {
+        let clock = self.net.state().clock.clone();
+        let from = clock.now_us();
+        let told = || self.net.state().told_to_write(self.id, input);
+        let mut woke = told();
+        if woke == WriteWake::Spent && timeout_us > 0 {
+            run_beside_withheld_room();
+            woke = told();
+        }
+        if woke == WriteWake::Spent {
+            let spent_us = clock.now_us().saturating_sub(from);
+            let room = self.net.spend_waiting(
+                &[WaitOn::Socket(self.id)],
+                timeout_us.saturating_sub(spent_us),
+            );
+            woke = WriteWake::of_room(room);
+        }
+        (woke, clock.now_us().saturating_sub(from))
+    }
+
     fn try_read_by(
         &self,
         _right: wz_runtime_coop::read_right::ReadRight<'_>,
@@ -3372,6 +3468,10 @@ impl StreamSocket for RecordStream {
 
     fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
         self.below.wait_writable(timeout_us)
+    }
+
+    fn wait_to_write(&self, timeout_us: u64, input: bool) -> (WriteWake, u64) {
+        self.below.wait_to_write(timeout_us, input)
     }
 
     fn try_read_by(
@@ -4897,6 +4997,23 @@ impl Sim {
         );
         engine.use_pool(pool);
         key
+    }
+
+    /// Have the stack make readiness sets (`LinkWaits::ready_set`) for a session whose faces go to
+    /// the tasks of its own paths, with no pool named for it.
+    #[cfg(all(
+        wz_owners,
+        feature = "driven-reader",
+        feature = "link-tasks",
+        feature = "listen",
+        feature = "model",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "std"
+    ))]
+    pub(super) fn makes_ready_sets(&self) {
+        self.net.state().makes_sets = true;
     }
 
     /// Hand `engine` to the world for as long as the session lasts ([`HandedSession`]).
