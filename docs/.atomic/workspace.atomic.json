@@ -10756,6 +10756,36 @@
       "carry_forward_bullets": [
         "TP-OPEN-3 does not judge that a subscriber declared right after the open receives what was sent behind the OpenAck: the upper tester opens with the read task already running, so it cannot order the two. A test of the library guards that."
       ]
+    },
+    "Round 8294": {
+      "decision_summary": "A session refused the ninth liveliness token it declared, and the ninth liveliness subscriber, where a session of upstream's bounds neither. The two limits stood at eight beside a hundred of each of the other entities. Both now follow the subscribers' hundred, and the key expressions a session declares are counted for all of them. A target with no operating system keeps the numbers it had, since its image reserves each row whether it is used or not. A declaration past the table is refused by name as before, nothing sent.\n\nNo table changes its shape: the rows of a session's own declarations are addresses an open reserves and does not write, so what an open touches does not follow the count.\n\nA session of wz on a host now holds 100 liveliness tokens of its own at once, where it held 8 and refused its user the ninth. The case that reads twenty of them (TP-DECL-14, B-DECL-4) therefore has something to read of the three wz too, and its expected verdicts of them go from inconclusive to pass. All six libraries pass the case now.",
+      "changes_bullets": [
+        "MAX_LOCAL_TOKENS and MAX_LIVELINESS_SUBSCRIPTIONS default to 100, from 8; MAX_DECLARED_KEYEXPRS to 516, from 332",
+        "A target with no operating system keeps 8, 8 and 332, each stated with its reason",
+        "A test of a session of no stated limit holds as many tokens and liveliness subscribers as subscribers, all at once, and is refused the one past each",
+        "conformance/suite/ats/expected/TP-DECL-14.toml: wz-pico, wz-zenoh and wz-zenoh-c pass, and the cause of the inconclusive verdict is gone",
+        "conformance/suite/ats/records/wz-zenoh-c/TP-DECL-14.json: the record of a run that passes"
+      ],
+      "verification_bullets": [
+        "The new test was written first and seen red at the ninth token on the body before the change; green after it, at a hundred of each kind",
+        "wz-capi-coop, by name in the C library's form: 157 tests of the entity tables, the arena and the region, among them that an open writes none of the application's rows",
+        "wz-session-core, by name with every feature: 454 tests of the limits, the token registry and the session tables",
+        "wz-capi-pico, by name: the memory report of a session against the bytes its open mapped",
+        "clippy of wz-session-core and wz-capi-coop with warnings denied",
+        "Not run: the two tests of where a step's words and a session's pages lie, whose form did not compile on this base for a line already mended since; the images; an open and a step after a declaration, counted",
+        "both live groups over the six libraries, on the limit of 100 tokens with the shared states of the suite: each verdict is the expected one, TP-DECL-14 passes on all six; before the last merge of main",
+        "cargo test -p wz-conformance-run --test wz_conformance_run_it records: 4 passed, the new record replays to its verdict",
+        "cargo test -p wz-conformance-suite --lib, ats, documents, structure, expected, coverage, purposes and revision: 58 passed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The queriers and the matching listeners still stand at 16: their count also sizes the words of the write filters in the engine's own body, which every put reads, so they wait for those words to lie elsewhere",
+        "A session holds a hundred of each kind and no more: upstream bounds none, so a program with more is still refused, by name",
+        "The key expressions a peer may name by an id stay at 16, a limit of another table",
+        "a build with fewer than 20 tokens, as a small target may choose, refuses its user the token past its limit and would end the case inconclusive: the expected verdicts are of the libraries as a host builds them"
+      ]
     }
   },
   "inventory_entries": {
