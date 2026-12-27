@@ -173,6 +173,13 @@ struct State {
     /// whose connect the network refuses at once does: `usize::MAX` for every one
     /// (`World::refuse_dials`), a count that runs down for the next few.
     refusing: usize,
+    /// The opens of a listener the program was asked for.
+    #[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+    listens: usize,
+    /// How many of the listeners the program is asked to open from now on it refuses, as a stack
+    /// whose port another program holds does.
+    #[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+    refusing_listens: usize,
     /// The transports whose next send the program answers as one that would block, the link
     /// failing before it is writable again (`Fault::SendFails`).
     send_fails: Vec<usize>,
@@ -692,6 +699,12 @@ impl World {
         self.state().send_cap = Some(most);
     }
 
+    /// Have the program take every send whole again and block after none, from the next pass on
+    /// for an end one blocked ([`Self::cap_sends`]).
+    pub(crate) fn take_sends_whole(&self) {
+        self.state().send_cap = None;
+    }
+
     /// A client session dialling the listening session; its face stands on the listener once the
     /// open returns.
     pub(crate) fn dialling(self: &Arc<Self>) -> Node {
@@ -773,6 +786,19 @@ impl World {
     #[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
     pub(crate) fn refuse_next_dials(&self, count: usize) {
         self.state().refusing = count;
+    }
+
+    /// Have the program refuse the next `count` listeners it is asked to open, each counted
+    /// ([`Self::listens`]) and answered closed at once, and take the ones after them.
+    #[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+    pub(crate) fn refuse_next_listens(&self, count: usize) {
+        self.state().refusing_listens = count;
+    }
+
+    /// How many listeners the program was asked to open, every session's.
+    #[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+    pub(crate) fn listens(&self) -> usize {
+        self.state().listens
     }
 
     /// The world's time, in whole milliseconds, which only a rest that waits or
@@ -884,6 +910,12 @@ impl World {
     /// and no session then. Nothing of a refused open is stepped.
     pub(crate) fn try_listening(self: &Arc<Self>) -> Result<Node, ZResult> {
         self.try_open(Z_CONFIG_LISTEN_KEY, false)
+    }
+
+    /// [`Self::try_listening`], the session driven by the application where `driven`.
+    #[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+    pub(crate) fn try_listening_driven(self: &Arc<Self>, driven: bool) -> Result<Node, ZResult> {
+        self.try_open(Z_CONFIG_LISTEN_KEY, driven)
     }
 
     /// A session opened from a config whose `key` names the world's locator, over a transport of
@@ -1315,11 +1347,15 @@ impl World {
     /// Whether the world rests: no transport but those of the opens under way owes anything, and
     /// no session the turns step holds input its next step takes at once or owes its link's stack
     /// a write (`Session::owes_write`): the program not taking bytes now is no rest of the
-    /// world, as the next pass tells it writable. What an opening
+    /// world, as the next pass tells it writable, also to a link that keeps nothing to write and
+    /// drops what it finds no room for. What an opening
     /// session's transport holds is its open's to read, which no turn reaches.
     fn rests(&self) -> bool {
         let (count, opening, stepped) = {
             let state = self.state();
+            if !state.blocked.is_empty() {
+                return false;
+            }
             (
                 state.transports.len(),
                 state.opening.clone(),
@@ -1505,6 +1541,14 @@ unsafe extern "C" fn opened(
     };
     if kind == network.listen {
         let mut state = side.world.state();
+        #[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+        {
+            state.listens += 1;
+            if state.refusing_listens > 0 {
+                state.refusing_listens -= 1;
+                return ZEXT_LINK_CLOSED;
+            }
+        }
         if core::mem::take(&mut state.listen_late) {
             state.late = Some(end);
             ZEXT_LINK_WOULD_BLOCK

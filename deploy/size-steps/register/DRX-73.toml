@@ -1,0 +1,12 @@
+title = "a class counts the texts the arena keeps"
+design = "docs/size/steps/decl-receive.md"
+section = "61"
+status = "branch"
+branch = "drx-cold-walk-1228"
+change = "I3046f3ac3b2c6d88b3445ea657f3b6373f2c286e"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-72"]
+estimate = [-300, 120]
+deletes = ["the marks of every text a walk that found none made again","the call for a far block of an arena with none"]

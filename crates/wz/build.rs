@@ -29,6 +29,13 @@ use std::env;
 use std::fs;
 use std::path::Path;
 
+/// The features declared for a capability wz has not built, each with what is missing. A build that
+/// asks for one is refused rather than made without it.
+const NOT_BUILT: [(&str, &str); 1] = [(
+    "runtime-tokio-uring",
+    "no engine of wz reads a link through io_uring",
+)];
+
 /// Every key of the manifest's `[features]` table, in declaration order: an unindented
 /// `name = ...` line of that table. A key this misses is caught by the check in `main`.
 fn feature_keys(manifest: &str) -> Vec<String> {
@@ -99,7 +106,17 @@ fn state_features() {
     println!("cargo::metadata=declared={}", keys.join(","));
 }
 
+/// Refuses a build that asks for a feature of [`NOT_BUILT`].
+fn refuse_not_built() {
+    for (key, missing) in NOT_BUILT {
+        if env::var_os(env_name(key)).is_some() {
+            panic!("wz: the feature `{key}` is not built: {missing}. Build without it.");
+        }
+    }
+}
+
 fn main() {
+    refuse_not_built();
     state_features();
     println!("cargo:rustc-check-cfg=cfg(lwip_real_build)");
 

@@ -450,20 +450,6 @@ impl PendingGets {
             None => Vec::new(),
         }
     }
-
-    /// `(live, finished_early)` sizes. Test-only: the two sets are the whole
-    /// state of this type, and a test that asserts only on `live` cannot see
-    /// `finished_early` growing without bound.
-    ///
-    /// Public, because the tests of the host that issues the gets are in another
-    /// crate and a test that asserts only on `live` cannot see `finished_early`
-    /// growing without bound; it reads two lengths and changes nothing.
-    pub fn sizes(&self) -> (usize, usize) {
-        match self.lock().as_ref() {
-            Some(in_flight) => (in_flight.live.len(), in_flight.finished_early.len()),
-            None => (0, 0),
-        }
-    }
 }
 
 /// R2552 — WHICH SHAPE of `@adv` publisher a token key expression names.

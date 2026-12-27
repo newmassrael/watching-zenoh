@@ -70,7 +70,7 @@ use crate::prelude::*;
 
 use crate::ffi::{guard_val, guarded};
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_OVERFLOW, Z_OK, Z_RES_CHANNEL_CLOSED,
+    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK, Z_RES_CHANNEL_CLOSED,
     Z_RES_CHANNEL_NODATA,
 };
 
@@ -103,7 +103,7 @@ struct RcBlock {
 pub unsafe extern "C" fn _z_rc_init(cnt: *mut *mut c_void) -> ZResult {
     guarded(|| {
         if cnt.is_null() {
-            return Z_EINVAL;
+            return Z_ERR_NULL;
         }
         let block = match crate::bytes::try_box(RcBlock {
             strong: AtomicUsize::new(1),
@@ -504,7 +504,7 @@ const RING_MT_BYTES: usize = core::mem::size_of::<RingMtLayout>();
 #[inline(never)]
 unsafe fn install(slot: *mut c_void, capacity: usize, size: usize) -> ZResult {
     if slot.is_null() {
-        return Z_EINVAL;
+        return Z_ERR_NULL;
     }
     // Zero the WHOLE struct first: the padding is never read by this crate but
     // it is `memcpy`d around by pico's inline code, and leaving it as
@@ -520,20 +520,21 @@ unsafe fn install(slot: *mut c_void, capacity: usize, size: usize) -> ZResult {
     Z_OK
 }
 
-/// Borrow the channel behind a collection pointer.
+/// Borrow the channel behind a collection pointer: `Z_ERR_NULL` for a null one, `Z_EINVAL` for a
+/// collection that holds none.
 ///
 /// # Safety
 /// `slot` must be null or point at a collection [`install`] initialised and
 /// whose `clear` has not run.
-unsafe fn channel<'a>(slot: *mut c_void) -> Option<&'a Channel> {
+unsafe fn channel<'a>(slot: *mut c_void) -> Result<&'a Channel, ZResult> {
     if slot.is_null() {
-        return None;
+        return Err(Z_ERR_NULL);
     }
     let handle = slot.cast::<*mut c_void>().read();
     if handle.is_null() {
-        return None;
+        return Err(Z_EINVAL);
     }
-    Some(&*handle.cast::<Channel>())
+    Ok(&*handle.cast::<Channel>())
 }
 
 /// Push one element, applying the collection's [`FullPolicy`].
@@ -550,8 +551,9 @@ unsafe fn push(
     if elem.is_null() || context.is_null() {
         return Z_ERR_GENERIC;
     }
-    let Some(channel) = channel(context) else {
-        return Z_ERR_GENERIC;
+    let channel = match channel(context) {
+        Ok(channel) => channel,
+        Err(refused) => return refused,
     };
     let mut state = channel.state.lock();
     // The element the ring evicted, released AFTER the lock is dropped: the
@@ -632,7 +634,8 @@ unsafe fn try_pull(dst: *mut c_void, context: *mut c_void, move_f: z_element_mov
 /// The body [`pull`] and [`try_pull`] share, out of line so the four pull doors hold one copy:
 /// one element taken and handed to `move_f`, after the multi-threaded arm has waited for one or
 /// the close when `wait` asks; `Z_RES_CHANNEL_CLOSED` for a closed channel with nothing left, and
-/// `empty` for an open one with nothing in it.
+/// `empty` for an open one with nothing in it. An element there is no `move_f` for is refused with
+/// `Z_ERR_NULL` and stays in the channel.
 ///
 /// # Safety
 /// As [`pull`].
@@ -644,8 +647,9 @@ unsafe fn take_one(
     wait: bool,
     empty: ZResult,
 ) -> ZResult {
-    let Some(channel) = channel(context) else {
-        return Z_ERR_GENERIC;
+    let channel = match channel(context) {
+        Ok(channel) => channel,
+        Err(refused) => return refused,
     };
     let mut state = channel.state.lock();
     #[cfg(feature = "multi-thread")]
@@ -657,6 +661,10 @@ unsafe fn take_one(
     // The single-threaded arm never waits: pico's pull there is a try.
     #[cfg(not(feature = "multi-thread"))]
     let _ = wait;
+    // An element nothing can move stays where it is.
+    if move_f.is_none() && !state.items.is_empty() {
+        return Z_ERR_NULL;
+    }
     let popped = state.items.pop_front();
     let closed = state.closed;
     drop(state);
@@ -677,8 +685,9 @@ unsafe fn take_one(
 /// # Safety
 /// `slot` must be null or an initialised collection.
 unsafe fn close(slot: *mut c_void) -> ZResult {
-    let Some(channel) = channel(slot) else {
-        return Z_EINVAL;
+    let channel = match channel(slot) {
+        Ok(channel) => channel,
+        Err(refused) => return refused,
     };
     let mut state = channel.state.lock();
     state.closed = true;
@@ -1232,6 +1241,45 @@ mod tests {
                 Z_RES_CHANNEL_NODATA
             );
             _z_ring_mt_free(ring, None);
+        }
+    }
+
+    /// A NULL where a collection, a count or the move of an element is asked is refused as a NULL and
+    /// takes nothing, and a collection that holds no channel is refused as an invalid one. Turned red
+    /// by an element taken with nothing to move it, or by either answered with the other's code.
+    #[test]
+    fn a_null_is_refused_as_one_and_takes_nothing() {
+        let null = core::ptr::null_mut::<c_void>();
+        let mut out: usize = 0;
+        let dst = (&mut out as *mut usize).cast::<c_void>();
+        // SAFETY: the collections' bytes are the test's own, zeroed ones hold no channel, and each
+        // that holds one is cleared once.
+        unsafe {
+            assert_eq!(_z_rc_init(core::ptr::null_mut()), Z_ERR_NULL);
+            assert_eq!(_z_fifo_mt_init(core::ptr::null_mut(), 2), Z_ERR_NULL);
+            assert_eq!(_z_ring_mt_init(core::ptr::null_mut(), 2), Z_ERR_NULL);
+            assert_eq!(_z_fifo_mt_close(core::ptr::null_mut()), Z_ERR_NULL);
+            assert_eq!(_z_ring_mt_close(core::ptr::null_mut()), Z_ERR_NULL);
+            assert_eq!(_z_fifo_mt_pull(dst, null, Some(move_usize)), Z_ERR_NULL);
+            assert_eq!(_z_ring_mt_try_pull(dst, null, Some(move_usize)), Z_ERR_NULL);
+
+            let mut fifo = core::mem::MaybeUninit::<_z_fifo_mt_t>::zeroed();
+            let ctx = fifo.as_mut_ptr().cast::<c_void>();
+            assert_eq!(_z_fifo_mt_close(fifo.as_mut_ptr()), Z_EINVAL);
+            assert_eq!(_z_fifo_mt_pull(dst, ctx, Some(move_usize)), Z_EINVAL);
+            assert_eq!(_z_fifo_mt_init(fifo.as_mut_ptr(), 2), Z_OK);
+            assert_eq!(_z_fifo_mt_push(elem(7), ctx, Some(free_usize)), Z_OK);
+            assert_eq!(_z_fifo_mt_pull(dst, ctx, None), Z_ERR_NULL);
+            assert_eq!(_z_fifo_mt_try_pull(dst, ctx, None), Z_ERR_NULL);
+            assert_eq!(out, 0, "nothing was moved");
+            assert_eq!(_z_fifo_mt_pull(dst, ctx, Some(move_usize)), Z_OK);
+            assert_eq!(out, 7, "and the element was still there");
+            assert_eq!(
+                _z_fifo_mt_try_pull(dst, ctx, None),
+                Z_RES_CHANNEL_NODATA,
+                "with none in it there is nothing to move"
+            );
+            _z_fifo_mt_clear(fifo.as_mut_ptr(), Some(free_usize));
         }
     }
 

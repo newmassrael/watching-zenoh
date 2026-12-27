@@ -38,9 +38,10 @@ Under `at-first-run`, whoever drives the session:
    a loss; the links' first replays carry what was declared. A step is a read of the library's read
    task or of a task the program runs, `zext_session_step`, `zp_read` and `zp_spin_once`, and, for
    the first alone, `zp_send_keep_alive` and `zp_send_join`; a put, a declaration and a get are none;
-3. links that do not come up close the session: a step answers `ZEXT_ERR_SESSION_CLOSED`, as does
-   `zext_session_task_run`, and `zext_session_get_state` answers the code `z_open` would have
-   answered (`open_failure`, with `session-state`). The start of the library's task does not wait for
+3. links that do not come up close the session: the step that finds it, as each after it, answers
+   the code `z_open` would have answered, as does `zext_session_task_run`, and
+   `zext_session_get_state` answers it too (`open_failure`, with `session-state`);
+   `zp_spin_once`, which answers no code, answers `false`. The start of the library's task does not wait for
    them. The session reads `ZEXT_SESSION_STARTING` until what an open waits for came;
 4. a session never stepped, or a task withdrawn before it runs (`zext_session_task_cancel`), has no
    link, and its close has none to end;

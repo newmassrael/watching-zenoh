@@ -1154,7 +1154,7 @@ fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
 /// An open that listened on no port leaves each rule as it was, and the default is the rule that
 /// tells none. Turned red by `owes` reading the place under another rule than zenoh-pico's, or
 /// by `past_a_listener` moving a rule that tells no link or one past no listener.
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "listen", wz_initial_final))]
 #[test]
 fn the_initial_final_rule_spares_the_first_place_only_until_a_port_was_listened_on() {
     use crate::InitialFinal;
@@ -1303,7 +1303,7 @@ fn a_pico_peer_tells_its_first_transport_no_initial_final() {
 /// dialled link beside a port it listens on, told the subscriber and one Final. Turned red by a
 /// port listened on that does not settle the rule (`past_a_listener` in `LinkPlan::rest_or_require`),
 /// or by a port given and refused read as one listened on.
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "listen", wz_initial_final))]
 #[test]
 fn a_pico_peer_settles_its_first_transport_by_the_ports_its_open_listened_on() {
     use crate::{InitialFinal, OpenPersistence, OpenRetry};

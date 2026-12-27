@@ -8,7 +8,6 @@
 //!
 //! Each test runs in the simulated world (`tests::sim`) under each seed of its list.
 
-#[cfg(any(feature = "session-state", feature = "threads"))]
 use wz_capi_port::StepRefused;
 use wz_capi_port::{ListenerAsk, PeerLists, SessionApi, SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
@@ -17,10 +16,8 @@ use wz_session_core::sink::SampleRef;
 
 use super::sim::{each_seed, Sim, SimEngine, STAND_IN_AT};
 use super::CatchAll;
-#[cfg(any(feature = "session-state", feature = "threads", feature = "query"))]
 use crate::{CoopConfig, OpenPersistence, OpenRetry};
 use crate::{CoopLinks, EngineHold, Session};
-#[cfg(any(feature = "session-state", feature = "threads"))]
 use crate::{OpenError, OpenUntil};
 
 /// The session `config` makes, its open returned before its links.
@@ -316,7 +313,6 @@ fn the_steps_that_open_a_session_allocate_nothing_of_their_own() {
 }
 
 /// A client of nobody that is given `within_ms` to connect.
-#[cfg(any(feature = "session-state", feature = "threads", feature = "query"))]
 fn unanswered(sim: &Sim, within_ms: u64) -> super::Stated {
     sim.config().with(|config| CoopConfig {
         open_timeout_ms: 100,
@@ -333,7 +329,6 @@ fn unanswered(sim: &Sim, within_ms: u64) -> super::Stated {
 /// counts from its call, its call and its first step being one. Either fails as unreachable. Turned
 /// red by a retry whose time counts from the open that returned, which the first step would find
 /// over.
-#[cfg(any(feature = "session-state", feature = "threads"))]
 #[test]
 fn the_time_of_the_connection_counts_from_the_first_step() {
     each_seed(|seed| {
@@ -374,7 +369,6 @@ fn the_time_of_the_connection_counts_from_the_first_step() {
 /// keeps it no more than the program's reading of it. The CONTROLs are a session still opening and
 /// one whose links came up, neither failed. Turned red by a failure of the steps' opening kept
 /// nowhere, or by one told of a session that did open.
-#[cfg(any(feature = "session-state", feature = "threads"))]
 #[test]
 fn links_that_do_not_come_up_end_the_session_and_say_why() {
     each_seed(|seed| {
@@ -437,10 +431,7 @@ fn links_that_do_not_come_up_end_the_session_and_say_why() {
 /// partial connectivity where one dialled besides the dial role's answers nobody, its first link
 /// up; the CONTROL is not told so and stays open. Turned red by an opening the steps call done once
 /// the dial role's link is up (`Session::settle_opening`).
-#[cfg(all(
-    feature = "listen",
-    any(feature = "session-state", feature = "threads")
-))]
+#[cfg(feature = "listen")]
 #[test]
 fn a_required_endpoint_the_steps_do_not_reach_is_partial_connectivity() {
     each_seed(|seed| {
@@ -487,7 +478,7 @@ fn a_required_endpoint_the_steps_do_not_reach_is_partial_connectivity() {
 /// Close, as no link of it came up. Neither is a failed opening. The CONTROL is the close of the
 /// session once open, whose router reads its Close. Turned red by a first step that opens links on
 /// a closed session, or by a close that sends on a link still in its handshake.
-#[cfg(all(feature = "push", any(feature = "session-state", feature = "threads")))]
+#[cfg(feature = "push")]
 #[test]
 fn a_close_before_the_links_are_up_sends_no_close() {
     each_seed(|seed| {

@@ -186,7 +186,9 @@ impl OneThreadDeliveries {
 
     /// Run `f` as a delivery, or inside the one already made, which a callback that steps its
     /// session again is.
-    // One call of `f` for both: a hand-out's body, laid here, is then the callback's own loop.
+    // One call of `f` for both, written into its caller as the threads' form is: a hand-out's loop
+    // then lies in the frame that holds its calls, and one frame stands under the callback.
+    #[inline(always)]
     pub(super) fn within<R>(&self, f: impl FnOnce() -> R) -> R {
         let outer = !self.delivering.load(Ordering::Relaxed);
         self.delivering.store(true, Ordering::Relaxed);

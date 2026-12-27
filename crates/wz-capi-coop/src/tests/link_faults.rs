@@ -17,8 +17,8 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
-use super::sim::{each_seed, DialCount, HandedSession, IpEngine, Sim, SESSION_HOST};
-use super::{client_config, config_zid};
+use super::sim::{each_seed, DialCount, HandedSession, IpEngine, Sim, SESSION_HOST, STAND_IN_AT};
+use super::{client_config, config_zid, CatchAll};
 use crate::CoopConfig;
 
 /// Where the listener takes its peers.
@@ -141,6 +141,14 @@ fn three_leases(sim: &Sim) {
     });
 }
 
+/// What [`closes_in`] reads of a client's stream whose link was lost and could still be written to:
+/// one Close as its last batch, or none in a build that owes its peer none
+/// (`wz_session_core::close_reason::LEASE_EXPIRY_CLOSES`).
+const LOSS_CLOSES: (usize, bool) = match wz_session_core::close_reason::LEASE_EXPIRY_CLOSES {
+    true => (1, true),
+    false => (0, false),
+};
+
 /// The Closes the batches of one stream `stream` carried, each batch behind its little-endian
 /// length: how many batches opened with a Close, and whether the stream's last batch is one. A
 /// Close is written in a batch of its own, as a transport message that is no network message's.
@@ -261,8 +269,9 @@ fn a_dialled_link_that_reads_a_framing_error_closes_once_and_is_dialled_again() 
 }
 
 /// A client whose established link reads a length past any batch it takes ends the link at once, the
-/// clock standing, with one Close as its last batch, and dials it again, whether the length comes
-/// alone or in one read behind a whole batch; a put after it is heard. Turned red by a link that
+/// clock standing, with one Close as its last batch where its build owes one ([`LOSS_CLOSES`]), and
+/// dials it again, whether the length comes alone or in one read behind a whole batch; a put after
+/// it is heard. Turned red by a link that
 /// says it holds no input where such a length lies behind a batch (`Behind::after`), whose end then
 /// waits for the next thing that turns the session, and by one that takes no Close once it ended
 /// on what it could not read (`StreamFlow::unwritable`).
@@ -285,14 +294,87 @@ fn a_length_past_a_batch_ends_a_dialled_link_at_once_with_its_close() {
             );
             assert_eq!(
                 closes_in(&sim.recorded_writes()[0]),
-                (1, true),
-                "seed {seed:#x}, {bytes:?}: the link ends with its one Close"
+                LOSS_CLOSES,
+                "seed {seed:#x}, {bytes:?}: the link ends with the Close its build owes"
             );
             assert_eq!(put(&client, b"after"), Ok(()));
             sim.turns_until("the listener to hear the put after the length", || {
                 heard_of(&heard) == [b"after"]
             });
         }
+    });
+}
+
+/// Under the `reliable-gap-reconnect` that ends a link at every jump, a client whose peer declares
+/// still ends the link at a jump behind an old frame, and dials it again: the peer's first frame
+/// has been, though it was dropped. The CONTROLs are the old frame alone and the jump alone, which
+/// is the peer's first frame, numbered from where its own sending stood: each keeps the link.
+/// Turned red by an old frame that leaves the next one passing for the first
+/// (`drive::refuse_frame`).
+#[test]
+fn a_jump_behind_an_old_frame_ends_the_link_of_a_peer_that_declares_still() {
+    use wz_codecs::wire_const::{FLAG_T_FRAME_R, T_MID_FRAME};
+    use wz_session_core::policy::ReliableGapReconnect;
+    const FRAME: u8 = T_MID_FRAME | FLAG_T_FRAME_R;
+    // The peer's Open announces 0: the number before it, and one that leaves it out.
+    const OLD: &[u8] = &[5, 0, FRAME, 0xff, 0xff, 0xff, 0x7f];
+    const JUMP: &[u8] = &[2, 0, FRAME, 1];
+    each_seed(|seed| {
+        for (frames, dials) in [(&[OLD][..], 1), (&[JUMP], 1), (&[OLD, JUMP], 2)] {
+            let sim = Sim::new(seed);
+            let _peer =
+                sim.tcp_stand_in_announcing(STAND_IN_AT, 0xa1, WhatAmI::Peer, CatchAll::None);
+            let config = client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xc1),
+                    redial_ms: core::num::NonZeroU64::new(50),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]);
+            let mut policy = crate::engine::resolve_policy(&config);
+            policy
+                .select_reliable_gap_reconnect(ReliableGapReconnect::Always)
+                .expect("a test build carries every value");
+            let client = sim.open_handed_under(DIALLER_HOST, config, policy);
+            sim.turns_until("the client's link to come up", || client.faces_up() == 1);
+            sim.turns_to_rest();
+            let at = sim
+                .dialled_from(DIALLER_HOST, STAND_IN_AT)
+                .expect("the client dialled the peer");
+            for frame in frames {
+                sim.write_into(at, frame);
+                sim.turns_to_rest();
+            }
+            assert_eq!(
+                sim.dialled(DIALLER_HOST, STAND_IN_AT).begun,
+                dials,
+                "seed {seed:#x}: {} frames, the first {:?}",
+                frames.len(),
+                frames[0]
+            );
+        }
+    });
+}
+
+/// A client whose peer ends its sending half and reads on tells the peer its end: one Close is the
+/// link's last batch where its build owes one ([`LOSS_CLOSES`]), the clock standing, and the client
+/// dials again. Turned red
+/// by a link that takes no Close once it read its peer's end (`StreamFlow::refuses`).
+#[test]
+fn a_link_whose_peer_ends_its_sending_half_ends_with_its_close() {
+    each_seed(|seed| {
+        let (sim, (listener, _), (client, _), at) = linked(seed);
+        let since = sim.clock().now_us();
+        sim.end_sends_to(at);
+        sim.turns_until("the client to dial its link again", || {
+            sim.dialled(DIALLER_HOST, LISTENER_AT).made == 2 && both_up(&listener, &client)
+        });
+        assert_eq!(sim.clock().now_us(), since, "seed {seed:#x}: no wait");
+        assert_eq!(
+            closes_in(&sim.recorded_writes()[0]),
+            LOSS_CLOSES,
+            "seed {seed:#x}: the link ends with the Close its build owes"
+        );
     });
 }
 

@@ -18,6 +18,8 @@ use super::value::{message, Datum};
 pub(super) const LINK_CLOSED: &str = "ac_link_closed";
 /// The record of what it takes: the next message of the link leaves as two writes.
 pub(super) const SPLIT_NEXT_WRITE: &str = "ac_split_next_write";
+/// The record of what it takes: the next message of the link leaves in one write with those after it.
+pub(super) const JOIN_NEXT_WRITE: &str = "ac_join_next_write";
 /// The record of what it takes: the reading of the link is held, or the hold ends.
 pub(super) const HOLD_READS: &str = "ac_hold_reads";
 /// The record of what it takes: the lower tester ends the link.
@@ -48,6 +50,10 @@ fn asked_of(message: &Message) -> Option<Asked> {
     let value = message.value_as::<Datum>()?;
     match message.type_name() {
         SPLIT_NEXT_WRITE => split_of(value).map(Asked::Split),
+        JOIN_NEXT_WRITE => match value.field("more") {
+            Some(Datum::Integer(more)) => u8::try_from(*more).ok().map(Asked::Join),
+            _ => None,
+        },
         HOLD_READS => match value.field("step") {
             Some(Datum::Variant(step)) => Some(Asked::Hold(step == "begin")),
             _ => None,
@@ -112,6 +118,17 @@ mod tests {
         assert_eq!(split(LINK_CLOSED, 7), None);
         assert_eq!(split(HOLD_READS, 7), None);
         assert_eq!(asked_of(&link_closed(Closed::Eof)), None);
+    }
+
+    #[test]
+    fn a_join_is_read_of_its_record() {
+        let of = Type::Record(record_named(JOIN_NEXT_WRITE).unwrap());
+        let join = |more| Datum::Record(vec![("more".to_string(), Some(Datum::Integer(more)))]);
+        assert_eq!(of.held(&join(2).canonical()), Ok(join(2)));
+        let asked = |value| asked_of(&message(JOIN_NEXT_WRITE, value));
+        assert_eq!(asked(join(2)), Some(Asked::Join(2)));
+        assert_eq!(asked(join(1 << 8)), None);
+        assert_eq!(asked(Datum::Record(Vec::new())), None);
     }
 
     #[test]

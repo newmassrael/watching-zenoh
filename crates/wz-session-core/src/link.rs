@@ -1590,8 +1590,9 @@ pub trait BoxedLinkDriver {
     /// ([`CloseWait::PeerEnd`]).
     fn close(&self, wait: CloseWait);
 
-    /// The link's peer went quiet past its lease and reads nothing more: the link's close, when it
-    /// comes, writes what its stream takes at once, its Close behind it, and waits for no room
+    /// The link's peer closed the session, ended its stream or went quiet past its lease, and reads
+    /// nothing more: a wait for the link's room ends, and the link's close, when it comes, writes
+    /// what its stream takes at once, its Close behind it, and waits for no room
     /// ([`CloseWait::Room`] is then a wait for nothing). A wait for room that never comes
     /// would hold the thread that closes the link, and the session's other links that thread
     /// reads, for the close's whole wait. The provided form is a link whose close waits for
@@ -2823,6 +2824,10 @@ pub struct LocalHeld;
 ///   awaiting their finals (`DeclarationSync`), noted by the thread that sends one and answered
 ///   by the read.
 ///
+/// - with `link-pipeline`, the block-first messages that wait for a link's room (`FirstWaits`),
+///   left there by the thread that sends one and offered the link again by the read and by every
+///   other send.
+///
 /// Each is reached under the locks of its own path alone. The list is the impls of this trait and
 /// no other: it is sealed, so no other value takes a lock of its own by naming the family.
 ///
@@ -2865,6 +2870,9 @@ mod own_locked {
 
     #[cfg(all(feature = "session-reconnect", feature = "session-unicast"))]
     impl Listed for crate::declaration_sync::DeclarationSync {}
+
+    #[cfg(wz_first_waits)]
+    impl Listed for crate::session_actions::FirstWaits {}
 }
 
 #[cfg(feature = "session-unicast")]
@@ -2896,6 +2904,9 @@ impl OwnLocked for crate::reconnect::DeclarationCache {}
 
 #[cfg(all(feature = "session-reconnect", feature = "session-unicast"))]
 impl OwnLocked for crate::declaration_sync::DeclarationSync {}
+
+#[cfg(wz_first_waits)]
+impl OwnLocked for crate::session_actions::FirstWaits {}
 
 /// The heap had no room for a value a runtime keeps behind its pointer
 /// ([`ShareValues::share`], `WrapsActions::wrap_actions` with `alloc` and no `session-slot`).

@@ -183,7 +183,11 @@ zenoh-pico states one rule for every owned type (`vendor/zenoh-pico/include/zeno
 the gravestone, a move leaves the source a gravestone, a drop of NULL or of a gravestone does
 nothing, a loan of any owned value lends its value (a gravestone lends the empty value). The states
 are therefore: junk, gravestone, live-empty, live, moved-from (equal to gravestone), dropped (equal
-to gravestone). Reference-counted handles (session, publisher, subscriber, queryable, querier,
+to gravestone). A mutex, a condition variable and a task are values of the system's own: no byte of
+one says it holds nothing, so the states of each are read by what it still does (a mutex by a try
+lock, a task by whether it ran), and three calls have no class to make, each exempt by its reason: a
+second lock of a mutex its thread holds, and an unlock of or a wait on one it does not hold.
+Reference-counted handles (session, publisher, subscriber, queryable, querier,
 token) add: open or declared; closed or undeclared with the owner alive; owner's session closed
 under it. These are the classes of the owned, moved and loaned families; sections 4 and 7 use the
 same states, so the state machine is written once.
@@ -308,8 +312,8 @@ group:
   `exempt <reason>`. The test's file must exist and name both the test and the function.
 - `deploy/capi-pico-differential/not-compared/`: one row a function or a value of an option (3.4)
   not yet compared, `"<name>" = "not compared"`, in a file a group: the functions one change compares.
-  Two changes that compare two groups meet in no file; a name is in one file, and a file goes with
-  its last row.
+  Two changes that compare two groups meet in no file; a name is in one file, a file goes with
+  its last row and the directory with its last file. It is absent now: every function has its rows.
 
 It builds nothing and runs in seconds, in Layer C0. It is red when:
 

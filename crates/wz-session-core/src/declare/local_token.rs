@@ -39,7 +39,7 @@
 //! 1. **Storage (no-heap)** — the token table is a
 //!    [`crate::bounded::BoundedVec`] of `(token_id, keyexpr)` rows, each
 //!    keyexpr a [`crate::bounded::BoundedString`]; scanned linearly
-//!    (`caps::MAX_LOCAL_TOKENS` is small). Mirror of
+//!    (at most `caps::MAX_LOCAL_TOKENS` rows). Mirror of
 //!    [`crate::declare::liveliness_subscriber`]'s slot table.
 //! 2. **Borrowed no-heap response** — [`answer_to`] writes
 //!    a `DeclToken` per match, then one `Final`, into the writer it is
@@ -143,8 +143,8 @@ pub struct LocalTokenRegistry<P: Storage = Profile> {
     /// R311hn (Track 2) — bounded token table (was an unbounded
     /// `HashMap<u64, String>`; now a linear `BoundedVec` with the id
     /// carried in-row, scanned on register / unregister / response —
-    /// `caps::MAX_LOCAL_TOKENS` is small so the linear scan is cheaper
-    /// than a no-alloc map).
+    /// at most `caps::MAX_LOCAL_TOKENS` rows, and only a declaration, a
+    /// retraction or an Interest walks them).
     tokens: BoundedVec<LocalToken<P>, { caps::MAX_LOCAL_TOKENS }, P>,
     /// The most tokens the registry holds (`MAX_LOCAL_TOKENS`): what the creator of the registry
     /// resolved ([`Self::limit_to`]), the build's value until it does. A growable table refuses

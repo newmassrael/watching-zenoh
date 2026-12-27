@@ -17,7 +17,7 @@
 //!
 //! Nothing. The far area is addresses reserved with the session's block; its state, the allocator's
 //! lists and the first block are written as the first key is kept there, and where the build commits
-//! an arena in parts (`build.rs`, `wz_keys_late`) each chunk of them is committed as the blocks first
+//! an arena in parts (`build.rs`, `wz_rows_late`) each chunk of them is committed as the blocks first
 //! reach it.
 //!
 //! # The tree
@@ -93,9 +93,10 @@ pub(super) const fn head_bytes(area: usize) -> usize {
 
 impl KeyStore {
     /// The far area's state and its bytes, once a key was kept there.
+    #[inline]
     fn far(&self) -> Option<NonNull<FarKeys>> {
         let far = self.far.first()?;
-        (far.marks.get() & LAID != 0).then(|| self.far_start().cast())
+        (far.classes.get() & LAID != 0).then(|| self.far_start().cast())
     }
 
     /// Where the far area starts: right past the near blocks.
@@ -106,7 +107,7 @@ impl KeyStore {
 
     /// Commit the first `needed` bytes of the far area: `false` where the system has none to give.
     fn reach_far(&self, needed: usize) -> bool {
-        #[cfg(wz_keys_late)]
+        #[cfg(wz_rows_late)]
         if let Some(far) = self.far.first() {
             let mut late = far.late.get();
             // SAFETY: the area is the column the rows were made for (`KeySpace::leave_far`),
@@ -140,7 +141,7 @@ impl KeyStore {
             let blocks = Blocks::new(lists, self.far_start().add(head), left)?;
             at.write(FarKeys { blocks, root: NIL });
         }
-        far.marks.set(far.marks.get() | LAID);
+        far.classes.set(far.classes.get() | LAID);
         Some(at)
     }
 
@@ -212,11 +213,18 @@ impl KeyStore {
         given.unwrap_or(0) as u32
     }
 
-    /// The far block of the text `text`.
-    #[cold]
-    #[inline(never)]
+    /// The far block of the text `text`. Nearly no session keeps a far block, so whether any was laid
+    /// is asked in the caller.
+    #[inline]
     pub(super) fn kept_far(&self, text: &[u8]) -> Option<u32> {
         self.far()?;
+        self.hung_far(text)
+    }
+
+    /// [`Self::kept_far`] of an arena with far blocks.
+    #[cold]
+    #[inline(never)]
+    fn hung_far(&self, text: &[u8]) -> Option<u32> {
         self.seek_far(text).ok().map(|(at, _)| at)
     }
 
@@ -335,13 +343,13 @@ impl KeyStore {
 #[cfg(test)]
 mod tests {
     use super::super::tests::keys_of;
-    #[cfg(wz_keys_late)]
+    #[cfg(wz_rows_late)]
     use super::super::tests::Block;
-    #[cfg(wz_keys_late)]
+    #[cfg(wz_rows_late)]
     use super::super::KeySpace;
     use super::super::{KeyRef, KeysLocked};
     use super::*;
-    #[cfg(wz_keys_late)]
+    #[cfg(wz_rows_late)]
     use crate::{bounded::ARENA_ALIGN, limits::SessionLimits};
 
     /// The keys of an arena past its near blocks answer as a map of texts does: a text is found while a
@@ -467,7 +475,7 @@ mod tests {
     /// An arena writes nothing past its near blocks until a key goes there, and then commits what the
     /// blocks reach and no more. Turned red by a far area laid at the open, or by a block written before
     /// the memory gave its page.
-    #[cfg(wz_keys_late)]
+    #[cfg(wz_rows_late)]
     #[test]
     fn far_blocks_are_committed_as_keys_reach_them() {
         use wz_heap::late_commit::{recorded, LateBlock, LateRef, OpenCommit, CHUNK, PAGE};
@@ -514,7 +522,7 @@ mod tests {
     }
 
     /// The place of a key arena's state a test leaks, on an arena's alignment.
-    #[cfg(wz_keys_late)]
+    #[cfg(wz_rows_late)]
     fn recorded_state() -> NonNull<u8> {
         let blocks = KeySpace::STATE_BYTES.div_ceil(ARENA_ALIGN);
         let state: &'static mut [Block] =

@@ -134,6 +134,7 @@ impl TransportTimers {
             }
             handshake_ms = deadline_ms;
         } else if judging
+            && !actions.firsts_wait()
             && actions
                 .link
                 .held_due_ms()
@@ -246,6 +247,26 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource>(
             Some(pace_ms) if now_ms >= pace_ms => reached = true,
             Some(pace_ms) => due_ms = due_ms.min(pace_ms),
             None => {}
+        }
+    }
+    // A block-first message that waits at the link is offered it at each turn, as an owed KeepAlive
+    // is, and at once where another send's hold kept the turn out. Judged or not, the end of its
+    // wait is due.
+    #[cfg(wz_first_waits)]
+    if actions.link.firsts_wait() {
+        let offered = judge.as_mut().is_none_or(|sink| {
+            sink.sends(
+                false,
+                crate::thin_call::Step::new(&mut || actions.send_waiting_firsts()),
+            )
+        });
+        let until_ms = actions.link.firsts_until_ms();
+        if !offered {
+            due_ms = due_ms.min(now_ms);
+        } else if now_ms >= until_ms {
+            reached = true;
+        } else {
+            due_ms = due_ms.min(until_ms);
         }
     }
     // The KeepAlive the tick owes is sent here, and one owed since its link had no room is tried at

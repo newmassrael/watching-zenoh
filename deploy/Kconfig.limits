@@ -226,14 +226,16 @@ config WZ_LIMIT_MAX_DECL_OBSERVERS
 
 config WZ_LIMIT_MAX_LIVELINESS_SUBSCRIPTIONS
 	int "MAX_LIVELINESS_SUBSCRIPTIONS"
-	default 8
+	default 8 if WZ_LIMITS_NO_OS
+	default 100
 	help
 	  The liveliness subscribers a session holds at once. Declaring one more
 	  is refused while the table is full.
 
 config WZ_LIMIT_MAX_LOCAL_TOKENS
 	int "MAX_LOCAL_TOKENS"
-	default 8
+	default 8 if WZ_LIMITS_NO_OS
+	default 100
 	help
 	  The liveliness tokens a session itself declares and holds at once.
 	  Declaring one more is refused while the table is full.
@@ -299,7 +301,8 @@ config WZ_LIMIT_MAX_LINK_EVENTS_LISTENERS
 
 config WZ_LIMIT_MAX_DECLARED_KEYEXPRS
 	int "MAX_DECLARED_KEYEXPRS"
-	default 332
+	default 332 if WZ_LIMITS_NO_OS
+	default 516
 	help
 	  The key expressions a session declares to its peers at once, each held by
 	  the entities that name it and by the program's declarations. Declaring
@@ -539,11 +542,17 @@ config WZ_LIMIT_MAX_INBOUND_KEY_INTERESTS
 
 config WZ_LIMIT_MAX_PEER_KEYEXPR_ALIASES
 	int "MAX_PEER_KEYEXPR_ALIASES"
-	default 16
+	default 16 if WZ_LIMITS_NO_OS
+	default 65535
 	help
 	  The key expressions one peer may have declared to this session at a time,
 	  to name them by a short id. One more is refused and counted, and a message
-	  that names it is dropped, as one naming an undeclared id is.
+	  that names it is dropped, as one naming an undeclared id is. The default is
+	  every id the wire can name. The cooperative engine keeps 16 for every peer,
+	  and those past them are shared by its peers
+	  (SESSION_MAX_PEER_KEYEXPR_ALIASES): address space a host reserves at the
+	  open and touches only as a peer declares. A build whose faces keep their
+	  rows in themselves holds 16 where this is more than 1024.
 
 config WZ_LIMIT_MAX_SHARED_KEY_IDS
 	int "MAX_SHARED_KEY_IDS"
@@ -866,8 +875,8 @@ config WZ_LIMIT_MAX_MEMBER_KEYEXPRS
 	  undeclared id is. The group's face reserves this many aliases for each of
 	  its MAX_GROUP_MEMBERS members when a session that keeps them opens, as
 	  zenoh's does, and zenoh-pico's with the multicast-declarations policy on.
-	  A session with that policy off reserves MAX_PEER_KEYEXPR_ALIASES, one
-	  peer's, for the whole group. The default is MAX_PEER_KEYEXPR_ALIASES.
+	  A session with that policy off holds one peer's for the whole group
+	  (MAX_PEER_KEYEXPR_ALIASES).
 
 config WZ_LIMIT_MAX_GOSSIP_NODES
 	int "MAX_GOSSIP_NODES"
@@ -1065,16 +1074,17 @@ config WZ_LIMIT_REASSEMBLY_CHAINS
 
 config WZ_LIMIT_SESSION_MAX_PEER_KEYEXPR_ALIASES
 	int "SESSION_MAX_PEER_KEYEXPR_ALIASES"
-	default 16016
+	default 16016 if WZ_LIMITS_NO_OS
+	default 65535
 	help
 	  The key expressions all the peers of a session may have declared to it at
 	  a time, each peer also held to MAX_PEER_KEYEXPR_ALIASES. One more is
 	  refused and counted as one past a peer's own bound is. The cooperative
-	  engine keeps them in one pool its faces share, the fewer of this and as
-	  many as its faces could hold, so a peer that declares few leaves its share
-	  to the others. The default is MAX_PEER_KEYEXPR_ALIASES for each face of
-	  the default MAX_FACES and the dial's, so it refuses nothing a face's bound
-	  admits.
+	  engine keeps them in one pool its faces share: 16 rows for every face, and
+	  more that any face takes for what its peer declares past them. The pool
+	  holds the fewer of this and as many as its faces could hold. The default
+	  is the most rows one pool names, and a microcontroller's image has 16 for
+	  each face of the default MAX_FACES and the dial's.
 
 config WZ_LIMIT_SESSION_MAX_REMOTE_DECLS
 	int "SESSION_MAX_REMOTE_DECLS"

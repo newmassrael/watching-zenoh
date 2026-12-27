@@ -66,7 +66,7 @@ use crate::bounded::{
 };
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
-#[cfg(feature = "commit-rows")]
+#[cfg(wz_rows_late)]
 use wz_heap::late_commit::LateRows;
 
 /// The most rows a slot map holds: a slot's index is a `u16` counted from one.
@@ -984,8 +984,9 @@ const _: () = assert!(
     "a chain table's head fits the address space"
 );
 
-/// The most slots a chain table holds: a slot's link is its place counted from one, a `u16`.
-pub const MAX_CHAIN_SLOTS: usize = MAX_SLOTS.saturating_sub(1);
+/// The most slots a chain table holds: every name of a slot, its link, a kid and a table's first
+/// among them, is its place counted from one, a `u16`.
+pub const MAX_CHAIN_SLOTS: usize = MAX_SLOTS;
 
 /// A slot table laid in an arena whose rows the tables of many owners hold, each the rows it holds
 /// in a chain through the slots' metadata: a relation every face of a session shares, a face's table
@@ -1108,6 +1109,19 @@ impl ChainSlots {
         self.with(|head| head.shared = shared.min(MAX_SLOTS) as u16);
     }
 
+    /// Leave the slots to be committed as one is first made, as `late` says.
+    ///
+    /// # Safety
+    /// The table made no slot, its slots lie down from their first, and `late` is what the walk that
+    /// committed their block handed back of the column they lie in, down from its end.
+    #[cfg(all(wz_rows_late, feature = "peer-row-pools"))]
+    pub(crate) unsafe fn leave(self, late: LateRows) {
+        self.with(|head| {
+            debug_assert!(head.cols.step < 0 && head.cols.slots == 0);
+            head.cols.late = late;
+        });
+    }
+
     /// The head, for `work` alone.
     fn with<R>(self, work: impl FnOnce(&mut ChainHead) -> R) -> R {
         // SAFETY: the invariant: the head lies at `base`, written; one thread reaches the table at
@@ -1124,9 +1138,12 @@ impl ChainSlots {
     #[inline(never)]
     pub fn take(self, shared: bool) -> Option<u16> {
         self.with(|head| {
+            // A table's slots are each added once and served off the free list from then on.
             let taken = if shared && head.shared == 0 {
+                core::hint::cold_path();
                 None
             } else if head.core.free == NIL {
+                core::hint::cold_path();
                 // SAFETY: the head's columns and their first slot (the invariant), reached by
                 // nothing else during the call.
                 unsafe { add_slot(&mut head.core, &mut head.cols, head.column) }.map(|(at, _)| at)
@@ -1142,6 +1159,7 @@ impl ChainSlots {
                     Some(at as u16)
                 }
                 None => {
+                    core::hint::cold_path();
                     head.refused = head.refused.saturating_add(1);
                     None
                 }
@@ -1214,6 +1232,17 @@ impl ChainSlots {
     /// Hang `kid` under the held row at `at` on `side`, or nothing.
     pub(crate) fn set_kid(self, at: u16, side: Side, kid: Option<u16>) {
         let _ = self.with(|head| head.held(at, |mut row| row.set_kid(side, kid)));
+    }
+
+    /// Have the held row at `heir` note what the one at `at` does: the row it hangs under and the two
+    /// hung under it.
+    pub(crate) fn note_as(self, heir: u16, at: u16) {
+        self.with(|head| {
+            let noted = head.held(at, |row| (row.0.link, row.0.generation));
+            if let Some(noted) = noted {
+                let _ = head.held(heir, |row| (row.0.link, row.0.generation) = noted);
+            }
+        });
     }
 
     /// The place of the row at `at`, the rows `stride` bytes each.
@@ -2350,7 +2379,7 @@ pub struct SpanCols {
     /// How many slots the table has made.
     slots: u16,
     /// How far the rows are committed, asked where a slot is added and nowhere else.
-    #[cfg(feature = "commit-rows")]
+    #[cfg(wz_rows_late)]
     late: LateRows,
 }
 
@@ -2386,7 +2415,7 @@ impl SpanCols {
     ///
     /// # Safety
     /// `rows` is the span's first slot, and `at` is below their room.
-    #[cfg(feature = "commit-rows")]
+    #[cfg(wz_rows_late)]
     unsafe fn row_committed(&mut self, rows: NonNull<u8>, at: usize) -> bool {
         let needed = at
             .saturating_add(1)
@@ -2633,7 +2662,7 @@ unsafe fn add_slot(
     let at = usize::from(cols.slots);
     // SAFETY: the span's first slot and the slots' stride (the caller's contract), the slot below
     // their room.
-    #[cfg(feature = "commit-rows")]
+    #[cfg(wz_rows_late)]
     if !unsafe { cols.row_committed(first, at) } {
         return None;
     }

@@ -1349,3 +1349,172 @@ fn a_peer_starting_alone_dials_its_refused_endpoint_until_its_link_is_up() {
         }
     }
 }
+
+/// What the session of a listener test states of its open.
+#[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+struct ListenerStates {
+    policies: &'static [(&'static CStr, &'static CStr)],
+    keys: &'static [(u8, &'static CStr)],
+}
+
+/// Open a peer that listens on the world's locator, driven by the application where `driven`,
+/// under what `states` says, the program refusing the first listener it is asked for.
+#[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+fn listening_refused_once(
+    world: &std::sync::Arc<World>,
+    driven: bool,
+    states: &'static ListenerStates,
+) -> Result<Node, ZResult> {
+    world.peer_next_open();
+    world.configure_next_open(move |config| {
+        // SAFETY: the config the open is about to consume, loaned, and C strings.
+        unsafe {
+            for (key, value) in states.keys {
+                assert_eq!(crate::zp_config_insert(config, *key, value.as_ptr()), Z_OK);
+            }
+            for (key, value) in states.policies {
+                assert_eq!(
+                    crate::config_policy::zext_config_set_policy(
+                        config,
+                        key.as_ptr(),
+                        value.as_ptr()
+                    ),
+                    Z_OK,
+                    "a test build's domain holds {key:?} {value:?}"
+                );
+            }
+        }
+    });
+    world.refuse_next_listens(1);
+    world.try_listening_driven(driven)
+}
+
+/// A peer whose port another program holds at its open, driven by the application or by the
+/// library, and that states no listen key: under `listen-in-background` it opens with no listener,
+/// listens on the port again behind the open and takes a dial there, as a peer whose endpoint is
+/// refused dials it again. The CONTROL is the policy off, zenoh-pico's open: the port is tried once
+/// and the open fails. Turned red by an unstated listen key read past the policy
+/// (`UnstatedKeys`).
+#[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+#[test]
+fn a_peer_whose_port_is_held_at_its_open_listens_on_it_behind_the_open() {
+    const OFF: ListenerStates = ListenerStates {
+        policies: &[(c"listen-in-background", c"off")],
+        keys: &[],
+    };
+    const ON: ListenerStates = ListenerStates {
+        policies: &[(c"listen-in-background", c"on")],
+        keys: &[],
+    };
+    for driven in [true, false] {
+        let world = World::new();
+        assert_eq!(
+            listening_refused_once(&world, driven, &OFF).err(),
+            Some(crate::result::Z_ERR_TRANSPORT_OPEN_FAILED),
+            "CONTROL: driven {driven}: the open fails"
+        );
+        assert_eq!(world.listens(), 1, "CONTROL: driven {driven}: tried once");
+
+        let world = World::new();
+        let listening = listening_refused_once(&world, driven, &ON)
+            .unwrap_or_else(|code| panic!("driven {driven}: the open answered {code}"));
+        assert_eq!(
+            world.listens(),
+            1,
+            "driven {driven}: tried once by the open"
+        );
+        world.turns_until("the port listened on behind the open", || {
+            world.listens() == 2
+        });
+        let dialling = world.dialling();
+        world.turns_until("a dial of the port to come up", || {
+            faces_up(&dialling) == 1 && faces_up(&listening) == 1
+        });
+        world.end([dialling, listening]);
+    }
+}
+
+/// A listen key the config states is read as it states it under `listen-in-background`: a listener
+/// stated required fails the open, tried once though no timeout is stated, and one stated to be
+/// tried once is listened on no more. Turned red by the policy's meaning written over a stated key,
+/// or by a required listener tried without end where no timeout is stated.
+#[cfg(all(
+    feature = "config-policy",
+    feature = "listen-in-background",
+    feature = "unstable-api"
+))]
+#[test]
+fn a_stated_listen_key_is_read_as_stated_under_listen_in_background() {
+    use crate::config::{Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, Z_CONFIG_LISTEN_TIMEOUT_KEY};
+    const REQUIRED: ListenerStates = ListenerStates {
+        policies: &[(c"listen-in-background", c"on")],
+        keys: &[(Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, c"true")],
+    };
+    const ONCE: ListenerStates = ListenerStates {
+        policies: &[(c"listen-in-background", c"on")],
+        keys: &[(Z_CONFIG_LISTEN_TIMEOUT_KEY, c"0")],
+    };
+    let world = World::new();
+    assert_eq!(
+        listening_refused_once(&world, true, &REQUIRED).err(),
+        Some(crate::result::Z_ERR_TRANSPORT_OPEN_FAILED)
+    );
+    assert_eq!(world.listens(), 1, "a required listener is tried once");
+
+    let world = World::new();
+    let listening = listening_refused_once(&world, true, &ONCE)
+        .unwrap_or_else(|code| panic!("the open answered {code}"));
+    for _ in 0..4 {
+        world.advance_ms(1_000);
+        assert_eq!(step_answer(&listening), Z_OK);
+    }
+    assert_eq!(world.listens(), 1, "one tried once is let go of");
+    world.end([listening]);
+}
+
+/// A session whose open returned before its links (`link-activation` `at-first-run`) and that must
+/// listen: the program's first step finds the port held and answers what `z_open` answers at open,
+/// and so does every step after it. The CONTROL is the same session under `listen-in-background`,
+/// whose first step goes on and whose later ones listen on the port. Turned red by a step that
+/// answers the session closed and not why.
+#[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+#[test]
+fn the_first_step_that_cannot_listen_answers_as_the_open_would_have() {
+    const REQUIRED: ListenerStates = ListenerStates {
+        policies: &[
+            (c"listen-in-background", c"off"),
+            (c"link-activation", c"at-first-run"),
+        ],
+        keys: &[],
+    };
+    const BEHIND: ListenerStates = ListenerStates {
+        policies: &[
+            (c"listen-in-background", c"on"),
+            (c"link-activation", c"at-first-run"),
+        ],
+        keys: &[],
+    };
+    let world = World::new();
+    let listening = listening_refused_once(&world, true, &REQUIRED)
+        .unwrap_or_else(|code| panic!("an open whose links wait answered {code}"));
+    assert_eq!(world.listens(), 0, "the open listens on nothing");
+    for step in ["the first step", "a step after it"] {
+        assert_eq!(
+            step_answer(&listening),
+            crate::result::Z_ERR_TRANSPORT_OPEN_FAILED,
+            "{step}"
+        );
+    }
+    assert_eq!(world.listens(), 1);
+    world.end([listening]);
+
+    let world = World::new();
+    let listening = listening_refused_once(&world, true, &BEHIND)
+        .unwrap_or_else(|code| panic!("an open whose links wait answered {code}"));
+    assert_eq!(step_answer(&listening), Z_OK, "CONTROL: the first step");
+    assert_eq!(world.listens(), 1, "CONTROL");
+    world.turns_until("the port listened on by a later step", || {
+        world.listens() == 2
+    });
+    world.end([listening]);
+}

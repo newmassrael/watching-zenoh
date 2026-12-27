@@ -872,9 +872,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A node holds one group (`admit_node_groups`), so the router's one group link is its.
         let subject = self.live().and_then(|held| {
             self.direct.group_rows().find_map(|(at, _)| {
-                let row = super::group::group_row(at)?;
+                let nth = super::group::NthGroup::at_place(at)?;
                 groups_of(&held.0.faces)
-                    .slot(row)?
+                    .slot(nth.row())?
                     .governed()
                     .and_then(|cells| cells.link_subject().cloned())
             })
@@ -976,11 +976,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn group_reads_shm(&self, at: usize) -> bool {
         #[cfg(feature = "transport-shm")]
         {
-            let Some(row) = super::group::group_row(at) else {
+            let Some(nth) = super::group::NthGroup::at_place(at) else {
                 return false;
             };
             self.live()
-                .is_some_and(|held| held.0.group_shm(row).is_some())
+                .is_some_and(|held| held.0.group_shm(nth.row()).is_some())
         }
         #[cfg(not(feature = "transport-shm"))]
         {
