@@ -15978,6 +15978,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(
         not(wz_told_at_once),
         wz_face_joins,
+        all(wz_owes_answers, feature = "replay-cache"),
         feature = "session-close-ingress",
         feature = "link-admission"
     ))]
@@ -17685,9 +17686,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         self.answers_owed.ask_room(&face.words.owes);
         // The reader looks again by itself at the end of the pass that asked.
-        #[cfg(feature = "threads")]
         if !self.waits_for_no_room() {
-            self.wake_reader_of(face.words.row);
+            self.wake_face(face);
         }
         true
     }
@@ -19695,6 +19695,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(
         wz_plans,
         wz_request_places,
+        all(wz_owes_answers, feature = "replay-cache"),
         feature = "session-close-ingress",
         feature = "link-admission"
     ))]
