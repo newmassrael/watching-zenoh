@@ -54,7 +54,7 @@ pub(super) const fn past_arena<Abi: EngineCallbacks>(limits: &SessionLimits) -> 
 
 /// The rows of each of the application's tables an open under `limits` commits, a guarantee of every
 /// row being all of them.
-#[cfg(wz_rows_late)]
+#[cfg(feature = "commit-rows")]
 const fn rows_kept(limits: &SessionLimits) -> usize {
     match limits.open_committed_rows().most() {
         Some(kept) => kept,
@@ -73,8 +73,11 @@ pub(super) const fn rows_wait<
     limits: &SessionLimits,
 ) -> bool {
     let keys = limits.key_arena_bytes();
-    rows_kept(limits) < RegistryRegion::<FaceRec<C, L, Abi>, Abi>::LATE_ROOM
-        || KeySpace::near_bytes(keys) < keys
+    #[cfg(feature = "commit-rows")]
+    if rows_kept(limits) < RegistryRegion::<FaceRec<C, L, Abi>, Abi>::LATE_ROOM {
+        return true;
+    }
+    KeySpace::near_bytes(keys) < keys
 }
 
 /// Judge, before the open takes anything, that the span its plan laid out for the faces' table
@@ -284,7 +287,7 @@ pub(in crate::engine) fn reserve_session<
         feature = "declarations-synced-event"
     ))]
     super::watch_rows::<Abi>(limits)?;
-    #[cfg(wz_rows_late)]
+    #[cfg(feature = "commit-rows")]
     let rows_kept = rows_kept(limits);
     #[cfg(wz_rows_late)]
     let waits = plan.waits(rows_wait::<L, C, Abi>(limits));
@@ -375,6 +378,7 @@ pub(in crate::engine) fn reserve_session<
                 (block, account),
                 (after_arena, state.block_bytes()),
                 keys,
+                #[cfg(feature = "commit-rows")]
                 rows_kept,
             )
         };
@@ -704,7 +708,6 @@ pub(in crate::engine) unsafe fn lend_session<
         left_empty(addr_of_mut!((*core).departed));
         addr_of_mut!((*core).decl_watches).write(decl_watches);
         addr_of_mut!((*core).delivery).write(delivery);
-        addr_of_mut!((*core).gets).write(GetsStore::default());
         #[cfg(feature = "queryable")]
         addr_of_mut!((*core).plane).write(plane);
         #[cfg(feature = "lookup-walk")]

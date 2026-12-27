@@ -2021,11 +2021,11 @@ fn the_pools_hold_the_fewer_of_the_sessions_limit_and_what_its_faces_could() {
     );
 }
 
-/// The declarations' pool keeps sixteen rows of each kind for a face and shares the rest: a session
-/// of one face lends that face its bound of one kind, one of a few faces no more than the rest a
-/// session shares, one of many faces the kept rows alone, one that raises the face's bound more, and
-/// one of a lower limit of its own no more than that. Turned red by rows counted for each face past
-/// the kept ones, by a face alone that reaches less than its bound, or by a session's limit not read.
+/// The declarations' pool keeps sixteen rows of each kind for a face and shares others past them: a
+/// session of one face lends that face its bound of one kind, one of any number of faces up to four
+/// such bounds, one that raises the face's bound more, and one of a lower limit of its own no more of
+/// a kind than that. Turned red by the kept rows taken out of the shared ones, by a face alone that
+/// reaches less than its bound, or by a session's limit not read.
 #[test]
 fn the_declarations_pool_shares_what_no_face_was_kept() {
     use crate::arena::decl_rows;
@@ -2036,19 +2036,12 @@ fn the_declarations_pool_shares_what_no_face_was_kept() {
             (ArenaLimit::SessionMaxRemoteDecls, session),
         )
     };
-    let unstated = caps::SESSION_MAX_REMOTE_DECLS;
-    if unstated < 64 * OWN_ROWS {
-        // The session's limit bounds a pool of many faces before their own rows do.
-        return;
-    }
+    let unstated = 1_001 * OWN_ROWS + 4 * 256;
     assert_eq!(rows(1, 256, unstated), Ok((16, 240)), "its bound of a kind");
-    assert_eq!(rows(4, 256, unstated), Ok((64, 832)), "1,024 in all");
-    assert_eq!(rows(10, 256, unstated), Ok((160, 544)), "1,024 in all");
-    assert_eq!(
-        rows(64, 256, unstated),
-        Ok((1024, 0)),
-        "the kept rows alone"
-    );
+    assert_eq!(rows(4, 256, unstated), Ok((64, 960)), "each its bound");
+    assert_eq!(rows(5, 256, unstated), Ok((80, 1_024)), "four bounds");
+    assert_eq!(rows(22, 256, unstated), Ok((352, 1_024)), "as many");
+    assert_eq!(rows(1_001, 256, unstated), Ok((16_016, 1_024)), "as many");
     assert_eq!(
         rows(4, 16, unstated),
         Ok((64, 0)),
@@ -2061,15 +2054,15 @@ fn the_declarations_pool_shares_what_no_face_was_kept() {
     );
     assert_eq!(
         rows(4, 1_000, unstated),
-        Ok((64, 3_808)),
-        "four times a raised bound in all"
+        Ok((64, 3_936)),
+        "each its raised bound"
     );
     assert_eq!(
         rows(1, MAX_POOL_ROWS, MAX_POOL_ROWS),
         Ok((16, MAX_POOL_ROWS - 3 * OWN_ROWS)),
         "no more than a pool names"
     );
-    assert_eq!(rows(4, 256, 500), Ok((64, 308)), "500 stated in all");
+    assert_eq!(rows(4, 256, 500), Ok((64, 436)), "500 of a kind stated");
     assert_eq!(rows(4, 256, 1), Ok((1, 0)), "a session held to one");
     assert_eq!(
         rows(2_000, 16, MAX_POOL_ROWS),
@@ -2118,6 +2111,67 @@ fn the_aliases_pool_shares_what_no_face_was_kept() {
             "one peer's and every member's"
         );
         assert_eq!(rows(2, 1, most, most), Ok((32, most - 32)));
+    }
+}
+
+/// Whatever faces a session may take besides the dial's, its peer declares more liveliness tokens
+/// than were kept for a face, up to a peer's bound, and a liveliness subscriber hears each: a
+/// session of twenty-two faces and one of the build's own count. The CONTROL is that no
+/// declaration was refused. Turned red by the rows kept for each face taken out of those the faces
+/// share, which leaves a session of many faces none.
+#[cfg(all(feature = "liveliness", feature = "query"))]
+#[test]
+fn a_peer_declares_past_its_kept_rows_in_a_session_of_many_faces() {
+    use std::sync::{Arc, Mutex};
+    use wz_capi_port::{LivelinessSink, WireKey};
+    use wz_session_core::declare::liveliness_sample::LivelinessSample;
+
+    const TOKENS: usize = OWN_ROWS + 1;
+    if caps::MAX_REMOTE_DECLS < TOKENS {
+        // A peer's own bound refuses the token past the kept rows.
+        return;
+    }
+    let keys: Vec<&'static str> = (0..TOKENS)
+        .map(|at| &*Box::leak(format!("demo/t/{at:02}").into_boxed_str()))
+        .collect();
+    for max_faces in [21, caps::MAX_FACES] {
+        super::warnings::keep();
+        let sim = Sim::new(0x5eed_dec1);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
+            max_faces,
+            ..config
+        }));
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let heard = told.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/t/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::liveliness_subscriber(
+                    false,
+                    LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                        heard.lock().unwrap().push(sample.keyexpr.to_owned());
+                    }),
+                ),
+            )
+            .expect("the engine has liveliness in this build");
+        sim.reads_until(&engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests) >= 1
+        });
+        for (id, key) in (1..).zip(&keys) {
+            router.send(Command::DeclareToken(id, key));
+        }
+        sim.reads_until(&engine, "every token to be told", || {
+            told.lock().unwrap().len() >= TOKENS
+        });
+        assert_eq!(*told.lock().unwrap(), keys, "{max_faces} faces");
+        assert_eq!(
+            super::warnings::take(),
+            [""; 0],
+            "CONTROL: none was refused"
+        );
     }
 }
 
@@ -4579,10 +4633,16 @@ fn a_session_opens_again_over_the_static_block_its_close_gave_back() {
     use crate::arena::{HeldPlaces, OpenRegions, OpenStorage, PlanFrom, StaticBlocks};
 
     static BLOCKS: StaticBlocks<1, { 1 << 22 }> = StaticBlocks::new();
-    // The dial role's one face: a block an image holds is sized by the sessions it opens, and the
-    // build's bound of faces is no session's here.
+    // The dial role's one face and an image's room for keys: a block an image holds is sized by the
+    // sessions it opens, and the build's bound of faces and a host's room for keys are no session's
+    // here.
+    let limits = super::entity_tables::lowered(|l| {
+        l.select_key_arena_bytes(wz_session_core::key_arena::KeySpace::near_bytes(
+            caps::KEY_ARENA_BYTES,
+        ))
+    });
     let one_face = |sim: &Sim| {
-        sim.config().with(|config| CoopConfig {
+        sim.config().under(limits).with(|config| CoopConfig {
             max_faces: 0,
             accept_pending: 0,
             ..config
@@ -4594,7 +4654,7 @@ fn a_session_opens_again_over_the_static_block_its_close_gave_back() {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
         let own: &'static OpenRegions = Box::leak(Box::new(SimEngine::open_regions(
-            sim.config().limits,
+            limits,
             [Ok(one_face(&sim).shape())],
             HeldPlaces::NONE,
         )));

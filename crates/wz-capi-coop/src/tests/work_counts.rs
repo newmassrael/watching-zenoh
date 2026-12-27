@@ -327,7 +327,7 @@ fn a_received_sample_is_handed_where_it_lies_and_an_empty_read_hands_nothing() {
 /// world's clock with nothing published, the stand-in keeps it and still reaches its subscriber. A
 /// session that sent no keep-alive would be expired by the stand-in after one lease. The stand-in
 /// is quiet, so the session hears it by its keep-alives alone: a stand-in of the session's lease
-/// paces them for it under either `link-lease` rule. Run under each seed of `SEEDS`.
+/// paces them for it. Run under each seed of `SEEDS`.
 #[test]
 #[cfg(feature = "push")]
 fn a_stepped_session_keeps_its_lease() {

@@ -948,15 +948,6 @@ where = "local"
 mem_mb = 128
 where = "local"
 
-# --make holds the bx it runs and the words of it.
-[tool."land_making.py"]
-mem_mb = 512
-where = "local"
-
-[tool."land_making.py --selftest"]
-mem_mb = 192
-where = "local"
-
 [tool."land_preflight.py"]
 mem_mb = 512
 where = "local"
@@ -1107,6 +1098,14 @@ mem_mb = 64
 where = "local"
 
 [tool."leg_tree.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."library_profile.py"]
+mem_mb = 128
+where = "local"
+
+[tool."library_profile.py --selftest"]
 mem_mb = 128
 where = "local"
 
@@ -1551,14 +1550,6 @@ where = "local"
 
 [tool."python_floor_lint.py"]
 mem_mb = 512
-where = "local"
-
-[tool."python_tool.py"]
-mem_mb = 512
-where = "local"
-
-[tool."python_tool.py --selftest"]
-mem_mb = 128
 where = "local"
 
 [tool."quarantine_gate.py"]

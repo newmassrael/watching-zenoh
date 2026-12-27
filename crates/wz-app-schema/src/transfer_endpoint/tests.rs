@@ -2270,6 +2270,29 @@ fn each_refusal_is_answered_with_the_result_of_its_cause() {
     assert_eq!(unnamed, None, "the protocol names no `unsupported`");
 }
 
+/// An endpoint of no places takes no message whatever is offered, so it answers `unsupported`,
+/// which its sender ends on, and not `busy`, which has it ask again; CONTROL: one place takes it.
+#[test]
+fn an_endpoint_that_only_sends_refuses_what_it_is_offered_for_good() {
+    let every = every_result(ASKED);
+    let result = |places, given: &[(Role, u64)]| {
+        let plan = plan(every);
+        let mut receiver = endpoint(plan, options(2), 0, (places, 200));
+        let offer = said(&plan, Class::Offer, given, &[]);
+        assert_eq!(receiver.receive(0, &offer, Some(node(1)), 0), Ok(()));
+        let mut out = [0; 64];
+        let put = receiver.pending(&mut out)?;
+        let (channel, bytes) = (put.channel, put.bytes.to_vec());
+        let message = transfer_message::read(&plan, channel, &bytes).expect("a message");
+        assert_eq!(message.class, Class::Answer);
+        message.role(Role::Result)
+    };
+    for total in [0, 30, 201] {
+        assert_eq!(result(0, &offer_of(total, None)), Some(4), "{total} bytes");
+    }
+    assert_eq!(result(1, &offer_of(30, None)), Some(1), "CONTROL");
+}
+
 /// What a receiver cannot take is refused for its cause before the program is asked: a message or
 /// pieces of no bytes break the protocol; one longer than a place, in more pieces than an index
 /// counts, or of longer pieces than the receiver takes where its answer cannot say a shorter size,

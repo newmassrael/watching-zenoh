@@ -109,7 +109,8 @@
 //! And of whether a face that comes up is ended with the `DeclareFinal` of the initial interest,
 //! as the cfg `wz_initial_final`: a build that answers Interests sends it (the core's answer to a
 //! link, or the engine's own to a group's member, `group`), and so does one that listens, as
-//! zenoh-pico's peer ends its push to a new peer with it.
+//! zenoh-pico's peer ends its push to a new peer with it. A build without the Declare (`declare`)
+//! has no Final to send.
 //! Whether the core keeps a peer's Interest to answer what is declared later (`interest-future`)
 //! is stated the same way, as the cfg `wz_interest_future`, from
 //! `DEP_WZ_SESSION_CORE_INTEREST_FUTURE`: the engine reconciles a face's kept Interests with what
@@ -347,10 +348,12 @@ fn main() {
     if set("CARGO_FEATURE_MEMORY_ROWS") {
         println!("cargo:rustc-cfg=wz_rows_held");
     }
-    // Whether a session commits the rows past its tables' guaranteed counts as they are first used
-    // (`commit-rows`).
+    // Whether a session commits its block in parts: the far blocks of its keys as a key first lies
+    // there, on Windows, which charges a page to the system's commit limit as it is committed and not
+    // as it is written; and with `commit-rows`, on every host, the rows past its tables' guaranteed
+    // counts too, as they are first used.
     println!("cargo:rustc-check-cfg=cfg(wz_rows_late)");
-    if set("CARGO_FEATURE_COMMIT_ROWS") {
+    if set("CARGO_FEATURE_COMMIT_ROWS") || set("CARGO_CFG_WINDOWS") {
         println!("cargo:rustc-cfg=wz_rows_late");
     }
     // Whether the queue of a program's link may lie apart from its row: on a target whose system
@@ -680,9 +683,10 @@ fn main() {
     if set("CARGO_FEATURE_TX_HELD_WAIT") && !one_link {
         println!("cargo:rustc-cfg=wz_held_waits");
     }
-    // A try of the session's lock that waits for nothing (`Session::try_lock`): a put's take
-    // where another send may hold the session and no send lock is tried before it.
-    if pushes && !send_lock && !one_link {
+    // A try of the session's lock that waits for nothing (`Session::try_lock`): a droppable put's
+    // take where another send may hold the session and no send lock is tried before it, and in
+    // every build the one its filter is judged under (`Session::way_judged_first`).
+    if pushes {
         println!("cargo:rustc-cfg=wz_session_tries");
     }
     // The program's own writes, a put and a get: each names a key of the program's (`sent_wire`)
@@ -816,8 +820,8 @@ fn main() {
         println!("cargo:rustc-cfg=wz_hands_news");
     }
     // A pinned walk that hands a record to each call it makes (`Walk`): a sample, a token's news
-    // or its history, and a query.
-    if hands_news || set("CARGO_FEATURE_QUERYABLE") {
+    // or its history.
+    if hands_news {
         println!("cargo:rustc-cfg=wz_walks_records");
     }
     // Reads from several threads lead and follow each other on the reader's seat where the read
@@ -907,8 +911,16 @@ fn main() {
     if interest_answer {
         println!("cargo:rustc-cfg=wz_interest_answer");
     }
+    // A verdict of the dispatch counts what the peers of the other faces declared: where the build
+    // reads a Declare and holds a face beside the dial role's.
+    println!("cargo:rustc-check-cfg=cfg(wz_counts_others)");
+    if set("CARGO_FEATURE_DECLARE") && (set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP")) {
+        println!("cargo:rustc-cfg=wz_counts_others");
+    }
     println!("cargo:rustc-check-cfg=cfg(wz_initial_final)");
-    if interest_answer || set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP") {
+    if set("CARGO_FEATURE_DECLARE")
+        && (interest_answer || set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP"))
+    {
         println!("cargo:rustc-cfg=wz_initial_final");
     }
     // Each change of the declarations is sent as it is made, to each face whose link is up, and

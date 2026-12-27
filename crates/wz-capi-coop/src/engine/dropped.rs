@@ -8,7 +8,9 @@
 //! not compiled in asks none of it (`DroppedLog::WRITES`).
 
 use super::*;
+#[cfg(feature = "declare")]
 use wz_session_core::declare::remote::DeclKind;
+#[cfg(feature = "declare")]
 use wz_session_core::driver_loop::LentDeclare;
 use wz_session_core::dropped::Dropped;
 #[cfg(wz_group_senders)]
@@ -98,6 +100,7 @@ fn say(error: bool, via: core::fmt::Arguments<'_>, what: Dropped, so_far: u32) {
 }
 
 /// [`tell`] of `declare`, which the rows of face `face` refused.
+#[cfg(feature = "declare")]
 // Cold and out of line: no declaration the rows hold comes here.
 #[cold]
 #[inline(never)]

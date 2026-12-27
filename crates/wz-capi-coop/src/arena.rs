@@ -156,7 +156,6 @@ use wz_session_core::byte_cells::HeapByteCells;
 use wz_session_core::byte_cells::LentByteCells;
 use wz_session_core::sn::PEER_CHANNELS;
 
-#[cfg(feature = "commit-rows")]
 use wz_heap::late_commit::CommitDoor;
 use wz_runtime_coop::kept::KeptHold;
 #[cfg(feature = "app-transport")]
@@ -4768,15 +4767,16 @@ pub(crate) const fn kind_rows(
     rows_within(face.1.saturating_mul(faces), faces, face, session)
 }
 
-/// How many faces' bounds of one kind the pool of the peers' declarations holds, the rows kept for
-/// each face among them: a session of many faces reserves no more past the kept rows than one of a
-/// few, and one that raises a face's bound raises what its faces share with it.
+/// How many faces' bounds of one kind the faces of a session share at most past the rows kept for
+/// each: a session of many faces reserves no more past the kept rows than one of a few, and one
+/// that raises a face's bound raises what its faces share with it.
 const SHARED_DECL_FACES: usize = 4;
 
 /// The rows of what the peers of a session of `faces` faces declare: those kept of each kind,
-/// [`OWN_ROWS`] a face or the bound of one where that is less, and those any face takes past them. A
-/// face alone may then hold its bound of a kind, and faces together what they were kept and, with
-/// that, [`SHARED_DECL_FACES`] such bounds at most, or the session's limit where that is less.
+/// [`OWN_ROWS`] a face or the bound of one where that is less, and those any face takes past them,
+/// first come first served. A face alone may then hold its bound of a kind, and the faces of a
+/// session of any number [`SHARED_DECL_FACES`] such bounds past what each was kept, which no other
+/// takes; no kind holds more than the session's limit, nor the pool more rows than it names.
 /// Refused as [`kind_rows`] is, and past the rows the one pool of the three kinds holds.
 pub(crate) const fn decl_rows(
     faces: usize,
@@ -4796,14 +4796,14 @@ pub(crate) const fn decl_rows(
         face,
         (session.0, usize::MAX)
     ));
-    let bounds = face.1.saturating_mul(SHARED_DECL_FACES);
-    let most = if session.1 < bounds {
-        session.1
-    } else {
-        bounds
-    };
     let past = face.1.saturating_sub(own).saturating_mul(faces);
-    Ok((kept, rows_shared(past, most, every_kind)))
+    let bounds = face.1.saturating_mul(SHARED_DECL_FACES);
+    let under_session = session.1.saturating_sub(kept);
+    let in_pool = MAX_POOL_ROWS.saturating_sub(every_kind);
+    Ok((
+        kept,
+        fewer(fewer(past, bounds), fewer(under_session, in_pool)),
+    ))
 }
 
 /// The rows of the aliases the peers of a session of `faces` faces declare, `groups` of them a
@@ -4817,25 +4817,19 @@ pub(crate) const fn alias_rows(
     face: (ArenaLimit, usize),
     session: (ArenaLimit, usize),
 ) -> Result<(usize, usize), ArenaRefused> {
-    let own = if face.1 < OWN_ROWS { face.1 } else { OWN_ROWS };
+    let own = fewer(face.1, OWN_ROWS);
     let kept = tried!(kind_rows(faces, (face.0, own), session));
-    let past = faces_aliases(faces, groups, face.1).saturating_sub(kept);
-    Ok((kept, rows_shared(past, session.1, kept)))
+    let most = fewer(session.1, MAX_POOL_ROWS);
+    let past = fewer(faces_aliases(faces, groups, face.1), most).saturating_sub(kept);
+    Ok((kept, past))
 }
 
-/// The rows a pool lends any face past the `kept` ones: the `past` its faces could take, within
-/// `most` rows in all and those a pool names.
-const fn rows_shared(past: usize, most: usize, kept: usize) -> usize {
-    let within = if most < MAX_POOL_ROWS {
-        most
+/// The fewer of two counts of rows.
+const fn fewer(one: usize, other: usize) -> usize {
+    if one < other {
+        one
     } else {
-        MAX_POOL_ROWS
-    };
-    let left = within.saturating_sub(kept);
-    if past < left {
-        past
-    } else {
-        left
+        other
     }
 }
 
@@ -5660,12 +5654,11 @@ pub trait ArenaMemory: Sync {
     }
 
     /// [`Self::reserve`] for an owner that commits a part of the block only as it uses it
-    /// (`commit-rows`): the block and the door its pages are committed by, none of them committed
-    /// yet, or no door where the memory gives its blocks whole, as every memory does that says
+    /// (`build.rs`, `wz_rows_late`): the block and the door its pages are committed by, none of them
+    /// committed yet, or no door where the memory gives its blocks whole, as every memory does that says
     /// nothing here. A memory that hands a door out says its blocks zero
     /// ([`Self::reserves_zeroed`]), as its pages are once they are committed. Given back by
     /// [`Self::release`], whatever was committed.
-    #[cfg(feature = "commit-rows")]
     fn reserve_late(&self, layout: Layout) -> Option<(NonNull<u8>, Option<CommitDoor>)> {
         self.reserve(layout).map(|block| (block, None))
     }
@@ -5732,7 +5725,7 @@ type Answer = unsafe fn(NonNull<()>, *mut (), usize, usize) -> Option<NonNull<u8
 /// Set in the alignment of a block to reserve with the pages of its rows left to its owner
 /// ([`ArenaMemory::reserve_late`]), whose door is written at the ask's place, an
 /// `Option<CommitDoor>`. No alignment of a layout holds it: a block is no larger than an `isize`.
-#[cfg(feature = "commit-rows")]
+#[cfg(wz_rows_late)]
 const RESERVED_LATE: usize = 1 << (usize::BITS - 1);
 
 // SAFETY: the value is a shared reference to the memory (`Self::of`), which is `Sync`, and the
@@ -5801,7 +5794,7 @@ impl AnyMemory {
             }
             return memory.reserves_zeroed().then_some(NonNull::dangling());
         }
-        #[cfg(feature = "commit-rows")]
+        #[cfg(wz_rows_late)]
         if align & RESERVED_LATE != 0 {
             // SAFETY: the caller's: past the mark, the size and the alignment are a layout's.
             let layout = unsafe { Layout::from_size_align_unchecked(size, align & !RESERVED_LATE) };
@@ -5855,7 +5848,7 @@ impl AnyMemory {
     }
 
     /// See [`ArenaMemory::reserve_late`].
-    #[cfg(feature = "commit-rows")]
+    #[cfg(wz_rows_late)]
     pub fn reserve_late(self, layout: Layout) -> Option<(NonNull<u8>, Option<CommitDoor>)> {
         let mut door: Option<CommitDoor> = None;
         let place = core::ptr::from_mut(&mut door).cast();
@@ -5961,7 +5954,6 @@ impl ArenaMemory for HostPages {
     }
 
     /// Addresses alone, their pages committed through the host's own call.
-    #[cfg(feature = "commit-rows")]
     fn reserve_late(&self, layout: Layout) -> Option<(NonNull<u8>, Option<CommitDoor>)> {
         if layout.align() > wz_host_sync::pages::ALIGN {
             return None;
@@ -6111,7 +6103,6 @@ mod any_memory_tests {
             true
         }
 
-        #[cfg(feature = "commit-rows")]
         fn reserve_late(&self, layout: Layout) -> Option<(NonNull<u8>, Option<super::CommitDoor>)> {
             Some((self.blocks.reserve(layout)?, Some(door)))
         }
@@ -6137,7 +6128,6 @@ mod any_memory_tests {
         }
     }
 
-    #[cfg(feature = "commit-rows")]
     unsafe fn door(_: NonNull<u8>, bytes: usize) -> bool {
         bytes == 7
     }
@@ -6196,7 +6186,7 @@ mod any_memory_tests {
             // SAFETY: the block was given for the layout, and is given back once.
             unsafe { memory.release(block, layout) };
             assert_eq!(memory.reserves_zeroed(), says);
-            #[cfg(feature = "commit-rows")]
+            #[cfg(wz_rows_late)]
             {
                 let (late, commits) = memory.reserve_late(layout).expect("it was given back");
                 assert_eq!(late, block);
@@ -6476,6 +6466,12 @@ impl SessionArena {
     /// The bytes reserved: the plan's.
     pub(crate) fn bytes(&self) -> usize {
         self.arena.bytes()
+    }
+
+    /// The address the block the arena is the tail of starts at, its count its first bytes.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    pub(crate) fn block_at(&self) -> usize {
+        self.hold.kept().addr().get()
     }
 
     /// The arena's tables, each made where the plan it was reserved by laid it out ([`Laid`]),

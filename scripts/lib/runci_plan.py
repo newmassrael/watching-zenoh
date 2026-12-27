@@ -316,12 +316,12 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import armed_oracle_census as census  # noqa: E402
+import decl_toml  # noqa: E402
 import fixtures  # noqa: E402
 import git_tree  # noqa: E402
 import lane_decl  # noqa: E402
 import lane_units  # noqa: E402
 import leg_words  # noqa: E402
-import wz_config  # noqa: E402
 
 RUNCI = Path("scripts/run-ci.sh")
 CI_YML = Path(".github/workflows/ci.yml")
@@ -415,7 +415,7 @@ KCONFIG_PROVISIONER = re.compile(r"^[ \t]*[^#\s].*\bscripts/provision-kconfiglib
 KCONFIG_TOOL = "kconfiglib"
 KCONFIG_TOOL_PACKAGES = ("python3-venv",)
 
-# The planner's lane tables, the columns of `tools/wz-verify/wz-plan/lane_units.toml`, which says of each lane why it
+# The planner's lane tables, the columns of `scripts/lib/lane_units.toml`, which says of each lane why it
 # asks what it asks: the programs a lane fails without that its function does not say, the packages that are no
 # program, the tools of bx.toml it asks by another way than `KCONFIG_PROVISIONER`, and the kernel modules.
 LANE_COMMANDS = lane_units.UNITS.needs
@@ -738,9 +738,9 @@ def hosted_runs(workflows: dict | list[dict]) -> dict[str, Hosted]:
 
 def tool_list(bx: str, tool: str, key: str) -> list[str] | None:
     """The strings of the list `key` of the tool's table in the text of bx.toml (`[tools.<tool>]`, or the Linux
-    platform's in the form of platform tables: `wz_config.tool_table_text`), `None` when it has no such table. bx's own reader takes every value on one line, so the one line is read here
-    too."""
-    table = wz_config.tool_table_text(bx, tool)
+    platform's in the form of platform tables: `decl_toml.tool_table_text`), `None` when it has no such table. bx's own
+    reader takes every value on one line, so the one line is read here too."""
+    table = decl_toml.tool_table_text(bx, tool)
     if table is None:
         return None
     line = re.search(rf"(?m)^{re.escape(key)}\s*=\s*\[(.*)\]\s*$", table)

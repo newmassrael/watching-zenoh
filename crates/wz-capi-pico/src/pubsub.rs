@@ -47,6 +47,7 @@ use wz_session_core::publish_options::KeptBody;
 use wz_session_core::publish_options::{KeptOwn, PublishOptions, WriteBody, WriteOwn};
 use wz_session_core::qos::OwnLevels;
 use wz_session_core::reliability::Reliability;
+use wz_session_core::reply_stage::TimestampParts;
 use wz_session_core::sample::{EncodingRef, SampleKind};
 use wz_session_core::session_tables::FilterFacts;
 use wz_session_core::sink::SampleRef;
@@ -65,8 +66,8 @@ use crate::option_defaults::{defaults, preset, write_defaults, Defaults, Preset}
 use crate::option_fields::{field, field_at, unstable_option_fields};
 use crate::publication::WriteStatements;
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
-    Z_ERR_TIMESTAMP_GENERATION_FAILED, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
+    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_SESSION_CLOSED, Z_ERR_TIMESTAMP_GENERATION_FAILED,
+    Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
 use crate::session::{engine_ref, session_handle, z_loaned_session_t};
 use crate::write_filter::{filtered_at, FilterHandle, WriteFilter};
@@ -1434,12 +1435,13 @@ pub unsafe extern "C" fn z_timestamp_new(
     zs: *const z_loaned_session_t,
 ) -> ZResult {
     guarded(|| {
+        // pico's one refusal of the three, a null pointer as a session that holds none
+        // (`vendor/zenoh-pico/src/api/api.c` @ `if ((ts == NULL) || (zs == NULL) || _Z_RC_IS_NULL(zs)) {`).
         if ts.is_null() {
-            return Z_ERR_NULL;
+            return Z_EINVAL;
         }
-        let state = match session_handle(zs) {
-            Some(s) => s,
-            None => return Z_ERR_NULL,
+        let Some(state) = session_handle(zs) else {
+            return Z_EINVAL;
         };
         // pico clears the timestamp before it reads the clock, so one it refuses is not valid.
         *ts = z_timestamp_t {
@@ -2567,7 +2569,9 @@ impl WriteFilter {
             &mut ts,
         ) {
             // SAFETY: a live local.
-            Z_OK => unsafe { timestamp_hint_of(&ts) }.ok_or(Z_ERR_GENERIC),
+            Z_OK => unsafe { timestamp_parts_of(&ts) }
+                .and_then(hint_of)
+                .ok_or(Z_ERR_GENERIC),
             code => Err(code),
         }
     }
@@ -3271,7 +3275,7 @@ pub(crate) unsafe fn publisher_on<'a>(
     publisher: *const z_loaned_publisher_t,
 ) -> Result<PublisherOn<'a>, ZResult> {
     // SAFETY: the caller's.
-    let handle = unsafe { filtered_at(publisher.cast()) }.ok_or(Z_ERR_NULL)?;
+    let handle = unsafe { filtered_at(publisher.cast()) }.ok_or(crate::result::Z_ERR_NULL)?;
     handle.reach().ok_or(Z_ERR_SESSION_CLOSED)
 }
 
@@ -3531,8 +3535,14 @@ impl SendParts {
 
     /// The timestamp the options state, read where it lies and not taken.
     pub(crate) fn timestamp(&self) -> Option<wz_session_core::sample::TimestampHint> {
-        // SAFETY: `Self::of`'s caller's: the field is null or a valid timestamp.
-        unsafe { timestamp_hint_of(self.pointer(self.facts.timestamp).cast_const().cast()) }
+        self.timestamp_lent().and_then(hint_of)
+    }
+
+    /// [`Self::timestamp`] lent where the options hold it, for a door that sends it from there.
+    pub(crate) fn timestamp_lent(&self) -> Option<TimestampParts<'_>> {
+        // SAFETY: `Self::of`'s caller's: the field is null or a valid timestamp, which stands with
+        // the options for as long as these parts do.
+        unsafe { timestamp_parts_of(self.pointer(self.facts.timestamp).cast_const().cast()) }
     }
 
     /// The source info the options state; none without the field.
@@ -5474,22 +5484,24 @@ pub const Z_RELIABILITY_RELIABLE: z_reliability_t = 0;
 /// pico `Z_RELIABILITY_BEST_EFFORT`.
 pub const Z_RELIABILITY_BEST_EFFORT: z_reliability_t = 1;
 
-/// Read a caller-supplied `z_timestamp_t*` option field into a wz hint.
+/// The timestamp at `ptr` lent where it lies, its id the whole sixteen bytes: `None` for null and
+/// for a value pico holds unset.
 ///
 /// # Safety
-/// `ptr` must be null or point at a valid `z_timestamp_t`.
-pub(crate) unsafe fn timestamp_hint_of(
-    ptr: *const z_timestamp_t,
-) -> Option<wz_session_core::sample::TimestampHint> {
-    if ptr.is_null() {
-        return None;
-    }
-    let ts = &*ptr;
-    if !ts.valid {
-        return None;
-    }
+/// `ptr` must be null or point at a valid `z_timestamp_t` that outlives what is answered.
+unsafe fn timestamp_parts_of<'a>(ptr: *const z_timestamp_t) -> Option<TimestampParts<'a>> {
+    // SAFETY: the caller's.
+    let ts = unsafe { ptr.as_ref() }.filter(|ts| ts.valid)?;
+    Some(TimestampParts {
+        time: ts.time,
+        zid: &ts.id.id,
+    })
+}
+
+/// The owned form of a lent timestamp.
+fn hint_of(stamp: TimestampParts<'_>) -> Option<wz_session_core::sample::TimestampHint> {
     // The wire form strips trailing zeros; the codec re-pads. Sixteen bytes are always an id.
-    wz_session_core::sample::TimestampHint::new(ts.time, &ts.id.id)
+    wz_session_core::sample::TimestampHint::new(stamp.time, stamp.zid)
 }
 
 /// Read a caller-supplied `z_source_info_t*` option field as a source info of wz's own. The inverse
@@ -6535,20 +6547,21 @@ pub(crate) unsafe fn adopt_sample_closure(callback: *mut z_moved_closure_sample_
 ///
 /// # Safety
 /// `callback` is a valid moved sample closure; `options` null or a subscriber's options.
-pub(crate) unsafe fn subscriber_order(
+pub(crate) unsafe fn subscriber_order<'p>(
     callback: *mut c_void,
     options: *const c_void,
     _engine: &crate::session::EngineHold,
     then: Option<wz_capi_port::LetGo>,
-) -> Result<crate::session::Order, crate::locality::FieldRefusal> {
+    place: crate::door::OrderPlace<'p>,
+) -> Result<crate::door::OrderWritten<'p>, crate::locality::FieldRefusal> {
     // SAFETY: the caller's.
     let closure = unsafe { adopt_sample_closure(callback.cast()) };
     // SAFETY: the caller's.
     let origin = unsafe { subscriber_origin(options.cast()) }?;
-    Ok(crate::session::Order::subscriber(
+    Ok(place.write(Some(crate::session::Order::subscriber(
         origin,
         subscriber_sink(closure, then),
-    ))
+    ))))
 }
 
 /// A subscriber's facts. pico's two keys for one subscriber, which are NOT the same one: the
@@ -6928,6 +6941,7 @@ pub unsafe extern "C" fn z_sample_clone(
 mod tests {
     use super::*;
     use crate::keyexpr::keyexpr_str;
+    use crate::result::Z_ERR_NULL;
 
     /// The kept sample `keep_sample` makes of the sample the cell `src` lends, by the handle an
     /// owned sample names it with, or the code of its refusal.
@@ -7758,10 +7772,10 @@ mod tests {
 
     /// An undeclaration after its session's close answers what zenoh-pico's does: a liveliness
     /// token, an entity whose undeclaration asks its session, `Z_ERR_SESSION_CLOSED`; a publisher,
-    /// whose undeclaration asks nothing of it, `Z_OK`; a second undeclaration of either, a
-    /// gravestone, `Z_ERR_ENTITY_UNKNOWN`. Turned red by an entity's release that answers `Z_OK`
-    /// for one the close had ended (`Retraction::Closed` in `retraction_code`), or by a gravestone
-    /// answered `Z_OK` (`return vacant;` in `crate::abi::retire_with`).
+    /// whose undeclaration asks nothing of it, `Z_OK`; a second undeclaration, a gravestone,
+    /// `Z_OK` for the token and `Z_ERR_ENTITY_UNKNOWN` for the publisher. Turned red by an
+    /// entity's release that answers `Z_OK` for one the close had ended (`Retraction::Closed` in
+    /// `retraction_code`), or by a row of the two that names the other's code for a gravestone.
     #[cfg(all(feature = "peer", feature = "liveliness"))]
     #[test]
     #[cfg_attr(
@@ -7814,8 +7828,13 @@ mod tests {
             );
             assert_eq!(
                 z_liveliness_undeclare_token(z_liveliness_token_move(&mut token)),
-                Z_ERR_ENTITY_UNKNOWN,
-                "a gravestone"
+                Z_OK,
+                "a gravestone, which holds nothing to retract"
+            );
+            assert_eq!(
+                z_liveliness_undeclare_token(core::ptr::null_mut()),
+                crate::result::Z_ERR_NULL,
+                "no token is named"
             );
             assert_eq!(
                 z_undeclare_publisher(z_publisher_move(&mut publisher)),

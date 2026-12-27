@@ -728,7 +728,7 @@ const fn put_class(row: &mut [ChunkClass], at: usize, count: usize, size: Option
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Plan {
     classes: [ChunkClass; POOLS],
-    /// The bytes of the payload arena laid after the table ([`Self::arena_bytes`]).
+    /// The bytes of the payload arena, its blocks the last of the pools ([`Self::arena_bytes`]).
     payload_bytes: usize,
     /// The table the classes lay, made when the plan is checked ([`Self::checked`]), which for
     /// the build's plan is when the library is compiled; a table of no chunk before.
@@ -901,13 +901,26 @@ impl Plan {
 
     /// The bytes the pools of a checked plan ([`Self::checked`]) take together: the span of the
     /// table its classes lay, their slots and the marks laid before each pool's, and the payload
-    /// arena, its control laid before the table and its blocks after it ([`arena_control`]). The
+    /// arena, its control laid before the table and its blocks past it ([`arena_control`]). The
     /// table counted its span when it was made, so nothing walks the classes here.
     pub(crate) const fn bytes(&self) -> Result<usize, Unplanned> {
         match self.table.bytes().checked_add(self.arena_bytes()) {
             Some(bytes) => Ok(bytes),
             None => Err(Unplanned::TooLarge),
         }
+    }
+
+    /// The bytes of the arena's control and of the table after it: what lies before the region's
+    /// tail and the arena's blocks ([`Pools::lay`]).
+    const fn front(&self) -> usize {
+        arena_control(self.arena_bytes()).saturating_add(self.table.bytes())
+    }
+
+    /// The bytes of the arena's blocks, laid past the region's tail.
+    #[cfg(test)]
+    const fn blocks(&self) -> usize {
+        self.arena_bytes()
+            .saturating_sub(arena_control(self.arena_bytes()))
     }
 
     /// Each pool's count of slots, in the order of the pools, the payload arena's its bytes.
@@ -1125,9 +1138,29 @@ pub(crate) struct ClassReport {
     pub(crate) largest_free: usize,
 }
 
+/// A plan as the pools laid by it read it while they live: the table its classes lay, where it
+/// lies, and the bytes of the payload arena.
+#[derive(Clone, Copy)]
+struct PlanAt {
+    table: NonNull<ChunkPlan<POOLS>>,
+    arena_bytes: usize,
+}
+
+impl PlanAt {
+    /// `plan` where it lies.
+    fn of(plan: &Plan) -> Self {
+        Self {
+            table: NonNull::from(&plan.table),
+            arena_bytes: plan.arena_bytes(),
+        }
+    }
+}
+
 /// Every pool, laid out over one memory: the payload arena's control first, then one table of
 /// chunks, a class for each pool in the order of [`LAID`], each pool's marks before its slots, a
-/// bit for each slot set while the slot is out ([`mark`]), and the payload arena's blocks last. A
+/// bit for each slot set while the slot is out ([`mark`]), and the payload arena's blocks last,
+/// past the region's tail: the first block a program takes and the first clock it registers, each
+/// the first write of a large place, share a page. A
 /// free slot links the next free one through its first bytes, written when the pools are laid over
 /// memory not said zero; the arena writes its control and none of its blocks. The memory is lent:
 /// the context the pools lie in holds it and gives it back ([`Context`]).
@@ -1154,30 +1187,14 @@ pub(crate) struct Pools {
 }
 
 impl Pools {
-    /// Pools of no slot over no memory, which [`Self::lay`] lays where they are held: what it
-    /// fills is too large to be laid aside and copied in.
-    fn unlaid() -> Self {
-        Self {
-            table: ChunkTable::none(),
-            arena: None,
-            arena_bytes: 0,
-            #[cfg(any(test, feature = "object-pool"))]
-            counts: [ClassCount::default(); CLASSES + 1],
-            #[cfg(any(test, feature = "object-pool"))]
-            by_pool: [ClassCount::default(); POOLS],
-            #[cfg(any(feature = "event-ring", feature = "clock-source"))]
-            instruments: None,
-        }
-    }
-
-    /// Open `instruments` over the region's tail, `tail` laid after pools of `pools` bytes from
-    /// `base`: the slots of the process's event log and the places of its registry of clocks,
-    /// carved from the region the first object reserved, over memory said `zeroed` or not. Open
-    /// already, by another ABI of the process, they are used as they are and the tail is left
-    /// alone.
+    /// Open `instruments` over the region's tail, `tail` laid past the `pools` bytes from `base`
+    /// that end where the table does ([`Plan::front`]): the slots of the process's event log and
+    /// the places of its registry of clocks, carved from the region the first object reserved, over
+    /// memory said `zeroed` or not. Open already, by another ABI of the process, they are used as
+    /// they are and the tail is left alone.
     ///
     /// # Safety
-    /// The region's memory from `base` holds the pools' bytes and the tail after them
+    /// The region's memory from `base` holds the `pools` bytes and the tail after them
     /// ([`Tail::placed`]), the tail used by nothing else while the pools live, and zero where
     /// `zeroed` says so.
     #[cfg(any(feature = "event-ring", feature = "clock-source"))]
@@ -1212,48 +1229,54 @@ impl Pools {
         }
     }
 
-    /// Lay `plan` out over the memory at `base`: the payload arena's control, then the table its
-    /// classes lay, made when it was checked ([`Plan::checked`]), every slot free: none of them
-    /// written over memory said `zeroed`, one link in each and the marks over any other; and the
-    /// arena's blocks after the table, none of them written. A plan not checked lays pools of no
-    /// slot.
+    /// Lay the pools at `at` over the memory at `base` by `plan`, the table its classes lay and the
+    /// bytes of its payload arena: the arena's control, then the table, every slot free: none of
+    /// them written over memory said `zeroed`, one link in each and the marks over any other; and
+    /// the arena's blocks `tail` bytes past the table, none of them written. Of the pools themselves only
+    /// where the table and the arena lie is written: what they keep of each kind, its free list
+    /// and its counts, is zero while nothing was taken of it. A plan not checked
+    /// ([`Plan::checked`]) lays pools of no slot.
     ///
     /// # Safety
-    /// The pools are [`Self::unlaid`] and hold no object. `base` is aligned to `SLOT_ALIGN`, the
-    /// plan's bytes from it are writable and used by nothing else while the pools live, and zero
-    /// where `zeroed` says so.
-    unsafe fn lay(&mut self, base: NonNull<u8>, plan: &Plan, zeroed: bool) {
-        let arena_bytes = plan.arena_bytes();
+    /// `at` is a place for the pools, all of its bytes zero, and the table's plan stands, unwritten,
+    /// as long as they do. `base` is aligned to `SLOT_ALIGN` and `tail` a multiple of it;
+    /// the plan's bytes from `base`, those of the blocks `tail` further on, are writable and used
+    /// by nothing else while the pools live, and zero where `zeroed` says so.
+    unsafe fn lay(at: *mut Self, base: NonNull<u8>, plan: PlanAt, tail: usize, zeroed: bool) {
+        let PlanAt {
+            table: plan,
+            arena_bytes,
+        } = plan;
         let control = arena_control(arena_bytes);
         // SAFETY: the caller's: the control's bytes start the plan's bytes from `base`.
         let table = unsafe { base.add(control) };
-        // SAFETY: the caller's: the plan's bytes from `base` are the pools' alone, and zero where
-        // `zeroed` says so; the table's lie past the control's, on a slot's alignment; every plan's
-        // table is made of [`LAID`] ([`table_of`]).
-        let laid = unsafe {
-            if zeroed {
-                self.table.lay(table, &plan.table, &LAID)
-            } else {
-                self.table.lay_dirty(table, &plan.table, &LAID)
-            }
-        };
-        debug_assert!(laid, "the pools' memory is aligned to a slot");
-        self.arena_bytes = arena_bytes;
-        if control != 0 {
-            // SAFETY: the caller's: the plan's bytes from `base` are the control's, the table's
-            // span and the arena's blocks after it, the pools' alone while they live.
-            self.arena = unsafe {
-                PayloadArena::new(
-                    base,
-                    table.add(self.table.bytes()),
-                    arena_bytes.saturating_sub(control),
-                )
-            };
+        // SAFETY: the caller's: the plan stands; its bytes from `base` are the pools' alone: the
+        // control's, the table's span on a slot's alignment and, past the tail, the arena's blocks.
+        // The table's links are written below where the bytes are not zero.
+        unsafe {
+            ChunkTable::lay(core::ptr::addr_of_mut!((*at).table), table, plan);
+            let arena = (control != 0)
+                .then(|| {
+                    PayloadArena::new(
+                        base,
+                        table.add(plan.as_ref().bytes().saturating_add(tail)),
+                        arena_bytes.saturating_sub(control),
+                    )
+                })
+                .flatten();
+            core::ptr::addr_of_mut!((*at).arena).write(arena);
+            core::ptr::addr_of_mut!((*at).arena_bytes).write(arena_bytes);
+            #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+            core::ptr::addr_of_mut!((*at).instruments).write(None);
         }
         if !zeroed {
+            // SAFETY: laid just now: every field was written above or is of zero bytes, the counts
+            // of nothing taken.
+            let pools = unsafe { &mut *at };
+            pools.table.clear_links();
             for pool in 0..POOLS {
-                if let Some(marks) = self.marks_of(pool) {
-                    let bytes = mark_bytes(self.table.capacity(pool));
+                if let Some(marks) = pools.marks_of(pool) {
+                    let bytes = mark_bytes(pools.table.capacity(pool));
                     // SAFETY: the caller's: the pool's marks lie among the plan's bytes from
                     // `base`, the pools' alone, and no slot is out.
                     unsafe { marks.write_bytes(0, bytes) };
@@ -1267,15 +1290,19 @@ impl Pools {
         marks_in(&self.table, pool)
     }
 
-    /// Lay `plan` out over the memory at `base`, every slot free ([`Self::lay`]).
+    /// The pools of `plan` made aside over the memory at `base`, every slot free ([`Self::lay`]).
     ///
     /// # Safety
-    /// As [`Self::lay`].
+    /// As [`Self::lay`], but for the pools' own place: `plan` outlives them.
     #[cfg(test)]
     unsafe fn over(base: NonNull<u8>, plan: &Plan, zeroed: bool) -> Self {
-        let mut pools = Self::unlaid();
-        pools.lay(base, plan, zeroed);
-        pools
+        let mut pools = core::mem::MaybeUninit::<Self>::zeroed();
+        // SAFETY: the caller's; the place is zero, and what the lay leaves so is a value of its
+        // type.
+        unsafe {
+            Self::lay(pools.as_mut_ptr(), base, PlanAt::of(plan), 0, zeroed);
+            pools.assume_init()
+        }
     }
 
     /// A free slot of the pool of `kind` for an object whose slot takes `size` bytes, or `None`
@@ -1611,6 +1638,10 @@ struct Context {
     /// Where the block came from, and so what letting it go does with it.
     origin: Origin,
     pools: Pools,
+    /// The table of a plan a program's counts made ([`Reserved::lay_stated`]), which the pools read
+    /// as long as they live; not written where they are the build's, whose plan is the image's.
+    #[cfg(any(test, feature = "object-pool"))]
+    stated: core::mem::MaybeUninit<ChunkPlan<POOLS>>,
     /// The account of the block's pages, where its memory commits them in parts ([`Origin::Late`]),
     /// which each pool commits its next slots by.
     #[cfg(feature = "commit-rows")]
@@ -1878,16 +1909,55 @@ impl Reserved {
         self.pools_mut()
     }
 
-    /// Lay the context over the block at `block`, `plan`'s pools after its head ([`HEAD`]) and
-    /// `tail` after them, and hold it: laid where it lies rather than made aside and copied in, as
-    /// what it fills is too large to be laid aside. The tail opens the process's instruments
-    /// (`event-ring`, `clock-source`).
+    /// [`Self::lay`] by a plan a program's counts made, which its caller keeps no longer than the
+    /// call: the table the pools read it by is kept in the context.
+    ///
+    /// # Safety
+    /// As [`Self::lay`].
+    #[cfg(any(test, feature = "object-pool"))]
+    unsafe fn lay_stated(&mut self, block: NonNull<u8>, plan: &Plan, tail: Tail, origin: Origin) {
+        if self.context.is_some() {
+            return;
+        }
+        // SAFETY: the caller's: the block's head is a context's place, no one else's; its field is
+        // inside it and not null, and nothing but the pools laid here reads it.
+        unsafe {
+            let kept = core::ptr::addr_of_mut!((*block.cast::<Context>().as_ptr()).stated);
+            (*kept).write(plan.table);
+            let kept = PlanAt {
+                table: NonNull::new_unchecked(kept.cast()),
+                ..PlanAt::of(plan)
+            };
+            self.lay_by(block, (plan, kept), tail, origin);
+        }
+    }
+
+    /// Lay the context over the block at `block`, `plan`'s pools after its head ([`HEAD`]) with
+    /// `tail` before their payload blocks, and hold it: laid where it lies rather than made aside
+    /// and copied in, as what it holds is too large to be laid aside. The tail opens the process's
+    /// instruments (`event-ring`, `clock-source`).
     ///
     /// # Safety
     /// `block` is aligned to `SLOT_ALIGN` and holds [`region_bytes`] of `plan` and `tail`,
     /// writable and used by nothing else until the context is let go, and zero where `origin`
     /// says so; `origin` says where it came from.
-    unsafe fn lay(&mut self, block: NonNull<u8>, plan: &Plan, tail: Tail, origin: Origin) {
+    unsafe fn lay(&mut self, block: NonNull<u8>, plan: &'static Plan, tail: Tail, origin: Origin) {
+        // SAFETY: the caller's; the plan stands for good.
+        unsafe { self.lay_by(block, (plan, PlanAt::of(plan)), tail, origin) }
+    }
+
+    /// [`Self::lay`], the pools reading the plan at `kept` while they live.
+    ///
+    /// # Safety
+    /// As [`Self::lay`]; `kept` is `plan` where it stands as long as the context, and lies in no
+    /// field of it but [`Context::stated`].
+    unsafe fn lay_by(
+        &mut self,
+        block: NonNull<u8>,
+        (plan, kept): (&Plan, PlanAt),
+        tail: Tail,
+        origin: Origin,
+    ) {
         // A context held is kept and the block left to the caller: one region at a time.
         let None = self.context else {
             return;
@@ -1902,10 +1972,12 @@ impl Reserved {
         let at = context.as_ptr();
         // SAFETY: the caller's: the block's head is writable, aligned for a context (`HEAD`'s
         // assertion), and no one else's. Laid field by field, as the log is too large to be made
-        // aside and copied in.
+        // aside and copied in, and the pools' zero bytes written only where the block's are not.
         unsafe {
             core::ptr::addr_of_mut!((*at).origin).write(origin);
-            core::ptr::addr_of_mut!((*at).pools).write(Pools::unlaid());
+            if !zeroed {
+                core::ptr::addr_of_mut!((*at).pools).write_bytes(0, 1);
+            }
             #[cfg(feature = "commit-rows")]
             core::ptr::addr_of_mut!((*at).late).write(None);
             #[cfg(all(feature = "advanced", feature = "os-host", any(unix, windows)))]
@@ -1921,18 +1993,27 @@ impl Reserved {
         }
         // SAFETY: the caller's: the pools' bytes follow the head inside the block.
         let base = unsafe { block.add(HEAD) };
-        // SAFETY: laid just now, and reached by nothing else.
-        let pools = unsafe { &mut (*context.as_ptr()).pools };
+        // The caller's bytes hold the tail, so it has a place.
+        let past = tail.bytes(plan).unwrap_or(0);
         // SAFETY: the caller's: `base` is on a slot's alignment, as `HEAD` is a multiple of it,
-        // and the plan's bytes from it are the block's.
-        unsafe { pools.lay(base, plan, zeroed) };
+        // and the plan's bytes from it, its blocks past the tail, are the block's; the pools' own
+        // bytes are zero, as given or as written above.
+        unsafe {
+            Pools::lay(
+                core::ptr::addr_of_mut!((*at).pools),
+                base,
+                kept,
+                past,
+                zeroed,
+            )
+        };
         #[cfg(any(feature = "event-ring", feature = "clock-source"))]
-        if let Ok(bytes) = plan.bytes() {
-            // SAFETY: the caller's: the tail's bytes follow the pools' inside the block.
-            unsafe { pools.open_instruments(self.instruments(), base, bytes, tail, zeroed) };
+        // SAFETY: laid just now, and reached by nothing else; the caller's: the tail's bytes follow
+        // the table's inside the block.
+        unsafe {
+            let pools = &mut (*at).pools;
+            pools.open_instruments(self.instruments(), base, plan.front(), tail, zeroed);
         }
-        #[cfg(not(any(feature = "event-ring", feature = "clock-source")))]
-        let _ = tail;
         self.context = Some(context);
     }
 
@@ -1949,7 +2030,7 @@ impl Reserved {
     unsafe fn lay_late(
         &mut self,
         block: NonNull<u8>,
-        plan: &Plan,
+        plan: &'static Plan,
         tail: Tail,
         (origin, bytes, door): (Origin, usize, CommitDoor),
     ) -> bool {
@@ -1983,7 +2064,7 @@ impl Reserved {
             account.as_ref().is_some_and(|account| {
                 let mut walk = OpenCommit::new(block, HEAD, LateRef::new(NonNull::from(account)));
                 let pools = core::ptr::addr_of_mut!((*context).pools.table);
-                (*pools).commit(table_at, &plan.table, kept, &mut walk) && walk.finish(pools_end)
+                (*pools).commit(table_at, kept, &mut walk) && walk.finish(pools_end)
             })
         };
         if !whole {
@@ -2257,8 +2338,16 @@ impl Tail {
         }
     }
 
-    /// Where the tail starts after pools of `pools` bytes, aligned as its slots ask, and where it
-    /// ends: the region's bytes. `TooLarge` past what an address space holds.
+    /// The bytes between the table of `plan` and the payload arena's blocks, which the tail takes: a
+    /// multiple of a slot's alignment, none in a build without instruments.
+    fn bytes(self, plan: &Plan) -> Result<usize, Unplanned> {
+        let front = plan.front();
+        let (_, end) = self.placed(front)?;
+        Ok(end.saturating_sub(front))
+    }
+
+    /// Where the tail starts after `pools` bytes, aligned as its slots ask, and where it ends, on
+    /// a slot's alignment as the blocks after it lie. `TooLarge` past what an address space holds.
     fn placed(self, pools: usize) -> Result<(usize, usize), Unplanned> {
         #[cfg(any(feature = "event-ring", feature = "clock-source"))]
         {
@@ -2267,7 +2356,10 @@ impl Tail {
             let at = pools
                 .checked_next_multiple_of(layout.align())
                 .ok_or(Unplanned::TooLarge)?;
-            let end = at.checked_add(layout.size()).ok_or(Unplanned::TooLarge)?;
+            let end = at
+                .checked_add(layout.size())
+                .and_then(|end| end.checked_next_multiple_of(SLOT_ALIGN))
+                .ok_or(Unplanned::TooLarge)?;
             Ok((at, end))
         }
         #[cfg(not(any(feature = "event-ring", feature = "clock-source")))]
@@ -2277,8 +2369,8 @@ impl Tail {
     }
 }
 
-/// The bytes of the region of `plan`, the context's head before its pools and `tail` after them:
-/// what the region's memory holds.
+/// The bytes of the region of `plan`, the context's head before its pools and `tail` before their
+/// payload blocks: what the region's memory holds.
 pub(crate) fn region_bytes(plan: &Plan, tail: Tail) -> Result<usize, Unplanned> {
     region_end(plan, tail).map(|(_, end)| end)
 }
@@ -2287,8 +2379,11 @@ pub(crate) fn region_bytes(plan: &Plan, tail: Tail) -> Result<usize, Unplanned> 
 /// a reservation writes, and where the region ends; the two are one where the build has no log
 /// (`log-sink`).
 fn region_end(plan: &Plan, tail: Tail) -> Result<(usize, usize), Unplanned> {
-    let (_, end) = tail.placed(plan.bytes()?)?;
-    end_past(end).ok_or(Unplanned::TooLarge)
+    let bytes = plan
+        .bytes()?
+        .checked_add(tail.bytes(plan)?)
+        .ok_or(Unplanned::TooLarge)?;
+    end_past(bytes).ok_or(Unplanned::TooLarge)
 }
 
 /// Where the places of the log's records start and where the region ends ([`region_end`]), for
@@ -2460,7 +2555,7 @@ fn reserve_from_heap(plan: &Plan) -> Option<Reserved> {
     let mut reserved = Reserved::apart();
     // SAFETY: the allocation is this layout's, of the region's bytes, aligned to the slot, and no
     // one else's; no context is held.
-    unsafe { reserved.lay(block, plan, tail, Origin::Heap(layout)) };
+    unsafe { reserved.lay_stated(block, plan, tail, Origin::Heap(layout)) };
     Some(reserved)
 }
 
@@ -2745,7 +2840,7 @@ unsafe fn install(
         }
         // The program stated every count at once: this is the region, and every open is judged
         // against what it holds.
-        reserved.lay(base, plan, tail, origin);
+        reserved.lay_stated(base, plan, tail, origin);
         None
     });
     if let Some(refused) = refused {
@@ -3746,9 +3841,9 @@ mod tests {
         let bytes = plan.bytes().expect("a checked plan");
         let mut memory = alloc::vec![0u128; bytes.div_ceil(16)];
         let at = NonNull::new(memory.as_mut_ptr()).expect("a vector").cast();
-        let mut aside = Pools::unlaid();
-        // SAFETY: the memory holds the plan's bytes and is used by nothing else while it lives.
-        unsafe { aside.lay(at, plan, false) };
+        // SAFETY: the memory holds the plan's bytes and is used by nothing else while it lives, and
+        // the plan stands for good.
+        let aside = unsafe { Pools::over(at, plan, false) };
         let mut reserved = Reserved::apart();
         let pools = reserved.region().expect("the test's heap has the memory");
         let base = pools.table.base();
@@ -3775,6 +3870,31 @@ mod tests {
             reserved.region().map(|pools| pools.table.base()),
             Some(base)
         );
+    }
+
+    /// Pools of a program's counts read their plan in their own context, and keep what it states once
+    /// the plan their reservation was asked by is gone. Turned red by pools that read the caller's
+    /// plan.
+    #[test]
+    fn pools_of_stated_counts_keep_their_plan_themselves() {
+        let stated = Counts {
+            samples: 2,
+            ..Counts::default()
+        };
+        let mut reserved = {
+            let plan = alloc::boxed::Box::new(Plan::of(&stated).expect("two samples"));
+            reserve_from_heap(&plan).expect("the test's heap has the memory")
+        };
+        let pools = reserved.pools_mut().expect("laid");
+        let kind = Kind::Sample as usize;
+        assert_eq!(pools.table.capacity(kind), 2);
+        assert_eq!(pools.table.capacity(Kind::Config as usize), 0);
+        let size = pools.table.size(kind);
+        let slot = pools.take(Kind::Sample, size).expect("a slot");
+        assert!(pools.take(Kind::Sample, size).is_some());
+        assert_eq!(pools.take(Kind::Sample, size), None, "as many as stated");
+        assert!(pools.give_back(slot));
+        assert_eq!(pools.take(Kind::Sample, size), Some(slot));
     }
 
     /// The context makes the C locale as it is laid, and a number is read in it with a point.
@@ -4043,17 +4163,34 @@ mod tests {
         );
     }
 
-    /// Pools over `memory` with `kinds` and a payload arena of `bytes` bytes after them, whose
-    /// pool keeps the size a build's plan gives it.
-    fn payload_pools(memory: &mut Memory, kinds: &[(Kind, usize, usize)], bytes: usize) -> Pools {
+    /// Pools of no slot, over no memory.
+    fn no_pools() -> Pools {
+        static NONE: Plan = Plan {
+            classes: [ChunkClass { size: 0, count: 0 }; POOLS],
+            payload_bytes: 0,
+            table: ChunkPlan::NONE,
+        };
+        // SAFETY: the plan is of no byte, so the memory it is laid over is none, aligned to a slot,
+        // and it stands for good.
+        unsafe { Pools::over(NonNull::<Memory>::dangling().cast(), &NONE, true) }
+    }
+
+    /// The plan of `kinds` and a payload arena of `bytes` bytes after them, whose pool keeps the
+    /// size a build's plan gives it.
+    fn payload_plan(kinds: &[(Kind, usize, usize)], bytes: usize) -> Plan {
         let mut plan = plan_of(kinds);
         plan.classes[PAYLOAD_POOL] = Plan::SIZES[PAYLOAD_POOL];
         plan.payload_bytes = bytes;
-        let plan = with_table(plan);
+        with_table(plan)
+    }
+
+    /// Pools of `plan`, which outlives them, over `memory`.
+    fn payload_pools(memory: &mut Memory, plan: &Plan) -> Pools {
         assert!(plan.bytes().expect("small") <= memory.0.len());
         let base = NonNull::new(memory.0.as_mut_ptr()).expect("an array");
-        // SAFETY: the memory is aligned, long enough and used by nothing else.
-        unsafe { Pools::over(base, &plan, false) }
+        // SAFETY: the memory is aligned, long enough and used by nothing else; every caller keeps
+        // the plan past the pools.
+        unsafe { Pools::over(base, plan, false) }
     }
 
     /// A payload takes a block of its own bytes from the arena after every kind's slots, of any
@@ -4063,7 +4200,8 @@ mod tests {
     #[test]
     fn a_payload_takes_a_block_of_its_own_bytes_from_the_arena() {
         let mut memory = Memory([0; 512]);
-        let mut pools = payload_pools(&mut memory, &[(Kind::Sample, 2, 32)], 256);
+        let plan = payload_plan(&[(Kind::Sample, 2, 32)], 256);
+        let mut pools = payload_pools(&mut memory, &plan);
         let arena = pools.arena.as_ref().expect("an arena").area_bytes();
         let (small, bytes) = pools.take_payload(20, 0).expect("a block");
         assert_eq!(bytes, 32, "the least block");
@@ -4096,7 +4234,8 @@ mod tests {
     #[test]
     fn a_payload_no_free_block_holds_is_refused_and_counted() {
         let mut memory = Memory([0; 512]);
-        let mut pools = payload_pools(&mut memory, &[], 384);
+        let plan = payload_plan(&[], 384);
+        let mut pools = payload_pools(&mut memory, &plan);
         let arena = pools.arena.as_ref().expect("an arena").area_bytes();
         assert_eq!(pools.payload_report().largest_free, arena);
         let mut held = alloc::vec::Vec::new();
@@ -4136,7 +4275,8 @@ mod tests {
     #[test]
     fn the_payload_arena_is_reported_in_bytes_and_in_no_class() {
         let mut memory = Memory([0; 512]);
-        let mut pools = payload_pools(&mut memory, &[(Kind::Sample, 1, 64)], 256);
+        let plan = payload_plan(&[(Kind::Sample, 1, 64)], 256);
+        let mut pools = payload_pools(&mut memory, &plan);
         let (block, bytes) = pools.take_payload(20, 0).expect("a block");
         assert_eq!(pools.take_payload(4096, 0), None);
         let report = pools.payload_report();
@@ -4281,10 +4421,22 @@ mod tests {
             plan.bytes(),
             "the control, the slots and their marks, and the payload arena's blocks after them"
         );
-        let (_, end) = tail.placed(laid).expect("a tail");
-        let (places, region) = region_end(plan, tail).expect("a region");
+        assert_eq!(plan.front() + plan.blocks(), laid);
+        let (at, end) = tail.placed(plan.front()).expect("a tail");
         assert!(
-            (HEAD + end..HEAD + end + SLOT_ALIGN).contains(&places),
+            at >= plan.front() && end.is_multiple_of(SLOT_ALIGN),
+            "the tail lies past the table"
+        );
+        let blocks = pools.arena.as_ref().expect("a payload arena").area();
+        assert_eq!(
+            blocks.as_ptr() as usize,
+            block + HEAD + end,
+            "the payload blocks start where the tail ends"
+        );
+        let (places, region) = region_end(plan, tail).expect("a region");
+        let written = HEAD + end + plan.blocks();
+        assert!(
+            (written..written + SLOT_ALIGN).contains(&places),
             "head, pools and tail"
         );
         #[cfg(feature = "log-sink")]
@@ -4837,7 +4989,7 @@ mod tests {
     /// a value read in another value's pool, or a pool of no slot read as holding what is asked.
     #[test]
     fn pools_of_no_slot_admit_no_held_value() {
-        let mut pools = Pools::unlaid();
+        let mut pools = no_pools();
         assert_eq!(pools.admit(&Held([0; HELD])), Ok(()));
         for (at, row) in HELD_ROWS.iter().enumerate() {
             let mut one = Held([0; HELD]);
@@ -5113,7 +5265,7 @@ mod tests {
             let mut reserved = Reserved::apart();
             // SAFETY: `base` and `origin` are the block of the region's bytes `arena_memory`
             // gave, aligned to a slot, and no region is held.
-            unsafe { reserved.lay(base, &plan, tail, origin) };
+            unsafe { reserved.lay_stated(base, &plan, tail, origin) };
             assert!(reserved.context.is_some(), "laid");
             assert!(
                 arena_memory(AnyMemory::of(&BLOCK), bytes).is_none(),
@@ -5180,7 +5332,7 @@ mod tests {
         );
     }
 
-    /// A region opens the instruments over the tail after its pools, and lets them go before its
+    /// A region opens the instruments over the tail after its table, and lets them go before its
     /// memory goes; a second region over instruments open already uses them and lets nothing go.
     /// Turned red by a region that opens nothing (`open_instruments` not called from `lay`), one
     /// whose drop leaves them open, or one that opens over another's.
@@ -5310,7 +5462,7 @@ mod tests {
     /// Turned red by a refusal counted in the class alone.
     #[test]
     fn an_open_past_a_held_value_is_a_refusal_of_its_pool() {
-        let mut pools = Pools::unlaid();
+        let mut pools = no_pools();
         let (at, row) = HELD_ROWS
             .iter()
             .enumerate()
@@ -5332,7 +5484,8 @@ mod tests {
     #[test]
     fn a_payload_is_counted_in_the_arenas_pool_alone() {
         let mut memory = Memory([0; 512]);
-        let mut pools = payload_pools(&mut memory, &[(Kind::Sample, 1, 32)], 256);
+        let plan = payload_plan(&[(Kind::Sample, 1, 32)], 256);
+        let mut pools = payload_pools(&mut memory, &plan);
         let (small, one) = pools.take_payload(32, 0).expect("a block");
         let (middle, other) = pools.take_payload(33, 0).expect("a block");
         assert_eq!(pools.payload_report().in_use, one + other);

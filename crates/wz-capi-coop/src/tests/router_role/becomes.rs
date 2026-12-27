@@ -303,6 +303,84 @@ fn a_first_client_whose_link_holds_input_has_the_hub_become_a_node() {
     });
 }
 
+/// How a client's session with the node ends.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "query",
+    feature = "queryable",
+    feature = "local-queryable"
+))]
+#[derive(Clone, Copy, Debug)]
+enum End {
+    /// By its Close.
+    Closed,
+    /// By its lease, the client silent.
+    Silent,
+    /// With its link.
+    Lost,
+}
+
+/// A client that asked the node for the subscribers and the queryables to come is told the end of
+/// those another client declared as that client's session ends, each once and by the id it was told
+/// it by, whether the session closed, fell silent past its lease or lost its link. Turned red by a
+/// node that lets go of a face's declarations untold (`OnTables::withdraw_held` in
+/// `wz_router_core::router_forward` without its `untell`), or by an end the router is not told of.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "query",
+    feature = "queryable",
+    feature = "local-queryable"
+))]
+#[test]
+fn what_a_client_declared_is_taken_back_however_its_session_ends() {
+    use wz_session_core::interest_build::InterestKinds;
+    use wz_session_core::session_actions::InterestAsk;
+    each_seed(|seed| {
+        for end in [End::Closed, End::Silent, End::Lost] {
+            let sim = Sim::new(seed);
+            let (hub, at) = becoming_hub(&sim);
+            let asks = client_beside(&sim, at);
+            let goes =
+                sim.tcp_stand_in_dialling_with(host(6), at, 0xe5, WhatAmI::Client, CatchAll::None);
+            sim.turns_until("both clients to be up on the hub", || {
+                hub.faces_up() == 2 && asks.established() && goes.established()
+            });
+            sim.turns_to_rest();
+            assert!(hub.router_made(), "CONTROL: the hub is a node");
+            let ask = InterestAsk {
+                kinds: InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES,
+                current: true,
+                future: true,
+                aggregate: false,
+            };
+            asks.send(Command::Ask(9, ask, "demo/left/**"));
+            goes.send(Command::DeclareSubscriber(1, "demo/left/s"));
+            goes.send(Command::DeclareQueryable(2, "demo/left/q", true));
+            sim.turns_to_rest();
+            let told = asks.seen(|seen| (seen.subscribers.clone(), seen.queryables.clone()));
+            assert_eq!((told.0.len(), told.1.len()), (1, 1), "CONTROL, {end:?}");
+            let gone = || {
+                asks.seen(|seen| {
+                    let queryables = seen.undeclared_queryables.clone();
+                    (seen.undeclared_subscribers.clone(), queryables)
+                })
+            };
+            assert_eq!(gone(), (vec![], vec![]), "CONTROL, {end:?}");
+            match end {
+                End::Closed => goes.send(Command::Close),
+                End::Silent => goes.freeze(),
+                End::Lost => {
+                    let dialled = sim.dialled_from(host(6), at);
+                    sim.end_stream_at(dialled.expect("the client dialled the hub"));
+                }
+            }
+            sim.turns_with_time(100, "the node to let the client go", || hub.faces_up() == 1);
+            sim.turns_to_rest();
+            assert_eq!(gone(), told, "{end:?}");
+        }
+    });
+}
+
 /// What a peer was told of the hub before its first client came is not told it again, and is
 /// withdrawn as the hub undeclares it, under the ids it was told it under; what the hub declares
 /// after is told it once; and the end of the initial declarations once. Turned red by faces the

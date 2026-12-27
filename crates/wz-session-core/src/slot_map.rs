@@ -2393,10 +2393,11 @@ impl SpanCols {
             .saturating_mul(self.step.unsigned_abs() as usize);
         // SAFETY: the caller's contract; what the columns keep was written by the walk that
         // committed their block, or is zero, a column committed whole. Slots that lie down from the
-        // first end where the column their tables share does, so `needed` counts from its end.
+        // first end where their column does, so `needed` counts from its end.
         unsafe {
             if self.step < 0 {
-                self.late.reach_down(needed)
+                let stride = self.step.unsigned_abs() as usize;
+                self.late.reach_down(rows, stride, needed)
             } else {
                 self.late.reach(rows, needed)
             }

@@ -394,6 +394,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/handshake_axes.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/host_dtls.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/key_at_first_match.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/key_told_by_link.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/listen_entries.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/mutual_room.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/path_lease.rs` | excluded: test | Test-only file by its name. |
@@ -656,7 +657,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/lib.rs` | S7, S12 | |
 | `crates/wz-capi-pico/src/link_cause.rs` | S7 | |
 | `crates/wz-capi-pico/src/link_facts.rs` | S7 | |
-| `crates/wz-capi-pico/src/link_lease_world.rs` | excluded: test | Tests of a session of the simulated world whose own lease is shorter than its peer's keep-alive period, held for the peer's lease under `link-lease` = `peers`; compiled only under `#[cfg(test)]` (`lib.rs`). |
+| `crates/wz-capi-pico/src/link_lease_world.rs` | excluded: test | Tests of a session of the simulated world whose own lease is shorter than its peer's keep-alive period, held for the peer's lease; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/link_peer.rs` | S7 | |
 | `crates/wz-capi-pico/src/link_properties.rs` | S7 | |
 | `crates/wz-capi-pico/src/link_reads.rs` | S7 | |
@@ -1407,6 +1408,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/datagram_peer.rs` | S1 | |
 | `crates/wz-session-core/src/decl_sink.rs` | S2 | |
 | `crates/wz-session-core/src/decl_watch.rs` | S7 | |
+| `crates/wz-session-core/src/decl_watch/heard.rs` | S7 | |
 | `crates/wz-session-core/src/declaration_sync.rs` | S2, S11 | |
 | `crates/wz-session-core/src/declare.rs` | S2 | |
 | `crates/wz-session-core/src/declare/cross_tests.rs` | excluded: test | Test-only file by its name. |

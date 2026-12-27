@@ -22,11 +22,11 @@ use wz_capi_port::EngineCallbacks;
 
 #[cfg(wz_rows_late)]
 use wz_heap::late_commit::{LateRef, OpenCommit};
-#[cfg(wz_rows_late)]
+#[cfg(feature = "commit-rows")]
 use wz_session_core::bounded::{commit_laid_out, late_room};
 use wz_session_core::bounded::{
-    laid_out_bytes, write_laid_out, LaidLine, LaidLines, LayoutRefused, RegionLines, ZeroEmpty,
-    ARENA_ALIGN,
+    first_rows_meet, laid_out_bytes, write_laid_out, FirstRowsMeet, LaidLine, LaidLines,
+    LayoutRefused, RegionLines, ZeroEmpty, ARENA_ALIGN,
 };
 use wz_session_core::key_arena::{KeySpace, LentKeys};
 use wz_session_core::limits::SessionLimits;
@@ -101,7 +101,9 @@ impl<Abi: EngineCallbacks> AfterArena<Abi> {
 
     /// How far into its page the rows end and the keys start: the page parted as the rows and the
     /// build's near keys part their bytes, so the declarations that fill the one fill the other, and the
-    /// keys left [`Self::FIRST_KEY`] of it at least.
+    /// keys left [`Self::FIRST_KEY`] of it at least; less of it for the rows where a get's first row
+    /// and the first of the replies held for it would not lie in one page otherwise
+    /// ([`first_rows_meet`]), as a session's first get writes both.
     const MEET: usize = {
         let rows = app_row_bytes::<Abi>() as u64;
         let keys = KeySpace::near_bytes(SessionLimits::BUILD.key_arena_bytes()) as u64;
@@ -114,8 +116,26 @@ impl<Abi: EngineCallbacks> AfterArena<Abi> {
         };
         let most = Self::PAGE.saturating_sub(Self::FIRST_KEY);
         let at = if at < most { at } else { most };
-        at & !(ARENA_ALIGN.wrapping_sub(1))
+        let at = at & !(ARENA_ALIGN.wrapping_sub(1));
+        match first_rows_meet(app_lines::<Abi>().seq_lines()) {
+            Some(first) if ROWS_BESIDE => Self::in_one_page(at, first),
+            _ => at,
+        }
     };
+
+    /// The most bytes of a page the rows may have, `at` at most, for `first`'s two rows to lie in one
+    /// page: `at` itself where none leaves the first slots of the tables beside one another in theirs.
+    const fn in_one_page(at: usize, first: FirstRowsMeet) -> usize {
+        let mut meet = at;
+        while meet >= first.beside && meet >= ARENA_ALIGN {
+            let into = meet.wrapping_sub(first.past) & Self::PAGE.wrapping_sub(1);
+            if into >= first.under && into.saturating_add(first.over) <= Self::PAGE {
+                return meet;
+            }
+            meet = meet.saturating_sub(ARENA_ALIGN);
+        }
+        at
+    }
 
     /// The bytes past the arena but the keys': the rows, and what the open may leave before them.
     pub(crate) const BYTES: usize = app_row_bytes::<Abi>()
@@ -237,14 +257,14 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> RegistryRe
 
     /// The most rows of a table of the half that waits for its pages (`commit-rows`): an open that
     /// guarantees so many leaves none of them waiting.
-    #[cfg(wz_rows_late)]
+    #[cfg(feature = "commit-rows")]
     pub(in crate::engine) const LATE_ROOM: usize = late_room(Self::APP_LAID);
 
     /// Commit the rows the open lent the half of the placed registry region at `at`
-    /// ([`Self::open`]): of each table its first `kept`, and what lies beside the tables' rows and
-    /// past them in the block's `bytes`, the rest of each a chunk at a time as the table first adds
-    /// a row there, and the far blocks of `keys` as a key first lies there. `false` when the memory
-    /// has no page to give, and then the open is refused.
+    /// ([`Self::open`]): of each table every row, or with `commit-rows` its first `kept`, and what
+    /// lies beside the tables' rows and past them in the block's `bytes`, the rest of each a chunk at
+    /// a time as the table first adds a row there, and the far blocks of `keys` as a key first lies
+    /// there. `false` when the memory has no page to give, and then the open is refused.
     ///
     /// # Safety
     /// `at` points at a `RegistryRegion` [`Self::open`] lent the rows [`AfterArena::rows_in`] finds
@@ -258,23 +278,28 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> RegistryRe
         (block, account): (NonNull<u8>, LateRef),
         (span, bytes): (NonNull<u8>, usize),
         keys: KeySpace,
-        kept: usize,
+        #[cfg(feature = "commit-rows")] kept: usize,
     ) -> bool {
         let into = |at: NonNull<u8>| (at.as_ptr() as usize).wrapping_sub(block.as_ptr() as usize);
         // SAFETY: the caller's contract: a field of a region at a pointer that is not null, lent
         // its rows by these very writes, and the block is the account's. The walk starts where the
         // block is committed to, so the bytes left before the rows are committed too.
         unsafe {
-            let half = addr_of_mut!((*at.as_ptr()).app).cast::<u8>();
             let mut walk = OpenCommit::new(block, into(span), account);
             let rows = into(AfterArena::<Abi>::rows_in(span));
-            commit_laid_out(
-                NonNull::new_unchecked(half),
+            #[cfg(feature = "commit-rows")]
+            if !commit_laid_out(
+                NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).app).cast::<u8>()),
                 Self::APP_LAID,
                 rows,
                 kept,
                 &mut walk,
-            ) && keys.leave_far(&mut walk, rows.wrapping_add(app_row_bytes::<Abi>()))
+            ) {
+                return false;
+            }
+            #[cfg(not(feature = "commit-rows"))]
+            let _ = at;
+            keys.leave_far(&mut walk, rows.wrapping_add(app_row_bytes::<Abi>()))
                 && walk.finish(bytes)
         }
     }
@@ -463,6 +488,48 @@ mod tests {
         const { assert!(After::MEET < After::PAGE, "and the keys have the rest") };
     }
 
+    /// The first rows a session's gets take, a pending query's and a held reply's, lie in one page
+    /// whatever the tables' limits leave of theirs, and the first slots of the tables beside one
+    /// another in the page the keys start in. Turned red by a table of the application's half laid
+    /// between the two, by a pending query's table that lies up from its run's start, or by a place
+    /// the keys start at chosen without them.
+    #[test]
+    fn a_gets_first_rows_lie_in_one_page() {
+        use wz_session_core::bounded::RowCount;
+        type Abi = wz_capi_port::PortCallbacks;
+        type After = AfterArena<Abi>;
+        let lines = app_lines::<Abi>();
+        if !ROWS_BESIDE {
+            return;
+        }
+        let first = first_rows_meet(lines.seq_lines());
+        assert!(
+            first.is_some() || cfg!(not(feature = "query")),
+            "a build that gets has the two"
+        );
+        let Some(first) = first else {
+            return;
+        };
+        let row = |count: RowCount| {
+            let of = lines.seq_lines().iter();
+            of.filter(|line| line.count as u8 == count as u8)
+                .map(|line| line.stride as usize)
+                .sum::<usize>()
+        };
+        assert_eq!(first.under, row(RowCount::PendingGets));
+        assert_eq!(first.over, row(RowCount::HeldReplies));
+        let into = After::MEET.wrapping_sub(first.past) % After::PAGE;
+        assert!(into >= first.under, "the query's row starts a page before");
+        assert!(
+            into + first.over <= After::PAGE,
+            "the reply's row ends past it"
+        );
+        // A difference: in a build whose tables lie apart the place is 0, which every length is at
+        // or past.
+        let left = After::MEET.checked_sub(first.beside);
+        assert!(left.is_some(), "and the first declaration's");
+    }
+
     /// The open's walk commits or leaves waiting every byte the reserve did not commit, wherever in a
     /// page the arena ends: with the rows right past it, and with the most a page leaves before them.
     /// Turned red by a walk that starts at the rows, whose sums miss the bytes before them, or by
@@ -506,6 +573,7 @@ mod tests {
                     (base, LateRef::new(NonNull::from(&account))),
                     (span, off + past),
                     keys,
+                    #[cfg(feature = "commit-rows")]
                     1,
                 );
                 (rows.as_ptr() as usize - span.as_ptr() as usize, whole)
@@ -858,7 +926,7 @@ mod tests {
         );
     }
 
-    #[cfg(not(wz_face_spans))]
+    #[cfg(all(not(wz_face_spans), feature = "declare"))]
     /// The region's placed registry with its application's half bound, the sets of its places,
     /// the key arena they keep their keys in and the dial role's row, which an engine keeps beside
     /// the region: what a test makes a face's set from.
@@ -873,7 +941,7 @@ mod tests {
         _block: Block,
     }
 
-    #[cfg(not(wz_face_spans))]
+    #[cfg(all(not(wz_face_spans), feature = "declare"))]
     impl Placed {
         fn new(limits: SessionLimits) -> Self {
             let mut block = Block::zeroed();
@@ -919,7 +987,7 @@ mod tests {
         }
     }
 
-    #[cfg(not(wz_face_spans))]
+    #[cfg(all(not(wz_face_spans), feature = "declare"))]
     /// The dial role's set, made by the region's source as its face is, holds its peer's tables to
     /// the session's limits and keeps what its peer declares in the rows the region keeps for the
     /// place, its key in the region's key arena. Turned red by a set whose tables are not placed
@@ -962,7 +1030,7 @@ mod tests {
         unsafe { core::ptr::drop_in_place(row) };
     }
 
-    #[cfg(not(wz_face_spans))]
+    #[cfg(all(not(wz_face_spans), feature = "declare"))]
     /// A face that goes leaves its place's set to the next face's: the set made again at the place
     /// holds nothing the face before declared, and keeps a declaration of its own. Turned red by a
     /// build that writes the set over what the last face left (its subscriber is still held).
@@ -989,7 +1057,7 @@ mod tests {
         unsafe { core::ptr::drop_in_place(row) };
     }
 
-    #[cfg(not(wz_face_spans))]
+    #[cfg(all(not(wz_face_spans), feature = "declare"))]
     /// A face's tables keep every key through their set's one handle and give each back through it
     /// as the face goes: the region's key arena holds no key of the face after. Turned red by a
     /// table that keeps a key past its set (a block stays used).

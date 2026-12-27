@@ -16,8 +16,9 @@
 //! # What an open writes
 //!
 //! Nothing. The far area is addresses reserved with the session's block; its state, the allocator's
-//! lists and the first block are written as the first key is kept there, and where the host commits
-//! pages in parts (`commit-rows`) each chunk of them is committed as the blocks first reach it.
+//! lists and the first block are written as the first key is kept there, and where the build commits
+//! an arena in parts (`build.rs`, `wz_keys_late`) each chunk of them is committed as the blocks first
+//! reach it.
 //!
 //! # The tree
 //!
@@ -105,7 +106,7 @@ impl KeyStore {
 
     /// Commit the first `needed` bytes of the far area: `false` where the system has none to give.
     fn reach_far(&self, needed: usize) -> bool {
-        #[cfg(feature = "commit-rows")]
+        #[cfg(wz_keys_late)]
         if let Some(far) = self.far.first() {
             let mut late = far.late.get();
             // SAFETY: the area is the column the rows were made for (`KeySpace::leave_far`),
@@ -334,13 +335,13 @@ impl KeyStore {
 #[cfg(test)]
 mod tests {
     use super::super::tests::keys_of;
-    #[cfg(feature = "commit-rows")]
+    #[cfg(wz_keys_late)]
     use super::super::tests::Block;
-    #[cfg(feature = "commit-rows")]
+    #[cfg(wz_keys_late)]
     use super::super::KeySpace;
     use super::super::{KeyRef, KeysLocked};
     use super::*;
-    #[cfg(feature = "commit-rows")]
+    #[cfg(wz_keys_late)]
     use crate::{bounded::ARENA_ALIGN, limits::SessionLimits};
 
     /// The keys of an arena past its near blocks answer as a map of texts does: a text is found while a
@@ -466,7 +467,7 @@ mod tests {
     /// An arena writes nothing past its near blocks until a key goes there, and then commits what the
     /// blocks reach and no more. Turned red by a far area laid at the open, or by a block written before
     /// the memory gave its page.
-    #[cfg(feature = "commit-rows")]
+    #[cfg(wz_keys_late)]
     #[test]
     fn far_blocks_are_committed_as_keys_reach_them() {
         use wz_heap::late_commit::{recorded, LateBlock, LateRef, OpenCommit, CHUNK, PAGE};
@@ -513,7 +514,7 @@ mod tests {
     }
 
     /// The place of a key arena's state a test leaks, on an arena's alignment.
-    #[cfg(feature = "commit-rows")]
+    #[cfg(wz_keys_late)]
     fn recorded_state() -> NonNull<u8> {
         let blocks = KeySpace::STATE_BYTES.div_ceil(ARENA_ALIGN);
         let state: &'static mut [Block] =

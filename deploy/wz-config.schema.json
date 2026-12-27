@@ -321,18 +321,6 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
-            "link-lease": {
-              "description": "The lease a quiet peer is let go for.",
-              "enum": [
-                "dialler-adopts",
-                "peers"
-              ],
-              "default": "dialler-adopts",
-              "x-zext-scope": "session",
-              "x-zext-binding": "open",
-              "x-zext-mutability": "fixed",
-              "x-zext-wire": "visible"
-            },
             "droppable": {
               "description": "Which messages a session may drop when the link they would be sent on has no room within their wait.",
               "enum": [

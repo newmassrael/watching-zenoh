@@ -3923,8 +3923,19 @@ impl Sim {
         config: crate::tests::Stated,
         statements: wz_session_core::link_settings::LinkStatements,
     ) -> EngineHold<SimEngine> {
-        opening(&config);
         let policy = crate::engine::resolve_policy(&config);
+        self.open_stating_under(config, statements, policy)
+    }
+
+    /// [`Self::open_stating`] under `policy`.
+    #[cfg(feature = "link-tasks")]
+    pub(super) fn open_stating_under(
+        &self,
+        config: crate::tests::Stated,
+        statements: wz_session_core::link_settings::LinkStatements,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<SimEngine> {
+        opening(&config);
         let engine = Session::open_made_in(
             self.links(),
             self.clock(),
@@ -4750,9 +4761,8 @@ impl Sim {
         self.stand_in_of(at, stand_in_node(zid, whatami, catch_all))
     }
 
-    /// [`Self::stand_in`] whose session advertises `lease_ms`: an acceptor that keeps its own lease
-    /// under `link-lease` = `dialler-adopts` paces its keep-alives by it, so a session of a shorter
-    /// lease hears a silent router in time only from a router of a lease no longer than its own.
+    /// [`Self::stand_in`] whose session advertises `lease_ms`, which the session that dials it
+    /// holds it for.
     pub(super) fn stand_in_leasing(&self, lease_ms: u64, catch_all: CatchAll) -> StandIn {
         self.stand_in_of(
             STAND_IN_AT,

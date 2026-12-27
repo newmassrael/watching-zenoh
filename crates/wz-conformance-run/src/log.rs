@@ -60,6 +60,14 @@ pub(crate) fn head(
     line(&Value::Object(members))
 }
 
+/// The most octets the lines of one run's log hold together, its first line aside.
+///
+/// What a run keeps grows with its log: the lines its caller has not taken yet, the runtime's own
+/// log and the record. An implementation that sends without end would have them take the memory of
+/// the test system. The bound is of what a run writes and not of what waits for the caller, so a
+/// caller that takes its lines slowly changes no outcome.
+pub const MOST_LOG_OCTETS: usize = 64 * 1024 * 1024;
+
 /// One line of a log, made: what a [`LogRecord`] lends.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Line {

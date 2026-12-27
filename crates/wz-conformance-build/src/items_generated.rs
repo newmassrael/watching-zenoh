@@ -457,7 +457,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "SESSION_MAX_REMOTE_DECLS",
         "WZ_LIMIT_SESSION_MAX_REMOTE_DECLS",
-        16016,
+        17040,
     ),
     (
         "SESSION_MAX_INBOUND_SUB_INTERESTS",
@@ -842,12 +842,6 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "WZ_POLICY_OPEN_INITIAL_SN",
         &["zero", "zid-hash"],
         "zero",
-    ),
-    (
-        "link-lease",
-        "WZ_POLICY_LINK_LEASE",
-        &["dialler-adopts", "peers"],
-        "dialler-adopts",
     ),
     (
         "droppable",
@@ -1423,7 +1417,6 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_ENTITY_LINK_RESTRICTION", "switch-doors"),
     ("WZ_POLICY_JOIN_SN_RESOLUTION", "zenoh-session-rules"),
     ("WZ_POLICY_OPEN_INITIAL_SN", "zenoh-session-rules"),
-    ("WZ_POLICY_LINK_LEASE", "zenoh-session-rules"),
     ("WZ_POLICY_DROPPABLE", "zenoh-session-rules"),
     ("WZ_POLICY_FRAGMENT_FIRST_AFTER_GAP", "zenoh-session-rules"),
     (
@@ -1517,8 +1510,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_JOIN_SN_RESOLUTION", "zenoh", "default"),
     ("WZ_POLICY_OPEN_INITIAL_SN", "zenoh-c", "zid-hash"),
     ("WZ_POLICY_OPEN_INITIAL_SN", "zenoh", "zid-hash"),
-    ("WZ_POLICY_LINK_LEASE", "zenoh-c", "peers"),
-    ("WZ_POLICY_LINK_LEASE", "zenoh", "peers"),
     ("WZ_POLICY_DROPPABLE", "zenoh-c", "best-effort-or-drop"),
     ("WZ_POLICY_DROPPABLE", "zenoh", "best-effort-or-drop"),
     ("WZ_POLICY_CROSSING_LINKS", "zenoh-c", "tie-by-zid"),
