@@ -3973,9 +3973,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the reply's own parts or, where its own bytes cannot be written and the session's
     /// `unwritable-reply` answers so, the Err in its place
     /// ([`crate::reply_stage::ReplyParts::err_in_place`]). [`ReplyError::Unwritable`] where neither
-    /// could be written or no Err stands in its place, and [`ReplyError::NoRoom`] where every send
-    /// ends in its call (`SessionRuntime::SENDS_END_IN_CALL`) and the link did not take what was
-    /// written, which no one writes again. An unwritable reply is counted
+    /// could be written or no Err stands in its place, and [`ReplyError::NoRoom`] where the link did
+    /// not take what was written and no one writes it again: whatever its refusal where every send
+    /// ends in its call (`SessionRuntime::SENDS_END_IN_CALL`), and any but one for want of room
+    /// ([`Self::take_room_refused`]) elsewhere. An unwritable reply is counted
     /// ([`Self::unwritable_replies`]) once, whatever answers it. A caller that holds a reply its
     /// link had no room for holds what this names. The parts stay the caller's: they are lent to the
     /// writers, and none of them is copied here.
@@ -4054,7 +4055,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(all(feature = "transport-shm", feature = "codec-response"))]
         if sent == SentReply::Own {
             if let Some(sent) = self.send_reply_as_descriptor(parts) {
-                return Self::reply_went(sent);
+                return self.reply_went(sent);
             }
         }
         // The band, the express bit and the frame are of the one QoS the wire names.
@@ -4064,7 +4065,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let response = crate::query::QueryReply::from_parts(&reply.whole())
                 .into_response()
                 .map_err(|_| NotWritten)?;
-            return Self::reply_went(self.try_send_response(response));
+            return self.reply_went(self.try_send_response(response));
         }
         let Ok(writer) = crate::lent_response::ResponseWriter::on_wire(reply) else {
             return Err(NotWritten);
@@ -4105,19 +4106,35 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         } else {
             sent
         };
-        Self::reply_went(sent)
+        self.reply_went(sent)
     }
 
     /// Whether a reply `sent` so went, or `Err` where its codec refused its own bytes; any other
-    /// refusal is the link's. Where every send ends in its call, one its link did not take is on no
-    /// wire and kept by no one, so its queryable is answered the failure, as zenoh-pico's is
-    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`). Elsewhere
-    /// its caller reads the link's refusal and holds the reply for it
-    /// ([`Self::take_room_refused`]).
-    fn reply_went(sent: Result<(), SendWireError>) -> Result<bool, NotWritten> {
+    /// refusal is the link's: the reply is on no wire and kept by no one, so its queryable is
+    /// answered the failure, as zenoh-pico's is
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`), but for one
+    /// refused for want of room alone, which its caller reads as the link's
+    /// ([`Self::take_room_refused`]) and holds or sends again.
+    fn reply_went(&self, sent: Result<(), SendWireError>) -> Result<bool, NotWritten> {
         match sent {
+            Ok(()) => Ok(true),
             Err(SendWireError::Codec(_)) => Err(NotWritten),
-            sent => Ok(!R::SENDS_END_IN_CALL || sent.is_ok()),
+            Err(_) => Ok(self.owner_comes_back()),
+        }
+    }
+
+    /// Whether the send just refused is its owner's to make again: refused for want of room, which
+    /// the owner has yet to read ([`Self::take_room_refused`]). Never where every send ends in its
+    /// call.
+    fn owner_comes_back(&self) -> bool {
+        #[cfg(feature = "alloc")]
+        {
+            !R::SENDS_END_IN_CALL
+                && crate::runtime_cell::FlagCell::load(&self.room_refused, Ordering::Relaxed)
+        }
+        #[cfg(not(feature = "alloc"))]
+        {
+            false
         }
     }
 }
