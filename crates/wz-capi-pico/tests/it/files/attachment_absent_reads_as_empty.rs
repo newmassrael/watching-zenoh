@@ -55,11 +55,12 @@ unsafe fn seen(attachment: *const z_loaned_bytes_t) -> Seen {
     let mut out: z_owned_string_t = std::mem::zeroed();
     let text = (z_bytes_to_string(attachment, &mut out) == Z_OK).then(|| {
         let loaned = z_string_loan(&out);
-        let text = String::from_utf8_lossy(std::slice::from_raw_parts(
-            z_string_data(loaned).cast::<u8>(),
-            z_string_len(loaned),
-        ))
-        .into_owned();
+        // A string of no bytes starts nowhere.
+        let bytes = match z_string_len(loaned) {
+            0 => &[],
+            len => std::slice::from_raw_parts(z_string_data(loaned).cast::<u8>(), len),
+        };
+        let text = String::from_utf8_lossy(bytes).into_owned();
         z_string_drop(z_string_move(&mut out));
         text
     });
