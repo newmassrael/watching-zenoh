@@ -2299,9 +2299,17 @@ fn face_includes(face: &FaceRow, keyexpr: &str, complete_required: bool) -> bool
     }
 }
 
+#[cfg(all(test, feature = "std"))]
+std::thread_local! {
+    /// How many times this thread asked a face whether its peer declared a key ([`face_declares`]).
+    pub(crate) static FACES_ASKED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 /// Whether the peer of the face whose row is `face` declared what `plane` counts on `keyexpr`,
 /// its key read as `rule` says, as [`FaceSets::any_declares`] asks each face.
 fn face_declares(face: &FaceRow, plane: Plane, keyexpr: &str, rule: KeyRule) -> bool {
+    #[cfg(all(test, feature = "std"))]
+    FACES_ASKED.set(FACES_ASKED.get() + 1);
     match plane {
         Plane::Subscribers => face.peer.remote_subscribers().has_by(keyexpr, rule),
         #[cfg(any(feature = "query", feature = "queryable"))]
@@ -2314,6 +2322,19 @@ fn face_declares(face: &FaceRow, plane: Plane, keyexpr: &str, rule: KeyRule) -> 
         #[cfg(not(any(feature = "query", feature = "queryable")))]
         Plane::Queryables { .. } => false,
     }
+}
+
+/// Whether the peer of the face whose row is `face` declared a subscriber or a queryable whose key
+/// meets `key` or one beneath it: what a key told for a peer's match is told the face for
+/// (`SessionTables::tells_by_match`).
+#[cfg(not(wz_told_at_once))]
+pub(super) fn face_reaches(face: &FaceRow, key: &str) -> bool {
+    let queryables = Plane::Queryables {
+        complete_required: false,
+    };
+    [Plane::Subscribers, queryables]
+        .into_iter()
+        .any(|plane| face_declares(face, plane, key, KeyRule::Beneath))
 }
 
 /// Whether `links` admits the face whose row is `face` and its peer holds a token, as

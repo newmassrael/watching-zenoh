@@ -12845,7 +12845,11 @@ queryable, a token and a liveliness subscriber, whose own declaration names the
 key, and keeps a publisher's and a querier's key, and one the program only
 declared, in the session until a peer declares a subscriber or a queryable whose
 key meets it or a key beneath it: every link is told the key then, once, and
-each later link as it comes up. Until then a put, a delete, a get and the
+each later link as it comes up. Where `write-filter-scope` is `link`, so that a
+publisher's puts go to the links whose peer declared a match alone, the key is
+told on those links alone, and on each other link as its peer declares one; a
+put sent to every link names the key whole while one of them was not told it.
+Until then a put, a delete, a get and the
 Interest a publisher or a querier asks send the key whole, so it suits a session
 most of whose publishers no peer listens to. A peer's declaration is known only
 where the peer is asked for it, so a key put on with no publisher declared may
