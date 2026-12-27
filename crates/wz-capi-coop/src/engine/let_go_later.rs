@@ -112,7 +112,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             for one in left {
                 match one {
                     LetGoLater::Row(row, word) => {
-                        let _ = self.undeclare_row_as::<false>(row, word);
+                        let _ = self.undeclare_row_as::<false>(
+                            row,
+                            word,
+                            #[cfg(feature = "liveliness-to-self")]
+                            None,
+                        );
                     }
                     #[cfg(any(
                         feature = "remote-declaration-watch",
