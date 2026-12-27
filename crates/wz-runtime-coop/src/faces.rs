@@ -1212,13 +1212,9 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// [`Self::hold_for_placing`] within `wait_ns` of waiting, for the end of the face's link: the
     /// close left to the place is written by its holder as it lets go or by this take, before the
     /// caller lets anything of the link go. `None` once the time ran out: the change left is that
-    /// holder's still, and the link is to stand for it. A call with no time to wait tries the place
-    /// alone, so the calling thread may be inside a hold of it.
+    /// holder's still, and the link is to stand for it.
     #[inline(never)]
     pub fn hold_for_placing_within(&self, wait_ns: u64) -> Option<SitePlacing<'_, K, P>> {
-        if wait_ns == 0 {
-            return self.try_hold_for_placing();
-        }
         Self::check_order();
         let (mut held, left) = self.place.hold_place_noted_for(wait_ns)?;
         if left != 0 {

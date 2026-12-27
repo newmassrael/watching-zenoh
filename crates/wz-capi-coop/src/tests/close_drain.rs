@@ -293,7 +293,7 @@ fn a_close_waits_for_room_with_nothing_held_and_a_read_beside_it_lets_go_of_no_l
                 // A read beside the wait finds the session closed, and one past that look, at its
                 // rows as the close began, leaves the link to the close.
                 let read = SessionDrive::step_once(&*reads, 0);
-                let let_go = reads.let_go_links(reads.holders_wait());
+                let let_go = reads.let_go_links(&mut crate::engine::HoldersWait::new());
                 left.set((read.is_err() && !let_go, reads.links_held()));
             }
             room_again(STAND_IN_AT);
