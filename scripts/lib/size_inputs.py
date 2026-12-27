@@ -24,9 +24,10 @@ projection (`derive_inputs.Projection`), whose tree holds
 - every manifest, lock and cargo configuration, and every other file below `crates`: what resolves an
   image's configuration reads some of them, and few landings move one;
 - of the modules of scripts/lib, those `PROGRAMS` import;
-- of the rest, all but `LEFT_OUT`, whose files are not there: a program that reads one fails. Of the
-  documents the ABI registers stay (`KEPT`), which the packager of the shipped image reads: bx.toml's actions lay no
-  other in the tree an image is built in, so a build that read one would have had none before.
+- of the rest, all but `LEFT_OUT` and what is below `LEFT_OUT_DIRS`, whose files are not there: a program that
+  reads one fails. Of the documents the ABI registers stay (`KEPT_DIRS`), which the packager of the shipped image
+  reads: bx.toml's actions lay no other in the tree an image is built in, so a build that read one would have had
+  none before.
 
 Two commits that differ in nothing an image is built from hold one content at the paths bx.toml names, and
 so one product. The objects are written in the clone, where bx reads the source from, and no ref names
@@ -62,19 +63,22 @@ PROGRAMS = ("capability_cost_gate", "pico_windows_package", "capi_library_build"
 LIB = "scripts/lib/"
 #: The files beside the packages and the modules that a landing moves often and no build reads: the size
 #: register and its steps, the records of tests and of main's runs, the tables of other gates, the
-#: scripts of the CI and of the landing, the budgets no tool is held to in a build, the C11 lane with its table,
-#: and the documents.
-LEFT_OUT = git_tree.Declaration((
-    "deploy/size-steps/**", "deploy/size_register.toml", "deploy/test-sets/**", "deploy/hosted-read/**",
-    "deploy/fact_owners.json", "deploy/ssot_census.toml", "deploy/gate-landings.toml",
-    "deploy/neutral-basis-owed.toml", "deploy/stack_call_contracts.json", "deploy/capi-pico-differential/**",
+#: scripts of the CI and of the landing, the budgets no tool is held to in a build, and the C11 lane.
+LEFT_OUT = (
+    "deploy/size_register.toml", "deploy/fact_owners.json", "deploy/ssot_census.toml", "deploy/gate-landings.toml",
+    "deploy/neutral-basis-owed.toml", "deploy/stack_call_contracts.json",
     "scripts/run-ci.sh", "scripts/land.sh", "scripts/postsubmit.sh", "scripts/verify.sh", "scripts/wz-verify.sh",
     "scripts/file-round.sh", "scripts/size-verdict.sh", "scripts/lib/tool_budgets.toml",
-    "scripts/c11-lane.sh", "deploy/c11/**", "docs/**",
-))
-#: What of it a build reads all the same: the numbers of the C ABIs, which the headers and the notes of the shipped
-#: image state (`capi_headers.Numbers`; bx.toml's size-ship names the directory).
-KEPT = git_tree.Declaration(("docs/abi/**",))
+    "scripts/c11-lane.sh",
+)
+#: And the directories of such files, each with its last slash, the documents among them. A path is compared with
+#: these and none of them is opened, which a reader of this module can see (lane_digest.py): who runs it is not
+#: keyed by them.
+LEFT_OUT_DIRS = ("deploy/size-steps/", "deploy/test-sets/", "deploy/hosted-read/", "deploy/capi-pico-differential/",
+                 "deploy/c11/", "docs/")
+#: What of those a build reads all the same: the numbers of the C ABIs, which the headers and the notes of the
+#: shipped image state (`capi_headers.Numbers`; bx.toml's size-ship names the directory).
+KEPT_DIRS = ("docs/abi/",)
 
 
 def modules(tree: git_tree.GitTree, names: tuple[str, ...]) -> set[str]:
@@ -116,7 +120,7 @@ def project(tree: git_tree.GitTree) -> derive_inputs.Projection:
         elif path.startswith(LIB) and posixpath.dirname(path) + "/" == LIB and path.endswith(".py"):
             if path in programs:
                 entries[path] = entry
-        elif KEPT.reads(path) or not LEFT_OUT.reads(path):
+        elif path.startswith(KEPT_DIRS) or (path not in LEFT_OUT and not path.startswith(LEFT_OUT_DIRS)):
             entries[path] = entry
     return derive_inputs.Projection(tree.commit, git_tree._tree_id(entries), entries)
 
@@ -205,7 +209,7 @@ def selftest() -> int:
             for source in action.get("sources", ()) if source["name"] == "measured" for path in source["paths"]}
     expect("CONTROL: the images' actions name what they lay", {"crates", "scripts"} <= laid, laid)
     expect("each document an image's action lays is kept",
-           {path for path in laid if path.partition("/")[0] == "docs"} == {glob.removesuffix("/**") for glob in KEPT.content}, laid)
+           {path for path in laid if path.partition("/")[0] == "docs"} == {path.rstrip("/") for path in KEPT_DIRS}, laid)
     print(f"size_inputs selftest: {cases} cases ok")
     return 0
 

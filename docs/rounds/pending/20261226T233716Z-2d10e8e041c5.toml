@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The check of the lane digests was a function of the module that digests them, and the ledger of the gates kept that module as a value, so every unit that asks the ledger read the check, the tests it names and the records it holds against. Twenty-four units moved with files none of them opens, and two programs of the plan had no key at all, because one reader took git_tree's names from it and so was read with the whole environment. The check is now a module of its own that only its lane calls, the ledger calls the digests by name, and a program that needs git_tree reads it by its module.
+
+Six modules named a record or a declaration in a place read on import, or in a fixture that looked like a path of the tree. Each is named now where the code that reads it runs. Where a unit does read the records, the check says so by the unit's name and is red once it no longer does.
+'''
+changes = '''
+- scripts/lib/lane_digest_check.py: the check of the lane digests, moved out of lane_digest.py, with the units that do read the records named; --only asks a few units
+- scripts/lib/gate_ledger.py, tools/wz-verify/wz-plan/src/ledger.rs: the digests are called by name, and a refusal names the check rather than its old command
+- scripts/lib/abi_register.py, build_normalization.py, pico_windows_package.py, wz_config.py: what a program of the plan reaches is named in its own module
+- scripts/lib/land_preflight.py: the gates a tip is judged by are records, and the default of run_check is taken when it is called
+- scripts/lib/derived_merge.py, size_inputs.py, row_table.py, lane_decl.py, zephyr_patch_queue.py: a path is named where it is read
+- scripts/run-ci.sh, bx.toml, scripts/lib/tool_budgets.toml, lanes.toml, docs/design: the command of the check is the new module's
+- docs/deterministic-tests/python-system-layer.tsv: the rows of gate_ledger.py and postsubmit.py say what their selftests reach through the planner, which the gate now follows
+'''
+verification = '''
+- The whole check of the lane digests has not been run over this tree: a guard refuses the new module's command to the session that wrote it. Layer C0ld, red on main before this landing, answers after it. The two runs before the last repairs were red: two programs of the plan with no key, and twenty-four units that moved with files they do not open.
+- The landing preflight's --tip: exit 0 on the tip. Among what it ran are the selftests of the thirteen modules this changes that have one: abi_register, build_normalization, derived_merge, gate_ledger, land_preflight, lane_decl, lane_digest, lanes_gate, pico_windows_package, row_table, size_inputs, wz_config and zephyr_patch_queue. The new module has none.
+- The fourteen static gates and the four gates of wz-verify a lane runs by hand: exit 0 on the tree before the last change, which adds sources to two rows of a table; of these row_table, python_floor_lint, reason_citation_gate, prose_feature_gate, deterministic_test_layer_gate and fact_owner_gate on the tip itself.
+- Not run: the lanes whose digests this moves; a build of tools/wz-verify, of which one line of text changed.
+'''
+carry = '''
+- None.
+'''

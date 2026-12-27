@@ -16284,8 +16284,8 @@ Close early.
                {**riding_caps["b"], "implies": ["a"]}, riding_caps, {"pico": gated})))
     # Red when a declaration that passed is taken at its old verdict though it, or the source it was held to, is
     # another; or when one that did not change is judged at each load.
-    judged_anew: list[int] = []
-    judge_of, pico_manifest = validate_decl, MANIFESTS["pico"]
+    # A judging that passes files an entry of its own; one refused is a judging by its answer.
+    pico_manifest = MANIFESTS["pico"]
     with tempfile.TemporaryDirectory(prefix="wz-config-judged-") as tmp:
         crate, there = pathlib.Path(tmp) / "crate", pathlib.Path(tmp) / "wz-config.toml"
         (crate / "src").mkdir(parents=True)
@@ -16293,22 +16293,22 @@ Close early.
         def load_of(text: str, lib: str) -> str:
             there.write_text(text, encoding="utf-8")
             (crate / "src" / "lib.rs").write_text(lib, encoding="utf-8")
+            before = _JUDGED.get(text)
             try:
-                return "b" if "b" in load_decl(there, validate=True)["caps"] else "none"
+                cap = "b" if "b" in load_decl(there, validate=True)["caps"] else "none"
             except DeclarationRefused:
                 return "refused"
+            return f"{cap}, {'held' if _JUDGED.get(text) is before else 'judged'}"
 
         try:
             MANIFESTS["pico"] = crate / "Cargo.toml"
-            globals()["validate_decl"] = lambda *args: judged_anew.append(1) or judge_of(*args)
-            loads = [(load_of(text, lib), len(judged_anew)) for text, lib in (
+            loads = [load_of(text, lib) for text, lib in (
                 (riding, gated), (riding, gated), (riding, "mod m;\n"), (riding, "mod m;\n"), (riding, gated),
                 (riding.replace('rides_on_any = ["a"]', 'rides_on_any = ["z"]'), gated))]
         finally:
             MANIFESTS["pico"] = pico_manifest
-            globals()["validate_decl"] = judge_of
     expect("a declaration that passed is judged again once it or the source it was held to is another, and no sooner",
-           loads == [("b", 1), ("b", 1), ("refused", 2), ("refused", 3), ("b", 3), ("refused", 4)])
+           loads == ["b, judged", "b, held", "refused", "refused", "b, held", "refused"])
     riding_decl = decl_of(read_decl_toml(riding), {"pico": gated})
 
     def rider_refusal(on: set[str]) -> str:
