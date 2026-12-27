@@ -9795,6 +9795,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8247": {
+      "decision_summary": "Defect fix: two forms did not compile. A send place's hot words are held to one line, and beside them the words that count what a lost batch loses. A build with the transport's counts and a group, but not the detail of a loss, counts in two bytes, and once the state had gained its word for a wait one byte was left of the line: the two were laid out as eight, past the bound. What the two said, which fragment of a chain the batch is and whether its chain lost one, are six states, and are held in one byte. The bound is as it was and what it allows for counting is a byte less.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/send_place.rs: ChainLoss, a byte in BatchLoss in the place of an optional bool and a bool. Only builds that count what a batch's loss loses have it."
+      ],
+      "verification_bullets": [
+        "On the tip: wz-capi-c checks clean, all targets, with the features of the form that did not compile. wz-integration-tests, the other such form, checks clean too. A new test holds what the byte says of the fragment and of the chain apart."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Debt: no byte of that line is left in such a build, so the next hot word a send place gains does not compile there, and has to take the place of another."
+      ]
     }
   },
   "inventory_entries": {
