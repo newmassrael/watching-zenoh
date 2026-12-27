@@ -323,9 +323,13 @@ fn an_answer_whose_cache_is_dropped_ends_with_an_error_before_its_final() {
                 .iter()
                 .all(|asked| asked.lock().unwrap().done)
         });
+        let told = [&first, &second].map(|asked| {
+            let asked = asked.lock().unwrap();
+            (asked.errors, asked.past_error)
+        });
+        assert_eq!(told, [(1, 0); 2], "an error each, last");
         for (asked, some) in [(&first, true), (&second, false)] {
             let asked = asked.lock().unwrap();
-            assert_eq!((asked.errors, asked.past_error), (1, 0), "an error, last");
             assert_eq!(
                 !asked.bytes.is_empty(),
                 some,
