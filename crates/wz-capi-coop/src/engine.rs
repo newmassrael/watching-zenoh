@@ -24832,6 +24832,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "task-deadlines")]
         let start_by = os::Deadline::after_ms(lock(&self.read_timing).start_ms);
         let mut reader = lock(&self.reader);
+        // Read before the task's own state: a session its links ended keeps its task until its
+        // close, though the task reads nothing more.
+        if Session::is_closed(self) {
+            return Err(ReadTaskStartRefused::Closed);
+        }
         // A stop that gave up at its deadline left threads of the run it ended running, which a
         // run of a new start would read beside.
         #[cfg(feature = "task-deadlines")]
