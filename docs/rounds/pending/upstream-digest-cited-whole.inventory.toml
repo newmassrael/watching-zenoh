@@ -1,9 +1,0 @@
-[[inventory_set]]
-id         = "storage-replication"
-reason_old = '''storage_replication.rs:441-445 <-> digest.rs:78-83;'''
-reason_new = '''storage_replication.rs:441-445 <-> `plugins/zenoh-plugin-storage-manager/src/replication/digest.rs` @ `pub struct Digest {`;'''
-
-[[inventory_set]]
-id         = "storage-replication"
-reason_old = '''line-for-line zenoh digest.rs:109-170,'''
-reason_new = '''line-for-line zenoh's `plugins/zenoh-plugin-storage-manager/src/replication/digest.rs` @ `pub(crate) fn diff(&self, mut other: Digest) -> Option<DigestDiff> {`,'''
