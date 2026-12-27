@@ -18,7 +18,7 @@
 # main after the landing (docs/design/two-tier-verification.md). A lane is presubmit when it is D or
 # E, not opaque, and the median of its last five measured runs is at most 300 s; a lane never
 # measured is postsubmit until it is. runci_plan.py --check refuses a dispatch lane with no tier,
-# lane_decl.py a presubmit S lane, lane_digest.py --check a presubmit lane that is opaque.
+# lane_decl.py a presubmit S lane, lane_digest_check.py a presubmit lane that is opaque.
 #
 # cadence: which hosted run judges the lane at a commit of main (docs/design/commit-verdicts.md).
 # push (the default, left unwritten): the push run of ci.yml, at every push. change: the change run

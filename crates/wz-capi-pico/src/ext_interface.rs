@@ -619,7 +619,8 @@ pub unsafe extern "C" fn zext_interface_time_base_now_ms64(
 ///
 /// Returns `Z_OK`; `Z_ERR_NULL` for a null `data` or `len`, and for a null payload or the
 /// gravestone, and `Z_EINVAL` for a payload of more than one piece (a writer's appends make
-/// one), as `z_bytes_get_contiguous_view` answers it, each with `*data` null and `*len` 0.
+/// one), as `z_bytes_get_contiguous_view` answers it, each with `*data` null and `*len` 0, of
+/// the two whichever is given.
 ///
 /// # Safety
 /// `bytes` is null or a loaned payload of this library; `data` and `len` are null or writable.
@@ -630,11 +631,15 @@ pub unsafe extern "C" fn zext_interface_bytes_view(
     len: *mut usize,
 ) -> ZResult {
     guarded(|| {
+        if !data.is_null() {
+            *data = core::ptr::null();
+        }
+        if !len.is_null() {
+            *len = 0;
+        }
         if data.is_null() || len.is_null() {
             return Z_ERR_NULL;
         }
-        *data = core::ptr::null();
-        *len = 0;
         let Some(buf) = bytes_ref(bytes) else {
             return Z_ERR_NULL;
         };
@@ -1221,10 +1226,29 @@ mod tests {
             );
             assert!(data.is_null());
             assert_eq!(len, 0);
+        }
+    }
+
+    /// With one of the two places null the other is written the empty view all the same, so a
+    /// program that reads it finds no stale view. Turned red by a door that answers the null
+    /// place before it writes the other.
+    #[test]
+    fn a_view_asked_without_one_place_empties_the_other() {
+        let stale = 0u8;
+        let mut data: *const u8 = &stale;
+        let mut len = 9usize;
+        // SAFETY: locals the door may write, and null pointers.
+        unsafe {
             assert_eq!(
                 zext_interface_bytes_view(core::ptr::null(), core::ptr::null_mut(), &mut len),
                 Z_ERR_NULL
             );
+            assert_eq!(len, 0);
+            assert_eq!(
+                zext_interface_bytes_view(core::ptr::null(), &mut data, core::ptr::null_mut()),
+                Z_ERR_NULL
+            );
+            assert!(data.is_null());
         }
     }
 
