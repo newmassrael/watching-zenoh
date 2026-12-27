@@ -380,9 +380,9 @@ pub struct FilterAsk<'k> {
     pub asks: Asking,
     /// The schema of its entity's encoding.
     pub schema: Option<&'k [u8]>,
-    /// Whether a write of its entity that brings nothing of its own is sent plain, the way made of
-    /// the word's levels as the row is written ([`PlainWay::of`](super::PlainWay::of)): kept where
-    /// the entity's own declaration names its key and it is addressed to no one node.
+    /// Whether a write of its entity that brings nothing of its own is sent plain, the way made as
+    /// the row is written ([`PlainWay::of`](super::PlainWay::of)): kept where the entity's own
+    /// declaration names its key and it is addressed to no one node.
     #[cfg(feature = "alloc")]
     pub plain: bool,
     /// Whether the session's own entities count, and whether the peers' declarations do.
