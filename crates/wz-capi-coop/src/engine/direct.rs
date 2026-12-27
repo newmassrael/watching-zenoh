@@ -149,15 +149,14 @@ use wz_session_core::driver_loop::{InPlaceRecord, RecordKind};
 use wz_session_core::face_read::ThroughInput;
 #[cfg(wz_row_marks)]
 use wz_session_core::face_read::{FaceMarks, RowKind};
-use wz_session_core::face_read::{
-    FaceRead, FaceRx, ReadInput, TakeEnd, WalkBeside, Walked, WALKS_OF_A_BUFFER,
-};
+use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, TakeEnd, WalkBeside, Walked};
 use wz_session_core::link_life::{
     FaceIo, LetGoIo, LinkInput, LinkPhase, LoseIo, Refused, SessionEndedBy,
 };
 use wz_session_core::peer_row::{PeerCommon, PeerRow};
 use wz_session_core::placed::ValuePlace;
 use wz_session_core::row_link::{RowGate, RowPlace};
+use wz_session_core::session_actions::KEEPS_FIRSTS;
 use wz_session_core::session_timers::RowTimers;
 #[cfg(feature = "group")]
 use wz_session_core::session_timers::TimerEntry;
@@ -8989,16 +8988,6 @@ pub(super) unsafe fn inline_face_places<
     }
 }
 
-/// The bound of a read the open makes of input its links hold (`Session::read_until_open`), a read
-/// that waits for nothing. Made from the seat the open holds it needs no bound of its own: no other
-/// read takes that input before it, and input a face holds makes a read's wait none
-/// (`Session::look_rows`). Where reads lead and follow each other another may have taken it.
-const HELD_READ_US: u64 = if cfg!(wz_leaders) {
-    0
-} else {
-    NO_STEP_BOUND_US
-};
-
 /// What a read's steps of its links came to, the most any step came to, which the read returns
 /// (`Session::read_took`): empty where the engine's threads read, as no program's read asks it.
 #[derive(Clone, Copy)]
@@ -10552,11 +10541,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the dial role's walk is the open's partial connectivity (`dial_refusal`), `None` where the
     /// session dials nothing.
     ///
-    /// What a link took off its stack with the last answer the open waited for is read here too, with
-    /// no wait (`Self::faces_hold_input`): a peer writes what it declares right behind its answer, and a
-    /// program's first call finds it told, whenever the session's reader comes to run. That takes as
-    /// many reads as read through a link's whole buffer at most, so a peer that keeps sending holds no
-    /// open. A session such input ends, by the peer's Close, is no session to open.
+    /// What a link took off its stack behind the last answer the open waited for stays held in it, for
+    /// the reads after the open: no program could name yet who hears it, and one that opens without the
+    /// read task has it handed out once that task runs, as zenoh-pico's session keeps it
+    /// (`vendor/zenoh-pico/src/api/api.c` @ `if (opts.auto_start_read_task) {`).
     #[cfg_attr(not(feature = "group"), inline(always))]
     fn read_until_open(
         &self,
@@ -10564,7 +10552,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut ended: bool,
         partial: Option<bool>,
     ) -> Result<(), OpenError> {
-        let mut walks = WALKS_OF_A_BUFFER;
         // Until when the open waits for the faces its gossip names, set as it first waits for them.
         #[cfg(all(feature = "listen", feature = "gossip"))]
         let mut told_until_us = None;
@@ -10583,10 +10570,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     &mut told_until_us,
                     &mut short,
                 );
-            }
-            if waits_us.is_none() && walks != 0 && self.faces_hold_input() {
-                walks = walks.wrapping_sub(1);
-                waits_us = Some(HELD_READ_US);
             }
             let Some(most_us) = waits_us else {
                 break;
@@ -16719,6 +16702,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let input = if due
             || served.asked
             || (ASKS_OUT_OF_BAND && pump_of(slot).is_some_and(|pump| pump.owes_out_of_band()))
+            || (KEEPS_FIRSTS && pump_of(slot).is_some_and(|pump| pump.firsts_wait()))
         {
             ReadInput::Due
         } else {
@@ -16868,6 +16852,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             due_us
         };
+        let firsts_wait = KEEPS_FIRSTS && pump.firsts_wait();
         // What the face owes still says what its link is waited on for, and by when.
         let left = if debts.serves() {
             cold_path();
@@ -16876,6 +16861,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             DebtsLeft::NONE
         };
         let due_us = due_us.min(left.due_us);
+        // A block-first message that waits at the link is offered it by the read's next step, and
+        // the link tells the read of no room it makes: the step comes a tick on, as the look of a
+        // sender that waits for a room it is told nothing of does.
+        let due_us = if firsts_wait {
+            cold_path();
+            due_us.min(
+                pass.now_us
+                    .saturating_add(wz_runtime_coop::session_drive::LOOK_US),
+            )
+        } else {
+            due_us
+        };
         // A step that ended the pump or moved the link's session tells the life an event, which the
         // turn looks at after the step (`Self::row_turn`).
         let told = face.tell_facts(
@@ -20843,8 +20840,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// A publish's leg where the dial role's face is the only face, sent as every send that waits
-    /// for room with nothing held is (`Self::until_room`), within the put's own wait
-    /// (`SendWait`), dropped once that wait is spent when `droppable`: `leg` under a hold of
+    /// for room with nothing held is (`Self::until_room`), within `wait`, the put's own, dropped
+    /// once that wait is spent when it may be (`SendWait::droppable`): `leg` under a hold of
     /// the face's send place, its link asked for room once with no wait (`RoomAsk::Tries`), the
     /// place let go of before a wait for the room the link had none of, and the leg made again
     /// once the wait is spent, the link then asked as one whose wait was spent
@@ -20865,13 +20862,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(feature = "push", wz_dial_alone, not(wz_one_link)))]
     pub(super) fn on_dial_unheld(
         &self,
-        droppable: bool,
+        wait: &SendWait,
         mut leg: impl FnMut(LinkTxOf<'_, C, L>, bool) -> Result<usize, FanoutError>,
         dropped: impl FnOnce(bool) -> Result<usize, FanoutError>,
     ) -> Result<usize, FanoutError> {
         let face = self.direct.dial();
         let sender = self.chain_sender();
-        let wait = SendWait::of(droppable);
+        let droppable = wait.droppable();
         let mut dropped = Some(dropped);
         let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
             let first_pass = again.is_none();
@@ -20941,7 +20938,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let made = pass(false, None, &mut no_room);
         self.until_room(
             0,
-            &wait,
+            wait,
             (made, no_room),
             super::room_wait::EachPass::new(&mut pass),
             |_, why| {
@@ -22015,7 +22012,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_send_lock)]
         let _ = leg(self.every_face());
         #[cfg(all(wz_dial_alone, not(wz_one_link)))]
-        let _ = self.on_dial_unheld(false, |tx: LinkTxOf<'_, C, L>, _| leg(tx), |_| Ok(0));
+        let _ = self.on_dial_unheld(
+            &SendWait::of(false),
+            |tx: LinkTxOf<'_, C, L>, _| leg(tx),
+            |_| Ok(0),
+        );
         #[cfg(wz_one_link)]
         let _ = self.on_dial(leg);
         (legs.get(), reached.get())

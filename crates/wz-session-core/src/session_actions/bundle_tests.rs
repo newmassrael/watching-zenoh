@@ -368,6 +368,7 @@ impl TimeSource for StillClock {
 
 /// A clock, in microseconds, that only the test that made it moves.
 #[cfg(any(
+    wz_first_waits,
     all(
         feature = "paced-window",
         feature = "codec-push",
@@ -382,6 +383,7 @@ impl TimeSource for StillClock {
 struct HandClock(Arc<AtomicU64>);
 
 #[cfg(any(
+    wz_first_waits,
     all(
         feature = "paced-window",
         feature = "codec-push",
@@ -16569,7 +16571,7 @@ mod room_ask {
         untaken: AtomicBool,
         let_go: AtomicUsize,
         room: AtomicBool,
-        free_frames: usize,
+        free_frames: AtomicUsize,
         frees_on_wait: bool,
         asked: Mutex<Vec<u64>>,
         slot: Mutex<Vec<u8>>,
@@ -16583,7 +16585,7 @@ mod room_ask {
                 untaken: AtomicBool::new(false),
                 let_go: AtomicUsize::new(0),
                 room: AtomicBool::new(room),
-                free_frames: 0,
+                free_frames: AtomicUsize::new(0),
                 frees_on_wait: false,
                 asked: Mutex::new(Vec::new()),
                 slot: Mutex::new(alloc::vec![0; 8192]),
@@ -16600,7 +16602,7 @@ mod room_ask {
                 untaken: AtomicBool::new(false),
                 let_go: AtomicUsize::new(0),
                 room: AtomicBool::new(false),
-                free_frames: 1,
+                free_frames: AtomicUsize::new(1),
                 frees_on_wait,
                 asked: Mutex::new(Vec::new()),
                 slot: Mutex::new(alloc::vec![0; 8192]),
@@ -16616,6 +16618,25 @@ mod room_ask {
         /// The frames the link took, in order.
         fn sent(&self) -> Vec<Vec<u8>> {
             self.sent.lock().expect("the sends").clone()
+        }
+
+        /// Room for one frame more than the link took.
+        #[cfg(wz_first_waits)]
+        fn free_one(&self) {
+            let taken = self.sent.lock().expect("the sends").len();
+            self.free_frames.store(taken + 1, Ordering::SeqCst);
+        }
+
+        /// Which of `names` each frame the link took carries, in order.
+        #[cfg(wz_first_waits)]
+        fn carried<'n>(&self, names: &[&'n [u8]]) -> Vec<&'n [u8]> {
+            let sent = self.sent();
+            let named = sent.iter().flat_map(|frame| {
+                names
+                    .iter()
+                    .filter(|name| frame.windows(name.len()).any(|bytes| bytes == **name))
+            });
+            named.copied().collect()
         }
 
         /// Room from now on, and no ask noted yet.
@@ -16646,7 +16667,8 @@ mod room_ask {
             wait: RoomWait,
         ) -> RoomAnswer {
             self.asked.lock().expect("the asks").push(wait.wait_us());
-            let free_frame = self.sent.lock().expect("the sends").len() < self.free_frames;
+            let free_frame = self.sent.lock().expect("the sends").len()
+                < self.free_frames.load(Ordering::SeqCst);
             if self.room.load(Ordering::SeqCst) || free_frame {
                 RoomAnswer::at_once(LinkRoom::Free)
             } else if self.frees_on_wait && wait.wait_us() > 0 {
@@ -17467,6 +17489,229 @@ mod room_ask {
         actions.hold_sends(false);
         assert_eq!(put(), Some(Ok(())), "CONTROL: let go");
         assert_eq!(link.sent().len(), 1);
+    }
+
+    /// The block-first messages that wait at a link (`session_actions::first_waits`).
+    #[cfg(all(
+        wz_first_waits,
+        feature = "pubsub-qos",
+        feature = "transport-fragmentation"
+    ))]
+    mod firsts {
+        use core::sync::atomic::AtomicU64;
+
+        use super::super::HandClock;
+        use super::*;
+        use crate::link::SessionRuntime;
+        use crate::qos::CongestionControl;
+
+        type Actions = SessionLinkActions<PlainRuntime, HandClock>;
+
+        /// An established session over `link` on a clock the test moves, whose queue settles an
+        /// expired blocking message as `keeps` says ([`session_expiring`]).
+        fn session(link: &Arc<RoomLink>, keeps: bool) -> (Arc<Actions>, Arc<AtomicU64>) {
+            let mut params = params();
+            params.tx_queue.expiry_keeps_session = keeps;
+            params.tx_queue.held_drop = HeldDrop::WaitThenTell;
+            let now_us = Arc::new(AtomicU64::new(1_000_000));
+            let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+            let clock = HandClock(Arc::clone(&now_us));
+            let actions = Actions::new_generic(sink, params, clock).expect("the heap has room");
+            actions.enter_established();
+            (actions, now_us)
+        }
+
+        fn put(
+            actions: &Actions,
+            payload: &[u8],
+            congestion: CongestionControl,
+        ) -> Result<(), SendWireError> {
+            put_at(actions, payload, congestion, Priority::DEFAULT)
+        }
+
+        fn put_at(
+            actions: &Actions,
+            payload: &[u8],
+            congestion: CongestionControl,
+            priority: Priority,
+        ) -> Result<(), SendWireError> {
+            let qos = crate::sample::QosLevel::from_parts(priority, congestion, false);
+            let send = super::super::super::SendAs { priority, ..SEND };
+            actions
+                .send_plain_put_qos(key(), payload, Some(qos), send)
+                .expect("a plain put is sent")
+        }
+
+        const FIRST: CongestionControl = CongestionControl::BlockFirst;
+        const DROP: CongestionControl = CongestionControl::Drop;
+
+        /// A block-first put a link has no room for is answered sent and waits there, one a
+        /// priority: the next of its priority waits `wait_before_drop` for that place and is
+        /// dropped, one of another priority has a place of its own, and each that waited leaves
+        /// once the link has room. Turned red by a place shared by two priorities, by a second put
+        /// that waits as a blocking one does, or by one that is kept too.
+        #[test]
+        fn one_block_first_message_waits_a_priority_and_the_next_is_dropped_past_its_wait() {
+            let link = RoomLink::new(false);
+            let (actions, _) = session(&link, false);
+            assert!(!actions.firsts_wait(), "CONTROL: none waits");
+            assert_eq!(put(&actions, b"first", FIRST), Ok(()));
+            assert!(actions.firsts_wait());
+            assert!(
+                link.asked().iter().all(|wait| *wait == 0),
+                "its caller waits for nothing"
+            );
+            assert_eq!(
+                put(&actions, b"second", FIRST),
+                Err(SendWireError::HeldConduit),
+                "dropped, as this queue tells of a drop"
+            );
+            let waited: u64 = link.asked().iter().sum();
+            let drop_wait = actions.params.tx_queue.wait_before_drop_us;
+            assert_eq!(
+                waited,
+                drop_wait * u64::from(<PlainRuntime as SessionRuntime>::LINKS_WAIT_FOR_ROOM)
+            );
+            let other = put_at(&actions, b"third", FIRST, Priority::Background);
+            assert_eq!(other, Ok(()), "another priority's place is free");
+            assert!(link.sent().is_empty(), "nothing left yet");
+            link.free();
+            actions.send_waiting_firsts();
+            let names: [&[u8]; 3] = [b"first", b"second", b"third"];
+            assert_eq!(
+                link.carried(&names),
+                [names[0], names[2]],
+                "the urgent one first"
+            );
+            assert!(!actions.firsts_wait());
+            assert_eq!(
+                put(&actions, b"second", FIRST),
+                Ok(()),
+                "its place is free again"
+            );
+            assert_eq!(link.sent().len(), 3);
+            assert!(!actions.take_congestion_close());
+        }
+
+        /// A put that may not wait is told of the place another block-first put has as it is of a
+        /// link with no room, and one that came back with its wait spent is dropped. Turned red by
+        /// a probe that is dropped at once, or by a spent put told to come back.
+        #[test]
+        fn a_block_first_put_tried_behind_another_is_told_no_room_and_dropped_once_spent() {
+            let link = RoomLink::new(false);
+            let (actions, _) = session(&link, false);
+            actions.set_room_ask(RoomAsk::Tries);
+            assert_eq!(put(&actions, b"first", FIRST), Ok(()), "the place was free");
+            assert_eq!(put(&actions, b"second", FIRST), Err(SendWireError::NoRoom));
+            actions.set_room_ask(RoomAsk::Spent);
+            assert_eq!(
+                put(&actions, b"second", FIRST),
+                Err(SendWireError::HeldConduit)
+            );
+            assert!(
+                link.asked().iter().all(|wait| *wait == 0),
+                "{:?}",
+                link.asked()
+            );
+        }
+
+        /// A block-first message that waits and the puts beside it take turns at the link's room:
+        /// the first put goes ahead of it, and the one after is made behind it. Turned red by a
+        /// sender that takes each room the link makes, or by a waiting message that does.
+        #[test]
+        fn a_waiting_first_and_the_puts_beside_it_take_turns() {
+            let link = RoomLink::new(false);
+            let (actions, _) = session(&link, false);
+            assert_eq!(put(&actions, b"first", FIRST), Ok(()));
+            let names: [&[u8]; 3] = [b"first", b"beside", b"behind"];
+            link.free_one();
+            assert_eq!(put(&actions, b"beside", DROP), Ok(()));
+            assert_eq!(link.carried(&names), [names[1]], "the put went ahead");
+            assert!(actions.firsts_wait());
+            link.free_one();
+            assert_eq!(
+                put(&actions, b"behind", DROP),
+                Err(SendWireError::HeldConduit),
+                "the room is the passed-over message's"
+            );
+            assert_eq!(link.carried(&names), [names[1], names[0]]);
+            assert!(!actions.firsts_wait());
+        }
+
+        /// A block-first message whose `wait_before_close` is spent is settled as a blocking one
+        /// past its wait: the session is asked to close, or keeps on where its queue says so. No
+        /// earlier offer settles it. Turned red by a message that waits on for good, or by one
+        /// given up before its wait is over.
+        #[test]
+        fn a_first_that_waited_out_its_wait_is_settled_as_a_blocking_message() {
+            for keeps in [false, true] {
+                let link = RoomLink::new(false);
+                let (actions, now_us) = session(&link, keeps);
+                assert_eq!(put(&actions, b"first", FIRST), Ok(()));
+                let wait_us = actions.params.tx_queue.wait_before_close_us;
+                now_us.fetch_add(wait_us - 1_000, Ordering::SeqCst);
+                actions.send_waiting_firsts();
+                assert!(
+                    actions.firsts_wait(),
+                    "keeps {keeps}: a millisecond is left"
+                );
+                assert!(!actions.take_congestion_close());
+                now_us.fetch_add(1_000, Ordering::SeqCst);
+                actions.send_waiting_firsts();
+                assert!(!actions.firsts_wait(), "keeps {keeps}: its place is free");
+                assert_eq!(actions.take_congestion_close(), !keeps);
+                assert!(link.sent().is_empty());
+            }
+        }
+
+        /// A block-first message longer than a frame keeps its chain under the name of its own
+        /// place: its first fragment leaves with the room there is, no other sender goes on with
+        /// it, and the rest follows as room comes. Turned red by a chain kept under the name of the
+        /// session's sender, whose next put would find it its own.
+        #[test]
+        fn a_block_first_chain_goes_on_from_its_place() {
+            let link = RoomLink::first_only(false);
+            let (actions, _) = session(&link, false);
+            actions.set_chain_sender(7);
+            let (budget, _) = actions
+                .negotiated_tx_limits_for(Reliability::Reliable)
+                .expect("the limits are settled at establishment");
+            let long = alloc::vec![0x5a; budget + 16];
+            assert_eq!(put(&actions, &long, FIRST), Ok(()));
+            assert_eq!(link.sent().len(), 1, "the first fragment alone");
+            assert!(actions.firsts_wait() && !actions.keeps_chain_for(7));
+            link.free();
+            actions.send_waiting_firsts();
+            assert_eq!(link.sent().len(), 2, "the rest of it");
+            assert!(!actions.firsts_wait());
+        }
+
+        /// The messages that wait keep a lock of their own (`OwnLocked`): the thread that sends one
+        /// leaves it there under its send's locks, and the link's read, which asks for the end of
+        /// their wait, holds none of them. Turned red, at build, by the places taken off the list.
+        #[test]
+        fn the_messages_that_wait_keep_a_lock_of_their_own() {
+            fn own_locked<T: crate::link::OwnLocked>() -> &'static str {
+                core::any::type_name::<T>()
+            }
+            assert!(own_locked::<crate::session_actions::FirstWaits>().ends_with("FirstWaits"));
+        }
+
+        /// What waits for a transport's room goes with the transport: the next peer of a reopened
+        /// session is sent none of it. Turned red by a message kept past the reopen.
+        #[cfg(feature = "session-reconnect")]
+        #[test]
+        fn a_reopened_session_keeps_no_waiting_first() {
+            let link = RoomLink::new(false);
+            let (actions, _) = session(&link, false);
+            assert_eq!(put(&actions, b"first", FIRST), Ok(()));
+            actions.reset_for_reopen(actions.kernel_peer());
+            assert!(!actions.firsts_wait());
+            actions.enter_established();
+            link.free();
+            actions.send_waiting_firsts();
+            assert!(link.sent().is_empty());
+        }
     }
 
     /// A block-first put on a session that holds its sends goes to the runtime's hand-off as on any
