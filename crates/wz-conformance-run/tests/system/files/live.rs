@@ -341,6 +341,7 @@ fn a_log_that_panics_ends_the_run_and_its_panic_reaches_the_caller() {
     let (_implementation, at_implementation) = listening();
     let over = live(at_upper);
     let run = Run(thread::spawn(move || {
+        let _expected = wz_test_panics::expected();
         let log = &mut |record: LogRecord<'_>| {
             assert!(!record.json.contains("message-sent"), "a full disk");
         };
