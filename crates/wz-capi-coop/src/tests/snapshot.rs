@@ -714,9 +714,8 @@ fn a_snapshot_ends_with_its_link() {
 /// that id in its token and its DeclFinal. Each snapshot takes the members' answers to its own
 /// Interest, asked in the session's own names on the group, and stands on the link's peer's. The
 /// CONTROLs are the token, which the member that asked was told, and the ids, one of which its
-/// Interest was asked under. Turned red, in a build whose gets count their Finals (without
-/// `get-legs-by-face`), by a token or a DeclFinal of a group's member read by its id as it came
-/// (`registry::own_interest`).
+/// Interest was asked under. Turned red by a token or a DeclFinal of a group's member read by its id
+/// as it came (`registry::own_interest`).
 #[cfg(all(
     feature = "liveliness",
     feature = "multicast-beside-unicast",
