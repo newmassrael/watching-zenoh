@@ -9329,6 +9329,38 @@
       "carry_forward_bullets": [
         "No test runs a whole case past the bound: that the executor hands a live link MOST_LOG_OCTETS is read from its code and not tested."
       ]
+    },
+    "Round 8225": {
+      "decision_summary": "The tokio engine leaves the tree once nothing needs it, and its tests are the largest part of what still names it. A test of that engine is worth keeping only for what it asserts, so each of 105 was read for its assertion and matched to a test of the session core or of the cooperative engine that asserts the same. Where one stands, the old test is deleted and its row names the twin. Where the promise is alive and no twin stood, a test was written over a link that records what it is handed, with no socket, thread or clock. Where the assertion was of the old engine's own machinery, it goes and its row says so.\nThe new tests wait for nothing: the clock stands still and the link answers in the call, so none of them can fail by a slow machine.\nOne leg is new: a build with a session and no codec for its sends refuses them, and the leg runs that refusal in such a build.",
+      "changes_bullets": [
+        "wz-runtime-tokio session_glue.rs: 96 tests deleted, 63 left; the modules of the turn, the sends, the fragments, the negotiated bound, the initial number, the receive gate and the batches are gone",
+        "wz-runtime-tokio session/tests.rs: deleted with its 9 tests",
+        "wz-session-core bundle_tests/recorded_sends.rs: new, 19 tests of what a session hands its link, by the frame, the channel and the priority",
+        "wz-session-core bundle_tests/recorded_batches.rs: new, 9 tests of the frames a batching session fills",
+        "wz-session-core tests handshake/open_origin.rs and handshake/reassembling_receive.rs: new, 1 and 7 tests",
+        "wz-capi-coop tests/get.rs: 1 new test, a querier's get that ends by its final gives its place back",
+        "deploy/test-sets/removed.toml: a row for each recorded test that went, 108 rows over the layers that recorded them, each naming the twin or the reason",
+        "scripts/run-ci.sh: the legs is-qos-negotiates, batch-tx-tests and derived-initial-sn, which ran only deleted tests, are gone",
+        "scripts/lib/nondefault_test_legs.toml: a leg for the refusal of a send the build has no codec for",
+        "wz-runtime-tokio test_fixtures.rs: three makers say they are unused in a build without codec-push"
+      ],
+      "verification_bullets": [
+        "18 files, 1792 lines in and 4764 out, against the merge base",
+        "cargo test of wz-session-core in its widest form, the new tests by name: 27 and 8 ran, all passed, 0.03 s and 0.00 s; of wz-capi-coop: 4 ran, 4 passed; both before the last two merges of main and not again",
+        "cargo clippy with -D warnings of wz-session-core in its widest form: clean, after the first of those merges",
+        "cargo clippy with -D warnings of wz-runtime-tokio with all features and with the handshake alone: clean, before those merges",
+        "The door's judgement of the tip against main f89ea869240f: rc 0; the static gates and the four of wz-verify: rc 0",
+        "Not run: the refusal test of the new leg, since wz-session-core did not compile in that form on main until its import is repaired",
+        "Not run to an end: cargo clippy of wz-capi-coop, stopped by a line of main that main has since repaired",
+        "Not measured: the wall clock of the 105 deleted tests against that of their twins; no image is linked from a test, so no size was read"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "63 tests are left in session_glue.rs: the lanes, the waits for room, the reconnect and the advertised sizes",
+        "reset_for_reopen, replay_declarations, begin_paced_replay, declaration_cache_snapshot, install_send_deferral and install_block_first_handoff are called by the tokio engine alone and go with it"
+      ]
     }
   },
   "inventory_entries": {
