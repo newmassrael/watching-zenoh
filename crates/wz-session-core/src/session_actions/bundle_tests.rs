@@ -9913,7 +9913,7 @@ mod facts_lock {
             (holds, paced)
         };
         let ours = |lease_ms: u64, keep_alive: KeepAliveConf| {
-            let interval_ms = keep_alive.interval_ms(lease_ms, lease_ms);
+            let interval_ms = keep_alive.interval_ms(lease_ms);
             (
                 lease_ms,
                 interval_ms,
@@ -9939,13 +9939,7 @@ mod facts_lock {
             Some(node),
             "CONTROL: the node answered"
         );
-        let nodes = ours(
-            4_000,
-            KeepAliveConf {
-                per_lease: 2,
-                ..session.keep_alive
-            },
-        );
+        let nodes = ours(4_000, KeepAliveConf::new(2));
         assert_ne!(nodes, sessions, "CONTROL: the node's pace is another");
         assert_eq!(read(), (0, nodes), "the node's");
         #[cfg(feature = "session-reconnect")]
@@ -10024,19 +10018,13 @@ mod facts_lock {
             Some(4_000_000),
             "the node's wait for room, within the lease the link advertises it"
         );
-        let paced = KeepAliveConf {
-            per_lease: 2,
-            ..session.keep_alive
-        };
         assert_eq!(
             actions.keepalive_interval_ms(),
-            paced.interval_ms(4_000, 4_000)
+            KeepAliveConf::new(2).interval_ms(4_000)
         );
         assert_ne!(
             actions.keepalive_interval_ms(),
-            session
-                .keep_alive
-                .interval_ms(session.lease_ms, session.lease_ms),
+            session.keep_alive.interval_ms(session.lease_ms),
             "CONTROL: the session's pace is another"
         );
         assert_eq!(actions.with_facts(|f| f.handshake.stated_origin()), Some(9));
@@ -12076,7 +12064,7 @@ mod link_stamps {
     #[test]
     fn a_lease_window_holds_its_keepalives_however_late_each_tick_is_judged() {
         use crate::lease::KeepAliveCheckOutcome as K;
-        use crate::session_init_params::{KeepAliveConf, LeaseBasis};
+        use crate::session_init_params::KeepAliveConf;
         const WINDOWS: u64 = 12;
         for per_lease in [3u8, 4] {
             for lease in [100u64, 1_000, 10_000, 10_001, 30_000] {
@@ -12087,10 +12075,7 @@ mod link_stamps {
                     link.clone();
                 let mut params = super::params();
                 params.lease_ms = lease;
-                params.keep_alive = KeepAliveConf {
-                    per_lease: per_lease.into(),
-                    basis: LeaseBasis::Own,
-                };
+                params.keep_alive = KeepAliveConf::new(per_lease.into());
                 let interval = lease / u64::from(per_lease);
                 for late in (0..interval)
                     .step_by((interval / 40).max(1) as usize)

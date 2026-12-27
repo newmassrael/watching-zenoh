@@ -6555,8 +6555,7 @@
 "wz-capi-pico:link_facts::world_tests:::d1afda0c time-base" = ""
 
 # A session whose own lease is shorter than its peer's keep-alive period, in the simulated world:
-# under `link-lease` = `peers`, which only a build with `zenoh-session-rules` holds, the link is
-# held for the lease its peer advertised, and under zenoh-pico's `dialler-adopts` it goes.
+# the link is held for the lease its peer advertised.
 "wz-capi-pico:link_lease_world:::41db8a19" = "wz-capi-pico|hook|link_lease_world::|"
 "wz-capi-pico:link_lease_world:::41db8a19 app-transport" = ""
 "wz-capi-pico:link_lease_world:::41db8a19 config-drive" = ""

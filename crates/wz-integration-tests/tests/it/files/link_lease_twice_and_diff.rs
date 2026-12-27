@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! `link-lease` -- how long a link is held once its peer has gone quiet, when the two ends
+//! The lease of a link -- how long it is held once its peer has gone quiet, when the two ends
 //! advertised different leases, read off each original and off wz in that original's place. A
 //! relay between the two ends stops carrying one side's bytes and times when the other side lets
-//! the link go, which it does by closing its end. Each wz arm is held to what its original did
-//! within the same budget. No lease is written here as the expected value: each original's run
-//! is.
+//! the link go, which it does by closing its end. wz holds the link for the lease its peer said
+//! under either interface, as zenoh does; what zenoh-pico does there is judged its defect, in the
+//! cells `z_open 0 scene-dialled-lease` and `z_open 0 scene-accepted-lease`. No lease is written
+//! here as the expected value: zenoh-c's run is.
 //!
 //! Two scenes, one for each side of the handshake:
 //!
@@ -43,6 +44,7 @@ use wz_integration_tests::common::{
     wz_capi_pico_cdylib, zenoh_c_oracle, zenoh_c_shared_library, zenoh_pico_include_dirs,
     zenoh_pico_library_dir, zenohd_binary, ChildGuard,
 };
+use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
 
 /// The lease the router of the first scene advertises: past the budget, so a client that holds
 /// the link for it is still holding it when the budget ends.
@@ -396,17 +398,16 @@ fn wait_for_port(port: u16, what: &str) {
     panic!("{what}: nothing listens on {port}");
 }
 
-/// Each wz arm holds a quiet peer's link for as long as its original does, on the side that
-/// dialled and on the side that accepted: under the pico interface the dialler adopts the smaller
-/// lease and the acceptor keeps its own, under zenoh-c's each holds the peer for the lease the
-/// peer advertised. Turned red by a session that reads one rule under both values of
-/// `link-lease`.
+/// Each wz arm holds a quiet peer's link for the lease the peer said, as zenoh-c does, on the side
+/// that dialled and on the side that accepted, where zenoh-pico's dialler lets go by its own
+/// shorter lease and its acceptor holds on by its own longer one. Turned red by a session that
+/// holds a peer for its own lease on either side.
 // wz-proves: none -- grades how long a quiet peer is held against both originals
 #[test]
 #[ignore = "cc-compiles a session program against both pico and both zenoh-c libraries and \
             times a quiet peer against a stock zenohd and a real zenoh-c peer; run by run-ci \
             Layer C1cc"]
-fn a_quiet_peer_is_held_for_the_lease_its_original_holds_it_for_on_wz_and_on_the_original() {
+fn a_quiet_peer_is_held_for_the_lease_it_said_on_wz_and_by_zenoh_pico_for_its_own() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (zc_include, _libdir, _examples) = zenoh_c_oracle();
     let zc_libdir = zenoh_c_shared_library()
@@ -442,14 +443,16 @@ fn a_quiet_peer_is_held_for_the_lease_its_original_holds_it_for_on_wz_and_on_the
 
     let pico = dialler_scene(&pico_reference, &[], "zenoh-pico dialler");
     let zenoh_c = dialler_scene(&zc_reference, &[&short], "zenoh-c dialler");
-    assert_ne!(
-        pico, zenoh_c,
-        "the two originals' diallers held a quiet router alike, so this scene tells nothing apart"
-    );
-    assert_eq!(
-        dialler_scene(&pico_wz, &[], "wz pico dialler"),
-        pico,
-        "wz under the pico interface held a quiet router otherwise than zenoh-pico"
+    each_its_own(
+        &[JudgedCell::named("z_open 0 scene-dialled-lease")],
+        Answer {
+            said: pico,
+            own: Held::LetGoWithin,
+        },
+        Answer {
+            said: dialler_scene(&pico_wz, &[], "wz pico dialler"),
+            own: zenoh_c,
+        },
     );
     assert_eq!(
         dialler_scene(&zc_wz, &[&short], "wz zenoh-c dialler"),
@@ -459,14 +462,16 @@ fn a_quiet_peer_is_held_for_the_lease_its_original_holds_it_for_on_wz_and_on_the
 
     let pico = acceptor_scene(&pico_reference, &[], &zc_reference, "zenoh-pico listener");
     let zenoh_c = acceptor_scene(&zc_reference, &["-"], &zc_reference, "zenoh-c listener");
-    assert_ne!(
-        pico, zenoh_c,
-        "the two originals' listeners held a quiet dialler alike, so this scene tells nothing apart"
-    );
-    assert_eq!(
-        acceptor_scene(&pico_wz, &[], &zc_reference, "wz pico listener"),
-        pico,
-        "wz under the pico interface held a quiet dialler otherwise than zenoh-pico"
+    each_its_own(
+        &[JudgedCell::named("z_open 0 scene-accepted-lease")],
+        Answer {
+            said: pico,
+            own: Held::StillHeld,
+        },
+        Answer {
+            said: acceptor_scene(&pico_wz, &[], &zc_reference, "wz pico listener"),
+            own: zenoh_c,
+        },
     );
     assert_eq!(
         acceptor_scene(&zc_wz, &["-"], &zc_reference, "wz zenoh-c listener"),

@@ -1041,7 +1041,7 @@ mod world_time;
 ))]
 mod redial_world;
 // A session of the simulated world whose own lease is shorter than its peer's keep-alive period,
-// held for the peer's lease under `link-lease` = `peers`.
+// held for the peer's lease.
 #[cfg(all(
     test,
     feature = "config-limits",

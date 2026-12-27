@@ -4683,9 +4683,8 @@ fn path_task_is_delayed_by_no_callback_blocked_outside_its_path() {
 }
 
 /// A path's lease task sends its links' keep-alives while the path's read blocks in a callback: a
-/// client that holds the listener to a short lease (the listener's policy `link-lease` at
-/// `peers`, which takes the lease the client's Open states: under `dialler-adopts` the listener
-/// keeps its own) keeps its link across a callback of the path's
+/// client that holds the listener to a short lease, which its Open states, keeps its link across a
+/// callback of the path's
 /// that blocks for two of those leases, and the listener's KeepAlives go on meanwhile; the
 /// session's task doors name the task after its path. CONTROL: the blocking callback began and has
 /// not returned when the KeepAlives are counted, and the same listener whose path asks no lease
@@ -4703,12 +4702,10 @@ fn path_task_lease_keeps_the_peers_while_the_paths_read_blocks() {
             lease_apart,
             ..RECEIVE
         };
-        let mut policy = reading_concurrently();
-        policy
-            .select_link_lease(wz_session_core::policy::LinkLease::Peers)
-            .expect("policy-selection keeps every value in the test build's domain");
         let (listener, endpoint) =
-            listening_on_a_path_under(policy, tasks, |config| config.lease_ms = 60_000);
+            listening_on_a_path_under(reading_concurrently(), tasks, |config| {
+                config.lease_ms = 60_000
+            });
         assert_eq!(listener.path_task_count(), 1 + usize::from(lease_apart));
         assert_eq!(
             listener.path_task_name(1),
