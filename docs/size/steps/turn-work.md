@@ -861,3 +861,38 @@ subscription's and a shared machine's, and cut after its first. RAM: none.
 | L1 misses, the read | -2 |
 | L1 misses, the hand-out | -2 |
 | instructions | 0 to +16: the count is asked of the first too |
+
+## 10. A token received that none can hear (TK-1)
+
+A peer's token was taken by one way whoever stood: its news was written, a text of its key among it, a second hold of the
+session was taken for the hand-out, and the rows were walked for the liveliness subscribers it reaches. In a session that
+keeps no liveliness subscriber all three were for nobody. The token itself has to be kept all the same: a subscriber with
+history is handed the tokens alive as it declares, and one without hears each of them go.
+
+The tables count their liveliness subscribers as they count their tokens, where a row is kept and where it goes
+(`count_kind`), and say whether one stands (`SessionTables::hears_tokens`). The question is asked once, under the hold the
+token is bound in. With none, the bind is all that is done: no news is written, the token lends nothing, and its record
+ends in the hold it was taken in, as every other declaration's does. A subscriber that declares between two tokens takes
+the same hold, so it finds a token bound or hears it, and never neither.
+
+A token that answers a pending liveliness get is read before the question and is the get's, whoever hears.
+
+| case | with a liveliness subscriber | with none |
+|---|---|---|
+| a new token | bound, news, one walk | bound |
+| a held token's repeat | nothing | nothing |
+| a retraction | unbound, news, one walk | unbound |
+| a token refused for want of room | refused, and told as missed where the build tells it | the same |
+| a token that answers a get | the get's | the get's |
+
+The count would have grown the tables by 8 bytes. The bounds beside it are of rows, which are no more than a table's most,
+and are kept in sixteen bits: the tables of the default form with zenoh-pico's calls are 216 bytes on 64 bits, 280 before,
+read by the compiler at 31adb8c0c63.
+
+Estimated from the measuring lane's tables of da8726c649a for a token declared to two sessions that keep no liveliness
+subscriber: 41 L1 lines and 540 instructions less in the build of one thread, 47 lines and 640 instructions less with
+threads. It wins none of the cells alone. The cells of a session with a liveliness subscriber keep the way they had.
+
+No body is deleted. What is left out is the news, the second hold and the walk, where none can hear.
+
+The step itself is not measured.

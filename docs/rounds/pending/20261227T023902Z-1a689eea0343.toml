@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A token no liveliness subscriber can hear is taken with no news
+'''
+changes = '''
+- The tables count their liveliness subscribers and say if one stands
+- With none a peer's token is bound: no news, second hold or walk
+- Its token still answers a get and a later subscriber's history
+- The bounds of the tables' rows are kept in sixteen bits
+'''
+verification = '''
+- Read one merge before the tip: 456 core table and subscriber tests
+- Read one merge before the tip: 31 liveliness and snapshot tests
+- Read two merges before it: 28 of the same in the one-thread form
+- Clippy is clean in four forms, read before the last three merges
+- No mutant was run and no image was sized
+'''
+carry = '''
+- The step is not measured; its cells are read after the landing
+- Six of the fifteen cells of received tokens still lose by estimate
+- The bytes the tables gave back are read again on the landed tree
+'''
