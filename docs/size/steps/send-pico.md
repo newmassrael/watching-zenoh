@@ -434,9 +434,9 @@ What a send does is unchanged.
 The sizes and the frames are not measured yet; they go in row TL-2. The change lowers the frames that
 stand under a send's write, and is judged by the second session's stack as well as by the bytes.
 
-## 13. TL-3, withdrawn: a put's decision is gone before its legs
+## 13. TL-3, taken back (TL-3b): a put's decision is gone before its legs
 
-Withdrawn: it deepened what it was to lower. Read on the machine at 7e78ed868962, one thread, default
+Taken back: it deepened what it was to lower. Read on the machine at 7e78ed868962, one thread, default
 settings (the deepest call of a session, bytes):
 
 | scene, session | before | with the step |
