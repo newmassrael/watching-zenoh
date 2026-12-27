@@ -546,6 +546,9 @@ mod tests {
         }
     }
 
+    /// How long the case ticks, each a microsecond after the last, before its guard ends it.
+    const TICKS_FOR: Duration = Duration::from_millis(10);
+
     /// A clock a replay does not wait on.
     struct Still;
 
@@ -584,7 +587,7 @@ mod tests {
                     encode: |_| None,
                 },
             },
-            guard: Duration::from_secs(60),
+            guard: TICKS_FOR,
             module_parameters: ModuleParameters::default(),
             upper_tester: None,
             links: Vec::new(),
@@ -625,7 +628,7 @@ mod tests {
         assert_eq!(lines, whole[..whole.len() - 1]);
     }
 
-    /// Without the bound the case ticks until its guard, which is far beyond what is held here.
+    /// Without the bound the case ticks until its guard, which its verdict `error` says.
     #[test]
     fn a_run_that_writes_without_end_ends_at_what_its_log_holds() {
         let (_, few) = ticked(3, usize::MAX);
