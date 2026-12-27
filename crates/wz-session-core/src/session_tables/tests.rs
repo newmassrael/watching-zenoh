@@ -87,6 +87,7 @@ fn begin_owned(tables: &mut Tables, owner: u32) -> PendingGetHandle {
             owner,
             false,
             Some(GetsOwner::of_filter(owner)),
+            &[],
             #[cfg(feature = "pubsub-ts-stack")]
             None,
         )
@@ -4730,6 +4731,9 @@ fn a_reserved_get_dropped_unfilled_keeps_nothing_of_it() {
     assert_ne!(begun.handle, reserved.handle, "at its next generation");
 }
 
+/// A get's row is begun as its reservation named it, owing a Final of each face its caller states:
+/// the Final of the one face ends it. Turned red by a `fill` that begins the row owing nothing,
+/// whose Final would be a stray one.
 #[test]
 fn a_filled_get_is_the_row_its_request_finds() {
     let mut tables = of_build::<Calls>();
@@ -4747,6 +4751,7 @@ fn a_filled_get_is_the_row_its_request_finds() {
         7,
         false,
         None,
+        &[1 << 3],
         #[cfg(feature = "pubsub-ts-stack")]
         None,
     );
@@ -4763,7 +4768,9 @@ fn a_filled_get_is_the_row_its_request_finds() {
         (kept.gate(), kept.mode()),
         (Some("k"), ConsolidationMode::Latest)
     );
+    assert_eq!(owed_finals(kept.owed()), 1);
     assert_eq!(tables.next_get_deadline(), Some(100));
+    assert_eq!(tables.answer_leg(begun.handle, 3), Some(LegEnded::Over));
 }
 
 #[test]
