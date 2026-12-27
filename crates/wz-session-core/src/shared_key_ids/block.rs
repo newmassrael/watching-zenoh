@@ -661,7 +661,12 @@ mod tests {
             block.place_for_text(),
             PLACE - size_of::<Head>() - 4 * size_of::<Entry>()
         );
-        let wide = Making::taken(PLACED, 40, 0).expect("the heap's").fitted();
+        let mut wide = Making::taken(PLACED, 40, 0).expect("the heap's");
+        for id in 1..=40 {
+            wide.insert(wide.rows().len(), row(id)).expect("room");
+        }
+        let wide = wide.fitted();
+        assert_eq!(wide.rows().len(), 40);
         assert_eq!(OUT.with(Cell::get), (PLACE, 1), "past the place");
         assert_eq!(wide.place_for_text(), 0);
         drop((wide, block));
