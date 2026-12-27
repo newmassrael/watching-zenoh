@@ -17,6 +17,7 @@
 //! What the arguments ask that this run does not carry is refused by its flag before the session
 //! opens ([`CoopRun::refused`]); each refusal is a debt of docs/design/tokio-engine-exit.md, T9.
 
+use std::any::Any;
 use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -805,6 +806,127 @@ async fn reached(session: &Session) -> bool {
     true
 }
 
+/// The locators `session`'s ports got.
+pub(crate) fn locators_of(session: &Session) -> Vec<String> {
+    let locators = session.info().locators().wait();
+    locators.iter().map(ToString::to_string).collect()
+}
+
+/// Run `declare`, then hand `say` the `lines` that name where `session` listens. The open takes dials
+/// already, and who waits for those lines dials and asks at once: said any earlier, a message of
+/// theirs could reach the session before what it is meant for.
+pub(crate) fn declared_then_listening<T>(
+    session: &Session,
+    declare: impl FnOnce() -> io::Result<T>,
+    lines: impl FnOnce(&[String]) -> Vec<String>,
+    say: impl Fn(&str),
+) -> io::Result<T> {
+    let declared = declare()?;
+    for line in lines(&locators_of(session)) {
+        say(&line);
+    }
+    Ok(declared)
+}
+
+/// What the run declares before it says where it listens.
+struct Standing {
+    /// The entities, held until the run ends.
+    _held: Vec<Box<dyn Any + Send>>,
+    /// The tasks that act on them, ended with the run.
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+/// Declare on `session` the entities the arguments ask for; what the run publishes and asks starts
+/// after them.
+fn declare_entities(
+    session: &Arc<Session>,
+    key: Option<&str>,
+    queryable: Option<QueryableSpec>,
+    declare: &DeclareEmitSpec,
+    publisher: Option<&PublisherSpec>,
+    remote_log: &RemoteLogSpec,
+) -> io::Result<Standing> {
+    // The observers before the session's own entities, as the tokio run installs its own before it
+    // declares anything.
+    let mut held: Vec<Box<dyn Any + Send>> =
+        vec![Box::new(declare_observers(session, remote_log)?)];
+    let mut tasks = Vec::new();
+    if let Some(filter) = key {
+        held.push(Box::new(declare_subscriber(session, filter)?));
+    }
+    if let Some(spec) = queryable {
+        held.push(Box::new(declare_queryable(session, spec)?));
+    }
+    if let Some(keyexpr) = declare.token_keyexpr.as_deref() {
+        held.push(Box::new(declare_token(session, keyexpr)));
+    }
+    let mut late_trigger = None;
+    if let Some(filter) = &declare.liveliness_subscriber_on_sample {
+        if !declare.liveliness_subscriber_keyexpr.is_empty() {
+            let (trigger, triggered) = tokio::sync::oneshot::channel();
+            tasks.push(ZRuntime::Application.spawn(late_liveliness(
+                session.clone(),
+                filter.clone(),
+                triggered,
+            )));
+            late_trigger = Some(LateTrigger::new(filter.clone(), trigger));
+        }
+    }
+    for (slot, filter) in declare.liveliness_subscriber_keyexpr.iter().enumerate() {
+        held.push(Box::new(declare_liveliness_subscriber(
+            session,
+            filter,
+            declare.liveliness_subscriber_history,
+            slot.to_string(),
+            // The first subscriber alone arms the late one: the flag names one more subscriber.
+            late_trigger.take(),
+        )?));
+    }
+    if let Some(spec) = publisher.filter(|spec| spec.matching_log || spec.matching_poll) {
+        let matching = declare_matching_publisher(session, &spec.keyexpr, spec.matching_log)?;
+        if spec.matching_poll {
+            let watched = matching.0.clone();
+            tasks.push(ZRuntime::Application.spawn(poll_matching(session.clone(), watched)));
+        }
+        held.push(Box::new(matching));
+    }
+    if let Some(keyexpr) = declare.querier_matching_log_keyexpr.as_deref() {
+        held.push(Box::new(declare_matching_querier(
+            session,
+            keyexpr,
+            &PLAIN_QUERIER,
+        )?));
+        if declare.querier_matching_all_complete {
+            held.push(Box::new(declare_matching_querier(
+                session,
+                keyexpr,
+                &ALL_COMPLETE_QUERIER,
+            )?));
+        }
+    }
+    if let Some(filter) = declare.advanced_subscriber_keyexpr.as_deref() {
+        let asked = SubscriberAsked {
+            history_max: declare.advanced_history_max,
+            history_max_age: declare.advanced_history_max_age,
+            recovery: declare.advanced_recovery,
+            recovery_heartbeat: declare.advanced_recovery_heartbeat,
+            recovery_periodic_ms: declare.advanced_recovery_periodic_ms,
+        };
+        // Declared before anything is published, as the tokio run declares it before its session
+        // is driven: the history it asks for goes out with the declaration.
+        #[cfg(feature = "advanced")]
+        match declare_advanced_subscriber(session, filter, &asked, log_line) {
+            Ok(advanced) => held.push(Box::new(advanced)),
+            Err(e) => log::warn!(
+                "wz-ap-demo: ADVANCED SUBSCRIBER declare rejected for keyexpr='{filter}': {e}"
+            ),
+        }
+        #[cfg(not(feature = "advanced"))]
+        log::warn!("{}", advanced_lines::subscriber_inert(filter, &asked));
+    }
+    Ok(Standing { _held: held, tasks })
+}
+
 /// Run the single session `run` asks, as the tokio run does on its own engine.
 pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
     let refused = run.refused();
@@ -868,128 +990,30 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
         (attached, engine)
     };
 
-    // Declared before the session's own entities, as the tokio run installs its observers before
-    // it declares anything.
-    let _observers = declare_observers(&session, &remote_log)?;
-    let _subscriber = match &key {
-        Some(filter) => Some(declare_subscriber(&session, filter)?),
-        None => None,
-    };
     let QueryRoleSpec {
         queryable,
         query,
         liveliness_get: liveliness_get_spec,
         ..
     } = query_role;
-    let _queryable = match queryable {
-        Some(spec) => Some(declare_queryable(&session, spec)?),
-        None => None,
-    };
-    let _token = declare
-        .token_keyexpr
-        .as_deref()
-        .and_then(|keyexpr| declare_token(&session, keyexpr));
-    let (mut late_trigger, late_liveliness) = match &declare.liveliness_subscriber_on_sample {
-        Some(filter) if !declare.liveliness_subscriber_keyexpr.is_empty() => {
-            let (trigger, triggered) = tokio::sync::oneshot::channel();
-            let late = ZRuntime::Application.spawn(late_liveliness(
-                session.clone(),
-                filter.clone(),
-                triggered,
-            ));
-            (Some(LateTrigger::new(filter.clone(), trigger)), Some(late))
-        }
-        _ => (None, None),
-    };
-    let _liveliness = declare
-        .liveliness_subscriber_keyexpr
-        .iter()
-        .enumerate()
-        .map(|(slot, filter)| {
-            // Only the first subscriber arms the late one: the flag names one more subscriber.
-            let late = if slot == 0 { late_trigger.take() } else { None };
-            declare_liveliness_subscriber(
+    let standing = declared_then_listening(
+        &session,
+        || {
+            declare_entities(
                 &session,
-                filter,
-                declare.liveliness_subscriber_history,
-                slot.to_string(),
-                late,
+                key.as_deref(),
+                queryable,
+                &declare,
+                publisher.as_ref(),
+                &remote_log,
             )
-        })
-        .collect::<io::Result<Vec<_>>>()?;
-    let matching =
-        match &publisher {
-            Some(spec) if spec.matching_log || spec.matching_poll => Some(
-                declare_matching_publisher(&session, &spec.keyexpr, spec.matching_log)?,
-            ),
-            _ => None,
-        };
-    let matching_polling = match (&matching, &publisher) {
-        (Some((watched, _)), Some(spec)) if spec.matching_poll => {
-            Some(ZRuntime::Application.spawn(poll_matching(session.clone(), watched.clone())))
-        }
-        _ => None,
-    };
-    let _queriers = match declare.querier_matching_log_keyexpr.as_deref() {
-        Some(keyexpr) => {
-            let mut queriers = vec![declare_matching_querier(&session, keyexpr, &PLAIN_QUERIER)?];
-            if declare.querier_matching_all_complete {
-                queriers.push(declare_matching_querier(
-                    &session,
-                    keyexpr,
-                    &ALL_COMPLETE_QUERIER,
-                )?);
-            }
-            queriers
-        }
-        None => Vec::new(),
-    };
-    let advanced_asked = SubscriberAsked {
-        history_max: declare.advanced_history_max,
-        history_max_age: declare.advanced_history_max_age,
-        recovery: declare.advanced_recovery,
-        recovery_heartbeat: declare.advanced_recovery_heartbeat,
-        recovery_periodic_ms: declare.advanced_recovery_periodic_ms,
-    };
-    // Declared before anything is published, as the tokio run declares it before its session is
-    // driven: the history it asks for goes out with the declaration.
-    #[cfg(feature = "advanced")]
-    let _advanced_subscriber = declare
-        .advanced_subscriber_keyexpr
-        .as_deref()
-        .and_then(|filter| {
-            match declare_advanced_subscriber(&session, filter, &advanced_asked, log_line) {
-                Ok(held) => Some(held),
-                Err(e) => {
-                    log::warn!(
-                        "wz-ap-demo: ADVANCED SUBSCRIBER declare rejected for \
-                         keyexpr='{filter}': {e}"
-                    );
-                    None
-                }
-            }
-        });
-    #[cfg(not(feature = "advanced"))]
-    if let Some(filter) = declare.advanced_subscriber_keyexpr.as_deref() {
-        log::warn!(
-            "{}",
-            advanced_lines::subscriber_inert(filter, &advanced_asked)
-        );
-    }
-    // Said once everything the run declares stands: the open already takes dials, and who waits
-    // for this line asks at once.
-    if let Endpoints::Listen(listen) = endpoints {
-        let locators: Vec<String> = session
-            .info()
-            .locators()
-            .wait()
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        for line in listening_lines(&locators, listen) {
-            log::info!("{line}");
-        }
-    }
+        },
+        |locators| match endpoints {
+            Endpoints::Listen(listen) => listening_lines(locators, listen),
+            Endpoints::Connect(_) => Vec::new(),
+        },
+        log_line,
+    )?;
 
     let publishing = publisher
         .map(|spec| ZRuntime::Application.spawn(publish(session.clone(), spec, reconnect)));
@@ -1074,11 +1098,10 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
         asking_liveliness,
         advanced_publishing,
         group_joining,
-        matching_polling,
-        late_liveliness,
     ]
     .into_iter()
     .flatten()
+    .chain(standing.tasks)
     {
         task.abort();
     }
@@ -1679,7 +1702,7 @@ fn declare_advanced_publisher(
 }
 
 /// A line of the run's log.
-fn log_line(line: &str) {
+pub(crate) fn log_line(line: &str) {
     log::info!("{line}");
 }
 
@@ -2900,7 +2923,6 @@ mod tests {
     /// socket and no clock of the host's.
     mod met {
         use super::*;
-        #[cfg(any(feature = "advanced", feature = "group"))]
         use std::cell::RefCell;
         use wz_runtime_tokio_test_support::seeds::each_seed;
         use zenoh::test_support::{Node, World};
@@ -3125,21 +3147,30 @@ mod tests {
         /// The lines of the replies the dialler's get of `demo/test` is given, asked with
         /// `query_timeout_ms` of a listener whose queryable answers it, or of one that has none.
         fn replies(world: &Arc<World>, query_timeout_ms: u32, answered: bool) -> Vec<String> {
+            let [listener, dialler] = listener_and_dialler(world);
+            let _queryable =
+                answered.then(|| declare_queryable(&listener, answers_hi()).expect("declares"));
+            world.turns_to_rest();
+            asked_by(world, &dialler, query_timeout_ms)
+        }
+
+        /// The queryable that answers `hi` to any key under `demo/`.
+        fn answers_hi() -> QueryableSpec {
+            QueryableSpec {
+                keyexpr: "demo/**".to_owned(),
+                reply: QueryableReply::Ok {
+                    text: "hi".to_owned(),
+                    keyexprs: Vec::new(),
+                },
+                complete: false,
+            }
+        }
+
+        /// The lines of the replies `dialler`'s get of `demo/test` is given by the time `world` has
+        /// nothing left to do.
+        fn asked_by(world: &Arc<World>, dialler: &Node, query_timeout_ms: u32) -> Vec<String> {
             use std::sync::Mutex;
 
-            let [listener, dialler] = listener_and_dialler(world);
-            let _queryable = answered.then(|| {
-                let spec = QueryableSpec {
-                    keyexpr: "demo/**".to_owned(),
-                    reply: QueryableReply::Ok {
-                        text: "hi".to_owned(),
-                        keyexprs: Vec::new(),
-                    },
-                    complete: false,
-                };
-                declare_queryable(&listener, spec).expect("declares")
-            });
-            world.turns_to_rest();
             let heard = Arc::new(Mutex::new(Vec::new()));
             let hears = Arc::clone(&heard);
             let asked = QueryEmitSpec {
@@ -3154,7 +3185,7 @@ mod tests {
                 query_timeout_ms,
                 sweep_cadence_ms: 100,
             };
-            emit_query(&dialler, asked, &answers, move |line| {
+            emit_query(dialler, asked, &answers, move |line| {
                 hears
                     .lock()
                     .expect("no line was half said")
@@ -3177,6 +3208,33 @@ mod tests {
                     assert_eq!(replies(&world, query_timeout_ms, true), [put]);
                     assert!(replies(&World::seeded(seed), query_timeout_ms, false).is_empty());
                 }
+            });
+        }
+
+        /// A client that dials and asks as soon as a listener says where it listens is answered by
+        /// the queryable the listener declares. Turned red by the line said before the
+        /// declarations.
+        #[test]
+        fn who_asks_as_a_listener_says_where_it_listens_is_answered() {
+            each_seed(|seed| {
+                let world = World::seeded(seed);
+                let locator = World::locator(0);
+                let listener = opened(&world, Endpoints::Listen(&locator), 0x31);
+                let heard = RefCell::new(Vec::new());
+                let _queryable = declared_then_listening(
+                    &listener,
+                    || declare_queryable(&listener, answers_hi()),
+                    |locators| listening_lines(locators, &locator),
+                    |line| {
+                        assert!(line.starts_with("wz accept: listening on "), "{line}");
+                        let connect = [locator.clone()];
+                        let dialler = opened(&world, Endpoints::Connect(&connect), 0x32);
+                        heard.borrow_mut().push(asked_by(&world, &dialler, 0));
+                    },
+                )
+                .expect("declares");
+                let put = "wz-ap-demo: REPLY RECEIVED keyexpr='demo/test' body=Put payload=\"hi\"";
+                assert_eq!(heard.into_inner(), [[put]]);
             });
         }
 
