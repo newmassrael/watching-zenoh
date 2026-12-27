@@ -9378,6 +9378,91 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8227": {
+      "decision_summary": "A reading of what the session's links counted waits for a face another thread sends on, with nothing of the session held",
+      "changes_bullets": [
+        "The sum of the links' counts and the registry behind the admin space's metrics read each link by a try of its face's send place, under the session's lock. The faces of a session's router take that place with nothing of the session held, so a build with debug assertions stopped on the try, and one without left the link out of the sum and answered the registry with the counts of the reading before.",
+        "Both read the links through one walk that waits for each place with nothing of the session held, the walk an order to close a session already makes. The registry names the transport each place holds before the wait and takes a count in only while the place still holds that one, so what a lost link counted is never credited to the next.",
+        "The tests of the registry by the faces' places have a leg of their own."
+      ],
+      "verification_bullets": [
+        "A search of the thread schedules (every schedule of one preemption, then a drawn sample) runs each reading beside a thread that takes the session's lock under a face's place: both readings end, and equal the reading made with no other thread. The same two threads with the wait made under the session's lock are found to deadlock.",
+        "13 tests pass in the form with the router, the counters, the admin space and the model checker, and the test of a session's counts in its own.",
+        "Clippy passes on the crate in its default form, with every feature, and with the counters alone. The static gates and the landing preflight pass on the tip.",
+        "No shipped image builds the counters."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8228": {
+      "decision_summary": "A change told to a link is written where its caller holds it: a key asked whole changes that one change, and no second one is made under the send of a declaration.",
+      "changes_bullets": [
+        "crates/wz-session-control/src/change.rs: ask_whole writes the key whole in the change it is called on, in place of asking_whole, which gave a second change back",
+        "crates/wz-capi-coop/src/engine/replay.rs: Offer::change is laid in tell_made and walk_owed, the two bodies that hold a change",
+        "docs/size/steps/declare-chain-stack.md: the two chains that tell a declaration, what grew and what is left; deploy/size_register.toml names it",
+        "deploy/size-steps/register: S2K-11"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop tests:: with the full set of features at the tip fcc26d41350: 1,900 passed, 0 failed, 10 ignored",
+        "wz-capi-coop tests:: in the one-thread form with a send place for each face at the tip: 1,076 passed, 0 failed, 6 ignored",
+        "land_preflight rc 0 at the tip against main 5c176641b57",
+        "an_interest_asked_whole_names_no_declaration of wz-session-control, changed with the call it reads: 1 passed at the tip",
+        "none was turned red by a changed line; not run yet: clippy of wz-session-control and wz-capi-coop; not read: this step's images and frames"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The two chains that tell a declaration, 3,272 bytes of session 1 and 3,336 of session 2 in the one-thread default form at da6c62cf7f4, are the measuring lane's to read at this tip: 224 less each is expected, back under what they were. The declare call's chain is then about 65 over the reference; its next step is designed once what fills walk_owed, tell_made, Reach::send and write_declaration is read."
+      ]
+    },
+    "Round 8229": {
+      "decision_summary": "A received declaration runs only what its kind needs\n\nA declaration or a retraction received from a peer passed through bodies shared by every kind, which read places the record at hand had no use for: a peer's row was found and then unlinked by separate bodies, each row of a table was passed on the way to an id, the refusals and the watched arms lay among the lines every record runs, and the session's own rows and the key dictionary were read for a key that names neither.\n\nA row is now found and taken in one body, and an id is looked for by one step for each run of a table's rows. The arms no plain declaration runs lie apart. The session's rows are lent only for an id of its own, and a key's record has an entry of its own that binds the alias and learns whether the peer answers Interests, and reads nothing of watches, filters or snapshots.",
+      "changes_bullets": [
+        "RowPool takes a peer's row out in the body that finds it, notes a run at the first row of each, and reads a table's first row once for a bind",
+        "The refusals, the watched arms and the group's arms of a received Declare are laid apart from the lines a plain one runs",
+        "MappingSpaces of a Declare lend the session's rows for an id of its own alone, and the shared dictionary for any key",
+        "SlotObserverOf::dispatch_key_declare and ControlParts::dispatch_key_declare take a key's record; dispatch_declare_record takes one no more",
+        "A test leg builds the declaration's codec beside the shared key ids"
+      ],
+      "verification_bullets": [
+        "On 400fc1c579b, with main c9f8848a74f merged: cargo test -p wz-capi-coop --lib --all-features by the names of the declaration, liveliness, watch, let_go, direct_receive, in_place and push_runs scenes, 817 passed",
+        "cargo test -p wz-session-core --lib --all-features by slot_observer, row_pool, wireexpr_resolve, alias_absorb, remote and liveliness, 366 passed; with tx-lend-only alone, 186 passed; the new leg of the shared key ids, 2 passed",
+        "cargo clippy -p wz-capi-coop --all-targets in the default form and with all features, 18 static gates and the landing preflight, exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The instructions and lines of the steps DRX-54, 51, 55, 56, 57, 58 and 59 are estimates until the tip is measured; DRX-57 alone takes nothing away in a build with shared key ids",
+        "DRX-54, 51 and 55 together add 160 bytes of flash to the nostd image and 304 to the pdef one, no RAM (measured on b3546bcb519); the other images and the later steps are not measured"
+      ]
+    },
+    "Round 8230": {
+      "decision_summary": "A send is answered by one body and written by one\n\nA send judged its message, wrote it, handed the batch to the link and answered it in one frame, which\nstood under the stream's write. It is two bodies now. The one that answers holds the gate, the link's\nchoice, the batch's hand-over and the answer; the one that writes holds the conduit's lock, the room\nand the frame, and in a session whose senders hold it across a send it is gone before the batch leaves.\nWhat a send does is unchanged.",
+      "changes_bullets": [
+        "dispatch_network_message_in answers a send in every form; push_message writes its message",
+        "SessionRuntime::SENDS_UNDER_ONE_HOLD says one hold covers a send, and TxRoute::send_filled hands over the batch a write filled",
+        "SessionRuntime::LINKS_HEAR_STAGED says a link has a writer to tell of a frame left open; a cooperative link has none",
+        "What a stream link, a program's link and a hand-over seldom answer is out of line"
+      ],
+      "verification_bullets": [
+        "Exit 0 on the step merged onto main fdf4ea7724d: 212 tests of the session core's send, 690 of the one-thread engine, 1113 of the engine with several threads, 28 of the engine's joined links",
+        "The 18 static gates and the landing preflight on the tip, exit 0",
+        "The stream link's tests, clippy, the sizes of the four images and the frames of a send are not judged yet"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The sizes of the four images and the frames under a send are to be written in row TL-2",
+        "The seldom branches of the four bodies a gathered put runs per message are a step of their own"
+      ]
     }
   },
   "inventory_entries": {
