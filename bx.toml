@@ -437,31 +437,32 @@ needed_by       = [".githooks/commit-msg", ".githooks/pre-push"]
 # (`scripts/lib/api_trace_check.py`): its selftest judges every recorded trace with TLC and gives no
 # verdict without it (exit 2), and Layer C0det runs that selftest twice on whatever machine takes the
 # lane (`python_selftest_determinism`), where a machine without them read NOT-MEASURED (2026-12-09,
-# a build machine of the fleet). Both are SCE's tools, declared as SCE's own
-# `[platform.linux.tools.jdk]` and `[platform.linux.tools.tlc]` declare them, at the same places, so
+# a build machine of the fleet). Both are SCE's tools, at the places SCE's own
+# `[platform.linux.tools.jdk]` and `[platform.linux.tools.tlc]` keep them, so
 # a machine holds one of each for both repositories: the pins and the installer are the files of the
-# SCE revision this tree pins, which bx reads through the gitlink. TLC is built from the source of
+# SCE revision this tree pins, which bx reads through the gitlink. The installer's inputs are named with
+# the procedure of each tool it runs (`tools/formal/install/<tool>.sh`). TLC is built from the source of
 # the commit its pin names, on that JDK, and `bin/tla2tools` answers `--version` while the jar is
 # the one that build recorded; `formal_tools.py` finds both for the checker.
 # `needed_by` names the runs that judge the traces: the checker, the lane, and the hold of the
 # lane's gate by its test name, never the gate's name alone, which its unit tests carry too.
 [platform.linux.tools.jdk]
-version_file    = "vendor/sce/sce-build/src/formal/toolchain.json"
+version_file    = "vendor/sce/tools/formal/toolchain.json"
 version_pattern = '^  "java": \{"version": "([0-9.+]+)"'
 path            = "~/.local/jdk/{version}/bin/java"
 prefix_link     = "~/.local/jdk/{version}"
-install         = "bash vendor/sce/sce-build/src/formal/install_tool.sh java {prefix} {scratch}"
-install_inputs  = ["vendor/sce/sce-build/src/formal/install_tool.sh", "vendor/sce/sce-build/src/formal/toolchain.json"]
+install         = "bash vendor/sce/tools/formal/install_tool.sh java {prefix} {scratch}"
+install_inputs  = ["vendor/sce/tools/formal/install_tool.sh", "vendor/sce/tools/formal/toolchain.json", "vendor/sce/tools/formal/install/java.sh"]
 needed_by       = ["api_trace_check.py", "--layer C0det", "reads_only_what_it_declares::python_selftest_determinism"]
 
 [platform.linux.tools.tlc]
-version_file    = "vendor/sce/sce-build/src/formal/toolchain.json"
+version_file    = "vendor/sce/tools/formal/toolchain.json"
 version_pattern = '^  "tlc": \{"version": "([0-9a-f]{40})"'
 path            = "~/.local/tlc/{version}/bin/tla2tools"
 check           = "tla2tools {version}"
 prefix_link     = "~/.local/tlc/{version}"
-install         = "bash vendor/sce/sce-build/src/formal/install_tool.sh tlc {prefix} {scratch}"
-install_inputs  = ["vendor/sce/sce-build/src/formal/install_tool.sh", "vendor/sce/sce-build/src/formal/toolchain.json"]
+install         = "bash vendor/sce/tools/formal/install_tool.sh tlc {prefix} {scratch}"
+install_inputs  = ["vendor/sce/tools/formal/install_tool.sh", "vendor/sce/tools/formal/toolchain.json", "vendor/sce/tools/formal/install/tlc.sh", "vendor/sce/tools/formal/install/source_of_commit.sh"]
 packages        = ["git"]
 needed_by       = ["api_trace_check.py", "--layer C0det", "reads_only_what_it_declares::python_selftest_determinism"]
 
@@ -474,13 +475,13 @@ needed_by       = ["api_trace_check.py", "--layer C0det", "reads_only_what_it_de
 # is whatever one machine was given by hand and no pin names. `needed_by` is that runner, or the
 # entry's own `bin/tlaps` run by its path.
 [platform.linux.tools.tlaps]
-version_file    = "vendor/sce/sce-build/src/formal/toolchain.json"
+version_file    = "vendor/sce/tools/formal/toolchain.json"
 version_pattern = '^  "tlaps": \{"version": "([0-9a-z.+-]+)"'
 path            = "~/.local/tlaps/{version}/bin/tlaps"
 check           = "tlaps {version}"
 prefix_link     = "~/.local/tlaps/{version}"
-install         = "bash vendor/sce/sce-build/src/formal/install_tool.sh tlaps {prefix} {scratch}"
-install_inputs  = ["vendor/sce/sce-build/src/formal/install_tool.sh", "vendor/sce/sce-build/src/formal/toolchain.json", "vendor/sce/sce-build/src/formal/tlapm-switch.export"]
+install         = "bash vendor/sce/tools/formal/install_tool.sh tlaps {prefix} {scratch}"
+install_inputs  = ["vendor/sce/tools/formal/install_tool.sh", "vendor/sce/tools/formal/toolchain.json", "vendor/sce/tools/formal/install/tlaps.sh", "vendor/sce/tools/formal/install/tlc.sh", "vendor/sce/tools/formal/install/source_of_commit.sh", "vendor/sce/tools/formal/install/tlapm-switch.export"]
 packages        = ["git", "make", "g++", "patch", "unzip", "pkg-config", "zlib1g-dev", "rsync", "gawk", "time"]
 needed_by       = ["tlaps_proofs.py", "bin/tlaps"]
 
@@ -1479,8 +1480,7 @@ memory = { floor_mb = 4096, want_mb = 4096 }
 # both again.
 #
 # `cache = true`: the run is kept under its inputs, so a candidate whose inputs a branch already ran
-# it on takes that result, and `scripts/lib/land_preflight.py` asks whether one is kept to say,
-# before a landing, that the generator takes the item's documents. bx runs it in a copy that holds
+# it on takes that result. bx runs it in a copy that holds
 # the inputs alone and refuses a read they miss (`bx --action regen-codegen --learn` names it), so
 # the list is what the run reads and no more: the SCXML sources and the pinned SCE, what each laid
 # program is named by (the sources it is compiled from, scripts/build-xtask.sh), the node

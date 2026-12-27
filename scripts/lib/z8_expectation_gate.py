@@ -37,9 +37,12 @@ declares the scenario and its verdict:
 
     name <TAB> roles <TAB> observe <TAB> status <TAB> lane <TAB> reason
 
-`roles` are started in order, separated by ` ; `: `NAME:stand=PROGRAM ARGS` starts a program that
-stays up until the scenario ends (it is given a moment to come up before the next one starts), and
-`NAME:run:SECONDS=PROGRAM ARGS` starts one and waits for it to end, stopping it after SECONDS.
+`roles` are steps taken in order, separated by ` ; `: `NAME:stand=PROGRAM ARGS` starts a program that
+stays up until the scenario ends or its `NAME:stop`, `NAME:run=PROGRAM ARGS` starts one and waits for
+it to end by itself, `NAME:says=TEXT` waits until a line of the role's output contains TEXT, and
+`NAME:stop` interrupts a standing role and waits for its end. No step waits for a time: a program that
+listens says it stands before a `run` may dial it, so a row that starts a `run` with no `says` since
+its last listener started is refused. The scenario ends once `observe` is shown.
 `observe` is what the scenario must show, separated by ` ; `: `ROLE =N TEXT` (exactly N lines of
 the role's output contain TEXT), `ROLE >=N TEXT` (at least N do) and `ROLE exit N` (the role ended
 by itself with status N). `{ep}` in an argument or a text is the scenario's endpoint
@@ -150,10 +153,11 @@ def report_subjects(text: str) -> list[str]:
 
 
 def failed_tests(text: str) -> dict[str, str]:
-    """`name -> the tests a report says failed` of each row that names them (`[a, b]` after its counts)."""
+    """`name -> the tests a report says failed` of each row that names them (`[a, b]` after its counts),
+    and what they said as they failed where the row says it, after the names."""
     rows = (line.split("\t") for line in text.splitlines() if not line.startswith("#"))
-    said = ((cells[0], re.search(r"\bignored=\d+ \[([^\]]+)\]", cells[2])) for cells in rows if len(cells) > 2)
-    return {name: found.group(1) for name, found in said if found}
+    said = ((cells[0], re.search(r"\bignored=\d+ \[([^\]]+)\]\s*(.*)", cells[2])) for cells in rows if len(cells) > 2)
+    return {name: "; said: ".join(filter(None, found.groups())) for name, found in said if found}
 
 
 def subject_findings(text: str) -> list[str]:
@@ -206,13 +210,20 @@ def grade(
 
 
 class Role(NamedTuple):
-    """One program of a scenario: `stand` stays up to the end, `run` is waited for `seconds`."""
+    """One program of a scenario: `stand` stays up to the end or its stop, `run` is waited for."""
 
     name: str
     mode: str
-    seconds: float
     program: str
     args: tuple[str, ...]
+
+
+class Step(NamedTuple):
+    """One step of a scenario: the `start` of a role, the wait until it `says` `text`, or its `stop`."""
+
+    role: str
+    act: str
+    text: str = ""
 
 
 class Observation(NamedTuple):
@@ -226,13 +237,17 @@ class Observation(NamedTuple):
 
 class Scenario(NamedTuple):
     roles: tuple[Role, ...]
+    steps: tuple[Step, ...]
     observations: tuple[Observation, ...]
     status: str
     lane: bool
     reason: str
 
 
-ROLE = re.compile(r"^([a-z][a-z0-9_]*):(stand|run)(?::(\d+(?:\.\d+)?))?=(z_[a-z0-9_]+)(?:\s+(.*))?$")
+ROLE = re.compile(r"^([a-z][a-z0-9_]*):(stand|run)=(z_[a-z0-9_]+)(?:\s+(.*))?$")
+WAIT = re.compile(r"^([a-z][a-z0-9_]*):(?:says=(\S.*)|stop)$")
+#: The argument by which an example listens at an endpoint.
+LISTENS = "-l"
 OBSERVATION = re.compile(r"^([a-z][a-z0-9_]*)\s+(?:(>=|=)(\d+)\s+(\S.*)|exit\s+(-?\d+))$")
 
 
@@ -244,25 +259,47 @@ def check_placeholders(text: str, number: int) -> None:
             raise ValueError(f"line {number}: {word} is not one of the placeholders {PLACEHOLDERS}")
 
 
-def parse_roles(cell: str, number: int) -> tuple[Role, ...]:
+def parse_roles(cell: str, number: int) -> tuple[tuple[Role, ...], tuple[Step, ...]]:
+    """The roles of a row and the steps it takes with them, in order."""
     roles: list[Role] = []
+    steps: list[Step] = []
+    # The roles that stand, and the listener no line of any role was waited for since it started.
+    standing: set[str] = set()
+    unheard = ""
     for part in (p.strip() for p in cell.split(SEPARATOR)):
+        waited = WAIT.match(part)
+        if waited:
+            name, text = waited.groups()
+            if name not in standing:
+                raise ValueError(f"line {number}: the step {part!r} names a role that does not stand there")
+            if text is None:
+                standing.discard(name)
+                steps.append(Step(name, "stop"))
+                continue
+            check_placeholders(text, number)
+            steps.append(Step(name, "says", text))
+            unheard = ""
+            continue
         m = ROLE.match(part)
         if not m:
             raise ValueError(
-                f"line {number}: role {part!r} is neither `NAME:stand=PROGRAM ARGS` nor `NAME:run:SECONDS=PROGRAM ARGS`"
+                f"line {number}: step {part!r} is none of `NAME:stand=PROGRAM ARGS`, `NAME:run=PROGRAM ARGS`, "
+                "`NAME:says=TEXT`, `NAME:stop`"
             )
-        name, mode, seconds, program, rest = m.groups()
-        if mode == "run" and seconds is None:
-            raise ValueError(f"line {number}: the run role {name} does not say how many seconds it may run")
-        if mode == "stand" and seconds is not None:
-            raise ValueError(f"line {number}: the stand role {name} runs to the end of the scenario and takes no seconds")
+        name, mode, program, rest = m.groups()
         if any(role.name == name for role in roles):
             raise ValueError(f"line {number}: the role {name} is declared twice")
         args = tuple(shlex.split(rest or ""))
         check_placeholders(" ".join(args), number)
-        roles.append(Role(name, mode, float(seconds) if seconds else 0.0, program, args))
-    return tuple(roles)
+        if mode == "run" and unheard:
+            raise ValueError(f"line {number}: the run role {name} starts before a `says` step tells that {unheard} listens")
+        if mode == "stand":
+            standing.add(name)
+            if LISTENS in args:
+                unheard = name
+        roles.append(Role(name, mode, program, args))
+        steps.append(Step(name, "start"))
+    return tuple(roles), tuple(steps)
 
 
 def parse_observations(cell: str, roles: tuple[Role, ...], number: int) -> tuple[Observation, ...]:
@@ -305,8 +342,9 @@ def parse_examples_table(text: str) -> dict[str, Scenario]:
             raise ValueError(f"line {number}: lane {lane!r} is not yes or no")
         if name in rows:
             raise ValueError(f"line {number}: {name} is declared twice")
-        roles = parse_roles(roles_cell, number)
-        rows[name] = Scenario(roles, parse_observations(observe_cell, roles, number), status, lane == "yes", reason)
+        roles, steps = parse_roles(roles_cell, number)
+        observations = parse_observations(observe_cell, roles, number)
+        rows[name] = Scenario(roles, steps, observations, status, lane == "yes", reason)
     return rows
 
 
@@ -381,7 +419,8 @@ def judge(text: str, expected: dict[str, tuple[str, int, str]]) -> tuple[list[st
     # grades that part, and a file it does not run is neither passed nor failed.
     scope = {name: row for name, row in expected.items() if name in measured}
     failures, notes = grade(scope, measured)
-    # A count below its row does not say which test went, and the run's log stays on its machine.
+    # A count below its row does not say which test went, nor at which line, and the run's log stays on
+    # its machine.
     failed = failed_tests(text)
     names = [failure.split(":")[0] for failure in failures]
     failures = [f"{failure}; failed: {failed[name]}" if name in failed else failure for name, failure in zip(names, failures)]
@@ -508,31 +547,39 @@ def selftest_subject() -> None:
     assert len(failures) == 1 and "measured upstream" in failures[0] and (notes, scope) == ([], 0), (
         failures, notes, scope)
     assert judge("# measured: family\n", expected) == (["the report grades no file"], [], 0)
-    # Red if a file below its row does not say which of its tests failed, or one within it is told of.
+    # Red if a file below its row does not say which of its tests failed and at which line, or one
+    # within it is told of.
     failures, _, _ = judge("# measured: family\nacl\tfail\tran=3 passed=2 ignored=0 [m::c] 1x boom\n"
-                           "qos\tfail\tran=2 passed=0 ignored=0 [m::a, m::b] 2x [x] boom\n", expected)
-    assert failures == ["qos: expected pass, measured fail (0 passed); failed: m::a, m::b"], failures
+                           "qos\tfail\tran=2 passed=0 ignored=0 [m::a, m::b] 2x tests/q.rs:5:9 [x] boom\n", expected)
+    assert failures == ["qos: expected pass, measured fail (0 passed); failed: m::a, m::b; "
+                        "said: 2x tests/q.rs:5:9 [x] boom"], failures
+    failures, _, _ = judge("# measured: family\nqos\tfail\tran=2 passed=1 ignored=0 [m::a] \n", expected)
+    assert failures == ["qos: expected pass, measured fail (1 passed); failed: m::a"], failures
 
 
 def selftest_examples() -> None:
     text = (
         "# scenarios\n"
-        "put_sub\tsub:stand=z_sub -l {ep} --no-multicast-scouting ; put:run:10=z_put -e {ep}\t"
+        "put_sub\tsub:stand=z_sub -l {ep} --no-multicast-scouting ; sub:says=Press ; put:run=z_put -e {ep}\t"
         "sub =1 >> [Subscriber] Received PUT ('demo/example/zenoh-rs-put': 'Put from Rust!') ; put exit 0\t"
         "same\tyes\tmeasured\n"
-        "pub_sub\tsub:stand=z_sub -l {ep} ; pub:run:6=z_pub -e {ep} -p 'a b;c'\t"
+        "pub_sub\tsub:stand=z_sub -l {ep} ; pub:stand=z_pub -e {ep} -p 'a b;c' ; pub:says=at {port} ; pub:stop\t"
         "sub >=3 Received PUT ('demo/example/zenoh-rs-pub': '[\tdiffers\tno\tthe count\n"
-        "scout\tsub:stand=z_sub -l {ep} ; scout:run:5=z_scout\tscout >=1 locators: [tcp/127.0.0.1:{port}]\t"
+        "scout\tsub:stand=z_sub -l {ep} ; sub:says=Press ; scout:run=z_scout\tscout >=1 locators: [tcp/127.0.0.1:{port}]\t"
         "unmeasured\tno\tnot measured\n"
-        "forward\tf:stand=z_forward -l {ep} ; put:run:10=z_put -e {ep}\tf exit 0\tno-compile\tyes\tthe task crate\n"
+        "forward\tf:stand=z_forward -l {ep} ; f:says=Forwarding ; put:run=z_put -e {ep}\tf exit 0\tno-compile\tyes\tthe task crate\n"
     )
     rows = parse_examples_table(text)
     assert list(rows) == ["put_sub", "pub_sub", "scout", "forward"], rows
     put_sub = rows["put_sub"]
     assert put_sub.roles == (
-        Role("sub", "stand", 0.0, "z_sub", ("-l", "{ep}", "--no-multicast-scouting")),
-        Role("put", "run", 10.0, "z_put", ("-e", "{ep}")),
+        Role("sub", "stand", "z_sub", ("-l", "{ep}", "--no-multicast-scouting")),
+        Role("put", "run", "z_put", ("-e", "{ep}")),
     ), put_sub.roles
+    assert put_sub.steps == (Step("sub", "start"), Step("sub", "says", "Press"), Step("put", "start")), put_sub.steps
+    assert rows["pub_sub"].steps == (
+        Step("sub", "start"), Step("pub", "start"), Step("pub", "says", "at {port}"), Step("pub", "stop"),
+    ), rows["pub_sub"].steps
     assert put_sub.observations == (
         Observation("sub", "=", 1, ">> [Subscriber] Received PUT ('demo/example/zenoh-rs-put': 'Put from Rust!')"),
         Observation("put", "exit", 0, ""),
@@ -547,10 +594,17 @@ def selftest_examples() -> None:
         "A\tsub:stand=z_sub\tsub exit 0\tsame\tyes\tx\n",
         "a\tsub:stand=z_sub\tsub exit 0\tmaybe\tyes\tx\n",
         "a\tsub:stand=z_sub\tsub exit 0\tsame\tsometimes\tx\n",
-        "a\tsub:run=z_sub\tsub exit 0\tsame\tyes\tx\n",
-        "a\tsub:stand:3=z_sub\tsub exit 0\tsame\tyes\tx\n",
+        "a\tsub:run:3=z_sub\tsub exit 0\tsame\tyes\tx\n",
+        # A program dialled before the one that listens has said it does.
+        "a\tsub:stand=z_sub -l {ep} ; put:run=z_put -e {ep}\tsub exit 0\tsame\tyes\tx\n",
+        # A step of a role that does not stand: not started, waited for already, and stopped already.
+        "a\tsub:says=Press ; sub:stand=z_sub\tsub exit 0\tsame\tyes\tx\n",
+        "a\tput:run=z_put ; put:stop\tput exit 0\tsame\tyes\tx\n",
+        "a\tsub:stand=z_sub ; sub:stop ; sub:says=Press\tsub exit 0\tsame\tyes\tx\n",
+        "a\tsub:stand=z_sub ; sub:says=\tsub exit 0\tsame\tyes\tx\n",
+        "a\tsub:stand=z_sub ; sub:says=at {where}\tsub exit 0\tsame\tyes\tx\n",
         "a\tsub:stand=sub\tsub exit 0\tsame\tyes\tx\n",
-        "a\tsub:stand=z_sub ; sub:run:1=z_put\tsub exit 0\tsame\tyes\tx\n",
+        "a\tsub:stand=z_sub ; sub:run=z_put\tsub exit 0\tsame\tyes\tx\n",
         "a\tsub:stand=z_sub -l {prot}\tsub exit 0\tsame\tyes\tx\n",
         "a\tsub:stand=z_sub\tpub exit 0\tsame\tyes\tx\n",
         "a\tsub:stand=z_sub\tsub ~1 text\tsame\tyes\tx\n",
@@ -564,7 +618,7 @@ def selftest_examples() -> None:
             continue
         raise AssertionError(f"accepted {bad!r}")
     # A brace that holds no single word is text a program prints, not a placeholder.
-    parse_examples_table("a\ts:run:5=z_scout\ts >=1 Hello { zid: x }\tunmeasured\tno\tx\n")
+    parse_examples_table("a\ts:run=z_scout\ts >=1 Hello { zid: x }\tunmeasured\tno\tx\n")
     expected = {name: row.status for name, row in rows.items()}
     report = parse_examples_report(
         "# arms: stock wz\nput_sub\tsame\tsub =1: stock 1, wz 1\npub_sub\tdiffers\tsub >=3: stock 5, wz 0\n"

@@ -21,7 +21,7 @@ use core::num::NonZeroUsize;
 use crate::driver_loop::{EventSink, IterationEvent};
 use crate::due_word::{DueLend, DueWord, DUE_READ_ANEW};
 use crate::dues::next_due;
-use crate::face_read::{FaceRead, FaceRx, ReadInput};
+use crate::face_read::{FaceRead, FaceRx, ReadInput, TakeEnd};
 use crate::group_hold::{Held, Hold};
 use crate::handshake_encode::encode_multicast_close_into_slice;
 use crate::link::LostCause;
@@ -682,7 +682,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     }
 
     /// Whether the step's walk goes on past the datagram it read last ([`StepReads`]'s
-    /// `FaceRx::holds_input`): as [`Self::holds_input`] for reads of what the socket holds,
+    /// `FaceRx::take` and `FaceRx::over`): as [`Self::holds_input`] for reads of what the socket holds,
     /// and, for a run that waits, past the bound of the reads after a wait, to its next wait.
     pub fn holds_whole_unit(&self) -> bool {
         let walk = &self.walk;
@@ -1256,11 +1256,11 @@ where
     G: TableGrowth,
     W2: MemberRow,
 {
-    /// Take the next datagram into `sink`: whether one was read.
+    /// Read the next datagram into `sink`: whether one was read.
     // Out of line: the walk's loop is unrolled around it, and each copy carried the socket's
     // receive.
     #[inline(never)]
-    fn take<F: EventSink>(&mut self, sink: &mut F) -> bool {
+    fn read<F: EventSink>(&mut self, sink: &mut F) -> bool {
         self.step
             .read_one(self.params, self.parts, sink, self.stats)
             != ReadOne::Empty
@@ -1272,7 +1272,7 @@ where
         loop {
             match self.step.walk.run {
                 StepRun::Held | StepRun::Reads => {
-                    if self.holds_input() && sink.takes_another() && self.take(sink) {
+                    if self.step.holds_whole_unit() && sink.takes_another() && self.read(sink) {
                         return true;
                     }
                     let walk = &mut self.step.walk;
@@ -1345,9 +1345,13 @@ where
         }
     }
 
-    // A datagram a take, bounded by the step's own reads (`Self::holds_input`).
-    fn take_held<F: EventSink>(&mut self, _now_ms: u64, _most: usize, sink: &mut F) -> usize {
-        usize::from(self.take_run(sink))
+    // A datagram a take, bounded by the step's own reads.
+    fn take<F: EventSink>(&mut self, _now_ms: u64, on: bool, sink: &mut F) -> TakeEnd {
+        if (!on || sink.reads_on()) && self.take_run(sink) {
+            TakeEnd::Unit
+        } else {
+            TakeEnd::Nothing
+        }
     }
 
     // The members are judged once a step, where its time came, and nothing is served between two
@@ -1364,7 +1368,7 @@ where
         false
     }
 
-    fn holds_input(&self) -> bool {
+    fn over(&mut self) -> bool {
         self.step.holds_whole_unit()
     }
 

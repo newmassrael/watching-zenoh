@@ -129,7 +129,7 @@ line is the run's head, handed as the run begins:
 {"clock_at_us":"4116","schema":"sce-test-log.v1","suite":"zenoh_conformance","test_case":"tp_open_2","upper_tester":"127.0.0.1:44209"}
 ```
 
-The others are handed once the run has ended, in their order. `at` is in microseconds of the run, and
+The others are handed as the run writes them, in their order. `at` is in microseconds of the run, and
 every integer is written as text:
 
 ```text
@@ -143,14 +143,11 @@ of the link held the message, as the tap counts them. No line says that the impl
 link whose configuration has no adapter control port, nor how it did: the tap is told
 (`crates/wz-conformance-lt/src/tap.rs` @ `fn ended(`).
 
-The lines after the first wait for the end because the pinned runtime gives its records with the
-result of a run (`crates/wz-conformance-run/src/execute.rs` @ `let result = TestCaseRun::new(`). A
-runtime that hands each record as it is written is given our sink there, and `lines`
-(`crates/wz-conformance-run/src/log.rs` @ `pub(crate) fn lines(`) becomes what the sink calls for one
-record, its counts kept between calls. One thing it must hold to: the runtime writes a
-`message-sent` before it gives the message to the adapter
-(`vendor/sce/backends/rust/runtime/src/test/run.rs` @ `self.trace(TestLogEvent::MessageSent {`), so the
-line waits for the adapter's `send` to return, or it has no `octets`.
+The function is called on the thread that called `run`, which holds until the run has ended, and it
+may cancel the run. The line of a message the test case sends is handed once the send has returned,
+which is when its `octets` are known. The log of a run that is stopped, because it was cancelled or its test
+system failed, ends there. What failed may be known only once the test case has ended, as of a record
+that is not the run's, so a verdict in the log is the run's only where the outcome is `Judged`.
 
 The **record** is what crossed the lower tester's ports, one line of canonical JSON of the schema
 `sce-test-trace.v1` (`Record::text`, `Record::parse`):

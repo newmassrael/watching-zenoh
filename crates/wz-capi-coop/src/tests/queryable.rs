@@ -110,6 +110,90 @@ fn a_query_is_answered_and_its_final_follows_the_reply() {
     });
 }
 
+/// A queryable declared while the session has no link is told to each peer that joins it, once and
+/// under its one id, with nothing asked: a peer that joins declares nothing and sends no Interest,
+/// and the world's clock stands still from the declaration to the answer, so no wait stands in for
+/// the telling. The second peer joins once the first is gone, and is told again what the first was;
+/// what it was told of answers it. Turned red by a link that comes up and is told only what is
+/// declared after it, or only what its peer asks for (`tell_owing` in `crate::engine::replay`).
+#[cfg(feature = "listen")]
+#[test]
+fn a_queryable_declared_before_its_peers_join_is_told_to_each_as_it_joins() {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::WhatAmI;
+
+    use super::client_config;
+    use super::sim::SESSION_HOST;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let at = SocketAddr::new(SESSION_HOST, 7447);
+        let listener = sim.open_ip(
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa1),
+                    ..config
+                })
+                .listen(vec![format!("tcp/{at}")]),
+        );
+        declare(&listener, "demo/q/**", |engine, query, row| {
+            reply_own(engine, query, row, b"one").expect("a reply on the query's own key");
+        });
+        let listener = sim.hand(listener);
+        sim.turns_to_rest();
+        let declared_at = sim.clock().now_us();
+        let join = |host: u8, zid: u8| {
+            let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, host));
+            let peer = sim.tcp_stand_in_dialling(host, at, zid, WhatAmI::Peer);
+            sim.turns_until("the peer to join", || listener.faces_up() == 1);
+            sim.turns_to_rest();
+            let told = peer.seen(|seen| seen.queryables.clone());
+            assert_eq!(told.len(), 1, "told once as it joins (seed {seed:#x})");
+            (peer, told)
+        };
+        let (first, told_first) = join(3, 0xc1);
+        first.send(Command::Close);
+        sim.turns_until("the first peer to go", || listener.faces_up() == 0);
+        let (second, told_second) = join(4, 0xc2);
+        assert_eq!(told_second, told_first, "one id for both (seed {seed:#x})");
+        second.send(Command::Query(7, "demo/q/a"));
+        sim.turns_until("the reply and the final", || {
+            second.seen(|seen| seen.answers.len()) >= 2
+        });
+        assert_eq!(second.seen(|seen| seen.answers.clone()), ["reply", "final"]);
+        assert_eq!(sim.clock().now_us(), declared_at, "no time was waited for");
+    });
+}
+
+/// A queryable answers every query of a peer that asks one after another, each its reply and then
+/// its Final, past as many as a row of the session's tables names apart. Turned red by a query
+/// ended unanswered, or answered twice, for one an earlier query's row served.
+#[test]
+fn a_queryable_answers_past_the_last_name_of_a_row() {
+    let sim = Sim::new(1);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    declare(&engine, "demo/q/**", move |engine, query, row| {
+        reply_own(engine, query, row, b"one").expect("a reply on the query's own key");
+    });
+    sim.steps_until(&engine, 0, "the router to see the queryable", || {
+        router.seen(|s| s.declares) >= 1
+    });
+    for at in 0..(u16::MAX as usize) + 4 {
+        router.send(Command::Query(7, "demo/q/a"));
+        sim.reads_until(&engine, "the reply and the final", || {
+            router.seen(|s| s.answers.len()) >= 2 * (at + 1)
+        });
+        assert_eq!(
+            router.seen(|s| s.answers[2 * at..].to_vec()),
+            vec!["reply", "final"],
+            "query {at}"
+        );
+    }
+}
+
 /// A queryable's callback that closes its session ends its query there: the close answers with no
 /// lock of the query's in its way, neither the next queryable the query reached nor its Final
 /// follows, and the reply made before the close is not doubled. The CONTROL is the same two
@@ -2661,6 +2745,122 @@ fn a_reply_past_the_replies_held_for_a_link_with_no_room_is_refused_and_counted(
             router.seen(|s| s.answers.clone()),
             heard,
             "every reply answered `Ok` reaches the router, the Final after them"
+        );
+    });
+}
+
+/// A reply whose link's place lends it no link, though the take it was decided in found the link up,
+/// is refused to its caller: nothing of it was sent or held. The CONTROL is the reply before it,
+/// which the link takes. Turned red by a reply answered `Ok` whatever became of its write
+/// (`Session::send_reply` past `AnswerReply::first`).
+#[cfg(feature = "queryable")]
+#[cfg(not(all(wz_send_lock, wz_in_place)))]
+#[test]
+fn a_reply_no_link_was_lent_to_is_refused_to_its_caller() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
+        let made: Arc<Mutex<Vec<Result<(), ReplyError>>>> = Arc::default();
+        let into = made.clone();
+        declare(&engine, "demo/unlent/**", move |engine, query, row| {
+            let sent = reply_own(engine, query, row, b"lent");
+            engine.let_go_of_the_parts_at(0);
+            let unlent = reply_own(engine, query, row, b"unlent");
+            into.lock().unwrap().extend([sent, unlent]);
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        router.send(Command::Query(5, "demo/unlent/a"));
+        sim.steps_until(&engine, 0, "the callback to run", || {
+            !made.lock().unwrap().is_empty()
+        });
+        assert_eq!(
+            *made.lock().unwrap(),
+            [Ok(()), Err(ReplyError::NoRoom)],
+            "CONTROL: the reply the link was lent to, and the one none was"
+        );
+    });
+}
+
+/// A reply its face's debt of declarations stands ahead of is written after that debt, by the walk
+/// that writes it (`Replays::tell_owed_faces`), and refused to its caller where that walk was lent no
+/// link. The CONTROL is the reply before it, kept for the link, and the debt that stands as both are
+/// made. Turned red as [`a_reply_no_link_was_lent_to_is_refused_to_its_caller`] is.
+#[cfg(all(feature = "push", wz_send_lock, wz_owes_answers))]
+#[test]
+fn a_reply_behind_what_its_face_is_owed_is_refused_where_no_link_was_lent_to_it() {
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::session_init_params::TxQueueConf;
+    /// Puts past what a link whose lanes hold one batch each takes of them.
+    const PUTS: usize = 16;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    tx_queue: TxQueueConf {
+                        expiry_keeps_session: true,
+                        batching: false,
+                        sizes: [1; wz_session_core::qos::Priority::NUM],
+                        ..config.tx_queue
+                    },
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
+        let made: Arc<Mutex<Vec<Result<(), ReplyError>>>> = Arc::default();
+        let into = made.clone();
+        // Filled and owed inside the callback, so no step of the session falls between the debt and
+        // the replies.
+        declare(&engine, "demo/behind/**", move |engine, query, row| {
+            let droppable = PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Drop);
+            for _ in 0..PUTS {
+                let _ = engine.publish_on_wire_all(
+                    "demo/fill",
+                    &WireKey::literal(),
+                    &[0x6b; 1024],
+                    &droppable,
+                );
+            }
+            engine
+                .declare_entity_on_wire(
+                    "demo/owed",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        wz_capi_port::SubscriberSink::shared(
+                            |_: &wz_session_core::sink::SampleRef<'_>| {},
+                        ),
+                    ),
+                )
+                .expect("a session with ids left declares");
+            let kept = reply_own(engine, query, row, b"kept");
+            assert!(engine.told_owes(0), "CONTROL: the face is owed");
+            engine.let_go_of_the_parts_at(0);
+            let unlent = reply_own(engine, query, row, b"unlent");
+            into.lock().unwrap().extend([kept, unlent]);
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        sim.withhold_room(STAND_IN_AT);
+        router.send(Command::Query(5, "demo/behind/a"));
+        sim.steps_until(&engine, 0, "the callback to run", || {
+            !made.lock().unwrap().is_empty()
+        });
+        assert_eq!(
+            *made.lock().unwrap(),
+            [Ok(()), Err(ReplyError::NoRoom)],
+            "CONTROL: the reply kept for the link, and the one no link was lent to"
         );
     });
 }

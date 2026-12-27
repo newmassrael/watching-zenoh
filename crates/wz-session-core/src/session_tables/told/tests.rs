@@ -119,26 +119,25 @@ fn sub_row(declared: &Declared<kind::Subscriber>) -> DeclaredRow {
     }
 }
 
+/// What `owed` tells `face`, the face at `at`, as an operation's telling reads it
+/// ([`SessionTables::say_owed`]).
+#[cfg(any(feature = "declare-subscriber", feature = "shared-key-ids"))]
+fn said_on(tables: &Tables, at: usize, owed: Owed, face: ToldFace) -> Option<Said<'_>> {
+    let mut said = None;
+    tables.say_owed(at, owed, face, Telling::AsMade, &mut said);
+    said
+}
+
 /// What a face is told, as these tests read it: the parts of the kinds the rows are told as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Said<'t> {
     Keyexpr(ExprId, &'t str),
-    #[cfg(any(
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token"
-    ))]
     Entity(DeclaredKind, EntityId, Option<&'t str>, bool),
     Ask(EntityId, &'t str),
     Interest(EntityId, &'t str),
     /// A write filter's ask of the groups alone, by the id and the key it names.
     Groups(EntityId, &'t str),
     KeyexprGone(ExprId),
-    #[cfg(any(
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token"
-    ))]
     EntityGone(DeclaredKind, EntityId),
     InterestEnds(EntityId),
 }
@@ -148,11 +147,6 @@ impl<'t> OwedAs<'t> for Said<'t> {
         Self::Keyexpr(id, key)
     }
 
-    #[cfg(any(
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token"
-    ))]
     fn entity(
         kind: DeclaredKind,
         id: EntityId,
@@ -183,11 +177,6 @@ impl<'t> OwedAs<'t> for Said<'t> {
         Self::KeyexprGone(id)
     }
 
-    #[cfg(any(
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token"
-    ))]
     fn entity_gone(
         kind: DeclaredKind,
         id: EntityId,
@@ -351,14 +340,12 @@ fn a_face_is_owed_the_standing_declarations_in_order_and_each_once() {
 #[cfg(feature = "shared-key-ids")]
 #[test]
 fn a_face_that_names_keys_by_the_shared_ids_is_told_none_of_them() {
-    use crate::session_tables::OwnIds;
     let ids = crate::shared_key_ids::KeyIds::new([(7, "demo/in")]).expect("valid");
     let mut tables = faces_up();
+    tables.hold_shared_key_ids(Some(ids));
     let [inside, apart, outside] = [("demo/in", false), ("demo/in", true), ("demo/out", false)]
         .map(|(key, apart)| {
-            let declared = tables
-                .declare_keyexpr_where(key, apart, OwnIds::beside(Some(&ids)))
-                .expect("a key");
+            let declared = tables.declare_keyexpr_where(key, apart).expect("a key");
             owe(&mut tables, DeclaredRow::of(declared.handle));
             declared
         });
@@ -371,10 +358,7 @@ fn a_face_that_names_keys_by_the_shared_ids_is_told_none_of_them() {
         assert!(!on.held_by_all() && by_ids.hears(on));
     }
     assert!(!tables.tells(row, by_ids) && !tables.owes_row(0, by_ids, row));
-    assert_eq!(
-        tables.told_as::<Said<'_>>(row, by_ids, Telling::AsMade),
-        None
-    );
+    assert_eq!(said_on(&tables, 0, Owed::Declared(row), by_ids), None);
     assert!(
         tables.tells(row, FACE) && tables.owes_row(1, FACE, row),
         "CONTROL"
@@ -444,7 +428,7 @@ fn an_entity_of_the_sessions_own_traffic_is_told_to_no_face() {
 /// one its link did not take is, it is owed to those faces alone, and once each took it nothing is
 /// left of it. The CONTROL is that the row owed nothing while it stood. Turned red by a going that
 /// marks its faces (`ToldState::went`), by a retraction told to a face never told the row
-/// (`SessionTables::owed_as`, `key_gone`), or by one marked that marks a declaration.
+/// (`SessionTables::say_owed`, `key_gone`), or by one marked that marks a declaration.
 #[cfg(feature = "declare-subscriber")]
 #[test]
 fn a_row_that_goes_is_its_undeclarations_to_tell() {
@@ -471,7 +455,7 @@ fn a_row_that_goes_is_its_undeclarations_to_tell() {
     let gone = retract(&mut tables, &sub);
     assert!(tables.owes_no_face(), "no face is marked");
     assert!(rows.iter().all(|row| tables.owes_retraction(*row)));
-    let said = |at| tables.owed_as::<Said<'_>>(at, gone, FACE, Telling::AsMade);
+    let said = |at| said_on(&tables, at, gone, FACE);
     assert!(said(0).is_some() && said(1).is_some());
     assert_eq!(said(2), None, "never told it");
     assert_eq!(tables.key_gone(0, rows[1]), Some(key.id));
@@ -1314,7 +1298,7 @@ fn what_a_face_is_told_is_read_off_the_rows() {
 /// is read off the row by the reader the walk of what a face is owed reads it by: for each row the
 /// walk hands, `declared_as` answers what the walk handed with it; an entity of the session's own
 /// traffic, which the walk passes over, and a row that went answer nothing. A face told a row as it
-/// is made (`told_as`) is told what the walk hands of it, and nothing of a row the walk passes
+/// is made (`say_owed`) is told what the walk hands of it, and nothing of a row the walk passes
 /// over, a filter that asks the groups alone among them. The CONTROL is the walk itself. Turned red
 /// by a row told in place that the walk passes over (`SessionTables::told_links`), by `declared_as` reading a row otherwise than `next_declared` reads it, or
 /// answering an entity told to no peer.
@@ -1396,7 +1380,7 @@ fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
         for row in rows.iter().copied().chain([sub_row(&own), quiet]) {
             let handed = walked.iter().find(|(walked, _)| *walked == row);
             assert_eq!(
-                tables.told_as::<Said<'_>>(row, FACE, Telling::AsMade),
+                said_on(&tables, 0, Owed::Declared(row), FACE),
                 handed.and_then(|(_, said)| *said),
                 "{row:?} told as it is made and by the walk"
             );

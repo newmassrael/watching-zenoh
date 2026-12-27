@@ -80,6 +80,17 @@ when = "The UT puts on a/b to drop and not express, of the priority 5 and then o
 then = "The first Push the LT reads has no QoS extension and the second has one (id 0x1) of the value 0x02, and the UT indicates the first sample on fence as of the priority 3 and the second as of the priority 5."
 
 [[purpose]]
+id = "TP-PUSH-6"
+asks = [
+    { of = "B-NET-2", words = ["a key suffix as <u8;z16> (UTF-8 text)"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
+with = "A session is established, the UT has declared a subscriber on b/**, the LT one on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = "The LT sends a Push on a key of b whose last chunk is three characters, of two, three and four bytes of UTF-8, and the UT then puts on the key of a with that chunk, with congestion control block."
+then = "The UT indicates a sample on the key of the first, and the LT reads a Push whose wire expression stands for the key of the second, of the same bytes."
+
+[[purpose]]
 id = "TP-ZENC-1"
 asks = [
     { of = "B-ZENC-1", words = ["An encoding is a variable-length integer whose bit 0 is the flag S and whose other bits are the encoding id, then, when S is set, a schema as <u8;z8>."] },
