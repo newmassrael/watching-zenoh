@@ -376,6 +376,9 @@ struct StreamEnd {
     /// Whether this end's own sending half was ended (`StreamSocket::shutdown`), which wakes a
     /// wait for its room as a host's stack does: the wait then finds the end, not room.
     shut: bool,
+    /// Whether its peer ended its sending half alone ([`Sim::end_sends_to`]): a read finds the
+    /// stream's end, and a write goes on to the peer, which reads still.
+    peer_shut: bool,
 }
 
 impl StreamEnd {
@@ -388,19 +391,25 @@ impl StreamEnd {
             ended: false,
             end_read: false,
             shut: false,
+            peer_shut: false,
         }
     }
 
     /// Whether something waits here for the end's reader: bytes, or the end of the stream no read
     /// has found yet.
     fn unread(&self) -> bool {
-        !self.inbox.is_empty() || (self.ended && !self.end_read)
+        !self.inbox.is_empty() || (self.sends_ended() && !self.end_read)
+    }
+
+    /// Whether a read past the bytes that wait finds the stream's end.
+    fn sends_ended(&self) -> bool {
+        self.ended || self.peer_shut
     }
 
     /// Whether a read finds something: bytes, or the end of the stream, as a host's poll finds a
     /// socket whose peer closed it readable.
     fn readable(&self) -> bool {
-        self.ended || !self.inbox.is_empty()
+        self.sends_ended() || !self.inbox.is_empty()
     }
 }
 
@@ -1165,8 +1174,8 @@ impl NetState {
         }
         let end = self.streams.get_mut(&id)?;
         if end.inbox.is_empty() {
-            end.end_read |= end.ended;
-            return end.ended.then_some(0);
+            end.end_read |= end.sends_ended();
+            return end.sends_ended().then_some(0);
         }
         let len = end.inbox.len().min(buf.len());
         for (into, byte) in buf.iter_mut().zip(end.inbox.drain(..len)) {
@@ -5325,6 +5334,18 @@ impl Sim {
         let mut net = self.net.state();
         if let Some(end) = net.streams.values_mut().find(|end| end.local == at) {
             end.inbox.extend(bytes);
+            net.moves += 1;
+        }
+    }
+
+    /// End what the peer of the stream end bound at `at` sends it, as a host whose process shut its
+    /// socket's sending half and reads on: the end reads what was sent before, then the stream's
+    /// end, and what it writes still reaches the peer.
+    #[cfg(all(feature = "listen", feature = "push"))]
+    pub(super) fn end_sends_to(&self, at: SocketAddr) {
+        let mut net = self.net.state();
+        if let Some(end) = net.streams.values_mut().find(|end| end.local == at) {
+            end.peer_shut = true;
             net.moves += 1;
         }
     }

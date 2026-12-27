@@ -28,6 +28,7 @@
 
 #[cfg(feature = "publish-statements")]
 use crate::admission_retry::AdmissionRetry;
+use crate::declare_refusal::StatementNotHonoured;
 #[cfg(feature = "publish-statements")]
 use crate::link_restriction::LinkRestriction;
 use crate::locality::Locality;
@@ -979,19 +980,19 @@ impl<'a> PublishOptions<'a> {
     /// that states none, as the defaults do. What an engine that honours none of them refuses a
     /// publish by, and what keeps a publish off the plain lane ([`Self::plain_put_params`]).
     #[cfg(feature = "publish-statements")]
-    pub fn statement(&self) -> Option<PublishStatement> {
+    pub fn statement(&self) -> Option<StatementNotHonoured> {
         if self.links.is_restricted() {
-            Some(PublishStatement::Links)
+            Some(StatementNotHonoured::Links)
         } else if self.admission_retry.is_some() {
-            Some(PublishStatement::AdmissionRetry)
+            Some(StatementNotHonoured::AdmissionRetry)
         } else if self.atomic_tx {
-            Some(PublishStatement::AtomicTx)
+            Some(StatementNotHonoured::AtomicTx)
         } else if self.target_peer.is_some() {
-            Some(PublishStatement::TargetPeer)
+            Some(StatementNotHonoured::TargetPeer)
         } else {
             #[cfg(feature = "publish-targets")]
             if self.target_nodes.is_some() {
-                return Some(PublishStatement::TargetNodes);
+                return Some(StatementNotHonoured::TargetNodes);
             }
             None
         }
@@ -1001,28 +1002,9 @@ impl<'a> PublishOptions<'a> {
     /// one, and what reads the answer is left with nothing to test.
     #[cfg(not(feature = "publish-statements"))]
     #[inline(always)]
-    pub fn statement(&self) -> Option<PublishStatement> {
+    pub fn statement(&self) -> Option<StatementNotHonoured> {
         None
     }
-}
-
-/// A statement a publish makes beside what it sends ([`PublishOptions::statement`]), each a
-/// policy of the session model, off by default, that only some engines carry out. A build without
-/// `publish-statements` has the names and no publish that makes one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PublishStatement {
-    /// A set of links (policy `entity-link-restriction`).
-    Links,
-    /// A retry for a publish that found no room (policy `publisher-admission-retry`).
-    AdmissionRetry,
-    /// The all-or-none form of a publish (policy `multi-route-atomic-tx`).
-    AtomicTx,
-    /// The one node a publish is addressed to ([`PublishOptions::target_peer()`]).
-    TargetPeer,
-    /// The nodes a publish is addressed to, all of them or none
-    /// ([`PublishOptions::target_nodes()`]).
-    #[cfg(feature = "publish-targets")]
-    TargetNodes,
 }
 
 /// Whether this build sends a plain Put from borrowed bytes, which is the one answer
@@ -2231,24 +2213,24 @@ mod plain_put_tests {
         assert_eq!(PublishOptions::del().statement(), None);
         assert_eq!(
             PublishOptions::put().with_links(one).statement(),
-            Some(PublishStatement::Links)
+            Some(StatementNotHonoured::Links)
         );
         assert_eq!(
             PublishOptions::put()
                 .with_admission_retry(retry)
                 .statement(),
-            Some(PublishStatement::AdmissionRetry)
+            Some(StatementNotHonoured::AdmissionRetry)
         );
         assert_eq!(
             PublishOptions::put().with_atomic_tx().statement(),
-            Some(PublishStatement::AtomicTx)
+            Some(StatementNotHonoured::AtomicTx)
         );
         assert_eq!(
             PublishOptions::put()
                 .with_atomic_tx()
                 .with_admission_retry(retry)
                 .statement(),
-            Some(PublishStatement::AdmissionRetry),
+            Some(StatementNotHonoured::AdmissionRetry),
             "a retry is named before the all-or-none form"
         );
         assert_eq!(
@@ -2257,7 +2239,7 @@ mod plain_put_tests {
                 .with_admission_retry(retry)
                 .with_links(one)
                 .statement(),
-            Some(PublishStatement::Links),
+            Some(StatementNotHonoured::Links),
             "a set of links is named first"
         );
     }
@@ -2338,7 +2320,10 @@ mod plain_put_tests {
         assert_eq!(PublishOptions::put().target_peer(), None);
         let addressed = PublishOptions::put().with_target_peer(node);
         assert_eq!(addressed.target_peer(), Some(&[0xc7, 0xd1][..]));
-        assert_eq!(addressed.statement(), Some(PublishStatement::TargetPeer));
+        assert_eq!(
+            addressed.statement(),
+            Some(StatementNotHonoured::TargetPeer)
+        );
         assert!(addressed.plain_put_params().is_none());
         assert_eq!(
             addressed.clone().target_peer,
@@ -2354,7 +2339,7 @@ mod plain_put_tests {
                 .with_target_peer(node)
                 .with_atomic_tx()
                 .statement(),
-            Some(PublishStatement::AtomicTx),
+            Some(StatementNotHonoured::AtomicTx),
             "a target is named after the all-or-none form"
         );
     }
@@ -2383,7 +2368,10 @@ mod plain_put_tests {
             Target::Nodes(nodes),
             "a set is read before a node of its own"
         );
-        assert_eq!(addressed.statement(), Some(PublishStatement::TargetNodes));
+        assert_eq!(
+            addressed.statement(),
+            Some(StatementNotHonoured::TargetNodes)
+        );
         assert!(addressed.plain_put_params().is_none());
         assert_eq!(
             addressed.clone().target_nodes(),
@@ -2400,7 +2388,7 @@ mod plain_put_tests {
                 .with_target_nodes(nodes)
                 .with_target_peer(node)
                 .statement(),
-            Some(PublishStatement::TargetPeer),
+            Some(StatementNotHonoured::TargetPeer),
             "a set is named after a target node"
         );
     }
@@ -2426,7 +2414,10 @@ mod plain_put_tests {
             .with_target_peer(node)
             .with_node_fallback(NodeFallback::Groups);
         assert_eq!(addressed.node_fallback(), NodeFallback::Groups);
-        assert_eq!(addressed.statement(), Some(PublishStatement::TargetPeer));
+        assert_eq!(
+            addressed.statement(),
+            Some(StatementNotHonoured::TargetPeer)
+        );
         assert_eq!(addressed.clone().node_fallback(), NodeFallback::Groups);
         let (kept, _, _) = addressed.lend_apart();
         assert_eq!(kept.node_fallback(), NodeFallback::Groups, "a kept copy");

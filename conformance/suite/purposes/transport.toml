@@ -167,6 +167,18 @@ when = "The LT sends an InitSyn, receives the InitAck, and sends an OpenSyn whos
 then = "The implementation sends no OpenAck, and no message of a session follows on the link: a Close at most."
 
 [[purpose]]
+id = "TP-OPEN-3"
+asks = [
+    { of = "B-BATCH-1", words = ["On a link ... little-endian."] },
+    { of = "B-DECL-3", words = ["the expression id as a variable-length integer ... a key scope and, when N is set, a key suffix"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "The UT has asked for a client session, and the LT has read the OpenSyn."
+when = "The LT writes, in one write, the OpenAck and a batch that declares the key expression a under the expression id 7. Once the UT has declared a subscriber on a/b, it sends a Push whose key scope is 7, M set, and whose suffix is /b, and one whose key is a/b written whole."
+then = "The first sample the UT indicates is that of the first Push."
+
+[[purpose]]
 id = "TP-EXT-1"
 asks = [
     { of = "B-EXT-3", words = ["A receiver that does not know an extension whose M bit is 0", "discards it, and goes on with the rest of the message."] },
@@ -468,6 +480,19 @@ primitives = ["SESSION-OPEN"]
 with = "The UT has opened a router session; lt1 has sent an Interest of mode current and future for the queryables and the tokens that match b/**, and has read the declaration of the queryable and of the liveliness token on b/x that lt2 declared after it. lt2 stated a lease of 10 seconds."
 when = "lt2 sends nothing more."
 then = "The implementation ends the link of lt2 with no Close from it, and lt1 reads the undeclaration of that queryable and of that token, each by the id it was declared under."
+
+[[purpose]]
+id = "TP-CLOSE-9"
+asks = [
+    { of = "B-CLOSE-5", words = ["A session whose last link has ended is closed."] },
+    { of = "B-ROUTE-3", words = ["A router declares to a face the", ", queryables and tokens", "of its other faces ... an Interest the face sent", "and B-INT-3"] },
+    { of = "B-INT-3", words = ["After an Interest of mode future, or current and future ... without an interest id"] },
+]
+configuration = "CF-ROUTER-TWO"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt2 has declared a queryable and a liveliness token on b/x, and lt1 has sent an Interest of mode current and future for the queryables and the tokens that match b/** and has read the declaration of both."
+when = "The link of lt2 ends from its side, with no Close on it."
+then = "lt1 reads the undeclaration of that queryable and of that token, each by the id it was declared under."
 
 [[purpose]]
 id = "TP-LEASE-1"

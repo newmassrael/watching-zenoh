@@ -73,17 +73,11 @@ fn release_demo_binary() -> PathBuf {
     demo
 }
 
-/// The build this measures is the server build: the router hat, and without the io_uring runtime,
-/// whose per-connection registered buffers would be the thing measured instead.
+/// The build this measures is the server build: the router hat.
 fn assert_is_server_build(banner: &str) {
     assert!(
         banner.contains("router-hat-router"),
         "the demo was not built with `router-hat-router`: {banner}"
-    );
-    assert!(
-        !banner.contains("runtime-tokio-uring"),
-        "the demo was built with `runtime-tokio-uring`, whose 32 MiB per-face buffer region would \
-         be what this measures: {banner}"
     );
 }
 

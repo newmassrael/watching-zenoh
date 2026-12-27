@@ -6,8 +6,8 @@
 //!
 //! A message on a link that does not keep message boundaries is read whole by its length
 //! ([`Framing`]) and handed on with the instant it arrived, and a message the run sends is
-//! written as one write, or as the two writes a `split-next-write` of the adapter control port
-//! asked for. A thread reads the link, so a message or the link's end is seen at the instant it
+//! written as one write, as the two writes a `split-next-write` of the adapter control port asked
+//! for, or in the one write of all those a `join-next-write` named. A thread reads the link, so a message or the link's end is seen at the instant it
 //! arrives and not when the run next asks. Every link of an adapter hands what it reads to one
 //! channel, each arrival tagged with the link's key, so the adapter waits on all of them at once.
 //! A link can be held ([`StreamLink::hold`]): its reader takes nothing more off the socket, so what
@@ -459,21 +459,7 @@ impl StreamLink {
         split: Option<Split>,
     ) -> Result<RangeInclusive<u64>, WriteRefused> {
         let first = self.written;
-        let framed = match self.framing {
-            Framing::Batch => Cow::Borrowed(message),
-            Framing::TmpFrame { max } => {
-                let length = u32::try_from(message.len())
-                    .ok()
-                    .filter(|length| *length <= max)
-                    .ok_or(WriteRefused::Overlong {
-                        octets: message.len(),
-                        max,
-                    })?;
-                let mut framed = length.to_be_bytes().to_vec();
-                framed.extend_from_slice(message);
-                Cow::Owned(framed)
-            }
-        };
+        let framed = self.framed(message)?;
         let Some(split) = split else {
             self.write_part(&framed)?;
             return Ok(first..=first);
@@ -495,6 +481,44 @@ impl StreamLink {
         }
         self.write_part(&framed[at..])?;
         Ok(first..=first + 1)
+    }
+
+    /// Write `messages`, in their order, as one write: the count of it, as [`Self::write`] gives it.
+    pub fn write_joined(
+        &mut self,
+        messages: &[Vec<u8>],
+    ) -> Result<RangeInclusive<u64>, WriteRefused> {
+        let first = self.written;
+        let mut joined = Vec::new();
+        for message in messages {
+            joined.extend_from_slice(&self.framed(message)?);
+        }
+        self.write_part(&joined)?;
+        Ok(first..=first)
+    }
+
+    /// The count the next write has, among those a tap of the link is told of.
+    pub(crate) fn next_write(&self) -> u64 {
+        self.written
+    }
+
+    /// `message` as the link carries it, its length before it where the framing is this side's.
+    fn framed<'m>(&self, message: &'m [u8]) -> Result<Cow<'m, [u8]>, WriteRefused> {
+        match self.framing {
+            Framing::Batch => Ok(Cow::Borrowed(message)),
+            Framing::TmpFrame { max } => {
+                let length = u32::try_from(message.len())
+                    .ok()
+                    .filter(|length| *length <= max)
+                    .ok_or(WriteRefused::Overlong {
+                        octets: message.len(),
+                        max,
+                    })?;
+                let mut framed = length.to_be_bytes().to_vec();
+                framed.extend_from_slice(message);
+                Ok(Cow::Owned(framed))
+            }
+        }
     }
 
     /// One write of `octets`, which the tap is told of once it is made. Of one that ends early the

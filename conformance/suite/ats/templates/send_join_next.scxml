@@ -4,14 +4,14 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  A message of the upper tester, whatever it holds.
+  The next batch sent on the link leaves in one write with the one after it.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
-       version="1.0" sce:kind="test-template" name="tmp_any"
-       sce:type="record:TmpUpper">
-  <sce:import kind="codec" src="../../tmp/tmp_upper.scxml" as="TmpUpper"/>
+       version="1.0" sce:kind="test-template" name="send_join_next"
+       sce:type="record:AcJoinNextWrite">
+  <sce:import kind="event-schema" src="../../ac/ac_join_next_write.scxml" as="AcJoinNextWrite"/>
   <sce:record-match>
-    <sce:any-value field="pdu"/>
+    <sce:specific field="more" value="1"/>
   </sce:record-match>
 </scxml>

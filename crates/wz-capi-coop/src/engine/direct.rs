@@ -421,10 +421,10 @@ pub(crate) trait RecordActions {
     ))]
     fn record_peer(&self) -> Option<wz_session_core::session_zid::SessionZid>;
 
-    /// Keep the key form of each query `event` carries by an id of the shared dictionary, so a
-    /// reply on its key mirrors it.
+    /// Keep the key form of the query `record` lends by an id of the shared dictionary, so a reply
+    /// on its key mirrors it.
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
-    fn keep_request_keys(&self, event: &IterationEvent<'_, '_>);
+    fn keep_request_key(&self, record: &InPlaceRecord<'_, '_>);
 
     /// The face's peer as the session's ingress rules read it, `None` for a face they do not
     /// govern.
@@ -497,8 +497,8 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
     }
 
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
-    fn keep_request_keys(&self, event: &IterationEvent<'_, '_>) {
-        self.note_requests(event);
+    fn keep_request_key(&self, record: &InPlaceRecord<'_, '_>) {
+        self.note_request(record);
     }
 
     #[cfg(feature = "interceptors")]
@@ -602,9 +602,9 @@ where
     }
 
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
-    fn keep_request_keys(&self, event: &IterationEvent<'_, '_>) {
+    fn keep_request_key(&self, record: &InPlaceRecord<'_, '_>) {
         if let FaceSink::Link(link) = self {
-            link.keep_request_keys(event);
+            link.keep_request_key(record);
         }
     }
 
@@ -902,16 +902,16 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
         entry(hand, face)
     }
 
-    /// Keep the key form of each query `event` carries by an id of the shared dictionary, so a
-    /// reply on its key mirrors it.
+    /// Keep the key form of the query `record` lends by an id of the shared dictionary, so a reply
+    /// on its key mirrors it.
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
-    pub(super) fn note_requests(&self, event: &IterationEvent<'_, '_>) {
-        self.answer.keep_request_keys(event);
+    pub(super) fn note_request(&self, record: &InPlaceRecord<'_, '_>) {
+        self.answer.keep_request_key(record);
     }
 
     /// A build without the shared key ids keeps no key form of a query.
     #[cfg(all(feature = "queryable", not(feature = "shared-key-ids")))]
-    pub(super) fn note_requests(&self, _event: &IterationEvent<'_, '_>) {}
+    pub(super) fn note_request(&self, _record: &InPlaceRecord<'_, '_>) {}
 }
 
 /// The walk of the query `rid` of a face of `generation` at place `at` owes its Final, of `qos`
@@ -1388,8 +1388,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// it holds one (a group's, and a link's in the one-lock form), handed to the dispatch rather
     /// than let go of and taken again, else a take of its own (`Session::live`). The step takes its
     /// hold again after it (`Self::take_again`). A closed session hands nothing.
-    // Out of line: every record's arm and every event's dispatch share one copy of both takes.
-    #[inline(never)]
+    // Out of line where there are two takes: every record's arm and every event's dispatch share one
+    // copy of both. A build of one thread has one, the session's own call.
+    #[cfg_attr(feature = "threads", inline(never))]
+    #[cfg_attr(not(feature = "threads"), inline(always))]
     fn take_session(&mut self) -> Option<LiveCore<'a, L, C, Abi>> {
         #[cfg(feature = "threads")]
         if let Some(held) = self.take_held() {
@@ -2028,8 +2030,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             RecordKind::Request => {
                 // A query by an id of the shared dictionary is kept before any queryable is handed
                 // it, so its replies mirror its key form, whether it is dispatched now or kept.
-                self.records
-                    .note_requests(&IterationEvent::InPlace(*record));
+                self.records.note_request(record);
                 #[cfg(wz_owes_answers)]
                 if let Some(held) = self.keep_request(held, record) {
                     self.request(held, record);
@@ -7425,10 +7426,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let read = <CoopForm as LockForm>::init_lock_at(NonNull::new_unchecked(
                 addr_of_mut!((*at).slot).cast::<RowSlot<L, C, Abi>>(),
             ));
-            // What a step or a send reads of the words ends in two lines.
-            const {
-                assert!(core::mem::offset_of!(DirectWords<L, C, Abi>, owes) <= 120);
-            }
+            const { Session::<L, C, Abi>::WORDS_HELD };
             FaceRead::write_at(
                 addr_of_mut!((*read.as_ptr()).0),
                 |rx| {
@@ -10845,6 +10843,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         *at = self.door();
         at.is_quiet()
     }
+
+    /// What a build of this engine must hold of its own layout, read as one constant. A check of a
+    /// crate (`cargo check`) evaluates no constant of a type and none written inline in a function: it
+    /// passes where one of them fails, and the build that makes the engine's code is the first to say
+    /// so. A free constant it does evaluate, so the crate that names the engine's types names this in
+    /// one, and an assertion of this engine over its own types is named here beside the use it guards.
+    pub const BUILD_HOLDS: () = {
+        let () = Self::WORDS_HELD;
+        let () = Self::CALL_HELD;
+        let _places = Self::PLACE_ROWS;
+        let _app = super::RegistryRegion::<super::FaceRec<C, L, Abi>, Abi>::APP_LAID_ROOM;
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let _step = Self::STEP_WORDS;
+        #[cfg(wz_face_spans)]
+        let _row = Self::FACE_ROW_BYTES;
+        #[cfg(all(feature = "host-pages", wz_face_spans))]
+        let () = Self::OPEN_ROWS_HELD;
+    };
+
+    /// What a step or a send reads of a face's words ends in two lines.
+    const WORDS_HELD: () = assert!(core::mem::offset_of!(DirectWords<L, C, Abi>, owes) <= 120);
 
     /// The bytes of the session's fields a step that finds nothing reads ([`Self::door`]),
     /// from the faces' table to the clock: laid beside each other past the state, so they lie in two
@@ -18019,7 +18038,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         match self.place_link_session(
             RowPlacing {
                 face,
-                slot,
+                slot: &mut *slot,
                 #[cfg(wz_place_waits)]
                 placing: hold,
             },
@@ -18028,6 +18047,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             made,
         ) {
             Ok(()) => {
+                // SAFETY: the placing wrote the pump and the records beside it, which the row holds
+                // (`RowBeside::hold_link`).
+                unsafe { LinkRx::link_mut(&mut slot.rx_mut().held) }.begin(made.role());
                 #[cfg(all(test, wz_owners, feature = "listen"))]
                 if made.role() == SessionRole::Acceptor {
                     self.takes.links_taken.fetch_add(1, Ordering::Relaxed);
@@ -18389,8 +18411,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session of the link `opened`, made as `made` says, on the endpoint `Self::made_on` reads,
     /// built in the place of `row`'s face for it, under the caller's hold of that place where a
     /// send of another thread may hold it, and held by the face's link in its handshake, the row's
-    /// last link let go of by the caller first (`DirectFace::drop_link`). Never inlined, for the stack: what is built here
-    /// lies in this frame alone.
+    /// last link let go of by the caller first (`DirectFace::drop_link`). The session has said
+    /// nothing: its caller begins it. Never inlined, for the stack: what is built here lies in this
+    /// frame alone, and has gone before the link's first frame is sent.
     #[inline(never)]
     fn place_link_session(
         &self,
@@ -18546,7 +18569,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             session,
             input_wait: input,
             room_wait: room,
-            record: _,
             held: link_cell,
         } = placed;
         slot.rx_mut().placed = Some(link_cell.place());

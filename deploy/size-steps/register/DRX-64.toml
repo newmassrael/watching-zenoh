@@ -9,4 +9,6 @@ cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-rx-1223"
 after = ["DRX-63"]
 estimate = [-240, 0]
+# DRX-60 to DRX-64 together, at a6d260ba69e against 400fc1c579b: owed at the replacement's finish.
+measured = ["nostd=+480", "pdef=+260", "api=+196", "ship=+52"]
 deletes = ["the levels unpacked and packed again to make a filter's plain way"]
