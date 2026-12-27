@@ -269,9 +269,9 @@ impl<'f> ReplyAsk<'f> {
         crate::wireexpr_resolve::resolve_parts_in(senders, id, suffix, spaces)
     }
 
-    /// The record of the reply under `keyexpr`, its body `body`. A Response is read in place only off a link, so it
-    /// was routed to this node; its bytes are the link's, lent for the call, so the record names no
-    /// storage to share and a sink that keeps them copies them.
+    /// The record of the reply under `keyexpr`, its body `body`. A Response is read in place only
+    /// off a link, so it was routed to this node; its bytes are the link's, lent for the call, so the
+    /// record names no storage to share and a sink that keeps them copies them.
     fn named<'r>(
         &self,
         body: &LentBody<'f>,

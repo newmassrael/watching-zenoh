@@ -1576,3 +1576,21 @@ A change of the walk itself is written over one frame more than before, `tell_ow
 keeps no local but the record. Target: `tell_owing` and `settle_owed` together at most 336 bytes
 and `look` at most 240, which puts the open at 3,096 or under (estimated; the frames are the
 measuring lane's to read). The receive path stands at 3,192 behind it and is not this step's.
+
+### 9.28 S2R-8: an answer is left by the read of its kind
+
+A reply left for its hand was written three times: the room was given a record with no ask, the ask
+was laid over it with a body of nothing, and the body was read over that. The one body that left a
+record chose its kind again from the record each read had just named.
+
+| what is left | before | after |
+|---|---|---|
+| a reply | `Asked::Viewed`, then `ReplyAsk` with an empty body, then the body | `ReplyAsk` once, its body's place unwritten, then the body in it |
+| what the reply says beside its body: the node that answered, its QoS | read with the body, through the place | read with the id and the key |
+| the end of a request's replies | `Asked::Viewed`, then `Asked::End` | `Asked::End` |
+| the choice of the kind | made in `AskPlace::leave`, one body of every kind, out of line | made by the read that calls it: an answer's is laid out in its arm, a Request's is `leave_request` |
+
+An ask says whether its body was read (`said`), and hands no body before. `PublicationBody::lent`
+answers the body where it wrote it, for a reply and for a publication alike. The library's asking
+loop leaves an answer over fewer lines of code: `leave` was 12 lines of them (measured), of which 3
+stay in the arms (estimated).
