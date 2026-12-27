@@ -136,6 +136,8 @@ impl RequestNames {
     /// the zid, a session's own among the group's members. Two members' ids meet only where their
     /// words differ by what their ids do, and zids that differ in their last byte alone differ in
     /// the word's highest, which no id of a table of up to 256 rows reaches.
+    // Out of line: the get's issue and the read of each answer on a group ask it, and a link neither.
+    #[inline(never)]
     pub fn on_group(zid: &[u8]) -> Self {
         // FNV-1a over the zid's bytes.
         Self(zid.iter().fold(0x811c_9dc5, |word: RequestId, byte| {
