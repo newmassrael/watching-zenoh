@@ -680,7 +680,6 @@ pub(crate) fn map_pages(bytes: usize) -> Option<core::ptr::NonNull<u8>> {
 
 /// `bytes` bytes of addresses reserved and none of their pages committed, so nothing of them is
 /// charged to the system's commit limit; `None` when there are none to give.
-#[cfg(feature = "commit-rows")]
 pub(crate) fn map_addresses(bytes: usize) -> Option<core::ptr::NonNull<u8>> {
     // SAFETY: as `map_pages`'s.
     let at = unsafe { VirtualAlloc(core::ptr::null(), bytes, MEM_RESERVE, PAGE_READWRITE) };
@@ -693,7 +692,6 @@ pub(crate) fn map_addresses(bytes: usize) -> Option<core::ptr::NonNull<u8>> {
 ///
 /// # Safety
 /// The bytes lie in a block [`map_addresses`] gave, not released.
-#[cfg(feature = "commit-rows")]
 pub(crate) unsafe fn commit_pages(at: core::ptr::NonNull<u8>, bytes: usize) -> bool {
     // SAFETY: the caller's contract: the pages are of one reservation of this process's.
     let taken = unsafe {

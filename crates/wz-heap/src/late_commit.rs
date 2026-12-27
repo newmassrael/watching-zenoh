@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A block whose addresses are reserved whole and whose pages are committed in two steps
-//! (`commit-rows`): at the reservation everything but the rows past each table's guaranteed count,
+//! A block whose addresses are reserved whole and whose pages are committed in two steps:
+//! at the reservation everything but the rows past each table's guaranteed count,
 //! and those a chunk at a time, as the table first adds a slot that lies past what is committed.
 //!
 //! # Who commits

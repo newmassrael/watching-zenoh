@@ -250,7 +250,11 @@ fn a_listener_answers_the_interest_of_a_pico_clients_querier() {
 /// and whether it came as that push or on its own. The CONTROL is the listener declared first,
 /// told nothing before the peer declares. Turned red by a listener that reads no table of its
 /// faces as it is declared, or a declaration stamped with an interest nobody asked passed over.
-#[cfg(all(feature = "key-matching-listener", feature = "push"))]
+#[cfg(all(
+    feature = "key-matching-listener",
+    feature = "push",
+    feature = "declare"
+))]
 #[test]
 fn a_matching_listener_counts_what_a_pico_peer_pushes_on_accept() {
     const KEY: &str = "demo/pushed/a";

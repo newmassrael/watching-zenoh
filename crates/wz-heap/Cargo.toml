@@ -30,9 +30,8 @@ default = ["heap"]
 # Take every block of the global heap (`alloc`). Off, the build holds no heap and every take is
 # refused; the tables of chunks need none.
 heap = []
-# A block reserved whole whose pages are committed as its tables first reach them
-# (`late_commit`), and a table of chunks committed so (`ChunkTable::commit`). Off, nothing of it
-# is built and a take asks nothing.
+# A table of chunks over a block reserved whole, whose pages are committed as the table first
+# reaches them (`late_commit`, `ChunkTable::commit`). Off, a take asks nothing.
 commit-rows = []
 # The door a test's memory commits through, which records what it was asked
 # (`late_commit::recorded`), for the tests of the crates over this one. No build but a test's names

@@ -153,9 +153,12 @@
  *                     the gap is real. `no_session` -- this flow showed no
  *                     handshake, so the observer could not say which session
  *                     it belongs to, and a SIBLING LINK of that session may be
- *                     carrying the declaration. SWITCH on it: the two send you
- *                     to different places, and a capture started mid-session
- *                     yields the second in bulk.
+ *                     carrying the declaration. `declaration_let_go` (census
+ *                     revision 32) -- the reference may be to a key declared by
+ *                     a message that is gone, and what it declared was let go
+ *                     of to stay inside the byte ceiling. SWITCH on it: they
+ *                     send you to different places, and a capture started
+ *                     mid-session yields the second in bulk.
  *
  * @values census kind
  * @values census mode
@@ -384,7 +387,8 @@
  *
  * AND WHY, at field-document revision 9.
  *
- *     `keyexpr_cause` `"no_declaration"`, `"no_session"`, or `null`.
+ *     `keyexpr_cause` `"no_declaration"`, `"no_session"`, from field-document
+ *                     revision 106 `"declaration_let_go"`, or `null`.
  *
  * Read it whenever `keyexpr` is `null`. `null` here means there was no key to
  * resolve, so nothing failed -- the `Init` and `KeepAlive` case above, and the
@@ -401,6 +405,11 @@
  *                       handshake. The declaration may well be here, one link
  *                       over -- so RE-CAPTURE from before the session opens
  *                       rather than searching for a missing `Declare`.
+ *     `declaration_let_go`  the handle held more than its byte ceiling, and
+ *                       what messages it no longer holds declared was let go
+ *                       of. This id may have been among them, or may have been
+ *                       given another key there, so no key is named. RAISE
+ *                       `stream_bytes_total`; the wire had nothing wrong.
  *
  * The two send you to opposite places, which is why they are not one count.
  * The same enum reaches the census document under `cause`, at its revision 11.
@@ -1995,7 +2004,7 @@
  *
  * SO THE DOCUMENT CARRIES THE LIST. Its envelope reads
  *
- *     {"document":{"name":"census","revision":31,
+ *     {"document":{"name":"census","revision":32,
  *                  "planes":["exchanges","interests","keyexprs","nodes",
  *                            "payloads"]}, ...}
  *
@@ -2041,13 +2050,13 @@
  *
  * Every family in `value_families` now carries a `carries` axis:
  *
- *     {"name":"fields","revision":105,"key":"kind","values":[...],
+ *     {"name":"fields","revision":106,"key":"kind","values":[...],
  *      "carries":[{"word":"bits",
  *                  "shapes":[["end","name","selector_path","start","value"]]},
  *                 {"word":"opaque",
  *                  "shapes":[["end","name","selector_path","start"]]}, ...]}
  *
- *     {"name":"census","revision":31,"key":"mode","values":[...],
+ *     {"name":"census","revision":32,"key":"mode","values":[...],
  *      "carries":null}
  *
  * `null` is a VALUE here and not an absence: it says the word is a PASSENGER --
@@ -2235,6 +2244,10 @@
  * sibling link of the same session is a space it cannot join. This is what a
  * capture started mid-session looks like, and it is the arm that says "start
  * capturing earlier", not "hunt for a missing declaration".
+ *
+ * `declaration_let_go` (census revision 32) -- the byte ceiling took what messages
+ * no longer held declared, and this id may have been among it. It is said only of a
+ * handle opened with a ceiling.
  *
  * Folded into one `unresolved` count -- which is all revision 10 could give
  * you -- those two are indistinguishable, and the consumer report that asked
@@ -7808,7 +7821,7 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  *
  * The document is at REVISION 3, and the fourth key is `value_families`:
  *
- *     "value_families":[{"name":"fields","revision":105,"key":"state",
+ *     "value_families":[{"name":"fields","revision":106,"key":"state",
  *                        "values":["decoded","encoding_mismatch",...]}, ...]
  *
  * every key in every document whose VALUE this build draws from a closed set,
@@ -8328,7 +8341,13 @@ int wz_dissect_live_open_bounded(uint64_t frames_per_flow, uint64_t frames_total
  * whole, which has no body to let go of. That may come to half the ceiling. Past
  * it the oldest messages that hold any go whole, with their records and rows, and
  * are counted in `dropped_by_limits.frames` as those a message ceiling takes are.
- * A key id such a message declared goes on naming its key for what follows.
+ * A key id such a message declared goes on naming its key for what follows, and the
+ * keys kept so may come to a quarter of the ceiling, within that half. Past it the
+ * ones no held message was read under go first and then the oldest declared, and a
+ * reference that may have been to one of those names no key: its cause is
+ * `declaration_let_go`, and never another key's name. A quarter of the live tap preset's ceiling holds every id both
+ * sides of a session can declare (65535 each) at keys of 96 bytes. (Before
+ * retention-document revision 11 these keys were held under no ceiling.)
  * (Before retention-document revision 10 those bytes were held under no ceiling
  * and were in no figure.)
  *
@@ -11224,7 +11243,8 @@ int wz_dissect_live_set_selector_memories(wz_dissect_live *h, size_t n,
  *     read from, held.stream_bytes among them: the streams, the plaintext of what
  *     this handle opened, the datagrams it was pushed and what it keeps of the
  *     messages a stream has let go of; from revision 10 also what a message leaves
- *     when its body goes. The figure to read against
+ *     when its body goes, and from revision 11 the keys that messages no longer
+ *     held declared. The figure to read against
  *     caps.stream_bytes_total, and one that ceiling never lets past itself, but
  *     for the bytes a held TLS record still covers.
  *   - held.serial_frames is the part of held.frames that is a serial line. No
