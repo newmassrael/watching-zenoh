@@ -89,9 +89,9 @@ pub type LentPush<'s> = Result<Option<SampleRef<'s>>, OwedToProjection>;
 ///
 /// [`PublicationBody::lent`]: crate::network_message::PublicationBody::lent
 fn lent_body<'s, 'f>(push: Publication<'s, 'f>) -> Result<Option<LentBody<'f>>, Fallback> {
-    let mut body = LentBody::plain(&[], None);
+    let mut body = core::mem::MaybeUninit::uninit();
     match push.body().lent(&mut body) {
-        Ok(said) => Ok(said.then_some(body)),
+        Ok(said) => Ok(said.copied()),
         #[cfg(feature = "pubsub-put")]
         Err(()) => Err(Fallback::Sliced),
         // Only a Put is sliced, and a Push of this build reads none.
