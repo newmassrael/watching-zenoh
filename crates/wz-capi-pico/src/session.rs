@@ -9451,13 +9451,14 @@ fn read_task_stop_code(stopped: Result<(), wz_capi_port::ReadTaskStopRefused>) -
 /// answers `_Z_ERR_INVALID` and stops nothing. In a build with
 /// `task-deadlines`, with a stop deadline stated
 /// (`zext_session_task_set_attributes`) it answers `Z_ETIMEDOUT` at the
-/// deadline, and a later stop, or the close, waits for the rest.
+/// deadline, and a later stop, or the close, waits for the rest. A loan that holds no session is
+/// refused as every other door of a session refuses it (`session_of`).
 #[cfg(feature = "multi-thread")]
 #[no_mangle]
 pub unsafe extern "C" fn zp_stop_read_task(zs: *mut z_loaned_session_t) -> ZResult {
-    match session_handle(zs) {
-        Some(handle) => read_task_stop_code(handle.drive.stop_read_task()),
-        None => Z_ERR_NULL,
+    match session_of(zs) {
+        Ok(handle) => read_task_stop_code(handle.drive.stop_read_task()),
+        Err(refused) => refused,
     }
 }
 
@@ -9806,8 +9807,9 @@ pub unsafe extern "C" fn zp_batch_stop(zs: *const z_loaned_session_t) -> ZResult
 }
 
 /// The body the three batch doors share, out of line so that none of them holds a copy of the
-/// session's lookup and the step. pico answers a null session as a closed one for all
-/// three (`if (_Z_RC_IS_NULL(zs)) _Z_ERROR_RETURN(_Z_ERR_SESSION_CLOSED);`), a session with no
+/// session's lookup and the step. pico answers a loan of no session as a closed one for all
+/// three (`if (_Z_RC_IS_NULL(zs)) _Z_ERROR_RETURN(_Z_ERR_SESSION_CLOSED);`), which reads through a
+/// null pointer: that one is refused `Z_ERR_NULL`. It answers a session with no
 /// transport `_Z_ERR_TRANSPORT_NOT_AVAILABLE`, and a flush or a stop whose link did not write, or
 /// failed, what the window held as the failed send (`wz_capi_coop::BatchStepped::written`). A
 /// closed session, or one whose close has begun, is answered closed as at every write's door: its
@@ -9837,26 +9839,38 @@ unsafe fn batch_door(zs: *const z_loaned_session_t, step: BatchStep) -> ZResult 
                 Some(false) => Z_ERR_TRANSPORT_TX_FAILED,
             }
         }
-        None => Z_ERR_SESSION_CLOSED,
+        None => crate::abi::vacant_code(zs, Z_ERR_SESSION_CLOSED),
     })
 }
 
-/// The three batch doors share one body: each answers a null session, and a loan of no session,
-/// as a closed one.
+/// The three batch doors share one body: each refuses a null pointer, and answers a loan of no
+/// session as a closed one.
 #[cfg(test)]
 mod batch_door_tests {
     use super::*;
 
     #[test]
     fn every_batch_door_answers_no_session_as_a_closed_one() {
-        // SAFETY: a null session and a loan holding none are what the doors refuse.
+        // SAFETY: a null pointer and a loan holding no session are what the doors refuse.
         unsafe {
             let empty = z_owned_session_t::null_value();
             let loaned = z_session_loan(&empty);
             for door in [zp_batch_start, zp_batch_flush, zp_batch_stop] {
-                assert_eq!(door(core::ptr::null()), Z_ERR_SESSION_CLOSED);
+                assert_eq!(door(core::ptr::null()), Z_ERR_NULL);
                 assert_eq!(door(loaned), Z_ERR_SESSION_CLOSED);
             }
+        }
+    }
+
+    /// Turned red by a stop that answers a loan of no session as a null pointer.
+    #[cfg(feature = "multi-thread")]
+    #[test]
+    fn a_read_task_stop_tells_a_null_pointer_from_a_loan_of_no_session() {
+        let mut empty = z_owned_session_t::null_value();
+        // SAFETY: a null pointer and a loan holding no session are what the door refuses.
+        unsafe {
+            assert_eq!(zp_stop_read_task(core::ptr::null_mut()), Z_ERR_NULL);
+            assert_eq!(zp_stop_read_task(z_session_loan_mut(&mut empty)), Z_EINVAL);
         }
     }
 }
