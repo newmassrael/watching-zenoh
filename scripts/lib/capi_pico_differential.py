@@ -2430,7 +2430,9 @@ static void @_hello(z_owned_hello_t *v, int locators) {
     o.what = Z_WHAT_ROUTER_PEER_CLIENT;
     o.timeout_ms = 100;
     // A scout ends by its clock and the node answers when it is run, so the cell scouts until a Hello
-    // is taken; the cell's alarm ends one that never is.
+    // is taken; the cell's alarm ends one that never is. A cell compares values: that one Scout takes
+    // the Hello that answers it is judged on a clock of the test's own, by
+    // a_scout_reads_what_arrives_while_it_waits_to_the_end_of_its_budget (wz-capi-coop).
     for (;;) {
         z_owned_config_t c;
         z_config_default(&c);
