@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two world tests of a lost link expected the Close a client owes its peer in every form. A build without lease-expiry-close owes none: its session ends a lost link and writes nothing, as its build states. The one-thread form under test is such a build, so both tests were red there. They now read what the build owes and hold the stream to it, one Close as its last batch or none. The library is unchanged.
+'''
+changes = '''
+- crates/wz-capi-coop/src/tests/link_faults.rs: the Close expected of a lost link is what close_reason::LEASE_EXPIRY_CLOSES says of the build
+'''
+verification = '''
+- the one-thread form named by the red: 2 of 9 link_faults tests failed before, 9 of 9 pass
+- the wide form: 9 of 9 pass
+- clippy of wz-capi-coop in the one-thread form, all targets: exit 0
+'''
+carry = '''
+- None.
+'''
