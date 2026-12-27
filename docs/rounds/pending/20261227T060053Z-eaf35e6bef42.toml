@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session whose key set is closed refuses a declaration of a key outside the set, and one of a key in a role the set does not write for it, by its own two codes. A session opened to be started later answered both with no error until it was started, and an open handed an array of declarations answered them with no error too: the gate was put on the tables by the step that opens the links, which comes after every declaration made before it. The gate goes on where the session is prepared, before its engine is made and before anything is declared into it, and the step that opens the links puts none. A refused element of the array undoes the ones before it as any other refusal does.
+'''
+changes = '''
+- The gate of the closed key set is put on the tables of the application where the session is prepared, and again as the prepared session is handed its catalogue.
+- The table of the gets a local queryable answers takes the same gate as the engine is made.
+- The step that opens the links no longer puts a gate on.
+- A test of the engine asks the gate of a prepared session before and after its engine is made, and one of the open that declares asks each way to declare for each refusal.
+'''
+verification = '''
+- wz-capi-pico with a closed key set, the open that declares: one test ran and passed, each way to declare asked for each refusal.
+- wz-capi-coop with a closed key set, the same test over the code before the fix: it failed on the prepared session, as it should.
+- The static gates and the landing's preflight: no refusal.
+- Queued: the engine's own key set tests over the fix, and clippy of both crates.
+- Not run: the whole suites, the sizes, and the count of instructions.
+'''
+carry = '''
+- The debts of the open that declares, its deepest stack and the instructions a running declaration gained, are the next item's.
+- The instructions of an open whose key set is closed are to be read by the measuring session.
+'''
