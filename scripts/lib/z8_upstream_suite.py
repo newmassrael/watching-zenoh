@@ -1219,27 +1219,36 @@ class Unbuilt(NamedTuple):
     programs: dict[str, list[str]]
 
 
-def look_again() -> None:
-    """Between two looks for an event."""
-    time.sleep(0.02)
+class World(NamedTuple):
+    """What a scenario runs in: a port to serve on, how a program starts, and the clock its events
+    are looked for on. The host's is `host_world`'s; the selftest's is a script."""
+
+    port: Callable[[], int]
+    start: Callable[[list[str], pathlib.Path, pathlib.Path], Running]
+    now: Callable[[], float]
+    look_again: Callable[[], None]
+
+    def came(self, event: Callable[[], bool], over: Callable[[], bool]) -> bool:
+        """Whether `event` came: it is looked for until it did, until `over` says nothing is left
+        that could bring it, or for `EVENT_BOUND_S`."""
+        end = self.now() + EVENT_BOUND_S
+        while True:
+            # Asked before the look: what a program printed before it ended is in its file by then.
+            last = over() or self.now() >= end
+            if event():
+                return True
+            if last:
+                return False
+            self.look_again()
 
 
-def came(event: Callable[[], bool], over: Callable[[], bool]) -> bool:
-    """Whether `event` came: it is looked for until it did, until `over` says nothing is left that
-    could bring it, or for `EVENT_BOUND_S`."""
-    end = time.monotonic() + EVENT_BOUND_S
-    while True:
-        # Asked before the look: what a program printed before it ended is in its file by then.
-        last = over() or time.monotonic() >= end
-        if event():
-            return True
-        if last:
-            return False
-        look_again()
+def host_world() -> World:
+    return World(free_port, Running, time.monotonic, lambda: time.sleep(0.02))
 
 
-def run_scenario(row: gate.Scenario, built: dict[str, pathlib.Path | list[str]], logs: pathlib.Path) -> Ran | Unbuilt:
-    """Take the steps of `row` in order on one arm, with the programs' output under `logs`, and end the
+def run_scenario(row: gate.Scenario, built: dict[str, pathlib.Path | list[str]], logs: pathlib.Path,
+                 world: World) -> Ran | Unbuilt:
+    """Take the steps of `row` in order on one arm in `world`, with the programs' output under `logs`, and end the
     programs once nothing the row observes is still to come."""
     unbuilt = {
         role.program: built[role.program] for role in row.roles if not isinstance(built[role.program], pathlib.Path)
@@ -1247,7 +1256,7 @@ def run_scenario(row: gate.Scenario, built: dict[str, pathlib.Path | list[str]],
     if unbuilt:
         return Unbuilt({program: errors for program, errors in unbuilt.items() if isinstance(errors, list)})
     logs.mkdir(parents=True, exist_ok=True)
-    port = free_port()
+    port = world.port()
     roles = {role.name: role for role in row.roles}
     started: dict[str, Running] = {}
 
@@ -1269,20 +1278,20 @@ def run_scenario(row: gate.Scenario, built: dict[str, pathlib.Path | list[str]],
             return ""
         if step.act == "says":
             running, text = started[step.role], substitute(step.text, port)
-            if came(lambda: any(text in line for line in printed(step.role)), running.ended):
+            if world.came(lambda: any(text in line for line in printed(step.role)), running.ended):
                 return ""
             return f"{step.role} never said {text!r}"
         role = roles[step.role]
         argv = [str(built[role.program]), *(substitute(arg, port) for arg in role.args)]
-        started[role.name] = Running(argv, logs / f"{role.name}.out", logs / f"{role.name}.err")
-        if role.mode == "stand" or came(started[role.name].ended, lambda: False):
+        started[role.name] = world.start(argv, logs / f"{role.name}.out", logs / f"{role.name}.err")
+        if role.mode == "stand" or world.came(started[role.name].ended, lambda: False):
             return ""
         return f"{role.name} never ended"
 
     try:
         missing = next(filter(None, map(take, row.steps)), "")
         if not missing:
-            came(settled, lambda: False)
+            world.came(settled, lambda: False)
     finally:
         for running in started.values():
             running.stop()
@@ -1425,7 +1434,7 @@ def examples_run(names: list[str], src: pathlib.Path, root: pathlib.Path) -> int
         out.append(f"# programs of the package no scenario runs: {', '.join(unrun)}")
     print("\n".join(out), flush=True)
     for name in chosen:
-        ran = {arm: run_scenario(rows[name], built[arm], report / name / arm) for arm in EXAMPLES_ARMS}
+        ran = {arm: run_scenario(rows[name], built[arm], report / name / arm, host_world()) for arm in EXAMPLES_ARMS}
         status, detail = judge(rows[name], ran["stock"], ran["wz"])
         out.append(f"{name}\t{status}\t{report_cell(detail)}")
         print(out[-1], flush=True)
@@ -2493,60 +2502,90 @@ def selftest_examples_bridge() -> None:
     assert report_cell("a\tb\nc", 3) == "a b", report_cell("a\tb\nc", 3)
 
 
+class Scripted:
+    """The programs of a scenario as the selftest plays them, on a clock of looks: `z_sub` says it
+    listens at the first look after it stands and what it received at the first after `z_put` ran,
+    `z_put` ends with 3 where nobody listens yet, `z_quit` ends with 4 having said nothing."""
+
+    def __init__(self) -> None:
+        self.looks = 0
+        self.listens = self.put = False
+        self.programs: list[Scripted.Program] = []
+
+    class Program:
+        def __init__(self, name: str, out: pathlib.Path) -> None:
+            self.name, self.out, self.code = name, out, ""
+
+        def say(self, line: str) -> None:
+            with self.out.open("a", encoding="utf-8") as out:
+                out.write(line + "\n")
+
+        def ended(self) -> bool:
+            return self.code != ""
+
+        def stop(self) -> None:
+            self.code = self.code or "stopped"
+
+        def close(self) -> None:
+            pass
+
+        def ending(self) -> str:
+            return self.code
+
+    def start(self, argv: list[str], out: pathlib.Path, err: pathlib.Path) -> "Scripted.Program":
+        for file in (out, err):
+            file.write_text("", encoding="utf-8")
+        program = Scripted.Program(argv[0], out)
+        self.programs.append(program)
+        if program.name == "z_put":
+            self.put = True
+            program.code = "exit 0" if self.listens else "exit 3"
+        elif program.name == "z_quit":
+            program.code = "exit 4"
+        return program
+
+    def look_again(self) -> None:
+        self.looks += 1
+        for program in self.programs:
+            if program.name == "z_sub" and not program.ended():
+                if not self.listens:
+                    self.listens = True
+                    program.say("Press")
+                elif self.put:
+                    self.put = False
+                    program.say("Received")
+
+    def world(self) -> World:
+        return World(lambda: 7001, self.start, lambda: float(self.looks), self.look_again)
+
+
 def selftest_scenario_events() -> None:
-    """A scenario goes on at what its programs say and not after a time. The standing program says it
-    listens, and what it received, only once the runner has looked for the line and not found it: a
-    runner that starts the next program without the word finds it refused, and one that ends the
-    scenario with the last role's end reads no line of what was received."""
-    if os.name != "posix":
-        return
-    global look_again
-    waits = look_again
-    with tempfile.TemporaryDirectory(prefix="z8-events-") as tmp:
-        root = pathlib.Path(tmp)
-        spin = "import pathlib, sys, time\nroot = pathlib.Path(sys.argv[1])\n" \
-               "def until(name):\n    while not (root / name).exists(): time.sleep(0.001)\n"
-        bodies = {
-            "z_sub": "until('looked')\n(root / 'listens').touch()\nprint('Press', flush=True)\n"
-                     "until('heard')\nprint('Received', flush=True)\nuntil('never')\n",
-            "z_put": "listens = (root / 'listens').exists()\n(root / 'put').touch()\nsys.exit(0 if listens else 3)\n",
-            "z_quit": "sys.exit(4)\n",
-        }
-        built: dict[str, pathlib.Path | list[str]] = {}
-        for name, body in bodies.items():
-            program = root / name
-            program.write_text(f"#!{sys.executable}\n{spin}{body}", encoding="utf-8")
-            program.chmod(0o755)
-            built[name] = program
+    """A scenario goes on at what its programs say and not after a time: a runner that starts the next
+    program without the word finds it refused, and one that ends the scenario with the last role's
+    end reads no line of what was received."""
+    built: dict[str, pathlib.Path | list[str]] = {name: pathlib.Path(name) for name in ("z_sub", "z_put", "z_quit")}
 
-        def looked() -> None:
-            (root / "looked").touch()
-            if (root / "put").exists():
-                (root / "heard").touch()
-            waits()
+    def ran(roles: str, observe: str) -> tuple[Ran, int]:
+        row = gate.parse_examples_table(f"a\t{roles}\t{observe}\tsame\tyes\tx\n")["a"]
+        script = Scripted()
+        with tempfile.TemporaryDirectory(prefix="z8-events-") as tmp:
+            done = run_scenario(row, built, pathlib.Path(tmp), script.world())
+        assert isinstance(done, Ran), done
+        return done, script.looks
 
-        def ran(roles: str, observe: str, logs: str) -> Ran:
-            for left in ("looked", "listens", "put", "heard"):
-                (root / left).unlink(missing_ok=True)
-            row = gate.parse_examples_table(f"a\t{roles}\t{observe}\tsame\tyes\tx\n")["a"]
-            done = run_scenario(row, built, root / logs)
-            assert isinstance(done, Ran), done
-            return done
-
-        look_again = looked
-        try:
-            done = ran(f"sub:stand=z_sub {root} -l {{ep}} ; sub:says=Press ; put:run=z_put {root}",
-                       "sub =1 Received ; put exit 0", "whole")
-            assert done.endings == {"sub": "stopped", "put": "exit 0"} and done.missing == "", done
-            assert done.lines["sub"] == ["Press", "Received"], done
-            # A role that is stopped ends there, and the scenario with it.
-            done = ran(f"sub:stand=z_sub {root} ; sub:says=Press ; sub:stop", "sub >=1 Received", "stopped")
-            assert (done.endings, done.lines["sub"]) == ({"sub": "stopped"}, ["Press"]), done
-            # A program that ends without the word is waited for no longer, and no step is taken after it.
-            done = ran(f"sub:stand=z_quit {root} ; sub:says=Press ; put:run=z_put {root}", "put exit 0", "quit")
-            assert (done.endings, done.missing) == ({"sub": "exit 4"}, "sub never said 'Press'"), done
-        finally:
-            look_again = waits
+    done, _ = ran("sub:stand=z_sub -l {ep} ; sub:says=Press ; put:run=z_put", "sub =1 Received ; put exit 0")
+    assert (done.endings, done.missing) == ({"sub": "stopped", "put": "exit 0"}, ""), done
+    assert done.lines["sub"] == ["Press", "Received"], done
+    # A role that is stopped ends there, and the scenario with it.
+    done, _ = ran("sub:stand=z_sub ; sub:says=Press ; sub:stop", "sub >=1 Received")
+    assert (done.endings, done.lines["sub"]) == ({"sub": "stopped"}, ["Press"]), done
+    # A program that ended without the word is waited for no longer, and no step is taken after it.
+    done, looks = ran("sub:stand=z_quit ; sub:says=Press ; put:run=z_put", "put exit 0")
+    assert (done.endings, done.missing, looks) == ({"sub": "exit 4"}, "sub never said 'Press'", 0), done
+    # One that stays up and never says it is given up at the bound.
+    done, looks = ran("sub:stand=z_sub ; sub:says=Bound", "sub >=1 Press")
+    assert (done.endings, done.missing) == ({"sub": "stopped"}, "sub never said 'Bound'"), done
+    assert looks == EVENT_BOUND_S, looks
 
 
 def read_argv(argv: list[str] | None = None) -> tuple[argparse.ArgumentParser, argparse.Namespace]:
