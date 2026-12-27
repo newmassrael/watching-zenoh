@@ -14077,7 +14077,8 @@ mod unicast_transport {
     /// earlier links, keeps a streamed link while its declarations are awaited (the CONTROL), and
     /// the link ends at the next jump. It ends at that first frame where the link is a datagram
     /// link, where the peer's declarations are settled, where a reliable frame at the announced
-    /// number or a best-effort one came first, and where the head is a `Fragment`'s. Turned red by
+    /// number, a best-effort one or a reliable one of a number before it came first, that last one
+    /// dropped as old, and where the head is a `Fragment`'s. Turned red by
     /// a first frame that ends the link (`drive::refuse_frame` without
     /// `SessionLinkActions::first_frame_since_open`), or by an excuse that reads any of the other
     /// conditions.
@@ -14171,6 +14172,13 @@ mod unicast_transport {
             ends(true, &|_| {}, &[&[T_MID_FRAME, ANNOUNCED], &frame(FIRST)]),
             Some(alloc::vec![false, true]),
             "a best-effort frame came first"
+        );
+        // The number before the announced one, on the ring of 32-bit numbers the session has.
+        let old = [T_MID_FRAME | FLAG_T_FRAME_R, 0xff, 0xff, 0xff, 0x7f];
+        assert_eq!(
+            ends(true, &|_| {}, &[&old, &frame(FIRST)]),
+            Some(alloc::vec![false, true]),
+            "an old frame came first"
         );
         #[cfg(feature = "reassembly")]
         {

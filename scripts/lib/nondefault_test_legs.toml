@@ -7157,6 +7157,14 @@
 "wz-capi-pico:serde:::7a87c73a" = "wz-capi-pico|hook|serde::|"
 "wz-capi-pico:serde:::7a87c73a serialize-quota" = ""
 
+# The secure channels an open makes for links over the host's sockets, over a program's transport
+# (`app-transport`) with none of them, one riding both stacks (`link-settings`), and with
+# material that is judged all the same (`transport-link-tls`).
+"wz-capi-pico:session::host_channel_tests:::db50b2f0" = "wz-capi-pico|hook|session::host_channel_tests::|"
+"wz-capi-pico:session::host_channel_tests:::db50b2f0 app-transport" = ""
+"wz-capi-pico:session::host_channel_tests:::db50b2f0 link-settings" = ""
+"wz-capi-pico:session::host_channel_tests:::db50b2f0 transport-link-tls" = ""
+
 # The open reads a listen list of several addresses (`listen-set`): the session's
 # `MAX_LISTENS`, the listen key's own values, each address judged on its own.
 "wz-capi-pico:session::listen_set_open_tests:::cb16041a" = "wz-capi-pico|hook|session::listen_set_open_tests::|"
@@ -8857,7 +8865,6 @@
 "wz-runtime-tokio:*:50964007 routing-router-hat" = ""
 "wz-runtime-tokio:*:50964007 routing-routes" = ""
 "wz-runtime-tokio:*:50964007 routing-token-tables" = ""
-"wz-runtime-tokio:*:50964007 runtime-tokio-uring" = ""
 "wz-runtime-tokio:*:50964007 runtime-zero-copy" = ""
 "wz-runtime-tokio:*:50964007 scouting-active" = ""
 "wz-runtime-tokio:*:50964007 scouting-responder" = ""

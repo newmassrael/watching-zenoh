@@ -3116,8 +3116,10 @@ config WZ_POLICY_LISTEN_IN_BACKGROUND
 	  behind the open at the pace of its retry, and a locator it could not listen on
 	  fails no open, as zenoh's and zenoh-c's opens add such a listener on a task of
 	  their own; a peer or a router left with nothing to open starts alone, as theirs
-	  do. A locator the open requires is waited for either way. A build without
-	  the listen-in-background capability has only off.
+	  do. A locator the open requires is waited for either way. In zenoh-pico's API a
+	  peer or a router whose config states neither listen key requires no listen
+	  locator under it and tries each again without end, as it does its connect
+	  locators. A build without the listen-in-background capability has only off.
 	  Upstream: zenoh-pico's open retries a listen locator in the call and fails
 	  when it is left with nothing to open (`vendor/zenoh-pico/src/net/session.c` @
 	  `_Z_ERROR("Failed to establish primary transport via listen or connect locators");`).
@@ -4616,7 +4618,8 @@ choice WZ_POLICY_LINK_ACTIVATION
 	  took the session's memory: the first step made of the session begins them and
 	  the steps after it complete them, on the thread that makes each, the library's
 	  read task, a task the program runs or a step or a read of the program's. Links
-	  that do not come up then close the session, and the time the config gives its
+	  that do not come up then close the session, a step, a read or a run of the
+	  program's answering what the open would have, and the time the config gives its
 	  connection counts from the first step. A session never stepped, as one whose
 	  task is withdrawn before it runs, has no link, and its close has none to end.
 	  What the program declared meanwhile goes out in each link's first replay.

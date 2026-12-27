@@ -14,6 +14,7 @@
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
+       xmlns:xi="http://www.w3.org/2001/XInclude"
        version="1.0" sce:kind="test-component" name="tp_lease_3_lt"
        datamodel="sce-static" initial="fitting">
   <sce:import kind="test-port-type" src="../ports/tmp_port.scxml" as="TmpPort"/>
@@ -30,7 +31,6 @@
   <sce:import kind="test-template" src="../templates/send_init_ack.scxml" as="SendInitAck"/>
   <sce:import kind="test-template" src="../templates/open_syn_any.scxml" as="OpenSynAny"/>
   <sce:import kind="test-template" src="../templates/send_open_ack_lease.scxml" as="SendOpenAckLease"/>
-  <sce:import kind="test-template" src="../templates/batch_any.scxml" as="BatchAny"/>
   <sce:test-port id="ut" type="TmpPort"/>
   <sce:test-port id="link" type="WirePort"/>
   <sce:test-port id="ac" type="AcPort"/>
@@ -64,45 +64,8 @@
     </transition>
     <transition target="greeting"/>
   </state>
-  <state id="greeting">
-    <onentry>
-      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendHello"/>
-      <sce:start-timer timer="t_answer"/>
-    </onentry>
-    <transition sce:receive="ut" sce:test-template="HelloAccepted" target="opening">
-      <sce:stop-timer timer="t_answer"/>
-    </transition>
-    <transition sce:receive="ut" target="done">
-      <sce:stop-timer timer="t_answer"/>
-      <sce:setverdict value="inconclusive" reason="'the upper tester refused the hello'"/>
-    </transition>
-    <transition sce:timeout="t_answer" target="done">
-      <sce:setverdict value="inconclusive" reason="'the upper tester did not answer the hello'"/>
-    </transition>
-  </state>
-  <state id="opening">
-    <onentry>
-      <assign location="seq" expr="1"/>
-      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendOpenClient"
-            sce:template-args="seq X_LT_LOCATORS"/>
-      <sce:start-timer timer="t_answer"/>
-    </onentry>
-    <transition sce:receive="link" sce:test-template="InitSyn" target="acking">
-      <sce:stop-timer timer="t_answer"/>
-    </transition>
-    <transition sce:receive="link" target="closing">
-      <sce:stop-timer timer="t_answer"/>
-      <sce:setverdict value="inconclusive" reason="'the link opened with no InitSyn'"/>
-    </transition>
-    <transition sce:receive="ut" target="resetting">
-      <sce:stop-timer timer="t_answer"/>
-      <sce:setverdict value="inconclusive"
-                      reason="'the upper tester answered the open before the link carried a batch'"/>
-    </transition>
-    <transition sce:timeout="t_answer" target="settling">
-      <sce:setverdict value="inconclusive" reason="'no batch on the link'"/>
-    </transition>
-  </state>
+  <xi:include href="../states/greeting.scxml"/>
+  <xi:include href="../states/opening.scxml"/>
   <state id="acking">
     <onentry>
       <assign location="resolution" expr="T_FSN_RES / 16 - T_FSN_RES / 64 + (T_RID_RES / 16 - T_RID_RES / 64) * 4"/>
@@ -141,7 +104,7 @@
       <sce:stop-timer timer="t_late"/>
       <sce:setverdict value="inconclusive" reason="'the open made no session'"/>
     </transition>
-    <transition sce:receive="link" sce:test-template="BatchAny"/>
+    <transition sce:receive="link"/>
     <transition sce:receive="ac" cond="opened" target="resetting">
       <sce:stop-timer timer="t_early"/>
       <sce:stop-timer timer="t_late"/>
@@ -163,46 +126,13 @@
       <sce:stop-timer timer="t_late"/>
       <sce:setverdict value="pass"/>
     </transition>
-    <transition sce:receive="link" sce:test-template="BatchAny"/>
+    <transition sce:receive="link"/>
     <transition sce:timeout="t_late" target="resetting">
       <sce:setverdict value="fail" reason="'the link outlived the lease its peer stated'"/>
     </transition>
   </state>
-  <state id="closing">
-    <onentry>
-      <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendClose"
-            sce:template-args="close_reason"/>
-      <sce:start-timer timer="t_settle"/>
-    </onentry>
-    <transition sce:receive="ut" sce:test-template="ConfirmOf" sce:template-args="seq"
-                target="resetting">
-      <sce:stop-timer timer="t_settle"/>
-    </transition>
-    <transition sce:timeout="t_settle" target="done"/>
-  </state>
-  <state id="settling">
-    <onentry>
-      <sce:start-timer timer="t_settle"/>
-    </onentry>
-    <transition sce:receive="ut" sce:test-template="ConfirmOf" sce:template-args="seq"
-                target="resetting">
-      <sce:stop-timer timer="t_settle"/>
-    </transition>
-    <transition sce:timeout="t_settle" target="done"/>
-  </state>
-  <state id="resetting">
-    <onentry>
-      <assign location="seq" expr="seq + 1"/>
-      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendReset"
-            sce:template-args="seq"/>
-      <sce:start-timer timer="t_answer"/>
-    </onentry>
-    <transition sce:receive="ut" sce:test-template="ConfirmOf" sce:template-args="seq"
-                target="done">
-      <sce:stop-timer timer="t_answer"/>
-    </transition>
-    <transition sce:receive="ut"/>
-    <transition sce:timeout="t_answer" target="done"/>
-  </state>
+  <xi:include href="../states/closing.scxml"/>
+  <xi:include href="../states/settling.scxml"/>
+  <xi:include href="../states/resetting.scxml"/>
   <final id="done"/>
 </scxml>
