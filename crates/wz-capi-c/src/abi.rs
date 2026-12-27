@@ -170,9 +170,24 @@ pub(crate) unsafe trait Moved {
     type Owned: Owned;
 }
 
-/// The one body of every owned drop, and of every door that takes the value of a moved slot:
-/// `release` is handed the value `this_` held, once, and its answer is the door's; a null slot
-/// and a gravestone answer `None` and let nothing go.
+/// The value `this_` held, taken out of its slot, which is left its gravestone; `None` for a null
+/// slot. The one body that takes a moved value: a door takes every value it is handed before it
+/// reads anything it may refuse, so a refusal lets go of them as it returns, and the program, for
+/// which a value moved is gone, has none of them left to let go of.
+///
+/// # Safety
+/// `this_` null or a valid, writable moved slot.
+pub(crate) unsafe fn take<M: Moved>(this_: *mut M) -> Option<M::Owned> {
+    if this_.is_null() {
+        return None;
+    }
+    // SAFETY: the caller's contract; `Moved` puts the owned value at the slot's address.
+    Some(unsafe { std::ptr::replace(this_.cast::<M::Owned>(), <M::Owned as Owned>::gravestone()) })
+}
+
+/// The one body of every owned drop, and of every door that takes a value it lets go of only
+/// where one is held: `release` is handed the value `this_` held, once, and its answer is the
+/// door's; a null slot and a gravestone answer `None` and let nothing go.
 ///
 /// The slot reads as its gravestone BEFORE `release` runs, so a release that unwinds (the export's
 /// guard catches it) or that reaches the same slot again finds nothing left to let go of.
@@ -183,12 +198,8 @@ pub(crate) unsafe fn retire<M: Moved, R>(
     this_: *mut M,
     release: impl FnOnce(M::Owned) -> R,
 ) -> Option<R> {
-    if this_.is_null() {
-        return None;
-    }
-    // SAFETY: the caller's contract; `Moved` puts the owned value at the slot's address.
-    let taken =
-        unsafe { std::ptr::replace(this_.cast::<M::Owned>(), <M::Owned as Owned>::gravestone()) };
+    // SAFETY: the caller's contract.
+    let taken = unsafe { take(this_) }?;
     if !taken.holds() {
         return None;
     }
@@ -202,8 +213,9 @@ pub(crate) unsafe fn retire<M: Moved, R>(
 
 /// The [`Owned`] and [`Moved`] of a family the opaque macros below do not declare, whose
 /// gravestone is its `null_value()`: `$holds` reads whether the value `$v` holds anything,
-/// `handle` a family whose handle is the value, `closure` a closure, which holds something when
-/// any of its three words is set, as zenoh-c reads one (`~/zenoh-c-ref/src/closures/sample_closure.rs`
+/// `handle` a family whose handle is the value, `closure` a closure of the callback `$call`, which
+/// a door takes as a [`crate::ffi::CClosure`] and which holds something when any of its three
+/// words is set, as zenoh-c reads one (`~/zenoh-c-ref/src/closures/sample_closure.rs`
 /// @ `self._call.is_none() && self._drop.is_none() && self._context.is_null()`): a closure made
 /// with a drop and no call is checked as one that holds, and its drop runs.
 macro_rules! owned_type {
@@ -229,10 +241,15 @@ macro_rules! owned_type {
     (handle $Owned:ty, $Moved:ty) => {
         $crate::abi::owned_type!($Owned, $Moved, |v| !v.handle.is_null());
     };
-    (closure $Owned:ty, $Moved:ty) => {
+    (closure $Owned:ty, $Moved:ty, $call:ty) => {
         $crate::abi::owned_type!($Owned, $Moved, |v| {
             v.call.is_some() || v.drop.is_some() || !v.context.is_null()
         });
+        impl ::core::convert::From<$Owned> for $crate::ffi::CClosure<$call> {
+            fn from(owned: $Owned) -> Self {
+                Self::new(owned.context, owned.call, owned.drop)
+            }
+        }
     };
 }
 
@@ -864,7 +881,7 @@ pub struct z_moved_closure_query_t {
 }
 
 #[cfg(feature = "queryable")]
-owned_type!(closure z_owned_closure_query_t, z_moved_closure_query_t);
+owned_type!(closure z_owned_closure_query_t, z_moved_closure_query_t, z_closure_query_callback_t);
 
 #[cfg(feature = "queryable")]
 impl z_owned_closure_query_t {
@@ -915,7 +932,7 @@ pub struct z_moved_closure_reply_t {
 }
 
 #[cfg(feature = "query")]
-owned_type!(closure z_owned_closure_reply_t, z_moved_closure_reply_t);
+owned_type!(closure z_owned_closure_reply_t, z_moved_closure_reply_t, z_closure_reply_callback_t);
 
 #[cfg(feature = "query")]
 impl z_owned_closure_reply_t {
@@ -966,7 +983,7 @@ pub struct z_moved_closure_hello_t {
 }
 
 #[cfg(feature = "scout")]
-owned_type!(closure z_owned_closure_hello_t, z_moved_closure_hello_t);
+owned_type!(closure z_owned_closure_hello_t, z_moved_closure_hello_t, z_closure_hello_callback_t);
 
 #[cfg(feature = "scout")]
 impl z_owned_closure_hello_t {
@@ -1104,7 +1121,7 @@ pub struct z_moved_closure_sample_t {
     pub(crate) _this: z_owned_closure_sample_t,
 }
 
-owned_type!(closure z_owned_closure_sample_t, z_moved_closure_sample_t);
+owned_type!(closure z_owned_closure_sample_t, z_moved_closure_sample_t, z_closure_sample_callback_t);
 
 // The sample closure's constructors, for the channels and the doors that hand a sample to one.
 impl z_owned_closure_sample_t {
