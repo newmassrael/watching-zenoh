@@ -88,6 +88,10 @@ pub(super) struct OneThreadDeliveries {
     /// which it would make eight bytes larger.
     #[cfg(not(feature = "threads"))]
     single: core::sync::atomic::AtomicBool,
+    /// How many of the rows the pass of the next read of one unit comes to last
+    /// (`Session::pass_past`). Beside `single`, in what the pointer after them leaves free.
+    #[cfg(all(not(feature = "threads"), any(feature = "listen", feature = "group")))]
+    past: core::sync::atomic::AtomicU16,
     /// The let-goes deferred inside the delivery in flight, run where it returns.
     deferred: core::sync::atomic::AtomicPtr<DeferredLetGo>,
 }
@@ -99,6 +103,8 @@ impl OneThreadDeliveries {
             delivering: core::sync::atomic::AtomicBool::new(false),
             #[cfg(not(feature = "threads"))]
             single: core::sync::atomic::AtomicBool::new(false),
+            #[cfg(all(not(feature = "threads"), any(feature = "listen", feature = "group")))]
+            past: core::sync::atomic::AtomicU16::new(0),
             deferred: core::sync::atomic::AtomicPtr::new(core::ptr::null_mut()),
         }
     }
@@ -131,6 +137,20 @@ impl OneThreadDeliveries {
     #[inline(always)]
     pub(super) fn reads_one(&self) -> bool {
         self.single.load(Ordering::Relaxed)
+    }
+
+    /// How many rows the next read of one unit comes to last ([`Self::leave_past`]).
+    #[cfg(all(not(feature = "threads"), any(feature = "listen", feature = "group")))]
+    pub(super) fn past(&self) -> usize {
+        usize::from(self.past.load(Ordering::Relaxed))
+    }
+
+    /// Have the next read of one unit come to the first `rows` rows last, to none so where they are
+    /// more than are counted.
+    #[cfg(all(not(feature = "threads"), any(feature = "listen", feature = "group")))]
+    pub(super) fn leave_past(&self, rows: usize) {
+        self.past
+            .store(u16::try_from(rows).unwrap_or(0), Ordering::Relaxed);
     }
 
     /// Let go of what `node` names once the delivery in flight has returned, or now with none in

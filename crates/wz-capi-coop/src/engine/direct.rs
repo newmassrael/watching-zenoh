@@ -12249,9 +12249,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Only the rows a mark names are owed anything by a look that stands.
             let mut walked = self.direct.walked();
             let mut entries = own.room.iter();
+            // A read of one unit begins past the rows the one before it began past, and one more: by
+            // the table, whose rows the marks' entries lie in the order of.
+            let past = self.pass_past();
+            let named = named.filter(|_| past == 0);
+            if let Some(before) = past.checked_sub(1) {
+                cold_path();
+                let _ = walked.nth(before);
+            }
+            let mut last = None;
             while let Some(face) = match named {
                 Some((bits, _)) => self.next_named(&mut entries, bits),
-                None => walked.next(),
+                None => match walked.next() {
+                    None if past != 0 => {
+                        cold_path();
+                        last.get_or_insert_with(|| self.direct.walked().take(past))
+                            .next()
+                    }
+                    face => face,
+                },
             } {
                 #[cfg(test)]
                 self.takes.face_passes.fetch_add(1, Ordering::Relaxed);
@@ -12284,7 +12300,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.walk_over();
             self.settle_pass();
             // A row whose input a read of one unit left is owed a look, whatever it rests until.
-            if walk.looked_us.is_some() || self.took_one(walk.took) {
+            let one = self.took_one(walk.took);
+            if one {
+                cold_path();
+                self.begin_next_past(past);
+            }
+            if walk.looked_us.is_some() || one {
                 stands = 0;
             }
             let read = read.and_then(|()| {
@@ -12335,6 +12356,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             let _ = took;
             false
+        }
+    }
+
+    /// How many rows the pass under way comes to last: none but in a read asked for one unit of input,
+    /// which begins a row further than the one before it that took its unit
+    /// (`Self::begin_next_past`). One that always began at the first row would read nothing of the
+    /// rows behind a link that never runs dry.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    fn pass_past(&self) -> usize {
+        #[cfg(not(feature = "threads"))]
+        if self.deliveries.reads_one() {
+            cold_path();
+            return self.deliveries.past();
+        }
+        0
+    }
+
+    /// The pass under way, which came to its first `past` rows last, took the one unit its read was
+    /// asked for: the next such read's begins one row further, and past the last row at the first
+    /// again, so each row is the first a read comes to once in as many reads as there are rows.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    fn begin_next_past(&self, past: usize) {
+        #[cfg(not(feature = "threads"))]
+        {
+            let next = past.saturating_add(1);
+            let lies = self.direct.walked().nth(next).is_some();
+            self.deliveries.leave_past(if lies { next } else { 0 });
+        }
+        #[cfg(feature = "threads")]
+        {
+            let _ = past;
         }
     }
 
