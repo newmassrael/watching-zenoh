@@ -31,6 +31,13 @@ library in such a form had not compiled for hours, and no set had said so. So th
 feature a host holds at once (`WIDE`, `wide_of`), once what it is made of moved, no more often than
 `postsubmit_forms.WIDE_SECS`: the landings between two answers are answered together.
 
+So is the library of the engine under that interface, twice and no more often either (`ENGINE`, `engine_of`): with its unit
+tests, and as one thread steps it. Its default features take no link in and run several threads, so neither the tests of a
+session that listens nor what one thread's sends do is compiled before a landing: on 2026-12-26 one landing broke each. A build
+of every feature is no third way to say it, since a feature that is on takes away what stands where it is off. Asked for of
+every landing that moves the engine they would take some 290 core-minutes of a day by themselves (219 core-seconds for the two,
+79 such landings on 2026-12-26), past the 240 all the builds a landing waits for are given, so none waits for them.
+
 And so is the library of the session core with every feature off (`BARE`, `bare_of`), at every turn since what it is made of
 moved. An item whose uses each stand under a feature, and which stands under none, is used by nobody there and is an
 error, and the packages that ask the core for little of it do not compile. No build with its uses on says so, the one
@@ -43,7 +50,7 @@ an item left over.
   returned and one whose builds were not measured holds the queue.
 - `[land.ahead]` of bx.toml, the same command word for word (`push_verdict_gate.py`): the integrator starts it beside the derive
   and the hook (bx RFC 0024, 4.5j and 4.5k), so the gate finds the builds done or on their way. It passes nothing by itself.
-- `[land] after`, once the candidate is on main (`postsubmit_forms.py --plan-compiles`), for the widest build, the barest and what stands red.
+- `[land] after`, once the candidate is on main (`postsubmit_forms.py --plan-compiles`), for the widest build, the barest, those of the engine and what stands red.
 
 Each prints the same unit with the same inputs, so a build one of them ran is not run by the other where bx kept it.
 
@@ -98,6 +105,12 @@ WIDE = ("wz-capi-pico", "host")
 FULL = ("wz-session-core", "all")
 #: The package whose library is asked for after the landing with every feature off, and what that build is called.
 BARE = ("wz-session-core", "bare")
+#: The package of the engine whose library is also asked for after the landing in the builds named here: each with every feature but those it leaves
+#: out and what turns one of them on, and cargo's words for its targets. `link-pipeline` makes the links of the allocator, so
+#: the rows a session's own memory lends them, and their tests, stand where it is off; `face-send-places` parts the sends of the
+#: faces as threads do.
+ENGINE = ("wz-capi-coop", (("tests", ("link-pipeline",), ("--lib", "--profile", "test")),
+                           ("one-thread", ("threads", "face-send-places"), ("--lib",))))
 #: The directory below which a package's generated sources are, in one of its name.
 GENERATED = "out"
 #: The files every package of the workspace is built by.
@@ -149,26 +162,29 @@ class Made(NamedTuple):
     #: By member, the digest of all its build is made of: the files of those packages, what the lock says of them, and the
     #: files `EVERY` package is built by.
     whole: dict[str, str]
+    #: The same of the build of its tests, which takes in the packages only those use.
+    tested: dict[str, str]
 
 
 def made_of(tree) -> Made:
     ws = workspace(tree)
     files = own(tree, ws)
     every = [(path, tree.entries[path].oid) for path in EVERY if path in tree.entries]
-    held: dict[str, frozenset[str]] = {}
-    for key, package in ws.packages.items():
-        if not package.member:
-            continue
+
+    def digested(key: str, *more: str) -> str:
+        """Of the build of `key` with the packages `more` beside it."""
         seen: set[str] = set()
-        left = [key]
+        left = [key, *more]
         while left:
             k = left.pop()
             if k not in seen:
                 seen.add(k)
                 left.extend(ws.edges[k] - ws.dev_only.get(k, frozenset()))
-        held[key] = frozenset(seen)
-    whole = {key: digest([every, sorted((k, ws.packages[k].checksum, files[k]) for k in seen)]) for key, seen in held.items()}
-    return Made(files, whole)
+        return digest([every, sorted((k, ws.packages[k].checksum, files[k]) for k in seen)])
+
+    members = [key for key, package in ws.packages.items() if package.member]
+    return Made(files, {key: digested(key) for key in members},
+                {key: digested(key, *ws.dev_only.get(key, ())) for key in members})
 
 
 def forms_of(tree, ws: lane_graph.Workspace) -> dict[str, leg_forms.Form]:
@@ -206,7 +222,7 @@ class Asked(NamedTuple):
     changed: set[str]
     builds: dict[str, frozenset[str]]
     forms: dict[str, leg_forms.Form]
-    stamps: dict[str, str]
+    made: Made
     tree: GitTree
     #: the build of `WIDE`, asked for whatever the range changed
     wide: leg_forms.Form
@@ -215,6 +231,8 @@ class Asked(NamedTuple):
     #: the build of `FULL`, and whether the range asks for it
     full: leg_forms.Form
     filled: bool
+    #: those of `ENGINE`, which no range asks for either
+    engine: list[leg_forms.Form]
 
     def asked(self) -> list[leg_forms.Form]:
         """The builds asked for."""
@@ -225,11 +243,15 @@ class Asked(NamedTuple):
 
     def every(self) -> dict[str, leg_forms.Form]:
         """The builds of the tree the set can ask for, by unit."""
-        return {form.unit_id(): form for form in (*self.forms.values(), self.wide, self.bare, self.full)}
+        return {form.unit_id(): form for form in (*self.forms.values(), self.wide, self.bare, self.full, *self.engine)}
+
+    def stamp(self, form: leg_forms.Form) -> str:
+        """What the build is made of."""
+        return (self.made.tested if form.ask().dev else self.made.whole)[form.key]
 
     def line(self, form: leg_forms.Form) -> dict:
         """The line of a bx plan that asks for a build. Its pass is kept: it is of what the unit names."""
-        return {**leg_forms.unit(form, self.tree), "cache": True, "stamp": self.stamps[form.key]}
+        return {**leg_forms.unit(form, self.tree), "cache": True, "stamp": self.stamp(form)}
 
 
 def wide_of(tree, forms: dict[str, leg_forms.Form]) -> leg_forms.Form:
@@ -262,11 +284,36 @@ def full_of(tree, ws: lane_graph.Workspace, forms: dict[str, leg_forms.Form]) ->
     """The build of `FULL`. Its features are read from the manifest, since what they make it compile is what asks for it."""
     package, label = FULL
     form = of_package(forms, package)
+    return dataclasses.replace(form, tokens=tuple(sorted(features_of(tree, ws, form))), label=label, words=("--lib", "--all-features"))
+
+
+def features_of(tree, ws: lane_graph.Workspace, form: leg_forms.Form) -> dict[str, tuple[str, ...]]:
+    """The features the manifest of the form's package names, each with what it turns on."""
     manifest = f"{ws.packages[form.key].dirs[0]}/Cargo.toml"
     model = lane_graph.feature_model(tree.text(manifest) or "", tree.text("Cargo.toml") or "")
     if model is None:
         raise ValueError(f"{manifest} is not read, so which features the package has is not known")
-    return dataclasses.replace(form, tokens=tuple(sorted(model.features)), label=label, words=("--lib", "--all-features"))
+    return model.features
+
+
+def engine_of(tree, ws: lane_graph.Workspace, forms: dict[str, leg_forms.Form]) -> list[leg_forms.Form]:
+    """The builds of `ENGINE`. Their features are read from the manifest, so one it gains is in both."""
+    package, builds = ENGINE
+    form = of_package(forms, package)
+    features = features_of(tree, ws, form)
+    out = []
+    for label, without, words in builds:
+        if not set(without) <= set(features):
+            raise ValueError(f"{package} has no feature {', '.join(sorted(set(without) - set(features)))}, which its build `{label}` leaves out")
+        off, before = set(without), 0
+        while len(off) > before:
+            before = len(off)
+            off |= {name for name, on in features.items() if off.intersection(on)}
+        # The default set turns some of them on, so it is named by what it holds and not taken.
+        held = tuple(sorted(set(features) - off - {"default"}))
+        out.append(dataclasses.replace(form, tokens=("-default", *held), label=label,
+                                       words=(*words, "--no-default-features", f"--features={','.join(held)}")))
+    return out
 
 
 def asked_of(root: Path, base: str, tip: str) -> Asked:
@@ -295,7 +342,7 @@ def asked_of(root: Path, base: str, tip: str) -> Asked:
                 and (library not in builds or key not in shipped or has_programs(tree, ws.packages[key]))}
         alone = {key for key in left if has_programs(tree, ws.packages[key])}
         builds.update(cover(left, lambda key: compiled(tree, ws, forms[key]) - alone))
-    return Asked(changed, builds, forms, now.whole, tree, wide_of(tree, forms), bare_of(forms), full, filled)
+    return Asked(changed, builds, forms, now, tree, wide_of(tree, forms), bare_of(forms), full, filled, engine_of(tree, ws, forms))
 
 
 def ahead(root: Path, base: str, tip: str, find: Callable[[], object] = preflight.find_bx,
@@ -349,7 +396,11 @@ def met_at(root: Path, landing: str, package: str) -> list[str]:
 
 #: The packages of the selftest's tree, each with those it uses.
 USES = {"engine": (), "app": ("engine",), LIBRARY: ("engine",), WIDE[0]: ("engine",), "other": (), "tool": ("other",), "meet": ("engine", "other"),
-        BARE[0]: ("spare",), "spare": ()}
+        BARE[0]: ("spare",), "spare": (), ENGINE[0]: ("rows",), "rows": (), "witness": ()}
+#: Those only the tests of one use.
+TESTED_BY = {ENGINE[0]: ("witness",)}
+#: The features the package of `ENGINE` has there beside those of every package: one that turns another on, for each a build leaves out.
+STEPPED = "threads = []\nteam = ['threads']\nlead = ['team']\nlink-pipeline = []\nface-send-places = []\n"
 #: The sets of features the package of `WIDE` declares there: its default build holds one of the three of its host's.
 SETS = """
 [package.metadata.wz-docs]
@@ -364,12 +415,14 @@ def fixture_tree() -> dict[str, str]:
     """A workspace of `USES`."""
     lock = "version = 3\n" + "".join(
         f'\n[[package]]\nname = "{name}"\nversion = "0.1.0"\n' + (f"dependencies = {json.dumps(uses)}\n" if uses else "")
-        for name, uses in sorted(USES.items()))
+        for name, uses in sorted((name, (*uses, *TESTED_BY.get(name, ()))) for name, uses in USES.items()))
     out = {"Cargo.toml": f"[workspace]\nmembers = {json.dumps(sorted(USES))}\n", "Cargo.lock": lock, "rust-toolchain.toml": "",
            "scripts/lib/shape_runner.py": "", "scripts/run-ci.sh": "", ".github/workflows/ci.yml": "jobs: {}\n"}
     for name, uses in USES.items():
         deps = "".join(f'{use} = {{ path = "../{use}" }}\n' for use in uses)
-        more, sets = ("one = []\ntwo = []\nboard = []\n", SETS) if name == WIDE[0] else ("", "")
+        if name in TESTED_BY:
+            deps += "\n[dev-dependencies]\n" + "".join(f'{use} = {{ path = "../{use}" }}\n' for use in TESTED_BY[name])
+        more, sets = ("one = []\ntwo = []\nboard = []\n", SETS) if name == WIDE[0] else (STEPPED if name == ENGINE[0] else "", "")
         out[f"{name}/Cargo.toml"] = (f'[package]\nname = "{name}"\nversion = "0.1.0"\n{sets}\n[features]\ndefault = ["extra"]\nextra = []\n'
                                      f"{more}\n[dependencies]\n{deps}")
         out[f"{name}/src/lib.rs"] = f"//! {name}\n"
@@ -456,8 +509,32 @@ def selftest() -> int:
         bare, full = "compile:wz-session-core.bare", "compile:wz-session-core.all"
         expect("the core is built with every feature beside its own build", named_by(core) == [f"compile:{BARE[0]}", full], named_by(core))
         expect("so it is where what it is made of changed", named_by(below) == ["compile:spare", full], named_by(below))
+        tests, single = "compile:wz-capi-coop.tests", "compile:wz-capi-coop.one-thread"
         expect("and where a file every package is built by did", named_by({"rust-toolchain.toml": "# new\n"}) == [f"compile:{LIBRARY}", full])
         expect("no other package asks for that", named_by({**engine, **app}) == [f"compile:{LIBRARY}", "compile:app"], named_by({**engine, **app}))
+        # Red if a landing waits for the two other builds of the engine, whose day is past what the owner allows a landing's builds.
+        stepped = {f"{ENGINE[0]}/src/lib.rs": "//! new\n"}
+        expect("a landing waits for the engine's own build alone", named_by(stepped) == [f"compile:{ENGINE[0]}"], named_by(stepped))
+        by_label = {form.unit_id(): form for form in both.engine}
+        expect("its tests are built with every feature but the one that takes the place of what they stand on",
+               (by_label[tests].cargo()[5:10], set(by_label[tests].features), by_label[tests].default)
+               == (["--lib", "--profile", "test", "--no-default-features", "--features=extra,face-send-places,lead,team,threads"],
+                   {"extra", "face-send-places", "lead", "team", "threads"}, False), by_label[tests].cargo())
+        # Red if a feature that turns on one left out stays, by however many others.
+        expect("one thread's build is the library alone, with no feature that brings a thread in", by_label[single].cargo()[5:]
+               == ["--lib", "--no-default-features", "--features=extra,link-pipeline"], by_label[single].cargo())
+        # Red if the pass of the tests' build is kept over a change of what only they use.
+        base = made(fixture_tree())
+        was, now = asked_of(root, "", base), asked_of(root, "", made({**fixture_tree(), "witness/src/lib.rs": "//! new\n"}, base))
+        same = {form.unit_id(): was.stamp(form) == now.stamp(form) for form in was.engine}
+        expect("the stamp of the tests' build says what only they use, and the other's does not", same == {tests: False, single: True}, same)
+        expect("the set names both among its builds", {tests, single} <= set(both.every()))
+        try:
+            asks(app, {path: text.replace("link-pipeline", "renamed") for path, text in fixture_tree().items()})
+            lost = ""
+        except ValueError as err:
+            lost = str(err)
+        expect("a feature left out that the manifest has not is an error, and no wider build", "link-pipeline" in lost and "`tests`" in lost, lost)
         # Red if its features are read as the default ones: a package a feature that is off by default brings in is then not of it.
         lean = {**fixture_tree(), f"{BARE[0]}/Cargo.toml": fixture_tree()[f"{BARE[0]}/Cargo.toml"].replace(
             'default = ["extra"]\nextra = []', 'default = ["extra"]\nextra = []\nmore = ["dep:spare"]').replace(
@@ -492,7 +569,7 @@ def selftest() -> int:
                                                                                      "--lib", "--no-default-features"])
                and set(broad.cargo()[7].partition("=")[2].split(",")) >= {"extra", "one", "two"} and "board" not in broad.cargo()[7], broad.cargo())
         expect("the set names it among its builds and gives it the stamp of its package", "compile:wz-capi-pico.host" in both.every()
-               and both.line(broad)["stamp"] == both.stamps[broad.key])
+               and both.line(broad)["stamp"] == both.stamp(broad) == both.made.whole[broad.key])
         try:
             asks(app, {path: text.replace('name = "host"', 'name = "hosted"') for path, text in fixture_tree().items()})
             lost = ""
@@ -549,6 +626,12 @@ def selftest() -> int:
     # Red if it is taken for the build with every feature, or that one leaves out what the assertion of 2026-12-26 stood on.
     most = full_of(tree, ws, forms_of(tree, ws)).features
     expect("the fullest build of the core holds the features whose size stood unread", {"transport-lowlatency", "tx-fragment-credit"} <= set(most), most)
+    # Red if either leaves the features off that the two breaks of 2026-12-26 stood on, or takes one that hides them.
+    split = {form.label: set(form.features) for form in engine_of(tree, ws, forms_of(tree, ws))}
+    expect("the engine's tests are built with sessions that listen on lent links", {"listen", "push", "threads"} <= split["tests"]
+           and "link-pipeline" not in split["tests"], split["tests"])
+    expect("and one thread's build with a get its own queryable answers", {"listen", "query", "local-queryable"} <= split["one-thread"]
+           and not {"threads", "face-send-places", "read-team"} & split["one-thread"], split["one-thread"])
     # Red if this tree's own packages cannot be asked for, which the hook would say of a candidate, or its library is read as one that
     # compiles none of what it stands on.
     (library,) = ws.find(LIBRARY)
