@@ -2725,8 +2725,9 @@ pub enum UnsentShared {
 /// What a message its link had no room for, and which is not its sender's again, is answered on the
 /// conduit `($reliability, $priority)` of `$route`: a congestion drop, refused as another sender's
 /// lane where that is what it met (`$lane_held`), told as no room where a group's
-/// (`$of_group`), and settled as the expiry of its wait where it is a blocking one. One answered as
-/// sent is `$messages` lost. The body of the send's own arm, written once for it and for a send held
+/// (`$of_group`), told its sender where the queue profile tells a drop (`HeldDrop::tells`), and
+/// settled as the expiry of its wait where it is a blocking one. One answered as sent is
+/// `$messages` lost. The body of the send's own arm, written once for it and for a send held
 /// back, and not a function: one inlined there grows the send of every build that holds none back.
 #[cfg(wz_data_send)]
 macro_rules! answer_no_room {
@@ -2745,7 +2746,11 @@ macro_rules! answer_no_room {
         if $of_group {
             return Ok(Dispatched::NoRoom);
         }
-        if !$droppable && $actions.settle_blocking_expiry() == TxExpiry::Kept {
+        if $droppable {
+            if $actions.params.tx_queue.held_drop.tells() {
+                return Err(SendWireError::HeldConduit);
+            }
+        } else if $actions.settle_blocking_expiry() == TxExpiry::Kept {
             return Err($actions.kept_expiry());
         }
         // Answered as sent and on no wire: lost on the link it was for. A sender told of its drop
@@ -3420,11 +3425,6 @@ fn refused(msg: &crate::network_message::NetworkMessage) -> Result<(), SendWireE
 /// The kind of an entity the session declares on a link, as data: the one send of every
 /// entity's declaration and retraction reads it ([`SessionLinkActions::send_declare_entity`],
 /// [`SessionLinkActions::send_undeclare_entity`]).
-#[cfg(any(
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token"
-))]
 pub use crate::declare_form::DeclaredKind;
 
 #[cfg(all(
@@ -3474,26 +3474,20 @@ fn sent_key(
     })
 }
 
-#[cfg(any(
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token"
-))]
 impl DeclaredKind {
     /// What a multicast group is told an entity of this kind as, a queryable with whether it
     /// answers a query `complete`ly: the one kind a group's announcement and its retraction are
     /// built for, read off the kind a link is told.
     pub const fn on_group(self, complete: bool) -> crate::declare_form::GroupDeclaration {
-        use crate::declare_form::GroupDeclaration;
         #[cfg(not(feature = "declare-queryable"))]
         let _ = complete;
         match self {
             #[cfg(feature = "declare-subscriber")]
-            Self::Subscriber => GroupDeclaration::Subscriber,
+            Self::Subscriber => crate::declare_form::GroupDeclaration::Subscriber,
             #[cfg(feature = "declare-queryable")]
-            Self::Queryable => GroupDeclaration::Queryable { complete },
+            Self::Queryable => crate::declare_form::GroupDeclaration::Queryable { complete },
             #[cfg(feature = "declare-token")]
-            Self::Token => GroupDeclaration::Token,
+            Self::Token => crate::declare_form::GroupDeclaration::Token,
         }
     }
 }
@@ -8598,10 +8592,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// (the session is up while ≥1 link is live — a dead link fails over); for a
     /// SINGLE-link session (empty set) it is this binding's own `self.link` F2
     /// gate, byte-identical to the pre-multilink behavior. Read on the data send
-    /// hot path ([`Self::dispatch_network_message_at`]) — gated on the SAME codec
-    /// union as its sole caller so a minimal subset build (no data-send codec)
-    /// does not carry it as dead code under `-D warnings`.
-    #[cfg(all(feature = "transport-multilink", wz_data_send))]
+    /// hot path ([`Self::dispatch_network_message_at`]).
+    #[cfg(feature = "transport-multilink")]
     pub fn session_send_available(&self) -> bool {
         if self.link_count() > 0 {
             return self.live_link_count() > 0;
@@ -8610,8 +8602,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Non-multilink builds have no aggregation set — the send gate is always this
-    /// binding's own link F2 gate. Same codec-union gate as the multilink variant.
-    #[cfg(all(not(feature = "transport-multilink"), wz_data_send))]
+    /// binding's own link F2 gate.
+    #[cfg(not(feature = "transport-multilink"))]
     #[inline]
     pub fn session_send_available(&self) -> bool {
         self.link.tx.transport_available.is_open()
@@ -11507,9 +11499,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// States how long, in microseconds, a message that may not be dropped waits for room on this
     /// link, in place of the session's `wait_before_close`: the engine that makes the link calls
     /// it before the handshake starts, for a link whose endpoint states one, and each sender that
-    /// waits apart from the link reads it back ([`Self::stated_send_wait_us`]). A wait made inside
-    /// the link's own send reads the parameters the link was opened with, which that engine
-    /// writes the same wait in.
+    /// waits apart from the link reads it back ([`Self::stated_send_wait_us`]). It bounds a
+    /// droppable message's wait too, which it never lengthens. A wait made inside the link's own
+    /// send reads the parameters the link was opened with, which that engine writes the same wait
+    /// in (`TxQueueConf::state_send_wait`).
     #[cfg(feature = "link-times")]
     pub fn state_send_wait(&self, wait_us: u64) {
         self.with_facts(|facts| facts.handshake.stated_send_wait_us = Some(wait_us));
@@ -12461,8 +12454,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // queue it so, behind the stage lock a blocking push keeps across its wait
         // (`io/zenoh-transport/src/common/pipeline.rs` @ `let mut queue = zlock!(self.stage_in[idx]);`).
         // So it tries the lock, and behind another sender waits for room out of its own deadline
-        // or is dropped at once, as the queue profile says (`HeldDrop`); the pico profile's drop
-        // is told to the sender (`SendWireError::HeldConduit`), as pico's put tells it. A sender
+        // or is dropped at once, as the queue profile says (`HeldDrop`); the pico profile's drop,
+        // here or for want of room, is told to the sender (`SendWireError::HeldConduit`), as pico's
+        // put tells it. A sender
         // under a reservation holds room already and waits for the lock. A build without the heap
         // waits for it whatever the message.
         #[cfg(feature = "alloc")]
@@ -12628,6 +12622,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // room ([`Self::lost_for_room`]), whose number is spent, as zenoh-pico's is, which takes
             // it before it writes (`vendor/zenoh-pico/src/transport/common/tx.c` @
             // `sn = _z_transport_tx_get_sn(ztc, reliability);`).
+            // One that may be dropped is dropped there, as one no room was found for before it was
+            // written is: no expiry of a blocking message, whatever the expiry policy. The write
+            // its link refused was counted as the drop it is (`TransportTx::count_wire`).
+            Pushed::Written(Ok(PushOutcome::Lost)) if droppable && self.lost_for_room() => {
+                self.note_lost_for_room();
+                if self.params.tx_queue.held_drop.tells() {
+                    return Err(SendWireError::HeldConduit);
+                }
+                // The link counted the frame's messages lost.
+                Ok(Dispatched::Sent)
+            }
             Pushed::Written(Ok(PushOutcome::Lost))
                 if self.lost_for_room() && self.settle_lost() == TxExpiry::Kept =>
             {
@@ -12985,16 +12990,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         R::SENDS_END_IN_CALL && self.session_send_available()
     }
 
-    /// Settle a frame lost for want of room ([`Self::lost_for_room`]): where the face holds its
-    /// replies, one told as sent may have been in it, which the hold's end tells
-    /// ([`Self::release_replies`]).
+    /// Settle a frame lost for want of room ([`Self::lost_for_room`]) that no droppable message
+    /// was written for, as the expiry of a blocking one.
     #[cfg(wz_data_send)]
     fn settle_lost(&self) -> TxExpiry {
+        self.note_lost_for_room();
+        self.settle_blocking_expiry()
+    }
+
+    /// Note a frame lost for want of room where the face holds its replies: one told as sent may
+    /// have been in it, which the hold's end tells ([`Self::release_replies`]).
+    #[cfg(wz_data_send)]
+    #[inline(always)]
+    fn note_lost_for_room(&self) {
         #[cfg(all(feature = "transport-batching", feature = "query-replies-with-final"))]
         if self.tx.conduits.replies_held() {
             self.note_replies_lost();
         }
-        self.settle_blocking_expiry()
     }
 
     #[cfg(all(feature = "transport-batching", feature = "query-replies-with-final"))]
@@ -17690,7 +17702,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`SendWireError::TransportUnavailable`] before anything is written, so an owner that keeps
     /// what it sends for the link's next session reads it to tell a link that ended under it from
     /// one that refused the send.
-    #[cfg(wz_data_send)]
     pub fn sends_open(&self) -> bool {
         !self.congestion_close_ordered() && self.session_send_available()
     }

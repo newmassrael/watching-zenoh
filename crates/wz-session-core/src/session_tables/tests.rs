@@ -17019,11 +17019,6 @@ impl<'t> told::OwedAs<'t> for Words {
         Self(std::format!("keyexpr {id} {key}"))
     }
 
-    #[cfg(any(
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token"
-    ))]
     fn entity(
         kind: crate::declare_form::DeclaredKind,
         id: EntityId,
@@ -17053,11 +17048,6 @@ impl<'t> told::OwedAs<'t> for Words {
         Self(std::format!("keyexpr gone {id}"))
     }
 
-    #[cfg(any(
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token"
-    ))]
     fn entity_gone(
         kind: crate::declare_form::DeclaredKind,
         id: EntityId,
