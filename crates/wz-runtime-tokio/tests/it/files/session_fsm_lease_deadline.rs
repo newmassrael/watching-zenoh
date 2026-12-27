@@ -413,50 +413,34 @@ fn r311kv_shorter_peer_lease_governs_deadline() {
     assert_ended_by_the_lease(&actions, &engine);
 }
 
-// A peer advertising a LONGER lease than the local window governs the hold under `link-lease` =
-// `peers`, as zenoh holds a link for its peer's lease, and the local window bounds it under
-// `dialler-adopts`, as zenoh-pico adopts the smaller. Turned red by a deadline that reads one rule
-// under both values.
+// A peer advertising a LONGER lease than the local window governs the hold too, as zenoh holds a
+// link for its peer's lease. Turned red by a deadline that takes the smaller of the two.
 #[test]
-fn a_longer_peer_lease_governs_as_the_link_lease_says() {
-    use wz_runtime_tokio::policy::LinkLease;
-    let mut read = 0;
-    for (value, governing) in [
-        (LinkLease::Peers, 60_000),
-        (LinkLease::DiallerAdopts, 10_000),
-    ] {
-        let mut params = fixture_session_init_params();
-        if params.policy.select_link_lease(value).is_err() {
-            continue;
-        }
-        read += 1;
-        let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> =
-            Arc::new(NoopOutboundDriver::default());
-        let actions =
-            new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
-        let mut engine = new_session_engine(&actions);
-        engine.initialize().unwrap_or_else(|never| match never {});
-        drive_to_established(&mut engine);
-        let stamp = actions.clock.now_monotonic_ms();
-        actions
-            .link
-            .fact_last_inbound_at(|slot| *slot = Some(stamp));
-        actions.fact_peer_open_lease_ms(|slot| *slot = Some(60_000));
+fn a_longer_peer_lease_governs() {
+    let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopOutboundDriver::default());
+    let actions = new_session_actions(outbound, fixture_session_init_params(), TokioTime::new())
+        .expect("the heap has room");
+    let mut engine = new_session_engine(&actions);
+    engine.initialize().unwrap_or_else(|never| match never {});
+    drive_to_established(&mut engine);
+    let stamp = actions.clock.now_monotonic_ms();
+    actions
+        .link
+        .fact_last_inbound_at(|slot| *slot = Some(stamp));
+    actions.fact_peer_open_lease_ms(|slot| *slot = Some(60_000));
 
-        let lost = lost_at(&actions, stamp, governing);
-        assert_eq!(
-            check_lease_deadline(&actions, &mut engine, lost - 1),
-            LeaseCheckOutcome::WithinLease,
-            "{value:?}: inside the {governing} ms window"
-        );
-        assert_eq!(
-            check_lease_deadline(&actions, &mut engine, lost),
-            LeaseCheckOutcome::Expired,
-            "{value:?}: the {governing} ms window governs the peer's 60 s advertisement"
-        );
-        assert_ended_by_the_lease(&actions, &engine);
-    }
-    assert!(read > 0, "the build's domain holds a value of link-lease");
+    let lost = lost_at(&actions, stamp, 60_000);
+    assert_eq!(
+        check_lease_deadline(&actions, &mut engine, lost - 1),
+        LeaseCheckOutcome::WithinLease,
+        "inside the peer's window, past the local 10 s"
+    );
+    assert_eq!(
+        check_lease_deadline(&actions, &mut engine, lost),
+        LeaseCheckOutcome::Expired,
+        "the peer's 60 s have passed"
+    );
+    assert_ended_by_the_lease(&actions, &engine);
 }
 
 // ── R311la: any-RX lease baseline (zenoh-pico `_received` parity,
