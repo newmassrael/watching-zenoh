@@ -30,7 +30,7 @@ use zenoh::config::WhatAmI;
 use zenoh::{Config, Session, Wait};
 
 use wz_host_test_support::{refusing_port, RefusingPort};
-use wz_integration_tests::common::PortReservation;
+use wz_integration_tests::common::{Door, PortReservation};
 
 use super::coop_peer_to_pico::{pico_program, DECLARED};
 
@@ -69,6 +69,7 @@ fn static_scout_dead_first_list_establishes_on_pico_z_sub_peer_listen() {
     let _pico = pico_program(
         "z_sub",
         &["-m", "peer", "-l", &pico_endpoint, "-k", "demo/**"],
+        Door::ItsOwn,
         DECLARED,
     );
     drop(reservation);
