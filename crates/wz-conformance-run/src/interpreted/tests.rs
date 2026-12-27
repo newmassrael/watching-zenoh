@@ -560,6 +560,8 @@ struct Implementation {
     begins: u8,
     /// The largest batch its peer takes.
     peer_takes: usize,
+    /// Its link keeps message boundaries, so a batch has no length before it.
+    in_datagrams: bool,
     /// Whether both sides of the session stated the patch 1.
     patched: bool,
     /// Whether both sides of the session offered channels of priorities.
@@ -740,7 +742,10 @@ impl Implementation {
     }
 
     fn puts(&mut self, now: Instant, message: &[u8]) {
-        let mut batch = u16::try_from(message.len()).unwrap().to_le_bytes().to_vec();
+        let mut batch = match self.in_datagrams {
+            true => Vec::new(),
+            false => u16::try_from(message.len()).unwrap().to_le_bytes().to_vec(),
+        };
         batch.extend_from_slice(message);
         match &mut self.room {
             Some(room) => {
@@ -1088,11 +1093,7 @@ impl Implementation {
         if self.fault == Fault::SendsOther {
             payload[0] ^= 1;
         }
-        let length = u8::try_from(payload.len() & 0x7f).unwrap();
-        let length = match u8::try_from(payload.len() >> 7).unwrap() {
-            0 => vec![length],
-            high => vec![length | 0x80, high],
-        };
+        let length = length_of(&payload);
         let put = [&[0x01 | flags], before, &length, &payload].concat();
         self.pushes(now, key, extensions, &put);
     }
@@ -2657,9 +2658,19 @@ fn of_text(scope: u8, text: &str) -> Vec<u8> {
 
 /// The extension of the header `BESIDE`, the last of its chain, that holds `bytes`.
 fn beside(bytes: &[u8]) -> Vec<u8> {
-    let length = u8::try_from(bytes.len()).unwrap();
-    assert!(length < 0x80, "a length of one byte");
-    [&[BESIDE, length], bytes].concat()
+    [&[BESIDE], &length_of(bytes)[..], bytes].concat()
+}
+
+/// The length before `bytes`, a variable-length integer of at most two bytes.
+fn length_of(bytes: &[u8]) -> Vec<u8> {
+    let low = u8::try_from(bytes.len() & 0x7f).unwrap();
+    match u8::try_from(bytes.len() >> 7).unwrap() {
+        0 => vec![low],
+        high => {
+            assert!(high < 0x80, "a length of two bytes");
+            vec![low | 0x80, high]
+        }
+    }
 }
 
 /// What the extension of the header `BESIDE` holds of the Put a Push has or of the Query a Request
@@ -3034,6 +3045,7 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
         largest: 0,
         begins,
         peer_takes: 0,
+        in_datagrams: false,
         patched: false,
         of_priorities: false,
         declared: Vec::new(),
@@ -3283,6 +3295,33 @@ fn a_join_without_sizes_is_of_a_member_of_the_default_ones() {
     ] {
         let result = verdict(batch, fault);
         assert_eq!(result.verdict, expected, "{batch}: {:#?}", result.log);
+    }
+}
+
+/// A put of 8192 bytes and its heads needs no Fragment where the batch size of the group holds it.
+#[test]
+fn a_put_on_a_group_is_judged_by_the_batch_size_its_members_state() {
+    let mut pics = pics("pico");
+    let mut verdict = |batch: &str, fault: Fault| {
+        let batch = PicsAnswer::Value(batch.to_string());
+        pics.insert("T-BATCH-MCAST".to_string(), batch);
+        let prepared = prepare("TP-BATCH-4", &pics, &environment()).unwrap();
+        recorded_of(&prepared, fault).0
+    };
+    for (batch, fault, expected) in [
+        ("2048", Fault::None, Verdict::Pass),
+        ("2048", Fault::IgnoresSize, Verdict::Fail),
+        ("8192", Fault::None, Verdict::Pass),
+        ("8192", Fault::WidensFragments, Verdict::Fail),
+        ("8192", Fault::IgnoresSize, Verdict::Fail),
+        ("9000", Fault::None, Verdict::Pass),
+    ] {
+        let result = verdict(batch, fault);
+        assert_eq!(
+            result.verdict, expected,
+            "{batch} {fault:?}: {:#?}",
+            result.log
+        );
     }
 }
 

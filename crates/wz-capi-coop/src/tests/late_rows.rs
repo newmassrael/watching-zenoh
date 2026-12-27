@@ -22,8 +22,10 @@ use wz_session_core::session_memory::MemoryTotal;
 use super::entity_tables::{declare_subscriber, lowered};
 use super::sim::{opened_on, IpEngine, Sim, SESSION_HOST};
 use super::CatchAll;
-use crate::arena::{AnyMemory, ArenaMemory, ArenaRefused, HeldPlaces, OpenStorage, PlanFrom};
-use crate::{EngineHold, OpenError};
+use crate::arena::{
+    AnyMemory, ArenaMemory, ArenaRefused, HeldPlaces, OpenStorage, PlanFrom, RegionSet, ROWS_BESIDE,
+};
+use crate::{CoopConfig, EngineHold, OpenError};
 
 /// What the memory of this test's thread was asked, and the commit it refuses.
 #[derive(Default)]
@@ -128,9 +130,20 @@ impl ArenaMemory for Guarded {
 
 static GUARDED: Guarded = Guarded;
 
+/// The config of a session of `sim` under `limits`, of as many faces as they admit.
+fn config_under(sim: &Sim, limits: SessionLimits) -> super::Stated {
+    sim.config().under(limits).with(|config| CoopConfig {
+        max_faces: limits
+            .max_faces()
+            .most()
+            .map_or(config.max_faces, |most| config.max_faces.min(most)),
+        ..config
+    })
+}
+
 /// A session of `sim` opened under `limits` in a block of [`GUARDED`]'s.
 fn open(sim: &Sim, limits: SessionLimits) -> Result<EngineHold<IpEngine>, OpenError> {
-    let config = || sim.config().under(limits);
+    let config = || config_under(sim, limits);
     let regions = IpEngine::open_regions(limits, [Ok(config().shape())], HeldPlaces::NONE);
     assert_eq!(
         regions.refused(),
@@ -178,10 +191,25 @@ fn reserved(engine: &IpEngine) -> usize {
     total.bytes.expect("the session's rows are bounded")
 }
 
-/// The build guarantees every row, so its open leaves nothing waiting but the keys past those an
-/// arena walks, and one whose keys are no more than those asks its memory for one block whole and
-/// for no commit. Turned red by rows left waiting under that default, by an open that commits the
-/// keys' addresses, or by one that asks a door with nothing to leave.
+/// The bytes of the rows a session under `limits` shares among its peers past those kept for each,
+/// which its open leaves waiting: none where its faces keep their rows themselves, or where its
+/// block is not the host's pages and the pools lie one after another, committed whole.
+fn shared(sim: &Sim, limits: SessionLimits) -> usize {
+    if !ROWS_BESIDE {
+        return 0;
+    }
+    let config = config_under(sim, limits);
+    let regions = IpEngine::open_regions(limits, [Ok(config.shape())], HeldPlaces::NONE);
+    let region = regions.region_at(0).expect("the limits lay a region out");
+    let (stride, room, kept) = region.plan().peers().pools.beside_slots();
+    stride * (room - kept)
+}
+
+/// The build guarantees every row of the application's tables, so its open leaves nothing waiting
+/// but the keys past those an arena walks and the rows the peers share, and one with neither asks
+/// its memory for one block whole and for no commit. Turned red by rows left waiting under that
+/// default, by an open that commits the keys' or the shared rows' addresses, or by one that asks a
+/// door with nothing to leave.
 #[test]
 fn the_builds_default_leaves_no_row_waiting() {
     use wz_session_core::key_arena::KeySpace;
@@ -190,12 +218,12 @@ fn the_builds_default_leaves_no_row_waiting() {
     let keys = SessionLimits::defaults().key_arena_bytes();
     let near = KeySpace::near_bytes(keys);
     let engine = open(&sim, SessionLimits::defaults()).expect("the session opens");
-    // The pages the far keys share with what lies beside them are committed.
+    // The pages each part shares with what lies beside it are committed.
     let waiting = engine.waiting_bytes();
-    let far = keys - near;
+    let late = keys - near + shared(&sim, SessionLimits::defaults());
     assert!(
-        waiting <= far && waiting + 2 * PAGE > far,
-        "{waiting} waiting of {far}"
+        waiting <= late && waiting + 4 * PAGE > late,
+        "{waiting} waiting of {late}"
     );
     ASKED.with_borrow(|asked| assert_eq!((asked.whole, asked.late), (0, 1)));
     drop(engine);
@@ -203,7 +231,12 @@ fn the_builds_default_leaves_no_row_waiting() {
     ASKED.set(Asked::default());
     let sim = Sim::new(0x5eed_c0e5);
     let _router = sim.stand_in(CatchAll::None);
-    let limits = lowered(|l| l.select_key_arena_bytes(near));
+    let limits = lowered(|l| {
+        l.select_key_arena_bytes(near)?;
+        l.select_max_peer_keyexpr_aliases(Quota::at_most(1))?;
+        l.select_max_remote_decls(Quota::at_most(1))
+    });
+    assert_eq!(shared(&sim, limits), 0, "CONTROL: every row is kept");
     let engine = open(&sim, limits).expect("the session opens");
     assert_eq!(engine.waiting_bytes(), 0);
     ASKED.with_borrow(|asked| {
@@ -265,6 +298,60 @@ fn the_rows_past_the_guarantee_are_committed_as_a_table_first_reaches_them() {
     );
     drop(engine);
     ASKED.with_borrow(|asked| assert_eq!((asked.late, asked.released), (1, 1)));
+}
+
+/// The keys a peer names by id past the rows kept for it take rows whose pages are committed as it
+/// first reaches them, in chunks, each counted off the bytes that wait. Where the memory has no page
+/// for the next, that key alone is dropped, and one declared once the memory answers is kept.
+/// Turned red by a shared row used before its pages are committed (the test ends), by pages asked
+/// for a row at a time, or by a row counted as made whose page was refused.
+#[cfg(feature = "push")]
+#[test]
+fn the_rows_the_peers_share_are_committed_as_a_peer_first_reaches_them() {
+    use super::Command;
+    // Past every shared row's first chunk.
+    const KEYS: usize = 3000;
+    let sim = Sim::new(0x5eed_c0e6);
+    let router = sim.stand_in(CatchAll::None);
+    // A session of many faces commits the rows kept for each of them at its open, more than the
+    // peer declares here.
+    let limits = lowered(|l| l.select_max_faces(Quota::at_most(2)));
+    if shared(&sim, limits) < KEYS * 128 {
+        // A build whose peers share no such rows.
+        return;
+    }
+    let engine = open(&sim, limits).expect("the session opens");
+    let _ = committed();
+    let waiting = engine.waiting_bytes();
+    let declare = |ids: core::ops::Range<usize>| {
+        for id in ids {
+            let id = id.try_into().expect("an id of the wire");
+            router.send(Command::DeclareKeyexpr(id, "demo/one"));
+        }
+        sim.rest(&engine);
+    };
+    let held = || engine.peer_aliases_held().expect("the peers' pools");
+    declare(1..KEYS + 1);
+    assert_eq!(held(), KEYS);
+    let grown = committed();
+    assert!(
+        !grown.is_empty() && grown.len() * 100 < KEYS,
+        "the rows come in chunks: {grown:?}"
+    );
+    assert_eq!(
+        engine.waiting_bytes(),
+        waiting - grown.iter().sum::<usize>()
+    );
+
+    answer(Some(0));
+    declare(KEYS + 1..2 * KEYS + 1);
+    let kept = held();
+    assert!((KEYS..2 * KEYS).contains(&kept), "{kept} rows");
+    assert_eq!(committed(), [] as [usize; 0]);
+
+    answer(None);
+    declare(2 * KEYS + 1..2 * KEYS + 2);
+    assert_eq!(held(), kept + 1);
 }
 
 /// A declaration whose row the system has no page for is refused as one past a full table is, its

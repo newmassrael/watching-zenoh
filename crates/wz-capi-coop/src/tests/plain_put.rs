@@ -2263,7 +2263,7 @@ fn a_puts_send_its_links_end_cut_off_is_reported_aborted() {
         let within = Told::default();
         let fails = crate::engine::resolve_policy(&sim.config())
             .send_without_link()
-            .fails_unsent(wz_session_core::WhatAmI::Client);
+            .refuses_unlinked();
         assert_eq!(
             put(&within),
             if fails {
@@ -2271,7 +2271,7 @@ fn a_puts_send_its_links_end_cut_off_is_reported_aborted() {
             } else {
                 answered
             },
-            "seed {seed:#x}: the put its link ended within, a client failing unsent {fails}"
+            "seed {seed:#x}: the put its link ended within, the policy failing it {fails}"
         );
         assert_eq!(
             within.0.lock().unwrap().as_slice(),

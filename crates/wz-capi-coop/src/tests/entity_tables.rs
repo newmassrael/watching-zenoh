@@ -2087,6 +2087,64 @@ fn a_clients_one_message_a_link_drops_is_the_calls_own_answer() {
     });
 }
 
+/// What a client's session declares, or undeclares, behind a key its link was still owed for want of
+/// room, as the link's writer is lost: the owed key is written ahead of it and takes the failure,
+/// and the call answers it all the same, as its own message goes to no peer either. A refused
+/// declaration keeps no block of its key. Every case is judged before any is reported. Turned red by
+/// a decision that reads its link's failure off its own writes alone, which a face put out of the
+/// view by the owed key is not asked for (`Legs::left_view`, `Replays::settle_owed`).
+#[cfg(wz_owes_answers)]
+#[test]
+fn a_call_behind_a_key_its_lost_link_was_owed_answers_the_failure() {
+    use super::sim::STAND_IN_AT;
+    each_seed(|seed| {
+        let mut answered_as_sent = std::vec::Vec::new();
+        for &told in Told::EVERY {
+            for undeclares in [false, true] {
+                let sim = Sim::new(seed);
+                let _router = sim.stand_in(CatchAll::None);
+                let engine = sim.open(sim.config().with(|config| CoopConfig {
+                    whatami: WhatAmI::Client,
+                    ..config
+                }));
+                let standing = undeclares.then(|| {
+                    told.declare(&engine)
+                        .expect("CONTROL: a link that takes it")
+                });
+                // A session that waits for room between two asks of its own reaches the end of its
+                // wait on the world's clock, which nothing else here moves.
+                #[cfg(wz_told_at_once)]
+                sim.spend_idle_waits();
+                sim.withhold_datagram_room(STAND_IN_AT);
+                let _owed = engine.acquire_keyexpr("demo/owed");
+                sim.give_datagram_room(STAND_IN_AT);
+                sim.lose_writes_to(STAND_IN_AT);
+                let used = engine.key_counts().used;
+                let answered = match standing {
+                    None => {
+                        let refused = told.declare(&engine).err();
+                        refused == Some(Refusal::ExceedsCapacity)
+                            && engine.key_counts().used == used
+                    }
+                    Some(Made::Key(hold)) => hold.release(&*engine),
+                    Some(Made::Entity(row)) => {
+                        engine.undeclare_entity(row) == wz_capi_port::Retraction::Unsent
+                    }
+                    // As zenoh-pico's, it answers nothing of its send.
+                    Some(Made::Filter) => true,
+                };
+                if !answered {
+                    answered_as_sent.push((told, undeclares));
+                }
+            }
+        }
+        assert!(
+            answered_as_sent.is_empty(),
+            "seed {seed:#x}: answered as sent, (what, undeclared): {answered_as_sent:?}"
+        );
+    });
+}
+
 /// A write filter's id names its row and no row that takes the slot after it: once undeclared,
 /// the id holds nothing back and undeclares nothing, while the filter declared after it holds its
 /// writes back until a peer declares. Turned red by an id that names a slot without its generation.

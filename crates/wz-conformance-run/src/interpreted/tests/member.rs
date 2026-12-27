@@ -21,8 +21,11 @@ pub(super) struct Member {
 
 impl Member {
     /// A member of 32 bits, 32 bits and the batch size `batch`.
-    pub(super) fn above(writer: Implementation, batch: u16) -> Self {
+    pub(super) fn above(mut writer: Implementation, batch: u16) -> Self {
         let [low, high] = batch.to_le_bytes();
+        writer.in_datagrams = true;
+        // It takes no member of another batch size than its own.
+        writer.peer_takes = usize::from(batch);
         Member {
             writer,
             joined: false,
