@@ -308,37 +308,6 @@ impl<const SLOTS: usize, const CAP: usize> PooledStaging<SLOTS, CAP> {
         }
         home
     }
-
-    // R311y589's `acquire_raw`, `release_raw` and `slot_ptr` STOOD HERE and
-    // R2746 removed them, recorded rather than done quietly — the same way
-    // R2736 recorded `commit_external` below, and for a reason one step
-    // further on.
-    //
-    // All three existed for ONE caller, `crate::uring::FixedSlotRing::register`,
-    // which needed every slot's address at once without starting chains. R2746
-    // repointed that registration at the LINK-RX table: what `READ_FIXED` reads
-    // off a socket is a FRAME, and a reassembly chain is one decode step later
-    // and one granularity finer, so the adapter had been registering the wrong
-    // pool. With the caller gone these are three `pub(crate)` methods nothing
-    // can reach, and `-D dead-code` said so on the first build of the repoint.
-    //
-    // ⚠ Removing them is NOT a claim that reaching a slot's address is wrong.
-    // It is that this arena is no longer where that is done: `LinkRxArena`
-    // hands out a frame whose bytes are a slot, and `slot_of` maps an address
-    // back to its index, so the address seam moved WITH the registration
-    // instead of being left behind here.
-
-    // R311y589's `commit_external` STOOD HERE and R2736 removed it, which is
-    // recorded rather than done quietly. It recorded that an external writer
-    // had put `n` bytes into a chain's slot -- the io_uring completion path --
-    // and it was this arena's own method rather than part of the staging seam.
-    //
-    // `ChainStaging::commit` is now that, for both arenas, and the reason to
-    // fold them is not tidiness: a chain's length is one fact, and this type
-    // had two ways to move it. The uring path reached for the private one
-    // because the trait had no answer; now it does, and `buf` hands out the
-    // destination the same call would otherwise have derived by pointer
-    // arithmetic on the slot.
 }
 
 impl<const SLOTS: usize, const CAP: usize> PooledStaging<SLOTS, CAP> {
@@ -824,12 +793,6 @@ mod tests {
     /// The RESERVATION is bounded by `CAP` too, which is the other direction
     /// from the test above: that one refuses a commit LARGER than what was
     /// lent, this one refuses lending past the chain's ceiling at all.
-    ///
-    /// R2746 moved this here from `crate::uring`, where it had been the bound
-    /// on a `READ_FIXED` destination. That module now reads into a LINK-RX
-    /// frame and touches no chain, so the test had outlived its module while
-    /// remaining true about this one — and its twin above is the reason this is
-    /// where a reader looks for it.
     ///
     /// Each commit resolves its own reservation, which is why this reserves
     /// first: a `buf` call with nothing outstanding is refused on a different

@@ -58,6 +58,12 @@
 //! takes nothing more. On a link whose end is `accepts-narrow` ([`pixit::ComponentEnd`]) little is
 //! written before that.
 //!
+//! # Ending the link
+//!
+//! A `close-link` on the control port ends the link from the lower tester's side with no message on
+//! it, as a host does whose program is gone. The run is told of no close then, since the
+//! implementation made none.
+//!
 //! # Observing the close
 //!
 //! When the implementation ends the link, by the end of its stream or by a reset

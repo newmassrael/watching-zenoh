@@ -64,7 +64,12 @@ import inventory_kinds  # noqa: E402
 # R3335 -- the three rows (routing 9, storage 13, transport 5) are repaid: each
 # bundle now names every atom of its namespace, so the dict is empty. It stays
 # as the place a future deferral is recorded, with the reason it is deferred.
-CARRY: dict = {}
+CARRY: dict = {
+    "domain-runtime": (
+        {"runtime-tokio-uring"},
+        "it is not built, and the facade's build script refuses a build that names it",
+    ),
+}
 
 # R2387 (open-debt item 672) — the atom NAMESPACES that no `domain-<X>` bundle
 # covers, pinned as a SET for the same reason CARRY is: a count would let a

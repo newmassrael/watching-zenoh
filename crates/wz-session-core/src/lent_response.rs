@@ -44,7 +44,9 @@ use crate::byte_run::ReplyRun;
 use crate::declare_ext_qos::QOS_EXT_HEADER;
 use crate::ext_header::{ext_identity, EXT_ENC_ZBUF};
 use crate::lent_layout::{chained, Layout};
-use crate::reply_stage::{PartsKind, ReplyParts, WireReply};
+#[cfg(feature = "query-reply-err")]
+use crate::reply_stage::ErrParts;
+use crate::reply_stage::{AnswerParts, PartsKind, ReplyParts, WireReply};
 use crate::sample::QosLevel;
 
 /// The Reply body's header: `_Z_MID_Z_REPLY`, with no consolidation and no
@@ -104,15 +106,8 @@ impl<'a> ResponseWriter<'a> {
 
     /// The writer for `reply`, or the refusal of a reply the wire cannot carry.
     pub fn on_wire(reply: WireReply<'a>) -> Result<Self, ResponseRefusal> {
-        if reply.keyexpr.is_empty() && !reply.is_keyless_err() {
-            return Err(ResponseRefusal::EmptyKeyexpr);
-        }
-        if reply
-            .parts
-            .responder
-            .is_some_and(|(zid, _)| !(1..=16).contains(&zid.len()))
-        {
-            return Err(ResponseRefusal::ResponderIdentity);
+        if let Some(refusal) = Self::refusal(&reply) {
+            return Err(refusal);
         }
         Ok(Self {
             reply,
@@ -121,20 +116,43 @@ impl<'a> ResponseWriter<'a> {
         })
     }
 
-    /// The writer naming the reply's key as `key` says: the request's id and rest, in the space
-    /// the reply's `M` bit names, when the link's key ids mirror the query's form; the literal
-    /// otherwise. The bytes are those the owned reply carries once
+    /// [`Self::on_wire`] of a reply whose key is named as `key` says: the request's id and rest, in
+    /// the space the reply's `M` bit names, when the link's key ids mirror the query's form; the
+    /// literal otherwise. The bytes are those the owned reply carries once
     /// [`crate::response_build::set_response_keyexpr_aliased`] has named its key so.
     ///
-    /// A key past the literal's bound stays the literal, which both paths refuse, as the owned
-    /// reply is refused before its key is named: a shorter rest does not make it sendable.
+    /// `key` is not asked for an Err that names no key, which names none by any id either, nor for a
+    /// key past the literal's bound, which stays the literal both paths refuse, as the owned reply
+    /// is refused before its key is named: a shorter rest does not make it sendable.
     #[cfg(feature = "shared-key-ids")]
-    pub fn naming(mut self, key: crate::shared_key_ids::ReplyKey<'a>) -> Self {
-        // An Err that names no key names none by any id either.
-        if !self.reply.keyexpr.is_empty() && self.reply.keyexpr.len() <= usize::from(u16::MAX) {
-            self.key = key;
+    pub fn on_wire_by(
+        reply: WireReply<'a>,
+        key: impl FnOnce() -> crate::shared_key_ids::ReplyKey<'a>,
+    ) -> Result<Self, ResponseRefusal> {
+        if let Some(refusal) = Self::refusal(&reply) {
+            return Err(refusal);
         }
-        self
+        let named = !reply.keyexpr.is_empty() && reply.keyexpr.len() <= SUFFIX_MAX;
+        Ok(Self {
+            reply,
+            key: if named {
+                key()
+            } else {
+                crate::shared_key_ids::ReplyKey::Literal
+            },
+        })
+    }
+
+    /// Why the wire cannot carry `reply`, whatever its lengths.
+    fn refusal(reply: &WireReply<'_>) -> Option<ResponseRefusal> {
+        if reply.keyexpr.is_empty() && !reply.is_keyless_err() {
+            return Some(ResponseRefusal::EmptyKeyexpr);
+        }
+        reply
+            .parts
+            .responder
+            .is_some_and(|(zid, _)| !(1..=16).contains(&zid.len()))
+            .then_some(ResponseRefusal::ResponderIdentity)
     }
 
     /// How the reply names its key on the wire.
@@ -193,11 +211,15 @@ impl<'a> ResponseWriter<'a> {
     fn reply_body(&self) -> Result<ReplyBody<'_>, CodecError> {
         let body = match self.reply.kind {
             PartsKind::Reply {
-                body,
-                encoding,
-                timestamp,
-                attachment,
-                source_info,
+                answer:
+                    AnswerParts {
+                        body,
+                        encoding,
+                        attachment,
+                        source_info,
+                        ..
+                    },
+                ..
             } => {
                 let payload = body.payload();
                 ReplyBody {
@@ -207,7 +229,11 @@ impl<'a> ResponseWriter<'a> {
                         DEL_HEADER
                     },
                     payload,
-                    timestamp: timestamp.filter(|_| cfg!(feature = "pubsub-timestamp")),
+                    timestamp: self
+                        .reply
+                        .kind
+                        .timestamp()
+                        .filter(|_| cfg!(feature = "pubsub-timestamp")),
                     // An encoding is a Put's only: a Del has no slot for it.
                     encoding: encoding
                         .filter(|_| cfg!(feature = "pubsub-encoding") && payload.is_some()),
@@ -216,7 +242,9 @@ impl<'a> ResponseWriter<'a> {
                 }
             }
             #[cfg(feature = "query-reply-err")]
-            PartsKind::Err { encoding, payload } => ReplyBody {
+            PartsKind::Err {
+                error: ErrParts { encoding, payload },
+            } => ReplyBody {
                 header: ERR_HEADER,
                 payload: Some(ReplyRun::of(payload)),
                 timestamp: None,
@@ -483,16 +511,26 @@ mod codec_parts {
         ) -> Result<R, CodecError> {
             match self.reply.kind {
                 PartsKind::Reply {
+                    answer:
+                        AnswerParts {
+                            body,
+                            encoding,
+                            attachment,
+                            source_info: _,
+                            ..
+                        },
+                    ..
+                } => self.with_reply_parts(
                     body,
-                    encoding,
-                    timestamp,
-                    attachment,
-                    source_info: _,
-                } => self.with_reply_parts(body, *encoding, *timestamp, *attachment, write),
+                    *encoding,
+                    self.reply.kind.timestamp(),
+                    *attachment,
+                    write,
+                ),
                 #[cfg(feature = "query-reply-err")]
-                PartsKind::Err { encoding, payload } => {
-                    self.with_err_parts(*encoding, payload, write)
-                }
+                PartsKind::Err {
+                    error: ErrParts { encoding, payload },
+                } => self.with_err_parts(*encoding, payload, write),
             }
         }
 
@@ -652,7 +690,11 @@ mod codec_parts {
             #[cfg(feature = "reply-source-info")]
             let source_info_bytes = match *self.reply.kind {
                 PartsKind::Reply {
-                    source_info: Some(info),
+                    answer:
+                        AnswerParts {
+                            source_info: Some(info),
+                            ..
+                        },
                     ..
                 } => identity_bytes(info.zid(), info.eid(), Some(info.sn())),
                 _ => Vec::new(),
@@ -882,12 +924,14 @@ mod tests {
                                         #[cfg(feature = "pubsub-ts-stack")]
                                         ts_stack: None,
                                         kind: PartsKind::Reply {
-                                            body,
-                                            encoding: encoding
-                                                .map(crate::reply_stage::ReplyEncoding::of),
-                                            timestamp,
-                                            attachment: attachment.map(ReplyRun::of),
-                                            source_info,
+                                            answer: &AnswerParts::stated(
+                                                body,
+                                                encoding.map(crate::reply_stage::ReplyEncoding::of),
+                                                timestamp,
+                                                attachment.map(ReplyRun::of),
+                                                source_info,
+                                            ),
+                                            stamp: None,
                                         },
                                     };
                                     assert_eq!(
@@ -937,17 +981,20 @@ mod tests {
                                 #[cfg(feature = "pubsub-ts-stack")]
                                 ts_stack: None,
                                 kind: PartsKind::Reply {
-                                    body: if del {
-                                        PartsBody::Del
-                                    } else {
-                                        PartsBody::Put(crate::byte_run::ReplyRun::of(
-                                            &big[..payload_len],
-                                        ))
-                                    },
-                                    encoding: encoding.map(crate::reply_stage::ReplyEncoding::of),
-                                    timestamp: None,
-                                    attachment: None,
-                                    source_info: None,
+                                    answer: &AnswerParts::stated(
+                                        if del {
+                                            PartsBody::Del
+                                        } else {
+                                            PartsBody::Put(crate::byte_run::ReplyRun::of(
+                                                &big[..payload_len],
+                                            ))
+                                        },
+                                        encoding.map(crate::reply_stage::ReplyEncoding::of),
+                                        None,
+                                        None,
+                                        None,
+                                    ),
+                                    stamp: None,
                                 },
                             };
                             let writer = ResponseWriter::new(&parts).expect("writable");
@@ -987,11 +1034,8 @@ mod tests {
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
             kind: PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::ReplyRun::of(&[1u8; 40])),
-                encoding: None,
-                timestamp: None,
-                attachment: None,
-                source_info: None,
+                answer: &AnswerParts::put(&[1u8; 40]),
+                stamp: None,
             },
         };
         let writer = ResponseWriter::new(&parts).expect("writable");
@@ -1033,11 +1077,14 @@ mod tests {
                 #[cfg(feature = "pubsub-ts-stack")]
                 ts_stack: None,
                 kind: PartsKind::Reply {
-                    body: PartsBody::Put(crate::byte_run::ReplyRun::of(b"x")),
-                    encoding: encoding.map(crate::reply_stage::ReplyEncoding::of),
-                    timestamp,
-                    attachment: None,
-                    source_info: None,
+                    answer: &AnswerParts::stated(
+                        PartsBody::Put(crate::byte_run::ReplyRun::of(b"x")),
+                        encoding.map(crate::reply_stage::ReplyEncoding::of),
+                        timestamp,
+                        None,
+                        None,
+                    ),
+                    stamp: None,
                 },
             };
             let writer = ResponseWriter::new(&parts).expect("writable");
@@ -1090,11 +1137,8 @@ mod tests {
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
             kind: PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::ReplyRun::of(b"x")),
-                encoding: None,
-                timestamp: None,
-                attachment: None,
-                source_info: None,
+                answer: &AnswerParts::put(b"x"),
+                stamp: None,
             },
         };
         let writer = ResponseWriter::new(&parts).expect("writable");
@@ -1117,16 +1161,15 @@ mod tests {
         let unrecorded = TsStack::new(point::RECEIVE);
         let kinds = [
             PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::ReplyRun::of(b"hello")),
-                encoding: None,
-                timestamp: None,
-                attachment: None,
-                source_info: None,
+                answer: &AnswerParts::put(b"hello"),
+                stamp: None,
             },
             #[cfg(feature = "query-reply-err")]
             PartsKind::Err {
-                encoding: None,
-                payload: b"boom",
+                error: &ErrParts {
+                    encoding: None,
+                    payload: b"boom",
+                },
             },
         ];
         let responders: [Option<(&[u8], u32)>; 2] = [None, Some((&[1, 2, 3, 4], 5))];
@@ -1183,7 +1226,9 @@ mod tests {
                             qos,
                             #[cfg(feature = "pubsub-ts-stack")]
                             ts_stack: None,
-                            kind: PartsKind::Err { encoding, payload },
+                            kind: PartsKind::Err {
+                                error: &ErrParts { encoding, payload },
+                            },
                         };
                         assert_eq!(
                             lent_bytes(parts),
@@ -1222,8 +1267,10 @@ mod tests {
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
             kind: PartsKind::Err {
-                encoding: None,
-                payload: b"boom",
+                error: &ErrParts {
+                    encoding: None,
+                    payload: b"boom",
+                },
             },
         };
         for qos in [ReplyErrQos::DataBlock, ReplyErrQos::Query] {
@@ -1286,11 +1333,8 @@ mod tests {
         }
         let reply = ReplyParts {
             kind: PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::ReplyRun::of(b"ok")),
-                encoding: None,
-                timestamp: None,
-                attachment: None,
-                source_info: None,
+                answer: &AnswerParts::put(b"ok"),
+                stamp: None,
             },
             ..parts
         };
@@ -1360,17 +1404,20 @@ mod tests {
                             #[cfg(feature = "pubsub-ts-stack")]
                             ts_stack: None,
                             kind: PartsKind::Reply {
-                                body: if del {
-                                    PartsBody::Del
-                                } else {
-                                    PartsBody::Put(crate::byte_run::ReplyRun::of(
-                                        &big[..payload_len],
-                                    ))
-                                },
-                                encoding: encoding.map(crate::reply_stage::ReplyEncoding::of),
-                                timestamp: None,
-                                attachment: None,
-                                source_info: None,
+                                answer: &AnswerParts::stated(
+                                    if del {
+                                        PartsBody::Del
+                                    } else {
+                                        PartsBody::Put(crate::byte_run::ReplyRun::of(
+                                            &big[..payload_len],
+                                        ))
+                                    },
+                                    encoding.map(crate::reply_stage::ReplyEncoding::of),
+                                    None,
+                                    None,
+                                    None,
+                                ),
+                                stamp: None,
                             },
                         });
                         taken += 1;
@@ -1431,11 +1478,14 @@ mod tests {
                                 #[cfg(feature = "pubsub-ts-stack")]
                                 ts_stack: None,
                                 kind: PartsKind::Reply {
-                                    body,
-                                    encoding: encoding.map(crate::reply_stage::ReplyEncoding::of),
-                                    timestamp,
-                                    attachment: attachment.map(ReplyRun::of),
-                                    source_info,
+                                    answer: &AnswerParts::stated(
+                                        body,
+                                        encoding.map(crate::reply_stage::ReplyEncoding::of),
+                                        timestamp,
+                                        attachment.map(ReplyRun::of),
+                                        source_info,
+                                    ),
+                                    stamp: None,
                                 },
                             };
                             direct_matches_generic(parts);
@@ -1484,8 +1534,10 @@ mod tests {
                             #[cfg(feature = "pubsub-ts-stack")]
                             ts_stack: None,
                             kind: PartsKind::Err {
-                                encoding,
-                                payload: &big[..payload_len],
+                                error: &ErrParts {
+                                    encoding,
+                                    payload: &big[..payload_len],
+                                },
                             },
                         });
                         taken += 1;
@@ -1496,14 +1548,44 @@ mod tests {
         assert_eq!(taken, 3 * 2 * 2 * 5, "the matrix ran whole");
     }
 
+    /// How a link names a reply's key is asked once for a reply that names one, and not for an Err
+    /// that names none nor for a reply the wire refuses. Turned red by an `on_wire_by` that asks
+    /// before it refuses, or names the key of an Err that has none.
+    #[cfg(all(feature = "shared-key-ids", feature = "query-reply-err"))]
+    #[test]
+    fn a_link_is_asked_how_it_names_a_key_only_where_the_reply_names_one() {
+        let sample = PartsKind::Reply {
+            answer: &AnswerParts::put(b"x"),
+            stamp: None,
+        };
+        let err = PartsKind::Err {
+            error: &ErrParts {
+                encoding: None,
+                payload: b"boom",
+            },
+        };
+        let mut seen = Vec::new();
+        for (kind, keyexpr) in [(sample, "demo/a"), (err, ""), (sample, "")] {
+            let parts = ReplyParts::new(1, keyexpr, None, QosLevel::DEFAULT, kind);
+            let mut asked = 0usize;
+            let writer = ResponseWriter::on_wire_by(WireReply::of(&parts), || {
+                asked += 1;
+                crate::shared_key_ids::ReplyKey::Mirrored {
+                    id: 3,
+                    suffix: None,
+                    sender_mapping: false,
+                }
+            });
+            seen.push((asked, writer.map(|writer| writer.key_name().id).ok()));
+        }
+        assert_eq!(seen, [(1, Some(3)), (0, Some(0)), (0, None)]);
+    }
+
     #[test]
     fn a_reply_the_wire_cannot_carry_is_refused_not_cut() {
         let kind = PartsKind::Reply {
-            body: PartsBody::Put(crate::byte_run::ReplyRun::of(b"x")),
-            encoding: None,
-            timestamp: None,
-            attachment: None,
-            source_info: None,
+            answer: &AnswerParts::put(b"x"),
+            stamp: None,
         };
         let parts = |keyexpr, responder| ReplyParts {
             rid: 1,
@@ -1589,11 +1671,8 @@ mod tests {
                                 #[cfg(feature = "pubsub-ts-stack")]
                                 ts_stack: None,
                                 kind: PartsKind::Reply {
-                                    body,
-                                    encoding: None,
-                                    timestamp,
-                                    attachment: None,
-                                    source_info: None,
+                                    answer: &AnswerParts::stated(body, None, timestamp, None, None),
+                                    stamp: None,
                                 },
                             };
                             let mut owned = QueryReply::from_parts(&parts)
@@ -1614,7 +1693,8 @@ mod tests {
                                 .expect("the key is named");
                             }
                             let expected = owned.try_as_borrowed().expect("a view").encode_to_vec();
-                            let writer = ResponseWriter::new(&parts).expect("writable").naming(key);
+                            let writer = ResponseWriter::on_wire_by(WireReply::of(&parts), || key)
+                                .expect("writable");
                             let mut buffer = [0u8; 1024];
                             let mut sink = SliceSink::new(&mut buffer);
                             writer.encode(&mut sink).expect("the buffer holds it");
@@ -1641,24 +1721,20 @@ mod tests {
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
             kind: PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::ReplyRun::of(b"x")),
-                encoding: None,
-                timestamp: None,
-                attachment: None,
-                source_info: None,
+                answer: &AnswerParts::put(b"x"),
+                stamp: None,
             },
         };
         assert!(
             QueryReply::from_parts(&parts).into_response().is_err(),
             "CONTROL: the owned reply refuses the key"
         );
-        let writer = ResponseWriter::new(&parts)
-            .expect("writable")
-            .naming(ReplyKey::Mirrored {
-                id: 43,
-                suffix: Some("/x"),
-                sender_mapping: false,
-            });
+        let writer = ResponseWriter::on_wire_by(WireReply::of(&parts), || ReplyKey::Mirrored {
+            id: 43,
+            suffix: Some("/x"),
+            sender_mapping: false,
+        })
+        .expect("writable");
         assert_eq!(writer.encoded_len(), Err(CodecError::LengthOutOfRange));
     }
 }

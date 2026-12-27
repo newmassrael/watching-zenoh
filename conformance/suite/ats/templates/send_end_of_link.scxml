@@ -4,14 +4,14 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  A message of the upper tester, whatever it holds.
+  The lower tester ends its link with no message on it: the implementation reads the end of the stream.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
-       version="1.0" sce:kind="test-template" name="tmp_any"
-       sce:type="record:TmpUpper">
-  <sce:import kind="codec" src="../../tmp/tmp_upper.scxml" as="TmpUpper"/>
+       version="1.0" sce:kind="test-template" name="send_end_of_link"
+       sce:type="record:AcCloseLink">
+  <sce:import kind="event-schema" src="../../ac/ac_close_link.scxml" as="AcCloseLink"/>
   <sce:record-match>
-    <sce:any-value field="pdu"/>
+    <sce:specific field="how" value="eof"/>
   </sce:record-match>
 </scxml>
