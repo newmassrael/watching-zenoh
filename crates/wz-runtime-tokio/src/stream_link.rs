@@ -1813,7 +1813,8 @@ mod tests {
     /// frame a link that lends nothing is handed for the same push.
     ///
     /// Each end is pinned alone above (the session against a fake lender in
-    /// `tests/lent_slot_send.rs`, the driver against hand-made lent frames), and
+    /// `wz-session-core`'s `files::handshake::lent_slot_send`, the driver against
+    /// hand-made lent frames), and
     /// a claim true at both ends can still be false in the join: the headroom the
     /// driver grants is the room the session's encode starts after.
     #[cfg(feature = "codec-push")]

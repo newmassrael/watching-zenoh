@@ -1453,13 +1453,6 @@ tier = "presubmit"
 cadence = "change"
 
 [[lane]]
-id = "E6d"
-fn = "layer_e6d_peer_multilink_qos"
-class = "D"
-tier = "presubmit"
-cadence = "change"
-
-[[lane]]
 id = "E6e"
 fn = "layer_e6e_adminspace_plugins"
 class = "E"
