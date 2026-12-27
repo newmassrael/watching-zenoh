@@ -718,7 +718,8 @@ fn a_full_table_refuses_before_an_id_is_spent_and_hands_the_callback_back() {
 /// callback or an id (`SessionTables::declare`, `SessionTables::write_row`).
 #[test]
 fn a_rows_callback_is_made_once_and_a_refusal_leaves_it_in_the_callers_place() {
-    use crate::session_tables::own_key::{RefusedAt, RowAsk, Unnamed};
+    use crate::declare_refusal::{DeclareRefusal, Refusal};
+    use crate::session_tables::own_key::RowAsk;
     let mut tables = of_build::<Calls>();
     tables.limit_to(&TableRows {
         subscribers: 1,
@@ -758,13 +759,10 @@ fn a_rows_callback_is_made_once_and_a_refusal_leaves_it_in_the_callers_place() {
     );
     let mut ask = Some(ListenerAsk::subscriber(Locality::Any, 8));
     let (refused, left) = declare(&mut tables, "b", &mut ask);
-    assert_eq!(
-        refused,
-        Err(RefusedAt::Entity(Unnamed::Table(RegisterError::TableFull)))
-    );
+    assert_eq!(refused, Err(DeclareRefusal::Entity(Refusal::TableFull)));
     assert!(matches!(left, Some(TakenRow::Subscriber(80))), "left whole");
     let (refused, left) = declare(&mut tables, "b", &mut None);
-    assert_eq!(refused, Err(RefusedAt::Entity(Unnamed::NotBuilt)));
+    assert_eq!(refused, Err(DeclareRefusal::Entity(Refusal::NotBuilt)));
     assert!(left.is_none(), "an empty place makes nothing");
     let token = tables.declare_token("c", KeyForm::default()).unwrap();
     assert_eq!(token.id, 2, "the refusals spent no id");
@@ -17351,7 +17349,7 @@ type OrderOf<F> = EntityCallback<
 
 /// A declaration refused: why, and the callback made of its ask, left in the caller's place.
 struct StepRefused<F: RowCallbacks> {
-    at: own_key::RefusedAt,
+    at: crate::declare_refusal::DeclareRefusal,
     left: Option<TakenRow<F>>,
 }
 
@@ -17558,8 +17556,9 @@ fn an_own_key_is_cut_where_its_declaration_ends() {
 /// (`KeyStated::refused`).
 #[test]
 fn a_refusal_before_the_key_step_is_read_at_the_step_it_would_refuse() {
+    use crate::declare_refusal::{DeclareRefusal, Refusal, StatementNotHonoured};
     use crate::limit_binding::Quota;
-    use crate::session_tables::own_key::{HeldDeclaration, OwnPrefix, RefusedAt, Unnamed};
+    use crate::session_tables::own_key::{HeldDeclaration, OwnPrefix};
     let refused = |key, stated: own_key::KeyStated, longest, why| stated.refused(key, longest, why);
     let unnamed = own_stated(OwnPrefix::Whole, None, false);
     let named = own_stated(
@@ -17573,30 +17572,35 @@ fn a_refusal_before_the_key_step_is_read_at_the_step_it_would_refuse() {
     let given = given_stated(KeyexprRef::default());
     let wide = Quota::UNBOUNDED;
     assert_eq!(
-        refused("demo", unnamed, wide, Unnamed::Closed),
-        RefusedAt::Key(Unnamed::Closed)
+        refused("demo", unnamed, wide, Refusal::Closed),
+        DeclareRefusal::Key(Refusal::Closed)
     );
     assert_eq!(
-        refused("demo", named, wide, Unnamed::Closed),
-        RefusedAt::Entity(Unnamed::Closed)
+        refused("demo", named, wide, Refusal::Closed),
+        DeclareRefusal::Entity(Refusal::Closed)
     );
     assert_eq!(
-        refused("demo", given, wide, Unnamed::SetNotHonoured),
-        RefusedAt::Entity(Unnamed::SetNotHonoured)
+        refused(
+            "demo",
+            given,
+            wide,
+            Refusal::NotHonoured(StatementNotHonoured::Links)
+        ),
+        DeclareRefusal::Entity(Refusal::NotHonoured(StatementNotHonoured::Links))
     );
     assert_eq!(
-        refused("demo", unnamed, wide, Unnamed::NotBuilt),
-        RefusedAt::Entity(Unnamed::NotBuilt),
+        refused("demo", unnamed, wide, Refusal::NotBuilt),
+        DeclareRefusal::Entity(Refusal::NotBuilt),
         "a kind the build keeps no row of is the entity's"
     );
     for (why, stated) in [
-        (Unnamed::Closed, named),
-        (Unnamed::NotBuilt, named),
-        (Unnamed::Closed, given),
+        (Refusal::Closed, named),
+        (Refusal::NotBuilt, named),
+        (Refusal::Closed, given),
     ] {
         assert_eq!(
             refused("demo/long", stated, Quota::at_most(4), why),
-            RefusedAt::Key(Unnamed::Table(RegisterError::KeyexprTooLong)),
+            DeclareRefusal::Key(Refusal::KeyTooLong),
             "the key's refusal first: {why:?}"
         );
     }
@@ -17706,7 +17710,8 @@ fn each_value_of_entity_key_declaration_gives_each_kind_its_librarys_rule() {
 /// taken. Turned red by any kind read as another's (`RowAsk::retract`, `SessionTables::declare`).
 #[test]
 fn an_entitys_retraction_is_read_off_its_kind() {
-    use crate::session_tables::own_key::{RefusedAt, RowAsk, Unnamed};
+    use crate::declare_refusal::{DeclareRefusal, Refusal};
+    use crate::session_tables::own_key::RowAsk;
     let of = |ask: ListenerAsk<OrderOf<Calls>>| RowAsk::Listener(&mut Some(ask)).retract();
     assert_eq!(of(ListenerAsk::token(())), Ok(Retraction::AsAnnounced));
     assert_eq!(
@@ -17724,7 +17729,7 @@ fn an_entitys_retraction_is_read_off_its_kind() {
     );
     assert_eq!(
         RowAsk::<OrderOf<Calls>>::Listener(&mut None).retract(),
-        Err(Unnamed::NotBuilt)
+        Err(Refusal::NotBuilt)
     );
 
     let mut tables = of_build::<Calls>();
@@ -17745,7 +17750,7 @@ fn an_entitys_retraction_is_read_off_its_kind() {
         )
         .map(|_| ())
         .expect_err("a kind with no row");
-    assert_eq!(refused, RefusedAt::Entity(Unnamed::NotBuilt));
+    assert_eq!(refused, DeclareRefusal::Entity(Refusal::NotBuilt));
     assert!(evicted.is_none() && left.is_none(), "nothing to tell");
     assert!(tables.keyexprs().is_empty(), "nothing declared");
     assert_eq!(tables.next_entity_id(), next, "no id taken");
@@ -17787,8 +17792,9 @@ fn an_entity_is_gated_as_the_kind_its_row_says() {
 /// (`SessionTables::declare`).
 #[test]
 fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
+    use crate::declare_refusal::{DeclareRefusal, Refusal, StatementNotHonoured};
     use crate::link_restriction::RowLinks;
-    use crate::session_tables::own_key::{HeldDeclaration, OwnPrefix, RefusedAt, Unnamed};
+    use crate::session_tables::own_key::{HeldDeclaration, OwnPrefix};
     let mut tables = of_build::<Calls>();
     let subscriber = || Entity::Listener(ListenerAsk::subscriber(Locality::Any, 1));
     let ask = |stated, restricted: bool| Asked {
@@ -17800,7 +17806,9 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
     let refused = declare_in(&mut tables, ask(own, true), subscriber());
     assert_eq!(
         refused.map(|_| ()).map_err(|refused| refused.at),
-        Err(RefusedAt::Key(Unnamed::SetNotHonoured))
+        Err(DeclareRefusal::Key(Refusal::NotHonoured(
+            StatementNotHonoured::Links
+        )))
     );
     let named_already = own_stated(
         OwnPrefix::NonWild,
@@ -17813,7 +17821,9 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
     let refused = declare_in(&mut tables, ask(named_already, true), subscriber());
     assert_eq!(
         refused.map(|_| ()).map_err(|refused| refused.at),
-        Err(RefusedAt::Entity(Unnamed::SetNotHonoured))
+        Err(DeclareRefusal::Entity(Refusal::NotHonoured(
+            StatementNotHonoured::Links
+        )))
     );
     assert!(tables.keyexprs().is_empty(), "nothing declared");
 
@@ -17821,7 +17831,7 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
     let refused = declare_in(&mut tables, ask(own, false), numbered());
     assert_eq!(
         refused.map(|_| ()).map_err(|refused| refused.at),
-        Err(RefusedAt::Id)
+        Err(DeclareRefusal::Id)
     );
     assert!(
         tables.keyexprs().is_empty(),
@@ -17848,8 +17858,9 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
 /// evicted on the way (`SessionTables::declare`).
 #[test]
 fn a_refused_id_retires_a_revived_declaration_again() {
+    use crate::declare_refusal::DeclareRefusal;
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
-    use crate::session_tables::own_key::{OwnPrefix, RefusedAt};
+    use crate::session_tables::own_key::OwnPrefix;
     let mut tables = of_build::<Calls>();
     tables.rule(&keys_policy(
         DeclaredKeyAnnounce::AtDeclare,
@@ -17882,7 +17893,7 @@ fn a_refused_id_retires_a_revived_declaration_again() {
     let refused = |tables: &mut SessionTables<Calls, _>, key| {
         let (made, evicted) = declare_told(tables, ask(key), numbered());
         let refused = made.map(|_| ()).expect_err("no id left");
-        assert_eq!(refused.at, RefusedAt::Id);
+        assert_eq!(refused.at, DeclareRefusal::Id);
         evicted.map(|gone| (gone.handle, gone.told))
     };
     assert_eq!(refused(&mut tables, "demo/r"), None);
@@ -17930,7 +17941,7 @@ fn a_key_step_gives_back_what_no_peer_was_told() {
         .expect_err("the filter's row refused");
     assert_eq!(
         refused.at,
-        own_key::RefusedAt::Entity(own_key::Unnamed::Table(RegisterError::TableFull))
+        crate::declare_refusal::DeclareRefusal::Entity(crate::declare_refusal::Refusal::TableFull)
     );
     assert!(tables.keyexprs().is_empty());
     assert_eq!(tables.next_entity_id(), next, "its id given back");
@@ -18008,7 +18019,8 @@ fn a_loan_names_the_owner_its_declaration_states() {
 /// declared (`SessionTables::declare`).
 #[test]
 fn a_declaration_takes_its_key_and_row_in_one_step() {
-    use crate::session_tables::own_key::{OwnPrefix, RefusedAt, Unnamed};
+    use crate::declare_refusal::{DeclareRefusal, Refusal};
+    use crate::session_tables::own_key::OwnPrefix;
     let mut tables = of_build::<Calls>();
     let ask = Asked {
         key: "demo/c/**",
@@ -18023,10 +18035,7 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
     let refused = declare_in(&mut tables, ask, subscriber(7))
         .map(|_| ())
         .expect_err("the row refused");
-    assert_eq!(
-        refused.at,
-        RefusedAt::Entity(Unnamed::Table(RegisterError::TableFull))
-    );
+    assert_eq!(refused.at, DeclareRefusal::Entity(Refusal::TableFull));
     assert!(
         matches!(refused.left, Some(TakenRow::Subscriber(7))),
         "its callback left in the caller's place"
@@ -18130,8 +18139,8 @@ fn a_callers_declaration_goes_to_the_wire_once_its_first_row_stands() {
 #[cfg(feature = "key-set-closed")]
 #[test]
 fn a_closed_key_set_is_asked_for_an_entitys_own_key_and_not_for_its_callers() {
-    use crate::key_gate::Refusal;
-    use crate::session_tables::own_key::{OwnPrefix, RefusedAt, Unnamed};
+    use crate::declare_refusal::{DeclareRefusal, Refusal};
+    use crate::session_tables::own_key::OwnPrefix;
     let mut tables = latched_tables();
     tables.set_key_gate(KeyGate::closed(&crate::key_catalogue::tests::TABLE));
     let asked = |stated| Asked {
@@ -18144,7 +18153,7 @@ fn a_closed_key_set_is_asked_for_an_entitys_own_key_and_not_for_its_callers() {
         declare_in(&mut tables, own, numbered())
             .expect_err("outside the set")
             .at,
-        RefusedAt::Entity(Unnamed::Gate(Refusal::OutsideSet))
+        DeclareRefusal::Entity(Refusal::KeyOutsideSet)
     );
     let callers = asked(given_stated(KeyexprRef::default()));
     declare_in(&mut tables, callers, numbered()).expect("a key its caller named");
@@ -18156,7 +18165,7 @@ fn a_closed_key_set_is_asked_for_an_entitys_own_key_and_not_for_its_callers() {
         declare_in(&mut tables, own, subscriber())
             .expect_err("outside the set")
             .at,
-        RefusedAt::Entity(Unnamed::Gate(Refusal::OutsideSet))
+        DeclareRefusal::Entity(Refusal::KeyOutsideSet)
     );
     let tokens = Entity::Listener(ListenerAsk::liveliness_subscriber(false, 2));
     declare_in(&mut tables, own, tokens).expect("a pattern, which no gate judges");

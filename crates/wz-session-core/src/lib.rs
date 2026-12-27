@@ -526,6 +526,10 @@ pub mod transport_profile;
 // enums the R311hd..hg fan-out minted.
 pub mod registry_error;
 
+// Why a declaration of the session's own was refused, at which step, from the tables that refuse it
+// to the C ABI that answers its code: the port names it here.
+pub mod declare_refusal;
+
 // R311gb — sample-delivery seam (the `SampleRef` record +
 // `SampleSink` DIP trait + the `alloc`-only `BoxedSink` closure
 // adapter). Unconditional — the traits exist in every profile so

@@ -115,7 +115,6 @@ pub mod lodge;
 pub mod payload;
 mod peers;
 mod query;
-mod refusal;
 pub mod result_kind;
 pub mod scout_ask;
 // An in-memory network of groups over the program's transport, for the tests of both engines.
@@ -124,8 +123,8 @@ pub mod test_groups;
 pub use abi_places::{AbiPlaces, KindRows, Orphan, PlaceRow, PlacesAt, PlacesPer, MOST_PLACE_ROWS};
 pub use decl_watch::{DeclWatchMarshal, DeclWatchSink};
 pub use declare_request::{
-    non_wild_prefix, DeclareRefusal, FilterOrder, HeldDeclaration, ListenerAsk, OrderCallback,
-    OrderCallbacks, OwnPrefix,
+    non_wild_prefix, FilterOrder, HeldDeclaration, ListenerAsk, OrderCallback, OrderCallbacks,
+    OwnPrefix,
 };
 pub use deliveries::DeferredLetGo;
 pub use drive::{
@@ -148,7 +147,6 @@ pub use query::{
     GetOutcome, GetsOwner, MadeReply, PortReply, QblId, QueryRow, QueryableSink, RawQueryCallback,
     RawQueryFn, ReplyCallback, SessionWord, SharedQueryFn, ToldState, CALL_ROWS,
 };
-pub use refusal::Refusal;
 pub use result_kind::ResultKind;
 pub use scout_ask::ScoutAsk;
 // Whether a thread delivers for an engine is the session core's question; the port's engines and
@@ -156,6 +154,8 @@ pub use scout_ask::ScoutAsk;
 #[cfg(feature = "replay-cache")]
 pub use wz_session_core::after_answer::{AfterAnswer, AfterRefused, AfterRun};
 pub use wz_session_core::callbacks::EngineDeliveries;
+// Why a declaration was refused is the core's, whose tables refuse it.
+pub use wz_session_core::declare_refusal::{DeclareRefusal, Refusal, StatementNotHonoured};
 pub use wz_session_core::held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 // A hold on a declaration and what it asks of its session are the core's, where the count it is
 // one of lies: every ABI's object of a declaration keeps this one hold.
@@ -1237,167 +1237,6 @@ impl From<LinksNotHonoured> for FanoutError {
     }
 }
 
-/// A statement of a publish or a query that an engine cannot honour, by name: each is a policy of
-/// the session model, off by default, that only some engines carry out. Taking the call as if
-/// nothing were stated would make it something the caller did not ask for (a limited entity
-/// unrestricted, a retry that never retries, a partial delivery of an all-or-none publish, a query
-/// addressed to one node asked of every node), so the engine refuses it and sends or asks
-/// nothing. A statement equal to the default (no set of links, no retry, not all-or-none, no
-/// target) is no statement and is never refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StatementNotHonoured {
-    /// A set of links (policy `entity-link-restriction`).
-    Links,
-    /// A retry for a publish that found no room (policy `publisher-admission-retry`).
-    AdmissionRetry,
-    /// The all-or-none form of a publish (policy `multi-route-atomic-tx`).
-    AtomicTx,
-    /// The one node a query or a liveliness get (policy `targeted-query`), a publish or a
-    /// publisher (policy `targeted-publication`) is addressed to.
-    TargetPeer,
-    /// The set of nodes a publish is addressed to, all of them or none (policy
-    /// `targeted-publication`).
-    #[cfg(feature = "publish-targets")]
-    TargetNodes,
-    /// A publish addressed to a set of nodes, one of which no link it may use reached when it was
-    /// decided, or the session itself where the publish's destination or the session's policy
-    /// leaves its own subscribers out: sent to none of them, links and own subscribers alike,
-    /// rather than to some. Or one addressed to a list sent to the nodes of it that are reached
-    /// (`TargetNodes::reached`), none of which was. Not a statement the engine lacks but the one
-    /// call it could not carry out now.
-    #[cfg(feature = "publish-targets")]
-    NodesUnreached,
-    /// A report of what became of each send of a query or a publish, link by link: an engine that
-    /// cannot tell one link's send from another's would leave it empty, which reads as a call that
-    /// reached no link.
-    LinkReport,
-    /// A get that asks to see no timestamp (policy `entity-timestamp-opt-in`), in a build that
-    /// shows every one.
-    HiddenTimestamp,
-    /// A time of its own stated by a write of a publisher that was not declared to stamp, on a
-    /// session whose `entity-timestamp-opt-in` is on.
-    StampedPut,
-    /// A publisher gated on each link by its history (`link-history-gate`): an engine that
-    /// gates none would send a new link its live puts before the history that link owes.
-    #[cfg(feature = "link-history-gate")]
-    LinkHistory,
-}
-
-impl StatementNotHonoured {
-    /// The answer of an engine that honours none of a publish's statements: the first one
-    /// `opts` makes is refused, and a publish that states none passes. Where the session core is
-    /// built without the statements (`publish-statements`), no publish states one and every one
-    /// passes, with nothing read.
-    pub fn of_publish(opts: &wz_session_core::publish_options::PublishOptions) -> Result<(), Self> {
-        use wz_session_core::publish_options::PublishStatement;
-        match opts.statement() {
-            None if opts.states_link_report() => Err(Self::LinkReport),
-            None => Ok(()),
-            Some(PublishStatement::Links) => Err(Self::Links),
-            Some(PublishStatement::AdmissionRetry) => Err(Self::AdmissionRetry),
-            Some(PublishStatement::AtomicTx) => Err(Self::AtomicTx),
-            Some(PublishStatement::TargetPeer) => Err(Self::TargetPeer),
-            #[cfg(feature = "publish-targets")]
-            Some(PublishStatement::TargetNodes) => Err(Self::TargetNodes),
-        }
-    }
-
-    /// The answer of an engine that does not address a publish to a set of nodes: a set `opts`
-    /// names is refused, and a publish that names none passes. A build without
-    /// `publish-targets` holds no set (the session core's feature of that name is turned on
-    /// through this one), so every publish passes, with nothing read.
-    #[inline(always)]
-    pub fn of_nodes(opts: &wz_session_core::publish_options::PublishOptions) -> Result<(), Self> {
-        #[cfg(feature = "publish-targets")]
-        if opts.target_nodes().is_some() {
-            return Err(Self::TargetNodes);
-        }
-        #[cfg(not(feature = "publish-targets"))]
-        let _ = opts;
-        Ok(())
-    }
-
-    /// The answer of an engine that honours none of a query's statements: the first one `query`
-    /// makes is refused, and a query that states none passes.
-    pub fn of_query(query: &wz_session_core::query_parts::QueryAsk<'_>) -> Result<(), Self> {
-        if query.links.is_restricted() {
-            Err(Self::Links)
-        } else if query.target_peer.is_some() {
-            Err(Self::TargetPeer)
-        } else if query.states_link_report() {
-            Err(Self::LinkReport)
-        } else {
-            Ok(())
-        }
-    }
-
-    /// The answer of an engine that asks no one node's link alone for its liveliness tokens: a get
-    /// of the tokens addressed to `node` is refused, and one addressed to none passes.
-    pub fn of_tokens(node: Option<&wz_session_core::session_zid::SessionZid>) -> Result<(), Self> {
-        match node {
-            Some(_) => Err(Self::TargetPeer),
-            None => Ok(()),
-        }
-    }
-}
-
-impl From<LinksNotHonoured> for StatementNotHonoured {
-    fn from(_: LinksNotHonoured) -> Self {
-        Self::Links
-    }
-}
-
-impl core::fmt::Display for StatementNotHonoured {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(match self {
-            Self::Links => {
-                "this engine does not limit a call to some of its links \
-                 (policy entity-link-restriction)"
-            }
-            Self::AdmissionRetry => {
-                "this engine does not retry a publish that found no room \
-                 (policy publisher-admission-retry)"
-            }
-            Self::AtomicTx => {
-                "this engine does not deliver a publish to all of its links or none \
-                 (policy multi-route-atomic-tx)"
-            }
-            Self::TargetPeer => {
-                "this engine does not address a query, a liveliness get, a publish or a publisher \
-                 to one node \
-                 (policy targeted-query or targeted-publication)"
-            }
-            #[cfg(feature = "publish-targets")]
-            Self::TargetNodes => {
-                "this engine does not address a publish to a set of nodes \
-                 (policy targeted-publication)"
-            }
-            #[cfg(feature = "publish-targets")]
-            Self::NodesUnreached => {
-                "a node the publish is addressed to is reached by none of its links, \
-                 so it was sent to none"
-            }
-            Self::LinkReport => {
-                "this engine does not report a query's or a publish's sends link by link"
-            }
-            Self::HiddenTimestamp => {
-                "this engine hides no timestamp from a get \
-                 (policy entity-timestamp-opt-in)"
-            }
-            Self::StampedPut => {
-                "the publisher was not declared to stamp, and its session takes a time from no \
-                 other (policy entity-timestamp-opt-in)"
-            }
-            #[cfg(feature = "link-history-gate")]
-            Self::LinkHistory => {
-                "this engine does not gate a publisher on each link by its history"
-            }
-        })
-    }
-}
-
-impl core::error::Error for StatementNotHonoured {}
-
 /// An engine's refusal of a set of links it cannot honour (policy `entity-link-restriction`).
 ///
 /// An engine that does not number its links (one data plane, or one link per session) cannot
@@ -1450,6 +1289,18 @@ impl core::fmt::Display for LinksNotHonoured {
 }
 
 impl core::error::Error for LinksNotHonoured {}
+
+impl From<LinksNotHonoured> for StatementNotHonoured {
+    fn from(_: LinksNotHonoured) -> Self {
+        Self::Links
+    }
+}
+
+impl From<LinksNotHonoured> for Refusal {
+    fn from(links: LinksNotHonoured) -> Self {
+        Self::NotHonoured(links.into())
+    }
+}
 
 /// What a `zp_batch_*` call asks of every batch window of a session
 /// ([`crate::SessionApi::batch_all`]).
@@ -2610,6 +2461,10 @@ mod tests {
         assert_eq!(
             FanoutError::from(LinksNotHonoured),
             FanoutError::NotHonoured(StatementNotHonoured::Links)
+        );
+        assert_eq!(
+            Refusal::from(LinksNotHonoured),
+            Refusal::NotHonoured(StatementNotHonoured::Links)
         );
     }
 

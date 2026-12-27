@@ -15,7 +15,8 @@
 
 use core::hint::cold_path;
 
-use crate::key_gate::{EntityKind, Refusal, CLOSED_BUILT};
+use crate::declare_refusal::{DeclareRefusal, Refusal, StatementNotHonoured};
+use crate::key_gate::{EntityKind, CLOSED_BUILT};
 use crate::limit_binding::Quota;
 use crate::link_restriction::RowLinks;
 use crate::locality::Locality;
@@ -330,44 +331,15 @@ impl KeyStated {
     /// is the caller's or named already.
     // Out of line: a refusal alone reads it.
     #[inline(never)]
-    pub fn refused(&self, key: &str, longest: Quota, why: Unnamed) -> RefusedAt {
+    pub fn refused(&self, key: &str, longest: Quota, why: Refusal) -> DeclareRefusal {
         match self.cut(key, longest) {
-            Err(long) => RefusedAt::Key(Unnamed::Table(long)),
-            Ok(OwnCut { named: None, .. }) if !matches!(why, Unnamed::NotBuilt) => {
-                RefusedAt::Key(why)
+            Err(long) => DeclareRefusal::at_key(long),
+            Ok(OwnCut { named: None, .. }) if !matches!(why, Refusal::NotBuilt) => {
+                DeclareRefusal::Key(why)
             }
-            Ok(_) => RefusedAt::Entity(why),
+            Ok(_) => DeclareRefusal::Entity(why),
         }
     }
-}
-
-/// Why a key step refused, by the step a caller answers it at.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RefusedAt {
-    /// The declaration of the entity's own key.
-    Key(Unnamed),
-    /// The entity, its key named already or the caller's.
-    Entity(Unnamed),
-    /// The entity's own id: every one was handed out.
-    Id,
-}
-
-/// What refused a key step.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unnamed {
-    /// The tables: no room, no id, a key they cannot keep.
-    Table(RegisterError),
-    /// The session's closed key gate, for the key in its role.
-    Gate(crate::key_gate::Refusal),
-    /// A set of links the session honours none of.
-    SetNotHonoured,
-    /// The telling: a client's one link refused a row of it.
-    Untold,
-    /// The entity's kind: one this build keeps no row of, which another crate of the build
-    /// turned on in the port.
-    NotBuilt,
-    /// The session: its close has begun.
-    Closed,
 }
 
 /// What a declaration's row keeps beside its key ([`SessionTables::declare`]).
@@ -454,12 +426,12 @@ impl Asking {
 
 impl<C> RowAsk<'_, '_, C> {
     /// What the entity's retraction names beside its id by its kind, where its declaration states
-    /// that it names the key: [`Unnamed::NotBuilt`] for an entity's order of a kind this build
+    /// that it names the key: [`Refusal::NotBuilt`] for an entity's order of a kind this build
     /// keeps no row of, which its door left out.
-    pub(super) fn retract(&self) -> Result<Retraction, Unnamed> {
+    pub(super) fn retract(&self) -> Result<Retraction, Refusal> {
         match self {
             Self::Listener(place) => match place.as_ref().map(ListenerAsk::kind) {
-                None => Err(Unnamed::NotBuilt),
+                None => Err(Refusal::NotBuilt),
                 // zenoh-pico's token takes the session's next entity id
                 // (`vendor/zenoh-pico/src/net/liveliness.c` @ `uint32_t id = _z_get_entity_id(_Z_RC_IN_VAL(zn));`).
                 // A token's retraction names its key as its announcement does, and no door lends
@@ -551,21 +523,20 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         side: &mut impl DeclareSide,
         evicted: &mut Option<KeyexprGone>,
         left: &mut Option<TakenRow<F>>,
-    ) -> Result<Made, RefusedAt> {
+    ) -> Result<Made, DeclareRefusal> {
         let refused = |why| stated.refused(key, longest, why);
-        let table = |why| RefusedAt::Entity(Unnamed::Table(why));
         let retract = or_refuse!(entity.retract(), why => refused(why));
         let filters = matches!(entity, RowAsk::WriteFilter { .. });
-        let cut = or_refuse!(stated.cut(key, longest), why => RefusedAt::Key(Unnamed::Table(why)));
+        let cut = or_refuse!(stated.cut(key, longest), why => DeclareRefusal::at_key(why));
         if links.is_some() && !self.declare_rules.honours() {
             cold_path();
-            return Err(refused(Unnamed::SetNotHonoured));
+            return Err(refused(Refusal::NotHonoured(StatementNotHonoured::Links)));
         }
         // An open gate admits every key, and the kind is read for a closed one alone.
         if CLOSED_BUILT && stated.gated && self.key_gate.is_closed() {
             or_refuse!(
                 self.admit_closed(key, entity),
-                why => RefusedAt::Entity(Unnamed::Gate(why))
+                why => DeclareRefusal::Entity(Refusal::from(why))
             );
         }
         let links = links.unwrap_or(RowLinks::ANY);
@@ -578,7 +549,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             None => {
                 let declared = or_refuse!(
                     self.declare_keyexpr_on(cut.prefix, links, false, Some(evicted)),
-                    why => RefusedAt::Key(Unnamed::Table(why))
+                    why => DeclareRefusal::at_key(why)
                 );
                 made = declared.new;
                 taken = Some(declared);
@@ -625,7 +596,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             RowAsk::Listener(ref mut place) => match place.take() {
                 None => {
                     cold_path();
-                    Err(RefusedAt::Entity(Unnamed::NotBuilt))
+                    Err(DeclareRefusal::Entity(Refusal::NotBuilt))
                 }
                 #[cfg_attr(not(feature = "declaration-aggregation"), allow(unused_mut))]
                 Some(mut ask) => {
@@ -649,7 +620,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     let row = RowWrite::Listener(ask.facts, links, make(ask.callback), left);
                     self.write_row(key, form, row)
                         .map(|declared| declared.entity_in(into))
-                        .map_err(table)
+                        .map_err(DeclareRefusal::at_entity)
                 }
             },
             // A write filter counts the session's own entities only where the session delivers
@@ -674,7 +645,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         Some(taken) => id = taken,
                         None => {
                             cold_path();
-                            break 'filter Err(RefusedAt::Id);
+                            break 'filter Err(DeclareRefusal::Id);
                         }
                     }
                 }
@@ -720,7 +691,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 let row = RowWrite::Filter(&filter, number, super::FilterOwner::Entity, links);
                 self.write_row(key, form, row)
                     .map(|declared| declared.entity_in(DeclaredTable::Interests))
-                    .map_err(table)
+                    .map_err(DeclareRefusal::at_entity)
             }
         };
         let entity = match written {
@@ -832,7 +803,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// ([`Self::admit_declared`]): a kind the gate does not judge is admitted.
     // Out of line: what a session with no closed set declares asks for none of it.
     #[inline(never)]
-    fn admit_closed<C>(&mut self, key: &str, entity: &RowAsk<'_, '_, C>) -> Result<(), Refusal> {
+    fn admit_closed<C>(
+        &mut self,
+        key: &str,
+        entity: &RowAsk<'_, '_, C>,
+    ) -> Result<(), crate::key_gate::Refusal> {
         match entity.gated_kind() {
             Some(kind) => self.admit_declared(key, kind),
             None => Ok(()),
