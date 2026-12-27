@@ -177,19 +177,9 @@ pub unsafe extern "C" fn z_cancellation_token_cancel(
 pub(crate) unsafe fn take_moved_cancellation_token(
     moved: *mut z_moved_cancellation_token_t,
 ) -> Option<Strong<TokenState>> {
-    if moved.is_null() {
-        return None;
-    }
-    // SAFETY: the caller's contract.
-    let owned = unsafe { &mut (*moved)._this };
-    let handle = owned.handle;
-    *owned = z_owned_cancellation_token_t::null_value();
-    if handle.is_null() {
-        return None;
-    }
-    // SAFETY: a live handle is a count `Strong::into_raw` gave up in `new` or `clone`, taken
-    // once here: the caller's handle is a gravestone now.
-    Some(unsafe { Strong::from_raw(handle) })
+    // SAFETY: the caller's contract; a live handle is a count `Strong::into_raw` gave up in `new`
+    // or `clone`, taken once here: the caller's handle is a gravestone now.
+    unsafe { crate::abi::retire(moved, |v| Strong::from_raw(v.handle)) }
 }
 
 /// zenoh-c `z_cancellation_token_is_cancelled`.

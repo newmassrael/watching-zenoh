@@ -3038,7 +3038,6 @@ mod state_look_tests {
         type Entities = ();
         type Queryables = ();
         type Gets = ();
-        type KeyIds = ();
         type LocalRequests = LocalRequests;
         type Holds = ();
 
@@ -3085,7 +3084,6 @@ mod state_look_tests {
             delivery: (),
             entities: (),
             keys: (),
-            key_ids: (),
             local_requests: LocalRequests::default(),
             matching: MatchingRead::default(),
             replay_pacing: None,

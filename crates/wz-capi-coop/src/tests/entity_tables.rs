@@ -424,6 +424,24 @@ fn a_subscriber_past_its_table_is_refused_and_sends_nothing() {
     });
 }
 
+/// A session whose subscribers' table has one row declares and undeclares as many as its program
+/// does, past the last its row's handle names apart from the first. Turned red by a row that serves
+/// no more once those names are spent.
+#[test]
+fn a_subscriber_is_declared_past_the_last_name_of_its_row() {
+    let sim = Sim::new(1);
+    let limits = lowered(|l| l.select_max_subscriptions(Quota::at_most(1)));
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = open_under(&sim, limits);
+    let dropped = Arc::new(AtomicUsize::new(0));
+    for at in 0..(u16::MAX as usize) + 4 {
+        let row = declare_subscriber(&engine, "demo/s/1", &dropped)
+            .unwrap_or_else(|refused| panic!("subscriber {at} is refused: {refused:?}"));
+        engine.undeclare_entity(row);
+        sim.rest(&engine);
+    }
+}
+
 /// A key expression takes a row only while no declaration holds it: a second hold on a held key
 /// takes none, a new key past the table is refused with nothing sent, and the row comes back
 /// when the last hold goes.
