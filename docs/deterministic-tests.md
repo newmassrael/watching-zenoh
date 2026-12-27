@@ -1031,7 +1031,10 @@ where it is), as for a test binary of upstream's.
 the keeper share one processor, so while the keeper reads, none of them runs. It reads that each
 thread is off the processor in a system call (`/proc/<pid>/task/<tid>/syscall`), that no packet is
 queued for the kernel's receive there, that no TCP socket of theirs waits for an acknowledgement, and
-that no thread ran while it read all this (`src/stillness.rs`).
+that no thread ran while it read all this (`src/stillness.rs`). A thread may end between two of these
+reads, and each file then answers in its own way, some as they do for a process that hides itself.
+`src/task.rs` has the table of them and the one judgement: the thread is ending where its `stat` says
+so, and is looked at again; anything else is an error, which ends the run.
 
 **What it answers.** A library loaded before the others (`c/shim.c`) answers each read of the time
 and makes each wait for a time one without, which the keeper ends: the sleeps, `poll`, `select`,

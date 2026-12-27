@@ -110,6 +110,33 @@ fn a_query_is_answered_and_its_final_follows_the_reply() {
     });
 }
 
+/// A queryable answers every query of a peer that asks one after another, each its reply and then
+/// its Final, past as many as a row of the session's tables names apart. Turned red by a query
+/// ended unanswered, or answered twice, for one an earlier query's row served.
+#[test]
+fn a_queryable_answers_past_the_last_name_of_a_row() {
+    let sim = Sim::new(1);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    declare(&engine, "demo/q/**", move |engine, query, row| {
+        reply_own(engine, query, row, b"one").expect("a reply on the query's own key");
+    });
+    sim.steps_until(&engine, 0, "the router to see the queryable", || {
+        router.seen(|s| s.declares) >= 1
+    });
+    for at in 0..(u16::MAX as usize) + 4 {
+        router.send(Command::Query(7, "demo/q/a"));
+        sim.reads_until(&engine, "the reply and the final", || {
+            router.seen(|s| s.answers.len()) >= 2 * (at + 1)
+        });
+        assert_eq!(
+            router.seen(|s| s.answers[2 * at..].to_vec()),
+            vec!["reply", "final"],
+            "query {at}"
+        );
+    }
+}
+
 /// A queryable's callback that closes its session ends its query there: the close answers with no
 /// lock of the query's in its way, neither the next queryable the query reached nor its Final
 /// follows, and the reply made before the close is not doubled. The CONTROL is the same two

@@ -689,6 +689,11 @@ package = "wz-conformance-ut-c"
 about = "The static library a C upper tester program links beside the shared library under test."
 
 [[form]]
+name = "wz-test-clock"
+package = "wz-test-clock"
+about = "The program that runs another on a clock of its own: the keeper, which carries the C library it loads into each process."
+
+[[form]]
 name = "mcu-qemu-demo"
 package = "mcu-qemu-demo"
 manifest = "deploy/mcu-qemu-demo/Cargo.toml"
