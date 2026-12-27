@@ -2525,6 +2525,12 @@ mod stream_state {
         /// which it is.
         const NO_WAIT: u64 = Self::WAITS_NO_MORE - Self::TOLD_BESIDE as u64;
 
+        /// The longest wait a link that writes a frame whole in its send keeps, in microseconds: its
+        /// two waits lie in one word, a write's of a frame its stream began in the high half and one
+        /// of a frame it did not in the low, and stay apart from the words that stand for none.
+        #[cfg(not(feature = "keeps-rest"))]
+        const MOST_WAIT_US: u64 = u32::MAX as u64 - 1;
+
         /// The state of a link whose batches lie as `framing` says, standing, read through
         /// nothing, and with no close begun or told its wait.
         pub(in crate::stream_link) fn new(framing: StreamFraming) -> Self {
@@ -2556,7 +2562,10 @@ mod stream_state {
             #[cfg(not(feature = "keeps-rest"))]
             let wait_us = match pipeline.write_wait_us {
                 0 => Self::NO_WAIT,
-                wait_us => wait_us,
+                wait_us => {
+                    let begin_us = pipeline.begin_wait_us.min(wait_us);
+                    (wait_us.min(Self::MOST_WAIT_US) << 32) | begin_us.min(Self::MOST_WAIT_US)
+                }
             };
             self.store_wait(wait_us);
         }
@@ -2588,21 +2597,26 @@ mod stream_state {
                 .load(core::sync::atomic::Ordering::Relaxed)
             {
                 wait_us if wait_us >= Self::NO_WAIT => 0,
+                #[cfg(feature = "keeps-rest")]
                 wait_us => wait_us,
+                #[cfg(not(feature = "keeps-rest"))]
+                waits => waits >> 32,
             }
         }
 
-        /// How long a write of a frame waits for a stream that takes nothing of it: zenoh's
-        /// `wait_before_close` as its default has it until the session names its own.
+        /// How long a write waits for a stream that takes nothing more of a frame it began
+        /// (`begun`), or nothing of one it did not: zenoh's `wait_before_close` as its default has
+        /// it until the session names its own.
         #[cfg(not(feature = "keeps-rest"))]
-        pub(in crate::stream_link) fn write_wait_us(&self) -> u64 {
+        pub(in crate::stream_link) fn write_wait_us(&self, begun: bool) -> u64 {
             match self
                 .close_wait_us
                 .load(core::sync::atomic::Ordering::Relaxed)
             {
                 0 => wz_session_core::session_init_params::WAIT_BEFORE_CLOSE_US,
-                wait_us if wait_us >= Self::NO_WAIT => 0,
-                wait_us => wait_us,
+                waits if waits >= Self::NO_WAIT => 0,
+                waits if begun => waits >> 32,
+                waits => waits & u64::from(u32::MAX),
             }
         }
 
@@ -5672,6 +5686,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
+    // The lanes alone leave in another order than they were handed over: a datagram link's frames are
+    // written as they are handed over, and a ring's in the order lent.
+    #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+    pub(crate) fn tx_fence(&self) {
+        self.tx.hold().ring_moves().fence();
+    }
+
     // A link whose receive buffer is its pipeline's keeps the session's pool, each buffer a frame
     // of the batch; a framing whose frame grows with what it stuffs keeps its one buffer. The end
     // of the unit that runs the session's Established takes it, where this finds the unit held.
@@ -7302,6 +7323,56 @@ mod tests {
         assert_eq!(
             *link.pipe().writes.borrow(),
             [batch(b"data"), batch(&[0x03, 0x00])]
+        );
+    }
+
+    /// A Control message a stream had no room for leaves behind the data its session handed over
+    /// before the fence, whatever the lanes' order, and ahead of what was handed over after it: a
+    /// retraction does not reach the peer before the puts sent on what it retracts, nor a put
+    /// before the declaration it is sent on. Turned red by a link that does not pass the fence on
+    /// to its lanes (`LinkBody::tx_fence`), or by a reader that takes the control lane first all
+    /// the same (`TxLanes::fence`).
+    #[cfg(all(
+        feature = "keeps-rest",
+        feature = "link-pipeline",
+        not(feature = "session-slot")
+    ))]
+    #[test]
+    fn a_piped_links_control_frame_waits_for_the_data_handed_over_before_its_fence() {
+        use crate::link_body::LinkBody;
+        use wz_session_core::link::BoxedLinkDriver;
+
+        let link: LinkBody<Tested> = LinkBody::Flow(
+            StreamFlow::over(
+                Pipe::<true>::default(),
+                RxRegion::kept(1, 256).expect("the heap has room"),
+                TxRegion::lanes(256).expect("the heap has room"),
+            )
+            .expect("the place holds the socket's type"),
+        );
+        let LinkBody::Flow(flow) = &link else {
+            panic!("the test's link is made over a stream");
+        };
+        link.shape_tx_queue(shaped_queue(true));
+        flow.pipe().takes.set(Some(0));
+        let send = |bytes: &[u8], priority: Priority| {
+            assert_eq!(
+                link.send_prioritized(bytes, Reliability::Reliable, priority),
+                LinkSendOutcome::Sent,
+                "the link keeps what its stream does not take"
+            );
+        };
+        send(b"put", Priority::Data);
+        link.tx_fence();
+        send(b"undeclare", Priority::Control);
+        send(b"after", Priority::RealTime);
+        assert!(flow.pipe().writes.borrow().concat().is_empty());
+
+        flow.pipe().takes.set(None);
+        flow.service();
+        assert_eq!(
+            flow.pipe().writes.borrow().concat(),
+            [batch(b"put"), batch(b"undeclare"), batch(b"after")].concat()
         );
     }
 
@@ -11317,14 +11388,52 @@ mod tests {
 
         /// A link as [`trying`] makes one, told a session's waits.
         fn shaped(write_wait_us: u64) -> StreamFlow {
+            shaped_to_begin(write_wait_us, write_wait_us)
+        }
+
+        /// [`shaped`], waiting `begin_wait_us` for its stream to begin a frame.
+        fn shaped_to_begin(begin_wait_us: u64, write_wait_us: u64) -> StreamFlow {
             let link = trying();
             link.stream()
                 .expect("a stream link")
                 .keep_waits(&wz_session_core::link::TxPipeline {
                     write_wait_us,
+                    begin_wait_us,
                     ..wz_session_core::link::TxPipeline::DEFAULT
                 });
             link
+        }
+
+        /// A frame no byte of which went waits the shorter wait to begin and is let go; one its
+        /// stream took in part waits the whole one, and so does its link's close. A wait past what
+        /// the word holds is the longest it holds, and a wait to begin past the whole is the whole.
+        /// Turned red by one wait read for both, or by a wait cut to its low bits.
+        #[test]
+        fn a_frame_begun_is_waited_for_longer_than_one_that_is_not() {
+            let most = u64::from(u32::MAX) - 1;
+            for (told, waits) in [
+                ((WAIT_US / 4, WAIT_US), (WAIT_US / 4, WAIT_US)),
+                ((WAIT_US, WAIT_US / 4), (WAIT_US / 4, WAIT_US / 4)),
+                ((u64::MAX, u64::MAX), (most, most)),
+            ] {
+                for (took, waited, cause) in [
+                    (0, waits.0, LinkDropCause::NoRoom),
+                    (3, waits.1, LinkDropCause::WriterGone),
+                ] {
+                    let link = shaped_to_begin(told.0, told.1);
+                    assert_eq!(
+                        send_lent(&link, b"first", Some(took)),
+                        LinkSendOutcome::Dropped(cause),
+                        "{told:?}, {took} taken"
+                    );
+                    assert_eq!(*link.pipe().room_waits.borrow(), [waited]);
+                }
+                let link = shaped_to_begin(told.0, told.1);
+                assert_eq!(
+                    link.stream().expect("a stream link").close_wait_us(),
+                    waits.1
+                );
+            }
         }
 
         /// A frame its stream takes in part is whole on the wire when its send returns, the rest

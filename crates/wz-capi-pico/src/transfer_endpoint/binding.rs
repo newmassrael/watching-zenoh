@@ -294,7 +294,12 @@ pub(super) unsafe fn bind(
         } else {
             match read_in(options) {
                 Ok(options) => options,
-                Err(code) => return code,
+                Err(code) => {
+                    if code == INVALID {
+                        tell_refusal(refusal, c"struct_size is short of the options");
+                    }
+                    return code;
+                }
             }
         };
         if options

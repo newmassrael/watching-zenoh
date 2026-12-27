@@ -14,7 +14,6 @@
 //! the publisher's ([`crate::matching`]).
 
 use std::ffi::{c_char, c_int};
-use std::sync::Arc;
 
 use wz_host_sync::Mutex;
 
@@ -25,11 +24,10 @@ use crate::abi::{
     z_moved_closure_reply_t, z_moved_querier_t, z_owned_querier_t, Handle,
 };
 use crate::ffi::{guard_val, guarded};
-use crate::get::{adopt_reply_closure, issue_get, z_query_consolidation_t};
+use crate::get::{issue_get, z_query_consolidation_t, CReplyClosure};
 use crate::keyexpr::keyexpr_str;
 use crate::matching::{
-    z_matching_status_t, z_moved_closure_matching_status_t, z_owned_closure_matching_status_t,
-    CMatchClosure, MatchingHold,
+    matching_sink, z_moved_closure_matching_status_t, CMatchClosure, MatchingHold,
 };
 use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::result::{ZResult, Z_EGENERIC, Z_ENULL, Z_OK};
@@ -603,14 +601,11 @@ unsafe fn querier_get_with_selector(
     options: *mut z_querier_get_options_t,
 ) -> ZResult {
     guarded(|| {
-        if callback.is_null() {
-            return Z_ENULL;
-        }
         // Adopt the closure FIRST (consume-on-all-paths): the C `drop(context)`
         // is the completion signal, so an early return correctly reports "this
         // get is over".
         // SAFETY: the caller's contract.
-        let closure = unsafe { adopt_reply_closure(callback) };
+        let closure = unsafe { CReplyClosure::take(callback) };
 
         // The per-get moved payload / attachment are consumed on every path
         // too, matching upstream's unconditional ownership transfer.
@@ -630,7 +625,7 @@ unsafe fn querier_get_with_selector(
         };
 
         // SAFETY: the caller's contract.
-        let Some(held) = (unsafe { querier_handle(querier) }) else {
+        let (Some(closure), Some(held)) = (closure, unsafe { querier_handle(querier) }) else {
             return Z_ENULL;
         };
         let callback = crate::get::reply_callback(closure);
@@ -705,33 +700,14 @@ pub unsafe extern "C" fn z_querier_declare_background_matching_listener(
     callback: *mut z_moved_closure_matching_status_t,
 ) -> ZResult {
     guarded(|| {
-        if callback.is_null() {
-            return Z_ENULL;
-        }
         // Consume the moved closure FIRST (consume-on-all-paths).
         // SAFETY: the caller's contract.
-        let owned = unsafe { &mut (*callback)._this };
-        let cclosure = CMatchClosure::new(owned.context, owned.call, owned.drop);
-        *owned = z_owned_closure_matching_status_t::null_value();
-
+        let taken = unsafe { CMatchClosure::take(callback) };
         // SAFETY: the caller's contract.
-        let Some(held) = (unsafe { querier_handle(querier) }) else {
+        let (Some(cclosure), Some(held)) = (taken, unsafe { querier_handle(querier) }) else {
             return Z_ENULL;
         };
-        let closure = Arc::new(cclosure);
-        let sink: Arc<dyn Fn(bool) + Send + Sync> = Arc::new(move |matching: bool| {
-            let Some(call) = closure.callback() else {
-                return;
-            };
-            let status = z_matching_status_t { matching };
-            let ctx = closure.context();
-            // SAFETY: `call` is the C callback and `status` outlives it. An
-            // unwind out of the callback across `extern "C"` is UB, so it is
-            // caught — the drive loop survives a misbehaving callback.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-                call(&status, ctx);
-            }));
-        });
+        let sink = matching_sink(cclosure);
         let Ok(hold) = MatchingHold::listen(held.match_subject(), sink) else {
             return Z_EGENERIC;
         };

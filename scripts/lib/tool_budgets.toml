@@ -948,15 +948,6 @@ where = "local"
 mem_mb = 128
 where = "local"
 
-# --make holds the bx it runs and the words of it.
-[tool."land_making.py"]
-mem_mb = 512
-where = "local"
-
-[tool."land_making.py --selftest"]
-mem_mb = 192
-where = "local"
-
 [tool."land_preflight.py"]
 mem_mb = 512
 where = "local"
@@ -996,13 +987,14 @@ where = "local"
 mem_mb = 3072
 where = "local"
 
-[tool."lane_digest.py --check"]
-mem_mb = 3072
-where = "bx"
-
 [tool."lane_digest.py --selftest"]
 mem_mb = 256
 where = "local"
+
+# Analyses HEAD and three changed trees whole.
+[tool."lane_digest_check.py"]
+mem_mb = 3072
+where = "bx"
 
 [tool."lane_forms.py"]
 mem_mb = 512

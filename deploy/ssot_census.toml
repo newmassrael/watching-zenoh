@@ -7764,20 +7764,6 @@ register = []
 why = "7 field(s) copied by router_group_params"
 
 [[second_form]]
-key = "form:wz-runtime-tokio::raweth_group::RawEthGroupDriver~wz-runtime-tokio::raweth_group::RawEthGroupSender"
-count = 2
-bytes = 242
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-runtime-tokio/src/raweth_group.rs:105",
-  "crates/wz-runtime-tokio/src/raweth_group.rs:203",
-]
-source = "crates/wz-runtime-tokio/src/raweth_group.rs"
-register = []
-why = "3 field(s) copied by datagram_sender"
-
-[[second_form]]
 key = "form:wz-runtime-tokio::session::liveliness::LivelinessToken~wz-runtime-tokio::session::liveliness::TokenPlace"
 count = 2
 bytes = 6292

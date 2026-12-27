@@ -118,8 +118,8 @@ pub struct zext_link_settings_t {
     pub crossing: zext_link_crossing_t,
     /// Zero.
     pub reserved_link: [u8; 7],
-    /// How long a message that may not be dropped waits for room on the link or the group, in
-    /// milliseconds; 0 for the session's.
+    /// How long a message that may not be dropped waits for room on the link or the group, and one
+    /// that may be dropped at most, in milliseconds; 0 for the session's.
     pub send_ms: u64,
     /// How long the session waits after the first try of the endpoint that failed, in
     /// milliseconds; 0 for the session's own pace.

@@ -14,8 +14,20 @@ owner = "alloc-open-1223"
 # the measured open declares before it, and every door of every session, a program's step among them,
 # asked whether the tables were made. That form is gone: every open makes its tables where it prepared
 # them, and no door asks. Images and instructions of what is left are filed here when they are read.
-# `Prepared::park` and `Session::build_parked` have no caller in an ABI until the open declares its
-# array into a session it prepared (step B2 of the declarations), and go with that step if it does not
-# come.
-deletes = ["Session::hold_key_set", "CoopDrive::hold_links_to_first_step", "CoopDrive::hold_links_to_start", "CoopDrive::driven_by_program", "PicoSessionExt::faces", "PicoSessionExt::close_listeners"]
+# An open handed an array of declarations puts each in the prepared session's tables, before its engine
+# is made, and no longer by the doors of a session that is: `Session::declare_prepared`, one row and no
+# lock, link or router. The parking place the first form kept a prepared session in is gone with it.
+# That step added more lines of source than it deleted, and split `assemble_read` in two, which is +269
+# instructions and +22 lines gathered in an open's prepare. What deletes them, by name, before the
+# replacement is judged finished:
+#   the open read straight into the engine's place: `state_open` and `assemble_stated` are one body
+#     again, and `OpenStated`, `ConfigRead` and `AssembledOpen`, which carry values between them, go;
+#   the engine's first form as a constant: the writes of it in `engine_of`, `write_node_clock`, and
+#     `laid_runtime`, `RegistryRegion::bind`, `LinkRooms::init_at`, `UnicastLink::init_in` and
+#     `PeerRow::init_at` as calls of an open;
+#   the engine made at the start: `TakenOpen`, `PreparedRows`, `Prepared::first_holder` and
+#     `EngineHold::keep_promise`, as what the start needs lies in the engine's place.
+# What an open declares stands on the frame of its first step and not on the one its session was
+# assembled in; the tables' declaration is one body for a prepared session and an open one.
+deletes = ["Session::hold_key_set", "CoopDrive::hold_links_to_first_step", "CoopDrive::hold_links_to_start", "CoopDrive::driven_by_program", "PicoSessionExt::faces", "PicoSessionExt::close_listeners", "OpenShort"]
 after = ["ALLOC-two-steps"]

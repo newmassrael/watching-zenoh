@@ -37,6 +37,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ap-demo/src/coop_mesh.rs` | S10 | |
 | `crates/wz-ap-demo/src/coop_storage_host.rs` | S10 | |
 | `crates/wz-ap-demo/src/flags.rs` | S10 | |
+| `crates/wz-ap-demo/src/group_join.rs` | S10 | |
 | `crates/wz-ap-demo/src/main.rs` | S10 | |
 | `crates/wz-ap-demo/src/runner.rs` | S10 | |
 | `crates/wz-ap-demo/src/sessions.rs` | S10 | |
@@ -186,6 +187,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/put.rs` | S8 | |
 | `crates/wz-capi-c/src/querier.rs` | S8 | |
 | `crates/wz-capi-c/src/query.rs` | S8 | |
+| `crates/wz-capi-c/src/refused_moves.rs` | excluded: test | The values a refused call takes, by the doors that refuse; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-c/src/reply_keyexpr.rs` | S8 | |
 | `crates/wz-capi-c/src/result.rs` | S8 | |
 | `crates/wz-capi-c/src/revision_generated.rs` | excluded: generated | generated from docs/abi/capi-c/register.toml |
@@ -290,6 +292,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/gossip/held.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/group.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/held_close.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/held_nodes.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/history_gates.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/hold.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/image_layout.rs` | excluded: test | A test-only measurement of the image's parts, built under `cfg(test)` alone. |
@@ -354,6 +357,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/image.rs` | S7 | |
 | `crates/wz-capi-coop/src/lib.rs` | S7 | |
 | `crates/wz-capi-coop/src/lifecycle.rs` | S7 | |
+| `crates/wz-capi-coop/src/lifecycle/peers.rs` | S7 | |
 | `crates/wz-capi-coop/src/look_up.rs` | S7 | |
 | `crates/wz-capi-coop/src/look_up/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/open_plan.rs` | S7 | |
@@ -1236,11 +1240,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/declare.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/emission_cost.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/extauth_pubkey_identity.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/extauth_usrpwd_store.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/face_pump.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/face_pump/link.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/frame_arena.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/gossip_plane.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/group.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/interceptor/document.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/interceptor/mod.rs` | S4 | |
@@ -1249,7 +1251,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/link_collision.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/link_interfaces.rs` | S10 | |
 | `crates/wz-runtime-tokio/src/link_pipeline.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/link_registry.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/link_ring_fd.rs` | S10 | |
 | `crates/wz-runtime-tokio/src/link_rx_arena.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/link_rx_datagram.rs` | S5 | |
@@ -1276,7 +1277,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/quic_datagram_pipeline.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/quic_pipeline.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/quic_plaintext.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/raweth_group.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/reassembly.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/reconnect.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/reconnect_scout.rs` | S4 | |
@@ -1300,7 +1300,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/serial_pipeline.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/session/admin_declarations.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/session/admin_space.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/session/arrival.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/session/buffered.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/session/decl_listener.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/session/frame_offer.rs` | S4 | |
@@ -1512,6 +1511,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/heap_account.rs` | S3 | |
 | `crates/wz-session-core/src/held_key.rs` | S7 | |
 | `crates/wz-session-core/src/held_list.rs` | S2 | |
+| `crates/wz-session-core/src/held_peers.rs` | S1 | |
 | `crates/wz-session-core/src/held_slab.rs` | S7 | |
 | `crates/wz-session-core/src/held_tick.rs` | S7 | |
 | `crates/wz-session-core/src/hlc.rs` | S1 | |

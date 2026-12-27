@@ -967,6 +967,62 @@ mod tests {
             }
         }
 
+        /// The session's key-wire form decides nothing of what a set answers: under each form a key
+        /// is declared on a set where `entity-link-restriction` is on, its set read back, and
+        /// refused by name with the block null where it is off. The CONTROL is upstream's form,
+        /// `declared`. Turned red by a door that reads the form before the policy, or a form whose
+        /// session honours no set (`acquire_keyexpr_on_links`).
+        #[cfg(feature = "keyexpr-declare-on-use")]
+        #[test]
+        fn a_key_is_declared_on_a_set_under_every_key_wire_form() {
+            use crate::keyexpr::{z_keyexpr_drop, z_keyexpr_loan, z_keyexpr_move};
+            use crate::link_sets::tests::sessions::{is_null, state};
+            use crate::link_sets::{zext_declare_keyexpr, zext_keyexpr_options_t};
+            for form in [c"declared", c"literal", c"on-use"] {
+                for (sets, answer) in [(c"on", Z_OK), (c"off", crate::result::ZEXT_ERR_POLICY_OFF)]
+                {
+                    let world = World::new();
+                    // SAFETY: every pointer is to a live value of this frame or the config the
+                    // world lends the statement; the owned block starts null and is dropped once.
+                    unsafe {
+                        world.configure_next_open(move |config| {
+                            state(config, sets);
+                            let stated = crate::config_policy::zext_config_set_policy(
+                                config,
+                                c"key-wire-form".as_ptr(),
+                                form.as_ptr(),
+                            );
+                            assert_eq!(stated, Z_OK, "{form:?} is in the test build's domain");
+                        });
+                        let session = world.listening();
+                        let text = key("demo/sets/form");
+                        let mut declared: crate::abi::z_owned_keyexpr_t = core::mem::zeroed();
+                        let answered = zext_declare_keyexpr(
+                            z_session_loan(&*session),
+                            &mut declared,
+                            &text,
+                            &zext_keyexpr_options_t::on(zext_link_set_t { slots: 1 << 1 }),
+                        );
+                        assert_eq!(answered, answer, "{form:?}, sets {sets:?}");
+                        if answered == Z_OK {
+                            assert_eq!(
+                                read_set(|at| zext_keyexpr_get_link_set(
+                                    z_keyexpr_loan(&declared),
+                                    at
+                                )),
+                                (true, 1 << 1),
+                                "{form:?}"
+                            );
+                        } else {
+                            assert!(is_null(&declared), "{form:?}: a refused key is left null");
+                        }
+                        z_keyexpr_drop(z_keyexpr_move(&mut declared));
+                        world.end([session]);
+                    }
+                }
+            }
+        }
+
         /// A sample closure that counts nothing.
         unsafe fn quiet_samples() -> z_owned_closure_sample_t {
             let mut closure: z_owned_closure_sample_t = core::mem::zeroed();

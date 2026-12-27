@@ -219,16 +219,10 @@ pub(crate) unsafe fn loaned_slice_bytes<'a>(this_: *const z_loaned_slice_t) -> O
 /// # Safety
 /// `moved` must be null, or a valid, writable moved slice.
 pub(crate) unsafe fn take_moved_slice(moved: *mut z_moved_slice_t) -> Option<Vec<u8>> {
-    if moved.is_null() {
-        return None;
-    }
     // SAFETY: the caller's contract.
-    let (ptr, len, owned) = unsafe {
-        let s = &(*moved)._this;
-        (s.ptr, s.len, s.owned)
-    };
-    // SAFETY: gravestoned before any free, so a second drop is a no-op.
-    unsafe { (*moved)._this = z_owned_slice_t::null_value() };
+    let z_owned_slice_t {
+        ptr, len, owned, ..
+    } = unsafe { crate::abi::take(moved) }?;
     if ptr.is_null() {
         return None;
     }

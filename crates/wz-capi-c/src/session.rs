@@ -24,7 +24,7 @@ use wz_session_core::json5::Json5Value;
 use wz_session_core::policy::Original;
 
 use crate::abi::{z_loaned_session_t, z_moved_config_t, z_moved_session_t, z_owned_session_t};
-use crate::config::{config_state, ConfigState};
+use crate::config::ConfigState;
 use crate::ffi::{guard_val, guarded};
 use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_ENULL, Z_OK};
@@ -268,7 +268,7 @@ pub unsafe extern "C" fn wz_capi_c_config_device_requires(
         // SAFETY: checked non-null above.
         unsafe { *out_requirement = crate::string::null_string() };
         // SAFETY: the caller's contract; the config is only read.
-        let Some(cfg) = (unsafe { config_state(config.cast_mut()) }) else {
+        let Some(cfg) = (unsafe { crate::config::config_state(config.cast_mut()) }) else {
             return Z_ENULL;
         };
         let (text, code) = match plan_of(cfg) {
@@ -339,12 +339,11 @@ pub(crate) fn plan_of(cfg: &ConfigState) -> Result<OpenPlan, OpenRefusal> {
     Ok(plan)
 }
 
-/// The config `z_open` is handed, taken from the caller: the session is written as a gravestone
-/// first, so it is one on every refusal after, as zenoh-c states ("the session will be in its
-/// gravestone state"), and the moved config is left null, so a defensive `z_config_drop` after
-/// the open is a no-op. `Z_ENULL` for a null session or config, which zenoh-c's references cannot
-/// be, and `Z_EINVAL` for a config in its gravestone state, as zenoh-c answers a config it is not
-/// provided (zenoh-c `src/session.rs` @ `crate::report_error!("Config not provided");`).
+/// The config `z_open` is handed, taken from the caller whatever the open answers, so a defensive
+/// `z_config_drop` after it is a no-op; and the session written as a gravestone, so it is one on
+/// every refusal, as zenoh-c states ("the session will be in its gravestone state"). `Z_ENULL` for
+/// a null session or config, which zenoh-c's references cannot be, and `Z_EINVAL` for a config in
+/// its gravestone state, as zenoh-c answers a config it is not provided (zenoh-c `src/session.rs` @ `crate::report_error!("Config not provided");`).
 ///
 /// # Safety
 /// As [`z_open`].
@@ -352,24 +351,16 @@ pub(crate) unsafe fn take_config(
     this_: *mut z_owned_session_t,
     config: *mut z_moved_config_t,
 ) -> Result<Box<ConfigState>, ZResult> {
-    if this_.is_null() || config.is_null() {
+    let named = !config.is_null();
+    // SAFETY: the caller's contract; a live handle is a leaked `Box<ConfigState>`.
+    let taken =
+        unsafe { crate::abi::retire(config, |v| Box::from_raw(v.handle as *mut ConfigState)) };
+    if this_.is_null() {
         return Err(Z_ENULL);
     }
     // SAFETY: the caller's contract; written before any fallible work.
     unsafe { *this_ = z_owned_session_t::null_value() };
-    // SAFETY: the caller's contract.
-    let loaned = unsafe { &raw mut (*config)._this } as *mut crate::abi::z_loaned_config_t;
-    // SAFETY: as above.
-    if unsafe { config_state(loaned) }.is_none() {
-        return Err(Z_EINVAL);
-    }
-    // SAFETY: as above.
-    let handle = unsafe { (*config)._this.handle };
-    // SAFETY: as above.
-    unsafe { (*config)._this = crate::abi::z_owned_config_t::null_value() };
-    // SAFETY: a live `Box<ConfigState>` this crate leaked, as `config_state` found it; z_open
-    // consumes it.
-    Ok(unsafe { Box::from_raw(handle as *mut ConfigState) })
+    taken.ok_or(if named { Z_EINVAL } else { Z_ENULL })
 }
 
 /// Close a session (zenoh-c `z_close`): stop the drive loop and join its thread.
@@ -818,7 +809,7 @@ mod tests {
     fn a_session_opens_at_zenoh_cs_own_values_not_the_declared_defaults() {
         use wz_session_core::policy::{original_default, POLICIES};
 
-        const MOVED: [(&str, &str); 29] = [
+        const MOVED: [(&str, &str); 28] = [
             ("tx-expiry-keeps-session", "off"),
             ("multicast-link-requires-iface", "off"),
             ("crossing-links", "tie-by-zid"),
@@ -829,7 +820,6 @@ mod tests {
             ("scout-multicast-interfaces", "on"),
             ("tls-empty-roots-refused", "off"),
             ("declare-qos-ext", "stamped"),
-            ("held-replies-at-deadline", "deliver"),
             ("redeclared-key-announce", "once"),
             ("initial-push-interest-id", "none"),
             ("reply-err-key", "query-key"),

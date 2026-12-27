@@ -314,7 +314,7 @@ from typing import NamedTuple
 # The siblings, most of them imported where they are needed.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import decl_toml  # noqa: E402
-from decl_toml import read_decl_toml  # noqa: E402
+from decl_toml import bx_tools, read_decl_toml, tool_entry, tool_table_part, tool_table_text  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DECL =ROOT / "deploy" / "wz-config.toml"
@@ -10134,43 +10134,6 @@ class PresetError(ValueError):
     """A preset that cannot be resolved as written: refused, never resolved in part (C9)."""
 
 
-#: The platform of bx.toml this tree's runs are (bx RFC 0002, section 7): every lane is a Linux run.
-BX_PLATFORM = "linux"
-
-
-def bx_tools(doc: dict) -> dict:
-    """The tool tables of a read bx.toml, by name: the Linux platform's (`[platform.linux.tools.<name>]`) in the
-    form of platform tables, the top level's (`[tools.<name>]`) in the shorthand, which is that one platform."""
-    if "platform" in doc:
-        return ((doc.get("platform") or {}).get(BX_PLATFORM) or {}).get("tools") or {}
-    return doc.get("tools") or {}
-
-
-def tool_table_text(text: str, name: str) -> str | None:
-    """The lines of bx.toml's text that are the tool `name`'s table, its header to the next one (`bx_tools`'s
-    place in either form), or None when the file declares no such tool."""
-    lines = text.splitlines()
-    for header in (f"[platform.{BX_PLATFORM}.tools.{name}]", f"[tools.{name}]"):
-        if header in lines:
-            start = lines.index(header)
-            end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("[")), len(lines))
-            return "\n".join(lines[start:end])
-    return None
-
-
-def tool_table_part(name: str) -> str:
-    """The pattern of the part of bx.toml `tool_table_text` reads for the tool `name` (`decl_toml.read_part`)."""
-    return rf"^\[(?:platform\.{BX_PLATFORM}\.)?tools\.{re.escape(name)}\](?:\n(?!\[).*)*"
-
-
-def tool_entry(text: str, name: str) -> dict | None:
-    """The tool `name`'s table of bx.toml's text (`tool_table_text`), read with `read_decl_toml`, or None when
-    the file declares no such tool. Only the table's own lines are read: the rest of the file has shapes this
-    reader refuses, and no other table bears on the tool."""
-    table = tool_table_text(text, name)
-    return None if table is None else bx_tools(read_decl_toml(table))[name]
-
-
 def tool_prefix(entry: dict, read: Callable[[str], str]) -> pathlib.Path:
     """Where bx's tool store keeps a tool on every machine that holds it: the entry's
     `prefix_link` at the version its `version_pattern` reads in its `version_file` (each line of
@@ -16284,8 +16247,8 @@ Close early.
                {**riding_caps["b"], "implies": ["a"]}, riding_caps, {"pico": gated})))
     # Red when a declaration that passed is taken at its old verdict though it, or the source it was held to, is
     # another; or when one that did not change is judged at each load.
-    judged_anew: list[int] = []
-    judge_of, pico_manifest = validate_decl, MANIFESTS["pico"]
+    # A judging that passes files an entry of its own; one refused is a judging by its answer.
+    pico_manifest = MANIFESTS["pico"]
     with tempfile.TemporaryDirectory(prefix="wz-config-judged-") as tmp:
         crate, there = pathlib.Path(tmp) / "crate", pathlib.Path(tmp) / "wz-config.toml"
         (crate / "src").mkdir(parents=True)
@@ -16293,22 +16256,22 @@ Close early.
         def load_of(text: str, lib: str) -> str:
             there.write_text(text, encoding="utf-8")
             (crate / "src" / "lib.rs").write_text(lib, encoding="utf-8")
+            before = _JUDGED.get(text)
             try:
-                return "b" if "b" in load_decl(there, validate=True)["caps"] else "none"
+                cap = "b" if "b" in load_decl(there, validate=True)["caps"] else "none"
             except DeclarationRefused:
                 return "refused"
+            return f"{cap}, {'held' if _JUDGED.get(text) is before else 'judged'}"
 
         try:
             MANIFESTS["pico"] = crate / "Cargo.toml"
-            globals()["validate_decl"] = lambda *args: judged_anew.append(1) or judge_of(*args)
-            loads = [(load_of(text, lib), len(judged_anew)) for text, lib in (
+            loads = [load_of(text, lib) for text, lib in (
                 (riding, gated), (riding, gated), (riding, "mod m;\n"), (riding, "mod m;\n"), (riding, gated),
                 (riding.replace('rides_on_any = ["a"]', 'rides_on_any = ["z"]'), gated))]
         finally:
             MANIFESTS["pico"] = pico_manifest
-            globals()["validate_decl"] = judge_of
     expect("a declaration that passed is judged again once it or the source it was held to is another, and no sooner",
-           loads == [("b", 1), ("b", 1), ("refused", 2), ("refused", 3), ("b", 3), ("refused", 4)])
+           loads == ["b, judged", "b, held", "refused", "refused", "b, held", "refused"])
     riding_decl = decl_of(read_decl_toml(riding), {"pico": gated})
 
     def rider_refusal(on: set[str]) -> str:

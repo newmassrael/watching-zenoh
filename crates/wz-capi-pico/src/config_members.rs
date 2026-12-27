@@ -1118,6 +1118,9 @@ pub(crate) type KnownRoom = TextRoom<KNOWN_TEXT_MAX>;
 /// What the reader does with the value of the member of `members` named `name`, and that member's
 /// place, or `Refused` for a name the table does not hold there; the name is matched against each
 /// where the document holds it.
+// Out of line: the room lies beside the reading of the member's value, not under it, once for each
+// object the value is in.
+#[inline(never)]
 fn find(members: Members, name: Json5Str<'_>) -> Result<(usize, Read), Refused> {
     let mut room = KnownRoom::new();
     let name = name.text_in(&mut room).ok_or(Refused)?;
@@ -1131,6 +1134,15 @@ fn find(members: Members, name: Json5Str<'_>) -> Result<(usize, Read), Refused> 
         })
         .map(|(at, member)| (at, member.read))
         .ok_or(Refused)
+}
+
+/// Whether `text`, its escapes resolved, is `known`, a text of the table.
+// Out of line, as `find` is.
+#[inline(never)]
+fn is_text(text: Json5Str<'_>, known: Name) -> bool {
+    let mut room = KnownRoom::new();
+    text.text_in(&mut room)
+        .is_some_and(|text| text.as_bytes() == TABLE.name(known))
 }
 
 /// One walk of a document: the keys a config's document fills, none for a runtime's, and the
@@ -1153,15 +1165,7 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
                     };
                 }
                 match states_nothing {
-                    Some(text)
-                        if lex.at_string()
-                            && lex
-                                .string()?
-                                .text_in(&mut KnownRoom::new())
-                                .is_some_and(|known| known.as_bytes() == TABLE.name(text)) =>
-                    {
-                        Ok(())
-                    }
+                    Some(text) if lex.at_string() && is_text(lex.string()?, text) => Ok(()),
                     _ => Err(Refused),
                 }
             }

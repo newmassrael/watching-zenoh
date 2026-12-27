@@ -107,8 +107,7 @@ pub type Mutex<T> = wz_host_sync::in_place::Mutex<T>;
 /// The cell a session's entropy source lies in, behind handles counted as `N` counts
 /// ([`LockKind::hold_entropy`]).
 #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
-pub type EntropyCell<N> =
-    crate::link_cells::CellRc<<N as crate::session_runtime::EntropyCount>::Held, N>;
+pub type EntropyCell<N> = crate::link_cells::CellRc<crate::session_runtime::Drawer, N>;
 
 /// How a [`CoopRuntime`](crate::CoopRuntime) locks the values it lends a session
 /// (`Runtime::Mutex`): the profile's own lock ([`Shared`]), or none, where one lock of the
@@ -181,8 +180,7 @@ pub trait LockKind: 'static {
     /// port several links read from): for one task, or across threads where several threads
     /// drive the faces. Its table flag is [`Self::Flag`].
     #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
-    type SharedCount: crate::link_cells::CountKind<Flag = Self::Flag>
-        + crate::session_runtime::EntropyCount;
+    type SharedCount: crate::link_cells::CountKind<Flag = Self::Flag>;
 
     /// The session's entropy source, `source`, behind the first handle of [`Self::SharedCount`],
     /// held as the kind holds the values it lends, or the bytes of the cell the heap refused,
@@ -280,8 +278,7 @@ pub trait Holders: 'static {
 
     /// [`LockKind::SharedCount`].
     #[cfg(not(feature = "session-slot"))]
-    type SharedCount: crate::link_cells::CountKind<Flag = Self::Flag>
-        + crate::session_runtime::EntropyCount;
+    type SharedCount: crate::link_cells::CountKind<Flag = Self::Flag>;
 
     /// [`LockKind::hold_entropy`] of a [`Confined`] kind whose owner is `O`.
     #[cfg(not(feature = "session-slot"))]
@@ -645,6 +642,11 @@ unsafe impl wz_host_sync::NotedRawMutex for UnnestedFlag {
             "a change of a place that keeps none is asked inside a hold of it"
         );
         took
+    }
+
+    #[inline]
+    fn leave_held(&self, _notes: u8) -> bool {
+        false
     }
 
     #[inline]
@@ -1303,6 +1305,13 @@ impl<K: LockKind, T: Send + 'static> PlaceLock<K, T> {
         let hold = self.place.leave(notes)?;
         let rank = place_tried::<K, _>(&self.place);
         Some(PlaceHold { hold, _rank: rank })
+    }
+
+    /// Leave `notes` to the place's holder where one has it, the place never held by this call
+    /// ([`wz_host_sync::NotedRawMutex::leave_held`]): whether one had it.
+    #[inline]
+    pub fn leave_held(&self, notes: u8) -> bool {
+        self.place.leave_held(notes)
     }
 
     /// The hold `rank` marks, kept without its guard ([`PlaceHold::keep`]), as one again.

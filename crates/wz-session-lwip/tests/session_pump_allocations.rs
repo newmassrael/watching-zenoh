@@ -86,7 +86,6 @@ use wz_session_core::driver_loop::{DriverOutcome, IterationEvent};
 use wz_session_core::link::LinkDropCause;
 use wz_session_core::locality::Locality;
 use wz_session_core::observer::ApplicationLayerObserver;
-use wz_session_core::policy::{HandshakeCookie, SessionPolicy};
 #[cfg(not(feature = "transport-fragmentation"))]
 use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_init_params::{cookie_bytes, SessionInitParams};
@@ -98,6 +97,8 @@ use wz_session_lwip::app_layer;
 #[cfg(feature = "session-slot")]
 use wz_session_lwip::datagram::{LwipBody, LwipPump};
 
+#[path = "support/handshake_cookie.rs"]
+mod handshake_cookie;
 // The binds of `lwip_link`: with `static-link-storage` also on (the two selectors compose,
 // and `--all-features` turns both on) each claims a socket from a pool the test leaks. Every
 // bind in this file is outside a counting window, so the leak is not read as a cost.
@@ -721,19 +722,11 @@ fn a_pair_of_pumps_costs_the_heap_nothing_as_tasks_of_a_static_runtime() {
             }
         }
     });
-    // A cookie of any bytes is on the heap profile's heap: the one a stateless acceptor builds, and
-    // the InitAck's and the OpenSyn's, which each end keeps for the handshake (`SessionBytes`). A
-    // held accept that answers with the session's configured cookie, empty here, puts none on the
-    // wire, and its handshake costs the heap nothing on either profile.
     let what = "handshake, InitSyn to OpenAck, by executor passes";
-    let drawn = matches!(
-        SessionPolicy::defaults().handshake_cookie(),
-        HandshakeCookie::Drawn
-    );
-    if acceptor_actions.fixed_cookie() && !drawn {
-        costs.check_free(what, n);
-    } else {
+    if handshake_cookie::cookie_has_bytes(acceptor_actions.fixed_cookie()) {
         costs.check(what, n);
+    } else {
+        costs.check_free(what, n);
     }
     assert!(
         acceptor_actions.is_established() && initiator_actions.is_established(),

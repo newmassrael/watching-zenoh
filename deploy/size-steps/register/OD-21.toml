@@ -9,6 +9,7 @@ cases = ["*"]
 owner = "one-owner"
 # About 2,070 instructions of a second session's prepare in the plain cell, estimated.
 estimate = [0, 250]
+measured = ["nostd=+0", "pdef=+0", "api=+0", "ship=+0"]
 deletes = [
   "the second reading of a document the config before it was handed",
   "BesideList and ReadBesideList of the dictionary's block, whose work is kept_text's",

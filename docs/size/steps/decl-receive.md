@@ -1880,3 +1880,196 @@ cost those more than they give here.
 
 The estimate is 14 to 16 lines a declaration, seven tenths of the 20.3 and the 2.7 of the gate. The step itself is not
 measured.
+
+## 36. A let-go finds the verdicts as they stand where no filter does: DRX-40
+
+A hold that declares a subscriber or a queryable moved the count the write filters' verdicts are kept by, whether or not a
+filter stood to be judged. Its let-go then read every part anew, noted them and left (120 instructions, 8 lines a declaration
+at 7e2d4f33dbc, threads, measured).
+
+The count moves for such a row only while a filter stands now. A filter declared or undeclared moves it whatever stands, so
+one declared after such rows is judged by them, and its plan is made after the move. The question is asked once, where the row
+is written, and the let-go is asked one less: the subscribers' epoch moves with the count wherever a filter could read it, so it
+is compared where the verdicts are written and no more at every let-go.
+
+A session with a publisher asks one word more for each subscriber or queryable it declares and compares one count fewer at each
+let-go. The estimate is 80 instructions and 5 lines for each subscriber or queryable declared or undeclared where no filter
+stands. The step itself is not measured.
+
+## 37. No verdict written before a link came up: DRX-41
+
+A publisher declared before the session's first link moves what the verdicts are read off, so its let-go judged its filter and
+wrote its word. No peer had said anything by then. Where the session refuses a write for want of a link, the word said that
+nothing is held back, which is what a filter with no word is read as.
+
+| the let-go of a publisher's declaration before a link stands (7e2d4f33dbc, code lines, measured) | threads | one thread |
+|---|---:|---:|
+| `write_verdicts_at`, a session with a publisher | 19 | 23 |
+| `write_verdicts_at`, a session with none | 8 | 8 |
+| `keep_words` | 4 | 4 |
+| `transport_under` | 4 | 6 |
+
+The let-go now leaves such a filter with no word, as it leaves a session with no filter. Three things have it judged as
+before. An entity of the session's own may be one the filter counts or a listener that is owed its answer. A port that listens is a transport. A
+session whose policy sends a write whether or not a link is up holds back by the answer. The link that comes up moves the count
+of the links, so its let-go judges every filter.
+
+A put before the first link finds no word and is answered by the take that refuses it, as a put whose filter let it on was.
+
+The estimate is 15 to 20 lines for a session that declares a publisher before its first link. The step itself is not measured.
+
+## 38. A retraction shuts the filter its declaration opened: DRX-42
+
+A peer's declaration that meets a write filter moves the count the filters' kept answers are read under, and only the filter it
+opened kept an answer under the new count. Every other filter walked the peers' rows again though its answer could not have
+moved. A retraction had every filter walk them. A session with two publishers on two keys, one subscriber of the peer's left
+after the other went, one matching listener (f428329359f, threads, profile build, instructions, measured):
+
+| what judges the filters again after the retraction | instructions |
+|---|---:|
+| `write_verdicts_at` and `write_filter_row_open` | 577 |
+| the relation of two keys, twice | 194 |
+| `RemoteDeclPeer::reaches`, twice | 153 |
+| `any_declares`, twice | 101 |
+| `own_reach` | 57 |
+
+The reference library relates the key that went to each local interest and drops the one target it named by its id. It reads no
+other row.
+
+The peer's row already keeps whether its key met a filter as its declaration read it, under the count of the filters' moves.
+It now keeps which one, where it met one alone, in bits of the same word that were not used. No filter keeps a count or a list
+of rows: the mark comes and goes with the row, so nothing can be added or taken twice.
+
+A filter keeps one of four answers in the byte that held one of three: nothing, shut, open, and open by one declaration. The last
+is what a declaration makes of a filter that stood shut, and a second one makes it open. So:
+
+- a declaration that meets one filter opens it, and every other filter's answer stands under the new count;
+- a retraction whose row names one filter shuts it where that filter is open by one, and has it read again where it is open
+  otherwise; every other filter's answer stands.
+
+Four things have the filters read the rows again, as before: a key that met several filters, a filter declared or undeclared
+since, rows that miss a declaration, and an id declared again on another key. A peer's first answer to an Interest does too,
+because its rows are then read by another rule. A build with a router reads the router's tables for every filter and keeps no
+answer this way.
+
+The estimate for the scene above is 448 instructions less for the two walks and 70 more for the marks. A session with one
+filter loses one walk of about 110. The step itself is not measured.
+
+## 39. A listener's verdict is walked for once: DRX-43
+
+A matching listener is told a change of its status by a walk of the entities' table that takes the first listener owed one.
+After the call the engine took the session again and walked the whole table once more, in case another listener was owed or
+the status had moved while the call ran. A session with one listener found nothing there every time. The same scene as in
+section 38 (f428329359f, threads, profile build, instructions, measured for the two walks together):
+
+| what the walks run | instructions |
+|---|---:|
+| `pin_walk` | 220 |
+| `PinReach::reaches` | 85 |
+| taking the session and letting it go, for each walk | about 77 |
+
+The reference library calls its listener once and reads nothing after it.
+
+The walk already goes on to the table's end after it took a listener, so it now says whether it saw another one owed. A status
+that moves while the call runs is the other reason. The walk that finds it cannot begin a second call of the same listener, so
+it leaves a mark in the word the listener's calls are counted in, in the one atomic step that reads a call running there. The
+end of the call takes the count down and reads the mark in one step too. Whichever comes first, the change is told once: the
+end sees the mark and walks again, or the walk sees no call and begins its own. The end of every other call tests one mask
+where it compared two values.
+
+A listener told as it is declared is followed by a walk only where the same change left another listener of its filter owed.
+
+The estimate is 273 instructions less for each status told, with the walk's share of the table's steps in it. The step itself
+is not measured.
+
+## 40. The arms no declaration of the scenes runs: DRX-44
+
+A publisher declared with a matching listener on a link that is up misses 34 lines more than the reference library does. The
+bytes that run in its lines would lie in 304 of the 505 lines it touches, and four bodies hold most of what does not run beside
+what does (6217813ccf0, threads, profile build, one declaration, measured):
+
+| body | lines that run | lines if they lay together |
+|---|---:|---:|
+| `SessionTables::declare` | 40 | 23 |
+| `decided_apart` | 21 | 13 |
+| `declare_row` | 21 | 15 |
+| `declare_keyexpr_on` | 19 | 12 |
+
+Most of what lies between is run by another kind of entity, and stays as section 35 left it. The step takes the arms that none of
+the five declarations read line by line runs (a subscriber, a queryable, a token, a liveliness subscriber, a publisher with a
+listener):
+
+- a declaration found by its name, for an entity whose caller holds its key declared, was laid out twice in `declare`. It is one
+  body, `named_row`;
+- a key held back for a peer's match, a key told again, and an id passed over are said cold where they are branched to;
+- a token handed to the session's own liveliness subscribers was laid out in the declaration of every kind and in the
+  undeclaration. It is one body.
+
+No value is kept and no order changes. The arms are about 600 bytes, nine or ten lines. The one step of this kind whose lines were
+measured gave three tenths of its paper, so three lines are looked for here and twelve if all four bodies closed up. Neither
+is the 34, and the step of section 39 gives this scene nothing: its listener is told nothing as it is declared, so no
+walk for a verdict runs in it. The step itself is not measured.
+
+## 41. A retraction reads nothing of what a declaration answered: DRX-45
+
+Section 33 gave the walk of an operation's rows (`tell_made`) what its declaration answered, and the answer was read inside
+the walk, in the walk's own body. The answer does not change while the walk runs, so the compiler loads and tests its facts once,
+ahead of the walk. An operation that only retracts holds no answer. It ran all of that and used none of it.
+
+| `tell_made`, threads, the profile build (f8cef6dbab8f, then 6217813ccf0) | before section 33 | after it |
+|---|---:|---:|
+| a token undeclared, one session, instructions | 1,153 | 1,482 |
+| of them with no source line | 132 | 438 |
+| lines run | 45 | 49 |
+| two sessions closed, instructions more | | 162 |
+
+The numbers are measured. The instructions with no source line lie in one run of nine lines ahead of the walk's first read of
+a row, which is where a load lifted out of a loop is put. That they are the answer's facts is read from the source and from that
+place, not from the machine code.
+
+A row that is declared, in an operation whose declaration answered, now has its change written by one body out of the walk
+(`MadeSays::say_to`), where the walk holds it. A retraction, and a declaration of an operation that holds no answer, go to the
+tables' reader (`owed_as`) as they did before section 33.
+
+What is looked for is the 329 instructions back for a retraction. A declaration pays one call for each row it tells and lays the
+answer's code outside the walk's lines; what it keeps of section 33 is not known until it is measured. No value is kept and no
+memory changes.
+
+The step itself is not measured.
+
+## 42. A write filter is judged for the first that asks: DRX-46
+
+A publisher's declaration moved the count the write filters' verdicts are kept by, so its let-go judged the new filter and wrote
+its word, though nothing had asked for it yet. The reference library reads its filter at the put.
+
+| lines of a publisher's declaration that judge its filter (6217813ccf0, threads, profile build, one declaration, measured) | lines |
+|---|---:|
+| `write_verdicts_at` | 30 |
+| `own_reach` | 7 |
+| `keep_words` | 4 |
+| what is asked of the peers: `reaches`, `relate`, `write_filter_row_open`, `any_declares` | 19 |
+
+`write_verdicts_at` runs 531 instructions there.
+
+A declaration now writes no word and moves no count, and a filter with no word is one nobody asked about. No state is added: a
+word already says whose it is. Four things have it judged:
+
+- its first put, or the question a door asks before it makes a body. A put that may be dropped does not wait for the session to be
+  judged in: it finds it free, or goes the general way;
+- a program that asks whether the filter holds back;
+- any hold that moves what the verdicts are read off, as before: a peer's declaration, an own subscriber, a link;
+- the loss of a link, before what the link's peer declared goes. A session that refuses a write no link takes keeps the answer
+  of its last link, so the answer has to be there when the link goes.
+
+A matching listener reads the peers itself as it is registered and never read the word.
+
+| scene | what goes | where it goes |
+|---|---:|---|
+| a publisher declared, nothing else | 60 lines | the first put |
+| a publisher and its listener declared | 41 lines | the first put; the listener asks the peers in the same scene, so those 19 lines stay |
+| a publisher declared and undeclared, never put | 60 lines, and the clearing of a word | nowhere |
+| a peer declares between the declaration and the put | one judging of two | the peer's declaration |
+| every put after the first | nothing | the word is read as before |
+
+The first put pays the 531 instructions once, so a declaration and its first put together cost what they did. The step itself is
+not measured.

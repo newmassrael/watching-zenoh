@@ -797,7 +797,7 @@ pub fn held_by(lane: &J, tier: Option<&str>) -> Result<bool, Error> {
     if declared == "presubmit" && matches!(lane.get("opaque"), Some(J::Bool(true))) {
         return Err(ledger(format!(
             "lane {id} is declared presubmit and is opaque, so every change would select it \
-             (lane_digest.py --check refuses it)"
+             (the check of the lane digests refuses it)"
         )));
     }
     Ok(declared == "presubmit")

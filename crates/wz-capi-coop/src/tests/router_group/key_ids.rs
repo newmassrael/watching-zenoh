@@ -84,3 +84,38 @@ fn a_members_put_under_shared_reaches_a_client_through_a_node_without_the_dictio
         "the member's put under `shared`",
     );
 }
+
+/// The bytes of the heap a world keeps past its end, whose one session was opened with the ids
+/// `ids` makes, joined a group and was stepped until it had beaconed.
+fn kept_past_a_member(ids: impl FnOnce() -> crate::OpenKeyIds) -> i64 {
+    crate::tests::redial_heap::held_after(|| {
+        let turns = Turns::new(SEED);
+        let program = Arc::new(Program::default());
+        let config = member_config(Side::Member.id(), GROUP);
+        let policy = crate::engine::resolve_policy(&config);
+        let member = open_holding(&turns, &program, Side::Member, config, policy, ids())
+            .expect("a member joins the group");
+        turns.for_ms(100);
+        drop(member);
+    })
+}
+
+/// A session that joined a group, opened with the key ids every node shares, gives back every byte
+/// of the heap it took as it goes, the dictionary's among them, and so does the next. The CONTROL
+/// is the member that holds none, the first counted. Turned red by a group's face that keeps a hold
+/// of the dictionary its going does not give back.
+#[test]
+fn a_member_gives_the_dictionary_back_as_it_goes() {
+    use wz_session_core::shared_key_ids::KeyIds;
+
+    let shared =
+        || crate::OpenKeyIds::shared(KeyIds::new([(41, "lab/rig/alpha")]).expect("a dictionary"));
+    // What the process and the thread keep from their first session on is no session's.
+    let _ = kept_past_a_member(shared);
+    let kept = [
+        kept_past_a_member(crate::OpenKeyIds::none),
+        kept_past_a_member(shared),
+        kept_past_a_member(shared),
+    ];
+    assert_eq!(kept, [0; 3]);
+}

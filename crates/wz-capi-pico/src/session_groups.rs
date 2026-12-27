@@ -267,10 +267,11 @@ pub unsafe extern "C" fn zext_group_options_default(options: *mut zext_group_opt
 /// `Z_OK`; `Z_ERR_NULL` for a NULL config or locator; `Z_EINVAL` for a `struct_size` under the
 /// struct, text that is not UTF-8, a locator that names no group pico's listen joins (one that
 /// names no interface, and one past `MAX_GROUP_ENDPOINT_LEN`, among them), an id outside the name rule, a loopback code no constant
-/// names, a member cap of 0 or past `MAX_GROUP_MEMBERS`, a batch under 64 and a reserved byte set;
+/// names, a member cap past `MAX_GROUP_MEMBERS`, a batch of 1 to 63 bytes and a reserved byte set;
 /// `ZEXT_ERR_UNSUPPORTED` for a longer `struct_size` with a byte set past this library's;
-/// `Z_ERR_CONFIG_FAILED_INSERT` when the config holds 32 rows (the group slots) and `id` replaces
-/// none, or the heap has no room for the row. A refused call leaves the config as it was.
+/// `Z_ERR_CONFIG_FAILED_INSERT` when the config holds as many rows as the build's
+/// `MAX_SESSION_GROUPS` (the group slots) and `id` replaces none, or the heap has no room for the
+/// row. A refused call leaves the config as it was.
 ///
 /// # Safety
 /// `config` is null or a live loaned config; `id` and `locator` are null or NUL-terminated
@@ -324,6 +325,13 @@ pub unsafe extern "C" fn zext_config_group(
 /// The rows the door added to `cfg`.
 fn door_rows(cfg: &ConfigState) -> &[GroupRow] {
     cfg.beside().map_or(&[], |beside| beside.groups.rows())
+}
+
+/// Whether the door added a row to `cfg`.
+#[cfg(feature = "app-transport")]
+#[inline(always)]
+pub(crate) fn door_states_a_row(cfg: &ConfigState) -> bool {
+    !door_rows(cfg).is_empty()
 }
 
 /// The locators of every group row `cfg` states, the door's and the document's.

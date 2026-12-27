@@ -226,7 +226,6 @@
 "gap group-rx-burst send-lock" = ""
 "gap group-shared-port send-lock" = ""
 "gap group-tx-coalesce send-lock" = ""
-"gap grow-with-peers face-places" = ""
 "gap grow-with-peers send-lock" = ""
 "gap growing-chains face-places" = ""
 "gap growing-chains one-thread" = ""
