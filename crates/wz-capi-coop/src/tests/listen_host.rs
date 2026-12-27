@@ -3494,7 +3494,7 @@ fn holding_place_beside<'s>(
     beside: impl FnOnce(),
 ) -> bool {
     until("every face to be told what the session holds", || {
-        listener.no_replay_under_way()
+        listener.declarations_synced()
     });
     let (held, holds) = std::sync::mpsc::channel();
     let (go, waits) = std::sync::mpsc::channel::<()>();
@@ -3525,7 +3525,7 @@ fn holding_an_ended_place_beside<'s>(
     beside: impl FnOnce(&dyn Fn()),
 ) -> bool {
     until("every face to be told what the session holds", || {
-        listener.no_replay_under_way()
+        listener.declarations_synced()
     });
     let look = super::ended_look::hold_the_ended_look(&listener.takes);
     end();

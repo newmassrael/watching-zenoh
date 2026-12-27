@@ -1,46 +1,28 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! R311fa — handshake-timeout FSM wiring + staleness-safety tests.
-//!
-//! The open-deadline (carry #1) is realised by letting the SCE scheduler
-//! fire the SCXML-declared handshake timers (`init_ack.timeout` /
-//! `open_ack.timeout`, 2s each) once `connect_and_open_session`'s tick pump
-//! advances past the deadline. These tests pin the FSM half of that wiring
-//! deterministically — by injecting the timeout *events* directly (no real
-//! clock), the same way `session_fsm_lease_deadline.rs` ends a lease.
-//!
-//! The third test is the regression guard for the R311fa correctness fix:
-//! SCE does not auto-cancel a delayed `<send>` when its arming state is
-//! exited (W3C SCXML 6.2). The per-phase timeout transitions therefore live
-//! in the child state that arms each timer, so a *stale* `init_ack.timeout`
-//! arriving after `init_ack.received` has moved the config to GotInitAck is
-//! discarded (no handler in scope) instead of killing a healthy session.
-//! Before the fix the handler lived on the parent Opening state and the
-//! stale timer would drive an OpenAck-awaiting session to Closing.
+//! The timers of the handshake. Each is armed by the one state that waits for its message, and SCE
+//! does not cancel a delayed `<send>` when that state is left (W3C SCXML 6.2), so the transition a
+//! timer takes lives in the state that armed it: in that state it closes the session, and in the
+//! next it is discarded.
 
 use std::sync::Arc;
 
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session_fsm_unicast::{
-    SessionFsmUnicastEvent as E, SessionFsmUnicastMachine, SessionFsmUnicastState as S,
-};
-use wz_runtime_tokio::session_glue::{
-    new_session_actions, new_session_engine, BoxedLinkDriver, CloseReason, SessionActionsBinding,
-    SessionInitParams, SessionLinkActions,
-};
-use wz_runtime_tokio_test_support::{
-    close_the_peer_reads, fixture_params_of_each_establishment_failure,
-    fixture_session_init_params, LifecycleRecordingDriver, NoopOutboundDriver,
+use wz_session_core::close_reason::CloseReason;
+use wz_session_core::session_fsm_unicast::{
+    SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
 };
 
-fn fresh_setup() -> (
-    Arc<SessionLinkActions>,
-    SessionFsmUnicastMachine<SessionActionsBinding>,
-) {
-    setup_of(
+use super::world::{
+    close_the_peer_reads, fixture_params_of_each_establishment_failure,
+    fixture_session_init_params, new_session, LifecycleRecordingDriver, SessionLinkActions,
+    TestEngine,
+};
+
+fn fresh_setup() -> (Arc<SessionLinkActions>, TestEngine) {
+    new_session(
+        Arc::new(LifecycleRecordingDriver::default()),
         fixture_session_init_params(),
-        Arc::new(NoopOutboundDriver::default()),
     )
 }
 
@@ -57,25 +39,10 @@ fn closes_sent(recorder: &LifecycleRecordingDriver) -> Vec<u8> {
         .collect()
 }
 
-/// [`fresh_setup`] of a session of `params` over `outbound`.
-fn setup_of(
-    params: SessionInitParams,
-    outbound: Arc<dyn BoxedLinkDriver + Send + Sync>,
-) -> (
-    Arc<SessionLinkActions>,
-    SessionFsmUnicastMachine<SessionActionsBinding>,
-) {
-    let actions =
-        new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
-    let mut engine = new_session_engine(&actions);
-    engine.initialize().unwrap_or_else(|never| match never {});
-    (actions, engine)
-}
-
 /// Initiator activation through to SentInitSyn (the state that arms
 /// `init_ack.timeout`): OutboundStart -> LinkOpening, LinkOpened -> Opening
 /// (initial child SentInitSyn).
-fn drive_to_sent_init_syn(engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>) {
+fn drive_to_sent_init_syn(engine: &mut TestEngine) {
     engine.process_event(E::OutboundStart);
     engine.process_event(E::LinkOpened);
     assert_eq!(engine.get_current_state(), S::SentInitSyn);
@@ -84,19 +51,18 @@ fn drive_to_sent_init_syn(engine: &mut SessionFsmUnicastMachine<SessionActionsBi
 /// One step further: InitAck received moves the config to GotInitAck (the
 /// state that arms `open_ack.timeout`). The `init_ack.timeout` armed back in
 /// SentInitSyn is now stale.
-fn drive_to_got_init_ack(engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>) {
+fn drive_to_got_init_ack(engine: &mut TestEngine) {
     drive_to_sent_init_syn(engine);
     engine.process_event(E::InitAckReceived);
     assert_eq!(engine.get_current_state(), S::GotInitAck);
 }
 
-// ── Legit timeout path 1: the peer never answers InitSyn. init_ack.timeout
-//    fires while still in SentInitSyn -> Closing(Generic).
+/// A peer that never answers the InitSyn ends the handshake as the generic close of its timeout.
 #[test]
 fn init_ack_timeout_in_sent_init_syn_drives_closing_generic() {
     for (failure, params) in fixture_params_of_each_establishment_failure() {
         let recorder = Arc::new(LifecycleRecordingDriver::default());
-        let (actions, mut engine) = setup_of(params, recorder.clone());
+        let (actions, mut engine) = new_session(recorder.clone(), params);
         drive_to_sent_init_syn(&mut engine);
 
         engine.process_event(E::InitAckTimeout);
@@ -110,8 +76,7 @@ fn init_ack_timeout_in_sent_init_syn_drives_closing_generic() {
         assert_eq!(
             actions.close_reason(),
             Some(CloseReason::Generic),
-            "the timeout transition runs set_close_reason_generic, whose staged \
-             reason is the signal connect_and_open_session maps to HandshakeTimeout"
+            "the timeout stages the reason an open tells its timeout by"
         );
         assert!(
             trace.set_close_reason_count >= 1,
@@ -129,13 +94,12 @@ fn init_ack_timeout_in_sent_init_syn_drives_closing_generic() {
     }
 }
 
-// ── Legit timeout path 2: InitAck arrived, but the peer never answers
-//    OpenSyn. open_ack.timeout fires in GotInitAck -> Closing(Generic).
+/// A peer that never answers the OpenSyn ends the handshake as the generic close of its timeout.
 #[test]
 fn open_ack_timeout_in_got_init_ack_drives_closing_generic() {
     for (failure, params) in fixture_params_of_each_establishment_failure() {
         let recorder = Arc::new(LifecycleRecordingDriver::default());
-        let (actions, mut engine) = setup_of(params, recorder.clone());
+        let (actions, mut engine) = new_session(recorder.clone(), params);
         drive_to_got_init_ack(&mut engine);
 
         engine.process_event(E::OpenAckTimeout);
@@ -157,14 +121,9 @@ fn open_ack_timeout_in_got_init_ack_drives_closing_generic() {
     }
 }
 
-// ── R311fa staleness regression guard: a stale init_ack.timeout (armed in
-//    SentInitSyn, delivered after the config moved to GotInitAck) must be
-//    discarded — NOT drive the session to Closing — and the handshake must
-//    still be able to complete to Established on OpenAck.
-//
-//    Pre-fix (handler on parent Opening) this test fails: the stale timer
-//    transitions GotInitAck -> Closing and the subsequent OpenAckReceived
-//    never reaches Established.
+/// The InitAck's timer, armed while the session waited for it, comes due after the InitAck came:
+/// it is discarded, and the OpenAck still establishes the session. Turned red by its transition
+/// taken by the state the two waits lie in.
 #[test]
 fn stale_init_ack_timeout_in_got_init_ack_is_discarded() {
     let (actions, mut engine) = fresh_setup();
@@ -199,21 +158,16 @@ fn stale_init_ack_timeout_in_got_init_ack_is_discarded() {
 }
 
 /// Accepting activation through to AwaitingInitSyn — the state whose onentry
-/// arms `accepting.inactivity_timeout` (R311fb): InboundStart -> Accepting
+/// arms `accepting.inactivity_timeout`: InboundStart -> Accepting
 /// (initial child AwaitingInitSyn).
-fn drive_to_awaiting_init_syn(engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>) {
+fn drive_to_awaiting_init_syn(engine: &mut TestEngine) {
     engine.process_event(E::InboundStart);
     assert_eq!(engine.get_current_state(), S::AwaitingInitSyn);
 }
 
-// ── R311fb accept-side open-deadline: a peer that opens the link but never
-//    sends InitSyn. accepting.inactivity_timeout fires while still in
-//    AwaitingInitSyn -> Closed. The drop is SILENT (transition targets Closed,
-//    not Closing — §2.7 anti-amplification spends no Close frame on a
-//    possibly-spoofed peer), so NO close-reason action runs. That count == 0
-//    is exactly why `drive_open_loop` maps this terminal to
-//    `OpenError::Terminal`, not `HandshakeTimeout` (the Initiator timeout goes
-//    through Closing/set_close_reason_generic and is distinguishable).
+/// A peer that opens a link and sends no InitSyn is dropped with nothing written: no Close is spent
+/// on a peer that may be spoofed (session-fsm 2.7), and no reason is staged, which tells this end
+/// from the dialled handshake's timeout.
 #[test]
 fn accept_inactivity_timeout_in_awaiting_init_syn_drives_closed_silently() {
     let (actions, mut engine) = fresh_setup();
