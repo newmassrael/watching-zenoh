@@ -54,6 +54,15 @@ fn joined(at: std::ops::Range<usize>) -> Vec<u8> {
     at.flat_map(long_frame).collect()
 }
 
+/// Which frames `bytes` hold, one behind the other, by the count each begins with, and what is left
+/// of a frame at their end: what a failure says of an answer.
+fn frames_in(bytes: &[u8]) -> (Vec<u64>, usize) {
+    let frames = bytes.chunks_exact(FRAME_BYTES);
+    let left = frames.remainder().len();
+    let counts = frames.map(|frame| u64::from_le_bytes(frame[..8].try_into().expect("8 bytes")));
+    (counts.collect(), left)
+}
+
 /// What a get was handed.
 #[derive(Default)]
 struct Asked {
@@ -234,7 +243,11 @@ fn a_long_answer_goes_on_past_its_callback_and_its_final_comes_last() {
         {
             let asked = asked.lock().unwrap();
             assert_eq!(asked.errors, 0);
-            assert!(asked.bytes == joined(0..FRAMES), "every frame, in order");
+            assert!(
+                asked.bytes == joined(0..FRAMES),
+                "every frame, in order: {:?}",
+                frames_in(&asked.bytes)
+            );
         }
         pair.world.until("the answer to be over", || {
             pair.phase() == ZEXT_REPLAY_SERVING_IDLE
@@ -304,7 +317,12 @@ fn an_answer_whose_cache_is_dropped_ends_with_an_error_before_its_final() {
         for (asked, some) in [(&first, true), (&second, false)] {
             let asked = asked.lock().unwrap();
             assert_eq!((asked.errors, asked.past_error), (1, 0), "an error, last");
-            assert_eq!(!asked.bytes.is_empty(), some);
+            assert_eq!(
+                !asked.bytes.is_empty(),
+                some,
+                "{:?}",
+                frames_in(&asked.bytes)
+            );
             assert!(
                 asked.bytes.len() < FRAMES * FRAME_BYTES
                     && joined(0..FRAMES).starts_with(&asked.bytes),
@@ -339,7 +357,11 @@ fn an_answer_whose_link_is_lost_gives_the_next_query_its_turn() {
             .until("the next answer", || asked.lock().unwrap().done);
         let asked = asked.lock().unwrap();
         assert_eq!(asked.errors, 0);
-        assert!(asked.bytes == joined(0..FRAMES));
+        assert!(
+            asked.bytes == joined(0..FRAMES),
+            "every frame, in order: {:?}",
+            frames_in(&asked.bytes)
+        );
         drop(asked);
         pair.finish();
     }
