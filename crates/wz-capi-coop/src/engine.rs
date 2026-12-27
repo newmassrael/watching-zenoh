@@ -15515,9 +15515,6 @@ struct TakenOpen<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: 
     links_held: u8,
     /// Whether the program's own steps drive the session (`ProgramDrive`).
     program_drives: bool,
-    /// The key ids every node of the deployment shares, which the build hands the session's tables.
-    #[cfg(feature = "shared-key-ids")]
-    key_ids: Option<KeyIds>,
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -16140,10 +16137,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The first half of an open: everything the session may be refused for asked, and everything it
-    /// takes taken, with every word of `input` and `policy` the session keeps written where it keeps
-    /// it, so nothing the caller lent is read after. No table of the session is made: the second half
-    /// makes them ([`Prepared::build`]), hands them `key_ids`, and refuses nothing. The arguments are
-    /// [`Self::assemble_at`]'s.
+    /// takes taken, with every word of `input`, `policy` and `key_ids` the session keeps written where
+    /// it keeps it, so nothing the caller lent is read after. No table of the session is made but the
+    /// application's: the second half makes them ([`Prepared::build`]), and refuses nothing. The
+    /// arguments are [`Self::assemble_at`]'s.
     #[inline(always)]
     pub fn prepare_at<S: RegionSet + ?Sized, M: LinksAt<L, C>>(
         links: M,
@@ -16692,6 +16689,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // When the program's declarations go on the wire, whether they leave it before the close
         // and what a declaration is refused is the session's, stated before any is made.
         tables_mut(&mut app).rule(policy);
+        // The key ids every node of the deployment shares are the tables' before the first
+        // declaration, which is numbered by them.
+        #[cfg(feature = "shared-key-ids")]
+        tables_mut(&mut app).hold_shared_key_ids(key_ids.at_open.ids);
         // The session numbers its entities past those of every session its row held before it,
         // seeded before it declares any.
         #[cfg(any(feature = "engine-rows", test))]
@@ -16708,8 +16709,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             row,
             links_held: held::NONE,
             program_drives: false,
-            #[cfg(feature = "shared-key-ids")]
-            key_ids: key_ids.at_open.ids,
         })
     }
 
@@ -16727,8 +16726,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             row,
             links_held,
             program_drives,
-            #[cfg(feature = "shared-key-ids")]
-            key_ids,
         } = taken;
         let plan = rows.plan;
         // The engine's place, whose state's parts the prepare wrote, the links among them. The rest
@@ -16786,10 +16783,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 admit,
             )
         };
-        // SAFETY: the lend wrote the tables at their place, which nothing else reaches until the
-        // engine is handed out.
-        #[cfg(feature = "shared-key-ids")]
-        tables_mut(unsafe { &mut (*at).app }).hold_shared_key_ids(key_ids);
         // What goes to the transport and to the judges apart from the config the engine keeps. The
         // authentication goes to the transport, which builds each link's dispatch from it, once
         // the plan has read the handshake its credentials make (`arena::PlanShape::of`), whose
@@ -21823,8 +21816,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     > {
         // SAFETY: the caller's: the engine's place holds the state's parts the prepare wrote.
         let at = unsafe { Self::state_place(EngineHold::address(prepared)) }.as_ptr();
-        // SAFETY: the prepare wrote the settings' holds, the key ids and the application's tables,
-        // and nothing else reaches them during the call; the tables are borrowed apart from the rest.
+        // SAFETY: the prepare wrote the settings' holds and the application's tables, and nothing
+        // else reaches them during the call; the tables are borrowed apart from the rest.
         let (limits, policy, app) = unsafe {
             (
                 (*at).engine.limits,
@@ -21864,11 +21857,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         };
-        // SAFETY: as above, for the key ids.
-        #[cfg(feature = "shared-key-ids")]
-        let ids = OwnIds::beside(unsafe { &*core::ptr::addr_of!((*at).key_ids) }.as_ref());
-        #[cfg(not(feature = "shared-key-ids"))]
-        let ids = OwnIds::any();
         let exposed = exposed_by(&policy);
         // Let go of as this call ends, as a refused row and a declaration no peer was told of.
         let (mut evicted, mut refused) = (None, None);
@@ -21879,7 +21867,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             longest,
             &mut entity,
             |callback| row_callback::<Abi>(callback, exposed),
-            ids,
             // No face is up and no aggregate is made before the session's links are opened.
             &mut || false,
             &mut evicted,

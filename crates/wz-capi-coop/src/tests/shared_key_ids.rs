@@ -977,6 +977,66 @@ fn the_session_declares_no_other_key_expression_under_an_id_of_the_dictionary() 
     });
 }
 
+/// What an open declares into its session before the engine is made is declared by the dictionary
+/// the session is opened with: a key of it under its id, and any other under none of its ids. The
+/// CONTROL is the same session with no dictionary. Turned red by tables handed the dictionary once
+/// the engine is made, which number the first keys as if there were none.
+#[test]
+fn a_key_declared_into_a_prepared_session_is_numbered_by_the_dictionary() {
+    use super::own_key;
+    use super::region::prepared_under;
+    use crate::arena::{AllocatorMemory, AnyMemory};
+    use wz_capi_port::OwnPrefix;
+    use wz_session_core::link_restriction::EntityLinks;
+
+    each_seed(|seed| {
+        let ids_with = |ids: Option<KeyIds>| {
+            let sim = Sim::new(seed);
+            let prepared = prepared_under(
+                &sim,
+                AnyMemory::of(&AllocatorMemory),
+                false,
+                &SessionPolicy::defaults(),
+                ids.map_or_else(OpenKeyIds::none, OpenKeyIds::shared),
+            );
+            // SAFETY: the holder is read through only once the engine is made.
+            let engine = unsafe { prepared.first_holder() };
+            for key in ["lab/x", "lab/two"] {
+                let sink = SubscriberSink::shared(|_: &SampleRef<'_>| {});
+                let mut order = Some(ListenerAsk::subscriber(Locality::Any, sink));
+                // SAFETY: the engine is made below.
+                let declared = unsafe {
+                    IpEngine::declare_prepared(
+                        &engine,
+                        key,
+                        own_key(OwnPrefix::Whole, None),
+                        EntityLinks::ANY,
+                        RowAsk::Listener(&mut order),
+                    )
+                };
+                assert!(declared.is_ok(), "{key}");
+            }
+            // SAFETY: what this session answered, handed once.
+            unsafe { prepared.build_held(&engine) };
+            let mut declared = engine.keyexpr_declarations();
+            declared.sort_unstable();
+            declared
+        };
+        let held = KeyIds::new([(1, "lab/one"), (2, "lab/two")]).expect("valid");
+        let of = |rows: [(ExprId, &str); 2]| rows.map(|(id, key)| (id, key.to_owned()));
+        assert_eq!(
+            ids_with(Some(held)),
+            of([(2, "lab/two"), (3, "lab/x")]),
+            "seed {seed:#x}"
+        );
+        assert_eq!(
+            ids_with(None),
+            of([(1, "lab/x"), (2, "lab/two")]),
+            "seed {seed:#x}: CONTROL"
+        );
+    });
+}
+
 #[test]
 fn a_shared_form_without_a_dictionary_is_refused_before_anything_is_dialled() {
     each_seed(|seed| {
