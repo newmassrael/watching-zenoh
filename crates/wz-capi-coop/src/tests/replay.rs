@@ -1553,7 +1553,7 @@ fn until_stepped(engine: &Engine, what: &str, mut done: impl FnMut() -> bool) {
 /// as one of the replay's, and the replay waits on a later turn after the first. Turned red by a
 /// write of a turn that counts it as a move of the links (`Replays::tell_owing`), a ledger due by
 /// the replay's next turn (`Timing::settle_ledger`), or a paced turn a look takes
-/// (`Session::paced_turn`).
+/// (`Session::replay_turn`).
 #[cfg(all(feature = "std", not(wz_told_at_once)))]
 #[test]
 fn a_paced_turn_is_its_faces_alone() {

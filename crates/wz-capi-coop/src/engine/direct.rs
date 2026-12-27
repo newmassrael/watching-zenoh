@@ -8982,7 +8982,7 @@ enum TurnOwes {
     /// Nothing: the row rests.
     Nothing,
     /// The life's entry came and nothing else did: a look, or the turn of the link's paced replay
-    /// the entry stands for (`Session::paced_turn`).
+    /// the entry stands for (`Session::replay_turn`).
     ItsTime,
     /// A look: the step told the life an event, or the open still waits for the dial role.
     Look,
@@ -14970,7 +14970,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// step is owed (`Self::step_owed`, every face where the read keeps no waits), and the life is
     /// looked at after the step, and only where the step told it an event (the pump ended, the
     /// link's session moved: `Self::walk`), its own entry came by the reading for more
-    /// than its replay's paced turn (`Self::paced_turn`), its link's end is over, or the open still waits for the dial role: a face the step told nothing and whose life
+    /// than its replay's paced turn (`Self::replay_turn`), its link's end is over, or the open still waits for the dial role: a face the step told nothing and whose life
     /// is not due is served with no take of the session. One turn in every form: where the dial
     /// role's face is the only face, the pass's own entry made the reading and served the
     /// session's bookkeeping before the turn (`Self::pass_books`). What the turn came to is left in `walk`; `Err` where the session
@@ -14996,7 +14996,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         cold_path();
         if ReplayPacing::REACHABLE
             && owes == TurnOwes::ItsTime
-            && self.paced_turn(face, pass.now_us)
+            && self.replay_turn(face, pass.now_us)
         {
             #[cfg(any(feature = "listen", feature = "group"))]
             {
@@ -15019,7 +15019,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// since it was read among them, is a look's. Nothing of the session moves with it: the turn
     /// arms the next one (`Self::turn_replay`), so the session's bookkeeping is owed nothing.
     #[inline(never)]
-    fn paced_turn(&self, face: &DirectFace<L, C, Abi>, now_us: u64) -> bool {
+    fn replay_turn(&self, face: &DirectFace<L, C, Abi>, now_us: u64) -> bool {
         let life = &face.words.read.due.life;
         let due_us = life.at_us();
         let stands_for_it = self.live().is_some_and(|held| {
@@ -18491,7 +18491,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return TurnEnd::Kept;
         }
         let end = core.transfer(at, now_us / 1000, legs);
-        // A paced replay's next turn is its face's (`Self::paced_turn`), which no other event of
+        // A paced replay's next turn is its face's (`Self::replay_turn`), which no other event of
         // the face makes: the life's entry is armed at it, under the hold that turned the replay.
         if let (Some(face), Some(next_ms)) = (
             self.direct.get(at),
