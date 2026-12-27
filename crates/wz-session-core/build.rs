@@ -332,6 +332,20 @@ fn main() {
         println!("cargo:rustc-cfg=wz_data_send");
     }
 
+    // Whether a link keeps its block-first messages for its room, one a priority
+    // (`session_actions/first_waits.rs`): a build whose links take their buffers of their
+    // pipeline, as upstream's do, and whose send places keep a chain for the sender that comes back
+    // for it, as whoever offers such a message again does.
+    println!("cargo:rustc-check-cfg=cfg(wz_first_waits)");
+    if data_send
+        && unicast_runtime_items
+        && on("CARGO_FEATURE_LINK_PIPELINE")
+        && on("CARGO_FEATURE_TX_KEPT_CHAIN")
+        && !on("CARGO_FEATURE_TX_LEND_ONLY")
+    {
+        println!("cargo:rustc-cfg=wz_first_waits");
+    }
+
     // Whether a message that carries an express bit drains its conduit behind it
     // (`SessionLinkActions::flush_express`): a build that batches on a unicast session and sends a
     // put, a query or a reply. The condition of that drain and of what only it asks of the conduits,

@@ -124,6 +124,13 @@ impl<'a> PutBy<'a> {
         }
     }
 
+    /// Whether the put is block-first: one of its priority waits for a link's room with its caller
+    /// gone on (`SendWait::goes_first`).
+    #[cfg(all(wz_link_pipeline, wz_dial_alone, not(wz_one_link)))]
+    pub(in crate::engine) fn block_first(&self) -> bool {
+        self.rides().1 == wz_session_core::qos::CongestionControl::BlockFirst
+    }
+
     /// [`Self::rides`] of a plain put sent from `params`.
     #[inline(always)]
     fn plain_rides(params: &PlainPutParams) -> (bool, wz_session_core::qos::CongestionControl) {
@@ -645,7 +652,30 @@ pub(in crate::engine) enum Leg<'l, 'a> {
 const _: () =
     assert!(core::mem::size_of::<Leg<'static, 'static>>() <= 2 * core::mem::size_of::<usize>());
 
+impl PutBody<'_> {
+    /// Whether the put is block-first: one of its priority waits for a link's room with its caller
+    /// gone on (`SendWait::goes_first`).
+    #[cfg(all(wz_link_pipeline, not(wz_dial_alone)))]
+    #[inline(always)]
+    fn block_first(&self) -> bool {
+        (self.meta.qos).is_some_and(|qos| {
+            qos.congestion() == wz_session_core::qos::CongestionControl::BlockFirst
+        })
+    }
+}
+
 impl<'l, 'a> Leg<'l, 'a> {
+    /// Whether the put is block-first ([`PutBody::block_first`]).
+    #[cfg(all(wz_link_pipeline, any(wz_face_places, wz_send_lock)))]
+    #[inline(always)]
+    fn block_first(self) -> bool {
+        match self {
+            Self::Taken(leg) => leg.put.block_first(),
+            #[cfg(wz_prepared_puts)]
+            Self::Kept(put) => put.block_first(),
+        }
+    }
+
     /// Send the leg over the link of `actions`, as `how` says it is sent
     /// ([`Session::send_on_links`]), under the name `sender` where it names one
     /// (`Session::chain_sender`); one that names none is made under the name its caller set,
@@ -2371,8 +2401,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // held, by passes of the face's place (`Self::on_dial_unheld`).
         #[cfg(wz_dial_alone)]
         {
+            let wait = SendWait::of(droppable);
+            #[cfg(wz_link_pipeline)]
+            wait.goes_first(put.by.block_first());
             self.on_dial_unheld(
-                droppable,
+                &wait,
                 |tx: LinkTxOf<'_, C, L>, first_pass| self.put_leg(put, asked, tx, first_pass),
                 dropped,
             )
@@ -3726,6 +3759,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(passed) = self.passed_by(reached) {
             return self.legs_handing_over(leg, (reached, passed), wait);
         }
+        #[cfg(wz_link_pipeline)]
+        wait.goes_first(leg.block_first());
         let legs = UnheldLegs {
             leg,
             reached,
@@ -5342,6 +5377,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait: &SendWait,
     ) -> Result<usize, FanoutError> {
         let droppable = wait.droppable();
+        #[cfg(wz_link_pipeline)]
+        wait.goes_first(put.body.block_first());
         let mut held = Some(core);
         let mut first = first;
         let mut outcome = Ok(0);
@@ -5560,6 +5597,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(passed) = self.passed_by(reached) {
             return self.passes_handing_over(leg, (reached, passed), wait, send);
         }
+        #[cfg(wz_link_pipeline)]
+        wait.goes_first(leg.block_first());
         #[cfg(wz_in_place)]
         let sent = self.write_lane(&leg, reached, wait, send);
         #[cfg(not(wz_in_place))]

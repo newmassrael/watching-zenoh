@@ -4900,6 +4900,12 @@ impl<
         self.record.owes_out_of_band()
     }
 
+    /// Whether a block-first message waits at the link for its room
+    /// ([`LinkSession::firsts_wait`]).
+    pub fn firsts_wait(&self) -> bool {
+        self.record.firsts_wait()
+    }
+
     /// Whether the session is established ([`LinkSession::is_established`]).
     pub fn is_established(&self) -> bool {
         self.record.is_established()
@@ -5053,6 +5059,12 @@ impl<
     /// ([`LinkSession::owes_out_of_band`]).
     pub fn owes_out_of_band(&self) -> bool {
         self.session.owes_out_of_band()
+    }
+
+    /// Whether a block-first message waits at the link for its room
+    /// ([`LinkSession::firsts_wait`]).
+    pub fn firsts_wait(&self) -> bool {
+        self.session.firsts_wait()
     }
 
     /// Whether the session is established ([`LinkSession::is_established`]).
@@ -5455,6 +5467,13 @@ impl<
     /// raises. Read only: the request stays for the service to take.
     pub fn owes_out_of_band(&self) -> bool {
         self.actions().out_of_band_owed()
+    }
+
+    /// Whether a block-first message waits at the link for its room, which a due step of the
+    /// session offers it ([`wz_session_core::session_actions::SessionLinkActions::firsts_wait`]).
+    #[inline]
+    pub fn firsts_wait(&self) -> bool {
+        self.actions().firsts_wait()
     }
 
     /// Whether the session is established, its handshake over and not yet closed: read off its
