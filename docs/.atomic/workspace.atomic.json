@@ -10194,6 +10194,26 @@
         "TP-REQ-16 is expected inconclusive of wz-pico and TP-DECL-14 of wz-pico, wz-zenoh and wz-zenoh-c: when a session may have more than 24 gets waiting and more than 8 tokens of its own, the change that lifts the limit makes them pass, takes the cause out of the expected file and makes the wz-zenoh-c record of TP-DECL-14 again",
         "TP-EXT-8 and TP-EXT-9 ask of an extension on the message itself: a mandatory one on what it holds, on a Response and on a Declare is not asked yet"
       ]
+    },
+    "Round 8267": {
+      "decision_summary": "A put decides and sends in one body again\n\nThe step that ended a put's take before its legs deepened the stack it was to lower. The take handed\nits record and the faces it reached back by value, so they lay on the frame that sends the legs twice\nand on the take's own frame below it, and the first put of a session, which keeps its plan, reached\n1,248 to 1,856 bytes deeper. The step is taken back whole. What a put does is unchanged.",
+      "changes_bullets": [
+        "put_on_faces takes the session, decides the put and sends its legs in one body, as before 7e78ed868962",
+        "Row TL-3b takes the step back, and section 13 of the send's design says what was read on the machine"
+      ],
+      "verification_bullets": [
+        "The put's file is main's before the step, with the nine lines another change made since",
+        "The 18 static gates and the landing preflight on the tip, exit 0",
+        "The one-thread engine's tests did not run to their end: a thread another test left closed its session and aborted the run",
+        "The rerun of those tests and the clippy were not finished when the tip was handed in, and no stack depth was read on it"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A step that parts a put's take from its legs writes what the take leaves into one place its caller lends",
+        "A step that lowers the stack is handed in with frames read off the built images"
+      ]
     }
   },
   "inventory_entries": {
