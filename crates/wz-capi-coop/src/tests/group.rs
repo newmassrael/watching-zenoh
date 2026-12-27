@@ -9090,9 +9090,10 @@ mod member_keyexprs {
 mod link_slots {
     #[cfg(all(wz_prepared_puts, feature = "prepared-group-puts"))]
     use std::sync::atomic::Ordering;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+    use wz_host_sync::Mutex;
     use wz_host_test_support::stall::until;
     use wz_runtime_posix::host;
     use wz_session_core::app_link_table::{
@@ -9129,7 +9130,6 @@ mod link_slots {
         fn on(&self, locator: &str, bytes: &[u8]) -> bool {
             self.on_groups
                 .lock()
-                .unwrap()
                 .iter()
                 .filter(|(on, _)| on == locator)
                 .any(|(_, datagram)| datagram.windows(bytes.len()).any(|at| at == bytes))
@@ -9146,7 +9146,7 @@ mod link_slots {
                 return ProgramOpen::Refused;
             }
             let joined = (link, locator.to_owned());
-            self.0.groups.lock().unwrap().push(joined);
+            self.0.groups.lock().push(joined);
             ProgramOpen::Up
         }
 
@@ -9155,14 +9155,13 @@ mod link_slots {
                 .0
                 .groups
                 .lock()
-                .unwrap()
                 .iter()
                 .find(|(held, _)| *held == link)
                 .map(|(_, locator)| locator.clone());
             match group {
                 Some(locator) => {
                     let sent = (locator, bytes.to_vec());
-                    self.0.on_groups.lock().unwrap().push(sent);
+                    self.0.on_groups.lock().push(sent);
                     ProgramSend::Wrote(bytes.len())
                 }
                 None => ProgramSend::Failed,
@@ -9187,7 +9186,7 @@ mod link_slots {
         let engine =
             Engine::open_stated_under(links, host::Clock, host::Entropy, config, sets_policy())
                 .expect("the session joins both groups");
-        assert_eq!(sent.groups.lock().unwrap().len(), 2, "both groups joined");
+        assert_eq!(sent.groups.lock().len(), 2, "both groups joined");
         (engine, sent)
     }
 
@@ -9201,13 +9200,13 @@ mod link_slots {
     /// A report of a call's sends that keeps the slot each entry names, and notes a group once for
     /// each member where the second field asks it.
     #[cfg(wz_write_reports)]
-    #[derive(Debug, Default)]
+    #[derive(Default)]
     struct Named(Mutex<Vec<Option<u8>>>, bool);
 
     #[cfg(wz_write_reports)]
     impl Named {
         fn slots(&self) -> Vec<Option<u8>> {
-            self.0.lock().unwrap().clone()
+            self.0.lock().clone()
         }
     }
 
@@ -9219,7 +9218,7 @@ mod link_slots {
             _node: Option<&wz_session_core::session_zid::SessionZid>,
             _outcome: wz_session_core::link_report::LinkOutcome,
         ) -> Option<usize> {
-            let mut noted = self.0.lock().unwrap();
+            let mut noted = self.0.lock();
             noted.push(slot.map(|slot| slot.get()));
             Some(noted.len() - 1)
         }
