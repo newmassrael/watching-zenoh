@@ -19374,7 +19374,7 @@ const NAME_PARTS: [&str; POLICY_COUNT] = [
 /// loader of a shared library relocates.
 const POLICY_NAME_BYTES: [u8; joined_names::text_len(&NAME_PARTS)] =
     joined_names::text_of(&NAME_PARTS);
-const POLICY_NAMES: &str = joined_names::as_text(&POLICY_NAME_BYTES);
+pub(crate) const POLICY_NAMES: &str = joined_names::as_text(&POLICY_NAME_BYTES);
 
 /// Where each policy's names end in `POLICY_NAMES`, in the order of [`SnapshotField`].
 const POLICY_NAME_ENDS: [u16; POLICY_COUNT] = joined_names::ends_of(&NAME_PARTS);

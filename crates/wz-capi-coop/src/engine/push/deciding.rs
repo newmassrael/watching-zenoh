@@ -9,10 +9,11 @@
 //! what a plan stands on and then read the plan would read one its own write leaves standing until
 //! that let-go. So a put is decided at the start of its take, before anything of the session is
 //! read or written under it, and this module holds that by the types: a [`Fresh`] is made only by
-//! a take of its own here and hands nothing of the session out but to the decision, which gives
-//! the take back once the put is decided ([`Fresh::decide`]). No code outside this module can
-//! make one of a take it already holds, so a write and then a decision under one hold does not
-//! compile: the write needs the take, and the take is the decision's until it is decided.
+//! a take of its own here and hands nothing of the session out but to the decision
+//! ([`Fresh::decide`]), and the take is had back by giving the `Fresh` up ([`Fresh::taken`]). No
+//! code outside this module can make one of a take it already holds, so a write and then a
+//! decision under one hold does not compile: the write needs the take, and once the take is had
+//! there is nothing left to decide by.
 
 use super::*;
 
@@ -49,17 +50,22 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         session.live_to_publish(droppable, leg, Self)
     }
 
-    /// The put decided by `decide`, which reads the session's state through this take alone, and
-    /// the take handed back with the decision: read and written from there as any take is. The
-    /// take is the decision's until it returns, so nothing of the session is read or written
-    /// under the take before the put is decided, and a take is decided once.
+    /// The put decided by `decide`, which reads the session's state through this take alone. Its
+    /// answer is this call's own, with nothing beside it: it is written once, in the place its
+    /// caller keeps it; handed out beside the take it would be copied there.
     #[inline(always)]
     pub(in crate::engine) fn decide<R>(
-        self,
+        &self,
         decide: impl FnOnce(FreshState<'_, L, C, Abi>) -> R,
-    ) -> (LiveCore<'a, L, C, Abi>, R) {
-        let goes = decide(FreshState(&self.0 .0));
-        (self.0, goes)
+    ) -> R {
+        decide(FreshState(&self.0 .0))
+    }
+
+    /// The take, once the put is decided ([`Self::decide`]): read and written from here as any
+    /// take is, and decided by no more.
+    #[inline(always)]
+    pub(in crate::engine) fn taken(self) -> LiveCore<'a, L, C, Abi> {
+        self.0
     }
 }
 

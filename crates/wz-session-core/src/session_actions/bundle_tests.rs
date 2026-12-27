@@ -5247,7 +5247,8 @@ mod lent_handshake {
     /// The lend-only Close leaves as its two bytes, header and reason, by the door its build
     /// writes a link's own messages by ([`CLOSE_IN_RECORD`]). A link whose slot is too short for it
     /// still takes the bytes handed to it, and is sent nothing where the Close is written in the
-    /// slot. Turned red by a Close that takes the other door of the two.
+    /// slot, which is counted a send refused for want of one. Turned red by a Close that takes the
+    /// other door of the two, or a refused one no count tells.
     #[cfg(feature = "codec-close")]
     #[test]
     fn a_lent_close_carries_its_reason_by_its_builds_door() {
@@ -5260,9 +5261,10 @@ mod lent_handshake {
                 asks_of_a_close(),
                 "slot of {width}"
             );
-            assert_eq!(actions.tx_refusals().no_slot, 0);
+            let refused = CLOSE_IN_RECORD && width < 2;
+            assert_eq!(actions.tx_refusals().no_slot, u32::from(refused));
             let sent = link.sent.lock().expect("the sends");
-            if CLOSE_IN_RECORD && width < 2 {
+            if refused {
                 assert!(sent.is_empty(), "a record too short is sent with nothing");
                 continue;
             }
@@ -16355,6 +16357,7 @@ mod room_ask {
     use crate::reliability::Reliability;
     use crate::send_wire_error::SendWireError;
     use crate::session_actions::{RoomAsk, SessionLinkActions};
+    use crate::session_init_params::HeldDrop;
 
     /// A link that has room while `room` is set or it took fewer than `free_frames` frames, and
     /// none otherwise but for an ask that may wait where `frees_on_wait` is set, which finds the
@@ -16639,21 +16642,12 @@ mod room_ask {
     }
 
     /// A session whose sends end in their call, expiring as `keeps` says
-    /// (`tx-expiry-keeps-session`), under pico's queue, which tells a drop and sends an answer as a
-    /// message that may not be dropped, over a link whose stream takes nothing.
+    /// (`tx-expiry-keeps-session`), whose queue answers a drop as `held_drop` says (`WaitThenTell` is
+    /// pico's) and sends an answer as a message that may not be dropped, over a link whose stream
+    /// takes nothing.
     fn untaken(
         keeps: bool,
-    ) -> (
-        Arc<RoomLink>,
-        Arc<SessionLinkActions<PlainRuntime<true>, StillClock>>,
-    ) {
-        untaken_under(keeps, crate::session_init_params::HeldDrop::WaitThenTell)
-    }
-
-    /// [`untaken`] whose queue answers a drop as `held_drop` says.
-    fn untaken_under(
-        keeps: bool,
-        held_drop: crate::session_init_params::HeldDrop,
+        held_drop: HeldDrop,
     ) -> (
         Arc<RoomLink>,
         Arc<SessionLinkActions<PlainRuntime<true>, StillClock>>,
@@ -16681,13 +16675,12 @@ mod room_ask {
     /// `Expired`.
     #[test]
     fn a_droppable_put_its_stream_took_nothing_of_is_dropped_and_closes_nothing() {
-        use crate::session_init_params::HeldDrop;
         for keeps in [true, false] {
             for (held_drop, dropped) in [
                 (HeldDrop::WaitForRoom, Ok(())),
                 (HeldDrop::WaitThenTell, Err(SendWireError::HeldConduit)),
             ] {
-                let (link, actions) = untaken_under(keeps, held_drop);
+                let (link, actions) = untaken(keeps, held_drop);
                 let put = || actions.send_plain_put_qos(key(), &[0x5a; 8], None, SEND);
                 assert_eq!(put(), Some(dropped), "keeps: {keeps}, {held_drop:?}");
                 assert_eq!(link.let_go.load(Ordering::SeqCst), 1, "CONTROL");
@@ -16720,7 +16713,7 @@ mod room_ask {
             false,
         );
         for keeps in [true, false] {
-            let (link, actions) = untaken(keeps);
+            let (link, actions) = untaken(keeps, HeldDrop::WaitThenTell);
             let put = || actions.send_plain_put_qos(key(), &[0x5a; 8], Some(block), SEND);
             let answer = put();
             assert_eq!(link.let_go.load(Ordering::SeqCst), 1, "CONTROL");
@@ -16750,7 +16743,7 @@ mod room_ask {
     #[test]
     fn a_reply_its_stream_took_nothing_of_is_named_as_gone_nowhere() {
         use crate::session_actions::SentReply;
-        let (link, actions) = untaken(true);
+        let (link, actions) = untaken(true, HeldDrop::WaitThenTell);
         let reply =
             || actions.send_reply_or_err(&super::staged_replies::staged("demo/asked", None));
         assert_eq!(reply(), Err(crate::query_sink::ReplyError::NoRoom));
@@ -16768,7 +16761,7 @@ mod room_ask {
     #[cfg(feature = "transport-fragmentation")]
     #[test]
     fn a_chain_ends_at_the_fragment_its_stream_took_nothing_of() {
-        let (link, actions) = untaken(true);
+        let (link, actions) = untaken(true, HeldDrop::WaitThenTell);
         let put = || actions.send_plain_put_qos(key(), &[0x5a; 3000], None, SEND);
         assert_eq!(put(), Some(Err(SendWireError::HeldConduit)));
         assert_eq!(link.let_go.load(Ordering::SeqCst), 1);
@@ -16816,7 +16809,7 @@ mod room_ask {
         );
         for keeps in [true, false] {
             for at_once in [false, true] {
-                let (link, actions) = untaken(keeps);
+                let (link, actions) = untaken(keeps, HeldDrop::WaitThenTell);
                 assert_eq!(
                     actions.send_message(&message, at_once),
                     PushOutcome::Congested,
@@ -16923,7 +16916,6 @@ mod room_ask {
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_put_dropped_for_want_of_room_is_told_where_its_queue_tells() {
-        use crate::session_init_params::HeldDrop;
         let told = Err(SendWireError::HeldConduit);
         for (held_drop, answer) in [
             (HeldDrop::WaitForRoom, Ok(())),
@@ -21072,7 +21064,8 @@ mod ring_lend {
     /// A transport message lent outside the data's room (a handshake message) is reserved with
     /// no room asked, written in its record past the link's headroom and committed whole; one its
     /// writer refuses gives the record back unsent. Turned red by a lent send that asks the
-    /// link's room, writes over the headroom, or keeps a record its message was refused for.
+    /// link's room, writes over the headroom, keeps a record its message was refused for, or tells
+    /// nobody of the refusal.
     #[cfg(all(
         feature = "tx-lend-only",
         any(feature = "codec-init-body", feature = "codec-open-body"),
@@ -21112,7 +21105,8 @@ mod ring_lend {
             8,
             &refused,
         );
-        assert!(matches!(sent, Lend::Refused(CodecError::InvalidUtf8)));
+        assert!(matches!(sent, Lend::Refused));
+        assert_eq!(route.tx.refusals().no_slot, 1, "counted");
         assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
         assert_eq!(link.committed().len(), 1);
     }

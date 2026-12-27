@@ -80,6 +80,7 @@ const FOREIGN_ROOTS: &[(&str, &str)] = &[
     ("zenoh_pico_shared_library", "pico-lib"),
     ("zenoh_pico_library_dir", "pico-lib"),
     ("zenoh_pico_mcdecl_library_dir", "pico-lib"),
+    ("zenoh_pico_integration_library_dir", "pico-lib"),
     ("zenoh_c_shared_library", "zenoh-c-lib"),
     // The same reference library reached as its headers and library directory, which the
     // twice-and-diff legs compile a probe against and link it to. It is the resolver the one above
