@@ -1759,11 +1759,11 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
 
 /// A put kept for the groups stands where the session declares another write filter: each filter
 /// judges the puts of its own publisher alone, so what the kept put was judged by did not move. The
-/// publisher's next bare put is sent as kept and heard, and the new filter, whose key no member
-/// subscribes, holds back its own publisher's put. zenoh-pico sends that put too, since each
-/// publisher reads a filter of its own (`vendor/zenoh-pico/src/api/api.c` @
-/// `!_z_write_filter_active(&pub->_filter)`). Run under each seed of `SEEDS`, every member
-/// stepped by the test's turns. Turned red by a filter's declaration that moves a count the kept
+/// publisher's next bare put is sent as kept and heard, and the new filter, judged for its own
+/// publisher's first put, lets it go: the filters do not ask a group told of entities alone.
+/// zenoh-pico sends the kept put too, since each publisher reads a filter of its own
+/// (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`). Run under each
+/// seed of `SEEDS`, every member stepped by the test's turns. Turned red by a filter's declaration that moves a count the kept
 /// put is compared by (`VerdictInputs`).
 #[cfg(all(wz_prepared_puts, feature = "prepared-group-puts", feature = "std"))]
 #[test]
@@ -1829,8 +1829,8 @@ fn a_put_kept_for_the_groups_stands_through_another_filters_declaration() {
         );
         assert_eq!(
             first.put_plain_filtered(other, b"unheard", &params),
-            FilteredPut::Suppressed,
-            "the new filter judges its own publisher's put"
+            FilteredPut::Sent(Ok(0)),
+            "the new filter lets its own publisher's put go"
         );
         SessionDrive::close(&*second);
         SessionDrive::close(&*first);
