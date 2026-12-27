@@ -10455,6 +10455,53 @@
       "carry_forward_bullets": [
         "Paid: the unknown keys of the round before. Left as named before: what a handle's key table keeps between calls is bounded by the width of an id, not by the byte ceiling."
       ]
+    },
+    "Round 8280": {
+      "decision_summary": "A stream link that read a length past any batch it takes, in one read behind a whole batch, was ended about three seconds late, and a put made in that time answered ok and was never sent. Two places held it back. What lies behind the batch just handed was read as nothing to take, so no turn came for it. And where the next receive did end the link, the answer to the session was that no input is held, so the session was not told until something else turned it. Such a length is now input the next receive takes, and a link that ended behind a unit has its session read on to the end. A link past its handshake ends on the length alone; before it, the first byte of the unit still decides whether a long handshake message is read through. The Close the session owes its peer for such an end was written into a link that took no more writes. A link that ended on what it could not read still takes writes until its session lets it go, as its peer reads on.",
+      "changes_bullets": [
+        "crates/wz-runtime-coop/src/stream_link.rs: a front that ends the link is input the next receive takes; unit_after answers yes for a link that ended in that read; a link ended as unreadable still takes the Close; an established link waits for no byte behind such a length",
+        "crates/wz-runtime-coop/src/session_drive.rs: unit_after's provided body answers the same",
+        "crates/wz-capi-coop/src/tests/link_faults.rs: a dialled link that reads the length alone, or behind a batch in one read, ends with the clock standing, its one Close last, and is dialled again"
+      ],
+      "verification_bullets": [
+        "the world test failed before the change, and still failed with the first half of it alone; it passes with both",
+        "wz-capi-coop: 189 tests of the link, close, face and listen modules passed",
+        "wz-runtime-coop: 106 tests of stream_link, ws_link and session_drive passed",
+        "clippy of both crates, all targets: exit 0",
+        "the size of the images was not measured"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a link whose peer ended its stream drops the Close as well, though LostCause::may_tell_peer says that peer may be told"
+      ]
+    },
+    "Round 8281": {
+      "decision_summary": "An answer is written from one frame: its door and its send are one body, what it is made of is read where the answer lies, and a value only a rare arm needs lies in that arm's own function.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/reply_stage.rs, lent_response.rs, session_actions.rs, reply.rs: a reply's parts name the answer where it lies, and the one writer reads it there; the message of a pair is made once",
+        "crates/wz-capi-coop/src/engine.rs, engine/direct.rs, engine/own_msg.rs, engine/query.rs: an answer is written from a seat that holds no declaration, its door's body is its send's, and one mark says the turn holds its link's replies",
+        "crates/wz-capi-coop/src/engine/replay.rs: each kind of change of a declaration is written by a function of its own, and a change with its key's message goes by another than one without",
+        "crates/wz-capi-pico/src/query.rs: a reply's encoding is read where the answer is made",
+        "docs/size/steps/session2-stack.md 9.33 to 9.36; deploy/size-steps: S2K-9, S2K-10, S2K-12, S2K-13",
+        "scripts/lib/nondefault_test_legs.toml: the leg of the lent response builds the error reply too"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop tests:: with the full set of features at da8357d28a1: 1,901 passed, 0 failed, 10 ignored",
+        "wz-capi-coop tests:: in the one-thread form with a send place for each face at da8357d28a1: 1,077 passed, 0 failed, 6 ignored",
+        "wz-session-core bundle_tests in the lend-only form in which a key goes beside a message: 213 passed; query:: with all features: 171 passed; lent_response:: in its leg's form at the tip c05047ae6a8",
+        "wz-capi-pico query::tests: 21 passed; wz-session-mcu a_reply_its_codec_refuses in its leg's form: 1 passed",
+        "cargo check: wz-session-mcu with all features and wz-admin, both with their tests, wz-capture without its default features, wz-capi-coop in its narrow form with its tests",
+        "the tip c05047ae6a8 adds one row of the test legs' table to da8357d28a1; land_preflight rc 0 at the tip against main 86b97449798",
+        "none was turned red by a changed line yet; not run yet: clippy of the five crates; not read: these steps' images and frames"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The answer's chain, 3,752 bytes of both sessions in the one-thread default form at 6223d1bba190, is the measuring lane's to read at this tip: 3,096 to 3,196 is expected, where the reference is 2,984 in session 1 and 3,096 in session 2. The next step (S2K-14) takes the query's two frames under the callback into one. The declaration's chain is expected 272 to 288 less; the values of a refusal, 144 more of it, are the step after."
+      ]
     }
   },
   "inventory_entries": {
