@@ -185,8 +185,8 @@ fn the_fragments_of_a_chain_ask_under_the_one_deadline_of_their_message() {
     let asked = link.asked();
     assert!(asked.len() >= 4, "a chain: {asked:?}");
     assert_eq!(asked.len(), link.frames(), "one ask for each fragment");
-    assert!(asked.iter().all(RoomWait::is_droppable));
-    let waits: Vec<u64> = asked.iter().take(4).map(RoomWait::wait_us).collect();
+    assert!(asked.iter().all(|wait| wait.is_droppable()));
+    let waits: Vec<u64> = asked.iter().take(4).map(|wait| wait.wait_us()).collect();
     assert_eq!(waits, [1_000, 2_600, 6_600, 14_600]);
     assert!(!actions.take_congestion_close());
 

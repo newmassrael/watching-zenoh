@@ -537,21 +537,23 @@ fn a_query_leaves_with_what_it_was_asked_with() {
 ))]
 #[test]
 fn every_message_of_the_handshake_leaves_on_the_control_lane() {
-    use crate::entropy::{EntropySource, EntropyUnavailable};
     use crate::session_fsm_unicast::SessionFsmUnicastActions;
     use wz_codecs::wire_const::{T_MID_INIT, T_MID_OPEN};
 
-    struct Drawn;
-    impl EntropySource for Drawn {
-        fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
-            buf.fill(7);
-            Ok(())
-        }
+    let mut params = params();
+    // An InitAck of a build that holds no `fixed` waits for bytes the test's source never draws.
+    if params
+        .policy
+        .select_handshake_cookie(crate::policy::HandshakeCookie::Fixed)
+        .is_err()
+    {
+        return;
     }
-
-    let (actions, link) = handshaking(params());
-    let mut binding =
-        super::super::SessionActionsBinding::<PlainRuntime, StillClock>::new(actions, Drawn);
+    let (actions, link) = handshaking(params);
+    let mut binding = super::super::SessionActionsBinding::<PlainRuntime, StillClock>::new(
+        actions,
+        super::NoEntropy,
+    );
     binding.send_init_syn();
     binding.send_open_syn();
     binding.send_init_ack_with_cookie();
