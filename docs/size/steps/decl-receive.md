@@ -2217,3 +2217,32 @@ Four lines of the first are touched for 2 to 7 bytes and six for 16 to 22. What 
 
 The most this can give is 13 lines. Of the arms moved out before, about three tenths showed in the measure, so the estimate is 4
 lines. No instruction is taken away but the call at a frame's end. The step itself is not measured.
+
+## 49. Every run of a table's rows is counted: DRX-56
+
+A peer's ids count up and a pool hands its slots out in order, so a table's rows were found by counting, but only from its first
+row. A peer that keeps one declaration and makes and ends others counts its ids on: the rows after the one that stays were a run
+nothing noted, and each bind and each take walked them one by one. Measured in the threads build (fdf4ea7724de, one order of the
+sections, one operation):
+
+| case | `walk_on`, instructions | calls | lines |
+|---|---:|---:|---:|
+| a token declared by its key's id | 145 | 2 | 4 |
+| a token's retraction | 76 | 1 | 4 |
+| a filter's declaration on a key of its own | 69 | 1 | 4 |
+
+The case beside the last whose table is one run calls no walk, which is most of what lies between the two.
+
+The word a run is noted in lies in every slot, so the first row of each run notes it now and nothing is added to a slot, a table
+or a pool. A find is one loop with a step for each run (`RawRows::locate`); the walk of the rows (`walk_on`, `walk_past`,
+`place_of_id`) is gone, and the way down a tree is a cold body (`down`). A row taken out of a run leaves two.
+
+The estimate is one step of about 16 to 20 instructions in place of each walk: 49 to 53 in the last case, 105 to 113 in the
+first, 56 to 60 in the retraction. The step itself is not measured.
+
+## 50. A token lends our own key space where it names it: DRX-57
+
+The other planes of a declaration ask whether the record names its key by an id of our space before they lend it
+(`LentDeclare::reads_own_space`). A token's reading lent it always. In the same measure the two bodies that lend it
+(`SlotMap::lend_ref` 26 and `SpanCols::place` 20, two calls each) ran in the token's two cases and in no other. The estimate is 46
+instructions and 2 to 3 lines for each; it is not measured.
