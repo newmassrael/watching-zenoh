@@ -297,8 +297,8 @@ ANSWERS: tuple[tuple[str, str | None, str], ...] = (
         "asks for it is told (open-debt item "
         "`debt-coop-engine-has-no-io-uring-read`). Upstream picks its ring body "
         "for a link whose descriptor answers "
-        "(`io/zenoh-transport/src/unicast/universal/link.rs` @ `async fn "
-        "rx_task_uring(`). It adds no link scheme and moves no byte on the wire, "
+        "(`io/zenoh-transport/src/unicast/universal/link.rs` @ `async fn rx_task_uring(`). "
+        "It adds no link scheme and moves no byte on the wire, "
         "so it is a row and not an exclusion on this table's own precedent: "
         "`stats` and `tracing-instrument` are rows though neither touches the "
         "wire, while every PINNED_NON_CAPABILITY entry is a VISIBILITY toggle",
