@@ -1880,3 +1880,30 @@ cost those more than they give here.
 
 The estimate is 14 to 16 lines a declaration, seven tenths of the 20.3 and the 2.7 of the gate. The step itself is not
 measured.
+
+## 41. A retraction reads nothing of what a declaration answered: DRX-45
+
+Section 33 gave the walk of an operation's rows (`tell_made`) what its declaration answered, and the answer was read inside
+the walk, in the walk's own body. The answer does not change while the walk runs, so the compiler loads and tests its facts once,
+ahead of the walk. An operation that only retracts holds no answer. It ran all of that and used none of it.
+
+| `tell_made`, threads, the profile build (f8cef6dbab8f, then 6217813ccf0) | before section 33 | after it |
+|---|---:|---:|
+| a token undeclared, one session, instructions | 1,153 | 1,482 |
+| of them with no source line | 132 | 438 |
+| lines run | 45 | 49 |
+| two sessions closed, instructions more | | 162 |
+
+The numbers are measured. The instructions with no source line lie in one run of nine lines ahead of the walk's first read of
+a row, which is where a load lifted out of a loop is put. That they are the answer's facts is read from the source and from that
+place, not from the machine code.
+
+A row that is declared, in an operation whose declaration answered, now has its change written by one body out of the walk
+(`MadeSays::say_to`), where the walk holds it. A retraction, and a declaration of an operation that holds no answer, go to the
+tables' reader (`owed_as`) as they did before section 33.
+
+What is looked for is the 329 instructions back for a retraction. A declaration pays one call for each row it tells and lays the
+answer's code outside the walk's lines; what it keeps of section 33 is not known until it is measured. No value is kept and no
+memory changes.
+
+The step itself is not measured.

@@ -16721,8 +16721,14 @@ fn said_as_read<F: RowCallbacks, P: Storage>(
     let read = tables.declared_as::<Words>(row, Telling::AsMade);
     assert_eq!(read.as_ref(), Some(&words), "of {row:?} on {key}");
     assert_eq!(tables.told_on(row), Some(on), "the links of {row:?}");
+    let mut said = None;
+    assert!(says.say_to(row, key, FACE, &mut said), "of {row:?}");
+    assert_eq!(said.as_ref(), Some(&words), "written for a face told it");
     Some(words)
 }
+
+/// A face told every row that states no link.
+const FACE: told::ToldFace = told::ToldFace::of(crate::link_restriction::FaceLink::UNNAMED);
 
 /// What a declaration answers its rows are told as is what their one reader says of them, for each
 /// kind, each cut of the key and each way it is named: by the entity's own declaration, whole, by the
@@ -16842,8 +16848,9 @@ fn a_declaration_answers_what_its_rows_are_told_as() {
 }
 
 /// What the program's own declaration of a key answers its row is told as is what the row's reader
-/// says of it. Turned red by a value that states other links, or that speaks of a row it was not
-/// made for (`MadeSays::of_keyexpr`).
+/// says of it, and is written for a face that is told the row alone. Turned red by a value that
+/// states other links, or that speaks of a row it was not made for (`MadeSays::of_keyexpr`), or by
+/// one written for a face whose peer holds the key already (`MadeSays::say_to`).
 #[test]
 fn a_key_declared_alone_answers_what_it_is_told_as() {
     let key = "demo/alone";
@@ -16860,6 +16867,25 @@ fn a_key_declared_alone_answers_what_it_is_told_as() {
         None,
         "it speaks of its own row alone"
     );
+    let mut said = None::<Words>;
+    assert!(
+        !says.say_to(DeclaredRow::of(other.handle), key, FACE, &mut said),
+        "another row is its reader's"
+    );
+    assert_eq!(said, None);
+    #[cfg(feature = "shared-key-ids")]
+    {
+        let declared = KeyexprDeclared {
+            in_dictionary: true,
+            ..declared
+        };
+        let says = told::MadeSays::of_keyexpr(&declared, key.len(), RowLinks::ANY);
+        for (holds, told) in [(true, false), (false, true)] {
+            let mut said = None::<Words>;
+            assert!(says.say_to(row, key, FACE.naming(holds), &mut said));
+            assert_eq!(said.is_some(), told, "a peer that holds the key: {holds}");
+        }
+    }
 }
 
 /// A key an entity's declaration holds once more is told once, and a declaration's id skips each

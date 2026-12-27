@@ -1648,15 +1648,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Owed::Retraction(_) => told == *whole,
             });
             let read: &super::CoopTables<Abi> = tables;
+            #[cfg(test)]
+            if let Some((on, change)) = made.said::<Delta<'_>>(told, about) {
+                assert_said(read, named, on, &change);
+            }
             // Read where it is made: a change moved out of the answer is written twice.
-            let said = match made.said::<Delta<'_>>(told, about) {
-                Some((on, change)) => {
-                    #[cfg(test)]
-                    assert_said(read, named, on, &change);
-                    told_face.hears(on).then_some(change)
-                }
-                None => read.owed_as::<Delta<'_>>(at, told, told_face, Telling::AsMade),
+            let mut said = None::<Delta<'_>>;
+            let spoken = match (told, &made.says) {
+                (Owed::Declared(row), Some(says)) => says.say_to(row, about, told_face, &mut said),
+                _ => false,
             };
+            if !spoken {
+                said = read.owed_as(at, told, told_face, Telling::AsMade);
+            }
             let Some(change) = &said else {
                 // A row that tells this face nothing is no row it is held as told.
                 match key.take() {
