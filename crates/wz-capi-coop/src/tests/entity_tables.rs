@@ -2051,8 +2051,8 @@ fn a_clients_one_message_a_link_drops_is_the_calls_own_answer() {
 /// room, as the link's writer is lost: the owed key is written ahead of it and takes the failure,
 /// and the call answers it all the same, as its own message goes to no peer either. A refused
 /// declaration keeps no block of its key. Every case is judged before any is reported. Turned red by
-/// a decision that reads its link's failure off its own writes alone, which a link that failed the
-/// owed key is not asked for (`Replays::announce`, `Legs::retraction_unsent`).
+/// a decision that reads its link's failure off its own writes alone, which a face put out of the
+/// view by the owed key is not asked for (`Legs::left_view`, `Replays::settle_owed`).
 #[cfg(wz_owes_answers)]
 #[test]
 fn a_call_behind_a_key_its_lost_link_was_owed_answers_the_failure() {
