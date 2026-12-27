@@ -3597,7 +3597,8 @@ mod tests {
         let space = pool.space();
         let mut head = PooledRows::<Keyed<u32>, ROWS>::new();
         let mut table = lent(&mut head, &space);
-        let shapes: [(&str, fn(u64) -> u64); 3] = [
+        type Ids = fn(u64) -> u64;
+        let shapes: [(&str, Ids); 3] = [
             ("a run", |at| at),
             ("two runs", |at| at + 100 * (at / 20)),
             ("a tree", |at| 3 * at),
