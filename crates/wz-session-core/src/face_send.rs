@@ -18,7 +18,7 @@
 //! |---|---|
 //! | `Free` | `TryAgain`: the holder waits on no face |
 //! | `Stepping`, `Unasked` | `WaitForSession` |
-//! | `Congested(set)` | `Dropped` on the set, the caller not told |
+//! | `Congested(set)` | `Dropped` on the set, the caller told where its profile tells |
 //! | `Held(face)` | `Dropped` on that face, the caller told |
 //!
 //! A publish that may not be dropped sends each face by a send that waits for no room
@@ -66,9 +66,9 @@ pub enum Behind<S> {
     /// or there is no face to ask.
     WaitForSession,
     /// The publish is dropped on `on`, and owed to the session's other faces; the caller is told
-    /// of the drop when `told` (the queue profile that drops at once, as zenoh-pico's put fails
-    /// when the transmit lock it tries is held), and answered with success otherwise, as zenoh
-    /// answers a congestion drop.
+    /// of the drop when `told` (pico's queue profile, as zenoh-pico's put fails when the transmit
+    /// lock it tries is held), and answered with success otherwise, as zenoh answers a congestion
+    /// drop.
     Dropped {
         /// The faces it is dropped on.
         on: DropSet<S>,
@@ -78,14 +78,15 @@ pub enum Behind<S> {
 }
 
 impl<S> Room<S> {
-    /// What a droppable publish does behind a holder that answered this.
-    pub fn behind(self) -> Behind<S> {
+    /// What a droppable publish does behind a holder that answered this, `tells` being whether its
+    /// queue profile tells its caller of a drop (`HeldDrop::tells`).
+    pub fn behind(self, tells: bool) -> Behind<S> {
         match self {
             Room::Free => Behind::TryAgain,
             Room::Stepping | Room::Unasked => Behind::WaitForSession,
             Room::Congested(faces) => Behind::Dropped {
                 on: DropSet::Faces(faces),
-                told: false,
+                told: tells,
             },
             Room::Held(face) => Behind::Dropped {
                 on: DropSet::Face(face),
@@ -182,7 +183,7 @@ impl Holder {
     /// nothing.
     #[cfg(feature = "storage-profile")]
     pub fn asks_room(self, held_drop: crate::session_init_params::HeldDrop) -> bool {
-        held_drop == crate::session_init_params::HeldDrop::WaitForRoom && self != Holder::Waiting
+        held_drop.waits() && self != Holder::Waiting
     }
 
     /// What a droppable publish behind this holder is told where no face is asked for room
@@ -225,26 +226,30 @@ mod tests {
     use super::*;
 
     /// Each answer of the rooms comes to its own step: tried again, waited for, or dropped on the
-    /// faces named, the caller told only of a drop behind another publish's send.
+    /// faces named, the caller told of a drop behind another publish's send, and of one for want of
+    /// room where its profile tells it. Turned red by a want of room that is told, or not told,
+    /// under both profiles alike.
     #[test]
     fn each_room_answer_comes_to_its_step() {
-        assert_eq!(Room::<u8>::Free.behind(), Behind::TryAgain);
-        assert_eq!(Room::<u8>::Stepping.behind(), Behind::WaitForSession);
-        assert_eq!(Room::<u8>::Unasked.behind(), Behind::WaitForSession);
-        assert_eq!(
-            Room::Congested(0b101u8).behind(),
-            Behind::Dropped {
-                on: DropSet::Faces(0b101),
-                told: false
-            }
-        );
-        assert_eq!(
-            Room::<u8>::Held(7).behind(),
-            Behind::Dropped {
-                on: DropSet::Face(7),
-                told: true
-            }
-        );
+        for tells in [true, false] {
+            assert_eq!(Room::<u8>::Free.behind(tells), Behind::TryAgain);
+            assert_eq!(Room::<u8>::Stepping.behind(tells), Behind::WaitForSession);
+            assert_eq!(Room::<u8>::Unasked.behind(tells), Behind::WaitForSession);
+            assert_eq!(
+                Room::Congested(0b101u8).behind(tells),
+                Behind::Dropped {
+                    on: DropSet::Faces(0b101),
+                    told: tells
+                }
+            );
+            assert_eq!(
+                Room::<u8>::Held(7).behind(tells),
+                Behind::Dropped {
+                    on: DropSet::Face(7),
+                    told: true
+                }
+            );
+        }
     }
 
     /// Each holder's mark reads back as that holder, a send's as the place it was marked at: red if
@@ -282,8 +287,8 @@ mod tests {
         assert_eq!(Holder::Sending(0).room::<u8>(Some(1)), Room::Free);
     }
 
-    /// The profile that waits for room asks the faces behind every holder but a read working out
-    /// its wait; the one that drops at once asks behind none. Red if a read's wait is asked about,
+    /// A profile that waits for room asks the faces behind every holder but a read working out its
+    /// wait; the one that drops at once asks behind none. Red if a read's wait is asked about,
     /// which would block a publish on the faces while the read lets go in a moment.
     #[cfg(feature = "storage-profile")]
     #[test]
@@ -291,9 +296,11 @@ mod tests {
         use crate::session_init_params::HeldDrop;
         for holder in [Holder::Step, Holder::Publish, Holder::Sending(2)] {
             assert!(holder.asks_room(HeldDrop::WaitForRoom));
+            assert!(holder.asks_room(HeldDrop::WaitThenTell));
             assert!(!holder.asks_room(HeldDrop::DropAtOnce));
         }
         assert!(!Holder::Waiting.asks_room(HeldDrop::WaitForRoom));
+        assert!(!Holder::Waiting.asks_room(HeldDrop::WaitThenTell));
         assert!(!Holder::Waiting.asks_room(HeldDrop::DropAtOnce));
     }
 }
