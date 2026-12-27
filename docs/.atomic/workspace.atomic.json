@@ -7330,6 +7330,22 @@
       "carry_forward_bullets": [
         "Why test_adminspace_transports_and_links failed once at ba4080f4460f is not known. The new test passes on main, and the same meeting passes 40 times of 40 there. The next red of that lane says its line."
       ]
+    },
+    "Round 8130": {
+      "decision_summary": "The file of the refused moves' tests landed with no row in the census of the logic, so the census gate was red on main. The file is compiled for the tests alone and is excluded as one, as its neighbours of that kind are.",
+      "changes_bullets": [
+        "docs/zenoh-logic-as-sce-kinds/files.md: crates/wz-capi-c/src/refused_moves.rs, excluded as a test"
+      ],
+      "verification_bullets": [
+        "logic_census_coverage_gate.py --check on this tip: exit 0; on the tip that landed it named the file with no row",
+        "land_preflight.py --tip on this tip: read before it was sent"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the door's --tip does not run the census gate, so a new source file with no row passes it and is red on main"
+      ]
     }
   },
   "inventory_entries": {
