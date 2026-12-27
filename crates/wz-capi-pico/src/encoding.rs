@@ -45,7 +45,7 @@ use crate::abi::{impl_owned_family, z_owned_string_t};
 use crate::bytes::NoRoom;
 use crate::ffi::guarded;
 use crate::object_slot::{Kind, Slot};
-use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
+use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
 
 /// pico's `ENCODING_VALUES_ID_TO_STR` (`src/api/encoding.c:89`), 53 entries,
 /// index = encoding id.
@@ -854,10 +854,9 @@ pub unsafe extern "C" fn z_encoding_from_substr(
 
 /// Render an encoding as `id;schema` (pico `z_encoding_to_string`).
 ///
-/// A NULL / spent encoding renders as the DEFAULT id's string rather than as an
-/// empty one: pico's loaned encoding is never null in a program that got here
-/// through `z_sample_encoding`, and reporting `zenoh/bytes` is what a
-/// default-constructed encoding means.
+/// A spent encoding renders as the DEFAULT id's string rather than as an
+/// empty one: reporting `zenoh/bytes` is what a default-constructed encoding means. No encoding at
+/// all is refused, the string left null.
 #[no_mangle]
 pub unsafe extern "C" fn z_encoding_to_string(
     encoding: *const z_loaned_encoding_t,
@@ -865,6 +864,10 @@ pub unsafe extern "C" fn z_encoding_to_string(
 ) -> ZResult {
     guarded(|| {
         if string.is_null() {
+            return Z_ERR_NULL;
+        }
+        if encoding.is_null() {
+            crate::bytes::z_internal_string_null(string);
             return Z_ERR_NULL;
         }
         // The null encoding is rendered as the default it reads as, through the one rendering; the
@@ -994,6 +997,9 @@ pub unsafe extern "C" fn z_encoding_set_schema_from_str(
     encoding: *mut z_loaned_encoding_t,
     schema: *const c_char,
 ) -> ZResult {
+    if schema.is_null() {
+        return Z_ERR_NULL;
+    }
     let len = crate::abi::c_str_len(schema);
     z_encoding_set_schema_from_substr(encoding, schema, len)
 }
@@ -1017,8 +1023,11 @@ pub unsafe extern "C" fn z_encoding_set_schema_from_substr(
         // (`src/api/encoding.c`, `z_encoding_set_schema_from_substr` ->
         // `_z_string_copy_from_substr`), so a schema that is not UTF-8 is set; one longer than the
         // room is refused as pico refuses a copy its heap cannot hold, the encoding left as it was.
-        let bytes: &[u8] = if schema.is_null() || len == 0 {
+        // No bytes where a length states some are refused, as pico refuses them.
+        let bytes: &[u8] = if len == 0 {
             &[]
+        } else if schema.is_null() {
+            return Z_EINVAL;
         } else {
             core::slice::from_raw_parts(schema.cast::<u8>(), len)
         };
@@ -1196,8 +1205,8 @@ pub unsafe extern "C" fn z_encoding_clone(
             Some(view) => store_encoding(dst, view),
             // A null / spent source clones to a null destination, which is the
             // shape `z_internal_encoding_check` reports as absent. Upstream
-            // copies an empty encoding here rather than failing.
-            None => Z_OK,
+            // copies an empty encoding here rather than failing; no source at all is refused.
+            None => crate::abi::vacant_code(this_, Z_OK),
         }
     })
 }
@@ -2042,10 +2051,18 @@ mod tests {
             }
         }
         let mut none = plain_with(b"utf8");
-        // SAFETY: a live local, whose schema is in its words and so may be written over.
+        let spent = z_owned_encoding_t::null_value();
+        // SAFETY: live locals, the target's schema in its words and so free to be written over.
         unsafe {
-            assert_eq!(z_encoding_clone(&mut none, core::ptr::null()), Z_OK);
+            assert_eq!(
+                z_encoding_clone(&mut none, z_encoding_loan(&spent)),
+                Z_OK,
+                "the copy of a null encoding is one"
+            );
             assert!(!z_internal_encoding_check(&none));
+            none = plain_with(b"utf8");
+            assert_eq!(z_encoding_clone(&mut none, core::ptr::null()), Z_ERR_NULL);
+            assert!(!z_internal_encoding_check(&none), "a refused copy is null");
         }
     }
 
@@ -2259,14 +2276,16 @@ mod tests {
         assert_eq!(rendered(&parsed("text/plain;utf8")), "text/plain;utf8");
     }
 
-    /// The null encoding renders as the default it reads as, and a null string to write into is
-    /// refused. Turned red by a null encoding rendered as anything but `zenoh/bytes`.
+    /// The null encoding renders as the default it reads as; no encoding at all, and a null string to
+    /// write into, are refused. Turned red by a null encoding rendered as anything but `zenoh/bytes`,
+    /// or by a null pointer read as it.
     #[test]
     fn a_null_encoding_renders_as_the_default() {
+        let none = z_owned_encoding_t::null_value();
         // SAFETY: a null encoding and a string of this test's own, let go of before it ends.
         unsafe {
             let mut out = z_owned_string_t::null_value();
-            assert_eq!(z_encoding_to_string(core::ptr::null(), &mut out), Z_OK);
+            assert_eq!(z_encoding_to_string(z_encoding_loan(&none), &mut out), Z_OK);
             let view = crate::bytes::z_string_loan(&out);
             let text = core::slice::from_raw_parts(
                 crate::bytes::z_string_data(view).cast::<u8>(),
@@ -2279,9 +2298,46 @@ mod tests {
             );
             crate::bytes::z_string_drop(crate::bytes::z_string_move(&mut out));
             assert_eq!(
-                z_encoding_to_string(core::ptr::null(), core::ptr::null_mut()),
+                z_encoding_to_string(core::ptr::null(), &mut out),
                 Z_ERR_NULL
             );
+            assert!(!crate::bytes::z_internal_string_check(&out));
+            assert_eq!(
+                z_encoding_to_string(z_encoding_loan(&none), core::ptr::null_mut()),
+                Z_ERR_NULL
+            );
+        }
+    }
+
+    /// A schema of no bytes takes the schema away; no bytes where a length states some are
+    /// `Z_EINVAL`, and no text at all `Z_ERR_NULL`, the encoding left as it was by either. Turned red
+    /// by a null schema read as the empty one (`schema.is_null() || len == 0`).
+    #[test]
+    fn a_null_schema_of_a_stated_length_is_refused() {
+        let mut encoding = plain_with(b"utf8");
+        // SAFETY: a live encoding of this test's own, and null texts no byte is read of.
+        unsafe {
+            let loaned = z_encoding_loan_mut(&mut encoding);
+            assert_eq!(
+                z_encoding_set_schema_from_substr(loaned, core::ptr::null(), 4),
+                Z_EINVAL
+            );
+            assert_eq!(
+                z_encoding_set_schema_from_str(loaned, core::ptr::null()),
+                Z_ERR_NULL
+            );
+            let mut same = plain_with(b"utf8");
+            assert!(
+                z_encoding_equals(loaned, z_encoding_loan(&same)),
+                "as it was"
+            );
+            assert_eq!(
+                z_encoding_set_schema_from_substr(loaned, core::ptr::null(), 0),
+                Z_OK
+            );
+            assert!(!z_encoding_equals(loaned, z_encoding_loan(&same)));
+            z_encoding_drop(z_encoding_move(&mut same));
+            z_encoding_drop(z_encoding_move(&mut encoding));
         }
     }
 }
