@@ -13,10 +13,10 @@ use wz_capi_port::{FilterId, FilterPlane, WireKey};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 
-use super::sim::{Sim, SimEngine, StandIn};
+use super::sim::{SetClock, Sim, SimEngine, StandIn};
 use super::{CatchAll, Command, Stated};
 use crate::engine::BetweenLetGoes;
-use crate::EngineHold;
+use crate::{CoopLinks, EngineHold, Session};
 
 /// The seed every test here runs on: the session's and the stand-in's entropy.
 const SEED: u64 = 0x5eed_1e70;
@@ -183,6 +183,128 @@ fn a_peers_key_declaration_marks_nothing_written() {
     assert_eq!(
         marked, 1,
         "the subscriber on the second filter's key alone marks the faces' tables written"
+    );
+}
+
+/// The hold of a peer's declaration that moved nothing a hold's end reads is let go of as a read's: a
+/// key's, a token's no subscriber stands to hear, a subscriber's on a key no filter meets, and the
+/// undeclaration of each. One that moved something ends as every other hold does: a subscriber's on
+/// a filter's key, declared and undeclared, and the first declaration that answers an Interest,
+/// whatever its key. Each is read in a take of its own. A session stepped under its own lock keeps
+/// that lock past the record, so no hold of it is a declaration's alone. Turned red by a
+/// `DirectSink::on_declare` that tells its end nothing of what the record moved, either way.
+#[cfg(feature = "push")]
+#[test]
+fn a_declaration_that_moved_nothing_lets_the_session_go_as_a_read() {
+    use core::sync::atomic::Ordering;
+    use wz_session_core::driver_loop::RecordKind;
+
+    const ELSEWHERE: &str = "demo/let-go/elsewhere";
+    let sim = Sim::new(SEED);
+    let (router, engine, _) = filtering(&sim, sim.config());
+    sim.rest(&engine);
+    let read = || {
+        (
+            engine.takes.quiet_ends.load(Ordering::SeqCst),
+            engine.faces_written(),
+        )
+    };
+    let declared =
+        || engine.takes.record_entries[RecordKind::Declare as usize].load(Ordering::SeqCst);
+    let ends = |command, what: &str| {
+        let (before, entered) = (read(), declared());
+        router.send(command);
+        sim.steps_until(&engine, 0, what, || declared() > entered);
+        sim.rest(&engine);
+        let after = read();
+        (after.0 - before.0, after.1 - before.1)
+    };
+    let quiet = (usize::from(!cfg!(wz_one_lock)), 0);
+    let moving = (0, 1);
+    assert_eq!(ends(Command::DeclareKeyexpr(8, SECOND), "a key"), quiet);
+    #[cfg(feature = "liveliness")]
+    {
+        assert_eq!(ends(Command::DeclareToken(4, SECOND), "a token"), quiet);
+        assert_eq!(ends(Command::UndeclareToken(4), "a token to go"), quiet);
+    }
+    assert_eq!(
+        ends(
+            Command::DeclareSubscriber(1, ELSEWHERE),
+            "a subscriber no filter meets"
+        ),
+        quiet
+    );
+    assert_eq!(
+        ends(
+            Command::PushThenUndeclareSubscriber(1, ELSEWHERE, b"v"),
+            "that subscriber to go"
+        ),
+        quiet
+    );
+    assert_eq!(
+        ends(
+            Command::DeclareSubscriber(2, SECOND),
+            "a subscriber a filter meets"
+        ),
+        moving
+    );
+    assert_eq!(
+        ends(
+            Command::PushThenUndeclareSubscriber(2, ELSEWHERE, b"v"),
+            "that subscriber to go"
+        ),
+        moving
+    );
+    let asked = router
+        .seen(|s| s.interest_ids.last().copied())
+        .expect("the router read both filters' Interests");
+    assert_eq!(
+        ends(
+            Command::AnswerSubscriber(asked, 3, ELSEWHERE),
+            "the first answer to an Interest"
+        ),
+        moving
+    );
+}
+
+/// The hold a run of declarations is read under ends as one that moved something where any of them
+/// did, whatever was read under it after: a subscriber on a filter's key opens the filter though a
+/// key's declaration ends the run. The three units lie whole in the stream before the session reads,
+/// so one take of its input reads them. The CONTROL is the same run without the subscriber, which
+/// ends once, as a read. Turned red by a run whose end is told of its last declaration alone
+/// (`DirectSink::quiet`).
+#[cfg(all(feature = "push", feature = "threads", not(wz_one_lock)))]
+#[test]
+fn a_run_of_declarations_ends_as_what_any_of_them_moved() {
+    use super::sim::STAND_IN_AT;
+    use core::sync::atomic::Ordering;
+
+    let sim = Sim::new(SEED);
+    let router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::None);
+    let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
+    let [_, second] = filters_of(&sim, &router, &engine);
+    sim.rest(&engine);
+    let ends_of = |run: [Command; 3]| {
+        let before = engine.takes.quiet_ends.load(Ordering::SeqCst);
+        for command in run {
+            router.send(command);
+            sim.turn();
+        }
+        sim.rest(&engine);
+        engine.takes.quiet_ends.load(Ordering::SeqCst) - before
+    };
+    let keys = [8, 9, 10].map(|id| Command::DeclareKeyexpr(id, SECOND));
+    assert_eq!(ends_of(keys), 1, "CONTROL: one take, let go of as a read");
+    assert!(engine.write_filter_active(second), "CONTROL: still shut");
+    let moved = ends_of([
+        Command::DeclareKeyexpr(11, SECOND),
+        Command::DeclareSubscriber(1, SECOND),
+        Command::DeclareKeyexpr(12, SECOND),
+    ]);
+    assert_eq!(moved, 0, "the subscriber moved what the end reads");
+    assert!(
+        !engine.write_filter_active(second),
+        "the end of the run judged the filter"
     );
 }
 
@@ -868,6 +990,16 @@ fn moved_by(declared: impl IntoIterator<Item = Command>) -> (u64, usize) {
 fn filtering(sim: &Sim, config: Stated) -> (StandIn, EngineHold<SimEngine>, [FilterId; 2]) {
     let router = sim.stand_in(CatchAll::None);
     let engine = sim.open(config);
+    let filters = filters_of(sim, &router, &engine);
+    (router, engine, filters)
+}
+
+/// A write filter of `engine`'s on [`FIRST`] and one on [`SECOND`], whose Interests `router` read.
+fn filters_of<L: CoopLinks + 'static>(
+    sim: &Sim,
+    router: &StandIn,
+    engine: &Session<L, SetClock>,
+) -> [FilterId; 2] {
     let filters = [FIRST, SECOND].map(|key| {
         engine
             .declare_write_filter(
@@ -885,10 +1017,10 @@ fn filtering(sim: &Sim, config: Stated) -> (StandIn, EngineHold<SimEngine>, [Fil
             .expect("a session with ids left declares")
             .id
     });
-    sim.steps_until(&engine, 0, "the router to read both Interests", || {
+    sim.steps_until(engine, 0, "the router to read both Interests", || {
         router.seen(|s| s.interests) >= 2
     });
-    (router, engine, filters)
+    filters
 }
 
 /// What `count` reads of the session once the filter on [`FIRST`] opened, and once it read
