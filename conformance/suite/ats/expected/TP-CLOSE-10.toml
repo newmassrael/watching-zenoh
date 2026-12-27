@@ -27,7 +27,6 @@ wz's library compares the id an InitAck states with its own and establishes no s
 is of the reason invalid, as for a message it cannot read. zenoh's says connection to self.
 '''
 sources = [
-    '`crates/wz-session-core/src/drive.rs` @ `return DriverLoopOutcome::InitOfOwnZid;`',
     '`io/zenoh-transport/src/unicast/manager.rs` @ `close::reason::CONNECTION_TO_SELF,`',
 ]
 
