@@ -58,11 +58,8 @@ fn an_open_announces_the_origin_its_first_frames_carry() {
             announced(&wire.expect("an Open encodes"))
         };
         assert_eq!(open(), 41, "no peer to derive from yet");
-        let facts = actions
-            .handle_inbound(init)
-            .expect("an Init reads")
-            .control_facts();
-        actions.admit_init(&facts);
+        let read = actions.handle_inbound(init).expect("an Init reads");
+        actions.admit_init(&read.control_facts());
         let mask = mask_from_res(resolution);
         let origin = to_wire(derive_initial_sn(&[0x01; 4], &peer, mask));
         assert_ne!(origin, 41, "CONTROL");
