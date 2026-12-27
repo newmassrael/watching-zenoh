@@ -372,12 +372,15 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// The session is done with `unit` and reads on: it is passed over, and the next unit is handed
     /// as [`Self::next_unit`] hands it, where the link holds input. A link that reads the front behind a
     /// unit to pass over it hands what it read there, so each front is read once. With no unit to
-    /// hand, whether the link holds input all the same, as [`Self::unit_over`] answers it.
+    /// hand, whether the session reads on all the same: the link holds input, as
+    /// [`Self::unit_over`] answers it, or it ended in that read, which the next read finds
+    /// ([`Self::lost`]).
     fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
         if !self.unit_over(unit, AfterUnit::Passed) {
             return Err(false);
         }
-        self.next_unit().ok_or_else(|| self.holds_input())
+        self.next_unit()
+            .ok_or_else(|| self.holds_input() || self.lost().is_some())
     }
 
     /// Hand the next unit to `f` where the link holds it, passed over once `f` returns; `false` when
