@@ -159,8 +159,8 @@ impl Route {
 /// priority from it and its express bit from its own options, which replaces the query's, as
 /// zenoh-pico builds every reply's QoS (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `_z_n_qos_create(is_express, _z_n_qos_get_congestion_control(query->_qos), _z_n_qos_get_priority(query->_qos));`).
-/// The stamps are the options' own (`timestamp`, `source_info`), which the caller reads and the
-/// answer borrows: one answer is made, and handed once.
+/// The stamps are the options' own: `timestamp` lent where the options hold it, and `source_info`,
+/// which the caller reads and the answer borrows. One answer is made, and handed once.
 fn door_answer<'a, R>(
     kind: ReplyKind,
     keyexpr: &'a str,
@@ -168,7 +168,7 @@ fn door_answer<'a, R>(
     attachment: Option<&'a [u8]>,
     parts: &'a SendParts,
     (timestamp, source_info, query_qos): (
-        Option<&'a wz_session_core::sample::TimestampHint>,
+        Option<TimestampParts<'a>>,
         Option<&'a SourceInfo>,
         wz_session_core::sample::QosLevel,
     ),
@@ -196,7 +196,7 @@ fn door_answer<'a, R>(
             AnswerParts::keyed_del(keyexpr)
         };
         answer.auto_stamp = true;
-        answer.timestamp = timestamp.map(TimestampParts::of);
+        answer.timestamp = timestamp;
         answer.source_info = source_info;
         answer.attachment = attachment.map(ReplyRun::of);
         answer.qos = Some(query_qos.with_express(parts.is_express()));
@@ -1722,14 +1722,16 @@ unsafe fn send_reply(
                 None => return crate::abi::vacant_code(keyexpr, Z_ERR_KEYEXPR_NOT_MATCH),
             }
         };
-        let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
+        // Held once, where the answer borrows it: a pair of it and the timestamp would be made
+        // beside the two and taken apart.
+        let source_info = parts.source_info();
         door_answer(
             kind,
             key.unwrap_or(""),
             payload,
             attachment,
             &parts,
-            (timestamp.as_ref(), source_info.as_ref(), marshal.qos),
+            (parts.timestamp_lent(), source_info.as_ref(), marshal.qos),
             |answer| marshal.reply(answer),
         )
     })
@@ -2001,39 +2003,39 @@ pub(crate) mod tests {
                 put.is_express = express;
                 del.is_express = express;
                 let parts = SendParts::of(core::ptr::from_ref(&put).cast(), &REPLY_SEND);
-                let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
+                let (timestamp, source_info) = (parts.timestamp_lent(), parts.source_info());
                 let staged = door_answer(
                     ReplyKind::Put,
                     "a/b",
                     &[1],
                     None,
                     &parts,
-                    (timestamp.as_ref(), source_info.as_ref(), qos),
+                    (timestamp, source_info.as_ref(), qos),
                     |answer| answer.write_to(&mut tap),
                 );
                 assert_eq!(staged, Ok(()));
                 let parts = SendParts::of(core::ptr::from_ref(&del).cast(), &REPLY_DEL_SEND);
-                let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
+                let (timestamp, source_info) = (parts.timestamp_lent(), parts.source_info());
                 let staged = door_answer(
                     ReplyKind::Del,
                     "a/b",
                     &[],
                     None,
                     &parts,
-                    (timestamp.as_ref(), source_info.as_ref(), qos),
+                    (timestamp, source_info.as_ref(), qos),
                     |answer| answer.write_to(&mut tap),
                 );
                 assert_eq!(staged, Ok(()));
             }
             let parts = SendParts::of(core::ptr::null(), &REPLY_SEND);
-            let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
+            let (timestamp, source_info) = (parts.timestamp_lent(), parts.source_info());
             let staged = door_answer(
                 ReplyKind::Put,
                 "a/b",
                 &[1],
                 None,
                 &parts,
-                (timestamp.as_ref(), source_info.as_ref(), query_qos),
+                (timestamp, source_info.as_ref(), query_qos),
                 |answer| answer.write_to(&mut tap),
             );
             assert_eq!(staged, Ok(()));
@@ -2061,10 +2063,10 @@ pub(crate) mod tests {
         let said = |options, row, kind| {
             // SAFETY: the options are a live local of the struct the row reads.
             let parts = unsafe { SendParts::of(options, row) };
-            let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
+            let (timestamp, source_info) = (parts.timestamp_lent(), parts.source_info());
             let source_info = source_info.as_ref();
             let qos = wz_session_core::sample::QosLevel::DEFAULT;
-            let stamps = (timestamp.as_ref(), source_info, qos);
+            let stamps = (timestamp, source_info, qos);
             door_answer(kind, "a/b", &[], None, &parts, stamps, |answer| {
                 let QueryAnswer::Sample(answer) = answer else {
                     panic!("a sample is answered");
@@ -2133,14 +2135,14 @@ pub(crate) mod tests {
             let parts = SendParts::of(core::ptr::from_ref(&put).cast(), &REPLY_SEND);
             let sent = parts.sent_attachment().expect("room for the join");
             let qos = wz_session_core::sample::QosLevel::DEFAULT;
-            let (timestamp, source_info) = (parts.timestamp(), parts.source_info());
+            let (timestamp, source_info) = (parts.timestamp_lent(), parts.source_info());
             let staged = door_answer(
                 ReplyKind::Put,
                 "a/b",
                 moved.as_slice(),
                 sent,
                 &parts,
-                (timestamp.as_ref(), source_info.as_ref(), qos),
+                (timestamp, source_info.as_ref(), qos),
                 |answer| answer.write_to(&mut tap),
             );
             assert_eq!(staged, Ok(()));

@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A queryable's answer is stated once on its way down: one body owns the reply from the door to the send, and the clock's time goes in as the answer's parts are lent, not into a copy of them.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine/query.rs: reply_query is the one body of a reply, reply_stated is gone into it, and the session is the clock a bare sample is stamped by
+- crates/wz-capi-coop/src/engine/router_role.rs: a bare sample answering a query the router handed is stamped before the router's responder takes it
+- crates/wz-capi-pico/src/pubsub.rs and query.rs: a reply's options lend their timestamp as parts, and timestamp_hint_of of the publisher's door is gone
+- crates/wz-session-core/src/session_actions.rs: a message sent beside a key's is changed where its caller holds it, and send_declare_entity_in is written into its callers
+- docs/size/steps/session2-stack.md: section 9.31; deploy/size-steps/register: S2K-6
+'''
+verification = '''
+- wz-capi-coop tests:: with the full set of features at the tip 93ca8c4dc79: 1,884 passed, 0 failed, 10 ignored
+- wz-capi-coop tests:: in the one-thread form with a send place for each face at the tip: 1,061 passed, 0 failed, 6 ignored
+- wz-session-core bundle_tests in the lend-only form at the tip: 197 passed, 0 failed
+- wz-capi-pico query::tests:: at the tip: 21 passed, 0 failed
+- wz-capture without default features checks at the tip
+- land_preflight rc 0 at the tip against main da6c62cf7f4
+- no test was added: the ones above hold a reply's bytes, its stamp and its refusal, and none was turned red by a changed line
+- not run yet: clippy with every feature of wz-capi-pico, wz-session-core and wz-capi-coop; not read: this step's images and frames
+'''
+carry = '''
+- The frames of the chain that answers a query, 4,168 bytes in the one-thread profile at b735396b24e, are the measuring lane's to read at this tip: about 310 less is expected of the bodies of the reply. The chain is judged when it is under 3,096, with the steps after this one. The images over main are read after it lands and written in the register's row.
+'''
