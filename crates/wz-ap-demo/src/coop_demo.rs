@@ -3156,12 +3156,10 @@ mod tests {
             }
         }
 
-        /// The lines of the replies `dialler`'s get of `demo/test` is given by the time `world` has
-        /// nothing left to do.
-        fn asked_by(world: &Arc<World>, dialler: &Node, query_timeout_ms: u32) -> Vec<String> {
-            use std::sync::Mutex;
-
-            let heard = Arc::new(Mutex::new(Vec::new()));
+        /// The lines of the replies `dialler`'s get of `demo/test`, asked with
+        /// `query_timeout_ms`, is given as the world turns.
+        fn asked_by(dialler: &Node, query_timeout_ms: u32) -> Arc<std::sync::Mutex<Vec<String>>> {
+            let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
             let hears = Arc::clone(&heard);
             let asked = QueryEmitSpec {
                 keyexpr: "demo/test".to_owned(),
@@ -3181,8 +3179,6 @@ mod tests {
                     .expect("no line was half said")
                     .push(line.to_owned());
             });
-            world.turns_to_rest();
-            let heard = heard.lock().expect("no line was half said").clone();
             heard
         }
 
@@ -3210,26 +3206,7 @@ mod tests {
                         .wait()
                         .expect("declares");
                     world.turns_to_rest();
-                    let heard = Arc::new(Mutex::new(Vec::new()));
-                    let hears = Arc::clone(&heard);
-                    let asked = QueryEmitSpec {
-                        keyexpr: "demo/test".to_owned(),
-                        parameters: None,
-                        attachment: None,
-                        after_ms: None,
-                    };
-                    let answers = ReplyConsumerSpec {
-                        on_query_reply: true,
-                        on_query_final: false,
-                        query_timeout_ms,
-                        sweep_cadence_ms: 100,
-                    };
-                    emit_query(&dialler, asked, &answers, move |line| {
-                        hears
-                            .lock()
-                            .expect("no line was half said")
-                            .push(line.to_owned());
-                    });
+                    let heard = asked_by(&dialler, query_timeout_ms);
                     world.turns_to_rest();
                     let query: zenoh::query::Query = held
                         .lock()
@@ -3266,7 +3243,10 @@ mod tests {
                         assert!(line.starts_with("wz accept: listening on "), "{line}");
                         let connect = [locator.clone()];
                         let dialler = opened(&world, Endpoints::Connect(&connect), 0x32);
-                        heard.borrow_mut().push(asked_by(&world, &dialler, 0));
+                        let answers = asked_by(&dialler, 0);
+                        world.turns_to_rest();
+                        let answers = answers.lock().expect("no line was half said").clone();
+                        heard.borrow_mut().push(answers);
                     },
                 )
                 .expect("declares");
