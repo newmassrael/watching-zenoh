@@ -28,6 +28,8 @@
 
 use crate::session_zid::SessionZid;
 
+pub mod heard;
+
 /// The id of one declaration watch on one session, which its row carries
 /// (an ABI's entity row).
 pub type DeclWatchId = u64;
