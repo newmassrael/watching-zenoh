@@ -563,10 +563,9 @@ pub trait RowCallbacks {
     /// What the tables keep of each face's peer's view of the declarations, and the retractions
     /// owed ([`told::ToldState`]): of no bytes ([`told::Untold`]) where no writer reads it.
     type Told: told::ToldState;
-    /// The column of a pending get's row keeping what its legs still owe: the count of its Finals
-    /// ([`crate::get_legs::FinalCount`]), or the faces that owe them
-    /// ([`crate::get_legs::OwedLegs`], a bit for each place of the engine's face table, of no word
-    /// for tables that hold no get's legs).
+    /// The column of a pending get's row keeping what its legs still owe: the faces that owe it a
+    /// Final ([`crate::get_legs::OwedLegs`]), a bit for each place of the engine's face table, of no
+    /// word for tables that hold no get's legs.
     type GetLegs: crate::get_legs::LegColumn;
     /// Where the tables tell of each subscriber's row as it is written and before it goes, for a
     /// reader that walks a message's fan while another holds the tables
@@ -4887,9 +4886,9 @@ pub enum LegSettle<'m> {
     /// A leg asked of each face whose bit `links` sets, one Final each; ends nothing.
     OweLinks { links: &'m [u64] },
     /// The legs of the faces whose bits `links` sets went out to nobody and are taken back, a
-    /// group's among them with the Finals of its members past the first (`members`), and the
-    /// get's end is read: the hold that asked or took back the get's legs is done with them.
-    TakeBack { links: &'m [u64], members: u16 },
+    /// group's with its whole count, and the get's end is read: the hold that asked or took back
+    /// the get's legs is done with them.
+    TakeBack { links: &'m [u64] },
     /// A Final came from the face at `at`, from `member` of a group where the engine names one.
     Final { at: usize, member: Option<&'m [u8]> },
     /// The face at `at` lost its link: what it owed is taken, standing or ended.
@@ -8949,8 +8948,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 row.owed.owe_links(links);
                 return Some(LegEnded::Owed);
             }
-            LegSettle::TakeBack { links, members } => {
-                row.owed.take_links(links, members);
+            LegSettle::TakeBack { links } => {
+                row.owed.take_links(links);
                 true
             }
             LegSettle::Final { at, member } => row.answered_by(member) && row.owed.answer(at),
@@ -8993,18 +8992,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// A hold of the issue of the get `handle` names is done with its legs: what the faces whose
-    /// bit `links` sets owe is taken back, their legs having gone out to nobody, and the get's end
-    /// is read once. A group's leg among them owed a Final of each member it was asked of, and
-    /// `members` is how many past the one its bit states. What is left of the get, `None` for one
-    /// that no longer stands.
+    /// bit `links` sets owe is taken back, their legs having gone out to nobody, a group's with the
+    /// Final of each member it was asked of, and the get's end is read once. What is left of the
+    /// get, `None` for one that no longer stands.
     /// [`Self::settle_leg`]'s [`LegSettle::TakeBack`].
     pub fn settle_get_issue(
         &mut self,
         handle: PendingGetHandle,
         links: &[u64],
-        members: u16,
     ) -> Option<LegEnded> {
-        self.settle_leg(handle, LegSettle::TakeBack { links, members })
+        self.settle_leg(handle, LegSettle::TakeBack { links })
     }
 
     /// Take, for the get `handle` names, only the replies and the Final of the node `node`, by
@@ -9063,18 +9060,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let mut cursor = 0;
         while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
             let _ = self.settle_leg(handle, LegSettle::Lost { at });
-        }
-    }
-
-    /// The face at place `at` left the session, its loss having ended its legs: no get keeps its
-    /// bit, so the face that takes the place next is owed nothing of them.
-    pub fn forget_face_legs(&mut self, at: usize) {
-        use crate::get_legs::LegColumn;
-        let mut cursor = 0;
-        while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
-            if let Some(row) = self.kept_pending_get_mut(handle) {
-                let _ = row.owed.take(at);
-            }
         }
     }
 
