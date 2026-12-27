@@ -119,6 +119,39 @@ fn a_close_beside_a_put_is_told_to_the_peer() {
     closed_beside(|_| {}, put);
 }
 
+/// A hold of the send place that outlasts the close: the close returns within its wait with the
+/// link standing and nothing written, and the holder writes the Close as it lets go.
+#[cfg(all(feature = "query", feature = "queryable", debug_assertions))]
+#[test]
+fn a_close_whose_wait_a_hold_outlasts_is_told_to_the_peer_by_the_holder() {
+    every_schedule(|sim| {
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
+        sim.rest(&engine);
+        let (held, closed) = (Parker::new(), Parker::new());
+        scope(|threads| {
+            let holder = threads.spawn(|| {
+                let ran = engine.holding_the_send_place_of(0, || {
+                    held.unpark();
+                    closed.park();
+                });
+                assert!(ran.is_some(), "CONTROL: the row has a link to hold");
+            });
+            held.park();
+            SessionDrive::close(&*engine);
+            sim.turns_to_rest();
+            assert!(
+                !router.read_a_close(),
+                "CONTROL: the holder has the place yet"
+            );
+            closed.unpark();
+            holder.join();
+        });
+        sim.turns_to_rest();
+        assert!(router.read_a_close(), "the peer read the session's Close");
+    });
+}
+
 /// A hold of the face's send place.
 #[cfg(all(feature = "query", feature = "queryable", debug_assertions))]
 #[test]
