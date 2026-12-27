@@ -6278,6 +6278,65 @@
         "Which of two unlike queryables is the best is not judged: no sentence of the requirement orders them.",
         "TP-ROUTE-8 takes either client's reading; it does not ask that the router take the same one again."
       ]
+    },
+    "Round 8080": {
+      "decision_summary": "Four refusals of the C interface answer what its header says of them. An undeclared subscriber, queryable or liveliness token is an unknown entity to the settings and redeclare functions, where it was answered as a null argument. A member cap stated for a group's link past the rows a member table holds is refused by z_open as an invalid value before the group is joined, where the join refused it as a transport that did not open; a group that states no cap of its own is held to its table's rows, as one that states a larger one is, and a build whose table grows is asked as before. The core interface's view of a payload empties whichever of its two places is given, and a transfer endpoint's bind says why it refuses options short of their struct. The header is corrected where the behaviour was right: a write or a get refused before the session's start consumes what it was moved, as every path does, and a group row takes a member cap of 0 as the session's and as many rows as MAX_SESSION_GROUPS.",
+      "changes_bullets": [
+        "wz-capi-pico: entity_settings, redeclare, ext_interface and transfer_endpoint/binding answer as zext/routing.h, zext_spi.h and zext/transfer_endpoint.h say",
+        "wz-capi-coop: the open judges a statement's member cap against the table's rows (outer_layer_of)",
+        "zext/session.h and zext/links.h: three sentences corrected",
+        "docs/abi/pending/documented-results-answered.toml: a change of meaning",
+        "the link settings tests keep what their transport heard in its own context, not in one static two tests shared"
+      ],
+      "verification_bullets": [
+        "wz-capi-pico integration tests by name: 17 passed (link_settings, a_session_not_started_refuses_every_write_and_get)",
+        "wz-capi-pico --lib by name: 84 passed (entity settings, redeclare, core interface, transfer endpoint, groups, link settings), 63 in the default form",
+        "clippy: 4 forms (wz-capi-coop default and all features, wz-capi-pico default and the form with every touched function); forms not run: the others",
+        "images: nostd, pdef, api and ship measured against the merge base",
+        "the static gates, the four gates of tools/wz-verify and land_preflight.py --tip exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8081": {
+      "decision_summary": "What an image of the size verdict is built from no longer counts the C11 lane, its table and the documents. A pin candidate that carried a change of the three was judged to build other images, though no action lays a document in the tree an image is built in and no program of the build reads the lane or its table. The registers of the C ABIs stay among the inputs, since the packager of the shipped image reads them, and bx.toml lays them there.",
+      "changes_bullets": [
+        "scripts/lib/size_inputs.py: scripts/c11-lane.sh, deploy/c11/ and docs/ are left out of a projection, docs/abi/ kept (KEPT_DIRS); each is a name or a prefix a path is compared with; the selftest holds the documents kept to those bx.toml's size actions lay",
+        "scripts/lib/pin_door.py: a pin's inputs are read as cargo reads them, a Bazel file, the engine's own members and profiles and the lock's unreached entries left out"
+      ],
+      "verification_bullets": [
+        "size_inputs.py --selftest on 18fe4f78dd686e3e511660cca7c682161777523e: ok, 28 cases",
+        "pin_door.py --selftest on the same tip: ok",
+        "The projections of 6d658431889 and of f39fed1d562, which changes the lane, its table and one document: one tree",
+        "The lane reader names each path left out as compared and not opened for an importer of project()",
+        "The static gates and the land preflight on the same tip: pass",
+        "Not run: a build of an image from the projection"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8082": {
+      "decision_summary": "Defect fix. Letting go of a capture's oldest containers read every message that went again, and read the whole unit it came in once for each of its rows, so a unit of k messages cost k readings of k; what was read filled a census nothing reads. A reader of the rows after them needs two things of the ones that go: the keys they declared, and the count of the chains their pieces belonged to. A row now says when it is appended whether it declared, and letting go reads a unit once, and only for a declaration or a piece in it. The function a program calls, its answer and the counts the documents give are as they were.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/passive_messages.rs: MessageList::release_while lets go of the rows at the front a holder says go, and Index::release is the one body that takes rows out, whether one or many; Index::pop_front is gone. A row that cannot be read again blurs the names after it only when it declared something. column_log.rs: ColumnLog::release gives chunks back whole. crates/wz-capture/src/lib.rs: the four loops that discarded row by row (TCP, datagram, QUIC stream and serial) are one function, and released_frames and the census arguments of the release are deleted. tools/wz-verify discard_site_lint: three registered sites are gone with the lines they named."
+      ],
+      "verification_bullets": [
+        "On the merged tip: 50 tests of wz-session-core's row lists and column log passed with all features, 58 of wz-capture with dissect and fixtures, 23 of wz-capi-dissect that name a container, 13 of the discard-site lint with 1 ignored. The control, the new tests on the tree without the change: letting go of 59 messages of which 1 declared read 59 again where 1 is held, and the test that a release step by step leaves what one call leaves passed there too. Clippy is clean on the merged tip for wz-capture without default features and for wz-capi-dissect; before the merge, for wz-capture in its default form and with dissect and fixtures, and for wz-session-core in its default form and with all features. The images' size is not in this record: it was still being measured."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The ceiling's own discard still reads a unit whole for each of its rows, because its census names what went. A row a ceiling takes that cannot be read again still blurs every name whether or not it declared. The declarations kept of rows that are gone are cut down by a pass over the rows held, which this does not shorten."
+      ]
     }
   },
   "inventory_entries": {
