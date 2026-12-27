@@ -768,7 +768,7 @@ unsafe impl<const N: usize> ZeroEmpty for heapless::String<N> {}
 
 // SAFETY: `wz_heap`'s `LateRows` is an `Option` of a `NonNull`, whose none is null, and two
 // `u32`s; all zero is `LateRows::WHOLE`, a column committed whole, which holds nothing to drop.
-#[cfg(feature = "commit-rows")]
+#[cfg(wz_rows_late)]
 unsafe impl ZeroEmpty for wz_heap::late_commit::LateRows {}
 
 /// The counter of a table's changes; see [`Storage::Epoch`].

@@ -1100,7 +1100,7 @@ pub fn lay_peer_pools(
 /// `late` is what [`OpenCommit::column_down`](wz_heap::late_commit::OpenCommit::column_down)
 /// handed back of the slots [`PeerPoolRows::beside_slots`] counts, down from the end of the bytes
 /// [`lay_peer_pools`] was handed with `beside`, or a column committed whole.
-#[cfg(all(feature = "peer-row-pools", feature = "commit-rows"))]
+#[cfg(all(feature = "peer-row-pools", wz_rows_late))]
 pub unsafe fn leave_peer_pools(keys: KeySpace, late: wz_heap::late_commit::LateRows) {
     let left = keys.peer_rows(|spaces| {
         for (place, space) in spaces.slots.iter().enumerate() {
@@ -1117,7 +1117,7 @@ pub unsafe fn leave_peer_pools(keys: KeySpace, late: wz_heap::late_commit::LateR
 ///
 /// # Safety
 /// None is asked: nothing is read or written.
-#[cfg(all(not(feature = "peer-row-pools"), feature = "commit-rows"))]
+#[cfg(all(not(feature = "peer-row-pools"), wz_rows_late))]
 pub unsafe fn leave_peer_pools(keys: KeySpace, late: wz_heap::late_commit::LateRows) {
     let _ = (keys, late);
 }

@@ -2318,7 +2318,7 @@ impl SlotSpace {
     /// # Safety
     ///
     /// As [`ChainSlots::leave`]'s.
-    #[cfg(feature = "commit-rows")]
+    #[cfg(wz_rows_late)]
     pub(crate) unsafe fn leave(&self, late: wz_heap::late_commit::LateRows) {
         if let Some(pool) = self.raw.0 {
             // SAFETY: the caller's.
