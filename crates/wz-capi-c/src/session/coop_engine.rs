@@ -2464,7 +2464,10 @@ mod tests {
                 ),
                 Z_ENULL
             );
-            assert!(!cfg.handle.is_null(), "the config is not taken");
+            assert!(
+                cfg.handle.is_null(),
+                "the config was taken, as by every refusal"
+            );
             z_config_drop((&mut cfg as *mut z_owned_config_t).cast());
         }
     }
