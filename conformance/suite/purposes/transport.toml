@@ -397,6 +397,18 @@ when = "The LT sends a Close of reason unresponsive (0x06) with S set, and with 
 then = "The implementation ends the link. It may send a Close of its own before, and nothing after that one; what else comes before the end may have crossed the Close."
 
 [[purpose]]
+id = "TP-CLOSE-6"
+asks = [
+    { of = "B-CLOSE-5", words = ["A session whose last link has ended is closed."] },
+    { of = "B-ROUTE-3", words = ["A router declares to a face the subscribers", "of its other faces ... an Interest the face sent"] },
+]
+configuration = "CF-ROUTER-TWO"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt1 has sent an Interest of mode current and future for the subscribers that match b/**, and has read the declaration of the subscriber on b/* that lt2 declared after it. The session of lt2 has one link."
+when = "lt2 sends a Close of reason generic (0x00) with S clear."
+then = "lt1 reads the undeclaration of that subscriber: the session it was declared in is closed, though the Close was of the link alone."
+
+[[purpose]]
 id = "TP-LEASE-1"
 asks = [
     { of = "B-LEASE-1", words = ["A node ... closes it."] },
@@ -522,6 +534,19 @@ primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "A session is established whose InitSyn and InitAck both offer channels of priorities, and the UT has declared a subscriber on a/b."
 when = "The LT sends reliable Frames, each with a Push on a/b: one of the priority 2 and one with no QoS extension, both of the initial sequence number, then one of the priority 5 and that number, and one of the priority 5 and the next."
 then = "The UT indicates the samples of the first, the second and the last Frame, and not that of the third."
+
+[[purpose]]
+id = "TP-SN-9"
+asks = [
+    { of = "B-FRAME-2", words = ["Its value's bits 2 to 0 are the priority (0 control to 7 background)"] },
+    { of = "B-SN-1", words = ["A channel is one reliability and one priority."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-QOS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitSyn and InitAck both offer channels of priorities, and the UT has declared a subscriber on a/b."
+when = "The LT sends eight reliable Frames, each with a Push on a/b, one of each priority from 0 to 7 and all of the initial sequence number, each once the sample of the one before was indicated."
+then = "The UT indicates the sample of each of the eight."
 
 [[purpose]]
 id = "TP-FRAG-1"

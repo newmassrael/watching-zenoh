@@ -205,15 +205,6 @@ because = "unwritten"
 why = "No configuration has a session of two links."
 
 [[unasked]]
-requirement = "B-CLOSE-5"
-text = "A session whose last link has ended is closed."
-because = "unwritten"
-why = '''
-The case reads that the link ends: none asks what the implementation still does with the
-session.
-'''
-
-[[unasked]]
 requirement = "B-TOAM-1"
 because = "unwritten"
 why = "No case sends or reads a transport OAM."
@@ -223,12 +214,6 @@ requirement = "B-FRAME-1"
 text = "bit 6 reserved"
 because = "unwritten"
 why = "No case judges the bit in a Frame it reads, or sets it in one it sends."
-
-[[unasked]]
-requirement = "B-FRAME-2"
-text = "(0 control to 7 background)"
-because = "unwritten"
-why = "The cases of priorities have Frames and Fragments of the priorities 2 and 5 alone."
 
 [[unasked]]
 requirement = "B-FRAME-2"
@@ -295,12 +280,6 @@ requirement = "B-NET-1"
 text = "OAM 0x1f"
 because = "unwritten"
 why = "No case sends or reads a network OAM."
-
-[[unasked]]
-requirement = "B-NET-2"
-text = "(UTF-8 text)"
-because = "unwritten"
-why = "No key expression of the cases has a character of more than one byte."
 
 [[unasked]]
 requirement = "B-NET-4"
