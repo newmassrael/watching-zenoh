@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two sentences of the end-to-end header said other than what the library does. A verdict's timeout was said to be of the silence before the frame: the frame that ends a silence says how long it was and no timeout, a repeated frame and one that failed a check end none and say it, and a cycle without a frame tells a silence while it lasts. And no function of a supervisor was to be called from its closure, where the stop of the library's own task answers from that task, with a refusal that leaves the task running: the one call that is answered is named now, in the packages that have it.
+'''
+changes = '''
+- crates/wz-capi-port/include/zext/e2e.h: the two passages. crates/wz-session-core/src/frame_verdict.rs: the same of the timeout, which the C struct's documentation in crates/wz-capi-pico/src/e2e_verdict.rs points at now; stream_supervision.rs: the same of the stop. crates/wz-capi-pico/tests/it/files/e2e_doors.rs and stream_supervision_doors.rs: a test for each. No body moves.
+'''
+verification = '''
+- On the tip: 14 tests of the end-to-end doors and 5 of the supervision doors passed, with the features their lanes name; clippy is clean for wz-capi-pico in its default form and in two of those features' forms, and for wz-session-core in its default form. the_frame_that_ends_a_silence_says_its_length_and_no_timeout holds the first sentence, a_task_of_the_library_polls_until_it_is_stopped the second.
+'''
+carry = '''
+- Nothing new.
+'''
