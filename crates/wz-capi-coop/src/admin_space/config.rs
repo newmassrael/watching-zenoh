@@ -521,6 +521,33 @@ mod tests {
         );
     }
 
+    /// Where several items carry the field's text, a put replaces the first and a delete removes
+    /// every one, and an item whose field is a number is named by no filter, as upstream's
+    /// (`commons/zenoh-config/src/lib.rs` @ `pub fn try_insert_json5_array_item(` and
+    /// `pub fn try_remove_json5_array_item(`). Turned red by a put that writes each item it names,
+    /// a delete that stops at the first, or a number compared by its text.
+    #[test]
+    fn a_filter_puts_over_the_first_it_names_and_deletes_every_one() {
+        let mut config = config(&format!(
+            "{{ {WRITABLE}, metadata: {{ rules: [{{ id: \"r\", v: 1 }}, {{ id: 7, v: 2 }}, \
+             {{ id: \"r\", v: 3 }}] }} }}"
+        ));
+        assert_eq!(
+            put(&mut config, "metadata/rules/id=r", r#"{ id: "r", v: 9 }"#),
+            Written::Applied
+        );
+        assert_eq!(
+            config.statement().metadata_json,
+            r#"{"rules":[{"id":"r","v":9},{"id":7,"v":2},{"id":"r","v":3}]}"#
+        );
+        assert_eq!(del(&mut config, "metadata/rules/id=7"), Written::Applied);
+        assert_eq!(del(&mut config, "metadata/rules/id=r"), Written::Applied);
+        assert_eq!(
+            config.statement().metadata_json,
+            r#"{"rules":[{"id":7,"v":2}]}"#
+        );
+    }
+
     /// A delete removes a plugin's member, and nothing outside `plugins/`; a plugin the section
     /// does not hold is left as it was, and a member of one is refused. Turned red by a delete that
     /// removes any key, or one that refuses an absent plugin.

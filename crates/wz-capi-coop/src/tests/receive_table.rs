@@ -38,6 +38,8 @@ const FRAME_REQUEST: &[u8] = b"\x0f\x00\x25\xe8\x07\x7c\x01\x00\x07seq/qbl\x03";
 const FRAME_UNREAD: &[u8] = b"\x08\x00\x25\xe8\x07\x3e\x00\x1a\xff\xff";
 /// A KeepAlive.
 const KEEP_ALIVE: &[u8] = b"\x01\x00\x04";
+/// A batch that holds no message: the length of nothing.
+const EMPTY_BATCH: &[u8] = b"\x00\x00";
 /// The Close of a link alone with the reason INVALID.
 const CLOSE_INVALID: &[u8] = b"\x02\x00\x03\x02";
 /// The peer's zid, of sixteen bytes as it goes on the wire.
@@ -201,10 +203,13 @@ fn write_all(stream: &SimStream, bytes: &[u8]) {
 
 /// A message that comes to a listener before its handshake is over reaches no callback, whichever
 /// step the handshake is in (an InitSyn awaited, an OpenSyn awaited) and whichever message of those
-/// no step takes it is: a Put, a query, a KeepAlive. Under `fail` the peer reads a Close with the
-/// reason INVALID and the stream's end, as upstream's acceptor ends the attempt on any message but
-/// the one it waits for (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
-/// `"Received invalid message instead of an InitSyn on {}: {:?}",`); under `ignore` nothing is
+/// no step takes it is: a Put, a query, a KeepAlive, and a batch that holds none. Under `fail` the
+/// peer reads a Close with the reason INVALID and the stream's end, as upstream's acceptor ends the
+/// attempt on any message but the one it waits for
+/// (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
+/// `"Received invalid message instead of an InitSyn on {}: {:?}",`) and on a batch it reads no
+/// message in (`io/zenoh-transport/src/unicast/link.rs` @
+/// `.map_err(|_| zerror!("Decode error on link: {}", self))?;`); under `ignore` nothing is
 /// written, the step goes on waiting, and the CONTROL is the same handshake gone on with: the
 /// session comes up and the same Put reaches the subscriber. Turned red by a `Frame` read before
 /// the session is open.
@@ -216,6 +221,7 @@ fn a_message_before_a_listeners_session_is_open_reaches_no_callback() {
                 ("a Put", FRAME_PUSH),
                 ("a query", FRAME_REQUEST),
                 ("a KeepAlive", KEEP_ALIVE),
+                ("no message", EMPTY_BATCH),
             ] {
                 for opening in [false, true] {
                     let case = format!("seed {seed:#x} {stray:?} {name} opening {opening}");
@@ -356,7 +362,7 @@ fn dialling(
 }
 
 /// A message that answers a dialling session's InitSyn or OpenSyn in place of the answer its step
-/// awaits reaches no callback: a Put, a query, a KeepAlive. Under `fail` the peer reads a Close with
+/// awaits reaches no callback: a Put, a query, a KeepAlive, and a batch that holds none. Under `fail` the peer reads a Close with
 /// the reason INVALID and the stream's end, as upstream's initiator ends the attempt on any other
 /// message (`io/zenoh-transport/src/unicast/establishment/open.rs` @
 /// `"Received an invalid message in response to an InitSyn on {}: {:?}",`); under `ignore` the step
@@ -371,6 +377,7 @@ fn a_message_before_a_dialled_session_is_open_reaches_no_callback() {
                 ("a Put", FRAME_PUSH),
                 ("a query", FRAME_REQUEST),
                 ("a KeepAlive", KEEP_ALIVE),
+                ("no message", EMPTY_BATCH),
             ] {
                 for opening in [false, true] {
                     let case = format!("seed {seed:#x} {stray:?} {name} opening {opening}");
@@ -406,6 +413,61 @@ fn a_message_before_a_dialled_session_is_open_reaches_no_callback() {
                     );
                 }
             }
+        }
+    });
+}
+
+/// `batch` with `more` behind its message, in the one batch.
+fn with_more(batch: &[u8], more: &[u8]) -> Vec<u8> {
+    let (_, unit) = batch.split_at(2);
+    self::batch(&[unit, more].concat())
+}
+
+/// What lies behind a message of the handshake in its batch is passed over with it, whichever of
+/// the four the message is: a byte no message begins with, and a `Frame` that carries a Put. Both
+/// upstreams read one message of a batch at each step and let the rest go
+/// (`io/zenoh-transport/src/unicast/link.rs` @ `pub async fn recv(&mut self)`,
+/// `vendor/zenoh-pico/src/transport/common/rx.c` @
+/// `ret = _z_transport_message_decode(&l_t_msg, &zbf);`). The session comes up, and the CONTROL is
+/// the same `Frame` in a batch of its own behind the handshake: its Put is the one the application
+/// is handed. Turned red by a read that goes on in the batch of a handshake's message.
+#[test]
+fn what_follows_a_handshake_message_in_its_batch_is_passed_over() {
+    each_seed(|seed| {
+        for (name, more) in [("a zero", &[0u8][..]), ("a Put", &FRAME_PUSH[2..])] {
+            let case = format!("seed {seed:#x} {name}");
+            let sim = Sim::new(seed);
+            let (listener, endpoint, heard) = listening(&sim, HandshakeStrayMessage::Fail);
+            let stream = raw_dial(&endpoint, 3);
+            let mut read = Vec::new();
+            write_all(&stream, &with_more(&init(&PEER_ZID, 2048, None), more));
+            read_until(&sim, &stream, &mut read, 0x01, "the listener's InitAck");
+            let cookie = init_ack_cookie(&read)
+                .expect("an InitAck carries its cookie")
+                .to_vec();
+            write_all(&stream, &with_more(&open_syn(&cookie), more));
+            read_until(&sim, &stream, &mut read, 0x02, "the listener's OpenAck");
+            sim.turns_to_rest();
+            assert_eq!(heard.counts(), (0, 0), "{case}: nothing handed over");
+            assert_eq!(listener.faces_up(), 1, "{case}: the listener's link");
+            write_all(&stream, FRAME_PUSH);
+            sim.turns_until("CONTROL: the Put in its own batch", || {
+                heard.counts() == (1, 0)
+            });
+
+            let sim = Sim::new(seed);
+            let answers = vec![
+                with_more(&init(&PEER_ZID, 1024, Some(&[0x5a])), more),
+                [&with_more(&open_ack(), more)[..], FRAME_PUSH].concat(),
+            ];
+            let (_session, heard, peer, _beside) =
+                dialling(&sim, HandshakeStrayMessage::Fail, answers);
+            sim.turns_with_time(10, "CONTROL: the Put of the dialled session", || {
+                heard.counts() != (0, 0)
+            });
+            sim.turns_to_rest();
+            assert_eq!(heard.counts(), (1, 0), "{case}: one Put of the dialled");
+            assert_eq!(peer.state.borrow().dials, 1, "{case}: one dial");
         }
     });
 }

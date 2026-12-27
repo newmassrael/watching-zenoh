@@ -931,7 +931,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "query-unanswerable-final",
         "WZ_POLICY_QUERY_UNANSWERABLE_FINAL",
         &["none", "empty-final"],
-        "none",
+        "empty-final",
     ),
     (
         "zid-derivation",

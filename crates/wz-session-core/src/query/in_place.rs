@@ -1026,7 +1026,7 @@ mod tests {
             )
             .build()
             .expect("build"),
-            // An id the peer never declared: never routed, owed nothing.
+            // An id the peer never declared: never routed, owed its Final alone.
             RequestQueryBuilder::new(
                 17,
                 crate::wire_key::WireKey::from_parts(77, None).expect("a key"),
@@ -1059,7 +1059,7 @@ mod tests {
             }
             finals += owned.2.len();
         }
-        assert_eq!(finals, cases.len() - 1, "every case but the unroutable one");
+        assert_eq!(finals, cases.len(), "every case, the unroutable one too");
     }
 
     /// What a dispatch tells a keeper of Finals of each Request, in order.
@@ -1372,7 +1372,7 @@ mod tests {
             )
             .build()
             .expect("build"),
-            // An id the peer never declared: never routed, owed nothing.
+            // An id the peer never declared: never routed, owed its Final alone.
             RequestQueryBuilder::new(
                 33,
                 crate::wire_key::WireKey::from_parts(77, None).expect("a key"),
