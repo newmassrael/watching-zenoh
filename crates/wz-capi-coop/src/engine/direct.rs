@@ -1564,6 +1564,18 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         self.group.as_ref().and_then(|group| group.notes.sender())
     }
 
+    /// How the answers to the session's requests name them where the record being handed came from:
+    /// as the session drew their ids on a link, and in the session's own names on a group, whose
+    /// members hear the answers to each other's too (`RequestNames`).
+    #[cfg(all(feature = "group", feature = "query"))]
+    #[inline(always)]
+    fn request_names(&self) -> wz_session_core::wire_id::RequestNames {
+        match &self.group {
+            Some(_) => wz_session_core::wire_id::RequestNames::on_group(self.engine.zid.as_slice()),
+            None => wz_session_core::wire_id::RequestNames::LINK,
+        }
+    }
+
     /// Route `record` where it is a Push or a Request a member sent on a group the engine's router
     /// holds (`Session::routes_groups`), as the router routes what its multicast face brings in
     /// (`FaceRouter::route_mcast_ingress` and `route_mcast_ingress_request`): to the session it
@@ -2056,11 +2068,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 let face = self.records.face;
                 #[cfg(wz_group_senders)]
                 let sender = self.sender();
+                #[cfg(feature = "group")]
+                let names = self.request_names();
                 super::dropped::tell_unasked(
                     &mut held.0,
                     face,
                     #[cfg(wz_group_senders)]
                     sender,
+                    #[cfg(feature = "group")]
+                    names,
                     record,
                 );
                 if kind == RecordKind::Response {
@@ -2070,6 +2086,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                         face,
                         #[cfg(wz_group_senders)]
                         sender,
+                        #[cfg(feature = "group")]
+                        names,
                         record,
                     );
                     self.engine.end_gets(ended);
@@ -2078,6 +2096,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                         face,
                         #[cfg(wz_group_senders)]
                         sender,
+                        #[cfg(feature = "group")]
+                        names,
                         record,
                     );
                     self.engine.end_held(held);
