@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session's watches are asked by one word, and a call of one is claimed on it
+
+Telling one declaration to the program's own watch took a lock ten times and walked the watches five times, and a session with no watch took the watches' lock four times for each record. One word (Marks) now says whether a watch is declared, whether one is owed anything, whether a call is out and whether its watch went meanwhile. A record of a session with no watch reads the word and takes no lock of the watches.
+
+The call is claimed where its row is found, under the one lock the hand-out takes for an event, and its end lets the claim go and reads what was owed meanwhile in one step. The sink is called where its row holds it and the event is read where the room holds it, so the row's own lock, the count of its holds, the copy on the hand-out's stack and the three questions asked before a call (tell, goes_on, Telling) are gone.
+
+The room of the events a dispatch heard lies in the session core (HeardRoom), beside the two rules a call without a lock rests on: a place that is read takes no event, and an event makes way once no row is left for it. The losses and the catch-ups lie in a body of their own, the one that takes the session's lock.
+'''
+changes = '''
+- One word for what the watches are and what is owed them; the row's lock, the count of its holds, tell, goes_on and Telling are gone
+- The session core holds the room of the events a dispatch heard; the engine keeps the watches' rows alone, one holder of rows waiting to move where there were three
+- While a call is out on one thread, another thread's reads find one place of the room free where they found two: the second message such a reader takes in that time is told as a loss, where it was the third
+'''
+verification = '''
+- On 62cf85d2ccae, the step without the two before it and main: cargo test -p wz-capi-coop --lib, the names declar, watch, undeclare, let_go and synced: with remote-declaration-watch and declarations-synced-event, 160 ran; the one-thread form with the two, 181 ran; all features, 360 ran; cargo test -p wz-session-core --lib decl_watch, 7 ran; none failed
+- On 62cf85d2ccae: clippy --all-targets with warnings denied, exit 0: wz-capi-coop in its default form and with all features, wz-capi-pico in its default form
+- On 14cf352dceb, the same with the retraction written in place and main 37cc1cd5715 merged: the default form's names, 165 ran, none failed; clippy of wz-capi-coop in its default form, exit 0
+- On 3ba691953f2, the same with main b735396b24e merged: the static gates and the landing preflight, exit 0, the count of rows held for another layer judged against main's
+- Not run on 3ba691953f2 as this is written: any test; wz-session-core with tx-lend-only and with all features (queued on 62cf85d2ccae). Not run at all: the image size; the instructions of the step; the whole suites
+'''
+carry = '''
+- The step's instructions and cache misses are not measured; the estimate leaves the narrowed watch's declaration 11 lines over the reference library's
+- No model checks the order of the word and the lock: it is argued in the source and held by tests
+'''
