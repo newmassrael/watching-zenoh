@@ -1,0 +1,17 @@
+title = "a get's row is begun owing its faces"
+design = "docs/size/steps/session2-stack.md"
+section = "9.25"
+status = "branch"
+branch = "s2w9-1226"
+change = "Id11dff6811c0268ea08690edf8186e1a4f4708bc"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# The images are read after the step and recorded here; the lines are the measuring lane's.
+deletes = [
+    "the second look-up of a get's row, for the legs it owes",
+    "the read of a get's faces after its row is begun",
+    "the column of the faces a get names its key whole to, and the walks that filled it",
+]
+adds = ["the links argument of GetSlot::fill"]
+after = ["S2W-8"]

@@ -1099,7 +1099,7 @@ impl DocumentRows {
         ];
         let two_bytes = |value: Option<u64>| value.map(u16::try_from).transpose();
         let mut rows = StatedGroups::default();
-        read_rows(lex, Self::EXT_MEMBER_DEPTH, &ROW, &mut |mut row| {
+        read_rows(lex, Self::EXT_MEMBER_DEPTH, &ROW, &mut |row| {
             let endpoint = row.text(0).ok_or(Refused)?;
             let id = row.text(1);
             let loopback = row.text(2);
@@ -1267,7 +1267,7 @@ impl DocumentRows {
         #[cfg(feature = "named-link-sets")]
         let mut names: alloc::vec::Vec<wz_session_core::link_restriction::LinkName> =
             alloc::vec::Vec::new();
-        read_rows(lex, Self::EXT_MEMBER_DEPTH, &ROW, &mut |mut row| {
+        read_rows(lex, Self::EXT_MEMBER_DEPTH, &ROW, &mut |row| {
             if sets.len() == crate::link_table::MOST_SETS {
                 return Err(Refused);
             }

@@ -328,6 +328,8 @@ members = [
     # Ends a test process when a thread that is no test's panics; it depends on nothing, so a test
     # binary of any crate links it.
     "crates/wz-test-panics",
+    # Runs a program on a clock that stands still while it works: a tool for tests, of any program.
+    "crates/wz-test-clock",
     "crates/wz-ap-demo",
     # The binary Layer F measures the codec catalog on (docs/design/footprint-probe.md).
     "crates/wz-footprint-probe",

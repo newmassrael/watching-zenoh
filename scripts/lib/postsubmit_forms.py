@@ -34,8 +34,8 @@ do not wait for each other: these seven (`--plan-compiles`, `--plan-gates`, `--p
 
 Of what a landing changed, the library that ships and the packages that changed are compiled before it (pre-push gate 1p;
 `land_compiles.py` says which). What that asks for only after the landing has a set of its own (`--plan-compiles`), so that it
-waits for no hours of forms: the C interface with every feature a host holds at once, no more often than `WIDE_SECS`, the
-session core with none, and a build that stands red or got no answer. Its reds head what `--show` says, each with the item it came in with and the items that
+waits for no hours of forms: the C interface with every feature a host holds at once and the engine under it with its tests and
+as one thread steps it, each no more often than `WIDE_SECS`, the session core with none, and a build that stands red or got no answer. Its reds head what `--show` says, each with the item it came in with and the items that
 one met on main.
 
 The static gates (Layer C0) are judged at every turn of a set of their own (`--plan-gates`), in the few units of
@@ -209,7 +209,7 @@ SETS = (COMPILES_SET, GATES_SET, LANES_SET, COUNTS_SET, SET, LEGS_SET, REST_SET,
 PLANS = {SET: "--plan", LANES_SET: "--plan-lanes", LEGS_SET: "--plan-legs", GATES_SET: "--plan-gates", REST_SET: "--plan-rest",
          LONG_SET: "--plan-long", COMPILES_SET: "--plan-compiles"}
 DAY_SECS = 86400.0
-#: How long after an answer of its widest build `COMPILES_SET` asks for the next.
+#: How long after an answer of its widest build, or of one of the engine's, `COMPILES_SET` asks for the next.
 WIDE_SECS = 96 * 60.0
 #: The lanes a set of their own judges.
 LANES = ("E19", "C0s", "C0wv", "E", "C1ut", "Z8", "C1cap")
@@ -278,7 +278,7 @@ LONG = {"Z": 3813, "Cmut:session-core-establishment": 10280, "Cmut:session-core-
 #: in the one turn measured, so 40 are 45 minutes of one place in the band everything else goes before.
 FILL = 40
 #: How many of the forms the landings ask for a turn takes, the first in the order `leg_forms` ranks them in; the rest wait among the
-#: others. bx runs the units of a turn the shortest first, so a rank says nothing within one, and a turn of 600 forms took 143
+#: others. The lines of a turn say no rank of theirs, so bx gives them out by the age of their answers, and a turn of 600 forms took 143
 #: minutes on 2026-12-26: the forms eight breaks of main stood in were its 24th to its 574th answer, and the 3rd to the 12th by
 #: rank of five of them.
 FRONT = 40
@@ -524,14 +524,19 @@ def plan_lanes(tip: str, known: dict[str, Last], lanes: Callable[[list[str]], li
                tell: Callable[[str], None] = lambda _: None, whole: set[str] | None = None) -> list[dict]:
     """The units of a turn of the lanes' set at `tip`, as the lines of a bx plan: the parts of `LANES` whose last answer is
     of another stamp. `whole` is given every part of them. They say no `cache`: a lane hangs on tools of its machine too,
-    so bx keeps none of its passes for another set, as `[checks.ci]` does not."""
+    so bx keeps none of its passes for another set, as `[checks.ci]` does not. A line's rank is its lane's place by the
+    oldest answer among the parts asked for: bx gives the smallest rank out first and, of one rank, the unit whose answer is
+    the oldest, so a turn begins the parts of one lane before those of the next."""
     rows = {row["id"]: row for row in rows_of(lanes, list(LANES), tip)}
     if whole is not None:
         whole.update(rows)
     judged = to_judge(known, {i: ledger.split_id(i)[0] for i in rows}, list(rows),
                       lambda units: {u: str(rows[u]["digest"]) for u in units}, 0)
     tell(f"{len(judged)} of {len(rows)} unit(s) of {', '.join(LANES)} moved since their last answer")
-    return [lane_line(rows[u], stamp) for u, stamp in judged]
+    lane = {u: ledger.split_id(u)[0] for u, _ in judged}
+    oldest = {name: min(known.get(u, Last()).at for u in lane if lane[u] == name) for name in lane.values()}
+    order = sorted(oldest, key=lambda name: (oldest[name], LANES.index(name)))
+    return [{**lane_line(rows[u], stamp), "rank": order.index(lane[u])} for u, stamp in judged]
 
 
 def lane_line(row: dict, stamp: str) -> dict:
@@ -1004,22 +1009,23 @@ def print_gates(root: Path, env: dict[str, str], lines: Callable[[], list[dict]]
 
 def plan_compiles(root: Path, tip: str, known: dict[str, Last], tell: Callable[[str], None] = lambda _: None,
                   whole: set[str] | None = None, now: float = 0.0) -> list[dict]:
-    """The units of a turn of the set of builds (`land_compiles.py`), as the lines of a bx plan: the widest, the barest, and those
+    """The units of a turn of the set of builds (`land_compiles.py`), as the lines of a bx plan: the widest, the barest, the engine's, and those
     that are red or got no answer, each where what it is built of moved since its last answer. What the landings changed was compiled before
-    they landed and is not asked for. Unless it is red, the widest is asked for no sooner than `WIDE_SECS` after that: called for by
+    they landed and is not asked for. Unless it is red, the widest, or one of the engine's, is asked for no sooner than `WIDE_SECS` after that: called for by
     what moved and not by the range, so that what a turn put off is asked for by a later one. `whole` is given every
     build the set can ask for."""
     with step("builds"):
         asked = land_compiles.asked_of(root, "", tip)
-    builds, wide = asked.every(), asked.wide.unit_id()
+    builds, seldom = asked.every(), [form.unit_id() for form in (asked.wide, *asked.engine)]
     if whole is not None:
         whole.update(builds)
-    judged = [unit for unit, _ in to_judge(known, {unit: unit for unit in builds}, [wide, asked.bare.unit_id()],
-                                           lambda units: {u: asked.stamps[builds[u].key] for u in units}, 0)]
-    last = known.get(wide, Last())
-    if wide in judged and last.at and not last.red and now - last.at < WIDE_SECS:
-        judged.remove(wide)
-        tell(f"{wide} was answered {_span(now - last.at)} ago and is asked for once {_span(WIDE_SECS)} are over")
+    judged = [unit for unit, _ in to_judge(known, {unit: unit for unit in builds}, [*seldom, asked.bare.unit_id()],
+                                           lambda units: {u: asked.stamp(builds[u]) for u in units}, 0)]
+    for unit in seldom:
+        last = known.get(unit, Last())
+        if unit in judged and last.at and not last.red and now - last.at < WIDE_SECS:
+            judged.remove(unit)
+            tell(f"{unit} was answered {_span(now - last.at)} ago and is asked for once {_span(WIDE_SECS)} are over")
     return [asked.line(builds[unit]) for unit in judged]
 
 
@@ -1890,7 +1896,22 @@ def selftest() -> int:
         answered_all = {u: line(u, **pass_at(9, f"d{u}")) for u in every_lane}
         expect("with nothing known the lanes' turn asks for every part", sorted(lanes_of("")[0]) == every_lane, lanes_of(""))
         expect("a line of it is the lane's unit with its digest, and says nothing of a cache", plan_lanes(tip, {}, lane_rows)[0]
-               == {"name": done, "argv": ["run", done], "stamp": f"d{done}", **({"exclusive": list(shares_of(done))} if shares_of(done) else {})}, plan_lanes(tip, {}, lane_rows)[0])
+               == {"name": done, "argv": ["run", done], "stamp": f"d{done}", "rank": 1, **({"exclusive": list(shares_of(done))} if shares_of(done) else {})}, plan_lanes(tip, {}, lane_rows)[0])
+        # Red if a lane that waited longest is given out after another, one never answered among them, or two parts of one lane apart.
+        def ranked(known_text: str) -> dict[str, int]:
+            return {u["name"]: u["rank"] for u in plan_lanes(tip, known_units(known_text), lane_rows)}
+
+        by_lane = {name: [u for u in every_lane if ledger.split_id(u)[0] == name] for name in LANES}
+        by_lane = {name: units for name, units in by_lane.items() if units}
+        in_table = list(by_lane)
+        ages = {u: len(by_lane) - at for at, name in enumerate(in_table) for u in by_lane[name]}
+        old_stamps = "\n".join(line(u, **pass_at(at, "old")) for u, at in ages.items())
+        expect("the lane whose answer is the oldest is given out first, and its parts together",
+               ranked(old_stamps) == {u: at - 1 for u, at in ages.items()}, ranked(old_stamps))
+        with_parts = next(name for name, units in by_lane.items() if len(units) > 1)
+        one_late = "\n".join(line(u, **pass_at(at, "old")) for u, at in ages.items() if u != by_lane[with_parts][-1])
+        expect("a lane with a part that never answered goes before every lane that did", {ranked(one_late)[u] for u in by_lane[with_parts]} == {0}, ranked(one_late))
+        expect("where all waited alike they go in the order of the table", ranked("") == {u: in_table.index(ledger.split_id(u)[0]) for u in every_lane}, ranked(""))
         # Red if the planner's one name for every lane reaches a turn's line, a lane that shares nothing waits for another, or
         # two that share a directory run at once.
         planned_row = {"id": "C0s", "unit": {"name": "C0s", "argv": ["x"], "exclusive": [runci_plan.EXCLUSIVE]}}
@@ -2053,7 +2074,9 @@ def selftest() -> int:
         lane_asks.clear()
         parted = f"{LANES[0]}:one"
         got_alone = sought_alone(print_lanes, parted, lane_rows, lambda _: ["one", "two"])
-        expect("one that names a lane's part derives it alone", got_alone == (EXIT_OK, [u for u in plan_lanes(tip, {}, lane_rows) if u["name"] == parted], "")
+        # A line asked for alone has no others to be given out before or after, so it says no rank.
+        in_turn_of_lanes = [{key: value for key, value in u.items() if key != "rank"} for u in plan_lanes(tip, {}, lane_rows) if u["name"] == parted]
+        expect("one that names a lane's part derives it alone", got_alone == (EXIT_OK, in_turn_of_lanes, "")
                and lane_asks[0] == [parted], (got_alone, lane_asks))
         # Red if a name the tree has no unit of empties the plan or ends it: bx takes no line as nothing to judge.
         for unit in ("C1bnl:gone", f"{WAITING_LANES[0]}:gone.z", f"{leg_forms.FORM_UNIT}:gone", MEMORY_UNIT, "gone"):
@@ -2376,15 +2399,17 @@ def selftest() -> int:
         base = fx.commit(start)
         tip = fx.commit({"engine/src/lib.rs": "//! one\n", "app/src/lib.rs": "//! two\n"})
         wide, library, bare = "compile:wz-capi-pico.host", f"compile:{land_compiles.LIBRARY}", "compile:wz-session-core.bare"
+        engine = ["compile:wz-capi-coop.tests", "compile:wz-capi-coop.one-thread"]
         lines = {line["name"]: line["stamp"] for line in plan_compiles(fx.root, tip, {})}
         # Red if what was compiled before the landing is compiled again after it.
-        expect("a turn asks for the widest build and the barest alone", list(lines) == [wide, bare], lines)
+        expect("a turn asks for the widest build, the engine's two and the barest alone", list(lines) == [wide, *engine, bare], lines)
         builds = land_compiles.asked_of(fx.root, "", tip)
-        stamp, wide_at = builds.stamps[builds.every()["compile:app"].key], Last(lines[wide], 5.0)
+        stamp = builds.stamp(builds.every()["compile:app"])
 
         def planned(at: str, known: dict[str, Last], now: float = 5.0 + WIDE_SECS) -> list[str]:
-            """What a turn asks for, the widest build and the barest answered of the files of `tip` unless `known` says else."""
-            return [unit["name"] for unit in plan_compiles(fx.root, at, {wide: wide_at, bare: Last(lines[bare], 5.0), **known}, now=now)]
+            """What a turn asks for, the builds no landing waits for answered of the files of `tip` unless `known` says else."""
+            answered = {unit: Last(lines[unit], 5.0) for unit in (wide, *engine, bare)}
+            return [unit["name"] for unit in plan_compiles(fx.root, at, {**answered, **known}, now=now)]
 
         expect("and not again for the same files", planned(tip, {}) == [])
         # Red if the widest is asked for at every landing.
@@ -2392,10 +2417,15 @@ def selftest() -> int:
         expect("it is asked for once what it is made of moved", planned(tip, stale) == [wide])
         expect("and not before its time is over since its last answer", planned(tip, stale, 4.0 + WIDE_SECS) == [])
         expect("a red one does not wait for that", planned(tip, {wide: Last("s", 5.0, red=True)}, 6.0) == [wide])
+        # Red if either build of the engine is asked for at every landing, by none, or only when the other is.
+        for unit in engine:
+            expect(f"{unit} is asked for once what it is made of moved", planned(tip, {unit: Last("s", 5.0)}) == [unit])
+            expect(f"{unit} not before its time is over since its last answer", planned(tip, {unit: Last("s", 5.0)}, 4.0 + WIDE_SECS) == [])
+            expect(f"{unit} red does not wait for that", planned(tip, {unit: Last("s", 5.0, red=True)}, 6.0) == [unit])
         # Red if the barest, which no landing waits for, is asked for by no turn or waits as the widest does.
         expect("the barest is asked for by the next turn once what it is made of moved", planned(tip, {bare: Last("s", 5.0)}, 6.0) == [bare])
         told: list[str] = []
-        plan_compiles(fx.root, tip, stale, told.append, now=65.0)
+        plan_compiles(fx.root, tip, {**{unit: Last(lines[unit], 5.0) for unit in engine}, **stale}, told.append, now=65.0)
         expect("and what it waits for is said", told == [f"{wide} was answered 1 min ago and is asked for once {_span(WIDE_SECS)} are over"], told)
         expect("a build that passed before is asked for by no turn, whatever moved", planned(tip, {library: Last("s", 4.0), "compile:app": Last("s", 4.0)}) == [])
         expect("one that was asked for and got no answer is", planned(tip, {library: Last("s", 4.0, asked="unanswered")}) == [library])
@@ -2410,7 +2440,7 @@ def selftest() -> int:
             code = print_compiles(fx.root, {BASE_ENV: base, TIP_ENV: tip, KNOWN_ENV: str(fx.root / "known"), FIELDS_ENV: GONE})
         printed = [json.loads(text) for text in out.getvalue().splitlines()]
         expect("the plan is printed as the other sets' are, with the unit whose package is gone", code == EXIT_OK
-               and [x.get("name", x.get(GONE)) for x in printed] == [wide, bare, ["compile:gone"]], (printed, err.getvalue()))
+               and [x.get("name", x.get(GONE)) for x in printed] == [wide, *engine, bare, ["compile:gone"]], (printed, err.getvalue()))
         with contextlib.redirect_stdout(io.StringIO()) as out:
             code = print_compiles(fx.root, {BASE_ENV: base, TIP_ENV: tip, KNOWN_ENV: str(fx.root / "known"), UNIT_ENV: "compile:tool"})
         expect("a question of one build gives that one", (code, [json.loads(x)["name"] for x in out.getvalue().splitlines()]) == (EXIT_OK, ["compile:tool"]))

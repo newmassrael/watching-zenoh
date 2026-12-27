@@ -337,7 +337,8 @@ struct Order {
     front: u32,
     held: u32,
     marks: Marks,
-    /// How many changes were taken out to be told: the number the next one taken is told by.
+    /// How many changes were taken out: the number the next one is told by. One no row tells counts
+    /// too, so a change's number is its place in the order they were held.
     taken: u64,
 }
 
@@ -414,6 +415,7 @@ impl Order {
         self.front = self.ahead(1);
         // Above zero, so it does not wrap.
         self.held = self.held.wrapping_sub(1);
+        self.taken = self.taken.wrapping_add(1);
         Some(seat)
     }
 
@@ -680,12 +682,19 @@ impl<K: LockFamily, L: FaceListeners> FacePlane<K, L> {
         let mut change = take();
         self.order.with(|order| match &mut change {
             Some((_, told)) => {
-                told.at = order.taken;
-                order.taken = order.taken.wrapping_add(1);
+                told.at = order.taken.wrapping_sub(1);
             }
             None => order.marks.set(Marks::OWED, false),
         });
         change
+    }
+
+    /// The number the next change held is told by, read under the owner's lock: every change held
+    /// by now, told or not, has one below it, so a watcher owed the changes from it on hears of
+    /// what changes after this call and of nothing before it.
+    pub fn next_held(&self) -> u64 {
+        self.order
+            .with(|order| order.taken.wrapping_add(u64::from(order.held)))
     }
 
     /// Whether a history is being read, which the hand-out waits for.
@@ -1489,7 +1498,9 @@ mod tests {
         plane.came(&mut places.lock().unwrap()[0].1, seat(0));
         assert!(plane.hand_out(take_from(&plane, &places)));
         assert_eq!(plane.begin_history(), 1, "after the one change taken");
+        assert_eq!(plane.next_held(), 1, "nothing is held untold");
         plane.came(&mut places.lock().unwrap()[1].1, seat(1));
+        assert_eq!(plane.next_held(), 2, "past the change held");
         assert!(
             !plane.hand_out(take_from(&plane, &places)),
             "nothing is handed out while a history is read"
@@ -1505,6 +1516,28 @@ mod tests {
         assert_eq!(told.load(Ordering::Relaxed), 2);
         assert_eq!(plane.begin_history(), 2);
         plane.end_history();
+    }
+
+    /// A change is told by its place in the order the changes were held, one before it that no row
+    /// tells counted: the number read before it was held ([`FacePlane::next_held`]) is its own.
+    /// Turned red by a count of the changes told alone, by which a watcher owed the changes from a
+    /// number on misses as many as were passed over.
+    #[test]
+    fn a_change_passed_over_counts_in_the_numbers_of_those_after_it() {
+        let plane = plane::<StdLocks>();
+        let mut places = [(1_u8, Untold::new()), (2_u8, Untold::new())];
+        plane.came(&mut places[0].1, seat(0));
+        places[0].1 = Untold::new();
+        let next = plane.next_held();
+        plane.came(&mut places[1].1, seat(1));
+        let (kind, told) = plane
+            .take_next(|| {
+                assert!(take_next(&plane, &mut places).is_none(), "passed over");
+                take_next(&plane, &mut places)
+                    .map(|(kind, zid)| (kind, NumberedRow::new(0, row(zid), LinkTexts::none())))
+            })
+            .expect("the change after it");
+        assert_eq!((kind, told.at), (FaceEventKind::Up, next));
     }
 
     /// A hand-out asked while one is under way (another thread's delivery, here a watcher's own

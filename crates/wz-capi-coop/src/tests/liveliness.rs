@@ -790,6 +790,57 @@ fn a_liveliness_subscriber_hears_the_routers_tokens_on_its_key() {
     });
 }
 
+/// A peer's token taken while no liveliness subscriber stands is bound with no walk of the one
+/// hand-out, and is there for all that reads it after: a subscriber with history is handed it as it
+/// declares, one with none hears it go, and neither hears a token retracted before they came. The
+/// CONTROL is the token declared while they stand, which each hears by a walk. Turned red by news
+/// written with none to hear it (`TokenNews::heard`), by a token dropped with its news, or by a
+/// session that says none hears while one stands (`SessionTables::hears_tokens`).
+#[test]
+fn a_token_no_subscriber_stands_to_hear_is_bound_with_no_walk() {
+    each_seed(|seed| {
+        use std::sync::atomic::Ordering;
+        use wz_session_core::driver_loop::RecordKind;
+
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let walks = || engine.takes.hand_outs.load(Ordering::SeqCst);
+        let taken =
+            || engine.takes.record_hands[RecordKind::Declare as usize].load(Ordering::SeqCst);
+        let (walks_before, taken_before) = (walks(), taken());
+        router.send(Command::DeclareToken(1, "demo/gone"));
+        router.send(Command::UndeclareToken(1));
+        router.send(Command::DeclareToken(2, "demo/stays"));
+        sim.reads_until(&engine, "the three records to be taken", || {
+            taken() - taken_before == 3
+        });
+        assert_eq!(walks(), walks_before, "none stands, and none is looked for");
+
+        let (_, live) = subscribe(&engine, "demo/**", false);
+        let (_, history) = subscribe(&engine, "demo/**", true);
+        assert_eq!(
+            *history.lock(),
+            [put("demo/stays")],
+            "the token bound unheard is the history's"
+        );
+        let walks_before = walks();
+        router.send(Command::UndeclareToken(2));
+        router.send(Command::DeclareToken(3, "demo/c"));
+        sim.reads_until(
+            &engine,
+            "both to hear the one go and the other come",
+            || live.lock().len() == 2 && history.lock().len() == 3,
+        );
+        assert_eq!(*live.lock(), [delete("demo/stays"), put("demo/c")]);
+        assert_eq!(
+            *history.lock(),
+            [put("demo/stays"), delete("demo/stays"), put("demo/c")]
+        );
+        assert_eq!(walks() - walks_before, 2, "CONTROL: a walk for each heard");
+    });
+}
+
 /// A session that names keys as declared opens under `liveliness-interest-keyexprs` = `omit`:
 /// leaving the key expressions out of its liveliness Interests asks the peer for its tokens alone,
 /// which the peer then names by their whole key, and the session reads a token named whole as it

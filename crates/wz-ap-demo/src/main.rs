@@ -109,6 +109,7 @@ mod coop_mesh;
 #[cfg(feature = "engine-coop")]
 mod coop_storage_host;
 mod flags;
+mod group_join;
 mod runner;
 mod sessions;
 mod sessions_access;

@@ -844,17 +844,18 @@ pub trait ObserverTables: LocalSubscribers + Sized {
 
     /// Whether a peer's declaration of `kind` on `key` can move what these tables read the peers'
     /// declarations for: a verdict or a listener of one of their write filters, whose key it
-    /// meets. Tables that keep no write filter read nothing of them here; ones that do not say
-    /// are read as watching every key. Where the peer declares it now, `opens` is what the filters
-    /// it opens keep that answer under ([`TakenAhead::written`]).
+    /// meets, and which. Tables that keep no write filter read nothing of them here; ones that do not
+    /// say are read as watching every key. `row` is what became of the declaration's row, and
+    /// `written` what the filters keep an answer they have of it under ([`TakenAhead::written`]).
     fn watches_declared(
         &self,
         kind: crate::declare::remote::DeclKind,
         key: &str,
-        opens: Option<core::num::NonZeroU64>,
-    ) -> bool {
-        let _ = (kind, key, opens);
-        true
+        row: crate::declare::remote::RowMove,
+        written: Option<core::num::NonZeroU64>,
+    ) -> crate::declare::remote::Meeting {
+        let _ = (kind, key, row, written);
+        crate::declare::remote::Meeting::SOME
     }
 
     /// How many times the filters [`Self::watches_declared`] reads moved: an answer of it stands
@@ -1230,9 +1231,27 @@ impl<F: RowCallbacks, P: Storage> ObserverTables for SessionTables<F, P> {
         &self,
         kind: crate::declare::remote::DeclKind,
         key: &str,
-        opens: Option<core::num::NonZeroU64>,
-    ) -> bool {
-        self.write_filters_meet(kind, key, opens) || self.held_back_reached(kind, key)
+        row: crate::declare::remote::RowMove,
+        written: Option<core::num::NonZeroU64>,
+    ) -> crate::declare::remote::Meeting {
+        use crate::declare::remote::{Meeting, RowMove};
+        let opens = match row {
+            RowMove::Declared => written,
+            RowMove::Gone => None,
+            RowMove::GoneAsRead(met) => {
+                self.write_filters_lost(key, met, written);
+                return met;
+            }
+            RowMove::Unread => {
+                self.write_filters_unread();
+                return Meeting::NONE;
+            }
+        };
+        let met = self.write_filters_meet(kind, key, opens);
+        if !met.met() && self.held_back_reached(kind, key) {
+            return Meeting::SOME;
+        }
+        met
     }
 
     fn filter_moves(&self) -> crate::declare::remote::FilterMoves {
@@ -2292,7 +2311,8 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         }
         // The two id spaces this session resolves through, as the subscriber side just refreshed
         // them: an `M=0` alias names an id WE declared and is answered out of the right table,
-        // which is lent for a declaration that names one alone.
+        // which is lent for a declaration that names one, and wherever a dictionary may lie
+        // beside it.
         #[cfg(any(
             feature = "declare-subscriber",
             feature = "declare-queryable",
@@ -2300,7 +2320,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         ))]
         let peer_table = peers.subscribers.mapping_spaces_over(
             &peers.keys,
-            if declare.names_own_space() {
+            if declare.reads_own_space() {
                 self.tables.own_space()
             } else {
                 None
@@ -2331,9 +2351,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             #[cfg(all(feature = "declare-queryable", not(feature = "declare-subscriber")))]
             let (kind, table) = (DeclKind::Queryable, &mut self.remote_queryables.0);
             let written = taken.ahead.written;
-            let meets = |key: &str, declared: bool| {
-                own_tables.watches_declared(kind, key, written.filter(|_| declared))
-            };
+            let meets = |key: &str, row| own_tables.watches_declared(kind, key, row, written);
             let mut frame = Default::default();
             table.dispatch_record_of_kind(
                 kind,
@@ -2382,7 +2400,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         replied: bool,
     ) -> crate::declare::remote::DeclareCame {
         let spaces = || {
-            let own = if declare.names_own_space() {
+            let own = if declare.reads_own_space() {
                 self.tables.own_space()
             } else {
                 None
@@ -5592,7 +5610,7 @@ mod placed_tests {
     #[test]
     fn a_placed_observer_dispatches_against_a_peer_of_the_static_policy() {
         let mut observer = observer_with(2);
-        let mut peers = PeerTables::<crate::bounded::Static>::new_static();
+        let mut peers = PeerTables::<crate::bounded::Static>::boxed_static();
         let mut requesters = Requesters::<BoxedReplySink, BoxedReplySink>::new();
         observer.dispatch_event(
             &mut (),
@@ -5687,7 +5705,7 @@ mod placed_tests {
                 .as_str()
                 .to_string()
         };
-        let (mut one, mut other) = (Peers::new_static(), Peers::new_static());
+        let (mut one, mut other) = (Peers::boxed_static(), Peers::boxed_static());
         assert_eq!(
             take(&mut one, alias(3, key(0, "one/longer/base"))),
             "",
