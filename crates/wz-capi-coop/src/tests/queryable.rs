@@ -23,7 +23,7 @@ use wz_session_core::reply_stage::ReplyParts;
 #[cfg(wz_owes_answers)]
 use super::entity_tables::lowered;
 use super::entity_tables::open_under;
-use super::sim::{each_seed, SetClock, Sim, SimEngine, STAND_IN_AT};
+use super::sim::{each_seed, SetClock, Sim, STAND_IN_AT};
 use super::{config_zid, CatchAll, Command, ROUTER_ZID};
 use crate::{CloseUnsettled, CoopConfig, CoopLinks, EngineHold, Session};
 
