@@ -845,11 +845,11 @@ fn publish_on(
 }
 
 /// [`publish_on`], its filter's row put as `ask` states it.
-fn publish_asking(
+fn publish_asking<'a>(
     engine: &SimEngine,
-    keyexpr: &str,
+    keyexpr: &'a str,
     held: Option<HeldDeclaration>,
-    mut ask: FilterAsk<'_>,
+    mut ask: FilterAsk<'a>,
 ) -> Result<(FilterId, Loan), DeclareRefusal> {
     let ask = RowAsk::WriteFilter(&mut ask);
     engine
