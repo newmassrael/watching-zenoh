@@ -1067,9 +1067,10 @@ fn a_query_taken_inside_its_callback_outlives_the_call() {
     answering.end();
 }
 
-/// A null owned query lends an empty cell, which names no query, and a copy or a take of it is
-/// `Z_OK` with the destination left null, as zenoh-pico copies an empty value. Turned red by a
-/// reader that reads the empty cell's null handle as a marshal, or a copy that refuses it.
+/// A null owned query lends an empty cell, which names no query: a copy of it is refused, as there
+/// is no query to hold once more, and a take of it is `Z_OK`, each with the destination left null.
+/// Turned red by a reader that reads the empty cell's null handle as a marshal, or a copy that
+/// answers as if a query were kept.
 #[test]
 fn a_null_query_lends_an_empty_one() {
     // SAFETY: owned queries of this frame, nulled before a door reads them.
@@ -1080,8 +1081,12 @@ fn a_null_query_lends_an_empty_one() {
         assert!(!loaned.is_null(), "a null query lends its cell");
         assert!(z_query_keyexpr(loaned).is_null());
         let mut copy: z_owned_query_t = core::mem::zeroed();
-        assert_eq!(z_query_clone(&mut copy, loaned), Z_OK);
+        assert_eq!(z_query_clone(&mut copy, loaned), crate::result::Z_EINVAL);
         assert!(!z_internal_query_check(&copy));
+        assert_eq!(
+            z_query_clone(&mut copy, core::ptr::null()),
+            crate::result::Z_ERR_NULL
+        );
         assert_eq!(
             z_query_take_from_loaned(&mut copy, z_query_loan_mut(&mut empty)),
             Z_OK

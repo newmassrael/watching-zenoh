@@ -2160,10 +2160,7 @@ mod tests {
         // SAFETY: the config is live and holds a `ConfigState`.
         let state = unsafe { &*(config.0.handle as *const ConfigState) };
         let mut stated = Stated::OPENING;
-        assert_eq!(
-            crate::session::resolve_open(state, stated.at()),
-            Ok(&crate::session::OPENING_POLICY)
-        );
+        assert_eq!(crate::session::resolve_limits(state, stated.at()), Ok(()));
         assert_eq!(stated, expected);
     }
 
@@ -2187,8 +2184,8 @@ mod tests {
             let state = unsafe { &*(config.0.handle as *const ConfigState) };
             let mut stated = Stated::OPENING;
             assert_eq!(
-                crate::session::resolve_open(state, stated.at()),
-                Ok(&crate::session::OPENING_POLICY),
+                crate::session::resolve_limits(state, stated.at()),
+                Ok(()),
                 "{text}"
             );
             assert_eq!(stated, Stated::OPENING, "{text}");
