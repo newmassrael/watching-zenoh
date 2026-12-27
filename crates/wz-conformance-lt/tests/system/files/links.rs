@@ -15,11 +15,11 @@ use std::time::Duration;
 use sce_rust_runtime::json::Value;
 use sce_rust_runtime::test::{Crossing, Message, SystemAdapter};
 use socket2::SockRef;
-use wz_conformance_lt::adapter::{AdapterControl, Asked, LinkEnd, LiveAdapter};
+use wz_conformance_lt::adapter::{AdapterControl, Asked, Environment, LinkEnd, LiveAdapter};
 use wz_conformance_lt::cancel::Cancel;
-use wz_conformance_lt::fault::{Fault, HostError, Opening, Unmade, Unsent};
+use wz_conformance_lt::fault::{Ended, Fault, HostError, Opening, Unmade, Unsent};
 use wz_conformance_lt::pixit::{ComponentEnd, TestLinkPixit};
-use wz_conformance_lt::stream_link::{Closed, Heard, LinkEvent};
+use wz_conformance_lt::stream_link::{Closed, Heard, LinkEvent, BESIDE_ITS_OCTETS};
 use wz_conformance_lt::tap::{Direction, Tap, TappedLink};
 use wz_host_test_support::refusing_port;
 use wz_host_test_support::stall::until;
@@ -199,6 +199,66 @@ fn a_held_link_fills_and_is_heard_whole_once_its_hold_ends() {
     for at in early..(written + left) / one.len() {
         assert_eq!(message(&heard), one, "message {at}");
     }
+}
+
+/// The implementation sends more than the run is handed of a link. It never finds the link full, and
+/// the fault is no fault until the run has taken what came before it, so a verdict reached on that
+/// stands however far ahead of the run the implementation is. Turned red by a link that stops
+/// reading at its bound, and by one that says at once that it is past it.
+#[test]
+fn a_link_past_its_most_is_read_on_and_is_a_fault_in_its_place() {
+    /// More than the hosts of both ends hold for a connection nobody reads.
+    const FLOOD: usize = 64 << 20;
+    let handed = [batch(&[1]), batch(&[2])];
+    let most = handed.concat().len() + 2 * BESIDE_ITS_OCTETS;
+    let (listener, address) = listening();
+    let mut adapter = LiveAdapter::new(Environment {
+        most,
+        ..environment(None)
+    });
+    let end = LinkEnd::Dial {
+        to: address,
+        from: None,
+    };
+    adapter
+        .link("link", end, "StreamBatch", None)
+        .expect("the link");
+    adapter.send("link", &octets("StreamBatch", &batch(&[0])), 0);
+    let (mut peer, _) = listener.accept().expect("the dial");
+    peer.write_all(&handed.concat()).expect("two batches");
+    peer.set_nonblocking(true).expect("a stream that is asked");
+    // As much as a look may write, since the wait sleeps between two looks.
+    let one = batch(&[7; 5000]).repeat(200);
+    let mut written = 0;
+    until("the lower tester's reading of the flood", || {
+        match peer.write(&one[written % one.len()..]) {
+            Ok(taken) => written += taken,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(error) => panic!("the write failed: {error}"),
+        }
+        written >= FLOOD
+    });
+
+    let faults = adapter.faults();
+    assert_eq!(*faults.lock().unwrap(), [], "nothing is taken yet");
+    let mut taken = Vec::new();
+    until("the fault", || {
+        taken.extend(adapter.take_inputs_due(1));
+        !faults.lock().unwrap().is_empty()
+    });
+    let taken: Vec<_> = taken
+        .into_iter()
+        .map(|(_, crossing)| match crossing {
+            Crossing::Octets { octets, .. } => octets,
+            other => panic!("{other:?} is no octets"),
+        })
+        .collect();
+    assert_eq!(taken, handed);
+    let over = Fault::Ended {
+        port: "link".to_string(),
+        how: Ended::Overrun { most },
+    };
+    assert_eq!(*faults.lock().unwrap(), [over]);
 }
 
 fn is_end(heard: Heard) -> bool {

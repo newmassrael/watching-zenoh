@@ -10,9 +10,10 @@
 //! ([`crate::agg::KeyexprSpaces::take_in`]) before it reads the rows that are left.
 //! Without it such a reader would go on under a name the id had before.
 //!
-//! The names are kept as the list alone says them. An alias of an id that only
-//! another link of the session declared names nothing here, and a reader handed it
-//! says so.
+//! The names are kept as the list alone says them. A key written after another id
+//! ([`TakenId::aliased`]) is what that id named here, and another link of the session
+//! may have had the last word on it: a reader takes such a name where the list is the
+//! only one of its session, and says of it elsewhere that it is not known.
 //!
 //! An id is 16 bits wide and a list keeps two words of one at most, or one for each
 //! stretch of rows held, so the ids alone end somewhere; what they name does not. A
@@ -26,7 +27,7 @@ use alloc::vec::Vec;
 
 use wz_session_core::passive::Direction;
 
-use crate::agg::{binding_of, IdName, SUPERSEDED_FLOOR};
+use crate::agg::{binding_of, written_after_an_id, IdName, IdWord, SUPERSEDED_FLOOR};
 use crate::messages::ReadAgainRefused;
 use wz_session_core::passive::PassiveFrame;
 
@@ -42,6 +43,27 @@ pub(crate) struct TakenId {
     pub(crate) id: u64,
     /// The key it names from there on, and `None` where it names none.
     pub(crate) name: Option<Arc<str>>,
+    /// The key was written after what another id named.
+    pub(crate) aliased: bool,
+    /// It names none because that id's name was let go of.
+    pub(crate) let_go: bool,
+}
+
+impl TakenId {
+    /// What the id names from there on, where the list is the only one of its session
+    /// (`alone`) or is not.
+    pub(crate) fn word(&self, alone: bool) -> IdWord {
+        match &self.name {
+            _ if self.let_go || (self.aliased && !alone) => IdWord::LetGo,
+            Some(name) => IdWord::Key(name.clone()),
+            None => IdWord::NoKey,
+        }
+    }
+
+    /// Whether something is known to have been declared there, and not withdrawn.
+    fn stands(&self) -> bool {
+        self.name.is_some() || self.aliased
+    }
 }
 
 /// The declarations of the rows one list holds no more, in the list's order.
@@ -75,33 +97,47 @@ impl TakenIds {
         packet: impl FnOnce() -> Option<usize>,
         read: Result<&PassiveFrame, &ReadAgainRefused>,
     ) {
-        let declared: Vec<(Direction, u64, Option<Arc<str>>)> = match read {
+        // The packet is told once there is a declaration to keep.
+        let made = |direction, id| TakenId {
+            produced,
+            packet: 0,
+            direction,
+            id,
+            name: None,
+            aliased: false,
+            let_go: false,
+        };
+        let mut declared: Vec<TakenId> = match read {
             // A row that could not be read again may have declared any id anew.
             Err(_) => self
                 .last_of_each()
-                .filter(|last| last.name.is_some())
-                .map(|last| (last.direction, last.id, None))
+                .filter(|last| last.stands())
+                .map(|last| made(last.direction, last.id))
                 .collect(),
             Ok(frame) => {
-                let mut declared: Vec<(Direction, u64, Option<Arc<str>>)> = Vec::new();
+                let mut declared: Vec<TakenId> = Vec::new();
                 for (_, declare) in crate::agg::declares_in(frame) {
                     let by = frame.direction;
-                    let made = binding_of(by, declare, |space, id| {
-                        let same = |d: Direction, i: u64| d == space && i == id;
-                        let here = declared.iter().rev().find(|(d, i, _)| same(*d, *i));
-                        let name = here.map(|(_, _, name)| name).or_else(|| {
-                            let mut log = self.log.iter().rev();
-                            log.find(|made| same(made.direction, made.id))
-                                .map(|made| &made.name)
-                        });
-                        match name {
-                            Some(Some(name)) => IdName::Key(name),
-                            Some(None) => IdName::NoKey,
+                    let bound = binding_of(by, declare, |space, id| {
+                        let mut before = self.log.iter().chain(&declared).rev();
+                        match before.find(|made| made.direction == space && made.id == id) {
+                            Some(made) if made.let_go => IdName::LetGo,
+                            Some(made) => made.name.as_deref().map_or(IdName::NoKey, IdName::Key),
                             None if self.let_go.is_some() => IdName::LetGo,
                             None => IdName::NoKey,
                         }
                     });
-                    declared.extend(made.map(|(id, name)| (by, id, name.map(Arc::from))));
+                    let bound = bound.map(|(id, word)| {
+                        let mut made = made(by, id);
+                        made.aliased = written_after_an_id(declare);
+                        match word {
+                            IdWord::Key(name) => made.name = Some(name),
+                            IdWord::NoKey => {}
+                            IdWord::LetGo => made.let_go = true,
+                        }
+                        made
+                    });
+                    declared.extend(bound);
                 }
                 declared
             }
@@ -117,21 +153,17 @@ impl TakenIds {
             let_go.produced = let_go.produced.max(produced + 1);
             return;
         }
-        let names = declared.iter().filter_map(|(_, _, name)| name.as_ref());
+        let names = declared.iter().filter_map(|made| made.name.as_ref());
         self.names += names.map(name_bytes).sum::<usize>();
+        for made in &mut declared {
+            made.packet = packet;
+        }
         if self.log.capacity() - self.log.len() < declared.len() {
             // Room for twice as many would be bytes held for nothing.
             let more = declared.len().max(self.log.len() / 8);
             self.log.reserve_exact(more);
         }
-        self.log
-            .extend(declared.into_iter().map(|(direction, id, name)| TakenId {
-                produced,
-                packet,
-                direction,
-                id,
-                name,
-            }));
+        self.log.append(&mut declared);
     }
 
     /// The last declaration of each id.
@@ -143,13 +175,14 @@ impl TakenIds {
         last.into_values()
     }
 
-    /// Whether `id` of `direction` names a key after every row that is gone.
+    /// Whether `id` of `direction` names a key after every row that is gone, known or
+    /// not.
     pub(crate) fn names(&self, direction: Direction, id: u64) -> bool {
         self.log
             .iter()
             .rev()
             .find(|made| made.direction == direction && made.id == id)
-            .is_some_and(|made| made.name.is_some())
+            .is_some_and(TakenId::stands)
     }
 
     /// The declarations of the rows from `produced` on, in the list's order.
@@ -199,8 +232,9 @@ impl TakenIds {
             });
             if !read {
                 made.name = None;
+                (made.aliased, made.let_go) = (false, false);
             }
-            let named = made.name.is_some();
+            let named = made.stands();
             let keep = match kept.get(&key(made)) {
                 Some(before) => named || *before,
                 // A reader may know a name the id had before all of these.
@@ -282,6 +316,8 @@ mod tests {
                     direction: Direction::A,
                     id: *id,
                     name: name.map(Arc::from),
+                    aliased: false,
+                    let_go: false,
                 })
                 .collect(),
             ..TakenIds::default()
@@ -334,6 +370,7 @@ mod tests {
         let whole = |taken| GoneIds {
             owners,
             list: 0,
+            alone: false,
             taken,
             mark: None,
         };
@@ -365,12 +402,14 @@ mod tests {
                 GoneIds {
                     owners,
                     list: 0,
+                    alone: false,
                     taken: &here,
                     mark: Some(&reached),
                 },
                 GoneIds {
                     owners,
                     list: 1,
+                    alone: false,
                     taken: &other,
                     mark: Some(&all),
                 },
@@ -390,6 +429,7 @@ mod tests {
         GoneIds {
             owners,
             list,
+            alone: false,
             taken,
             mark: None,
         }
