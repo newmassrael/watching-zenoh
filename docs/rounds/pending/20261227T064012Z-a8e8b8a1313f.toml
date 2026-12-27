@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A change of one script module broke another that stands on it, and nothing said so before it landed: the door of a landing ran the selftests of the modules an item changes and of the few that declare what they read, and the broken one was neither.
+
+The door asks the modules that import a changed one by name too, one step up, where a name they say of it moved: its top-level statement says another thing than main's, or uses one that does, to the end. What cannot be told by names is asked: an importer that hands the module on, a module that is new or gone, a changed statement that gives no name a value.
+
+It asks those whose selftest is a leg of the static gates' lane, which build nothing, and leaves out the thirteen that take a hosted runner 20 s and more; a line names them. A red main already has is told as main's and refuses nothing, as before.
+'''
+changes = '''
+- scripts/lib/changed_gate_selftests.py: the importers a moved name of a changed module reaches are selected, with the lane they are read from and the ones left out for their length
+- scripts/lib/sibling_call_gate.py: its account of what runs before a landing
+'''
+verification = '''
+- Selftests of changed_gate_selftests and sibling_call_gate: exit 0. New: importers are asked one step up, by the names that moved, and not where they declare their reads, are no leg of that lane or take too long; getattr, a module passed on, a star, its file, a text that does not parse, a new or deleted module and a statement with no name are each asked; the change that broke dll_lanes asks for it on this tree
+- The landing preflight's --tip: exit 0. The fourteen static gates and the four gates of wz-verify a lane runs by hand: exit 0
+- Counted over the 345 items of three days that changed a module, by the seconds each selftest took a hosted runner and eight at once: one more selftest and 1.3 s for half, 13 and 8.1 s for nine in ten, 34 and 11.4 s at the widest; asked by the import alone the widest was 191
+- Choosing them, one process on a workstation under load: 0.9 s for half, 14.3 s at the widest
+'''
+carry = '''
+- None.
+'''
