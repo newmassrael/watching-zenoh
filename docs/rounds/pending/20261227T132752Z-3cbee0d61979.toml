@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The Rust copy of the lane planner is deleted, and the Python planner is the one planner. The copy was measured slower than the planner it copied and gave other answers, and nothing asked it for a plan. With it go the pinned Python interpreter it was compared under, that interpreter's tool declaration, and the readings of the gates' corpus only it used. The gate over the armed oracles reads the units' table of the tree it judges, not a copy compiled into it. The reader of the formal judge's list of units is held to the pinned schema again: the packages and the kind of unit that only a seams manifest's list holds are known by name and refused in a models list, and the selftest that says so is now a leg of Layer C0 and is asked for by a landing that moves the SCE pin.
+'''
+changes = '''
+- tools/wz-verify/wz-plan: deleted; its table of units is now scripts/lib/lane_units.toml, read by lane_units.py, dll_lanes.py, changed_gate_selftests.py and the gate armed_oracle_census.
+- tools/wz-verify/wz-verify: armed_oracle_census reads the table of the tree it judges and refuses a tree without it; python_selftest_determinism loses the arms --units and --python and keeps --table and --member.
+- tools/wz-verify/wz-corpus: the readings only the copy used are gone.
+- scripts/lib/python_tool.py, scripts/python-tool.json, scripts/requirements-python-tool.txt and the python3 tool of bx.toml: deleted.
+- scripts/lib/lane_digest.py: the arm --digests, which the copy was compared through, is gone.
+- scripts/lib/formal_units.py, scripts/run-ci.sh: the list's seams-only field and kind are known by name; the selftest is a leg and declares that it reads the SCE pin.
+- docs/rounds/pending/upstream-digest-cited-whole.inventory.toml: one entry cites upstream's digest.rs by its whole path and the text of the line.
+- scripts/lib/round_descriptor.py: the line of a refusal is counted in the text that was judged, not read again from a checkout that may have left the commit.
+'''
+verification = '''
+- selftests of the modules changed: dll_lanes, runci_plan, doc_part_sources, changed_gate_selftests, gate_turn, prose_dep_graph_gate, lane_digest (666 cases): pass, before the last merges of main; formal_units and round_descriptor (75 cases): pass.
+- on the merged tip: the 14 static gates of scripts/lib: pass. cargo clippy -p wz-verify --all-targets, -D warnings: pass. land_preflight.py --tip: no gate refuses it; it did not ask gates 0b2, 1g, 1i, 1n, 1o and change, for want of a binary of the merge's tools/wz-verify.
+- before the last merge of main: the four gates of tools/wz-verify a lane runs itself: pass. Before the one before it: cargo clippy -p wz-corpus --all-targets, -D warnings: pass; cargo test -p wz-verify python_selftest_determinism: 19 ran, 0 failed, 1 ignored; armed_oracle: 8 ran, 0 failed, 1 ignored.
+- not run: the whole test suite of tools/wz-verify, the legs of run-ci.sh, and the citation gate on the new prose of the inventory's edit.
+'''
+carry = '''
+- None.
+'''
