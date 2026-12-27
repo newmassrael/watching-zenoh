@@ -2558,7 +2558,7 @@ pub(crate) mod block_tests {
             );
             let mut empty_string = z_owned_string_t::null_value();
             z_string_empty(&mut empty_string);
-            assert_eq!(*(*z_string_loan(&empty_string))._start, 0);
+            assert_eq!(z_string_len(z_string_loan(&empty_string)), 0);
 
             let mut null_view = z_loaned_string_t {
                 _start: core::ptr::null(),

@@ -843,9 +843,9 @@ fn a_table_of_one_piece_lets_its_piece_go_once() {
 
 /// A copy of a range holds the same bytes whether the payload is one piece or a chain the range
 /// crosses: from the range's start, as many as there are, none past the end or for no length,
-/// and a string's NUL after them, which its length leaves out. Turned red by a copy of one
-/// piece that starts at the piece and not at the range, or that takes the piece's length for
-/// the range's (`copy_range`).
+/// and where there are any a string's NUL after them, which its length leaves out. Turned red by
+/// a copy of one piece that starts at the piece and not at the range, or that takes the piece's
+/// length for the range's (`copy_range`).
 #[test]
 fn a_range_of_one_piece_and_of_a_chain_is_copied_alike() {
     let one = ByteBuf::copy_of(b"abcdef").expect("room");
@@ -868,9 +868,9 @@ fn a_range_of_one_piece_and_of_a_chain_is_copied_alike() {
             let made = buf.copy_range(at, len, terminated).expect("room");
             let of = (at, len, buf.pieces(), terminated);
             assert_eq!(made.as_slice(), want, "{of:?}");
-            if terminated {
-                // SAFETY: the copy laid a terminator after its bytes, in its own room or the
-                // library's static, and `made` lives past the read.
+            if terminated && !want.is_empty() {
+                // SAFETY: the copy laid a terminator after its bytes, in its own room, and `made`
+                // lives past the read.
                 let nul = unsafe { *made.start.as_ptr().add(want.len()) };
                 assert_eq!(nul, 0, "{of:?}");
             }
