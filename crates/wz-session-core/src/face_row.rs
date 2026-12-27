@@ -30,7 +30,7 @@ use crate::peer_tables::PeerTables;
 pub struct FaceRow<P: Storage = crate::bounded::Profile, R = ()> {
     /// What the face's peer wrote and is owed.
     pub peer: PeerTables<P>,
-    /// How the face reads its peer's Responses: its key gate and shared memory.
+    /// How the face reads its peer's Responses: the receive side of shared memory.
     pub replies: R,
     /// The face's link was lost and the tokens its peer declared are still to be retracted to the
     /// liveliness subscribers: they stay in `peer` until each `Delete` is taken, or until the

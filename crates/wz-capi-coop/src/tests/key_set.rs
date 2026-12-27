@@ -25,7 +25,8 @@ use crate::{OpenKeyIds, OpenUntil, Prepared, Session};
 // second, and no entity on the first, a key of the set all the same.
 const TEXT: &str = "lab/ks/outlab/ks/pub";
 const ENDS: [u16; 2] = [10, 20];
-const ENTITIES: [EntityRow; 1] = [EntityRow::new(EntityKind::Publisher, KeyId::new(1))];
+const ENTITIES: [EntityRow; 1] =
+    [EntityRow::new(EntityKind::Publisher, KeyId::new(1)).on_link_set(3)];
 // A key's cells are publisher, subscriber, queryable, querier, token; the publisher selects
 // key 1 alone.
 const OFFSETS: [u16; 11] = [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1];
@@ -167,6 +168,67 @@ fn a_closed_session_with_no_catalogue_admits_nothing_and_an_open_one_everything(
     assert_eq!(asked(&open, "lab/ks/out", EntityKind::Subscriber), Ok(()));
     #[cfg(feature = "query")]
     assert_eq!(asked(&open, "lab/ks/pub", EntityKind::Querier), Ok(()));
+}
+
+/// The number an entity's row names its set of links by is read off the one catalogue the session
+/// holds, whatever its `key-set` policy resolved to: the row's of exactly that kind and key, none
+/// for a kind or a key no row is of, for a session that holds no catalogue and for one that is
+/// closed. Turned red by a number read off a row of another kind or key, or by one read only
+/// where the gate is closed (`Session::named_link_set`).
+#[test]
+fn an_entitys_link_set_is_read_off_the_catalogue_the_session_holds() {
+    let sim = Sim::new(3);
+    for key_set in [KeySet::Closed, KeySet::Open] {
+        let engine = opened(&sim, key_set, Some(CATALOGUE));
+        let of = |kind, key| engine.named_link_set(kind, key);
+        assert_eq!(of(EntityKind::Publisher, "lab/ks/pub"), Some(3));
+        assert_eq!(of(EntityKind::Subscriber, "lab/ks/pub"), None);
+        assert_eq!(of(EntityKind::Publisher, "lab/ks/out"), None);
+        assert_eq!(of(EntityKind::Publisher, "lab/ks/other"), None);
+        Session::close(&engine);
+        assert_eq!(
+            engine.named_link_set(EntityKind::Publisher, "lab/ks/pub"),
+            None
+        );
+    }
+    let none = opened(&sim, KeySet::Closed, None);
+    assert_eq!(
+        none.named_link_set(EntityKind::Publisher, "lab/ks/pub"),
+        None
+    );
+}
+
+/// A session whose engine is still to be made answers the same number of the same rows, so an
+/// entity declared as the session is opened takes the set one declared after takes. Turned red by a
+/// prepared session's number read off a row of another kind or key, or off a catalogue only a made
+/// engine holds (`Session::named_link_set_prepared`).
+#[test]
+fn a_prepared_session_reads_an_entitys_link_set_as_the_made_one_does() {
+    let sim = Sim::new(4);
+    let asked = [
+        (EntityKind::Publisher, "lab/ks/pub"),
+        (EntityKind::Subscriber, "lab/ks/pub"),
+        (EntityKind::Publisher, "lab/ks/out"),
+    ];
+    for (held, named) in [
+        (Some(CATALOGUE), [Some(3), None, None]),
+        (None, [None, None, None]),
+    ] {
+        let session = prepared(&sim, KeySet::Closed, held);
+        // SAFETY: the holder is read through by nothing until the engine is made.
+        let engine = unsafe { session.first_holder() };
+        // SAFETY: the holder of a session prepared and not made, which nothing else reaches.
+        let before = asked
+            .map(|(kind, key)| unsafe { SimEngine::named_link_set_prepared(&engine, kind, key) });
+        // SAFETY: what this session answered, handed once.
+        unsafe { session.build_held(&engine) };
+        assert_eq!(before, named, "as the session was opened");
+        assert_eq!(
+            asked.map(|(kind, key)| engine.named_link_set(kind, key)),
+            named,
+            "CONTROL: of the made session"
+        );
+    }
 }
 
 /// A session asks its gate of what is declared into it while it is prepared, and once its engine is
