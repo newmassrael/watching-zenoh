@@ -287,7 +287,6 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `capi_unknown_value_policy` |  |  |  |  |  |  | not |
 | `capture_anonymise` |  |  |  | JSON |  |  | not |
 | `cdylib_soname_gate` |  |  | yes | JSON |  | cargo, ELF tools | not |
-| `census_arm_gate_lint` |  |  |  |  |  | .rs text | wired |
 | `census_shard_plan` |  |  |  |  |  |  | wired |
 | `changed_crate_packages` |  | yes |  |  | yes | .rs text, git | not |
 | `changed_gate_selftests` |  |  |  |  |  | .rs text, git | not |

@@ -3810,15 +3810,17 @@ fn lent_place(in_container: Option<usize>, packet: &[u8], payload: &[u8]) -> Opt
 /// reads alone and that carries no network message: what no census plane reads
 /// by the session that owns its list.
 fn carries_no_network_message(kind: u8) -> bool {
-    use wz_session_core::inbound::InboundFrame;
-    [
-        InboundFrame::KIND_INIT,
-        InboundFrame::KIND_OPEN,
-        InboundFrame::KIND_CLOSE,
-        InboundFrame::KIND_KEEPALIVE,
-        InboundFrame::KIND_JOIN,
-    ]
-    .contains(&kind)
+    use wz_session_core::inbound::FrameKind;
+    matches!(
+        FrameKind::of_code(kind),
+        Some(
+            FrameKind::Init
+                | FrameKind::Open
+                | FrameKind::Close
+                | FrameKind::KeepAlive
+                | FrameKind::Join
+        )
+    )
 }
 
 /// The capture a flow is lent, as a reader of its kept places takes it: every
