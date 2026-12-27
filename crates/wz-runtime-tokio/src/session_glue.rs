@@ -7196,6 +7196,12 @@ mod link_congestion_tests {
             "no shape before the session is established"
         );
         engine.process_event(E::OpenAckReceived);
+        // A write waits to begin a frame no longer than the session's lease leaves.
+        let default = wz_session_core::link::TxPipeline::DEFAULT;
+        assert!(
+            actions.lease_left_us() < default.begin_wait_us,
+            "CONTROL: the lease leaves less than the configured wait"
+        );
         assert_eq!(
             *link.shapes.lock().expect("shapes"),
             [wz_session_core::link::TxQueueShape {
@@ -7205,7 +7211,8 @@ mod link_congestion_tests {
                 queue_unit_bytes: 1_024,
                 pipeline: wz_session_core::link::TxPipeline {
                     close_wait_us: actions.keepalive_interval_ms() * 1_000,
-                    ..wz_session_core::link::TxPipeline::DEFAULT
+                    begin_wait_us: actions.lease_left_us(),
+                    ..default
                 },
             }]
         );
