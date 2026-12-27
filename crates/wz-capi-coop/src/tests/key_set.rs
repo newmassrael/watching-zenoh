@@ -43,6 +43,16 @@ fn opened(
     key_set: KeySet,
     held: Option<KeyCatalogue<'static>>,
 ) -> EngineHold<SimEngine> {
+    opened_after(sim, key_set, held, |_| ())
+}
+
+/// [`opened`], with `before` handed the session's first holder before its engine is made.
+fn opened_after(
+    sim: &Sim,
+    key_set: KeySet,
+    held: Option<KeyCatalogue<'static>>,
+    before: impl FnOnce(&EngineHold<SimEngine>),
+) -> EngineHold<SimEngine> {
     use crate::open_source::OpenSource;
     let config = sim.config();
     let mut policy: SessionPolicy = crate::engine::resolve_policy(&config);
@@ -69,7 +79,13 @@ fn opened(
             if let Some(catalogue) = held {
                 prepared.hold_key_set(catalogue);
             }
-            prepared.build().engine
+            // SAFETY: the holder is read through by `before` alone, as a prepared session's is, until
+            // the engine is made.
+            let engine = unsafe { prepared.first_holder() };
+            before(&engine);
+            // SAFETY: what this session answered, handed once, by the one thread that has it.
+            unsafe { prepared.build_held(&engine) };
+            engine
         })
         .and_then(|engine| Session::open_assembled_until(engine, OpenUntil::DialBegun))
         .expect("the session opens")
@@ -174,6 +190,38 @@ fn an_entitys_link_set_is_read_off_the_catalogue_the_session_holds() {
         none.named_link_set(EntityKind::Publisher, "lab/ks/pub"),
         None
     );
+}
+
+/// A session whose engine is still to be made answers the same number of the same rows, so an
+/// entity declared as the session is opened takes the set one declared after takes. Turned red by a
+/// prepared session's number read off a row of another kind or key, or off a catalogue only a made
+/// engine holds (`Session::named_link_set_prepared`).
+#[test]
+fn a_prepared_session_reads_an_entitys_link_set_as_the_made_one_does() {
+    let sim = Sim::new(4);
+    let asked = [
+        (EntityKind::Publisher, "lab/ks/pub"),
+        (EntityKind::Subscriber, "lab/ks/pub"),
+        (EntityKind::Publisher, "lab/ks/out"),
+    ];
+    for (held, named) in [
+        (Some(CATALOGUE), [Some(3), None, None]),
+        (None, [None, None, None]),
+    ] {
+        let mut before = [Some(u8::MAX); 3];
+        let engine = opened_after(&sim, KeySet::Closed, held, |prepared| {
+            // SAFETY: the holder of a session prepared and not made, which nothing else reaches.
+            before = asked.map(|(kind, key)| unsafe {
+                SimEngine::named_link_set_prepared(prepared, kind, key)
+            });
+        });
+        assert_eq!(before, named, "as the session was opened");
+        assert_eq!(
+            asked.map(|(kind, key)| engine.named_link_set(kind, key)),
+            named,
+            "CONTROL: of the made session"
+        );
+    }
 }
 
 /// A refusal crosses the port as one byte in a build with the closed key set as in one without it
