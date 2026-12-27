@@ -20,6 +20,7 @@ use sce_rust_runtime::test::Trace;
 use wz_codegen_build::data_dir;
 use wz_conformance_run::{
     cases, prepare, run, At, Cancel, Clock, Outcome, Over, Pics, Pixit, Record, Verdict,
+    MOST_LOG_OCTETS,
 };
 use wz_conformance_suite::expected;
 use wz_conformance_suite::upper::{pics_of, UpperTesterFile};
@@ -122,6 +123,10 @@ fn record_of(tester: &str, case: &str) -> String {
     of.expect("a record of the case").text
 }
 
+/// How many times over a log holds what any run here writes: another implementation, or a run on a
+/// slower host, sends more than these did.
+const TIMES_OVER: usize = 8;
+
 #[test]
 fn each_record_replays_to_the_verdict_of_its_run() {
     for kept in records() {
@@ -131,8 +136,11 @@ fn each_record_replays_to_the_verdict_of_its_run() {
         let mut log = Vec::new();
         match replayed(tester, case, &record, &mut log) {
             Outcome::Judged { verdict, .. } => {
+                let octets: usize = log.iter().map(String::len).sum();
                 let (verdict, log) = (verdict.name(), log.join("\n"));
                 assert_eq!(verdict, kept.expected, "{case} on {tester}:\n{log}");
+                let holds = octets * TIMES_OVER <= MOST_LOG_OCTETS;
+                assert!(holds, "{case} on {tester} wrote {octets} octets");
             }
             other => panic!("{case} on {tester} has no verdict: {other:?}"),
         }

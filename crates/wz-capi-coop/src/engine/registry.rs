@@ -4306,7 +4306,8 @@ mod tests {
     ) -> Result<Held, LendRefused> {
         let limits = SessionLimits::defaults();
         let block = RegionMemory::zeroed();
-        let mut arena = SessionArena::of_bytes(1 << 20, AnyMemory::of(&AllocatorMemory))
+        let room = (1 << 20) + limits.key_arena_bytes();
+        let mut arena = SessionArena::of_bytes(room, AnyMemory::of(&AllocatorMemory))
             .expect("the host has the memory");
         let peers = test_peers(faces, pools);
         // SAFETY: the block is a zeroed region this test alone reaches, which stands until after

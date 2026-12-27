@@ -78,11 +78,13 @@ Every figure here is a committed reading or a reading a gate prints; an estimate
   no-heap one. The Rust API preset may allocate: its API types are `Vec` and `String`.
   On a host the reservation is the system's fresh pages (`wz_capi_coop::arena::HostPages`): the
   open takes the whole arena's address space and every bound in one mapping (on Windows its
-  commit charge too), and a page becomes resident only when the session first writes it. Nothing
+  commit charge too, but for the bytes of its keys past the first 11,984, which are charged as a key
+  first lies there), and a page becomes resident only when the session first writes it. Nothing
   is allocated after the open; the resident set grows, up to the reservation, as the session uses
   its rows. On Linux, which overcommits by default, a first write may find no free memory where
   the reservation did not refuse; Windows charges the commit at the open, so there the open is the
-  whole guarantee (`docs/design/coop-zenoh-c-open-memory.md`, section 5).
+  whole guarantee, but for a key past those bytes, whose page the system may refuse and which is
+  then refused as a full arena refuses one (`docs/design/coop-zenoh-c-open-memory.md`, section 5).
 - **E4. The host libraries are the MCU build plus an OS layer.** The Linux and the Windows host
   libraries become the same `no_std` build as the MCU images over an OS layer (`wz-runtime-posix`
   already covers Linux and Winsock), so `std` leaves the C libraries. pico's platform exports

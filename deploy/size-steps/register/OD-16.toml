@@ -1,11 +1,18 @@
 title = "the pools' layout is read where it lies"
 design = "docs/size/steps/reloc-free.md"
 section = "7.3.11"
-status = "not-started"
+status = "branch"
+branch = "pool-table-by-plan-1227"
+change = "Iba3aa6252323e24f40aee66b10fe155a034a0f31"
 families = ["open-close"]
 cases = ["*"]
 owner = "one-owner"
-# About 24 code lines and 18 data lines of a process's first prepare, estimated.
+# About 24 code lines and 23 data lines of a process's first prepare, estimated.
 estimate = [-300, 0]
-deletes = ["Reserved::lay's copy of the build's plan", "the C locale made by an open that reads no number"]
+deletes = [
+  "Reserved::lay's copy of the build's plan, and the zeros it wrote over a zero block",
+  "Pools::unlaid and the table laid over memory of any bytes",
+  "ChunkTable's doors by a chunk's number, which the tests alone asked: take_in, give, id_of, place",
+  "the look-up of a size's class: class_for and class_for_aligned",
+]
 after = ["OD-14"]
