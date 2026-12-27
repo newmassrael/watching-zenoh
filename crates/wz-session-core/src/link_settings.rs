@@ -1287,7 +1287,18 @@ impl LinkStatements {
     /// The stack the link to `locator` rides, as [`Self::of`] says it: its endpoint's, or the path's
     /// where the endpoint leaves it to the path. Read alone, as an open asks it of every link before
     /// it reads anything else a statement holds.
+    #[inline(always)]
     pub fn carrier_of(&self, locator: &str) -> LinkCarrier {
+        if self.is_empty() {
+            return LinkCarrier::Config;
+        }
+        self.carrier_among(locator)
+    }
+
+    /// [`Self::carrier_of`] of a session that makes a statement.
+    // Out of line: a session that makes none, which most are, runs none of the search.
+    #[inline(never)]
+    fn carrier_among(&self, locator: &str) -> LinkCarrier {
         let endpoint = self.links.iter().find(|(stated, _)| stated == locator);
         match endpoint.map(|(_, settings)| settings.carrier()) {
             None | Some(LinkCarrier::Config) => self

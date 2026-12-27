@@ -241,7 +241,7 @@ struct PendingGet<C: ReplySink> {
 /// The storage policy `P` is the build's [`Profile`] unless a caller names another;
 /// the pending table and the finalized markers are [`BoundedVec`]s of that policy.
 pub struct LivelinessGetRegistry<C: ReplySink, P: Storage = Profile> {
-    pending: BoundedVec<PendingGet<C>, { caps::MAX_PENDING_LIVELINESS_GETS }, P>,
+    pending: BoundedVec<PendingGet<C>, { caps::MAX_PENDING_QUERIES }, P>,
     /// The earliest deadline of a pending get ([`Self::due_ms`]), `u64::MAX` with none: lowered as
     /// a get with a deadline is registered, and worked out again only when the get that leaves
     /// the table held it, so a holder reads it without a walk of the gets.
@@ -264,13 +264,13 @@ pub struct LivelinessGetRegistry<C: ReplySink, P: Storage = Profile> {
     /// one staged batch is bounded by the pending table and the shared
     /// capacity cannot overflow (a dropped marker would be a PERMANENT
     /// replay-leak: this drain is the entry's only prune).
-    finalized: BoundedVec<u64, { caps::MAX_PENDING_LIVELINESS_GETS }, P>,
-    /// The most gets the registry holds pending (`MAX_PENDING_LIVELINESS_GETS`): what the
+    finalized: BoundedVec<u64, { caps::MAX_PENDING_QUERIES }, P>,
+    /// The most gets the registry holds pending (`MAX_PENDING_QUERIES`): what the
     /// creator of the registry resolved ([`Self::limit_to`]), the build's value until it does. A
     /// growable table refuses nothing by its storage, so this is what bounds it; where the build
     /// fixes the bound to the storage's capacity it is held in no byte and the storage refuses
     /// alone.
-    quota: crate::limits::MaxPendingLivelinessGetsHeld,
+    quota: crate::limits::MaxPendingQueriesHeld,
     /// How many token replies were NOT delivered because their keyexpr is longer
     /// than the bounded buffer the slot profile's receive path resolves into
     /// ([`Self::oversize`]). Stays zero on every build that reads the owned
@@ -306,31 +306,30 @@ pub const LIVELINESS_GET_LINES: usize = 2;
 
 impl<C: ReplySink, P: crate::bounded::LaidOut> LivelinessGetRegistry<C, P> {
     /// The description of a registry at `at`: the lines of its pending gets' rows and of their
-    /// markers', each lent a face's `MAX_PENDING_LIVELINESS_GETS`.
+    /// markers', each lent a face's `MAX_PENDING_QUERIES`.
     pub const fn places(at: usize) -> crate::bounded::RegionLines<LIVELINESS_GET_LINES> {
         crate::bounded::RegionLines::EMPTY
             .seq(
-                crate::bounded::SeqPlace::of_room::<
-                    PendingGet<C>,
-                    { caps::MAX_PENDING_LIVELINESS_GETS },
-                >(at.wrapping_add(core::mem::offset_of!(Self, pending)))
-                .counted(crate::bounded::RowCount::LivelinessGets),
+                crate::bounded::SeqPlace::of_room::<PendingGet<C>, { caps::MAX_PENDING_QUERIES }>(
+                    at.wrapping_add(core::mem::offset_of!(Self, pending)),
+                )
+                .counted(crate::bounded::RowCount::Queries),
             )
             .seq(
-                crate::bounded::SeqPlace::of_room::<u64, { caps::MAX_PENDING_LIVELINESS_GETS }>(
+                crate::bounded::SeqPlace::of_room::<u64, { caps::MAX_PENDING_QUERIES }>(
                     at.wrapping_add(core::mem::offset_of!(Self, finalized)),
                 )
-                .counted(crate::bounded::RowCount::LivelinessGets),
+                .counted(crate::bounded::RowCount::Queries),
             )
     }
 }
 
 impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
-    /// Hold the registry to the `MAX_PENDING_LIVELINESS_GETS` its creator resolved: a
+    /// Hold the registry to the `MAX_PENDING_QUERIES` its creator resolved: a
     /// registration that would leave more gets pending than `quota` admits is refused
     /// ([`RegisterError::TableFull`]), and the gets already pending are kept, as a lowered soft
     /// limit keeps what it holds.
-    pub fn limit_to(&mut self, quota: crate::limits::MaxPendingLivelinessGetsHeld) {
+    pub fn limit_to(&mut self, quota: crate::limits::MaxPendingQueriesHeld) {
         self.quota = quota;
     }
 
@@ -351,9 +350,7 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
     /// by value, leaving the staging empty and keeping its storage: a table lent its rows at open
     /// has no others to be given, so the ids are copied out into a working buffer of the policy's
     /// scratch and the staging is cleared in place.
-    pub fn take_finalized(
-        &mut self,
-    ) -> BoundedVec<u64, { caps::MAX_PENDING_LIVELINESS_GETS }, P::Scratch> {
+    pub fn take_finalized(&mut self) -> BoundedVec<u64, { caps::MAX_PENDING_QUERIES }, P::Scratch> {
         let mut taken = BoundedVec::default();
         for &interest_id in self.finalized.iter() {
             // The staging and the buffer share one ceiling, so every id fits.
@@ -377,7 +374,7 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
     /// (no-op). `deadline_ms` is the absolute monotonic-ms timeout
     /// snapshot (`None` = never expires). Returns `Ok(true)` on a fresh
     /// registration, `Err(TableFull)` when the pending table is at
-    /// [`caps::MAX_PENDING_LIVELINESS_GETS`] (fail-fast on the fixed
+    /// [`caps::MAX_PENDING_QUERIES`] (fail-fast on the fixed
     /// backing) or at the quota the creator stated ([`Self::limit_to`],
     /// on every backing).
     ///
@@ -581,7 +578,7 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
     ///
     /// Entries with `deadline_ms == None` are skipped, exactly as the sweep
     /// skips them: they impose no wake. `O(n)` over a table bounded by
-    /// [`caps::MAX_PENDING_LIVELINESS_GETS`], read once per wake-arm.
+    /// [`caps::MAX_PENDING_QUERIES`], read once per wake-arm.
     pub fn next_deadline_ms(&self) -> Option<u64> {
         self.pending
             .iter()
@@ -1445,7 +1442,7 @@ mod tests {
         let mut reg = LivelinessGetRegistry::new();
         let r: Captured = Arc::new(Mutex::new(Vec::new()));
         let f: Arc<Mutex<Vec<crate::wire_id::RequestId>>> = Arc::new(Mutex::new(Vec::new()));
-        for id in 0..caps::MAX_PENDING_LIVELINESS_GETS as u64 {
+        for id in 0..caps::MAX_PENDING_QUERIES as u64 {
             assert_eq!(
                 reg.register(id, None, make_get(r.clone(), f.clone())),
                 Ok(true)

@@ -130,6 +130,17 @@ when = "The LT sends an InitSyn that leaves S clear."
 then = "The InitAck states no more than 32 bits for either resolution, or leaves S clear."
 
 [[purpose]]
+id = "TP-INIT-10"
+asks = [
+    { of = "B-INIT-6", words = ["A node ... (A = 1).", "It may answer with a Close instead."] },
+]
+configuration = "CF-UC-LT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation listens on the locator the LT dials."
+when = "The LT sends an InitSyn of the version 0x09."
+then = "The first message the LT reads is an InitAck, or a Close."
+
+[[purpose]]
 id = "TP-OPEN-1"
 asks = [
     { of = "B-OPEN-4", words = ["The cookie ... byte for byte."] },

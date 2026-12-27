@@ -131,6 +131,13 @@ fn main() {
     if facts_door && std::env::var_os("CARGO_FEATURE_QUERY").is_some() {
         println!("cargo:rustc-cfg=wz_limits_told");
     }
+    // Whether the threads inside a body `zext_interface_run_in_callback` runs are noted for the
+    // engine's waits (`src/ext_interface.rs`, `runs_body_here`): the door is built with those
+    // capabilities, and a session of one thread waits for no callback.
+    println!("cargo:rustc-check-cfg=cfg(wz_bodies_noted)");
+    if facts_door && std::env::var_os("CARGO_FEATURE_MULTI_THREAD").is_some() {
+        println!("cargo:rustc-cfg=wz_bodies_noted");
+    }
     // Whether an open takes its session's block before it reads its config (`src/session.rs`,
     // `ahead_of`): where the build's memory is the host's pages, as the engine's own build asks
     // (`wz-capi-coop`'s `wz_open_ahead`).

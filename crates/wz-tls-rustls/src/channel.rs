@@ -332,7 +332,7 @@ impl Session {
 
     /// Move the outbound ciphertext onto the stream below through `io`, as far as it takes it
     /// now: `true` once none is left.
-    fn flush(&mut self, io: &dyn Transport) -> Result<bool, RustlsError> {
+    fn flush<T: Transport>(&mut self, io: &T) -> Result<bool, RustlsError> {
         while !self.out.is_empty() {
             match io.send(self.out.held()) {
                 Io::Done(n) => self.out.take(n)?,
@@ -345,7 +345,7 @@ impl Session {
 
     /// Read what the stream below holds through `io` into the inbound ciphertext's room, as far as
     /// there is room: whether anything came (bytes, or the end of the stream, seen once).
-    fn fill(&mut self, io: &dyn Transport) -> Result<bool, RustlsError> {
+    fn fill<T: Transport>(&mut self, io: &T) -> Result<bool, RustlsError> {
         if self.ended || self.filled == self.incoming.len() {
             return Ok(false);
         }
@@ -362,7 +362,7 @@ impl Session {
 
     /// One turn of the handshake, the ciphertext moved through `io` both ways between the
     /// session's steps. A turn that waits for the peer has sent what it owes first.
-    fn handshake(&mut self, io: &dyn Transport) -> Result<Step<()>, RustlsError> {
+    fn handshake<T: Transport>(&mut self, io: &T) -> Result<Step<()>, RustlsError> {
         loop {
             if !self.flush(io)? {
                 return Ok(Step::Wait(Want::Write));
@@ -392,7 +392,7 @@ impl Session {
 
     /// Seal `bytes` record by record, each once the outbound ciphertext has reached the stream
     /// below through `io`: how many of them are taken.
-    fn write(&mut self, io: &dyn Transport, bytes: &[u8]) -> Result<usize, RustlsError> {
+    fn write<T: Transport>(&mut self, io: &T, bytes: &[u8]) -> Result<usize, RustlsError> {
         let mut taken = 0;
         loop {
             if !self.flush(io)? || !self.seal(bytes, &mut taken)? {
@@ -403,7 +403,7 @@ impl Session {
 
     /// Open what the inbound ciphertext holds; when that is no whole record the stream below is
     /// read into it through `io` and the session asked again.
-    fn read(&mut self, io: &dyn Transport, into: &mut [u8]) -> Result<Step<usize>, RustlsError> {
+    fn read<T: Transport>(&mut self, io: &T, into: &mut [u8]) -> Result<Step<usize>, RustlsError> {
         loop {
             if let Step::Done(n) = self.open(into)? {
                 return Ok(Step::Done(n));
@@ -540,15 +540,15 @@ pub struct RustlsChannel {
 impl SealedChannel for RustlsChannel {
     type Error = RustlsError;
 
-    fn handshake(&self, io: &dyn Transport) -> Result<Step<()>, RustlsError> {
+    fn handshake<T: Transport>(&self, io: &T) -> Result<Step<()>, RustlsError> {
         self.state.lock().handshake(io)
     }
 
-    fn write(&self, io: &dyn Transport, bytes: &[u8]) -> Result<usize, RustlsError> {
+    fn write<T: Transport>(&self, io: &T, bytes: &[u8]) -> Result<usize, RustlsError> {
         self.state.lock().write(io, bytes)
     }
 
-    fn read(&self, io: &dyn Transport, buf: &mut [u8]) -> Result<Step<usize>, RustlsError> {
+    fn read<T: Transport>(&self, io: &T, buf: &mut [u8]) -> Result<Step<usize>, RustlsError> {
         self.state.lock().read(io, buf)
     }
 
@@ -559,7 +559,7 @@ impl SealedChannel for RustlsChannel {
         state.fresh || !state.plain.is_empty()
     }
 
-    fn close_notify(&self, io: &dyn Transport) {
+    fn close_notify<T: Transport>(&self, io: &T) {
         let mut state = self.state.lock();
         state.close();
         let _ = state.flush(io);
