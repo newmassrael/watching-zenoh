@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A test of the lower tester waited without end: a_control_port_holds_the_reading_of_its_link took a held link's inputs at the instant 0 after a send at 0. Since an answer is dated after what it answers, nothing is an input of the instant of the last send, so the take never had one.
+The adapter is right and the test was of the rule before it. It takes at the instant after the send.
+'''
+changes = '''
+- Changed: a_control_port_holds_the_reading_of_its_link takes the inputs of the instant 1 and not of 0.
+'''
+verification = '''
+- wz-conformance-lt's tests of the host, 24 passed; before it that one test waited 1680 seconds and was stopped. Clippy found nothing.
+- The eighteen static gates and the preflight of the tip: no finding.
+'''
+carry = '''
+- None.
+'''
