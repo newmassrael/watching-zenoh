@@ -101,7 +101,7 @@ executor's own version is not in it: that is the revision of this repository it 
 | `Outcome` | what it says |
 |---|---|
 | `Judged { verdict, ended_at, error, record }` | the test case reached its verdict |
-| `TestSystem { at, why, record }` | the test system failed, and nothing is said of the implementation: `at` is the upper tester, a link, the tap, the suite or the record |
+| `TestSystem { at, why, record }` | the test system failed, and nothing is said of the implementation: `at` is the upper tester, a link, the tap, the log, the suite or the record |
 | `Cancelled { record }` | the test system cancelled the run |
 
 | verdict (`Verdict::name`) | what it says |
@@ -148,6 +148,11 @@ may cancel the run. The line of a message the test case sends is handed once the
 which is when its `octets` are known. The log of a run that is stopped, because it was cancelled or its test
 system failed, ends there. What failed may be known only once the test case has ended, as of a record
 that is not the run's, so a verdict in the log is the run's only where the outcome is `Judged`.
+
+The lines of one run hold at most `MOST_LOG_OCTETS` together, the first aside. A run that was to
+write more, as over an implementation that sends without end, is stopped there and ends with
+`At::Log`. The bound is of what the run writes, so how fast the function takes its lines changes no
+outcome.
 
 The **record** is what crossed the lower tester's ports, one line of canonical JSON of the schema
 `sce-test-trace.v1` (`Record::text`, `Record::parse`):

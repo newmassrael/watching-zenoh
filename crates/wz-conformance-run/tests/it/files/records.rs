@@ -19,7 +19,8 @@ use std::time::Duration;
 use sce_rust_runtime::test::Trace;
 use wz_codegen_build::data_dir;
 use wz_conformance_run::{
-    cases, prepare, run, At, Cancel, Clock, Outcome, Over, Pics, Pixit, Record, Verdict,
+    cases, prepare, run, At, Cancel, Clock, LogRecord, Outcome, Over, Pics, Pixit, Record, Verdict,
+    MOST_LOG_OCTETS,
 };
 use wz_conformance_suite::expected;
 use wz_conformance_suite::upper::{pics_of, UpperTesterFile};
@@ -104,16 +105,19 @@ fn answers(tester: &str) -> Pics {
 }
 
 fn replayed(tester: &str, case: &str, record: &Record) -> Outcome {
+    replayed_telling(tester, case, record, &mut |_| {})
+}
+
+fn replayed_telling(
+    tester: &str,
+    case: &str,
+    record: &Record,
+    log: &mut dyn FnMut(LogRecord<'_>),
+) -> Outcome {
     let prepared = prepare(case, &answers(tester), &environment())
         .unwrap_or_else(|why| panic!("{case} on {tester} is not run: {why}"));
     let over = Over::Recorded(record);
-    run(
-        &prepared,
-        over,
-        Arc::new(Still),
-        &mut |_| {},
-        &Cancel::default(),
-    )
+    run(&prepared, over, Arc::new(Still), log, &Cancel::default())
 }
 
 fn record_of(tester: &str, case: &str) -> String {
@@ -122,15 +126,23 @@ fn record_of(tester: &str, case: &str) -> String {
     of.expect("a record of the case").text
 }
 
+/// How many times over a log holds what any run here writes: another implementation, or a run on a
+/// slower host, sends more than these did.
+const TIMES_OVER: usize = 8;
+
 #[test]
 fn each_record_replays_to_the_verdict_of_its_run() {
     for kept in records() {
         let (tester, case) = (&kept.tester, &kept.case);
         let record = Record::parse(&kept.text);
         let record = record.unwrap_or_else(|why| panic!("{tester} {case}: {why}"));
-        match replayed(tester, case, &record) {
+        let mut octets = 0;
+        let mut log = |line: LogRecord<'_>| octets += line.json.len();
+        match replayed_telling(tester, case, &record, &mut log) {
             Outcome::Judged { verdict, .. } => {
                 assert_eq!(verdict.name(), kept.expected, "{case} on {tester}");
+                let holds = octets * TIMES_OVER <= MOST_LOG_OCTETS;
+                assert!(holds, "{case} on {tester} wrote {octets} octets");
             }
             other => panic!("{case} on {tester} has no verdict: {other:?}"),
         }
