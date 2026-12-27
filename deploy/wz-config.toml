@@ -1361,7 +1361,7 @@ os_needs = []
 # one. A build without it has zenoh-pico's side alone, so each is a constant of the build and no
 # rule of zenoh's is linked. The pico ABI has it off: no session of zenoh-pico's follows one, so
 # a build that names nothing is zenoh-pico's, and a package profile that turns it on states the
-# values its sessions run (a link held for the lease its peer advertised, `link-lease`). Two
+# values its sessions run (the sequence number an Open starts at, `open-initial-sn`). Two
 # policies of it leave out the other side: `request-target`, whose first value every original's
 # sessions run, and `fragment-first-after-gap`, whose first value is zenoh's, zenoh-pico's being
 # judged a defect, so a build without the capability has no code of the defect.
@@ -1370,7 +1370,7 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico", "c"]
 default_off_abis = ["pico"]
 implies = []
-help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, reply-err-qos, unwritable-reply, initial-push-remote, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone, but fragment-first-after-gap, which holds zenoh's. It carries besides the omission of a get's target (request-target), which no session needs: without it a Request carries its target."
+help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, droppable, fragment-first-after-gap, reply-err-qos, unwritable-reply, initial-push-remote, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone, but fragment-first-after-gap, which holds zenoh's. It carries besides the omission of a get's target (request-target), which no session needs: without it a Request carries its target."
 
 # A clock the application registers (the observation plane's time, a clock with a quality): a
 # hardware clock or a time
@@ -4076,11 +4076,11 @@ abis = ["core", "pico"]
 implies = []
 help = "The region extensions of the unicast establishment (wz-own): the peer's region name on its Init and the bound it announces for this node on its Open, each read and a malformed one refusing the handshake, and the bound this node announces for the peer decided before its Open, as zenoh's establishment does. Off, neither is read, each skipped as an extension the build does not know, as zenoh-pico's decoder skips it, so a malformed one refuses nothing, and no bound is announced."
 
-# The Close of a session's close kept by a link whose stream took part of a frame, and written
-# behind the frame once the stream takes the rest, in a build whose links hold one record. That a
-# close is told at all is the policy of the same name, which every build has the code of. Off in a
-# build that names nothing, as in the zenoh-pico preset: such a stream ends with no Close, and its
-# peer, which holds a frame cut in two, reads the link's end. Not a door.
+# The Close of a session's close kept by a link whose send ring is full of frames its stream has
+# yet to take, as a ring of one record is of the first, and written behind them once the stream
+# takes them. That a close is told at all is the policy of the same name, which every build has the
+# code of. Off in a build that names nothing, as in the zenoh-pico preset: such a stream ends with
+# no Close, and its peer reads the link's end. Not a door.
 [[capability]]
 id = "close-tells-peers"
 kconfig = "WZ_CAP_CLOSE_TELLS_PEERS"
@@ -4089,7 +4089,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "The Close a session's close tells the peer of a link with, kept where the link's stream took part of a frame and the link holds one record, and written behind that frame (wz-own in the pico preset). Off, a link in that state ends with no Close; every other link is told the close either way, unless the session's policy of the same name is off."
+help = "The Close a session's close tells the peer of a link with, kept where the link's send ring is full of frames its stream has yet to take, and written behind them (wz-own in the pico preset). Off, a link in that state ends with no Close; every other link is told the close either way, unless the session's policy of the same name is off."
 
 # Every link a session meets a peer on, its first transport too, told the DeclareFinal of the
 # initial interest once the session's declarations were told it, as zenoh's peer tells every new
@@ -4814,7 +4814,7 @@ kconfig = "WZ_LIMIT_KEY_ARENA_BYTES"
 kind = "parameter"
 range = [1, 4294967291]
 on_heap = "quota"
-default = 11984
+default = 4194304
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -4830,8 +4830,11 @@ peer declares to it. A key takes 8 bytes and its length, rounded up to 4, and
 rows that name the same key share its block. It is a budget of key text, not a
 block for each row: a declaration of the session whose key finds no room is
 refused with an out-of-memory error, as one that finds its table full is; one a
-peer sends is dropped and counted. A key given back is taken again. It must be
-at least 1.
+peer sends is dropped and counted. A key given back is taken again. An open
+reserves the arena's addresses and writes none of it: a page is taken as keys
+first reach it. On Windows, which charges memory as it is committed, the bytes
+past the first 11,984 are committed only then, and a key whose page the system
+refuses is refused as one that finds no room. It must be at least 1.
 '''
 
 [limit.pico]
@@ -4840,7 +4843,11 @@ reason = "zenoh-pico keeps the text of each key expression on its heap, bounded 
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds it: a zenoh session keeps each key it holds in an allocation of its own length. The arena is a budget of key text, as zenoh-pico's heap is. The default holds, with keys of the 20 bytes the keys of zenoh-pico's c11 examples average (`vendor/zenoh-pico/examples/unix/c11/z_pub.c` @ `demo/example/zenoh-pico-pub`) in blocks of 28 bytes, one key for each of the 332 entities a session holds at the build's defaults (100 subscribers, 100 queryables, 100 publishers, 16 queriers, 8 tokens and 8 liveliness subscribers, whose declarations, write filters, Interests and matching listeners name the same key and share its block), the 16 of one face's pending gets and the 80 rows of what one face's peer declares and asks, 428 keys and 11,984 bytes. Every keyed row holding a key of MAX_KEYEXPR_BYTES (256) apart would take 908 blocks of 264 bytes, 239,712 bytes (the one table set's 548, the engine record's 264, then 16 and 80). A declaration past the budget is refused with an out-of-memory error (crates/wz-capi-pico/src/keyexpr.rs, KeyNotHeld::NoRoom)."
+reason = "No key of upstream's configuration bounds it: a zenoh session keeps each key it holds in an allocation of its own length. The arena is a budget of key text, as zenoh-pico's heap is. The default holds a key of about 40 bytes for each of the 65,535 ids a peer may name a key expression by on the wire, in blocks of 64 bytes on a 64-bit host, and an open writes none of it."
+
+[limit.no_os]
+value = 11984
+reason = "A microcontroller's image reserves the arena's memory whether a key goes there or not. The value holds, with keys of the 20 bytes the keys of zenoh-pico's c11 examples average (`vendor/zenoh-pico/examples/unix/c11/z_pub.c` @ `demo/example/zenoh-pico-pub`) in blocks of 28 bytes, one key for each of the 332 entities a session holds at the build's defaults (100 subscribers, 100 queryables, 100 publishers, 16 queriers, 8 tokens and 8 liveliness subscribers, whose declarations, write filters, Interests and matching listeners name the same key and share its block), the 16 of one face's pending gets and the 80 rows of what one face's peer declares and asks, 428 keys and 11,984 bytes. Every keyed row holding a key of MAX_KEYEXPR_BYTES (256) apart would take 908 blocks of 264 bytes, 239,712 bytes (the one table set's 548, the engine record's 264, then 16 and 80). A declaration past the budget is refused with an out-of-memory error (crates/wz-capi-pico/src/keyexpr.rs, KeyNotHeld::NoRoom)."
 
 [[limit]]
 id = "OPEN_COMMITTED_ROWS"
@@ -4864,7 +4871,9 @@ system out of memory. The rest of a table, up to its own limit, is committed a
 chunk at a time as rows past these are first used, and one whose chunk the
 system refuses is refused with an out-of-memory error. The default guarantees
 every row. A page a guaranteed row shares with the rows after it is committed
-with it.
+with it. Whatever the count, the bytes of KEY_ARENA_BYTES past its first 11,984
+are committed as keys first reach them, a key whose page the system refuses
+being refused as one that finds no room.
 '''
 
 [limit.pico]
@@ -7657,7 +7666,7 @@ kind = "bound"
 open_count = true
 driven = "remote"
 on_heap = "advisory"
-default = 16016
+default = 17040
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -7670,11 +7679,11 @@ all the peers of a session may hold open to it at a time, each peer also
 held to MAX_REMOTE_DECLS. One more is refused and counted as one past a
 peer's own bound is, and the application is not told of it. The
 cooperative engine keeps them in one pool its faces share: 16 rows of
-each kind for every face, and more that any face takes for what its peer
-declares past them. The pool holds four times MAX_REMOTE_DECLS rows of the
-three kinds in all, or this many where that is less, or the kept rows where
-those are more, and one face alone what its bound admits of one kind. The
-default is 16 for each face of the default MAX_FACES and the dial's.
+each kind for every face, which no other face takes, and four times
+MAX_REMOTE_DECLS rows past them for whichever face's peer declares more,
+first come first served, or this many less the kept rows where that is
+fewer. The default is 16 for each face of the default MAX_FACES and the
+dial's, and those four times 256.
 '''
 
 [limit.pico]
@@ -10246,46 +10255,6 @@ zenoh-c = "zid-hash"
 zenoh = "zid-hash"
 
 [[policy]]
-id = "link-lease"
-kind = "choice"
-kconfig = "WZ_POLICY_LINK_LEASE"
-choices = ["dialler-adopts", "peers"]
-default = "dialler-adopts"
-capability = "zenoh-session-rules"
-upstream = "Ends a unicast link that has been quiet for the lease its peer advertised in its Open, longer or shorter than its own (`io/zenoh-transport/src/unicast/establishment/open.rs` @ `other_lease: open_ack.lease,`, `io/zenoh-transport/src/unicast/establishment/accept.rs` @ `other_lease: open_syn.lease,`), and a group member that has been quiet for the lease its Join advertised (`io/zenoh-transport/src/multicast/transport.rs` @ `tokio::time::interval_at(tokio::time::Instant::now() + join.lease, join.lease);`)."
-scope = "session"
-binding = "open"
-mutability = "fixed"
-# `wire` is visible: when a quiet peer's link or membership is ended is what that peer sees of it.
-wire = "visible"
-on_node = "session"
-since = 2
-help = '''
-The lease a quiet peer is let go for. `peers`, as zenoh does, holds each
-unicast link for the lease its peer advertised in its Open and each group member
-for the lease its Join advertised, whether longer or shorter than the node's
-own. `dialler-adopts`, as zenoh-pico does, holds a link the node dialled for
-the smaller of its own lease and the one the OpenAck advertised, a link it
-accepted for its own lease whatever the OpenSyn advertised, and a group member
-for at most the node's own lease. The keepalives of a session that paces them
-by the lease it adopted (zenoh-pico's) are paced by the same lease.
-A build without the zenoh-session-rules capability has only dialler-adopts.
-'''
-
-[policy.original_default]
-# zenoh-pico adopts the smaller lease where it opens a link
-# (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-# `param->_lease = (oam._body._open._lease < Z_TRANSPORT_LEASE) ? oam._body._open._lease : Z_TRANSPORT_LEASE;`),
-# keeps its own where it only listens (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-# `param->_lease = Z_TRANSPORT_LEASE;`), adds an accepted peer without the lease its accept
-# computed, and judges a group's members at the least of its own lease and theirs
-# (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
-# `return _z_fut_fn_result_wake_up_after(min_lease);`).
-zenoh-pico = "dialler-adopts"
-zenoh-c = "peers"
-zenoh = "peers"
-
-[[policy]]
 id = "droppable"
 kind = "choice"
 kconfig = "WZ_POLICY_DROPPABLE"
@@ -12504,6 +12473,16 @@ kconfig = "WZ_POLICY_STALE_SN_CHAIN"
 reason = "a Frame or a Fragment whose number is behind its channel's is dropped alone, in every build"
 
 [[retired_policy]]
+id = "link-lease"
+kconfig = "WZ_POLICY_LINK_LEASE"
+reason = "a link and a group member are held for the lease their peer said, in every build"
+
+[[retired_policy]]
+id = "lease-expiry"
+kconfig = "WZ_POLICY_LEASE_EXPIRY"
+reason = "a quiet peer is let go a lease after it was last heard, in every build"
+
+[[retired_policy]]
 id = "consolidation-numbering"
 kconfig = "WZ_POLICY_CONSOLIDATION_NUMBERING"
 reason = "a get's consolidation is written as the protocol numbers it in every build"
@@ -12880,7 +12859,11 @@ queryable, a token and a liveliness subscriber, whose own declaration names the
 key, and keeps a publisher's and a querier's key, and one the program only
 declared, in the session until a peer declares a subscriber or a queryable whose
 key meets it or a key beneath it: every link is told the key then, once, and
-each later link as it comes up. Until then a put, a delete, a get and the
+each later link as it comes up. Where `write-filter-scope` is `link`, so that a
+publisher's puts go to the links whose peer declared a match alone, the key is
+told on those links alone, and on each other link as its peer declares one; a
+put sent to every link names the key whole while one of them was not told it.
+Until then a put, a delete, a get and the
 Interest a publisher or a querier asks send the key whole, so it suits a session
 most of whose publishers no peer listens to. A peer's declaration is known only
 where the peer is asked for it, so a key put on with no publisher declared may
@@ -13254,45 +13237,6 @@ What the program declared meanwhile goes out in each link's first replay.
 zenoh-pico = "at-open"
 
 [[policy]]
-id = "lease-expiry"
-kind = "choice"
-kconfig = "WZ_POLICY_LEASE_EXPIRY"
-choices = ["after-last-receipt", "once-a-lease"]
-default = "once-a-lease"
-upstream = "Ends a link whose peer has sent nothing for the lease since the last batch it read: a link's reader restarts a tracker on each batch, and the tracker, woken at its last restart plus the lease, finds no restart since and expires the link (`io/zenoh-transport/src/unicast/universal/link.rs` @ `bail!(\"{link}: expired after {} milliseconds\", lease_tracker.timeout().as_millis());`)."
-scope = "link"
-binding = "build"
-mutability = "fixed"
-# `wire` is visible: when a quiet peer's link is ended is what that peer sees of it.
-wire = "visible"
-on_node = "session"
-since = 2
-help = '''
-When a link whose peer has gone quiet is let go for its lease.
-`after-last-receipt` is zenoh's: a message received stamps its time, the lease
-counts from the later of the establishment and the last message, and ends once
-it has passed. `once-a-lease` is zenoh-pico's: the lease is judged a lease after
-the judgment before, the establishment standing for the first one before, and a
-judgment keeps a peer heard since the one before and lets go of one that was not.
-A message received stamps its time under either value. So a peer is let go after
-between one and two leases of quiet. Either way the lease is the one the two ends
-adopted. A group member is let go a lease after it was last heard under either
-value, its lease bounded as `link-lease` says, so no member outlives its own.
-The library is built with one value, which no session or document chooses.
-'''
-
-[policy.original_default]
-# zenoh-pico's lease task wakes once a lease, drops each peer it heard nothing from since its last
-# wake and marks the others unheard (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
-# `return !peer->common._received;` and its filter's call, `_zp_unicast_peer_is_expired, NULL);`, made once a lease),
-# and a message read marks its peer heard (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
-# `peer->common._received = true;`). Its group's lease task does the same to each member
-# (`vendor/zenoh-pico/src/transport/multicast/lease.c` @ `return !peer->common._received;`).
-zenoh-pico = "once-a-lease"
-zenoh-c = "after-last-receipt"
-zenoh = "after-last-receipt"
-
-[[policy]]
 id = "endpoint-pair-rule"
 kind = "choice"
 kconfig = "WZ_POLICY_ENDPOINT_PAIR_RULE"
@@ -13552,7 +13496,6 @@ key-set = "open"
 sn-resolution = "bits-32"
 join-sn-resolution = "own"
 open-initial-sn = "zero"
-link-lease = "dialler-adopts"
 droppable = "congestion-control"
 supervision-after-expiry = "latch"
 e2e-supervision-notify = "status-only"
@@ -13677,7 +13620,6 @@ key-set = "open"
 sn-resolution = "bits-32"
 join-sn-resolution = "own"
 open-initial-sn = "zero"
-link-lease = "dialler-adopts"
 droppable = "congestion-control"
 supervision-after-expiry = "latch"
 e2e-supervision-notify = "status-only"

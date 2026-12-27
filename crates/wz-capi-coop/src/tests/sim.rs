@@ -1789,6 +1789,20 @@ pub(crate) fn sleeps_in_the_world(us: u64) -> bool {
     spends
 }
 
+/// A send's sleep of `us` on what no wait of the stack names (`LinkRooms::sleep_until_rung`), on this
+/// thread's world: a wait on no entry, which turns the world as any wait does, and spends its bound
+/// of the clock, as no other thread of the world is there to ring it. `false`, nothing done, on a
+/// thread of no world, whose sleep is the lock's own.
+#[cfg(wz_behind_waiters)]
+pub(crate) fn passes_in_the_world(us: u64) -> bool {
+    let live = WORLD.with(|world| world.live.get());
+    if live && !sleeps_in_the_world(us) {
+        SimWaits::default().wait(&[], us);
+        WORLD.with(World::net).spend_us(us);
+    }
+    live
+}
+
 /// Turn this thread's world once, as `Sim::turn` does, where no borrow of the simulation reaches:
 /// inside what a test set beside a wait (`Sim::beside_withheld_room`), which outlives the test's.
 pub(super) fn turn_beside() {
@@ -3299,6 +3313,160 @@ impl Drop for SimStream {
     }
 }
 
+/// A stream sealed over one of the world's, as a `tls/` link's is: each read takes all the
+/// connection holds, keeps it as the bytes its channel opened, and gives the link one record of them
+/// at most, so what is left lies where no wait on the connection finds it. Nothing is ciphered.
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    any(
+        feature = "app-transport",
+        feature = "tls-mbedtls",
+        feature = "tls-rustls"
+    )
+))]
+pub(super) struct RecordStream {
+    below: SimStream,
+    record: usize,
+    opened: wz_host_sync::Mutex<VecDeque<u8>>,
+}
+
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    any(
+        feature = "app-transport",
+        feature = "tls-mbedtls",
+        feature = "tls-rustls"
+    )
+))]
+impl StreamSocket for RecordStream {
+    type Error = StreamReset;
+    type Carried = wz_runtime_coop::erased_socket::Present;
+
+    fn ends(&self) -> StreamEnds<'_> {
+        self.below.ends()
+    }
+
+    fn connected(&mut self) -> Result<bool, StreamReset> {
+        self.below.connected()
+    }
+
+    fn write(&self, bytes: &[u8]) -> Result<usize, StreamReset> {
+        self.below.write(bytes)
+    }
+
+    fn wait_readable(&self, timeout_ms: c_int) {
+        if !self.holds_unread() {
+            self.below.wait_readable(timeout_ms);
+        }
+    }
+
+    fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
+        self.below.wait_writable(timeout_us)
+    }
+
+    fn try_read_by(
+        &self,
+        mut right: wz_runtime_coop::read_right::ReadRight<'_>,
+        buf: &mut [u8],
+    ) -> Result<Option<usize>, StreamReset> {
+        let mut opened = self.opened.lock();
+        let mut ended = false;
+        let mut taken = [0u8; 512];
+        while let Some(read) = self.below.try_read_by(right.lend(), &mut taken)? {
+            if read == 0 {
+                ended = true;
+                break;
+            }
+            uncounted(|| opened.extend(&taken[..read]));
+        }
+        let given = self.record.min(buf.len()).min(opened.len());
+        if given == 0 {
+            return Ok(ended.then_some(0));
+        }
+        for (into, byte) in buf.iter_mut().zip(opened.drain(..given)) {
+            *into = byte;
+        }
+        Ok(Some(given))
+    }
+
+    fn shutdown(&self) {
+        self.below.shutdown();
+    }
+
+    wz_runtime_coop::with_heap_link_seams! {
+        fn input_wait(&self) -> Option<WaitOn> {
+            self.below.input_wait()
+        }
+
+        fn holds_unread(&self) -> bool {
+            !self.opened.lock().is_empty()
+        }
+
+        fn opening_wait(&self) -> Option<LinkWait> {
+            self.below.opening_wait()
+        }
+
+        const NAMES_OPENING: bool = true;
+    }
+}
+
+/// Dials [`RecordStream`]s of records of `record` bytes over the world's connections.
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    any(
+        feature = "app-transport",
+        feature = "tls-mbedtls",
+        feature = "tls-rustls"
+    )
+))]
+pub(super) struct RecordDial {
+    below: SimTcpDial,
+    record: usize,
+}
+
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    any(
+        feature = "app-transport",
+        feature = "tls-mbedtls",
+        feature = "tls-rustls"
+    )
+))]
+impl StreamDial for RecordDial {
+    type Stream = RecordStream;
+    type Listener = wz_runtime_coop::stream_link::NoListen<RecordStream>;
+
+    fn dial(&self, to: SocketAddr) -> Result<RecordStream, LinkOpenError> {
+        Ok(RecordStream {
+            below: self.below.dial(to)?,
+            record: self.record,
+            opened: wz_host_sync::Mutex::new(VecDeque::new()),
+        })
+    }
+}
+
+/// [`SimIpLinks`] whose `tcp/` links are sealed ([`RecordStream`]).
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    any(
+        feature = "app-transport",
+        feature = "tls-mbedtls",
+        feature = "tls-rustls"
+    )
+))]
+pub(super) type SealedLinks = <<IpLinks<
+    SimUdpSocket,
+    RecordDial,
+    NoDial,
+    NoGroups,
+    crate::LinkCount,
+> as crate::ComposedLinks>::Closed as crate::ComposedLinks>::Drawing<SeededEntropy>;
+
 /// The engine's own IP links over the world's datagram sockets and streams, each held by its
 /// session's sink as the engine's form holds a link, read as the one type the engine composes of
 /// them (`ComposedLinks::Closed`) and waited on by their owner as the host's links the engine
@@ -3923,8 +4091,19 @@ impl Sim {
         config: crate::tests::Stated,
         statements: wz_session_core::link_settings::LinkStatements,
     ) -> EngineHold<SimEngine> {
-        opening(&config);
         let policy = crate::engine::resolve_policy(&config);
+        self.open_stating_under(config, statements, policy)
+    }
+
+    /// [`Self::open_stating`] under `policy`.
+    #[cfg(feature = "link-tasks")]
+    pub(super) fn open_stating_under(
+        &self,
+        config: crate::tests::Stated,
+        statements: wz_session_core::link_settings::LinkStatements,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<SimEngine> {
+        opening(&config);
         let engine = Session::open_made_in(
             self.links(),
             self.clock(),
@@ -4060,6 +4239,35 @@ impl Sim {
     pub(super) fn assembled_ip(&self, config: crate::tests::Stated) -> EngineHold<IpEngine> {
         let policy = crate::engine::resolve_policy(&config);
         self.assembled_over(self.ip_links(SESSION_HOST), config, policy)
+    }
+
+    /// [`Self::assembled_ip`] whose links are sealed in records of `record` bytes
+    /// ([`RecordStream`]).
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        any(
+            feature = "app-transport",
+            feature = "tls-mbedtls",
+            feature = "tls-rustls"
+        )
+    ))]
+    pub(super) fn assembled_sealed(
+        &self,
+        config: crate::tests::Stated,
+        record: usize,
+    ) -> EngineHold<Session<SealedLinks, SetClock>> {
+        let policy = crate::engine::resolve_policy(&config);
+        let dial = RecordDial {
+            below: SimTcpDial::on(SESSION_HOST),
+            record,
+        };
+        let links: SealedLinks = IpLinks::new(SESSION_HOST, dial)
+            .counted_by::<crate::LinkCount>()
+            .waited_by_owner()
+            .closed()
+            .drawing();
+        self.assembled_over(links, config, policy)
     }
 
     /// The session `config` makes over `links` under `policy`, none of its links opened.
@@ -4303,7 +4511,13 @@ impl Sim {
     /// [`Self::open_ip`] taken only as far as its first dial (`OpenUntil::DialBegun`): a session
     /// its program drives over the world's streams, whose handshake the test's steps bring up and
     /// whose links are given room by those steps alone.
-    #[cfg(all(feature = "push", feature = "app-transport"))]
+    #[cfg(all(
+        feature = "push",
+        any(
+            feature = "app-transport",
+            all(feature = "listen", feature = "threads", feature = "model")
+        )
+    ))]
     pub(super) fn open_ip_begun(&self, config: crate::tests::Stated) -> EngineHold<IpEngine> {
         use crate::open_source::OpenSource;
         opening(&config);
@@ -4750,9 +4964,8 @@ impl Sim {
         self.stand_in_of(at, stand_in_node(zid, whatami, catch_all))
     }
 
-    /// [`Self::stand_in`] whose session advertises `lease_ms`: an acceptor that keeps its own lease
-    /// under `link-lease` = `dialler-adopts` paces its keep-alives by it, so a session of a shorter
-    /// lease hears a silent router in time only from a router of a lease no longer than its own.
+    /// [`Self::stand_in`] whose session advertises `lease_ms`, which the session that dials it
+    /// holds it for.
     pub(super) fn stand_in_leasing(&self, lease_ms: u64, catch_all: CatchAll) -> StandIn {
         self.stand_in_of(
             STAND_IN_AT,

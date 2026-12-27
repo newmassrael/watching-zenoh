@@ -172,8 +172,8 @@ fn r78_accepting_path_handshake_terminates_at_established() {
             trace.send_open_ack, 1,
             "the OpenSyn's transition must dispatch send_open_ack"
         );
-        // Established.onentry side effects (matches
-        // session_fsm_coverage.rs::r61 listener-path assertions).
+        // Established.onentry side effects, as `session_fsm_coverage` reads them of the
+        // machine's events alone.
         assert_eq!(
             trace.enable_rx_tx_regions, 1,
             "Established.onentry must enable rx/tx regions"

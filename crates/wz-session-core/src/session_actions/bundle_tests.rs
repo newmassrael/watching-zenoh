@@ -35,6 +35,18 @@ use crate::session_init_params::{
     cookie_bytes, KeepAliveConf, LinkRxConf, SessionInitParams, TxQueueConf,
 };
 
+// Its link lends no slot, and a session of `tx-lend-only` writes in lent slots alone.
+#[cfg(all(
+    not(feature = "tx-lend-only"),
+    feature = "codec-init-body",
+    feature = "codec-push",
+    feature = "transport-batching",
+    feature = "transport-fragmentation"
+))]
+mod recorded_batches;
+#[cfg(not(feature = "tx-lend-only"))]
+mod recorded_sends;
+
 /// The locks of the test runtime: std's, whose value a test that panicked under one leaves as the
 /// panic left it, as the runtimes' own locks do.
 #[cfg(not(feature = "model"))]
@@ -80,10 +92,13 @@ use model_locks as locks;
 
 /// A runtime of the test build's locks ([`locks`]) that runs no task: the bundle's tests call it
 /// from the test's own thread, or from the threads of a model checker's run. `ENDS_IN_CALL` is
-/// what it answers for `SessionRuntime::SENDS_END_IN_CALL`.
-struct PlainRuntime<const ENDS_IN_CALL: bool = false>;
+/// what it answers for `SessionRuntime::SENDS_END_IN_CALL`, and `HEARS_STAGED` for
+/// `SessionRuntime::LINKS_HEAR_STAGED`.
+struct PlainRuntime<const ENDS_IN_CALL: bool = false, const HEARS_STAGED: bool = true>;
 
-impl<const ENDS_IN_CALL: bool> Runtime for PlainRuntime<ENDS_IN_CALL> {
+impl<const ENDS_IN_CALL: bool, const HEARS_STAGED: bool> Runtime
+    for PlainRuntime<ENDS_IN_CALL, HEARS_STAGED>
+{
     type JoinHandle<T>
         = core::future::Pending<Result<T, RuntimeError>>
     where
@@ -199,15 +214,20 @@ fn with_room<A>(pointers: usize, f: impl FnOnce() -> A) -> A {
     answer
 }
 
-impl<const ENDS_IN_CALL: bool> ShareValues for PlainRuntime<ENDS_IN_CALL> {
+impl<const ENDS_IN_CALL: bool, const HEARS_STAGED: bool> ShareValues
+    for PlainRuntime<ENDS_IN_CALL, HEARS_STAGED>
+{
     fn share<U>(value: U) -> Result<Self::Shared<U>, HeapRefused> {
         take_room()?;
         Ok(Arc::new(value))
     }
 }
 
-impl<const ENDS_IN_CALL: bool> SessionRuntime for PlainRuntime<ENDS_IN_CALL> {
+impl<const ENDS_IN_CALL: bool, const HEARS_STAGED: bool> SessionRuntime
+    for PlainRuntime<ENDS_IN_CALL, HEARS_STAGED>
+{
     const SENDS_END_IN_CALL: bool = ENDS_IN_CALL;
+    const LINKS_HEAR_STAGED: bool = HEARS_STAGED;
 
     type LinkSink = Arc<dyn BoxedLinkDriver + Send + Sync>;
     type Driver = dyn BoxedLinkDriver;
@@ -276,7 +296,9 @@ impl<const ENDS_IN_CALL: bool> SessionRuntime for PlainRuntime<ENDS_IN_CALL> {
     }
 }
 
-impl<const ENDS_IN_CALL: bool> WrapsActions for PlainRuntime<ENDS_IN_CALL> {
+impl<const ENDS_IN_CALL: bool, const HEARS_STAGED: bool> WrapsActions
+    for PlainRuntime<ENDS_IN_CALL, HEARS_STAGED>
+{
     fn wrap_actions<T: TimeSource>(
         actions: SessionLinkActions<Self, T>,
     ) -> Result<Self::ActionsHandle<T>, HeapRefused> {
@@ -931,48 +953,23 @@ fn bundle_with_handshake_cookie(value: crate::policy::HandshakeCookie) -> Option
     Some((actions, link))
 }
 
-/// [`bundle`] whose session states `value` for the lease it holds its peer for (`link-lease`);
-/// `None` where the build's domain leaves it out.
-#[cfg(feature = "codec-open-body")]
-fn bundle_with_link_lease(value: crate::policy::LinkLease) -> Option<Bundle> {
-    bundle_keeping_alive(value, params().keep_alive)
-}
-
-/// [`bundle_with_link_lease`] whose session divides its lease as `keep_alive` says.
-#[cfg(feature = "codec-open-body")]
-fn bundle_keeping_alive(
-    value: crate::policy::LinkLease,
-    keep_alive: KeepAliveConf,
-) -> Option<Bundle> {
+/// [`bundle`] whose session divides its lease as `keep_alive` says.
+#[cfg(all(feature = "codec-open-body", feature = "session-unicast-accept"))]
+fn bundle_keeping_alive(keep_alive: KeepAliveConf) -> Bundle {
     let link = Arc::new(CountingLink::default());
     let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
     let mut params = params();
     params.keep_alive = keep_alive;
-    params.policy.select_link_lease(value).ok()?;
-    let actions =
-        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
-            .expect("the heap has room");
-    Some((actions, link))
-}
-
-/// [`bundle`] whose session states `rule` for its lease (`lease-expiry`).
-fn bundle_with_lease_expiry(
-    rule: crate::policy::LeaseExpiry,
-) -> (
-    Arc<SessionLinkActions<PlainRuntime, StillClock>>,
-    Arc<CountingLink>,
-) {
-    let link = Arc::new(CountingLink::default());
-    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
-    let mut params = params();
-    params
-        .policy
-        .select_lease_expiry(rule)
-        .expect("inside the domain");
     let actions =
         SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
             .expect("the heap has room");
     (actions, link)
+}
+
+/// When a peer last heard at `heard_ms` is lost under a lease of `lease_ms`: a whole lease after the
+/// end of the millisecond it was heard in.
+fn lapse_ms(heard_ms: u64, lease_ms: u64) -> u64 {
+    heard_ms + 1 + lease_ms
 }
 
 /// A link whose establishment failed is held in `Closing` for the time its peer is given to read
@@ -1505,6 +1502,70 @@ fn a_client_answers_each_write_its_link_failed() {
             ([Ok(()); 5], kept.clone()),
             "CONTROL: {whatami:?} under {value:?}"
         );
+    }
+}
+
+/// A reply whose link failed what was written is refused to its queryable whatever the session
+/// answers of a put, the link left open by the failure: one in a frame of its own, and an express
+/// one that joined an open window and left with its drain. CONTROL: the same reply on the same
+/// link before it failed is sent. Turned red by a reply's loss answered as the session's
+/// `send-without-link` policy says, which tells its program a reply was sent that no get hears.
+#[cfg(all(
+    feature = "codec-response",
+    feature = "storage-profile",
+    feature = "transport-batching",
+    not(feature = "tx-lend-only")
+))]
+#[test]
+fn a_reply_its_link_failed_is_told_whatever_the_session_answers_of_a_put() {
+    use crate::policy::SendWithoutLink;
+    use crate::query_sink::ReplyError;
+    use crate::sample::QosLevel;
+    use crate::session_actions::SentReply;
+    for (whatami, value) in [
+        (WhatAmI::Client, SendWithoutLink::Refuse),
+        (WhatAmI::Client, SendWithoutLink::Accept),
+        (WhatAmI::Peer, SendWithoutLink::Refuse),
+    ] {
+        for express in [false, true] {
+            let link = Arc::new(CountingLink::default());
+            let mut params = params();
+            params.whatami = whatami;
+            params
+                .policy
+                .select_send_without_link(value)
+                .expect("a test build's domain holds both values");
+            let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+                sink_of(&link),
+                params,
+                StillClock,
+            )
+            .expect("the heap has room");
+            actions.open_without_handshake();
+            if express {
+                actions.batch_start().expect("a window opens");
+            }
+            let parts = crate::reply_stage::ReplyParts {
+                qos: QosLevel::from_parts(
+                    crate::qos::Priority::Data,
+                    crate::qos::CongestionControl::Block,
+                    express,
+                ),
+                ..staged_replies::staged("demo/asked", None)
+            };
+            let case = (whatami, value, express);
+            assert_eq!(
+                actions.send_reply_or_err(&parts),
+                Ok(SentReply::Own),
+                "CONTROL: {case:?}"
+            );
+            link.oversize.store(true, Ordering::SeqCst);
+            assert_eq!(
+                actions.send_reply_or_err(&parts),
+                Err(ReplyError::NoRoom),
+                "{case:?}"
+            );
+        }
     }
 }
 
@@ -2353,7 +2414,7 @@ fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_drop
                         crate::lent_control::response_final_len(9, blocking)
                     });
                     let dispatched = actions.dispatch_network_message_at(
-                        super::DispatchStage::Fresh,
+                        super::DispatchStage::FRESH,
                         crate::transport_tx::OutboundMessage::response_final(
                             blocking,
                             true,
@@ -4245,7 +4306,7 @@ mod egress_gate {
     /// of what they hold of it, and the group stays open for the next sender. CONTROL: a sender
     /// behind the kept chain is promised nothing. Turned red by a cut that keeps the chain
     /// (`FramesRoom::on_group`), or by a cut made as a peer's promised send, which answers that the
-    /// put was sent (`DispatchStage::OfGroupOver`).
+    /// put was sent (`DispatchStage::GROUP_OVER`).
     #[cfg(all(wz_chain_to_end, wz_group_promises))]
     #[test]
     fn a_groups_promised_put_is_cut_once_its_sender_comes_no_more_and_closes_nothing() {
@@ -5258,7 +5319,8 @@ mod lent_handshake {
     /// The lend-only Close leaves as its two bytes, header and reason, by the door its build
     /// writes a link's own messages by ([`CLOSE_IN_RECORD`]). A link whose slot is too short for it
     /// still takes the bytes handed to it, and is sent nothing where the Close is written in the
-    /// slot. Turned red by a Close that takes the other door of the two.
+    /// slot, which is counted a send refused for want of one. Turned red by a Close that takes the
+    /// other door of the two, or a refused one no count tells.
     #[cfg(feature = "codec-close")]
     #[test]
     fn a_lent_close_carries_its_reason_by_its_builds_door() {
@@ -5271,9 +5333,10 @@ mod lent_handshake {
                 asks_of_a_close(),
                 "slot of {width}"
             );
-            assert_eq!(actions.tx_refusals().no_slot, 0);
+            let refused = CLOSE_IN_RECORD && width < 2;
+            assert_eq!(actions.tx_refusals().no_slot, u32::from(refused));
             let sent = link.sent.lock().expect("the sends");
-            if CLOSE_IN_RECORD && width < 2 {
+            if refused {
                 assert!(sent.is_empty(), "a record too short is sent with nothing");
                 continue;
             }
@@ -9943,7 +10006,7 @@ mod facts_lock {
             (holds, paced)
         };
         let ours = |lease_ms: u64, keep_alive: KeepAliveConf| {
-            let interval_ms = keep_alive.interval_ms(lease_ms, lease_ms);
+            let interval_ms = keep_alive.interval_ms(lease_ms);
             (
                 lease_ms,
                 interval_ms,
@@ -9969,13 +10032,7 @@ mod facts_lock {
             Some(node),
             "CONTROL: the node answered"
         );
-        let nodes = ours(
-            4_000,
-            KeepAliveConf {
-                per_lease: 2,
-                ..session.keep_alive
-            },
-        );
+        let nodes = ours(4_000, KeepAliveConf::new(2));
         assert_ne!(nodes, sessions, "CONTROL: the node's pace is another");
         assert_eq!(read(), (0, nodes), "the node's");
         #[cfg(feature = "session-reconnect")]
@@ -10054,19 +10111,13 @@ mod facts_lock {
             Some(4_000_000),
             "the node's wait for room, within the lease the link advertises it"
         );
-        let paced = KeepAliveConf {
-            per_lease: 2,
-            ..session.keep_alive
-        };
         assert_eq!(
             actions.keepalive_interval_ms(),
-            paced.interval_ms(4_000, 4_000)
+            KeepAliveConf::new(2).interval_ms(4_000)
         );
         assert_ne!(
             actions.keepalive_interval_ms(),
-            session
-                .keep_alive
-                .interval_ms(session.lease_ms, session.lease_ms),
+            session.keep_alive.interval_ms(session.lease_ms),
             "CONTROL: the session's pace is another"
         );
         assert_eq!(actions.with_facts(|f| f.handshake.stated_origin()), Some(9));
@@ -10098,41 +10149,25 @@ mod facts_lock {
         }
     }
 
-    /// An admitted OpenSyn spends the nonce that admitted it, and takes the peer's lease under
-    /// `link-lease` = `peers` and keeps the link's own under `dialler-adopts`, whether the peer's
-    /// is shorter or longer. Turned red by an `admit_open_syn` that adopts the lease under
-    /// `dialler-adopts`, or an `adopted_lease_ms` that takes the smaller under `peers`.
+    /// An admitted OpenSyn spends the nonce that admitted it, and the link holds its peer for the
+    /// lease that peer advertised, shorter or longer than the link's own. Turned red by an
+    /// `admit_open_syn` that takes no lease, or an `adopted_lease_ms` that takes the smaller.
     #[cfg(all(feature = "codec-open-body", feature = "session-unicast-accept"))]
     #[test]
-    fn an_admitted_open_syn_spends_the_nonce_and_takes_the_lease_its_policy_says() {
-        use crate::policy::LinkLease;
+    fn an_admitted_open_syn_spends_the_nonce_and_holds_its_peer_for_the_lease_it_said() {
         let own = super::params().lease_ms;
-        let mut read = 0;
         for advertised in [own / 2, own * 2] {
-            for (value, adopted, held) in [
-                (LinkLease::Peers, Some(advertised), advertised),
-                (LinkLease::DiallerAdopts, None, own),
-            ] {
-                let Some((actions, _link)) = super::bundle_with_link_lease(value) else {
-                    continue;
-                };
-                read += 1;
-                actions.fact_cookie_nonce(|slot| *slot = Some(7));
-                actions.admit_open_syn(actions.kernel_peer(), advertised, 10);
-                assert_eq!(
-                    actions.fact_cookie_nonce(|slot| *slot),
-                    None,
-                    "a spent nonce admits no replay"
-                );
-                assert_eq!(
-                    actions.fact_peer_open_lease_ms(|slot| *slot),
-                    adopted,
-                    "{value:?}: the lease the OpenSyn advertised, {advertised}"
-                );
-                assert_eq!(actions.adopted_lease_ms(), held, "{value:?}: {advertised}");
-            }
+            let (actions, _link) = bundle();
+            actions.fact_cookie_nonce(|slot| *slot = Some(7));
+            assert_eq!(actions.adopted_lease_ms(), own, "its own before the Open");
+            actions.admit_open_syn(actions.kernel_peer(), advertised, 10);
+            assert_eq!(
+                actions.fact_cookie_nonce(|slot| *slot),
+                None,
+                "a spent nonce admits no replay"
+            );
+            assert_eq!(actions.adopted_lease_ms(), advertised);
         }
-        assert!(read > 0, "the build's domain holds a value of link-lease");
     }
 
     /// A line that spoke just after its keep-alive's tick began is silent two intervals before its
@@ -10140,116 +10175,82 @@ mod facts_lock {
     /// its whole wait for room (`wait_before_close`): the two together stay inside the lease the
     /// peer may hold a dialled link for, the smaller of its own and the one the peer's OpenAck
     /// advertised (`SessionLinkActions::paced_lease_of`), at the session's default times and
-    /// where the peer's is the shorter, under either `link-lease` rule. CONTROL: the session's wait
-    /// is longer than what each lease leaves past two intervals. Turned red by a wait bounded by
-    /// the session's parameters alone, or by a lease as a whole.
+    /// where the peer's is the shorter. CONTROL: the session's wait is longer than what each lease
+    /// leaves past two intervals. Turned red by a wait bounded by the session's parameters alone, or
+    /// by a lease as a whole.
     #[cfg(feature = "codec-open-body")]
     #[test]
     fn a_keep_alive_behind_a_blocking_wait_leaves_within_the_lease_the_peer_holds() {
-        use crate::policy::LinkLease;
         let own = super::params().lease_ms;
         let wait_us = super::params().tx_queue.wait_before_close_us;
-        let mut read = 0;
         for advertised in [own * 2 / 5, own] {
-            for value in [LinkLease::Peers, LinkLease::DiallerAdopts] {
-                let Some((actions, _link)) = super::bundle_with_link_lease(value) else {
-                    continue;
-                };
-                read += 1;
-                assert!(actions.admit_open_ack(actions.kernel_peer(), advertised, 0, Ok(None)));
-                let held_us = advertised.min(own) * 1_000;
-                let interval_us = actions.keepalive_interval_ms() * 1_000;
-                assert!(
-                    wait_us > held_us - 2 * interval_us,
-                    "CONTROL: {value:?}: {advertised}"
-                );
-                let waited_us = actions.blocking_wait_us();
-                let silent_us = 2 * interval_us - 1 + waited_us;
-                assert!(
-                    silent_us < held_us,
-                    "{value:?}: silent {silent_us} us where the peer holds the link {held_us} us"
-                );
-            }
+            let (actions, _link) = bundle();
+            assert!(actions.admit_open_ack(actions.kernel_peer(), advertised, 0, Ok(None)));
+            let held_us = advertised.min(own) * 1_000;
+            let interval_us = actions.keepalive_interval_ms() * 1_000;
+            assert!(wait_us > held_us - 2 * interval_us, "CONTROL: {advertised}");
+            let waited_us = actions.blocking_wait_us();
+            let silent_us = 2 * interval_us - 1 + waited_us;
+            assert!(
+                silent_us < held_us,
+                "silent {silent_us} us where the peer holds the link {held_us} us"
+            );
         }
-        assert!(read > 0, "the build's domain holds a value of link-lease");
     }
 
-    /// A dialled link whose keepalive divides the adopted lease paces it by the smaller of its own
-    /// lease and the one its peer advertised under either `link-lease` rule, so a peer holding it
-    /// for its own shorter lease still hears it in time where it holds that peer for a longer one.
-    /// One that divides its own lease paces by that alone, whatever its peer advertised. The
-    /// CONTROL is the lease the link holds its peer for under `peers`: the longer one.
-    /// Turned red by a keepalive that divides the lease held for the peer
+    /// A link paces its keepalive by the smaller of its own lease and the one its peer advertised,
+    /// dialled or accepted and however many of them its session puts in a lease: a zenoh-pico
+    /// dialler holds this end for the smaller of the two, and one of a short lease is spoken to in
+    /// time though its own peer is held for a longer. CONTROL: the lease the link holds its peer
+    /// for, the longer one. Turned red by an accepted link that does not take its peer's lease
+    /// (`admit_open_syn`), by a keepalive that divides the lease held for the peer
     /// (`SessionLinkActions::paced_lease_of` reading `adopted_lease_ms` alone), or by one that
-    /// divides the other lease than its session says.
-    #[cfg(feature = "codec-open-body")]
+    /// divides the link's own alone.
+    #[cfg(all(feature = "codec-open-body", feature = "session-unicast-accept"))]
     #[test]
-    fn a_dialled_links_keepalive_paces_by_the_smaller_lease_under_either_rule() {
-        use crate::policy::LinkLease;
+    fn a_links_keepalive_paces_by_the_smaller_lease_dialled_or_accepted() {
         use crate::session_init_params::KeepAliveConf;
         let own = super::params().lease_ms;
-        let mut read = 0;
-        let rules = [LinkLease::Peers, LinkLease::DiallerAdopts];
         for advertised in [own / 2, own * 2] {
-            for (value, keep_alive) in rules
-                .into_iter()
-                .flat_map(|value| [KeepAliveConf::PICO, KeepAliveConf::ZENOH].map(|k| (value, k)))
-            {
-                let Some((actions, _link)) = super::bundle_keeping_alive(value, keep_alive) else {
-                    continue;
-                };
-                read += 1;
-                assert!(actions.admit_open_ack(actions.kernel_peer(), advertised, 0, Ok(None)));
-                if value == LinkLease::Peers {
+            for keep_alive in [KeepAliveConf::PICO, KeepAliveConf::ZENOH] {
+                for dialled in [true, false] {
+                    let (actions, _link) = super::bundle_keeping_alive(keep_alive);
+                    let peer = actions.kernel_peer();
+                    if dialled {
+                        assert!(actions.admit_open_ack(peer, advertised, 0, Ok(None)));
+                    } else {
+                        actions.admit_open_syn(peer, advertised, 0);
+                    }
+                    assert_eq!(actions.adopted_lease_ms(), advertised, "CONTROL");
                     assert_eq!(
-                        actions.adopted_lease_ms(),
-                        advertised,
-                        "CONTROL: the peer held for its own"
+                        actions.keepalive_interval_ms(),
+                        advertised.min(own) / u64::from(keep_alive.per_lease),
+                        "dialled {dialled}: {advertised}, {keep_alive:?}"
                     );
                 }
-                let divided = if keep_alive == KeepAliveConf::PICO {
-                    advertised.min(own)
-                } else {
-                    own
-                };
-                assert_eq!(
-                    actions.keepalive_interval_ms(),
-                    divided / u64::from(keep_alive.per_lease),
-                    "{value:?}: {advertised}, {keep_alive:?}"
-                );
             }
         }
-        assert!(read > 0, "the build's domain holds a value of link-lease");
     }
 
-    /// A dialled link holds its peer for the lease the OpenAck advertised under `link-lease` =
-    /// `peers`, longer or shorter than its own, and for the smaller of the two under
-    /// `dialler-adopts`. Turned red by an `adopted_lease_ms` that reads one rule under both.
+    /// A dialled link holds its peer for the lease the OpenAck advertised, whatever its own: a
+    /// longer one, a shorter one, none at all, and the longest a wire can say, which is not read as
+    /// a lease not yet told. Turned red by an `adopted_lease_ms` that takes the smaller, or a word
+    /// that keeps the longest lease as the absence of one.
     #[cfg(feature = "codec-open-body")]
     #[test]
-    fn a_dialled_link_holds_its_peer_for_the_lease_its_policy_says() {
-        use crate::policy::LinkLease;
+    fn a_dialled_link_holds_its_peer_for_the_lease_it_said() {
         let own = super::params().lease_ms;
-        let mut read = 0;
-        for advertised in [own / 2, own * 2] {
-            for (value, held) in [
-                (LinkLease::Peers, advertised),
-                (LinkLease::DiallerAdopts, advertised.min(own)),
-            ] {
-                let Some((actions, _link)) = super::bundle_with_link_lease(value) else {
-                    continue;
-                };
-                read += 1;
-                assert_eq!(
-                    actions.adopted_lease_ms(),
-                    own,
-                    "{value:?}: its own before the Open"
-                );
-                assert!(actions.admit_open_ack(actions.kernel_peer(), advertised, 0, Ok(None)));
-                assert_eq!(actions.adopted_lease_ms(), held, "{value:?}: {advertised}");
-            }
+        for (advertised, held) in [
+            (own / 2, own / 2),
+            (own * 2, own * 2),
+            (0, 0),
+            (u64::MAX, u64::MAX - 1),
+        ] {
+            let (actions, _link) = bundle();
+            assert_eq!(actions.adopted_lease_ms(), own, "its own before the Open");
+            assert!(actions.admit_open_ack(actions.kernel_peer(), advertised, 0, Ok(None)));
+            assert_eq!(actions.adopted_lease_ms(), held, "{advertised}");
         }
-        assert!(read > 0, "the build's domain holds a value of link-lease");
     }
 
     /// An InitAck at patch level 0 naming the zid `0x0C` four times, as its read hands it on.
@@ -10843,8 +10844,8 @@ mod link_stamps {
         let holds = holds_in(|| deadline = crate::drive::lease_wake_deadline(&*actions));
         assert_eq!(
             deadline,
-            Some(crate::policy::LeaseExpiry::lapse_ms(100, 250, lease)),
-            "the later stamp is what the rule counts from"
+            Some(super::lapse_ms(250, lease)),
+            "the later stamp is what the lease counts from"
         );
         assert_eq!(
             holds, 0,
@@ -10854,7 +10855,7 @@ mod link_stamps {
 
     /// A receipt stamped anywhere in the millisecond its reading names has the lease expire no
     /// sooner than a whole lease after the latest instant of that millisecond, and no later than
-    /// its rule says: at most a millisecond after it, or at the judgment after the next. Turned red by a deadline counted from the stamp itself, which
+    /// a millisecond after that. Turned red by a deadline counted from the stamp itself, which
     /// expires up to a millisecond before the lease has passed.
     #[test]
     fn the_lease_never_expires_before_it_has_passed_since_the_receipt() {
@@ -10877,82 +10878,62 @@ mod link_stamps {
         );
         assert_eq!(
             deadline,
-            crate::policy::LeaseExpiry::lapse_ms(3_000, stamp_ms, lease),
+            super::lapse_ms(stamp_ms, lease),
             "and no later than it must"
         );
     }
 
-    /// Messages read after an establishment at 1 s, under a 10 s lease, and nothing after them:
-    /// under `after-last-receipt` the lease runs out a lease after the last; under
-    /// `once-a-lease` it is judged a lease after the judgment before, the establishment standing
-    /// for the first one before, as zenoh-pico's lease task first turns right after the open and
-    /// clears the mark the handshake left. So a link that never spoke after the establishment is
-    /// lost at the first judgment, at 11 s; one heard at 9 s passes it and is lost at 21 s, a
-    /// second message at 9.5 s moving nothing; and one heard again at 12 s passes the judgment at
-    /// 21 s too and is lost at 31 s. The timers step at each wake they are told, as a driver does,
-    /// each message read once the time it was read at has come. Each rule the build's domain holds
-    /// is read (a build that serves zenoh-pico alone holds its rule alone); where it holds both,
-    /// one is the CONTROL of the other. Turned red by a lease that reads no rule, or reads it off
-    /// the build and not the session, by judgments off a lease apart or not from the
-    /// establishment, or by an establishment counted as a message.
+    /// Messages read after an establishment at 1 s, under a 10 s lease, and nothing after them: the
+    /// link is lost a lease after the last of them, or after the establishment where none came,
+    /// wherever in a lease counted from the establishment that message fell. zenoh-pico's lease task
+    /// turns a lease apart from the open and keeps a peer heard since its last turn, so it would hold
+    /// the last three to 21 s, 21 s and 31 s; the first, never heard again, it loses at 11 s. The
+    /// timers step at each wake they are told, as a driver does, each message read once the time it
+    /// was read at has come, so a wake told late is seen as a link lost late. Turned red by a lease
+    /// judged a lease apart from the establishment, or by a wake that names a judgment's turn and not
+    /// the instant the lease has passed.
     #[test]
-    fn a_receipt_moves_the_lease_or_keeps_the_link_by_the_rule_the_session_states() {
+    fn a_quiet_link_is_lost_a_lease_after_its_last_message_wherever_it_fell() {
         use crate::lease::LeaseCheckOutcome;
-        use crate::policy::LeaseExpiry;
-        use crate::policy_binding::PolicyValue;
         use crate::session_timeouts::SessionTimeouts;
         use crate::transport_timers::TransportTimers;
         const LEASE: u64 = 10_000;
-        const RECEIPTS: [&[u64]; 4] = [&[], &[9_000], &[9_000, 9_500], &[9_000, 12_000]];
-        let mut read = 0;
-        // The rule and when the link is lost after each set of messages.
-        for (rule, lost_at) in [
-            (
-                LeaseExpiry::AfterLastReceipt,
-                [
-                    1_000 + 1 + LEASE,
-                    9_000 + 1 + LEASE,
-                    9_500 + 1 + LEASE,
-                    12_000 + 1 + LEASE,
-                ],
-            ),
-            (LeaseExpiry::OnceALease, [11_000, 21_000, 21_000, 31_000]),
-        ] {
-            if !LeaseExpiry::DOMAIN.contains(rule) {
-                continue;
-            }
-            read += 1;
-            for (receipts, lost) in RECEIPTS.into_iter().zip(lost_at) {
-                let (actions, _link) = super::bundle_with_lease_expiry(rule);
-                let mut engine = machine(&actions);
-                establish(&actions.link);
-                actions.link.fact_established_at(|slot| *slot = Some(1_000));
-                assert_eq!(
-                    actions.adopted_lease_ms(),
-                    LEASE,
-                    "the bundle's lease, no peer's"
-                );
-                let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
-                let mut judged = alloc::vec::Vec::new();
-                while judged.len() < 6 {
-                    let wake = crate::drive::lease_wake_deadline(&*actions).expect("a lease");
-                    for &receipt in receipts.iter().filter(|&&at| at <= wake) {
-                        actions.stamp_rx_activity_at(receipt);
-                    }
-                    let seen = lease_checks(&mut timers, &mut engine, &actions, wake);
-                    judged.push(wake);
-                    if seen.contains(&LeaseCheckOutcome::Expired) {
-                        break;
-                    }
+        // The messages read, and when the link is lost after them.
+        const CASES: [(&[u64], u64); 4] = [
+            (&[], 11_001),
+            (&[9_000], 19_001),
+            (&[9_000, 9_500], 19_501),
+            (&[9_000, 12_000], 22_001),
+        ];
+        for (receipts, lost) in CASES {
+            let (actions, _link) = bundle();
+            let mut engine = machine(&actions);
+            establish(&actions.link);
+            actions.link.fact_established_at(|slot| *slot = Some(1_000));
+            assert_eq!(
+                actions.adopted_lease_ms(),
+                LEASE,
+                "the bundle's lease, no peer's"
+            );
+            let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+            let mut judged = alloc::vec::Vec::new();
+            while judged.len() < 6 {
+                let wake = crate::drive::lease_wake_deadline(&*actions).expect("a lease");
+                for &receipt in receipts.iter().filter(|&&at| at <= wake) {
+                    actions.stamp_rx_activity_at(receipt);
                 }
-                assert_eq!(
-                    judged.last(),
-                    Some(&lost),
-                    "{rule:?}: after messages at {receipts:?}, judged at {judged:?}"
-                );
+                let seen = lease_checks(&mut timers, &mut engine, &actions, wake);
+                judged.push(wake);
+                if seen.contains(&LeaseCheckOutcome::Expired) {
+                    break;
+                }
             }
+            assert_eq!(
+                judged.last(),
+                Some(&lost),
+                "after messages at {receipts:?}, judged at {judged:?}"
+            );
         }
-        assert!(read >= 1, "a build holds its default rule");
     }
 
     /// The watch of the peer's initial declarations counts from the establishment stamp the lease
@@ -10968,7 +10949,7 @@ mod link_stamps {
         actions
             .peer_declaration_progress_ms
             .store(0, core::sync::atomic::Ordering::Release);
-        let expiry = crate::policy::LeaseExpiry::lapse_ms(100, 100, actions.adopted_lease_ms());
+        let expiry = super::lapse_ms(100, actions.adopted_lease_ms());
         let watch = actions.declaration_watch_deadline();
         let mut deadline = None;
         let holds = holds_in(|| deadline = crate::drive::lease_wake_deadline(&*actions));
@@ -11001,7 +10982,7 @@ mod link_stamps {
         engine.initialize().unwrap_or_else(|never| match never {});
         establish(&actions.link);
         actions.link.fact_established_at(|slot| *slot = Some(100));
-        let expiry = crate::policy::LeaseExpiry::lapse_ms(100, 100, actions.adopted_lease_ms());
+        let expiry = super::lapse_ms(100, actions.adopted_lease_ms());
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
         let mut outcomes = alloc::vec::Vec::new();
         let mut sink = |event: IterationEvent<'_, '_>| {
@@ -11241,10 +11222,10 @@ mod link_stamps {
             "a receipt re-arms nothing"
         );
         assert!(
-            step(crate::policy::LeaseExpiry::lapse_ms(100, 100, lease)).is_empty(),
+            step(super::lapse_ms(100, lease)).is_empty(),
             "the deadline held comes, and the lease read again runs on"
         );
-        let later = crate::policy::LeaseExpiry::lapse_ms(100, 250, lease);
+        let later = super::lapse_ms(250, lease);
         assert!(step(later - 1).is_empty());
         assert_eq!(
             step(later),
@@ -11393,17 +11374,12 @@ mod link_stamps {
         establish(&actions.link);
         actions.link.fact_established_at(|slot| *slot = Some(900));
         let lease = actions.adopted_lease_ms();
-        let lapse =
-            |open_ms, heard_ms| crate::policy::LeaseExpiry::lapse_ms(open_ms, heard_ms, lease);
-        let first = lapse(10, 10);
+        let lapse = |heard_ms| super::lapse_ms(heard_ms, lease);
+        let first = lapse(10);
         assert!(950 < first, "CONTROL: 950 is before either expiry");
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
         assert!(lease_checks(&mut timers, &mut engine, &actions, 900).is_empty());
-        assert_eq!(
-            due_ms(&*actions, 900),
-            Some(lapse(900, 900)),
-            "the expiry read"
-        );
+        assert_eq!(due_ms(&*actions, 900), Some(lapse(900)), "the expiry read");
         actions.link.fact_established_at(|slot| *slot = Some(10));
         assert_eq!(
             due_ms(&*actions, 900),
@@ -11426,7 +11402,7 @@ mod link_stamps {
             lease_checks(&mut timers, &mut engine, &actions, first).is_empty(),
             "the check at it reads the later one and judges nothing"
         );
-        let held = Some(lapse(10, 950));
+        let held = Some(lapse(950));
         assert_eq!(
             due_ms(&*actions, first),
             held,
@@ -11606,9 +11582,8 @@ mod link_stamps {
         );
     }
 
-    /// A peer is lost when its last receipt has the build's rule lose it, and not before, whenever
-    /// the receipt came: the held due comes, the deadlines are read again and the time left
-    /// is held. Turned red by a check that judges the due it held without reading the receipt, or
+    /// A peer is lost a whole lease after its last receipt, and not before, whenever the receipt
+    /// came: the held due comes, the deadlines are read again and the time left is held. Turned red by a check that judges the due it held without reading the receipt, or
     /// that expires the peer a millisecond before its time.
     #[test]
     fn the_lease_expires_a_whole_lease_after_the_last_receipt() {
@@ -11625,7 +11600,7 @@ mod link_stamps {
         let mut step = |now_ms| lease_checks(&mut timers, &mut engine, &actions, now_ms);
         assert!(step(100).is_empty());
         actions.link.note_received_at(500);
-        let lost = crate::policy::LeaseExpiry::lapse_ms(100, 500, lease);
+        let lost = super::lapse_ms(500, lease);
         assert!(step(lost - 1).is_empty(), "its time has not wholly passed");
         assert_eq!(step(lost), [LeaseCheckOutcome::Expired]);
     }
@@ -11658,11 +11633,8 @@ mod link_stamps {
                 held = due;
             }
         }
-        // Judged once a lease, a receipt holds the peer past the next judgment, so a read comes
-        // every other lease.
-        let wanted = crate::policy::LeaseExpiry::of_the_build(9..=11, 5..=7);
         assert!(
-            wanted.contains(&reads),
+            (9..=11).contains(&reads),
             "at most one read a lease, ten leases: {reads}"
         );
     }
@@ -11713,11 +11685,7 @@ mod link_stamps {
         );
         assert_eq!(
             crate::drive::lease_wake_deadline(&*actions),
-            Some(crate::policy::LeaseExpiry::lapse_ms(
-                100,
-                100,
-                actions.adopted_lease_ms()
-            )),
+            Some(super::lapse_ms(100, actions.adopted_lease_ms())),
             "the wake is the lease's own expiry"
         );
     }
@@ -11913,7 +11881,7 @@ mod link_stamps {
             link.fact_established_at(|slot| *slot = established);
             link.fact_last_inbound_at(|slot| *slot = other);
             assert_eq!(
-                word_stamp(link.heard_words().1),
+                word_stamp(link.heard_word()),
                 later,
                 "{established:?} and a receipt at {other:?}"
             );
@@ -12148,15 +12116,15 @@ mod link_stamps {
     /// Every lease window of a silent link holds as many KeepAlives as its lease is divided by,
     /// however late in a tick the judge comes, over leases of several lengths and divisions: a
     /// judge's lateness moves its own KeepAlive and none after it. The windows are counted from the
-    /// establishment, each up to its end, as the peer's `once-a-lease` counts them; the first, which
-    /// holds the opening tick's KeepAlive before it, is not counted. Judged a whole tick late each
-    /// time, every other tick is slept through, and a window still holds one. Turned red by a tick
+    /// establishment, each up to its end, as the lease task of a zenoh-pico peer counts them; the
+    /// first, which holds the opening tick's KeepAlive before it, is not counted. Judged a whole tick
+    /// late each time, every other tick is slept through, and a window still holds one. Turned red by a tick
     /// that begins where its judge came to it (`drive::take_keepalive_due`).
     #[cfg(feature = "transport-keepalive")]
     #[test]
     fn a_lease_window_holds_its_keepalives_however_late_each_tick_is_judged() {
         use crate::lease::KeepAliveCheckOutcome as K;
-        use crate::session_init_params::{KeepAliveConf, LeaseBasis};
+        use crate::session_init_params::KeepAliveConf;
         const WINDOWS: u64 = 12;
         for per_lease in [3u8, 4] {
             for lease in [100u64, 1_000, 10_000, 10_001, 30_000] {
@@ -12167,10 +12135,7 @@ mod link_stamps {
                     link.clone();
                 let mut params = super::params();
                 params.lease_ms = lease;
-                params.keep_alive = KeepAliveConf {
-                    per_lease: per_lease.into(),
-                    basis: LeaseBasis::Own,
-                };
+                params.keep_alive = KeepAliveConf::new(per_lease.into());
                 let interval = lease / u64::from(per_lease);
                 for late in (0..interval)
                     .step_by((interval / 40).max(1) as usize)
@@ -14258,11 +14223,7 @@ mod unicast_transport {
         );
         assert_eq!(
             crate::drive::lease_wake_deadline(&*actions),
-            Some(crate::policy::LeaseExpiry::lapse_ms(
-                established,
-                established,
-                lease
-            )),
+            Some(super::lapse_ms(established, lease)),
             "CONTROL: before any receipt the lease counts from the establishment"
         );
         let oam = wz_codecs::lent::Oam {
@@ -14296,11 +14257,7 @@ mod unicast_transport {
         );
         assert_eq!(
             crate::drive::lease_wake_deadline(&*actions),
-            Some(crate::policy::LeaseExpiry::lapse_ms(
-                established,
-                9_000,
-                lease
-            )),
+            Some(super::lapse_ms(9_000, lease)),
             "the lease counts from the lean unit's receipt"
         );
     }
@@ -16127,6 +16084,7 @@ mod group_tx_tests {
                     class: crate::transport_tx::FrameClass::Reliable,
                     rides: crate::send_place::Rides::Alone,
                     reserved: false,
+                    behind: false,
                     #[cfg(not(feature = "transport-qos"))]
                     express: false,
                     #[cfg(feature = "link-loss-detail")]
@@ -16383,6 +16341,7 @@ mod conduit_sender_mark {
                 class: FrameClass::Reliable,
                 rides: crate::send_place::Rides::Alone,
                 reserved: false,
+                behind: false,
                 #[cfg(not(feature = "transport-qos"))]
                 express: false,
                 #[cfg(feature = "link-loss-detail")]
@@ -16431,13 +16390,16 @@ mod room_ask {
     use crate::reliability::Reliability;
     use crate::send_wire_error::SendWireError;
     use crate::session_actions::{RoomAsk, SessionLinkActions};
+    use crate::session_init_params::HeldDrop;
 
     /// A link that has room while `room` is set or it took fewer than `free_frames` frames, and
     /// none otherwise but for an ask that may wait where `frees_on_wait` is set, which finds the
     /// room that came meanwhile; it notes the wait each ask for room was made with, lends its one
     /// slot to every ask, and keeps each frame sent. While `untaken` is set its stream takes no byte
-    /// of a frame and the link lets each go, counted in `let_go`.
+    /// of a frame and the link lets each go, counted in `let_go`. `staged` counts the frames it was
+    /// told a send left open for its writer.
     struct RoomLink {
+        staged: AtomicUsize,
         untaken: AtomicBool,
         let_go: AtomicUsize,
         room: AtomicBool,
@@ -16451,6 +16413,7 @@ mod room_ask {
     impl RoomLink {
         fn new(room: bool) -> Arc<Self> {
             Arc::new(Self {
+                staged: AtomicUsize::new(0),
                 untaken: AtomicBool::new(false),
                 let_go: AtomicUsize::new(0),
                 room: AtomicBool::new(room),
@@ -16467,6 +16430,7 @@ mod room_ask {
         #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
         fn first_only(frees_on_wait: bool) -> Arc<Self> {
             Arc::new(Self {
+                staged: AtomicUsize::new(0),
                 untaken: AtomicBool::new(false),
                 let_go: AtomicUsize::new(0),
                 room: AtomicBool::new(false),
@@ -16496,6 +16460,10 @@ mod room_ask {
     }
 
     impl BoxedLinkDriver for RoomLink {
+        fn tx_staged(&self) {
+            self.staged.fetch_add(1, Ordering::SeqCst);
+        }
+
         fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
             self.sent.lock().expect("the sends").push(bytes.to_vec());
             LinkSendOutcome::Sent
@@ -16615,6 +16583,64 @@ mod room_ask {
         params().tx_queue.wait_before_drop_us
     }
 
+    /// How many times the link was told of the frame a put left in its window, which it takes only
+    /// at a flush, by a session of a runtime whose links hear it as `HEARS` says.
+    #[cfg(feature = "transport-batching")]
+    fn staged_told<const HEARS: bool>() -> usize {
+        let link = RoomLink::new(true);
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions = SessionLinkActions::<PlainRuntime<false, HEARS>, StillClock>::new_generic(
+            sink,
+            params(),
+            StillClock,
+        )
+        .expect("the heap has room");
+        actions.enter_established();
+        actions.set_auto_batching(true);
+        assert_eq!(
+            actions.send_plain_put_qos(key(), &[0x5a; 8], None, SEND),
+            Some(Ok(()))
+        );
+        assert!(
+            link.sent().is_empty(),
+            "CONTROL: the put stands in its frame"
+        );
+        assert_eq!(actions.batch_flush(), Ok(()));
+        assert_eq!(link.sent().len(), 1, "and leaves at the flush");
+        link.staged.load(Ordering::SeqCst)
+    }
+
+    /// A send that leaves a frame in the link's window tells the link of it where the runtime's
+    /// links have a writer to hear it, and tells no one where they have none; a build whose senders
+    /// may pace the window looks whether they do. Turned red by a session that tells a link of a
+    /// runtime that says `false` for `SessionRuntime::LINKS_HEAR_STAGED`, or tells none.
+    #[cfg(feature = "transport-batching")]
+    #[test]
+    fn a_frame_left_open_is_told_to_a_link_that_hears_it_alone() {
+        let paces = cfg!(all(feature = "paced-window", target_has_atomic = "ptr"));
+        assert_eq!(
+            (staged_told::<true>(), staged_told::<false>()),
+            (1, usize::from(paces))
+        );
+    }
+
+    /// Only a control message that left, in a build whose conduits lie apart, is marked as standing
+    /// ahead of the other conduits' sends. Turned red by a mark for a message that stayed, or for
+    /// one of another conduit.
+    #[cfg(feature = "transport-batching")]
+    #[test]
+    fn a_control_message_left_open_is_marked_and_no_other() {
+        type Actions = SessionLinkActions<PlainRuntime, StillClock>;
+        assert_eq!(
+            [
+                Actions::marks_control(true, Priority::Control),
+                Actions::marks_control(false, Priority::Control),
+                Actions::marks_control(true, Priority::DEFAULT),
+            ],
+            [cfg!(feature = "transport-qos"), false, false]
+        );
+    }
+
     /// A session asks as one that waits until its owner names another way, and naming one answers
     /// the way named before. Turned red by a session made with another way, or a setter that
     /// answers the way it was given.
@@ -16715,21 +16741,12 @@ mod room_ask {
     }
 
     /// A session whose sends end in their call, expiring as `keeps` says
-    /// (`tx-expiry-keeps-session`), under pico's queue, which tells a drop and sends an answer as a
-    /// message that may not be dropped, over a link whose stream takes nothing.
+    /// (`tx-expiry-keeps-session`), whose queue answers a drop as `held_drop` says (`WaitThenTell` is
+    /// pico's) and sends an answer as a message that may not be dropped, over a link whose stream
+    /// takes nothing.
     fn untaken(
         keeps: bool,
-    ) -> (
-        Arc<RoomLink>,
-        Arc<SessionLinkActions<PlainRuntime<true>, StillClock>>,
-    ) {
-        untaken_under(keeps, crate::session_init_params::HeldDrop::WaitThenTell)
-    }
-
-    /// [`untaken`] whose queue answers a drop as `held_drop` says.
-    fn untaken_under(
-        keeps: bool,
-        held_drop: crate::session_init_params::HeldDrop,
+        held_drop: HeldDrop,
     ) -> (
         Arc<RoomLink>,
         Arc<SessionLinkActions<PlainRuntime<true>, StillClock>>,
@@ -16757,13 +16774,12 @@ mod room_ask {
     /// `Expired`.
     #[test]
     fn a_droppable_put_its_stream_took_nothing_of_is_dropped_and_closes_nothing() {
-        use crate::session_init_params::HeldDrop;
         for keeps in [true, false] {
             for (held_drop, dropped) in [
                 (HeldDrop::WaitForRoom, Ok(())),
                 (HeldDrop::WaitThenTell, Err(SendWireError::HeldConduit)),
             ] {
-                let (link, actions) = untaken_under(keeps, held_drop);
+                let (link, actions) = untaken(keeps, held_drop);
                 let put = || actions.send_plain_put_qos(key(), &[0x5a; 8], None, SEND);
                 assert_eq!(put(), Some(dropped), "keeps: {keeps}, {held_drop:?}");
                 assert_eq!(link.let_go.load(Ordering::SeqCst), 1, "CONTROL");
@@ -16796,7 +16812,7 @@ mod room_ask {
             false,
         );
         for keeps in [true, false] {
-            let (link, actions) = untaken(keeps);
+            let (link, actions) = untaken(keeps, HeldDrop::WaitThenTell);
             let put = || actions.send_plain_put_qos(key(), &[0x5a; 8], Some(block), SEND);
             let answer = put();
             assert_eq!(link.let_go.load(Ordering::SeqCst), 1, "CONTROL");
@@ -16826,7 +16842,7 @@ mod room_ask {
     #[test]
     fn a_reply_its_stream_took_nothing_of_is_named_as_gone_nowhere() {
         use crate::session_actions::SentReply;
-        let (link, actions) = untaken(true);
+        let (link, actions) = untaken(true, HeldDrop::WaitThenTell);
         let reply =
             || actions.send_reply_or_err(&super::staged_replies::staged("demo/asked", None));
         assert_eq!(reply(), Err(crate::query_sink::ReplyError::NoRoom));
@@ -16837,6 +16853,70 @@ mod room_ask {
         assert_eq!(link.sent().len(), 1);
     }
 
+    /// Where a send may be left for its owner to make again, a reply its link's session does not
+    /// take, the session not up, is named as gone nowhere, and one its link had no room for is
+    /// named as the owner's to send again, which reads the refusal
+    /// ([`SessionLinkActions::take_room_refused`]). CONTROL: a reply on a link with room is
+    /// written. Turned red by a reply refused for another reason than room named as sent, which no
+    /// one sends again.
+    #[cfg(all(
+        feature = "codec-response",
+        feature = "storage-profile",
+        not(feature = "tx-lend-only")
+    ))]
+    #[test]
+    fn a_reply_no_owner_comes_back_with_is_named_as_gone_nowhere() {
+        use crate::session_actions::SentReply;
+        let link = RoomLink::new(true);
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        actions.set_room_ask(RoomAsk::Tries);
+        let reply =
+            || actions.send_reply_or_err(&super::staged_replies::staged("demo/asked", None));
+        assert_eq!(reply(), Err(crate::query_sink::ReplyError::NoRoom));
+        assert!(!actions.take_room_refused(), "not refused for room");
+        actions.enter_established();
+        assert_eq!(reply(), Ok(SentReply::Own), "CONTROL");
+        assert_eq!(link.sent().len(), 1, "CONTROL");
+        link.room.store(false, Ordering::SeqCst);
+        assert_eq!(reply(), Ok(SentReply::Own));
+        assert!(actions.take_room_refused(), "the owner's to send again");
+        assert_eq!(link.sent().len(), 1);
+    }
+
+    /// A reply dropped once its wait for room was spent is refused to its queryable where the
+    /// session answers a put dropped so as sent: a blocking one whose expiry closes the session, and
+    /// one that may be dropped. CONTROL: a put dropped on the same link is answered as sent. Turned
+    /// red by a drop of a reply answered as sent.
+    #[cfg(all(
+        feature = "codec-response",
+        feature = "storage-profile",
+        feature = "transport-fragmentation",
+        feature = "pubsub-qos",
+        not(feature = "tx-lend-only")
+    ))]
+    #[test]
+    fn a_reply_dropped_past_its_wait_is_refused_whatever_the_expiry_costs() {
+        use crate::qos::CongestionControl;
+        for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+            let link = RoomLink::new(false);
+            let actions = session_expiring(&link, false);
+            assert_eq!(put(&actions, 8), Some(Ok(())), "CONTROL: a put dropped");
+            let parts = crate::reply_stage::ReplyParts {
+                qos: crate::sample::QosLevel::from_parts(Priority::Data, congestion, false),
+                ..super::staged_replies::staged("demo/asked", None)
+            };
+            assert_eq!(
+                actions.send_reply_or_err(&parts),
+                Err(crate::query_sink::ReplyError::NoRoom),
+                "{congestion:?}"
+            );
+            assert!(link.sent().is_empty(), "nothing was written");
+        }
+    }
+
     /// A chain of fragments ends at the first its stream took nothing of: none behind it is handed
     /// to the link, as zenoh-pico's chain ends where its socket failed. CONTROL: the message is
     /// longer than a frame, which the same put on a link that takes it shows. Turned red by a chain
@@ -16844,7 +16924,7 @@ mod room_ask {
     #[cfg(feature = "transport-fragmentation")]
     #[test]
     fn a_chain_ends_at_the_fragment_its_stream_took_nothing_of() {
-        let (link, actions) = untaken(true);
+        let (link, actions) = untaken(true, HeldDrop::WaitThenTell);
         let put = || actions.send_plain_put_qos(key(), &[0x5a; 3000], None, SEND);
         assert_eq!(put(), Some(Err(SendWireError::HeldConduit)));
         assert_eq!(link.let_go.load(Ordering::SeqCst), 1);
@@ -16892,7 +16972,7 @@ mod room_ask {
         );
         for keeps in [true, false] {
             for at_once in [false, true] {
-                let (link, actions) = untaken(keeps);
+                let (link, actions) = untaken(keeps, HeldDrop::WaitThenTell);
                 assert_eq!(
                     actions.send_message(&message, at_once),
                     PushOutcome::Congested,
@@ -16999,7 +17079,6 @@ mod room_ask {
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_put_dropped_for_want_of_room_is_told_where_its_queue_tells() {
-        use crate::session_init_params::HeldDrop;
         let told = Err(SendWireError::HeldConduit);
         for (held_drop, answer) in [
             (HeldDrop::WaitForRoom, Ok(())),
@@ -19372,7 +19451,7 @@ mod link_place {
         let wire = LinkWire::new(&route);
         let mut lend = LinkLend::new();
         assert_eq!(
-            lend.reserve(&wire, 4, FRAME, Some(&mut deadline())),
+            lend.reserve(&wire, 4, FRAME, Some(deadline().ask())).0,
             Reserved::Claimed
         );
         assert_eq!(
@@ -19431,7 +19510,7 @@ mod link_place {
         let wire = LinkWire::new(&route);
         let mut lend = LinkLend::new();
         assert_eq!(
-            lend.reserve(&wire, 4, FRAME, Some(&mut deadline())),
+            lend.reserve(&wire, 4, FRAME, Some(deadline().ask())).0,
             Reserved::Claimed,
             "CONTROL: room, and the slot claimed"
         );
@@ -19440,7 +19519,7 @@ mod link_place {
 
         link.full.store(true, Ordering::SeqCst);
         assert_eq!(
-            lend.reserve(&wire, 4, FRAME, Some(&mut deadline())),
+            lend.reserve(&wire, 4, FRAME, Some(deadline().ask())).0,
             Reserved::NoRoom(LinkRoom::Congested)
         );
         assert_eq!(link.acquired.load(Ordering::SeqCst), 2);
@@ -20929,9 +21008,9 @@ mod ring_lend {
         let route = group.route();
         let wire = LinkWire::new(&route);
         let mut lend = RingLend::new();
-        let mut deadline = PushDeadline::new(false, &tx_queue());
+        let deadline = PushDeadline::new(false, &tx_queue());
         assert_eq!(
-            lend.reserve(&wire, 8, batch(), Some(&mut deadline)),
+            lend.reserve(&wire, 8, batch(), Some(deadline.ask())).0,
             Reserved::Claimed
         );
         assert_eq!(lend.bytes().len(), 8, "held to the eight bytes asked");
@@ -20961,16 +21040,16 @@ mod ring_lend {
         let route = group.route();
         let wire = LinkWire::new(&route);
         let mut lend = RingLend::new();
-        let mut deadline = PushDeadline::new(false, &tx_queue());
+        let deadline = PushDeadline::new(false, &tx_queue());
         assert_eq!(
-            lend.reserve(&wire, 8, batch(), Some(&mut deadline)),
+            lend.reserve(&wire, 8, batch(), Some(deadline.ask())).0,
             Reserved::NoRoom(LinkRoom::Congested)
         );
         assert!(lend.bytes().is_empty(), "nothing claimed");
         assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
         *link.room.lock().expect("the room") = LinkRoom::Free;
         assert_eq!(
-            lend.reserve(&wire, 8, batch(), Some(&mut deadline)),
+            lend.reserve(&wire, 8, batch(), Some(deadline.ask())).0,
             Reserved::Claimed
         );
         lend.release(&wire);
@@ -20991,13 +21070,13 @@ mod ring_lend {
         let route = group.route();
         let wire = LinkWire::new(&route);
         let mut lend = RingLend::new();
-        let mut deadline = PushDeadline::new(false, &tx_queue());
+        let deadline = PushDeadline::new(false, &tx_queue());
         let frame = BatchFor {
             kind: BatchKind::Frame,
             ..batch()
         };
         assert_eq!(
-            lend.reserve(&wire, 1024, frame, Some(&mut deadline)),
+            lend.reserve(&wire, 1024, frame, Some(deadline.ask())).0,
             Reserved::Claimed
         );
         assert_eq!(
@@ -21008,7 +21087,7 @@ mod ring_lend {
         lend.release(&wire);
         assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
         assert_eq!(
-            lend.reserve(&wire, 1024, batch(), Some(&mut deadline)),
+            lend.reserve(&wire, 1024, batch(), Some(deadline.ask())).0,
             Reserved::Unlent
         );
         assert_eq!(link.aborted.load(Ordering::SeqCst), 2);
@@ -21052,6 +21131,7 @@ mod ring_lend {
                 ),
                 rides: crate::send_place::Rides::Alone,
                 reserved: false,
+                behind: false,
                 #[cfg(not(feature = "transport-qos"))]
                 express: false,
                 #[cfg(feature = "link-loss-detail")]
@@ -21126,9 +21206,9 @@ mod ring_lend {
         let route = group.route();
         let wire = LinkWire::new(&route);
         let mut lend = RingLend::new();
-        let mut deadline = PushDeadline::new(false, &tx_queue());
+        let deadline = PushDeadline::new(false, &tx_queue());
         assert_eq!(
-            lend.reserve(&wire, 8, batch(), Some(&mut deadline)),
+            lend.reserve(&wire, 8, batch(), Some(deadline.ask())).0,
             Reserved::Claimed
         );
         assert!(!lend.move_off(route.own, 4, route.tx));
@@ -21148,7 +21228,8 @@ mod ring_lend {
     /// A transport message lent outside the data's room (a handshake message) is reserved with
     /// no room asked, written in its record past the link's headroom and committed whole; one its
     /// writer refuses gives the record back unsent. Turned red by a lent send that asks the
-    /// link's room, writes over the headroom, or keeps a record its message was refused for.
+    /// link's room, writes over the headroom, keeps a record its message was refused for, or tells
+    /// nobody of the refusal.
     #[cfg(all(
         feature = "tx-lend-only",
         any(feature = "codec-init-body", feature = "codec-open-body"),
@@ -21188,7 +21269,8 @@ mod ring_lend {
             8,
             &refused,
         );
-        assert!(matches!(sent, Lend::Refused(CodecError::InvalidUtf8)));
+        assert!(matches!(sent, Lend::Refused));
+        assert_eq!(route.tx.refusals().no_slot, 1, "counted");
         assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
         assert_eq!(link.committed().len(), 1);
     }

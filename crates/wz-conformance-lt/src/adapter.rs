@@ -46,7 +46,7 @@ use crate::fault::{Ended, Fault, Faults, HostError, Opening, Unmade, Unopened, U
 use crate::group_link::GroupLink;
 use crate::pixit::{ComponentEnd, Group, TestLinkPixit};
 use crate::stream_link::{
-    Arrival, Closed, Framing, Heard, LinkEvent, Split, StreamLink, WriteRefused,
+    Arrival, Closed, Framing, Heard, HeardBy, LinkEvent, Split, StreamLink, WriteRefused,
 };
 use crate::tap::{Crossed, Crossings, Direction, LinkTap, Tap, TapSpan};
 
@@ -67,10 +67,13 @@ pub struct Environment {
     pub tick: Duration,
     /// How long a dial may take, on `clock`.
     pub dial_within: Duration,
+    /// The most octets the run is handed of one link ([`HeardBy::most`]).
+    pub most: usize,
 }
 
 impl Environment {
-    /// An environment on `clock` with no tap, and a cancel of its own.
+    /// An environment on `clock` with no tap, a cancel of its own, and no bound of what the run is
+    /// handed.
     pub fn on(clock: impl Clock + 'static, tick: Duration, dial_within: Duration) -> Self {
         Environment {
             clock: Arc::new(clock),
@@ -78,6 +81,7 @@ impl Environment {
             cancel: Cancel::default(),
             tick,
             dial_within,
+            most: usize::MAX,
         }
     }
 
@@ -267,7 +271,7 @@ enum Connection {
     Up(Link),
     /// The implementation ended the link.
     Closed,
-    /// The link could not be made, or read past its bound.
+    /// The link could not be made, or brought a frame or more in all past its bound.
     Failed,
 }
 
@@ -313,6 +317,11 @@ pub struct LiveAdapter {
     /// What the links saw and the run has not taken; behind a cell because the run asks for the
     /// next instant through a shared reference.
     held: RefCell<Vec<Arrival>>,
+    /// The earliest instant an input not taken yet can have: past that of the last send, however
+    /// little the clock moved between the two. The record of a run holds its inputs and its sends
+    /// apart, each with its instant alone, and a replay that found an answer at the instant of what
+    /// it answers would hand it to the run first.
+    inputs_from: Instant,
     slots: Vec<Slot>,
     faults: Faults,
     crossings: Crossings,
@@ -332,6 +341,7 @@ impl LiveAdapter {
             events,
             arrivals,
             held: RefCell::new(Vec::new()),
+            inputs_from: Instant::MIN,
             slots: Vec::new(),
             faults: Faults::default(),
             crossings: Crossings::default(),
@@ -464,8 +474,7 @@ impl LiveAdapter {
                     stream,
                     Framing::TmpFrame { max },
                     Arc::clone(&self.environment.clock),
-                    self.slots.len(),
-                    self.events.clone(),
+                    self.heard_by(self.slots.len()),
                     self.environment.link_tap(&port, None),
                     &self.environment.cancel,
                 )
@@ -485,6 +494,15 @@ impl LiveAdapter {
             split: None,
         });
         Ok(())
+    }
+
+    /// This adapter, as what hears the link of `key`.
+    fn heard_by(&self, key: usize) -> HeardBy {
+        HeardBy {
+            key,
+            events: self.events.clone(),
+            most: self.environment.most,
+        }
     }
 
     /// Refuse a system port the adapter already holds.
@@ -511,8 +529,7 @@ impl LiveAdapter {
         GroupLink::joined(
             &group,
             Arc::clone(&self.environment.clock),
-            self.slots.len(),
-            self.events.clone(),
+            self.heard_by(self.slots.len()),
             self.environment.link_tap(port, interface),
             &self.environment.cancel,
         )
@@ -544,16 +561,14 @@ impl LiveAdapter {
         let (handed, link) = mpsc::channel();
         let clock = Arc::clone(&self.environment.clock);
         let cancel = self.environment.cancel.clone();
-        let key = self.slots.len();
-        let events = self.events.clone();
+        let to = self.heard_by(self.slots.len());
         let tap = self.environment.link_tap(port, interface);
         let thread = thread::spawn(move || {
             let made = listener
                 .accept()
                 .map_err(|error| Unmade::Unaccepted(HostError::from(error)))
                 .and_then(|(stream, _)| {
-                    let heard = events.clone();
-                    StreamLink::unread(stream, Framing::Batch, clock, key, heard, tap, &cancel)
+                    StreamLink::unread(stream, Framing::Batch, clock, to.clone(), tap, &cancel)
                         .map_err(|error| Unmade::Unusable(HostError::from(error)))
                 });
             match made {
@@ -563,7 +578,7 @@ impl LiveAdapter {
                     unbegun.begin();
                 }
                 Err(why) => {
-                    let _ = events.send(Heard::Unmade(key, why));
+                    let _ = to.events.send(Heard::Unmade(to.key, why));
                 }
             }
         });
@@ -611,6 +626,7 @@ impl LiveAdapter {
     /// Bring the link of `key` up if it can be: take the link the implementation's dial made, or
     /// dial the implementation. The fault, where it is not up.
     fn settle(&mut self, key: usize) -> Result<(), Fault> {
+        let heard_by = self.heard_by(key);
         let slot = &mut self.slots[key];
         let name = &slot.name;
         let unsent = |why: Unsent| Fault::Unsent {
@@ -635,8 +651,7 @@ impl LiveAdapter {
                         stream,
                         Framing::Batch,
                         Arc::clone(&self.environment.clock),
-                        key,
-                        self.events.clone(),
+                        heard_by,
                         self.environment.link_tap(name, slot.interface.as_deref()),
                         &self.environment.cancel,
                     )
@@ -762,6 +777,10 @@ impl LiveAdapter {
                 slot.connection = Connection::Failed;
                 Ended::Overlong { length }
             }
+            LinkEvent::Overrun { most } => {
+                slot.connection = Connection::Failed;
+                Ended::Overrun { most }
+            }
         };
         let port = slot.name.clone();
         self.fault(Fault::Ended { port, how });
@@ -796,7 +815,8 @@ impl LiveAdapter {
 }
 
 impl SystemAdapter for LiveAdapter {
-    fn send(&mut self, system_port: &str, crossing: &Crossing, _now: Instant) {
+    fn send(&mut self, system_port: &str, crossing: &Crossing, now: Instant) {
+        self.inputs_from = now.saturating_add(1);
         if self.environment.cancel.is_cancelled() {
             return;
         }
@@ -824,7 +844,10 @@ impl SystemAdapter for LiveAdapter {
             return None;
         }
         let earliest = self.held.borrow().iter().map(|arrival| arrival.at).min();
-        Some(earliest.map_or_else(|| self.environment.clock.now(), instant_of))
+        Some(match earliest {
+            Some(at) => instant_of(at).max(self.inputs_from),
+            None => self.environment.clock.now(),
+        })
     }
 
     fn take_inputs_due(&mut self, now: Instant) -> Vec<(String, Crossing)> {
@@ -832,10 +855,11 @@ impl SystemAdapter for LiveAdapter {
         if self.environment.cancel.is_cancelled() {
             return Vec::new();
         }
+        let from = self.inputs_from;
         let held = self.held.get_mut();
         let (mut due, kept): (Vec<Arrival>, Vec<Arrival>) = held
             .drain(..)
-            .partition(|arrival| instant_of(arrival.at) <= now);
+            .partition(|arrival| instant_of(arrival.at).max(from) <= now);
         *held = kept;
         // A link's arrivals are in its order already; the stable sort puts the links' together.
         due.sort_by_key(|arrival| arrival.at);
@@ -1381,6 +1405,34 @@ mod tests {
             }
         }
         panic!("no input within {WAIT:?}");
+    }
+
+    #[test]
+    fn an_answer_on_a_clock_that_stands_still_comes_after_what_it_answers() {
+        let clock = SetClock::default();
+        clock.0.store(7_000, Ordering::SeqCst);
+        let listener = listener();
+        let address = listener.local_addr().unwrap();
+        let mut adapter = LiveAdapter::new(on(clock));
+        adapter
+            .link("link", LinkEnd::Accept(listener), BATCH, None)
+            .expect("the link");
+        let mut peer = TcpStream::connect(address).expect("the implementation dials");
+        let mut answered = |adapter: &mut LiveAdapter, at: Instant| {
+            peer.write_all(&batch(&[1])).expect("a batch");
+            for _ in 0..WAIT.as_millis() / TICK.as_millis() {
+                assert!(adapter.take_inputs_due(at - 1).is_empty());
+                if adapter.next_input() == Some(at) && !adapter.take_inputs_due(at).is_empty() {
+                    return;
+                }
+            }
+            panic!("no input at {at} within {WAIT:?}");
+        };
+        answered(&mut adapter, 7_000);
+        adapter.send("link", &octets(BATCH, &batch(&[2])), 7_000);
+        answered(&mut adapter, 7_001);
+        adapter.send("link", &octets(BATCH, &batch(&[3])), 7_001);
+        answered(&mut adapter, 7_002);
     }
 
     #[test]

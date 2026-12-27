@@ -24,6 +24,10 @@ struct Written {
     /// The record of the message the adapter is to be handed.
     leaving: Option<TestLogRecord>,
     to: Sender<Line>,
+    /// The octets the lines may hold together, and those they do. The line that would hold more is
+    /// not handed, nor is one after it.
+    most: usize,
+    octets: usize,
 }
 
 impl Written {
@@ -59,7 +63,18 @@ impl Written {
         self.give(line);
     }
 
-    fn give(&self, line: Line) {
+    fn is_over(&self) -> bool {
+        self.octets > self.most
+    }
+
+    fn give(&mut self, line: Line) {
+        if self.is_over() {
+            return;
+        }
+        self.octets = self.octets.saturating_add(line.json.len());
+        if self.is_over() {
+            return;
+        }
         // Nobody takes the lines of a run whose caller's log panicked: the run is being stopped.
         let _ = self.to.send(line);
     }
@@ -71,17 +86,20 @@ pub(crate) struct RunLog(Arc<Mutex<Written>>);
 
 impl RunLog {
     /// The log of a run of `configuration`, its messages found in `crossings`, handed `to` a
-    /// receiver.
+    /// receiver, of lines that hold `most` octets together.
     pub(crate) fn new(
         configuration: Configuration,
         crossings: Crossings,
         to: Sender<Line>,
+        most: usize,
     ) -> Self {
         RunLog(Arc::new(Mutex::new(Written {
             lines: Lines::of(configuration),
             crossings,
             leaving: None,
             to,
+            most,
+            octets: 0,
         })))
     }
 
@@ -95,13 +113,20 @@ impl RunLog {
         Box::new(move |record| log.lock().record(record))
     }
 
-    /// The run ended: hand what still waits.
-    pub(crate) fn end(&self) {
+    /// Whether the run wrote more than its log holds.
+    fn is_over(&self) -> bool {
+        self.lock().is_over()
+    }
+
+    /// The run ended: hand what still waits. Whether it wrote more than its log holds.
+    pub(crate) fn end(&self) -> bool {
         self.lock().rest();
+        self.is_over()
     }
 }
 
-/// A system adapter that hands a run on to another, and stops the run that is to stop.
+/// A system adapter that hands a run on to another, and stops the run that is to stop, or that
+/// wrote more than its log holds.
 pub(crate) struct Followed {
     pub(crate) inner: Box<dyn SystemAdapter>,
     pub(crate) log: RunLog,
@@ -117,7 +142,7 @@ impl Followed {
     /// answers that nothing will come, so the stop is raised here, after that answer, and not by
     /// whoever cancels.
     fn look(&self) {
-        if (self.stops)() {
+        if (self.stops)() || self.log.is_over() {
             self.stop.stop();
         }
     }
@@ -194,6 +219,10 @@ mod tests {
     }
 
     fn followed(stops: Arc<AtomicBool>) -> (Followed, Receiver<Line>) {
+        followed_within(stops, usize::MAX)
+    }
+
+    fn followed_within(stops: Arc<AtomicBool>, most: usize) -> (Followed, Receiver<Line>) {
         let map = |port: &str, system: &str| (Endpoint::new("mtc", port), system.to_string());
         let configuration = Configuration {
             mappings: vec![map("wire", "link")],
@@ -203,7 +232,7 @@ mod tests {
         let (to, from) = channel();
         let followed = Followed {
             inner: Box::new(Carries(Arc::clone(&crossings))),
-            log: RunLog::new(configuration, crossings, to),
+            log: RunLog::new(configuration, crossings, to, most),
             stops: Box::new(move || stops.load(Ordering::SeqCst)),
             stop: Stop::new(),
         };
@@ -253,10 +282,32 @@ mod tests {
         followed.send("link", &octets(), 1);
         assert_eq!(came(&from), [Some(span(0))], "it is counted as no crossing");
         sink(&sent("wire"));
-        followed.log.end();
+        assert!(!followed.log.end());
         assert_eq!(came(&from), [None], "the end of the run says it too");
-        followed.log.end();
+        assert!(!followed.log.end());
         assert_eq!(came(&from), []);
+    }
+
+    /// The bound is of the whole log and not of what waits: each line here is taken as it comes.
+    #[test]
+    fn a_run_that_writes_more_than_its_log_holds_is_stopped_at_the_next_answer() {
+        let one = Line::uncrossed(&sent("between")).json.len();
+        let (followed, from) = followed_within(Arc::default(), 2 * one);
+        let mut sink = followed.log.sink();
+        for _ in 0..2 {
+            sink(&sent("between"));
+            assert_eq!(came(&from), [None]);
+        }
+        followed.next_input();
+        assert!(!followed.stop.is_stopped(), "the log is full and not over");
+        for _ in 0..2 {
+            sink(&sent("between"));
+            assert_eq!(came(&from), [], "nothing after what the log holds");
+        }
+        assert!(!followed.stop.is_stopped());
+        followed.next_input();
+        assert!(followed.stop.is_stopped());
+        assert!(followed.log.end());
     }
 
     #[test]

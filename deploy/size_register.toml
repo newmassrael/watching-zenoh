@@ -900,6 +900,10 @@ path = "docs/size/steps/decl-untold.md"
 about = "A session's own declarations that tell no peer anything: whom a row is told to, asked before it is told (replacement DRX)"
 
 [[document]]
+path = "docs/size/steps/declare-chain-stack.md"
+about = "The stack of a declaration told to a link, by the call that makes it and by the look that owes it (steps S2K-11 on)"
+
+[[document]]
 path = "docs/size/steps/session-declares.md"
 about = "What a session's own declarations cost: a history, a subscriber, a publisher's matching (diet steps SD)"
 
@@ -958,6 +962,10 @@ about = "Replacement TX-sys: the sending thread's kernel calls a message against
 [[document]]
 path = "docs/size/steps/turn-work.md"
 about = "ST-RX3: a turn of the read runs only what has work, told by one word a row (replacement ST-RX3)"
+
+[[document]]
+path = "docs/size/steps/document-one-walk.md"
+about = "DR: the config's document read by one walk, over one table form, into one value (replacement DR)"
 
 [[document]]
 path = "docs/size/steps/look-by-events.md"

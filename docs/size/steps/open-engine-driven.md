@@ -719,14 +719,57 @@ in 71 lines **M** (`a1ee7790487`).
 
 | what | how |
 |---|---|
-| a step of a dial | `crate::dial::step`, told by `DialTurn` whether it begins or asks; one loop asks, takes a refusal to the next address of the host and begins it |
+| a step of a dial | `crate::dial::step`, told by `DialTurn` whether it begins or asks (two calls again since 8.14); one loop asks, takes a refusal to the next address of the host and begins it |
 | the walk of the loop | `walk_turn`, over the stack's calls, so tests that need no stack hold it |
 | a face's dial | `LinkSupervisor::step_dial`, which also places what the step came to in the row |
 | which stack a dial rides | `EitherLinks::dialled_over`, asked by the plan of the dial and by the begin of each address |
 | an address refused or late | passed over as before, on the stack that began it, and asked at the next step |
 | deleted | `answer_dial`, `settle_dial`, `Dial::begin_on`, `Dial::answer_on`, `Begun::begin_next`, `Begun::pass_on`, `begin_planned`, `begin_dial_on` in both its forms |
 
-A dial is to run 21 lines and 980 bytes less **E**; neither the lines nor the sizes are measured yet.
+Measured at `dbcfa5b1e5b` **M**: nostd -624, pdef -512, api -608, ship -648; instructions, open/call of the second
+session -84 with several threads and -126 with one, and open/links of the second session +329 with
+several threads (49,291 to 49,620), which section 8.13 takes back. The lines are not counted yet.
+
+### 8.13 DL-2: a dial under way is asked in its face's own step
+
+With several threads a dial is asked at the reads of its face until it answers, three times in the
+second session's open/links. Each ask went through three bodies, though all it reads is the dial's
+place **M**:
+
+| body | instructions, three asks | of them for the ask |
+|---|---:|---|
+| `step_dial` | 289 | the row, the time the address is given up at, the endpoint's text, the answer placed |
+| the holder's closure | 93 | the step's nine words handed on, its answer copied twice |
+| `dial::step` | 439 | the turn read, the dial polled, the answer written for the caller |
+| before DL: `answer_dial`, `settle_dial` | 450, 33 | all of it |
+
+| what | how |
+|---|---|
+| an ask | `dial::take_turn`, laid in `step_dial`: the dial polled where it lies |
+| an address begun, the first or the next | `dial::walk_on`, the one body of its own, entered only then |
+| the endpoint's text | read where an address is begun, and by no ask |
+| the time an address is given up at | asked of the life where the address is silent and the host has another |
+
+The target is open/links of the second session below 49,291; it is not counted yet.
+
+### 8.14 DL-3: a dial's begin has returned before its answer is asked
+
+An open in one thread is at its deepest where a dial asks the program for its link **M**
+(`892e2b20e2e`, 3,224 bytes, the second session): `step_dial` lay under that call with 512 bytes, though
+what those hold (the dial's answer, the link it makes, the refusal, their place in the row) is read
+only once the address is begun. DL had made the begin and the first ask one step.
+
+| what | how |
+|---|---|
+| a dial begun | `LinkSupervisor::dial` calls `crate::dial::begin`, which returns before anything is asked |
+| the first ask, and every later one | `LinkSupervisor::step_dial`, by `crate::dial::ask` |
+| what either came to, placed in the row | `LinkSupervisor::place_answer`, one body out of line |
+| an address begun, the first or the next | `dial::walk_on`, still the one body |
+| deleted | `DialTurn`, `DialAsk`, `dial::step`, `dial::take_turn`, `Dial::step_on` |
+
+An address passed to at a refusal is still begun under `step_dial`: a host of several addresses
+keeps the old depth there. The target of the second session's open is below 3,096 bytes; it is
+not measured yet.
 
 ## 9. Completion
 

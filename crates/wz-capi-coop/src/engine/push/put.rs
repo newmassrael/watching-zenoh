@@ -258,10 +258,10 @@ pub(in crate::engine) struct PutOn<'a> {
 }
 
 impl<'a> PutOn<'a> {
-    /// The caller's report of the put's sends, link by link, to be noted as the put is decided and
+    /// The report the put's caller reads its sends by, link by link, noted as the put is decided and
     /// sent; `None` for a plain put and for options that state none.
     #[cfg(wz_write_reports)]
-    fn reported(&self) -> Option<link_report::ReportedLegs<'a>> {
+    fn report(&self) -> Option<wz_session_core::link_report::ReportRef<'a>> {
         match self.by {
             PutBy::Options(opts) => opts.link_report,
             #[cfg(wz_kept_reports)]
@@ -270,7 +270,6 @@ impl<'a> PutOn<'a> {
             PutBy::Bare(..) => None,
             PutBy::Plain(_) => None,
         }
-        .map(link_report::ReportedLegs::new)
     }
 
     /// The write filter of the publisher whose put this is; `None` for a publish no publisher
@@ -519,6 +518,37 @@ pub(in crate::engine) struct Decided<'r> {
     /// face's leg is sent apart (`Session::put_on_faces`), and no record carries.
     #[cfg(wz_face_places)]
     pub(in crate::engine) reach: Reach<'r>,
+}
+
+/// What a put to the session's faces is answered: what its take decided, `None` where it made none,
+/// and how many its legs reached or why they did not.
+#[cfg(any(wz_face_places, wz_send_lock))]
+type PutAnswer<'p> = (Option<Answer<'p>>, Result<usize, FanoutError>);
+
+/// What the take of a put leaves its legs, which are sent once it let the session go
+/// (`Session::take_for_faces`).
+#[cfg(wz_face_places)]
+struct TakenPut<'r> {
+    put: Publication<'r>,
+    to: TakenTo<'r>,
+    /// The groups a put to the faces reaches beside them (`EngineState::groups_reached`), `None`
+    /// for every one.
+    #[cfg(all(
+        feature = "group",
+        any(feature = "multicast-beside-unicast", wz_atomic_tx)
+    ))]
+    beside: Option<filter_scope::GroupPlaces>,
+}
+
+/// Where the legs of a [`TakenPut`] go.
+#[cfg(wz_face_places)]
+enum TakenTo<'r> {
+    /// To the faces its take found up, its key as the session's tables name it on each one's leg.
+    Faces(NamedKey<'r>),
+    /// To the groups' rows alone, those named or, where `None`, every one: every face rests, and no
+    /// table of the session names the key.
+    #[cfg(feature = "group")]
+    Groups(Option<filter_scope::GroupPlaces>),
 }
 
 /// What a decided put's record is made from (`PutOn::decided`): the facts of a plain Put, its
@@ -1734,12 +1764,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_face_places)]
         let (answer, sent) = {
             let (decided, sent) = if remote {
-                self.put_on_faces(
-                    put,
-                    droppable,
-                    #[cfg(feature = "router")]
-                    router.is_some(),
-                )
+                #[cfg(feature = "router")]
+                let routed = router.is_some();
+                #[cfg(wz_write_reports)]
+                {
+                    match put.report() {
+                        None => self.put_on_faces(
+                            put,
+                            droppable,
+                            #[cfg(feature = "router")]
+                            routed,
+                            None,
+                        ),
+                        Some(report) => self.put_on_faces_told(
+                            put,
+                            droppable,
+                            #[cfg(feature = "router")]
+                            routed,
+                            report,
+                        ),
+                    }
+                }
+                #[cfg(not(wz_write_reports))]
+                {
+                    self.put_on_faces(
+                        put,
+                        droppable,
+                        #[cfg(feature = "router")]
+                        routed,
+                    )
+                }
             } else {
                 (None, Ok(0))
             };
@@ -2010,7 +2064,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return self.closed_answer(put);
         };
         // Held until the answer is returned, as the take it was decided under.
-        let (_core, goes) = fresh.decide(|state| {
+        let goes = fresh.decide(|state| {
             #[cfg(feature = "router")]
             if to_links && self.router().is_some() {
                 return PutGoes::Unsent(Answer::Again);
@@ -2171,7 +2225,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(fresh) = Fresh::live(self) else {
                 return (self.closed_answer(put), Ok(0));
             };
-            let (core, goes) = fresh.decide(|state| {
+            let goes = fresh.decide(|state| {
                 Self::decide_put(
                     state,
                     put,
@@ -2180,6 +2234,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     self.own_node(),
                 )
             });
+            let core = fresh.taken();
             let decided = match &goes {
                 PutGoes::Unsent(answer) => return (*answer, Ok(0)),
                 PutGoes::Sent(decided) => decided,
@@ -2438,7 +2493,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The first leg alone plans the put's way: a leg after it that found no plan was sent as
         // the first was named, and asks the links nothing again.
         let first = asked.first();
-        let (core, goes) = fresh.decide(|state| {
+        let goes = fresh.decide(|state| {
             // A leg after the first is of a put answered already, which no door makes again.
             #[cfg(any(test, feature = "filter-room"))]
             if first && self.rides_anew(put, droppable) {
@@ -2452,6 +2507,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.own_node(),
             )
         });
+        let core = fresh.taken();
         let decided = match &goes {
             PutGoes::Unsent(answer) => {
                 // The one leg of the dial role's one face is decided anew on each pass, and one whose
@@ -3074,6 +3130,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// answer to the put, `None` for a put no take decided (no face or group it may reach, a closed
     /// session, a put dropped before the take), with what the last face that failed came to, else
     /// `Ok(0)`.
+    /// `reported` is the put's report of its sends (`Self::put_on_faces_told`), which the take notes
+    /// each face it reaches in and each leg settles, a group's leg noting its group.
     // Out of line: a put's faces are sent through this one body, whatever door the put came by.
     #[cfg(wz_face_places)]
     #[inline(never)]
@@ -3082,106 +3140,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: &PutOn<'p>,
         droppable: bool,
         #[cfg(feature = "router")] routed: bool,
-    ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
-        // The caller's report of the put's sends, which the take notes each face it reaches in and
-        // each leg settles, a group's leg noting its group.
-        #[cfg(wz_write_reports)]
-        let reported = put.reported();
-        // A session whose transport is its group builds no face's leg: its put is the group's one
-        // write, and no face's row is looked at.
-        #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
-        let faces_awake = !self.joins_groups && self.direct.any_awake();
-        // A session's groups are rows the take reaches whatever its faces' state.
-        #[cfg(not(all(feature = "group", not(feature = "multicast-beside-unicast"))))]
-        let faces_awake = self.direct.any_awake();
-        // The router sends the put to the faces once it speaks for the session on them
-        // (`Self::route_own_put`): no face's leg is built here.
-        #[cfg(feature = "router")]
-        let faces_awake = faces_awake && !routed;
-        // Nor does a node's put reach its groups' rows once its router holds the groups
-        // (`Self::route_groups`): the router sends them the put as it sends the faces theirs.
-        #[cfg(all(feature = "group", feature = "router"))]
-        let joins_groups = self.joins_groups && !(routed && self.routes_groups());
-        #[cfg(all(feature = "group", not(feature = "router")))]
-        let joins_groups = self.joins_groups;
-        #[cfg(feature = "group")]
-        let reaches_rows = faces_awake || joins_groups;
-        #[cfg(not(feature = "group"))]
-        let reaches_rows = faces_awake;
-        if !reaches_rows {
-            return (None, Ok(0));
-        }
-        // The take holds no face's place, and a droppable put that finds the session held is
-        // dropped by no holder there: it is dropped, if at all, on each face's place after.
-        let deciding: LinkTxOf<'_, C, L> = direct::FaceTx::deciding();
-        // The take is made at the deciding place whatever the put reaches: each group's leg is
-        // sent on its own row's place after the take (`Self::put_on_group_rows`).
-        let leg_place = deciding.leg_place();
-        let fresh = match Fresh::to_publish(self, droppable, leg_place) {
-            ToPublish::Live(fresh) => fresh,
-            ToPublish::Closed => return (None, Ok(0)),
-            ToPublish::DroppedOn { told, .. } => {
-                self.count_unsent_drop();
-                let answer = Some(self.dropped_answer(put));
-                return if told {
-                    (answer, Err(FanoutError::HeldConduit))
-                } else {
-                    (answer, Ok(0))
-                };
-            }
-        };
-        let (core, goes) = fresh.decide(|state| {
-            #[cfg(any(test, feature = "filter-room"))]
-            if self.rides_anew(put, droppable) {
-                return PutGoes::Unsent(Answer::NotPlain);
-            }
+        #[cfg(wz_write_reports)] reported: Option<&link_report::ReportedLegs<'_>>,
+    ) -> PutAnswer<'p> {
+        let (taken, reached) = match self.take_for_faces(
+            put,
+            droppable,
             #[cfg(feature = "router")]
-            if !routed && self.router().is_some() {
-                return PutGoes::Unsent(Answer::Again);
-            }
-            #[cfg(feature = "router")]
-            let to_links = !routed;
-            #[cfg(not(feature = "router"))]
-            let to_links = true;
-            Self::decide_put(
-                state,
-                put,
-                to_links,
-                #[cfg(feature = "publish-targets")]
-                self.own_node(),
-            )
-        });
-        let decided = match &goes {
-            PutGoes::Unsent(answer) => return (Some(*answer), Ok(0)),
-            PutGoes::Sent(decided) => decided,
+            routed,
+            #[cfg(wz_write_reports)]
+            reported,
+        ) {
+            Ok(taken) => taken,
+            Err(answered) => return answered,
         };
-        // Named in the session's tables only for a face's leg (`Self::leg_of`), a plain put is
-        // counted for the tests.
-        #[cfg(all(test, feature = "std"))]
-        if matches!(put.by, PutBy::Plain(_) | PutBy::Bare(..)) && faces_awake {
-            self.takes.namings.fetch_add(1, Ordering::Relaxed);
-        }
-        // The put's reach is kept beside its record, not in it: the take that decides the put reads
-        // the faces it reaches alone (`Self::faces_reached`), and the groups' rows it reaches are
-        // read under the same take.
-        // Read where the decision wrote it: the record is a put's largest value.
-        let Decided {
-            put: publication,
-            plans,
-            reach,
-        } = decided;
-        let reach = *reach;
+        let publication = &taken.put;
         let keyexpr = publication.keyexpr;
-        // A session whose faces all rest sends the put to its groups' rows alone, after the take
-        // that decided it, its key named nowhere in the session's tables. An empty key is no
-        // group's: a plain put is left to the general publish, which refuses it on every leg alike,
-        // and a put by options is refused here.
         #[cfg(feature = "group")]
-        let groups_to = core.0.groups_reached(reach);
-        // A put limited to a set is sent the groups whose slots it names alone, as `groups_to`
-        // says.
-        #[cfg(feature = "group")]
-        let group_put = GroupPut {
+        let group_put = || GroupPut {
             keyexpr,
             wire: publication.wire.get(),
             payload: publication.body.payload,
@@ -3191,101 +3166,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             priority: publication.body.send.priority,
             shm: publication.body.shm,
             #[cfg(wz_write_reports)]
-            report: reported.as_ref(),
+            report: reported,
         };
-        #[cfg(feature = "group")]
-        if !(faces_awake || put.by.reaches_all_or_none()) {
-            if keyexpr.is_empty() {
-                return if matches!(put.by, PutBy::Plain(_) | PutBy::Bare(..)) {
-                    (Some(Answer::NotPlain), Ok(0))
-                } else {
-                    (
-                        Some(Answer::Through(keyexpr)),
-                        Err(FanoutError::ExceedsCapacity),
-                    )
-                };
-            }
-            #[cfg(feature = "transport-shm")]
-            self.plan_shm_uses(
-                &core.0,
-                put,
-                keyexpr,
-                publication.body.kind,
-                core::iter::empty(),
-                Some(groups_to),
-            );
-            // A bare put this take sends to every group is kept for the puts after it, which send
-            // it with nothing taken.
-            if groups_to.is_none() {
-                self.keep_group_put(&core.0, put, publication);
-            }
-            #[cfg(wz_write_reports)]
-            if let Some(report) = reported.as_ref() {
-                core.0.note_group_members(report, groups_to);
-            }
-            drop(core);
-            return (
-                Some(Answer::Through(keyexpr)),
-                self.put_on_group_rows(group_put, droppable, groups_to)
-                    .answer(),
-            );
-        }
-        // An empty key names nothing a link carries.
-        let Some(leg) = Self::leg_of(&core.0, publication) else {
-            return (
-                Some(Answer::Through(keyexpr)),
-                Err(FanoutError::ExceedsCapacity),
-            );
-        };
-        let reached = self.faces_reached(&core.0, reach);
-        #[cfg(wz_write_reports)]
-        if let Some(report) = &reported {
-            core.0.note_reached(report, &reached);
-            // The groups' members after the faces, where the groups are sent the put below.
-            #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
-            if self.joins_groups {
-                core.0.note_group_members(report, groups_to);
-            }
-        }
-        #[cfg(wz_write_reports)]
-        let leg = LinkLeg {
-            report: reported.as_ref(),
-            ..leg
-        };
-        // The groups' rows are sent a leg here only where groups lie beside the links, or by a put
-        // that reaches every link or none.
-        #[cfg(all(feature = "transport-shm", feature = "group"))]
-        let group_legs = (cfg!(any(feature = "multicast-beside-unicast", wz_atomic_tx))
-            && self.joins_groups)
-            .then_some(groups_to);
-        #[cfg(feature = "transport-shm")]
-        self.plan_shm_uses(
-            &core.0,
-            put,
-            keyexpr,
-            publication.body.kind,
-            Self::places_of_legs(&core.0, &reached),
+        let reached = &reached;
+        let named = match &taken.to {
+            TakenTo::Faces(named) => *named,
             #[cfg(feature = "group")]
-            group_legs,
-        );
-        // Kept for every face the entity's puts go to, of which the put may name some.
-        if *plans {
-            #[cfg(wz_kept_lists)]
-            let whole = (reach.to_every_node()).map(|every| self.faces_reached(&core.0, every));
-            #[cfg(wz_kept_lists)]
-            let reached = whole.as_ref().unwrap_or(&reached);
-            #[cfg(not(wz_kept_lists))]
-            let reached = &reached;
-            self.keep_plan(&core.0, put, publication, leg.named, reached, deciding);
-        }
-        drop(core);
+            TakenTo::Groups(groups_to) => {
+                return (
+                    Some(Answer::Through(keyexpr)),
+                    self.put_on_group_rows(group_put(), droppable, *groups_to)
+                        .answer(),
+                );
+            }
+        };
+        let leg = LinkLeg {
+            put: &publication.body,
+            named,
+            planned: false,
+            #[cfg(wz_write_reports)]
+            report: reported,
+        };
         // The put's one wait, which every pass of its legs spends and the groups beside its faces
         // are told of as its faces are.
         let wait = SendWait::of(droppable);
         // Every end of the put is told through here, its links' loss read once whatever it states.
         let told = |answer, sent| {
             #[cfg(wz_puts_let_go)]
-            let answer = self.unless_lost(answer, &sent, &wait, &reached);
+            let answer = self.unless_lost(answer, &sent, &wait, reached);
             (Some(answer), sent)
         };
         // A put addressed to a list of nodes goes on as any put does, to the faces of those
@@ -3294,7 +3202,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "publish-targets", wz_promises))]
         if let PutBy::Options(opts) = put.by {
             if opts.target_nodes().is_some_and(|nodes| nodes.all_or_none()) {
-                let pass = self.nodes_on_faces(&leg, &reached, droppable, &wait);
+                let pass = self.nodes_on_faces(&leg, reached, droppable, &wait);
                 let (answer, sent) = self.nodes_answer(pass, droppable, keyexpr);
                 return told(answer, sent);
             }
@@ -3312,9 +3220,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             let sent = self.atomic_on_faces(
                 &leg,
-                &reached,
+                reached,
                 #[cfg(feature = "group")]
-                groups_to,
+                taken.beside,
                 *admission_retry,
                 &wait,
             );
@@ -3330,7 +3238,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // its links or its group, a put that reached the faces is no group's.
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         let groups = if self.joins_groups {
-            wait.beside(self.put_on_group_rows(group_put, droppable, groups_to))
+            wait.beside(self.put_on_group_rows(group_put(), droppable, taken.beside))
         } else {
             Ok(0)
         };
@@ -3356,13 +3264,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 )
             };
             #[cfg(not(feature = "gossip"))]
-            let offered = offer(&reached);
+            let offered = offer(reached);
             #[cfg(feature = "gossip")]
-            let offered = match self.passed_by(&reached) {
-                None => offer(&reached),
+            let offered = match self.passed_by(reached) {
+                None => offer(reached),
                 Some(passed) => {
                     let by = |at| Leg::Taken(&leg).passed_by(at);
-                    let (first, late) = self.send_handing_over(&reached, passed, by, offer);
+                    let (first, late) = self.send_handing_over(reached, passed, by, offer);
                     late.map_or(first, |late| first.and(late))
                 }
             };
@@ -3371,9 +3279,231 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Every put waits for a face's room with none of the face's send place held, within its
         // own wait (`Self::legs_unheld`). A group that failed answers the put, as the faces'
         // failure would, a drop told answered as sent where a face or a group took the put.
-        let faces = self.legs_unheld(Leg::Taken(&leg), &reached, &wait);
+        let faces = self.legs_unheld(Leg::Taken(&leg), reached, &wait);
         let sent = wait.answer(groups.and(faces.map_or(Ok(0), Err)));
         told(Answer::Through(keyexpr), sent)
+    }
+
+    /// [`Self::put_on_faces`] of a put whose caller reads `report`, a report of its sends.
+    // Out of line: the places a report is kept by lie under the legs of a put that states one alone.
+    #[cfg(all(wz_face_places, wz_write_reports))]
+    #[inline(never)]
+    fn put_on_faces_told<'p>(
+        &self,
+        put: &PutOn<'p>,
+        droppable: bool,
+        #[cfg(feature = "router")] routed: bool,
+        report: wz_session_core::link_report::ReportRef<'p>,
+    ) -> PutAnswer<'p> {
+        let reported = link_report::ReportedLegs::new(report);
+        self.put_on_faces(
+            put,
+            droppable,
+            #[cfg(feature = "router")]
+            routed,
+            Some(&reported),
+        )
+    }
+
+    /// The take of [`Self::put_on_faces`]: it answers `put` (`Self::decide_put`), names its key on
+    /// the faces' legs, reads the faces and the groups it goes to and notes them in `reported`, and
+    /// keeps the plan of a bare put that found none. What the legs read of the put, with the faces it
+    /// reached, none for a put to the groups alone; or what the put is answered where none is sent:
+    /// with `None` where the take was not made, as no row the put may reach is awake or the
+    /// session is closed.
+    // Out of line: the legs are sent once this frame is gone, so what the decision is made from
+    // lies under no send.
+    #[cfg(wz_face_places)]
+    #[inline(never)]
+    fn take_for_faces<'p>(
+        &self,
+        put: &PutOn<'p>,
+        droppable: bool,
+        #[cfg(feature = "router")] routed: bool,
+        #[cfg(wz_write_reports)] reported: Option<&link_report::ReportedLegs<'_>>,
+    ) -> Result<(TakenPut<'p>, DroppedOn), PutAnswer<'p>> {
+        // A session whose transport is its group builds no face's leg: its put is the group's one
+        // write, and no face's row is looked at.
+        #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
+        let faces_awake = !self.joins_groups && self.direct.any_awake();
+        // A session's groups are rows the take reaches whatever its faces' state.
+        #[cfg(not(all(feature = "group", not(feature = "multicast-beside-unicast"))))]
+        let faces_awake = self.direct.any_awake();
+        // The router sends the put to the faces once it speaks for the session on them
+        // (`Self::route_own_put`): no face's leg is built here.
+        #[cfg(feature = "router")]
+        let faces_awake = faces_awake && !routed;
+        // Nor does a node's put reach its groups' rows once its router holds the groups
+        // (`Self::route_groups`): the router sends them the put as it sends the faces theirs.
+        #[cfg(all(feature = "group", feature = "router"))]
+        let joins_groups = self.joins_groups && !(routed && self.routes_groups());
+        #[cfg(all(feature = "group", not(feature = "router")))]
+        let joins_groups = self.joins_groups;
+        #[cfg(feature = "group")]
+        let reaches_rows = faces_awake || joins_groups;
+        #[cfg(not(feature = "group"))]
+        let reaches_rows = faces_awake;
+        if !reaches_rows {
+            return Err((None, Ok(0)));
+        }
+        // The take holds no face's place, and a droppable put that finds the session held is
+        // dropped by no holder there: it is dropped, if at all, on each face's place after.
+        let deciding: LinkTxOf<'_, C, L> = direct::FaceTx::deciding();
+        // The take is made at the deciding place whatever the put reaches: each group's leg is
+        // sent on its own row's place after the take (`Self::put_on_group_rows`).
+        let leg_place = deciding.leg_place();
+        let fresh = match Fresh::to_publish(self, droppable, leg_place) {
+            ToPublish::Live(fresh) => fresh,
+            ToPublish::Closed => return Err((None, Ok(0))),
+            ToPublish::DroppedOn { told, .. } => {
+                self.count_unsent_drop();
+                let answer = Some(self.dropped_answer(put));
+                let sent = if told {
+                    Err(FanoutError::HeldConduit)
+                } else {
+                    Ok(0)
+                };
+                return Err((answer, sent));
+            }
+        };
+        let goes = fresh.decide(|state| {
+            #[cfg(any(test, feature = "filter-room"))]
+            if self.rides_anew(put, droppable) {
+                return PutGoes::Unsent(Answer::NotPlain);
+            }
+            #[cfg(feature = "router")]
+            if !routed && self.router().is_some() {
+                return PutGoes::Unsent(Answer::Again);
+            }
+            #[cfg(feature = "router")]
+            let to_links = !routed;
+            #[cfg(not(feature = "router"))]
+            let to_links = true;
+            Self::decide_put(
+                state,
+                put,
+                to_links,
+                #[cfg(feature = "publish-targets")]
+                self.own_node(),
+            )
+        });
+        let core = fresh.taken();
+        let decided = match goes {
+            PutGoes::Unsent(answer) => return Err((Some(answer), Ok(0))),
+            PutGoes::Sent(decided) => decided,
+        };
+        // Named in the session's tables only for a face's leg (`Self::named_of`), a plain put is
+        // counted for the tests.
+        #[cfg(all(test, feature = "std"))]
+        if matches!(put.by, PutBy::Plain(_) | PutBy::Bare(..)) && faces_awake {
+            self.takes.namings.fetch_add(1, Ordering::Relaxed);
+        }
+        // The put's reach is kept beside its record, not in it: the take that decides the put reads
+        // the faces it reaches alone (`Self::faces_reached`), and the groups' rows it reaches are
+        // read under the same take.
+        let Decided {
+            put: publication,
+            plans,
+            reach,
+        } = decided;
+        let keyexpr = publication.keyexpr;
+        // A session whose faces all rest sends the put to its groups' rows alone, after the take
+        // that decided it, its key named nowhere in the session's tables. An empty key is no
+        // group's: a plain put is left to the general publish, which refuses it on every leg alike,
+        // and a put by options is refused here.
+        #[cfg(feature = "group")]
+        let groups_to = core.0.groups_reached(reach);
+        #[cfg(feature = "group")]
+        if !(faces_awake || put.by.reaches_all_or_none()) {
+            if keyexpr.is_empty() {
+                return Err(if matches!(put.by, PutBy::Plain(_) | PutBy::Bare(..)) {
+                    (Some(Answer::NotPlain), Ok(0))
+                } else {
+                    (
+                        Some(Answer::Through(keyexpr)),
+                        Err(FanoutError::ExceedsCapacity),
+                    )
+                });
+            }
+            #[cfg(feature = "transport-shm")]
+            self.plan_shm_uses(
+                &core.0,
+                put,
+                keyexpr,
+                publication.body.kind,
+                core::iter::empty(),
+                Some(groups_to),
+            );
+            // A bare put this take sends to every group is kept for the puts after it, which send
+            // it with nothing taken.
+            if groups_to.is_none() {
+                self.keep_group_put(&core.0, put, &publication);
+            }
+            #[cfg(wz_write_reports)]
+            if let Some(report) = reported {
+                core.0.note_group_members(report, groups_to);
+            }
+            let taken = TakenPut {
+                put: publication,
+                to: TakenTo::Groups(groups_to),
+                #[cfg(any(feature = "multicast-beside-unicast", wz_atomic_tx))]
+                beside: None,
+            };
+            return Ok((taken, DroppedOn::none(0)));
+        }
+        // An empty key names nothing a link carries.
+        let Some(named) = Self::named_of(&core.0, &publication, &reach) else {
+            return Err((
+                Some(Answer::Through(keyexpr)),
+                Err(FanoutError::ExceedsCapacity),
+            ));
+        };
+        let reached = self.faces_reached(&core.0, reach);
+        #[cfg(wz_write_reports)]
+        if let Some(report) = reported {
+            core.0.note_reached(report, &reached);
+            // The groups' members after the faces, where the groups are sent the put below.
+            #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+            if self.joins_groups {
+                core.0.note_group_members(report, groups_to);
+            }
+        }
+        // The groups' rows are sent a leg here only where groups lie beside the links, or by a put
+        // that reaches every link or none.
+        #[cfg(all(feature = "transport-shm", feature = "group"))]
+        let group_legs = (cfg!(any(feature = "multicast-beside-unicast", wz_atomic_tx))
+            && self.joins_groups)
+            .then_some(groups_to);
+        #[cfg(feature = "transport-shm")]
+        self.plan_shm_uses(
+            &core.0,
+            put,
+            keyexpr,
+            publication.body.kind,
+            Self::places_of_legs(&core.0, &reached),
+            #[cfg(feature = "group")]
+            group_legs,
+        );
+        // Kept for every face the entity's puts go to, of which the put may name some.
+        if plans {
+            #[cfg(wz_kept_lists)]
+            let whole = (reach.to_every_node()).map(|every| self.faces_reached(&core.0, every));
+            #[cfg(wz_kept_lists)]
+            let reached = whole.as_ref().unwrap_or(&reached);
+            #[cfg(not(wz_kept_lists))]
+            let reached = &reached;
+            self.keep_plan(&core.0, put, &publication, named, reached, deciding);
+        }
+        let taken = TakenPut {
+            put: publication,
+            to: TakenTo::Faces(named),
+            #[cfg(all(
+                feature = "group",
+                any(feature = "multicast-beside-unicast", wz_atomic_tx)
+            ))]
+            beside: groups_to,
+        };
+        Ok((taken, reached))
     }
 
     /// The faces' part of `put` where every face shares the session's send lock
@@ -3397,7 +3527,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: &PutOn<'p>,
         droppable: bool,
         remote: bool,
-    ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
+    ) -> PutAnswer<'p> {
         // The put's one wait, which every pass of its legs spends.
         let wait = &SendWait::of(droppable);
         // A put that goes to no peer is decided by the take alone.
@@ -3423,7 +3553,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(fresh) = Fresh::live(self) else {
             return (None, Ok(0));
         };
-        let (core, goes) = fresh.decide(|state| {
+        let goes = fresh.decide(|state| {
             #[cfg(any(test, feature = "filter-room"))]
             if self.rides_anew(put, droppable) {
                 return PutGoes::Unsent(Answer::NotPlain);
@@ -3436,6 +3566,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.own_node(),
             )
         });
+        let core = fresh.taken();
         let decided = match &goes {
             PutGoes::Unsent(answer) => return (Some(*answer), Ok(0)),
             PutGoes::Sent(decided) => decided,
@@ -3460,7 +3591,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The caller's report of the put's sends, which the take notes each face it reaches in and
         // each leg settles, a group's leg noting its group.
         #[cfg(wz_write_reports)]
-        let reported = put.reported();
+        let reported = put.report().map(link_report::ReportedLegs::new);
         // The faces the put reaches that are up, read under the take: the set every pass of its
         // legs walks, and the one a bare put is kept for.
         let reach = publication.body.reach;
@@ -4187,7 +4318,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     !pass.first
                         && self.passes_over(at, pass.again, || group.keeps_chain_for(sender))
                 }
-                Err(without) => *without == Ok(LegRoom::NoRoom),
+                Err(without) => {
+                    // What the group's row had none for stands in no line of a face.
+                    #[cfg(wz_behind_waiters)]
+                    if let Some(again) = pass.again {
+                        again.tried_a_face(false);
+                    }
+                    *without == Ok(LegRoom::NoRoom)
+                }
             };
             if waits {
                 rest.insert(at);
@@ -5195,6 +5333,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         else {
             return;
         };
+        // A key sent whole because a link was not told its declaration yet is planned once every
+        // link the put goes to was: the links name it by no two ids.
+        #[cfg(wz_prepared_puts)]
+        if wz_session_core::session_tables::HOLDS_FOR_MATCH
+            && record.wire.get().declared().id != 0
+            && named.wire().id() == 0
+        {
+            return;
+        }
         #[cfg(all(wz_prepared_puts, feature = "routing-namespace"))]
         if core
             .engine
@@ -5581,28 +5728,43 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The put `put` as each link is sent it ([`LinkLeg`]), read off the session's tables:
     /// `None` for a key that names nothing a link carries.
+    #[cfg(not(wz_face_places))]
     pub(in crate::engine) fn leg_of<'p>(
         core: &EngineState<L, C, Abi>,
         put: &'p Publication<'p>,
     ) -> Option<LinkLeg<'p>> {
-        // The key as the session's tables name it, by the declaration the ABI named it by while
-        // that declaration stands, and whole otherwise.
-        // One leg goes to every face, so the key goes whole while a face was not told the
-        // declaration (`Replays::names_everywhere`), and the put waits for no replay.
-        let declared = put.wire.get().declared();
-        let declared = if core.names_everywhere(declared.id) {
-            declared
-        } else {
-            wz_session_core::session_tables::KeyexprRef::by_id(0)
-        };
-        let named = tables(&core.app).named_at(put.keyexpr, declared)?;
         Some(LinkLeg {
             put: &put.body,
-            named,
+            named: Self::named_of(core, put)?,
             planned: false,
             #[cfg(wz_write_reports)]
             report: None,
         })
+    }
+
+    /// The key of `put` as the session's tables name it on each link's leg, borrowed of the put's
+    /// own text: `None` for a key that names nothing a link carries.
+    fn named_of<'p>(
+        core: &EngineState<L, C, Abi>,
+        put: &Publication<'p>,
+        #[cfg(wz_face_places)] reach: &Reach<'_>,
+    ) -> Option<NamedKey<'p>> {
+        #[cfg(not(wz_face_places))]
+        let reach = &put.body.reach;
+        // The key as the session's tables name it, by the declaration the ABI named it by while
+        // that declaration stands, and whole otherwise.
+        // One leg goes to every face, so the key goes whole while a face was not told the
+        // declaration (`Replays::names_everywhere`, `Replays::names_to`), and the put waits for no
+        // replay.
+        let declared = put.wire.get().declared();
+        let declared = if core.names_everywhere(declared.id)
+            && (!wz_session_core::session_tables::HOLDS_FOR_MATCH || core.names_to(declared, reach))
+        {
+            declared
+        } else {
+            wz_session_core::session_tables::KeyexprRef::by_id(0)
+        };
+        tables(&core.app).named_at(put.keyexpr, declared)
     }
 
     /// The publication `put` as each group is sent it, riding as `send` says, each group noted in

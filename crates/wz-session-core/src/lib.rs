@@ -224,6 +224,9 @@ pub mod bounded;
 // Unconditional, like [`bounded`].
 pub mod key_arena;
 
+// The hash a text is placed by, one body for every table of texts.
+mod text_hash;
+
 // The key an object outside the session's lock keeps (a block of the key arena, or a copy of its
 // own), and the one door an engine offers it for holding, sharing and letting go of a block.
 #[cfg(feature = "alloc")]
@@ -346,9 +349,10 @@ mod joined_names;
 // sees. Unconditional, no_std and no_alloc, like `policy`. Documented from inside.
 pub mod policy_binding;
 
-// The order a table's ids are found by, made when the build is compiled, and the walk that halves
-// it. Unconditional, no_std and no_alloc, like `policy_binding`.
-mod id_order;
+// Where the ids of a table lie in its text, made when the build is compiled, and the one search
+// of any table by an id. Unconditional, no_std and no_alloc, like `policy_binding`. Documented
+// from inside.
+pub mod id_order;
 
 // The value of a limit (a quota, or a parameter's integer), the values of it a build allows, and
 // the types that carry it to the stage that selects it. Unconditional, no_std and no_alloc, like

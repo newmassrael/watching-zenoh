@@ -19,7 +19,6 @@ use core::ptr::NonNull;
 
 use crate::lent::Lent;
 use wz_capi_coop::arena::{AnyMemory, ArenaMemory};
-#[cfg(feature = "commit-rows")]
 use wz_heap::late_commit::CommitDoor;
 use wz_platform::sync::ThreadsLock;
 
@@ -274,7 +273,6 @@ impl ArenaMemory for Area {
 
     /// What a program provides is its own whole; the library's own memory commits its pages as it
     /// says itself.
-    #[cfg(feature = "commit-rows")]
     fn reserve_late(&self, layout: Layout) -> Option<(NonNull<u8>, Option<CommitDoor>)> {
         self.take(
             |provided| provided.reserve(layout).map(|block| (block, None)),

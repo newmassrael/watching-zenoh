@@ -151,7 +151,8 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
     match wrote {
         // A link lent to no send here has ended, and the next one is told what stands.
         None | Some(Wrote::Took) => Sent::Took,
-        Some(Wrote::Untold) => Sent::Untold,
+        // The tables of a build that tells at once hold no key back, so no send answers `Held`.
+        Some(Wrote::Untold | Wrote::Held) => Sent::Untold,
         Some(Wrote::NoRoom) => {
             wz_session_core::diag_warn!(
                 target: wz_session_core::diag::LINK_TARGET,
@@ -187,7 +188,8 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
         let ask = Some(RoomAsk::Tries);
         match super::send_change(change, push_id, ask, &mut ended, &wire.actions) {
             Wrote::Took => return Sent::Took,
-            Wrote::Untold => return Sent::Untold,
+            // The tables of a build that tells at once hold no key back, so no send answers `Held`.
+            Wrote::Untold | Wrote::Held => return Sent::Untold,
             Wrote::Refused if ended => return Sent::SendsEnded,
             Wrote::Refused | Wrote::Apart => return Sent::Refused,
             Wrote::NoRoom => {}
@@ -409,7 +411,7 @@ pub(super) fn transfer<
             replay.goes_on(told, now_ms, pacing);
         }
         Walked::Whole => {
-            replay.finish(&mut core.engine.replays_under_way);
+            replay.finish();
             // The end of the transfer, its `DeclareFinal` where the link is owed one.
             #[cfg(wz_initial_final)]
             if replay.take_end() {
@@ -418,9 +420,9 @@ pub(super) fn transfer<
         }
         Walked::Spent => replay.goes_on(told, now_ms, pacing),
         // Its receive ends the link.
-        Walked::SendsEnded => replay.discard(&mut core.engine.replays_under_way),
+        Walked::SendsEnded => replay.discard(),
         Walked::Refused => {
-            let end = replay.refused(told, now_ms, pacing, &mut core.engine.replays_under_way);
+            let end = replay.refused(told, now_ms, pacing);
             #[cfg(feature = "declaration-refusal-excludes")]
             if let Some(wire) = face.link.wire() {
                 super::exclude_refusing(&face.replay, &wire);

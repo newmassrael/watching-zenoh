@@ -19,7 +19,7 @@ use wz_conformance_lt::clock::WallClock;
 use wz_conformance_lt::fault::{Fault, Opening, Unmade, Unsent};
 use wz_conformance_lt::group_link::GroupLink;
 use wz_conformance_lt::pixit::{ComponentEnd, Group, TestLinkPixit};
-use wz_conformance_lt::stream_link::{Heard, LinkEvent, Split, WriteRefused};
+use wz_conformance_lt::stream_link::{Heard, HeardBy, LinkEvent, Split, WriteRefused};
 use wz_conformance_lt::tap::{Carrier, Direction, LinkTap, Tap, TappedLink};
 use wz_host_test_support::stall::until;
 
@@ -61,7 +61,12 @@ struct Implementation {
 fn member(group: &Group, tap: Option<LinkTap>) -> (GroupLink, Receiver<Heard>) {
     let (events, heard) = mpsc::channel();
     let clock = Arc::new(WallClock::starting_now());
-    let link = GroupLink::joined(group, clock, KEY, events, tap, &Cancel::default());
+    let to = HeardBy {
+        key: KEY,
+        events,
+        most: usize::MAX,
+    };
+    let link = GroupLink::joined(group, clock, to, tap, &Cancel::default());
     (link.expect("a member of the group"), heard)
 }
 

@@ -15,7 +15,7 @@
 //! another size. Where the block's memory gives each link over a program's transport its queues as
 //! the link takes its row, those are the one row outside the block.
 //!
-//! Where that block's memory commits its pages in parts (`commit-rows`), the rows are what is reserved,
+//! Where that block's memory commits its pages in parts (`build.rs`, `wz_rows_late`), the rows are what is reserved,
 //! and the bytes of them not committed yet are told apart (`Session::waiting_bytes`).
 
 use core::ffi::CStr;

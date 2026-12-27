@@ -799,7 +799,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             left,
         };
         // A read a callback makes reads nothing, as in the hand-out of every other record.
-        self.deliveries.hand(|| {
+        self.deliveries.within(|| {
             #[cfg(test)]
             {
                 self.takes.repeat_deliveries.fetch_add(1, Ordering::Relaxed);

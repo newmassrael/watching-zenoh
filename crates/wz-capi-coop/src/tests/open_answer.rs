@@ -18,9 +18,9 @@ use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::face_read::WALKS_OF_A_BUFFER;
 use wz_session_core::locality::Locality;
 
-use super::sim::{answer_inside_the_write, each_seed, IpEngine, Sim};
+use super::sim::{answer_inside_the_write, each_seed, IpEngine, SetClock, Sim};
 use super::{client_config, CatchAll, Command, Stated};
-use crate::{EngineHold, OpenError, OpenUntil};
+use crate::{CoopLinks, EngineHold, OpenError, OpenUntil, Session};
 
 /// Where the peer the session dials listens.
 const PEER_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)), 7447);
@@ -128,6 +128,18 @@ fn open_told(
     said: Vec<Command>,
     before: impl FnOnce(&IpEngine),
 ) -> (EngineHold<IpEngine>, Result<(), OpenError>) {
+    open_told_over(sim, said, before, || {
+        sim.assembled_ip(config.dial(vec![format!("tcp/{PEER_AT}")]))
+    })
+}
+
+/// [`open_told`] of the session `assembled` makes, which dials the peer.
+fn open_told_over<L: CoopLinks + 'static>(
+    sim: &Sim,
+    said: Vec<Command>,
+    before: impl FnOnce(&Session<L, SetClock>),
+    assembled: impl FnOnce() -> EngineHold<Session<L, SetClock>>,
+) -> (EngineHold<Session<L, SetClock>>, Result<(), OpenError>) {
     let peer = sim.tcp_stand_in(PEER_AT, PEER, CatchAll::None);
     sim.waits_block();
     let mut said = Some(said);
@@ -140,7 +152,7 @@ fn open_told(
             answer_inside_the_write();
         }
     });
-    let engine = sim.assembled_ip(config.dial(vec![format!("tcp/{PEER_AT}")]));
+    let engine = assembled();
     before(&engine);
     let came = engine.open_links_until(OpenUntil::LinkUp);
     (engine, came)
@@ -154,14 +166,24 @@ fn open_told_subscribers(
     subscribers: u32,
     before: impl FnOnce(&IpEngine),
 ) -> EngineHold<IpEngine> {
-    let said = (1..=subscribers)
+    let (engine, came) = open_told(sim, client_config(), declaring(subscribers), before);
+    came.expect("the session opens");
+    holds_the_declared(&engine);
+    engine
+}
+
+/// What a peer says that declares `subscribers` subscribers, the last on [`DECLARED`].
+fn declaring(subscribers: u32) -> Vec<Command> {
+    (1..=subscribers)
         .map(|id| {
             let last = id == subscribers;
             Command::DeclareSubscriber(id, if last { DECLARED } else { "demo/open/one" })
         })
-        .collect();
-    let (engine, came) = open_told(sim, client_config(), said, before);
-    came.expect("the session opens");
+        .collect()
+}
+
+/// Assert that `engine` holds the peer's subscriber on [`DECLARED`] now, before any read of its own.
+fn holds_the_declared<L: CoopLinks + 'static>(engine: &Session<L, SetClock>) {
     let filter = engine
         .declare_write_filter(
             FilterPlane::Subscribers,
@@ -181,7 +203,6 @@ fn open_told_subscribers(
         !engine.write_filter_active(filter),
         "the peer's subscriber is told as the open returned"
     );
-    engine
 }
 
 /// How many reads of `engine` found input its link held, and so waited for none.
@@ -215,9 +236,52 @@ fn an_open_reads_all_its_peer_declared_behind_its_answer() {
     });
 }
 
+/// The same over a sealed link whose stream took the peer's last answer and all it declared off the
+/// connection in one read and gives them a record at a time: no wait on the connection finds what
+/// is left, and the open neither returns before it is read nor waits beside it, whatever the record
+/// holds of a batch. CONTROL: a read found such input. Turned red by an open that reads on only what
+/// the link's own buffer holds (`StreamFlow::stream_holds_unread`), that returns with it unread
+/// (`Session::read_until_open`), or that waits the bound its read is given
+/// (`Session::look_rows`), which spends the clock.
+#[cfg(any(
+    feature = "app-transport",
+    feature = "tls-mbedtls",
+    feature = "tls-rustls"
+))]
+#[test]
+fn an_open_reads_what_its_sealed_stream_took_with_the_peers_answer() {
+    for record in [7, 64, 2_048] {
+        for subscribers in [1, 40] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                sim.spend_idle_waits();
+                let from_us = sim.clock().now_us();
+                let (engine, came) = open_told_over(
+                    &sim,
+                    declaring(subscribers),
+                    |_| {},
+                    || {
+                        let dials = client_config().dial(vec![format!("tcp/{PEER_AT}")]);
+                        sim.assembled_sealed(dials, record)
+                    },
+                );
+                let case = format!("seed {seed:#x}, record {record}, {subscribers} declared");
+                assert!(came.is_ok(), "{case}: {came:?}");
+                assert_eq!(sim.clock().now_us(), from_us, "{case}: the open waited");
+                assert!(
+                    engine.takes.held_input_reads.load(Ordering::SeqCst) >= 1,
+                    "CONTROL: {case}"
+                );
+                holds_the_declared(&engine);
+                SessionDrive::close(&*engine);
+            });
+        }
+    }
+}
+
 /// An open whose link holds input however much it read of it returns all the same, after the walks a
 /// whole buffer takes. Turned red, as an open that never returns, by a read of the held input with no
-/// bound (`Session::reads_held`).
+/// bound (`walks` in `Session::read_until_open`).
 #[test]
 fn an_open_returns_from_a_peer_that_keeps_sending() {
     let sim = Sim::new(SEEDED);

@@ -10,7 +10,8 @@ owner = "s2stack-1222"
 # Judged by the open of session 2 in the one-thread profile, the reference 3,096: 3,464 bytes at
 # 29735ed4ed5 for 3,640 on its base. The look above the handshake stands at 400 still (S2K-4). The
 # open of a watch stands at 3,288 for 3,240, by the frame of the replay's turn. An open of session 2
-# runs 95 instructions fewer in that profile and 314 fewer with threads.
+# runs 95 instructions fewer in that profile and 314 fewer with threads. The images over
+# e995766d448: nostd 0, pdef 304 and api 224 bytes less flash, and no byte of RAM.
 deletes = [
     "Session::look_told, a frame between the look and its part under the lock",
     "a replay's hold and legs in the frame a handshake's first send is made under",

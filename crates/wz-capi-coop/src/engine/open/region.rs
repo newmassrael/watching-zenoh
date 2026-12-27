@@ -54,25 +54,30 @@ pub(super) const fn past_arena<Abi: EngineCallbacks>(limits: &SessionLimits) -> 
 
 /// The rows of each of the application's tables an open under `limits` commits, a guarantee of every
 /// row being all of them.
-#[cfg(wz_rows_late)]
-pub(super) const fn rows_kept(limits: &SessionLimits) -> usize {
+#[cfg(feature = "commit-rows")]
+const fn rows_kept(limits: &SessionLimits) -> usize {
     match limits.open_committed_rows().most() {
         Some(kept) => kept,
         None => usize::MAX,
     }
 }
 
-/// Whether an open that commits `kept` rows of each table leaves any of them to commit later: one
-/// that leaves none takes its block whole.
+/// Whether an open under `limits` leaves rows of a table or far blocks of its keys to commit later:
+/// one that leaves none takes its block whole.
 #[cfg(wz_rows_late)]
 pub(super) const fn rows_wait<
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 >(
-    kept: usize,
+    limits: &SessionLimits,
 ) -> bool {
-    kept < RegistryRegion::<FaceRec<C, L, Abi>, Abi>::LATE_ROOM
+    let keys = limits.key_arena_bytes();
+    #[cfg(feature = "commit-rows")]
+    if rows_kept(limits) < RegistryRegion::<FaceRec<C, L, Abi>, Abi>::LATE_ROOM {
+        return true;
+    }
+    KeySpace::near_bytes(keys) < keys
 }
 
 /// Judge, before the open takes anything, that the span its plan laid out for the faces' table
@@ -282,10 +287,10 @@ pub(in crate::engine) fn reserve_session<
         feature = "declarations-synced-event"
     ))]
     super::watch_rows::<Abi>(limits)?;
-    #[cfg(wz_rows_late)]
+    #[cfg(feature = "commit-rows")]
     let rows_kept = rows_kept(limits);
     #[cfg(wz_rows_late)]
-    let late = rows_wait::<L, C, Abi>(rows_kept);
+    let late = rows_wait::<L, C, Abi>(limits);
     // The session's image, the one block the open takes, zeroed: its state (the region the build
     // lays out, which holds the registry and the key space's state), the place its engine is written in,
     // the arena of what the open sizes at run time after it and last the rows its application's half's
@@ -372,6 +377,8 @@ pub(in crate::engine) fn reserve_session<
                 StateRegion::registry_at(state.as_ptr()),
                 (block, account),
                 (after_arena, state.block_bytes()),
+                keys,
+                #[cfg(feature = "commit-rows")]
                 rows_kept,
             )
         };
@@ -693,7 +700,6 @@ pub(in crate::engine) unsafe fn lend_session<
         left_empty(addr_of_mut!((*core).departed));
         addr_of_mut!((*core).decl_watches).write(decl_watches);
         addr_of_mut!((*core).delivery).write(delivery);
-        addr_of_mut!((*core).gets).write(GetsStore::default());
         #[cfg(feature = "queryable")]
         addr_of_mut!((*core).plane).write(plane);
         #[cfg(feature = "lookup-walk")]

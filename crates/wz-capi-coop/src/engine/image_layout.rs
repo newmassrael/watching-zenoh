@@ -253,6 +253,10 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("lock", offset_of!(Engine, lock)));
     #[cfg(feature = "threads")]
     engine.push(("reader_ended", offset_of!(Engine, reader_ended)));
+    #[cfg(all(feature = "threads", feature = "read-team"))]
+    engine.push(("start_state", offset_of!(Engine, start_state)));
+    #[cfg(all(feature = "threads", feature = "read-team"))]
+    engine.push(("start_told", offset_of!(Engine, start_told)));
     #[cfg(feature = "task-attributes")]
     engine.push(("read_attributes", offset_of!(Engine, read_attributes)));
     #[cfg(feature = "task-deadlines")]
@@ -349,7 +353,6 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     parts.push(("matching", offset_of!(State, matching)));
     parts.push(("replay_pacing", offset_of!(State, replay_pacing)));
     parts.push(("plane", offset_of!(State, plane)));
-    parts.push(("gets", offset_of!(State, gets)));
     parts.push(("holds", offset_of!(State, holds)));
     lay_level(
         &mut laid,
@@ -463,7 +466,6 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     half.push(("scout_answer", offset_of!(Half, scout_answer)));
     #[cfg(feature = "lookup-walk")]
     half.push(("lookup", offset_of!(Half, lookup)));
-    half.push(("replays_under_way", offset_of!(Half, replays_under_way)));
     half.push(("lives", offset_of!(Half, lives)));
     half.push(("standing", offset_of!(Half, standing)));
     lay_level(

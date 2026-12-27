@@ -381,3 +381,89 @@ What is left, and whose it is:
 | the write owed above the link, in `batch_door` and the window | 1,093 / 1,568 at the probe `8e5a71833f` | `LNK-2` |
 | the place's claim and handing over (`RingLend`, `claimed`, the calls of `PushIo`) | 185 instructions a message, 570 B of api | this lane, after `LNK-2` (register row `SND-2`) |
 | the five forms of one value between a row and the place (section 5) | no gain measured | no step |
+
+## 11. TL-1: a send's stage is one word, and a wait is made where a link can wait
+
+A send passes one body (`dispatch_network_message_in`), told which pass it is on. The pass was an
+enumeration of up to ten cases beside a flag, and the body asked it nine questions by matching the
+cases again: whether it is observed, whether it probes, whether it holds its room, whether it is a
+group's. The session's deadline for the message was made in the same body, by a closure that matched
+them once more, and was handed down to the link by reference though a link that answers at once has
+no wait to spend. zenoh-pico passes two words, the reliability and the congestion control, and waits
+in its lock and its socket's write (`vendor/zenoh-pico/src/transport/common/tx.c` @
+`static z_result_t _z_transport_tx_send_n_msg_inner(`).
+
+| what | before | after |
+|---|---|---|
+| the stage | `DispatchStage` of up to ten cases, `HeldRoom`, `DispatchPass` | `DispatchStage(u16)`, a bit for each question asked of it |
+| a send that ends in its call | its stage replaced, the group's kept beside it | `DispatchStage::made`, once, where the body begins |
+| the deadline | a closure of the body, laid in it | `deadline_at`, out of line |
+| when the deadline is made | where a frame opens | where a frame opens on a link that may be waited for (`PlaceWire::waits_for_room`) |
+| the wait of a claim | `&mut PushDeadline` down to the lender, spent in three lenders | `RoomWait` down, the time waited back, spent in `claim_up_to` alone |
+
+What a send does is unchanged. The sizes are not measured yet. The split of the send into the half
+that hands over and the half that answers (TL-2) is built on this step, and so are the link's rare
+states as one word (S2W-2).
+
+## 12. TL-2: a send is answered by one body and written by one
+
+A send's one body judged the message, wrote it, handed the batch to the link and answered it, all in
+one frame, which stood under the stream's write. The first form of the split (one body that wrote or
+answered, told by a type which) kept two of everything a send reads: the band and the drop were read
+in both bodies, the group's mark was set on the route in both, and a build that aggregates links
+answered in the body that wrote. The send is now two bodies with one part each:
+
+| body | what it does | what stands on its frame |
+|---|---|---|
+| `dispatch_network_message_in` | the deferral, the gate, the link chosen, the Control barrier; then the filled batch's hand-over and the answer | the link's own write |
+| `push_message` | the conduit's lock, the room, the number and the frame (`TxRoute::push`) | the message's encoder, and nothing of the link |
+
+Where the session's senders hold it across a send whole (`SessionRuntime::SENDS_UNDER_ONE_HOLD`), the
+writing body has a frame of its own, gone before the batch leaves. Where each conduit has a lock of
+its own, the batch leaves under that lock as it did, and the writing body lies in the answering one.
+What a send does is unchanged.
+
+| deleted | what stands for it |
+|---|---|
+| `Written` | the push's own answer (`Pushed`) |
+| `SENDS_BEHIND`, `dispatch_whole`, `dispatch_behind` | the one body, in every form |
+| the band and the drop read by the answer | the answering body's, handed on |
+| the group's mark set twice on the route | `message_route` |
+| the tail that told the link's writer in a session whose links have none | `SessionRuntime::LINKS_HEAR_STAGED` |
+
+The sizes and the frames are not measured yet; they go in row TL-2. The change lowers the frames that
+stand under a send's write, and is judged by the second session's stack as well as by the bytes.
+
+## 13. TL-3: a put's decision is gone before its legs
+
+The deepest put of a session with one thread goes to its faces through `Session::put_on_faces`,
+which took the session, decided the put and sent its legs in one frame of 1,120 bytes. What lay in it
+while the link was written, each size read by the compiler in a build of one thread with a place for
+each face, reports, node lists and groups beside the links:
+
+| what the frame held | bytes | who reads it once the session is let go of |
+|---|---|---|
+| the decision (`PutGoes`): the put's record 144, its reach 88 | 240 | the record alone |
+| the faces it reached (`DroppedOn`) | 144 | every pass of the legs |
+| the groups it reached | 144 | the groups' legs, where groups lie beside the links |
+| the places a report is kept by | 136 | the legs of a put that states a report |
+| the leg | 64 | every leg |
+| the put as its group is sent it, the wait, the take's arguments and saved registers | the rest | the wait |
+
+The take is a body of its own, `take_for_faces`, whose frame is gone before the first leg:
+
+| body | what lies on its frame |
+|---|---|
+| `take_for_faces` | the decision, the reach, the answer of `decide_put`, what a plan is kept by |
+| `put_on_faces` | what the take left (`TakenPut`: the record and the key's name; the faces beside it), the leg, the wait |
+| `put_on_faces_told` | the places of a report, for a put that states one |
+
+| deleted | what stands for it |
+|---|---|
+| the reach and the decision under the legs | `TakenPut`, the record alone |
+| the groups' places under the legs of a session whose groups are no leg of a face | `TakenTo::Groups` |
+| a report's places under a put that states none | `put_on_faces_told` |
+| a leg made in the take where each face has a place | `named_of`, which names the key alone |
+
+What a put does is unchanged. The frame and the bytes go in row TL-3 once measured; the put's chain
+stands at 3,160 bytes and is to stand below 2,984.

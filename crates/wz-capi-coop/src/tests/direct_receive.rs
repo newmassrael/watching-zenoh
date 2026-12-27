@@ -657,9 +657,9 @@ fn the_queries_of_one_frame_are_read_from_the_datagram_the_session_holds() {
 /// One hand-out makes the calls of every kind one pin of the one table of entities began: a
 /// peer's query pinned between two subscribers on its key is handed to the queryable alone, and a
 /// Push on that key to the subscribers alone, each kind's record to its own kind's callback. The
-/// CONTROL is every count before the records. Turned red by the hand-out's queryable arm making
-/// no call for a query's walk (`Walk::Query` in `Session::call_pinned`), a query's pin that
-/// begins a call on a subscriber's row, or a Push's that begins one on a queryable's.
+/// CONTROL is every count before the records. Turned red by a query's calls that ask no queryable
+/// (`Session::call_queryables`), a query's pin that begins a call on a subscriber's row, or a
+/// Push's that begins one on a queryable's.
 #[cfg(all(feature = "push", feature = "queryable"))]
 #[test]
 fn one_hand_out_hands_a_query_and_a_sample_each_to_its_own_kind() {
@@ -1871,7 +1871,7 @@ fn reads_on_held_input_still_serve_what_falls_due() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         // The router is silent here, so the session hears it by its keep-alives alone: a router of
-        // the session's lease paces them for it under either `link-lease` rule.
+        // the session's lease paces them for it.
         let router = sim.stand_in_leasing(LEASE_MS, CatchAll::None);
         let engine = sim.open(sim.config().with(|config| CoopConfig {
             lease_ms: LEASE_MS,
@@ -2141,7 +2141,7 @@ fn a_keep_alive_runs_no_bookkeeping() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         // The router is silent here, so the session hears it by its keep-alives alone: a router of
-        // the session's lease paces them for it under either `link-lease` rule.
+        // the session's lease paces them for it.
         let _router = sim.stand_in_leasing(LEASE_MS, CatchAll::None);
         let engine = sim.open(sim.config().with(|config| CoopConfig {
             lease_ms: LEASE_MS,

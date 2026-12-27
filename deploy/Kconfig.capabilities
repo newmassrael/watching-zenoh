@@ -208,7 +208,7 @@ config WZ_CAP_ZENOH_SESSION_RULES
 	bool "zenoh-session-rules"
 	default n
 	help
-	  The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, reply-err-qos, unwritable-reply, initial-push-remote, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone, but fragment-first-after-gap, which holds zenoh's. It carries besides the omission of a get's target (request-target), which no session needs: without it a Request carries its target.
+	  The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, droppable, fragment-first-after-gap, reply-err-qos, unwritable-reply, initial-push-remote, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone, but fragment-first-after-gap, which holds zenoh's. It carries besides the omission of a get's target (request-target), which no session needs: without it a Request carries its target.
 	  Exported by: pico, c.
 
 config WZ_CAP_CLOCK_SOURCE
@@ -1581,7 +1581,7 @@ config WZ_CAP_CLOSE_TELLS_PEERS
 	bool "close-tells-peers"
 	default n
 	help
-	  The Close a session's close tells the peer of a link with, kept where the link's stream took part of a frame and the link holds one record, and written behind that frame (wz-own in the pico preset). Off, a link in that state ends with no Close; every other link is told the close either way, unless the session's policy of the same name is off.
+	  The Close a session's close tells the peer of a link with, kept where the link's send ring is full of frames its stream has yet to take, and written behind them (wz-own in the pico preset). Off, a link in that state ends with no Close; every other link is told the close either way, unless the session's policy of the same name is off.
 	  Exported by: pico.
 
 config WZ_CAP_INITIAL_FINAL_EVERY_PEER_LINK

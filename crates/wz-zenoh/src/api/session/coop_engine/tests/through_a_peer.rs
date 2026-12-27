@@ -130,3 +130,41 @@ fn a_client_behind_a_peer_hears_what_stands_beyond_it() {
         }
     });
 }
+
+/// A client behind a peer under a namespace hears a publication of the router beyond it, under the
+/// key the router put it at, and the peer's own put under the namespace. Turned red by a peer whose
+/// namespace keeps it from routing for its clients (`open_plan::opens_as_node`).
+#[test]
+fn a_client_behind_a_peer_under_a_namespace_hears_what_stands_beyond_it() {
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let router = node(&world, "router", Some(0), None);
+        let peer = world.opened(
+            &format!(
+                r#"{{ mode: "peer", namespace: "apart", listen: {{ endpoints: [{:?}] }}, connect: {{ endpoints: [{:?}] }} }}"#,
+                World::locator(1),
+                World::locator(0)
+            ),
+            "the peer opens",
+        );
+        world.turns_to_rest();
+        let client = node(&world, "client", None, Some(1));
+        let (told, at_client) = heard();
+        let _client = client
+            .declare_subscriber("**")
+            .callback(told)
+            .wait()
+            .expect("the client's subscriber stands");
+        world.turns_to_rest();
+        for (from, payload) in [(&router, "beyond"), (&peer, "own")] {
+            from.put("through/data", payload)
+                .wait()
+                .expect("the put is taken");
+            world.turns_to_rest();
+        }
+        assert_eq!(
+            at_client.try_iter().collect::<Vec<_>>(),
+            ["through/data Put beyond", "apart/through/data Put own"]
+        );
+    });
+}

@@ -70,7 +70,7 @@ use core::fmt;
 use core::mem::MaybeUninit;
 use core::ops::ControlFlow;
 
-use crate::id_order::IdOrder;
+use crate::id_order::{ids_in, place_of, IdAt, IdOrder};
 use crate::keyexpr_canon::KeyexprRefusal;
 use crate::limit_binding::{write_outside, LimitEntry, LimitIds, LimitValue, Outside, UNBOUNDED};
 #[cfg(feature = "shared-key-ids")]
@@ -79,10 +79,11 @@ use crate::limit_binding::{LimitSpec, Quota};
 use crate::limits::MaxSharedKeyIds;
 use crate::limits::{
     RuntimeLimits, SessionLimits, BUILD_CONSTANT_LIMITS, CAPACITY_LIMITS, RUNTIME_LIMITS,
-    RUNTIME_LIMIT_COUNT, SESSION_LIMITS, SESSION_LIMIT_COUNT,
+    RUNTIME_LIMIT_COUNT, RUNTIME_LIMIT_IDS, SESSION_LIMITS, SESSION_LIMIT_COUNT, SESSION_LIMIT_IDS,
 };
 use crate::policy::{
-    KeyWireForm, Original, SessionPolicy, POLICIES, POLICY_COUNT, PROFILES, PROFILE_COUNT,
+    KeyWireForm, Original, SessionPolicy, POLICIES, POLICY_COUNT, POLICY_NAMES, PROFILES,
+    PROFILE_COUNT,
 };
 use crate::policy_binding::{
     Binding, LimitKind, PolicyEntry, PolicyValue, Scope, ValueNames, ValueSet,
@@ -529,40 +530,52 @@ fn limit_places(mut bits: [usize; LIMIT_SET_WORDS]) -> impl Iterator<Item = usiz
     })
 }
 
-/// Policies and the places of their rows in the order of their ids: what a statement's policy is
+/// Policies and where their ids lie in the text that holds them: what a statement's policy is
 /// found in. The build's is [`BUILD_POLICIES`], and a test makes one of a policy no build has.
 struct PolicyTable<'t> {
     rows: &'t [PolicyEntry; POLICY_COUNT],
+    names: &'t str,
     by_id: IdOrder<POLICY_COUNT>,
 }
 
-/// [`POLICIES`] with their order.
-static BUILD_POLICIES: PolicyTable<'static> = PolicyTable::of(&POLICIES);
+/// [`POLICIES`] with their ids.
+static BUILD_POLICIES: PolicyTable<'static> = PolicyTable::of(&POLICIES, POLICY_NAMES);
 
 impl<'t> PolicyTable<'t> {
-    const fn of(rows: &'t [PolicyEntry; POLICY_COUNT]) -> Self {
+    /// `rows`, whose ids `names` holds in their order ([`ids_in`]).
+    const fn of(rows: &'t [PolicyEntry; POLICY_COUNT], names: &'t str) -> Self {
         Self {
             rows,
-            by_id: PolicyEntry::order_by_id(rows),
+            names,
+            by_id: IdOrder::of(names, &PolicyEntry::ids(rows)),
         }
     }
 
     /// The place of the policy whose id's bytes are `id`.
     fn place(&self, id: &[u8]) -> Option<usize> {
-        PolicyEntry::place_by(self.by_id.of_length(id.len()), self.rows, id)
+        self.by_id.place(self.names, id)
     }
 }
 
-/// The places of [`SESSION_LIMITS`] in the order of their ids.
+/// The ids of [`SESSION_LIMITS`] in the text of its snapshot's.
 static SESSION_LIMITS_BY_ID: IdOrder<SESSION_LIMIT_COUNT> =
-    LimitEntry::order_by_id(&SESSION_LIMITS);
+    IdOrder::of(SessionLimits::IDS, &SESSION_LIMIT_IDS);
 
 /// The place in [`SESSION_LIMITS`] of the limit whose id is `id`.
 fn session_limit(id: &str) -> Option<usize> {
-    LimitEntry::place_by(
-        SESSION_LIMITS_BY_ID.of_length(id.len()),
-        &SESSION_LIMITS,
-        id,
+    SESSION_LIMITS_BY_ID.place(SessionLimits::IDS, id.as_bytes())
+}
+
+/// The ids of [`RUNTIME_LIMITS`] in the text of its snapshot's: few, so no order is kept of them.
+static RUNTIME_LIMITS_BY_ID: [IdAt; RUNTIME_LIMIT_COUNT] =
+    ids_in(RuntimeLimits::IDS, &RUNTIME_LIMIT_IDS);
+
+/// The place in [`RUNTIME_LIMITS`] of the limit whose id is `id`.
+pub fn runtime_limit(id: &str) -> Option<usize> {
+    place_of(
+        RuntimeLimits::IDS.as_bytes(),
+        &RUNTIME_LIMITS_BY_ID,
+        id.as_bytes(),
     )
 }
 
@@ -947,7 +960,7 @@ impl Profile {
     /// The profile of the build whose id is `id`. A door that takes a name finds the profile here
     /// once and carries it: a resolution is handed the profile, not its name.
     pub fn find(id: &str) -> Option<&'static Profile> {
-        PROFILES.iter().find(|profile| profile.id() == id)
+        PROFILES.get(crate::profile_table::place_of_id(id)?)
     }
 
     /// The profile as a layer, whose values take [`Origin::Profile`].
@@ -2032,7 +2045,7 @@ impl FoundLimit {
         if let Some(index) = session_limit(id) {
             return Some(Self::Session(index, SESSION_LIMITS.get(index)?));
         }
-        if let Some(index) = LimitEntry::place_in(&RUNTIME_LIMITS, id) {
+        if let Some(index) = runtime_limit(id) {
             return Some(Self::Runtime(index, RUNTIME_LIMITS.get(index)?));
         }
         CAPACITY_LIMITS
@@ -3133,6 +3146,12 @@ mod tests {
         table
     }
 
+    /// The ids of `rows` in one text, for a table of them.
+    fn names_of(rows: &[PolicyEntry; POLICY_COUNT]) -> alloc::string::String {
+        let ids = PolicyEntry::ids(rows);
+        ids.iter().flat_map(|id| [*id, "\0"]).collect()
+    }
+
     fn document<'s, 'a>(statements: &'s [Statement<'a>]) -> Layer<'s, 'a> {
         Layer {
             origin: Origin::Document,
@@ -3500,9 +3519,7 @@ mod tests {
             }
         }
         finds(&SESSION_LIMITS, session_limit);
-        finds(&RUNTIME_LIMITS, |asked| {
-            LimitEntry::place_in(&RUNTIME_LIMITS, asked)
-        });
+        finds(&RUNTIME_LIMITS, runtime_limit);
     }
 
     /// A set keeps each limit's value apart, `unbounded` and a whole number alike, the last limit
@@ -3666,7 +3683,8 @@ mod tests {
     #[test]
     fn a_value_outside_a_one_value_domain_is_refused_naming_the_domain() {
         let rows = table_with(PolicyEntry::of::<Pinned>());
-        let table = PolicyTable::of(&rows);
+        let names = names_of(&rows);
+        let table = PolicyTable::of(&rows, &names);
         let mut refusals = Refusals::new();
         let stated = [Statement::new("test-pinned", "off")];
         compose(
@@ -3741,7 +3759,8 @@ mod tests {
     #[test]
     fn a_policy_only_the_build_decides_is_refused() {
         let rows = table_with(PolicyEntry::of::<BuildOnly>());
-        let table = PolicyTable::of(&rows);
+        let names = names_of(&rows);
+        let table = PolicyTable::of(&rows, &names);
         let mut refusals = Refusals::new();
         let stated = [Statement::new("test-build-only", "on")];
         compose(
@@ -4778,24 +4797,25 @@ mod tests {
                 &mut limits,
             )
             .expect("layers the build composes");
-            let mut placed = StatedPolicies::new();
+            let (mut placed, mut under) = (StatedPolicies::new(), base);
             let mut placed_limits = SessionLimits::defaults();
             if let Some(profile) = profile {
-                placed.start_from(&profile.over(base));
+                under = profile.over(base);
                 profile.write_limits(&mut placed_limits);
             }
             for statement in statements {
                 let (policy, value) = (statement.policy.as_bytes(), statement.value.as_bytes());
-                assert!(placed.admit(&base, policy, value), "{statement:?}");
+                assert!(placed.admit(policy, value), "{statement:?}");
             }
+            let placed = placed.over(&under).unwrap_or(under);
             assert_eq!(
-                (*placed.over(&base), placed_limits),
+                (placed, placed_limits),
                 (whole, limits),
                 "{profile:?} {statements:?}"
             );
             // CONTROL: a value stated over the build default is written into the snapshot.
             if !statements.is_empty() && profile.is_none() {
-                assert_eq!(*placed.over(&base) != base, ring != EventRingFull::DEFAULT);
+                assert_eq!(placed != base, ring != EventRingFull::DEFAULT);
             }
         }
     }
@@ -5965,7 +5985,8 @@ mod tests {
         #[test]
         fn a_document_that_states_a_policy_only_the_build_decides_is_refused() {
             let rows = table_with(PolicyEntry::of::<BuildOnly>());
-            let table = PolicyTable::of(&rows);
+            let names = names_of(&rows);
+            let table = PolicyTable::of(&rows, &names);
             let tree = parse(r#"{ zext: { policies: { "test-build-only": "on" } } }"#).unwrap();
             let refusals = from_json5::resolve_document_in(
                 &table,

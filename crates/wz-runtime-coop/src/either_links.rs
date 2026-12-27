@@ -787,7 +787,7 @@ where
 /// Begin a link at `to`, an address of `peer`, over the stack `on` names, the first of two or the
 /// second, its dial handed to `keep` as the side it is on.
 // Always inlined: a build begins every address of a session's dials in one body
-// (`crate::dial::step`), which this is a part of.
+// (`crate::dial::walk_on`), which this is a part of.
 #[inline(always)]
 fn begin_on_side<N, A, B>(
     on: Result<&A, &B>,
@@ -2128,6 +2128,7 @@ mod tests {
             DialPeer::of("udp/10.0.0.7:7447"),
             &chosen,
             &mut begun,
+            crate::dial::DialOver::default(),
             &mut core::mem::MaybeUninit::uninit(),
         );
         assert_eq!(answer, Ok(()));
@@ -3252,12 +3253,8 @@ mod tests {
             begun: &mut crate::dial::Begun<L::Dial>,
             place: &mut dyn BodyPlace<L::Body>,
         ) -> Result<(), wz_session_core::transport_refusal::Refusal> {
-            let turn = crate::dial::DialTurn::Begin {
-                over: crate::dial::DialOver { carrier },
-                asks: false,
-            };
-            crate::dial::step::<crate::link_cells::OneTask, L>(peer, links, begun, turn, place)
-                .unwrap_or(Ok(()))
+            let over = crate::dial::DialOver { carrier };
+            crate::dial::begin::<crate::link_cells::OneTask, L>(peer, links, begun, over, place)
         }
 
         /// A dial opens over the stack its endpoint states, and the next address of a host over

@@ -1633,3 +1633,31 @@ offsets of several sessions in different sets. It takes no page where the block'
 tail in its last page longer than the offset, and no word, as the block's start is its page's; past
 eight sessions it is the only way, since their equal lines overfill a set however few they are. The
 pool places the blocks, so the offset is the pool's to give.
+
+### 8.22 The pages a session writes while it runs
+
+A session that is open and does its first work wrote one page more for each table whose first row
+lay alone. The rule of 8.20 names where such a row goes; this step (`AO-first-rows`) lays three of
+them where a page is written already, and moves no table by hand:
+
+| the first row of | where it lay | where it lies |
+|---|---|---|
+| a pending query, and the first reply held for it | each at the start of its own table, the reply across two pages | the queries' table lies down from its end, so its first row meets the first reply's; the place in a page the keys start at (`AfterArena::MEET`) is chosen so the two are on one page |
+| a prepared put | the middle of the engine's rows | the end of them, right before the first link's queue: the slots are given from the last one |
+| a payload the process's pools hold | a page of its own | beside the clocks' places, at the pools' end |
+
+A table that lies down beside no other commits its own rows as it grows (`column_down`), and the
+tables that lie beside one another go on sharing one count of what they committed.
+
+Read off the page map of two joined sessions over a transport in memory, in the build of the host
+tests: once each did its first work, the session that listens holds 10 pages and held 12, and the
+one that dials holds 8 and held 8. The page of the process's pools is reckoned and not read.
+
+The test that holds these numbers counts the pages apart from the session's own body
+(`pages_apart`): the body is as long as the features of its build make it, so a count that took it in
+held in one build and not in another. Apart from the body, two joined sessions hold 3 pages and 1 in
+the least build and in the one of every feature, and 5 and at most 4 once each did its first work.
+
+That the first query's row and the first reply's lie on one page is a test
+(`a_gets_first_rows_lie_in_one_page`) and not an assertion of the build: a build sets the tables'
+limits, and with rows long enough no place serves, where the rows lie as before.

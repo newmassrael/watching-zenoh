@@ -106,8 +106,8 @@ fn a_document_known_again_states_what_its_reading_did() {
     );
     let (again, read) = (&again.state().policies, &read.state().policies);
     assert_eq!(again.document_owned_address(), Some([192, 0, 2, 7]));
-    assert_eq!(again.document.transport, read.document.transport);
-    assert!(again.document.transport.is_some());
+    assert_eq!(again.document.said.transport, read.document.said.transport);
+    assert!(again.document.said.transport.is_some());
     assert!(again.stated.document_states());
     assert!(!again.document.limits.is_empty());
 }

@@ -73,9 +73,9 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use wz_integration_tests::common::{
-    graceful_terminate, read_captured, run_query_until_answered, spawn_answering_zqueryable,
+    ask_once, graceful_terminate, read_captured, spawn_answering_zqueryable,
     spawn_on_ephemeral_port, wait_for_substring, wz_ap_demo_binary, zenoh_pico_cli_binary,
-    ChildGuard, QueryAttempts,
+    ChildGuard,
 };
 
 /// How long the foreign exchange gets. Generous for the reason the sibling
@@ -390,12 +390,8 @@ fn apfull_query_reply_err_decoded_by_a_real_pico_z_get() {
     // Query — so there is no window for the Query to arrive first.
     //
     let witness = format!("Received an error: {err_payload}");
-    let received = run_query_until_answered(
-        "the AP-full queryable's error reply to pico z_get",
-        QueryAttempts::Once {
-            because: "the queryable is declared on the accept the query rides, before the loop \
-                      that dispatches it",
-        },
+    let received = ask_once(
+        "the queryable is declared on the accept the query rides, before the loop that dispatches it",
         &witness,
         EXCHANGE_TIMEOUT,
         || {

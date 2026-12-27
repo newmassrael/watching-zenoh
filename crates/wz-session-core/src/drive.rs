@@ -2909,12 +2909,10 @@ fn read_unit<R: SessionRuntime, T: TimeSource>(
 /// the wire unit is an encode/decode boundary concern, `crate::lease`),
 /// matching the `u64` ms scale of the stamps (R294).
 ///
-/// R311kv — the governing window is `min(local, peer-advertised)`:
-/// zenoh-pico adopts `min(open._lease, Z_TRANSPORT_LEASE)` when the
-/// peer's OPEN arrives (unicast/transport.c:193/269) and expires the
-/// session by it (unicast/lease.c:147). The same min(advertised,
-/// local-cap) shape the multicast per-peer sweep applies (R311ks);
-/// pre-OPEN (`peer_open_lease_ms` empty) the local window governs alone.
+/// The governing window is the lease the peer's Open said
+/// ([`SessionLinkActions::adopted_lease_ms`]), as a group's member is held
+/// for the one its Join said; pre-OPEN (`peer_open_lease_ms` empty) the
+/// local window governs alone.
 ///
 /// The check is the session FSM's lease monitor, so it runs only while the
 /// machine has it started (`start_lease_monitor` on `Established` entry,
@@ -3436,8 +3434,8 @@ pub fn lease_wake_deadline<R: SessionRuntime, T: TimeSource>(
 /// The wake ([`lease_wake_deadline`]) and the judgement ([`judge_lease`]) read the same value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LeaseDeadlines {
-    /// When the adopted lease loses the peer, as the session's `lease-expiry` counts it from the
-    /// establishment and the last receipt (`LeaseExpiry::lost_at`).
+    /// When the lease the peer said loses it: a whole lease after the later of the establishment and
+    /// the last receipt.
     expiry: u64,
     /// When the watch of the peer's initial declarations ends, while it runs, in a build that keeps
     /// one (`declaration-sync-watch`).
@@ -3481,7 +3479,12 @@ pub(crate) fn lease_deadlines<R: SessionRuntime, T: TimeSource>(
     if !link.lease_armed() {
         return None;
     }
-    let (established, heard) = link.heard_words();
+    #[cfg(any(
+        feature = "declaration-sync-watch",
+        feature = "declaration-sync-lose-link"
+    ))]
+    let established = link.established_word();
+    let heard = link.heard_word();
     if !link.lease_armed() {
         return None;
     }
@@ -3489,20 +3492,10 @@ pub(crate) fn lease_deadlines<R: SessionRuntime, T: TimeSource>(
     // come anywhere in it: counted from the stamp itself, the lease would expire up to a
     // millisecond before it has passed. It is counted from the end of that millisecond here, where
     // the deadline is read, and not where the stamp is written: the stamp stays the reading, which
-    // the keep-alive and the declaration watch count from too, and a receipt costs no more. The
-    // session's `lease-expiry` reads it here too, so the receive path reads no rule.
+    // the keep-alive and the declaration watch count from too, and a receipt costs no more.
     let heard = word_stamp(heard)?;
-    // The establishment stands for the judgment before the first, as zenoh-pico's lease task
-    // first turns as the session opens: it is spawned with the session's tasks and is ready at
-    // once (`vendor/zenoh-pico/src/net/session.c` @
-    // `tasks[_Z_TRANSPORT_TASK_LEASE] = _zp_unicast_lease_task_fn;`). Without its stamp the word
-    // is the instant before the clock's first, which the judgments then count from.
     Some(LeaseDeadlines {
-        expiry: actions.params.policy.lease_expiry().lost_at(
-            established,
-            heard,
-            actions.adopted_lease_ms(),
-        ),
+        expiry: crate::dues::deadline_after(heard, actions.adopted_lease_ms()),
         #[cfg(feature = "declaration-sync-watch")]
         watch: actions.declaration_watch_deadline_after(word_stamp(established)),
         #[cfg(feature = "declaration-sync-lose-link")]
@@ -3790,7 +3783,7 @@ fn paces_after_last_send<R: SessionRuntime, T: TimeSource>(
 /// silent since, and the tick's mark is cleared so the KeepAlive goes.
 ///
 /// A tick begins where the last one ended and not at its judge ([`crate::dues::tick_start`]): the
-/// peer's lease counts whole windows from the establishment (`LeaseExpiry::lost_at`), and the ticks
+/// lease task of a zenoh-pico peer counts whole windows from the establishment, and the ticks
 /// of a window end within it by no more than the lease's division leaves over, which judges a
 /// millisecond late each would use up in a few ticks.
 #[cfg(feature = "transport-keepalive")]

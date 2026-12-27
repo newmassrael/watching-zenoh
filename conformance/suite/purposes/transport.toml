@@ -252,6 +252,17 @@ when = "The LT declares the key expression a under expression id 7, with an exte
 then = "The UT indicates one sample on a/b."
 
 [[purpose]]
+id = "TP-EXT-7"
+asks = [
+    { of = "B-EXT-3", words = ["An extension is known ... the encoding together.", "A receiver that does not know ... the rest of the message."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Push on a/b with an extension of the id 0x1 that is a byte sequence, whose Put has one of the id 0x3 that is a 64-bit integer, M clear on both: the ids of the quality of service and of the attachment, which the base defines in other encodings."
+then = "The UT indicates one sample on a/b, of the priority 5 and with no attachment."
+
+[[purpose]]
 id = "TP-BATCH-1"
 asks = [
     { of = "B-BATCH-1", words = ["On a link ... little-endian."] },
@@ -397,6 +408,31 @@ when = "The LT sends a Close of reason unresponsive (0x06) with S set, and with 
 then = "The implementation ends the link. It may send a Close of its own before, and nothing after that one; what else comes before the end may have crossed the Close."
 
 [[purpose]]
+id = "TP-CLOSE-6"
+asks = [
+    { of = "B-CLOSE-5", words = ["A session whose last link has ended is closed."] },
+    { of = "B-ROUTE-3", words = ["A router declares to a face the subscribers", "of its other faces ... an Interest the face sent"] },
+]
+configuration = "CF-ROUTER-TWO"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt1 has sent an Interest of mode current and future for the subscribers that match b/**, and has read the declaration of the subscriber on b/* that lt2 declared after it. The session of lt2 has one link."
+when = "lt2 sends a Close of reason generic (0x00) with S clear."
+then = "lt1 reads the undeclaration of that subscriber: the session it was declared in is closed, though the Close was of the link alone."
+
+[[purpose]]
+id = "TP-CLOSE-7"
+asks = [
+    { of = "B-CLOSE-5", words = ["A session whose last link has ended is closed."] },
+    { of = "B-ROUTE-3", words = ["A router declares to a face the", ", queryables and tokens", "of its other faces ... an Interest the face sent", "and B-INT-3"] },
+    { of = "B-INT-3", words = ["After an Interest of mode future, or current and future ... without an interest id"] },
+]
+configuration = "CF-ROUTER-TWO"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt2 has declared a queryable and a liveliness token on b/x, and lt1 has sent an Interest of mode current and future for the queryables and the tokens that match b/** and has read the declaration of both."
+when = "lt2 sends a Close of reason generic (0x00) with S set."
+then = "lt1 reads the undeclaration of that queryable and of that token, each by the id it was declared under."
+
+[[purpose]]
 id = "TP-LEASE-1"
 asks = [
     { of = "B-LEASE-1", words = ["A node ... closes it."] },
@@ -418,6 +454,50 @@ primitives = ["SESSION-OPEN"]
 with = "A session is established in which the LT stated the lease 2 with flag T set."
 when = "The LT sends nothing more."
 then = "The implementation closes the link once 2 seconds have passed without a message from the LT, within the PIXIT's X-TIMER-TOLERANCE-MS."
+
+[[purpose]]
+id = "TP-LEASE-3"
+asks = [
+    { of = "B-LEASE-1", words = ["A node ... closes it."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "A session is established in which the LT stated a lease of three times the PICS's T-LEASE."
+when = "The LT sends nothing more."
+then = "The implementation closes the link once the lease the LT stated has passed without a message from the LT, within the PIXIT's X-TIMER-TOLERANCE-MS, and not once its own has."
+
+[[purpose]]
+id = "TP-LEASE-4"
+asks = [
+    { of = "B-LEASE-1", words = ["A node ... closes it."] },
+]
+configuration = "CF-UC-LT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation listens on the locator the LT dials, and a session is established in which the LT stated a lease of 2000 milliseconds."
+when = "The LT sends nothing more."
+then = "The implementation closes the link once 2000 milliseconds have passed without a message from the LT, within the PIXIT's X-TIMER-TOLERANCE-MS."
+
+[[purpose]]
+id = "TP-LEASE-5"
+asks = [
+    { of = "B-LEASE-1", words = ["A node ... closes it."] },
+]
+configuration = "CF-UC-LT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation listens on the locator the LT dials, and a session is established in which the LT stated a lease of three times the PICS's T-LEASE."
+when = "The LT sends nothing more."
+then = "The implementation closes the link once the lease the LT stated has passed without a message from the LT, within the PIXIT's X-TIMER-TOLERANCE-MS, and not once its own has."
+
+[[purpose]]
+id = "TP-LEASE-6"
+asks = [
+    { of = "B-LEASE-1", words = ["A node ... closes it."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "A session is established in which the LT stated a lease of 2000 milliseconds."
+when = "The LT sends a KeepAlive 1000 milliseconds later, and nothing more."
+then = "The implementation does not close the link before 2000 milliseconds have passed since the KeepAlive, and closes it before twice as many have, within the PIXIT's X-TIMER-TOLERANCE-MS."
 
 [[purpose]]
 id = "TP-SN-1"
@@ -522,6 +602,33 @@ primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "A session is established whose InitSyn and InitAck both offer channels of priorities, and the UT has declared a subscriber on a/b."
 when = "The LT sends reliable Frames, each with a Push on a/b: one of the priority 2 and one with no QoS extension, both of the initial sequence number, then one of the priority 5 and that number, and one of the priority 5 and the next."
 then = "The UT indicates the samples of the first, the second and the last Frame, and not that of the third."
+
+[[purpose]]
+id = "TP-SN-9"
+asks = [
+    { of = "B-FRAME-2", words = ["Its value's bits 2 to 0 are the priority (0 control to 7 background)"] },
+    { of = "B-SN-1", words = ["A channel is one reliability and one priority."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-QOS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitSyn and InitAck both offer channels of priorities, and the UT has declared a subscriber on a/b."
+when = "The LT sends eight reliable Frames, each with a Push on a/b, one of each priority from 0 to 7 and all of the initial sequence number, each once the sample of the one before was indicated."
+then = "The UT indicates the sample of each of the eight."
+
+[[purpose]]
+id = "TP-SN-10"
+asks = [
+    { of = "B-SN-1", words = ["and 0 after the largest. The agreed resolution gives the largest:", "2^14 - 1 for 16 bits,"] },
+    { of = "B-SN-2", words = ["where b comes after a", "modulo that many."] },
+    { of = "B-INIT-8", words = ["and the session runs at the value the InitAck states."] },
+    { of = "B-OPEN-6", words = ["and it is the sequence number ... on each channel."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is opened whose InitAck states sequence numbers of 16 bits, or of the 8 bits the InitSyn states where it states those, and whose OpenAck states the largest of them as the initial sequence number, and the UT has declared a subscriber on a/b."
+when = "The LT sends a reliable Frame of the largest number with a Push on a/b, then a Frame of the same channel of the sequence number 0 with another Push."
+then = "The initial sequence number of the OpenSyn is no larger than the largest, and the UT indicates both samples, the first Frame's first."
 
 [[purpose]]
 id = "TP-FRAG-1"
@@ -757,6 +864,29 @@ when = "The LT reads the Fragments of a put of 2000 bytes on a/b, then nothing, 
 then = "A message is given up between two of its Fragments, the last put comes whole or the link ends with no end of the message given up, and no Fragments of consecutive sequence numbers up to one whose M is clear hold more bytes than the first put."
 
 [[purpose]]
+id = "TP-FRAG-19"
+asks = [
+    { of = "B-FRAG-4", words = ["A message ... one network message."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitAck states no patch, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Push on a/b whole in one Fragment of the reliable channel, whose M is clear, then a Frame with another Push."
+then = "The UT indicates the sample of the first Push, and then that of the Frame."
+
+[[purpose]]
+id = "TP-FRAG-20"
+asks = [
+    { of = "B-FRAG-5", words = ["A receiver ... the session goes on."] },
+    { of = "B-FRAG-4", words = ["A message ... one network message."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitAck states no patch, and the UT has declared a subscriber on a/b."
+when = "The LT sends the first, the third and the last of the four Fragments of a Push on a/b, each with its own sequence number, then another Push in two Fragments, none missing, and then a Frame with a third."
+then = "The first sample the UT indicates is that of the second Push, whole, and the next is that of the third."
+
+[[purpose]]
 id = "TP-JOIN-1"
 asks = [
     { of = "B-JOIN-1", words = ["Join: ... two variable-length integers", "then the extensions when Z is set."] },
@@ -795,3 +925,36 @@ primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "The implementation is a member of the group, and the UT has declared a subscriber on a/b."
 when = "The LT sends a Join that leaves S clear and a Frame with a Push on a/b, then a Join stating the implementation's own parameters and a Frame with another Push on a/b. Where the implementation's parameters are the defaults the four are one datagram, sent again each second until the UT indicates a sample; where they are not, the last two are."
 then = "The first sample the UT indicates is of the first Push where the implementation's resolutions and batch size are 32 bits, 32 bits and 8192 bytes, and of the second Push where they are not."
+
+[[purpose]]
+id = "TP-JOIN-4"
+asks = [
+    { of = "B-JOIN-5", words = ["A member of a group ignores a Join whose version", "differ ... as a member."] },
+]
+configuration = "CF-MC-GROUP"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "The implementation is a member of the group, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Join of the protocol version 8 that states the implementation's own parameters and a Frame with a Push on a/b, then a Join stating the implementation's own parameters and a Frame with another Push on a/b, both again each second until the UT indicates a sample."
+then = "The UT indicates no sample of the first Push; that of the second shows it was not still to come."
+
+[[purpose]]
+id = "TP-JOIN-5"
+asks = [
+    { of = "B-JOIN-5", words = ["A member of a group ignores a Join whose", "resolutions or", "differ ... as a member."] },
+]
+configuration = "CF-MC-GROUP"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "The implementation is a member of the group, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Join stating a frame sequence number resolution one step from the implementation's and a Frame with a Push on a/b, then a Join stating the implementation's own parameters and a Frame with another Push on a/b, both again each second until the UT indicates a sample."
+then = "The UT indicates no sample of the first Push; that of the second shows it was not still to come."
+
+[[purpose]]
+id = "TP-JOIN-6"
+asks = [
+    { of = "B-JOIN-5", words = ["A member of a group ignores a Join whose", "resolutions or", "differ ... as a member."] },
+]
+configuration = "CF-MC-GROUP"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "The implementation is a member of the group, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Join stating a request id resolution one step from the implementation's and a Frame with a Push on a/b, then a Join stating the implementation's own parameters and a Frame with another Push on a/b, both again each second until the UT indicates a sample."
+then = "The UT indicates no sample of the first Push; that of the second shows it was not still to come."

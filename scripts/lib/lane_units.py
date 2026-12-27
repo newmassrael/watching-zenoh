@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R<landing> (no register item) -- the reader of `tools/wz-verify/wz-plan/lane_units.toml`: what a lane asks of a
+"""R<landing> (no register item) -- the reader of `scripts/lib/lane_units.toml`: what a lane asks of a
 machine that no line of it says, how it is cut into parts, and what a machine holds for a flag a lane arms.
 
-The table is one of two readers, this module and its port (`tools/wz-verify/wz-plan/src/lane_units.rs`), and states its
-own shape. `runci_plan.py` and `armed_oracle_census.py` name its columns as their own tables, which is where the rest
-of the tree reads them; `runci_plan.py --selftest` holds this reader."""
+The table states its own shape, and has two readers: this module, and the armed-oracle gate of `tools/wz-verify`,
+which reads its armings and what provides them. `runci_plan.py` and `armed_oracle_census.py` name its columns as their
+own tables, which is where the rest of the tree reads them; `runci_plan.py --selftest` holds this reader."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from typing import NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from decl_toml import read_decl_toml  # noqa: E402
 
-LANE_UNITS = "tools/wz-verify/wz-plan/lane_units.toml"
+LANE_UNITS = "scripts/lib/lane_units.toml"
 #: What a part of a lane reads less of the tree than the lane, as `part_reads` says it.
 PART_READS = ("legs", "feature", "crate", "table-leg", "product", "verification")
 ORACLE_KINDS = ("file", "program", "python-module")
