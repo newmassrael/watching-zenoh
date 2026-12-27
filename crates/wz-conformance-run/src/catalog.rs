@@ -40,6 +40,10 @@ pub struct CaseEntry {
     /// The PIXIT items it reads, each of which the environment must answer. It also reads
     /// `X-TEST-LINK-INTERFACE`, the links' label to a tap, where the environment answers it.
     pub needs: Vec<String>,
+    /// The messages of `conformance/suite/ac.toml` it sends the lower tester's adapter, by name:
+    /// what the adapter has to do on a test link beside carrying its messages. The adapter of this
+    /// crate's runs carries out each of them.
+    pub asks_adapter: Vec<String>,
     /// Whether the PICS selects it.
     pub selected: Selected,
     /// What the verdict `fail` of it says of the implementation, by which a report counts it.
@@ -320,6 +324,7 @@ impl Catalog {
                 upper_tester: needs.upper_tester.is_some(),
                 links,
                 needs: pixit.into_iter().collect(),
+                asks_adapter: needs.asks_adapter,
                 selected: if unmet.is_empty() {
                     Selected::Yes
                 } else {
