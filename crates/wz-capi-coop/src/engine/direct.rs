@@ -156,6 +156,7 @@ use wz_session_core::link_life::{
 use wz_session_core::peer_row::{PeerCommon, PeerRow};
 use wz_session_core::placed::ValuePlace;
 use wz_session_core::row_link::{RowGate, RowPlace};
+use wz_session_core::session_actions::KEEPS_FIRSTS;
 use wz_session_core::session_timers::RowTimers;
 #[cfg(feature = "group")]
 use wz_session_core::session_timers::TimerEntry;
@@ -16701,6 +16702,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let input = if due
             || served.asked
             || (ASKS_OUT_OF_BAND && pump_of(slot).is_some_and(|pump| pump.owes_out_of_band()))
+            || (KEEPS_FIRSTS && pump_of(slot).is_some_and(|pump| pump.firsts_wait()))
         {
             ReadInput::Due
         } else {
@@ -16850,6 +16852,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             due_us
         };
+        let firsts_wait = KEEPS_FIRSTS && pump.firsts_wait();
         // What the face owes still says what its link is waited on for, and by when.
         let left = if debts.serves() {
             cold_path();
@@ -16858,6 +16861,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             DebtsLeft::NONE
         };
         let due_us = due_us.min(left.due_us);
+        // A block-first message that waits at the link is offered it by the read's next step, and
+        // the link tells the read of no room it makes: the step comes a tick on, as the look of a
+        // sender that waits for a room it is told nothing of does.
+        let due_us = if firsts_wait {
+            cold_path();
+            due_us.min(
+                pass.now_us
+                    .saturating_add(wz_runtime_coop::session_drive::LOOK_US),
+            )
+        } else {
+            due_us
+        };
         // A step that ended the pump or moved the link's session tells the life an event, which the
         // turn looks at after the step (`Self::row_turn`).
         let told = face.tell_facts(
@@ -20825,8 +20840,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// A publish's leg where the dial role's face is the only face, sent as every send that waits
-    /// for room with nothing held is (`Self::until_room`), within the put's own wait
-    /// (`SendWait`), dropped once that wait is spent when `droppable`: `leg` under a hold of
+    /// for room with nothing held is (`Self::until_room`), within `wait`, the put's own, dropped
+    /// once that wait is spent when it may be (`SendWait::droppable`): `leg` under a hold of
     /// the face's send place, its link asked for room once with no wait (`RoomAsk::Tries`), the
     /// place let go of before a wait for the room the link had none of, and the leg made again
     /// once the wait is spent, the link then asked as one whose wait was spent
@@ -20847,13 +20862,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(feature = "push", wz_dial_alone, not(wz_one_link)))]
     pub(super) fn on_dial_unheld(
         &self,
-        droppable: bool,
+        wait: &SendWait,
         mut leg: impl FnMut(LinkTxOf<'_, C, L>, bool) -> Result<usize, FanoutError>,
         dropped: impl FnOnce(bool) -> Result<usize, FanoutError>,
     ) -> Result<usize, FanoutError> {
         let face = self.direct.dial();
         let sender = self.chain_sender();
-        let wait = SendWait::of(droppable);
+        let droppable = wait.droppable();
         let mut dropped = Some(dropped);
         let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
             let first_pass = again.is_none();
@@ -20923,7 +20938,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let made = pass(false, None, &mut no_room);
         self.until_room(
             0,
-            &wait,
+            wait,
             (made, no_room),
             super::room_wait::EachPass::new(&mut pass),
             |_, why| {
@@ -21997,7 +22012,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_send_lock)]
         let _ = leg(self.every_face());
         #[cfg(all(wz_dial_alone, not(wz_one_link)))]
-        let _ = self.on_dial_unheld(false, |tx: LinkTxOf<'_, C, L>, _| leg(tx), |_| Ok(0));
+        let _ = self.on_dial_unheld(
+            &SendWait::of(false),
+            |tx: LinkTxOf<'_, C, L>, _| leg(tx),
+            |_| Ok(0),
+        );
         #[cfg(wz_one_link)]
         let _ = self.on_dial(leg);
         (legs.get(), reached.get())

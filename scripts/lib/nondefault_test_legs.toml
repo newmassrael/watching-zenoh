@@ -2321,6 +2321,13 @@
 "wz-capi-coop:tests::congestion::stalled_link:::68dd05fd threads" = ""
 "wz-capi-coop:tests::congestion::stalled_link:::68dd05fd tx-held-wait" = ""
 
+# The stalled links' tests where the links take their buffers of their pipeline (`link-pipeline`)
+# as zenoh-c's do, each face of a listening session with a send place of its own: one block-first
+# publish of a priority waits there for its link's room and the next is dropped.
+"wz-capi-coop:tests::congestion::stalled_link:::747397d5" = "wz-capi-coop|hook|tests::congestion::stalled_link::|"
+"wz-capi-coop:tests::congestion::stalled_link:::747397d5 link-pipeline" = ""
+"wz-capi-coop:tests::congestion::stalled_link:::747397d5 listen" = ""
+
 # The stalled links' tests in zenoh-pico's locks (`wz_send_lock`: `threads` and `listen`
 # without the default `face-send-places`), where one transmit lock holds every face: what a
 # publish's caller is answered beside a blocking one must hold there as in each face's place.
@@ -2336,6 +2343,10 @@
 "wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 std" = ""
 "wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 threads" = ""
 "wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 tx-held-wait" = ""
+
+# The same as the pipeline's leg above on the dial role's one face.
+"wz-capi-coop:tests::congestion::stalled_link:::ea847d1b" = "wz-capi-coop|hook|tests::congestion::stalled_link::|"
+"wz-capi-coop:tests::congestion::stalled_link:::ea847d1b link-pipeline" = ""
 
 # A publish that states a bounded retry (`admission-retry`), carried out where each face's legs
 # are sent apart (`listen` beside the default `threads`, `wz_face_places`): the retried
@@ -7997,6 +8008,12 @@
 "wz-router-core:*:e2156b51 gossip" = ""
 "wz-router-core:*:e2156b51 routing-peer" = ""
 "wz-router-core:*:e2156b51 std" = ""
+
+# A block-first message is not the router's to hold where its destination's link keeps it for its
+# room (the session core's `link-pipeline`). The wide legs name no pipeline, and hold it.
+"wz-router-core:router_forward::egress_tests::a_block_first_put_is_held_only_where_its_link_keeps_none:c9723e2a" = "wz-router-core|hook|router_forward::egress_tests::a_block_first_put_is_held_only_where_its_link_keeps_none|"
+"wz-router-core:router_forward::egress_tests::a_block_first_put_is_held_only_where_its_link_keeps_none:c9723e2a router" = ""
+"wz-router-core:router_forward::egress_tests::a_block_first_put_is_held_only_where_its_link_keeps_none:c9723e2a wz-session-core/link-pipeline" = ""
 "wz-router-core:router_forward::tests::a_lifecycle_close_orders_every_link_to_the_peer_and_no_other:240be29a" = "wz-router-core|hook|router_forward::tests::a_lifecycle_close_orders_every_link_to_the_peer_and_no_other|"
 "wz-router-core:router_forward::tests::a_lifecycle_close_orders_every_link_to_the_peer_and_no_other:240be29a router" = ""
 
@@ -10913,6 +10930,17 @@
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 transport-batching" = ""
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 transport-stats" = ""
 "wz-session-core:session_actions::bundle_tests::ring_lend:::bbbe9941 tx-lend-only" = ""
+
+# The block-first messages a link keeps for its room, one a priority
+# (`session_actions::first_waits`), which only a session whose links take their buffers of their
+# pipeline (`link-pipeline`) keeps: their tests over a session's actions.
+"wz-session-core:session_actions::bundle_tests::room_ask::firsts:::6efe3da7" = "wz-session-core|hook|session_actions::bundle_tests::room_ask::firsts::|"
+"wz-session-core:session_actions::bundle_tests::room_ask::firsts:::6efe3da7 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::room_ask::firsts:::6efe3da7 link-pipeline" = ""
+"wz-session-core:session_actions::bundle_tests::room_ask::firsts:::6efe3da7 pubsub-qos" = ""
+"wz-session-core:session_actions::bundle_tests::room_ask::firsts:::6efe3da7 session-reconnect" = ""
+"wz-session-core:session_actions::bundle_tests::room_ask::firsts:::6efe3da7 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::room_ask::firsts:::6efe3da7 transport-fragmentation" = ""
 
 # A frame sent whole through one call of a link's lender, where the build lends every frame and each
 # link keeps more than one record (the cfg `wz_whole_frames`, here by `transport-qos` over the
