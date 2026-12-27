@@ -1076,6 +1076,14 @@ Step `ALLOC-start-builds`, of the cell `open-close`, step 2 of the three.
   every other that stands as it comes up: a face at its replay, the router as it is made. An element
   refused ends the open after the engine is made, so what was declared before it is undone by the
   doors that undo any entity, and no second body lets a row go.
+- **The declarations stand on the open's first step alone.** `assemble_stated` leaves the session's
+  `Prepared` in the open's room and returns, and `place_in` after it; the array is declared, and the
+  engine made, on the frame of `place_session`. Run under the assembly, which held 1,072 B (M) at
+  c25880f5e96, the array was the deepest an open that declares went.
+- **One declaration body.** A prepared session hands `SessionTables::declare` the types an open one
+  does (`TakeSide` of no faces, `row_maker`). Handed closures of its own it was made twice, and the
+  bodies under it were called from two places and laid in neither, which cost each declaration of a
+  running session 47 instructions (M, d9, a queryable of the default form).
 
 **What it deletes.** The doors that stated those on a session made: `Session::hold_key_set` and the
 drive's `hold_links_to_first_step`, `hold_links_to_start` and `driven_by_program`. The second holder
