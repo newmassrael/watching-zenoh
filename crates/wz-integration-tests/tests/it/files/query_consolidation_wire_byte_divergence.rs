@@ -60,6 +60,8 @@ use wz_codecs::request::RequestOwnedVariant;
 use wz_session_core::inbound::InboundFrame;
 use zenoh::{Config, Wait};
 
+use super::router_events::until_queryable;
+
 /// The synthesised endpoint ports. They are NOT the real ones (the real dialer
 /// port is ephemeral and the proxy sits between); they are named because they
 /// decide which half `Direction::A` is — `FlowKey` orders its endpoints by
@@ -306,40 +308,26 @@ fn a_real_zenohd_writes_latest_as_the_consolidation_byte_zenoh_numbers_it() {
     );
     let both = wait_for_both_directions(&recording, Duration::from_secs(10));
 
-    // The REST GET is retried: zenohd routes the Query only once wz's
-    // DeclQueryable has propagated, and a one-shot GET that lands early
-    // returns an empty result set and exits. The RETRY is for the
-    // propagation window, not for wz — the reply side is deterministic once
-    // the query arrives.
-    //
-    // The witness needle is the ANSWERED KEY, not the reply payload: the REST
-    // plugin renders a sample's value base64-encoded, so a literal search for
-    // `reply_value` reads a perfectly good answer as no answer (measured — the
-    // first run of this leg failed on exactly that while the body carried
-    // `cmVwbHktZnJvbS13ei1xdWVyeWFibGU=`). The key only appears when some
-    // queryable replied, which is the fact this retry loop is waiting for.
+    // zenohd routes the Query only once wz's DeclQueryable reached it, so the router is asked for it
+    // before the one GET. The witness needle is the ANSWERED KEY, not the reply payload: the REST
+    // plugin renders a sample's value base64-encoded, so a literal search for `reply_value` would
+    // read a perfectly good answer as no answer. The key only appears when some queryable replied.
     let answered_needle = format!("\"key\":\"{queryable_key}\"");
     let mut rest_body = String::new();
-    let mut answered = false;
     if declared.is_ok() {
-        for _ in 0..12 {
-            match http_get(
-                rest_port,
-                &format!("/{queryable_key}"),
-                Duration::from_secs(5),
-            ) {
-                Ok(body) => {
-                    rest_body = body;
-                    if rest_body.contains(&answered_needle) {
-                        answered = true;
-                        break;
-                    }
-                }
-                Err(e) => rest_body = format!("<http error: {e}>"),
-            }
-            std::thread::sleep(Duration::from_millis(500));
-        }
+        until_queryable(
+            &format!("tcp/127.0.0.1:{zenohd_port}"),
+            queryable_key,
+            &mut [&mut zenohd, &mut demo_child],
+        );
+        rest_body = http_get(
+            rest_port,
+            &format!("/{queryable_key}"),
+            Duration::from_secs(5),
+        )
+        .unwrap_or_else(|e| format!("<http error: {e}>"));
     }
+    let answered = rest_body.contains(&answered_needle);
 
     let bytes = foreign_consolidation_bytes(&recording, true);
     eprintln!("zenohd -> wz Query consolidation byte(s): {bytes:?}");
@@ -358,7 +346,7 @@ fn a_real_zenohd_writes_latest_as_the_consolidation_byte_zenoh_numbers_it() {
     assert!(both, "the tap never saw both directions");
     assert!(
         answered,
-        "the REST GET never returned the wz queryable's reply, so no Query was \
+        "the REST GET did not return the wz queryable's reply, so no Query was \
          routed to wz.\n--- last REST body ---\n{rest_body}\n\
          --- wz-ap-demo stderr ---\n{demo_captured}"
     );
@@ -514,30 +502,9 @@ fn wz_writes_the_consolidation_byte_a_real_zenohd_writes_for_the_same_get() {
               connect: {{ endpoints: ["tcp/127.0.0.1:{tap_port}"] }},
               scouting: {{ multicast: {{ enabled: false }} }} }}"#
     );
-    let session = {
-        let mut last = None;
-        let mut got = None;
-        for attempt in 1..=20 {
-            match zenoh::open(Config::from_json5(&config).expect("a configuration zenoh reads"))
-                .wait()
-            {
-                Ok(session) => {
-                    got = Some(session);
-                    break;
-                }
-                Err(e) => {
-                    last = Some(e);
-                    if attempt < 20 {
-                        std::thread::sleep(Duration::from_millis(100));
-                    }
-                }
-            }
-        }
-        match got {
-            Some(session) => session,
-            None => panic!("wz never reached Established against zenohd: {last:?}"),
-        }
-    };
+    let session = zenoh::open(Config::from_json5(&config).expect("a configuration zenoh reads"))
+        .wait()
+        .unwrap_or_else(|why| panic!("wz opened no session to zenohd: {why}"));
 
     // THE SUBJECT: one default get. No mode named, no selector parameters —
     // the ordinary call, which is the whole reason the divergence matters. The

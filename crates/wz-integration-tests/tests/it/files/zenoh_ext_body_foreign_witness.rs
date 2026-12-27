@@ -96,8 +96,8 @@ use std::time::{Duration, Instant};
 
 use wz_capture::Dissection;
 use wz_integration_tests::common::{
-    ask_once, read_captured, wait_for_tcp_accept_alive, zenoh_core_example_binary, zenohd_binary,
-    ChildGuard, PortReservation, ZENOHD_TCP_ACCEPT_BUDGET,
+    ask_once, read_captured, start_once, wait_for_tcp_accept_alive, zenoh_core_example_binary,
+    zenohd_binary, ChildGuard, Door, PortReservation, ZENOHD_TCP_ACCEPT_BUDGET,
 };
 use wz_integration_tests::wire_tap::{synthesise_pcap, tap_relay, Recording, Side};
 use wz_session_core::passive::Direction;
@@ -209,23 +209,16 @@ fn assert_witnessed_set(bodies: &[Body]) {
     );
 }
 
-/// Spawn a stock `zenoh_z_queryable` as a CLIENT of `endpoint` and return once
-/// it has declared.
-///
-/// Retries on a transient open failure, on the sibling file's rule: a session
-/// that fails to open is a flake, not a finding. `stdbuf -oL` because the
-/// marker is read from a file while the process is still alive.
+/// Start a stock `zenoh_z_queryable` as a client of `endpoint`, returned once it is at its
+/// declaration.
 fn spawn_declared_queryable(
     z_queryable: &std::path::Path,
     endpoint: &str,
 ) -> (ChildGuard, std::fs::File) {
-    const ATTEMPTS: usize = 6;
-    for attempt in 1..=ATTEMPTS {
-        let out = tempfile::tempfile().expect("tempfile for z_queryable stdout");
-        let out_writer = out.try_clone().expect("dup z_queryable stdout handle");
-        let mut out_reader = out;
-        let mut cmd = Command::new("stdbuf");
-        cmd.args(["-oL", "-eL"]).arg(z_queryable).args([
+    start_once(
+        "z_queryable (stock zenoh, through the tap)",
+        z_queryable,
+        &[
             "-k",
             QABL_KEY,
             "-p",
@@ -241,31 +234,11 @@ fn spawn_declared_queryable(
             // entirely, so the walker would never be reached and the assertion
             // would be about an absence.
             "--complete",
-        ]);
-        let mut child = ChildGuard::wrap(
-            "z_queryable (stock zenoh, through the tap)",
-            cmd.stderr(Stdio::from(
-                out_writer.try_clone().expect("dup stderr handle"),
-            ))
-            .stdout(Stdio::from(out_writer))
-            .spawn()
-            .expect("spawn z_queryable via stdbuf"),
-        );
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            if read_captured(&mut out_reader).contains(QABL_READY) {
-                return (child, out_reader);
-            }
-            if Instant::now() >= deadline {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let _ = child.child_mut().kill();
-        let _ = child.child_mut().wait();
-        eprintln!("z_queryable open attempt {attempt}/{ATTEMPTS} did not declare; retrying");
-    }
-    panic!("stock zenoh z_queryable failed to declare through the tap after {ATTEMPTS} attempts");
+        ],
+        Door::Dials(endpoint),
+        QABL_READY,
+        tempfile::tempfile().expect("tempfile for z_queryable stdout"),
+    )
 }
 
 /// Spawn a stock `z_get`, straight at the router, and hand back the child with the

@@ -1569,6 +1569,7 @@ pub(crate) mod finds {
     std::thread_local! {
         static MADE: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
         static OF_TEXTS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+        static WALKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     }
 
     /// One more.
@@ -1589,6 +1590,16 @@ pub(crate) mod finds {
     /// How many searches of a key arena `path` makes, with what it answers.
     pub(crate) fn of_texts<T>(path: impl FnOnce() -> T) -> (usize, T) {
         counted(&OF_TEXTS, path)
+    }
+
+    /// One more walk of a key arena's blocks, which a search makes for a text one may keep.
+    pub(crate) fn one_walk() {
+        WALKS.with(|made| made.set(made.get().wrapping_add(1)));
+    }
+
+    /// How many walks of a key arena's blocks `path` makes, with what it answers.
+    pub(crate) fn of_walks<T>(path: impl FnOnce() -> T) -> (usize, T) {
+        counted(&WALKS, path)
     }
 
     fn counted<T>(count: &'static Count, path: impl FnOnce() -> T) -> (usize, T) {

@@ -21,6 +21,7 @@ use wz_integration_tests::common::{
 use zenoh::{Config, Session, Wait};
 
 use super::coop_peer_to_pico::{pico_program, PicoProgram};
+use wz_integration_tests::common::Door;
 
 /// How often the wz member beacons, in milliseconds: well under a leg's wait, where zenoh's
 /// default (2,500) would be most of it.
@@ -50,7 +51,7 @@ pub(super) fn group_member(locator: &str, lease_ms: u64) -> Session {
 }
 
 /// The pico example `program` as a peer on the group `locator`, with its own options `more`,
-/// started again until it prints `ready`.
+/// once it printed `ready`.
 pub(super) fn pico_member(
     program: &'static str,
     locator: &str,
@@ -59,5 +60,5 @@ pub(super) fn pico_member(
 ) -> PicoProgram {
     let mut args = vec!["-l", locator, "-m", "peer"];
     args.extend_from_slice(more);
-    pico_program(program, &args, ready)
+    pico_program(program, &args, Door::ItsOwn, ready)
 }

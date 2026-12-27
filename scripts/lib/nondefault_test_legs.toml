@@ -482,6 +482,20 @@
 "wz-capi-c:session::coop_engine::tests::admin_space:::46149011 config-drive" = ""
 "wz-capi-c:session::coop_engine::tests::admin_space:::46149011 os-host" = ""
 "wz-capi-c:session::coop_engine::tests::admin_space:::46149011 session-step" = ""
+
+# The runtime admin space of a peer built with the resource snapshot, over a time the test moves:
+# what a client reads of the snapshot, and what it does not where the space may not be read.
+"wz-capi-c:session::coop_engine::tests::admin_space:::7ad6fbe3" = "wz-capi-c|hook|session::coop_engine::tests::admin_space::|"
+"wz-capi-c:session::coop_engine::tests::admin_space:::7ad6fbe3 -default" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::7ad6fbe3 app-transport" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::7ad6fbe3 config-drive" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::7ad6fbe3 os-host" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::7ad6fbe3 peer" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::7ad6fbe3 query" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::7ad6fbe3 queryable" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::7ad6fbe3 resource-snapshot" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::7ad6fbe3 session-step" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::7ad6fbe3 time-base" = ""
 "wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69" = "wz-capi-c|hook|session::coop_engine::tests::admin_space::|"
 "wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 -default" = ""
 "wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 app-transport" = ""
@@ -1097,6 +1111,15 @@
 "wz-capi-coop:_heap:::977d9828 listen-in-background" = ""
 "wz-capi-coop:_heap:::977d9828 publish-targets" = ""
 "wz-capi-coop:_heap:::977d9828 udp-listen" = ""
+
+# The admin space with the resource snapshot it answers beside its own documents
+# (`resource-snapshot`): its queryable, and when a get of it takes a snapshot
+# (`admin_space::snapshot::tests`).
+"wz-capi-coop:admin_space:7c5c76ab" = "wz-capi-coop|hook|admin_space|"
+"wz-capi-coop:admin_space:7c5c76ab admin-space" = ""
+"wz-capi-coop:admin_space:7c5c76ab listen" = ""
+"wz-capi-coop:admin_space:7c5c76ab open-plan" = ""
+"wz-capi-coop:admin_space:7c5c76ab resource-snapshot" = ""
 
 # The open plan with the runtime admin space carried (`admin-space`): the statement reaches the
 # open, and the space's key, graphs and session rows (`admin_space::tests`).
@@ -3689,10 +3712,10 @@
 # stay under it. No feature reaches that form, since `std`, which the tests need, is what gives
 # the locks; without these rows no host build compiles the one-lock form or its tests
 # (`tests::one_lock::`). The features are those its tests are written under: a group's
-# buffers, the stacks of several links, tokens, a get's legs and the session's own subscribers,
-# over the defaults, whose `threads` the form is made of (a build without it has no read
-# task): each row compiles every test the one-lock form with `threads` builds. The first row
-# runs the one-lock tests before a push; the second the whole suite in that form, scope
+# buffers, the stacks of several links, tokens, a get's legs and the session's own subscribers
+# and queryables, over the defaults, whose `threads` the form is made of (a build without it has
+# no read task): each row compiles every test the one-lock form with `threads` builds. The first
+# row runs the one-lock tests before a push; the second the whole suite in that form, scope
 # `lane`: its seconds are not measured on a build host yet.
 "wz-capi-coop:tests::one_lock:::d4d9e385" = "wz-capi-coop|hook|tests::one_lock::|"
 "wz-capi-coop:tests::one_lock:::d4d9e385 @env:WZ_COOP_VALUE_LOCKS=off" = ""
@@ -3700,6 +3723,7 @@
 "wz-capi-coop:tests::one_lock:::d4d9e385 group" = ""
 "wz-capi-coop:tests::one_lock:::d4d9e385 listen" = ""
 "wz-capi-coop:tests::one_lock:::d4d9e385 liveliness" = ""
+"wz-capi-coop:tests::one_lock:::d4d9e385 local-queryable" = ""
 "wz-capi-coop:tests::one_lock:::d4d9e385 local-subscriber" = ""
 "wz-capi-coop:tests::one_lock:::d4d9e385 query" = ""
 "wz-capi-coop:tests::one_lock:::d4d9e385 queryable" = ""
@@ -4500,6 +4524,15 @@
 "wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:9848331d tx-lend-only" = ""
 "wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:9848331d wz-session-core/rx-lent-only" = ""
 
+# Snapshots asked of a link beside a group whose members ask one another for their tokens.
+"wz-capi-coop:tests::snapshot::a_links_snapshots_stand_through_the_answer_to_a_group_members_interest:24c6325f" = "wz-capi-coop|hook|tests::snapshot::a_links_snapshots_stand_through_the_answer_to_a_group_members_interest|"
+"wz-capi-coop:tests::snapshot::a_links_snapshots_stand_through_the_answer_to_a_group_members_interest:24c6325f group" = ""
+"wz-capi-coop:tests::snapshot::a_links_snapshots_stand_through_the_answer_to_a_group_members_interest:24c6325f listen" = ""
+"wz-capi-coop:tests::snapshot::a_links_snapshots_stand_through_the_answer_to_a_group_members_interest:24c6325f liveliness-get" = ""
+"wz-capi-coop:tests::snapshot::a_links_snapshots_stand_through_the_answer_to_a_group_members_interest:24c6325f multicast-beside-unicast" = ""
+"wz-capi-coop:tests::snapshot::a_links_snapshots_stand_through_the_answer_to_a_group_members_interest:24c6325f query" = ""
+"wz-capi-coop:tests::snapshot::a_links_snapshots_stand_through_the_answer_to_a_group_members_interest:24c6325f queryable" = ""
+
 # A snapshot of a session opened from zenoh's document (`open-plan`), which the document's wait
 # for a current interest ends where no peer has.
 "wz-capi-coop:tests::snapshot::under_a_document:::51c766f8" = "wz-capi-coop|hook|tests::snapshot::under_a_document::|"
@@ -4688,6 +4721,17 @@
 "wz-capi-coop:tests::tx_expiry::a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept:8c41636d std" = ""
 "wz-capi-coop:tests::tx_expiry::a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept:8c41636d threads" = ""
 
+# A put that waits for its link's room on one thread, whose wait is the engine's
+# (`reader-never-waits`) and holds the session's own keep-alives behind it: no longer than the
+# lease leaves them, whether the put may be dropped or not.
+"wz-capi-coop:tests::tx_expiry::a_droppable_put_keeps_its_caller_no_longer_than_a_blocking_one:06e5d22e" = "wz-capi-coop|hook|tests::tx_expiry::a_droppable_put_keeps_its_caller_no_longer_than_a_blocking_one|"
+"wz-capi-coop:tests::tx_expiry::a_droppable_put_keeps_its_caller_no_longer_than_a_blocking_one:06e5d22e -default" = ""
+"wz-capi-coop:tests::tx_expiry::a_droppable_put_keeps_its_caller_no_longer_than_a_blocking_one:06e5d22e connectivity" = ""
+"wz-capi-coop:tests::tx_expiry::a_droppable_put_keeps_its_caller_no_longer_than_a_blocking_one:06e5d22e push" = ""
+"wz-capi-coop:tests::tx_expiry::a_droppable_put_keeps_its_caller_no_longer_than_a_blocking_one:06e5d22e queryable" = ""
+"wz-capi-coop:tests::tx_expiry::a_droppable_put_keeps_its_caller_no_longer_than_a_blocking_one:06e5d22e reader-never-waits" = ""
+"wz-capi-coop:tests::tx_expiry::a_droppable_put_keeps_its_caller_no_longer_than_a_blocking_one:06e5d22e std" = ""
+
 # The walk that looks its node up over the simulated network's scouting group, its node's
 # answer read over the scouting window's datagram socket (`scout-datagram`): opened to the node
 # that answered and no other, looked up again after a loss under the policy, with no allocation.
@@ -4840,7 +4884,6 @@
 "wz-capi-pico:*:24b1f6a5 dial-address-reader" = ""
 "wz-capi-pico:*:24b1f6a5 ext-body-rules" = ""
 "wz-capi-pico:*:24b1f6a5 face-send-places" = ""
-"wz-capi-pico:*:24b1f6a5 get-legs-by-face" = ""
 "wz-capi-pico:*:24b1f6a5 get-to-peer" = ""
 "wz-capi-pico:*:24b1f6a5 group-answer-resume" = ""
 "wz-capi-pico:*:24b1f6a5 group-join-retry" = ""
@@ -5037,7 +5080,6 @@
 "wz-capi-pico:--test-target=it:80ccec16 dial-address-reader" = ""
 "wz-capi-pico:--test-target=it:80ccec16 ext-body-rules" = ""
 "wz-capi-pico:--test-target=it:80ccec16 face-send-places" = ""
-"wz-capi-pico:--test-target=it:80ccec16 get-legs-by-face" = ""
 "wz-capi-pico:--test-target=it:80ccec16 get-options" = ""
 "wz-capi-pico:--test-target=it:80ccec16 get-to-peer" = ""
 "wz-capi-pico:--test-target=it:80ccec16 handshake-regions" = ""
@@ -12169,8 +12211,9 @@
 # open, the entities the engine carries, the refusals of what it does not, a blocking wait inside its
 # callback, the four wz-only doors it carries, and the sessions it opens for a driver of the
 # program's (`program-driver`), turned by its own driver, those of the simulated world among them
-# (`app-transport`, `time-base`) and those of the `unstable` and `internal` surfaces. The filter is
-# the module, so a test added there is run.
+# (`app-transport`, `time-base`) and those of the `unstable` and `internal` surfaces, and the
+# resource snapshot a node's admin space answers. The filter is the module, so a test added there
+# is run.
 "zenoh:api::session::coop_engine:::72f83dc3" = "zenoh|hook|api::session::coop_engine::|"
 "zenoh:api::session::coop_engine:::72f83dc3 -default" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 admission-retry" = ""
@@ -12181,6 +12224,7 @@
 "zenoh:api::session::coop_engine:::72f83dc3 link-restriction" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 open-policies" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 program-driver" = ""
+"zenoh:api::session::coop_engine:::72f83dc3 resource-snapshot" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 shared-key-ids" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 targeted-query" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 time-base" = ""

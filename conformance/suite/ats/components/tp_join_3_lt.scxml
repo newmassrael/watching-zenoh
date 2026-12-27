@@ -46,6 +46,7 @@
     <data id="seq" sce:type="uint64" expr="0"/>
     <data id="session" sce:type="uint64" expr="1"/>
     <data id="subscriber" sce:type="uint64" expr="2"/>
+    <data id="version" sce:type="uint8" expr="9"/>
     <data id="resolution" sce:type="uint8" expr="0"/>
     <data id="of_defaults" sce:type="bool" expr="false"/>
     <data id="sn" sce:type="uint64" expr="1"/>
@@ -165,7 +166,7 @@
       <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendGroupPush"
             sce:template-args="sn key unsized"/>
       <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendJoin"
-            sce:template-args="zid resolution T_BATCH_MCAST next_sn"/>
+            sce:template-args="zid version resolution T_BATCH_MCAST next_sn"/>
       <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendGroupPush"
             sce:template-args="next_sn key sized"/>
       <sce:start-timer timer="t_again"/>
@@ -173,7 +174,7 @@
     </onentry>
     <transition sce:timeout="t_again">
       <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendJoin"
-            sce:template-args="zid resolution T_BATCH_MCAST next_sn"/>
+            sce:template-args="zid version resolution T_BATCH_MCAST next_sn"/>
       <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendGroupPush"
             sce:template-args="next_sn key sized"/>
       <sce:start-timer timer="t_again"/>
