@@ -3680,10 +3680,10 @@
 # stay under it. No feature reaches that form, since `std`, which the tests need, is what gives
 # the locks; without these rows no host build compiles the one-lock form or its tests
 # (`tests::one_lock::`). The features are those its tests are written under: a group's
-# buffers, the stacks of several links, tokens, a get's legs and the session's own subscribers,
-# over the defaults, whose `threads` the form is made of (a build without it has no read
-# task): each row compiles every test the one-lock form with `threads` builds. The first row
-# runs the one-lock tests before a push; the second the whole suite in that form, scope
+# buffers, the stacks of several links, tokens, a get's legs and the session's own subscribers
+# and queryables, over the defaults, whose `threads` the form is made of (a build without it has
+# no read task): each row compiles every test the one-lock form with `threads` builds. The first
+# row runs the one-lock tests before a push; the second the whole suite in that form, scope
 # `lane`: its seconds are not measured on a build host yet.
 "wz-capi-coop:tests::one_lock:::d4d9e385" = "wz-capi-coop|hook|tests::one_lock::|"
 "wz-capi-coop:tests::one_lock:::d4d9e385 @env:WZ_COOP_VALUE_LOCKS=off" = ""
@@ -3691,6 +3691,7 @@
 "wz-capi-coop:tests::one_lock:::d4d9e385 group" = ""
 "wz-capi-coop:tests::one_lock:::d4d9e385 listen" = ""
 "wz-capi-coop:tests::one_lock:::d4d9e385 liveliness" = ""
+"wz-capi-coop:tests::one_lock:::d4d9e385 local-queryable" = ""
 "wz-capi-coop:tests::one_lock:::d4d9e385 local-subscriber" = ""
 "wz-capi-coop:tests::one_lock:::d4d9e385 query" = ""
 "wz-capi-coop:tests::one_lock:::d4d9e385 queryable" = ""
