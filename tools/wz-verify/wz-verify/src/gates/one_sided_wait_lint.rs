@@ -58,7 +58,7 @@ const EXEMPT: &[((&str, &str, &str), &str)] = &[
             "pico_zqueryable_source_on_wz_capi_answers_real_pico_zget",
             "get_reader",
         ),
-        "waited in a helper: `run_query_until_answered` returns the reader only once the reply line is in it, and `finish_get_example` waits for the get to exit",
+        "waited in a helper: `ask_once` returns the reader only once the reply line is in it, and `finish_get_example` waits for the get to exit",
     ),
     (
         (

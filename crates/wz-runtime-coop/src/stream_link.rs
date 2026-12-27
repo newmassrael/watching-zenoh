@@ -5213,8 +5213,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             self.discard(&tx);
             return self.took_nothing();
         }
+        // A frame the stream took whole was sent, whatever fails behind it or beside it: its sender
+        // is told of its own frame alone, and the link's failure is met by the next.
+        let whole = through.taken == Some(through.published);
         self.settle(&tx, &through);
-        if self.unwritable() {
+        if !whole && self.unwritable() {
             LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
         } else {
             LinkSendOutcome::Sent
@@ -6422,6 +6425,8 @@ mod tests {
         waited_writes: Cell<u32>,
         /// The next write that does not wait fails.
         write_fails: Cell<bool>,
+        /// The next write that takes bytes is the last: every one behind it fails.
+        fails_behind: Cell<bool>,
         /// What the next wait for room leaves the writes that do not wait taking, the peer having
         /// read meanwhile; `None` leaves them as they were.
         room_after_wait: Cell<Option<usize>>,
@@ -6530,6 +6535,9 @@ mod tests {
             }
             if taken > 0 {
                 self.writes.borrow_mut().push(bytes[..taken].to_vec());
+                if self.fails_behind.take() {
+                    self.write_fails.set(true);
+                }
             }
             Ok(taken)
         }
@@ -12244,6 +12252,39 @@ mod tests {
             "the stream was never asked"
         );
         link.tx_slot_abort(open.grant.slot);
+    }
+
+    /// A frame the stream took whole is answered sent though the frame published behind it fails
+    /// the stream in the same call: the failure is the link's, and the send behind it answers it.
+    /// Turned red by a send answered by whether the link still writes once its own frame left,
+    /// which tells a caller that nothing went of what the peer reads.
+    #[test]
+    fn a_frame_its_stream_took_whole_is_sent_whatever_fails_behind_it() {
+        let link = trying();
+        let first = lend(&link, b"first");
+        let behind = lend(&link, b"behind");
+        let send = |lent: wz_session_core::link::TxSlotGrant, len| {
+            link.tx_slot_send(
+                lent.slot,
+                lent.headroom,
+                len,
+                Reliability::Reliable,
+                Priority::DEFAULT,
+            )
+        };
+        assert_eq!(
+            send(behind, 6),
+            LinkSendOutcome::Sent,
+            "it waits behind the first"
+        );
+        link.pipe().fails_behind.set(true);
+        assert_eq!(send(first, 5), LinkSendOutcome::Sent);
+        assert_eq!(*link.pipe().writes.borrow(), [batch(b"first")]);
+        assert!(link.error().is_some(), "CONTROL: the link failed");
+        assert_eq!(
+            link.send_blocking(b"late", Reliability::Reliable),
+            LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+        );
     }
 
     /// A write the stream fails ends the link with the failure kept, and the frame's slot goes

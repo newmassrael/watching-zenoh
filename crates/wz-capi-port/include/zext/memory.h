@@ -709,7 +709,9 @@ zext_memory_provide(zext_memory_area_t area, const zext_memory_t *memory);
  * guarantees (OPEN_COMMITTED_ROWS) as they are first used, and committed_bytes
  * counts what is committed now; it rises as the session uses more rows and
  * never falls while the session is open. Every other library commits the whole
- * at the open, and committed_bytes is total_bytes.
+ * at the open, and committed_bytes is total_bytes, but on Windows, where
+ * committed_bytes leaves out the bytes of the session's keys (KEY_ARENA_BYTES)
+ * that no key has reached yet.
  *
  * THE BOUNDS. bounded is false for a row past the address space, and then for
  * the report, whose total_bytes is 0.
