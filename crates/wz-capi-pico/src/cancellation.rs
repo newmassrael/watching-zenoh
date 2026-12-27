@@ -291,7 +291,7 @@ pub unsafe extern "C" fn z_cancellation_token_clone(
 ///
 /// # Safety
 /// `handle` is a live count `Strong::into_raw` gave up, given up by its owner.
-unsafe fn release_token(handle: *mut c_void) {
+pub(crate) unsafe fn release_token(handle: *mut c_void) {
     // SAFETY: the caller's: a live handle is a count, let go of once here.
     drop(unsafe { Strong::<CancellationToken>::from_raw(handle) });
 }
@@ -479,6 +479,32 @@ mod tests {
             z_cancellation_token_drop(z_cancellation_token_move(&mut token));
         }
         assert!(token.handle.is_null() && copy.handle.is_null());
+    }
+
+    /// The clear pico's header reaches with what slot 0 of a token holds lets go of that handle's
+    /// count and of no other, and a null is nothing to clear. Turned red by a clear that reads the
+    /// handle as a place holding a count.
+    #[test]
+    fn the_headers_clear_lets_go_of_the_one_count_it_is_handed() {
+        #[cfg(feature = "object-pool")]
+        let _held = pool_of_tokens_held();
+        let mut token = z_owned_cancellation_token_t::null_value();
+        let mut copy = z_owned_cancellation_token_t::null_value();
+        // SAFETY: every handle is this frame's, each live one let go of once.
+        unsafe {
+            assert_eq!(z_cancellation_token_new(&mut token), Z_OK);
+            assert_eq!(
+                z_cancellation_token_clone(&mut copy, z_cancellation_token_loan(&token)),
+                Z_OK
+            );
+            let counted =
+                core::mem::ManuallyDrop::new(Strong::<CancellationToken>::from_raw(token.handle));
+            assert_eq!(Strong::strong_count(&counted), 2, "CONTROL");
+            crate::header_internals::_z_cancellation_token_clear(copy.handle);
+            assert_eq!(Strong::strong_count(&counted), 1);
+            crate::header_internals::_z_cancellation_token_clear(core::ptr::null_mut());
+            z_cancellation_token_drop(z_cancellation_token_move(&mut token));
+        }
     }
 
     /// A token taken from its loan is the new owner's, a cancel through it seen by the clone made

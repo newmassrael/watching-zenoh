@@ -1138,9 +1138,12 @@ impl ChainSlots {
     #[inline(never)]
     pub fn take(self, shared: bool) -> Option<u16> {
         self.with(|head| {
+            // A table's slots are each added once and served off the free list from then on.
             let taken = if shared && head.shared == 0 {
+                core::hint::cold_path();
                 None
             } else if head.core.free == NIL {
+                core::hint::cold_path();
                 // SAFETY: the head's columns and their first slot (the invariant), reached by
                 // nothing else during the call.
                 unsafe { add_slot(&mut head.core, &mut head.cols, head.column) }.map(|(at, _)| at)
@@ -1156,6 +1159,7 @@ impl ChainSlots {
                     Some(at as u16)
                 }
                 None => {
+                    core::hint::cold_path();
                     head.refused = head.refused.saturating_add(1);
                     None
                 }
@@ -1228,6 +1232,17 @@ impl ChainSlots {
     /// Hang `kid` under the held row at `at` on `side`, or nothing.
     pub(crate) fn set_kid(self, at: u16, side: Side, kid: Option<u16>) {
         let _ = self.with(|head| head.held(at, |mut row| row.set_kid(side, kid)));
+    }
+
+    /// Have the held row at `heir` note what the one at `at` does: the row it hangs under and the two
+    /// hung under it.
+    pub(crate) fn note_as(self, heir: u16, at: u16) {
+        self.with(|head| {
+            let noted = head.held(at, |row| (row.0.link, row.0.generation));
+            if let Some(noted) = noted {
+                let _ = head.held(heir, |row| (row.0.link, row.0.generation) = noted);
+            }
+        });
     }
 
     /// The place of the row at `at`, the rows `stride` bytes each.

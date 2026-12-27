@@ -36,9 +36,7 @@ reader would guess:
 
 - `max_sessions` is 1000 by default (upstream's default as well). The 1001st session is refused; a
   run with more subscribers than that measures the refusal, not the router.
-- With `runtime-tokio-uring` (part of `preset-ap-full`) each face holds a 32 MiB registered buffer
-  region, measured as 33.8 MiB resident per face. Without it a face costs about 87-100 KiB. The router
-  numbers above use the build without it.
+- A face costs about 87-100 KiB resident.
 
 ## 2. Why the cost grows: findings
 

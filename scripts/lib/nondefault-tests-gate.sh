@@ -153,72 +153,6 @@ unset legs_listed leg_name leg_row
 # census treats the name as claimed. Both readings come from this one table, so
 # "what we do not run" and "what we do not count" cannot drift apart.
 SKIPS=(
-    # The tests that start an io_uring ring, which a machine of the legs may refuse (ENOSYS): Layer
-    # C1br asks its machine for one before it runs them. The rest of these modules start none.
-    "wz-runtime-tokio|stream_link::ring_selection::a_descriptor_bearing_half_is_read_through_the_ring|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|stream_link::ring_selection::a_half_with_no_descriptor_keeps_the_framed_body|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|stream_link::ring_selection::an_expiring_link_keeps_the_framed_body|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|udp_pipeline::ring_selection::a_dialed_link_reads_its_datagrams_through_the_ring|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|udp_pipeline::ring_selection::an_unconnected_socket_stays_on_the_tokio_read|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|the_window_counts_an_allocation_on_the_ring_worker|\
-counts what an io_uring ring's worker allocates, run by lane C1br datagram receive allocation"
-    "wz-runtime-tokio|uring::tests::a_frame_split_across_two_completions_is_assembled_on_the_second|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|uring::tests::a_short_read_narrows_the_frame_to_what_the_kernel_wrote|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|uring::tests::a_spilled_frame_is_refused_because_it_is_not_in_the_registration|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|uring::tests::an_empty_completion_is_reported_as_eof_and_frames_nothing|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|uring::tests::one_completion_carrying_two_frames_is_framed_inside_the_slot|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|uring::tests::registration_covers_every_link_rx_slot|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|uring::tests::the_kernel_writes_into_the_frames_own_link_rx_slot|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|uring::tests::the_registered_table_outlives_the_callers_handle|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|uring_reactor::tests::a_cancelled_poll_does_not_lose_its_frame|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|uring_reactor::tests::a_datagram_read_through_the_ring_takes_the_class_its_size_picks|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|uring_reactor::tests::a_detached_links_read_is_cancelled_and_its_slot_comes_home|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|uring_reactor::tests::a_dry_table_still_delivers_frames_the_ordinary_way|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|uring_reactor::tests::a_frame_split_across_two_completions_arrives_on_the_second|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|uring_reactor::tests::a_second_link_is_served_while_the_first_read_never_completes|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|uring_reactor::tests::a_width_flip_at_a_frame_boundary_is_honoured|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|uring_reactor::tests::a_width_flip_between_two_frames_of_one_completion_is_honoured|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|uring_reactor::tests::an_attached_link_holds_room_for_its_ask_until_it_detaches|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|uring_reactor::tests::an_ended_stream_loses_the_link_and_keeps_it_lost|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|uring_reactor::tests::an_oversize_lowlatency_prefix_loses_the_link|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|uring_reactor::tests::datagrams_on_a_connected_socket_arrive_one_frame_each|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|uring_reactor::tests::dropping_the_reactor_ends_a_worker_with_a_read_outstanding|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|uring_reactor::tests::every_slot_goes_home_when_the_links_do|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|uring_reactor::tests::one_completion_carrying_two_frames_yields_two_events|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|uring_reactor::tests::two_frames_of_one_completion_are_ranges_of_its_slot|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|uring_reactor::tests::two_links_on_one_ring_each_get_their_own_bytes|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
-    "wz-runtime-tokio|uring_reactor::tests::with_every_slot_out_a_datagram_is_consumed_counted_and_the_link_reads_on|\
-starts an io_uring ring, run by lane C1br uring, which probes the machine for one"
     # A session over the kernel's loopback vsock transport (`vsock_loopback`), which the machines of
     # the legs do not load: `bx --require module:vsock_loopback --command vsock-loopback` runs it.
     "wz-capi-c|files::links::a_client_reaches_a_peer_over_vsock|\
@@ -347,6 +281,8 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
     "wz-capi-pico|the_instruments_are_linked_through_the_doors|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|files::stream_supervision_doors::a_task_of_the_library_polls_until_it_is_stopped|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|files::stream_supervision_doors::a_closure_of_the_programs_poll_is_refused_the_stop_of_the_task|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|files::app_transport_doors::two_sessions_joined_by_the_programs_transport_carry_a_put_a_sequence_and_a_query|\
 Layer C1mq's, presubmit and bounded; a search of the model checker this table would run again"

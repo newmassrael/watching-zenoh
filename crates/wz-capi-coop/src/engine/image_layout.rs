@@ -192,8 +192,6 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("owners", offset_of!(Engine, owners)));
     #[cfg(feature = "link-tasks")]
     engine.push(("paths", offset_of!(Engine, paths)));
-    #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
-    engine.push(("lead_clock", offset_of!(Engine, lead_clock)));
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     engine.push(("handed_limits", offset_of!(Engine, handed_limits)));
     #[cfg(feature = "transport-stats")]

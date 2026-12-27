@@ -12,8 +12,11 @@ macro_rules! documents {
 
 /// Every SCE document under `conformance/suite/`, by its path there, in the order of the paths.
 pub const DOCUMENTS: &[(&str, &str)] = documents![
+    "ac/ac_close_link.scxml",
+    "ac/ac_close_link_how.scxml",
     "ac/ac_hold_reads.scxml",
     "ac/ac_hold_reads_step.scxml",
+    "ac/ac_join_next_write.scxml",
     "ac/ac_link_closed.scxml",
     "ac/ac_link_closed_how.scxml",
     "ac/ac_split_next_write.scxml",
@@ -28,6 +31,7 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/cases/tp_close_6.scxml",
     "ats/cases/tp_close_7.scxml",
     "ats/cases/tp_close_8.scxml",
+    "ats/cases/tp_close_9.scxml",
     "ats/cases/tp_decl_1.scxml",
     "ats/cases/tp_decl_10.scxml",
     "ats/cases/tp_decl_11.scxml",
@@ -45,6 +49,11 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/cases/tp_decl_9.scxml",
     "ats/cases/tp_err_1.scxml",
     "ats/cases/tp_ext_1.scxml",
+    "ats/cases/tp_ext_10.scxml",
+    "ats/cases/tp_ext_11.scxml",
+    "ats/cases/tp_ext_12.scxml",
+    "ats/cases/tp_ext_13.scxml",
+    "ats/cases/tp_ext_14.scxml",
     "ats/cases/tp_ext_2.scxml",
     "ats/cases/tp_ext_3.scxml",
     "ats/cases/tp_ext_4.scxml",
@@ -116,6 +125,7 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/cases/tp_noam_1.scxml",
     "ats/cases/tp_open_1.scxml",
     "ats/cases/tp_open_2.scxml",
+    "ats/cases/tp_open_3.scxml",
     "ats/cases/tp_push_1.scxml",
     "ats/cases/tp_push_2.scxml",
     "ats/cases/tp_push_3.scxml",
@@ -187,6 +197,7 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/components/tp_close_6_lt.scxml",
     "ats/components/tp_close_7_lt.scxml",
     "ats/components/tp_close_8_lt.scxml",
+    "ats/components/tp_close_9_lt.scxml",
     "ats/components/tp_decl_10_lt.scxml",
     "ats/components/tp_decl_11_lt.scxml",
     "ats/components/tp_decl_12_lt.scxml",
@@ -203,6 +214,11 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/components/tp_decl_8_lt.scxml",
     "ats/components/tp_decl_9_lt.scxml",
     "ats/components/tp_err_1_lt.scxml",
+    "ats/components/tp_ext_10_lt.scxml",
+    "ats/components/tp_ext_11_lt.scxml",
+    "ats/components/tp_ext_12_lt.scxml",
+    "ats/components/tp_ext_13_lt.scxml",
+    "ats/components/tp_ext_14_lt.scxml",
     "ats/components/tp_ext_1_lt.scxml",
     "ats/components/tp_ext_2_lt.scxml",
     "ats/components/tp_ext_3_lt.scxml",
@@ -275,6 +291,7 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/components/tp_noam_1_lt.scxml",
     "ats/components/tp_open_1_lt.scxml",
     "ats/components/tp_open_2_lt.scxml",
+    "ats/components/tp_open_3_lt.scxml",
     "ats/components/tp_push_1_lt.scxml",
     "ats/components/tp_push_2_lt.scxml",
     "ats/components/tp_push_3_lt.scxml",
@@ -346,6 +363,7 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/configurations/tp_close_6_configuration.scxml",
     "ats/configurations/tp_close_7_configuration.scxml",
     "ats/configurations/tp_close_8_configuration.scxml",
+    "ats/configurations/tp_close_9_configuration.scxml",
     "ats/configurations/tp_decl_10_configuration.scxml",
     "ats/configurations/tp_decl_11_configuration.scxml",
     "ats/configurations/tp_decl_12_configuration.scxml",
@@ -362,6 +380,11 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/configurations/tp_decl_8_configuration.scxml",
     "ats/configurations/tp_decl_9_configuration.scxml",
     "ats/configurations/tp_err_1_configuration.scxml",
+    "ats/configurations/tp_ext_10_configuration.scxml",
+    "ats/configurations/tp_ext_11_configuration.scxml",
+    "ats/configurations/tp_ext_12_configuration.scxml",
+    "ats/configurations/tp_ext_13_configuration.scxml",
+    "ats/configurations/tp_ext_14_configuration.scxml",
     "ats/configurations/tp_ext_1_configuration.scxml",
     "ats/configurations/tp_ext_2_configuration.scxml",
     "ats/configurations/tp_ext_3_configuration.scxml",
@@ -434,6 +457,7 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/configurations/tp_noam_1_configuration.scxml",
     "ats/configurations/tp_open_1_configuration.scxml",
     "ats/configurations/tp_open_2_configuration.scxml",
+    "ats/configurations/tp_open_3_configuration.scxml",
     "ats/configurations/tp_push_1_configuration.scxml",
     "ats/configurations/tp_push_2_configuration.scxml",
     "ats/configurations/tp_push_3_configuration.scxml",
@@ -500,6 +524,29 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/ports/group_port.scxml",
     "ats/ports/tmp_port.scxml",
     "ats/ports/wire_port.scxml",
+    "ats/states/accepting.scxml",
+    "ats/states/accepting_to_get.scxml",
+    "ats/states/acking.scxml",
+    "ats/states/closing.scxml",
+    "ats/states/declaring_fence.scxml",
+    "ats/states/declaring_queryable.scxml",
+    "ats/states/declaring_subscriber.scxml",
+    "ats/states/establishing.scxml",
+    "ats/states/establishing_1.scxml",
+    "ats/states/following.scxml",
+    "ats/states/getting.scxml",
+    "ats/states/greeting.scxml",
+    "ats/states/greeting_to_listen.scxml",
+    "ats/states/initiating.scxml",
+    "ats/states/initiating_1.scxml",
+    "ats/states/initiating_2.scxml",
+    "ats/states/listening.scxml",
+    "ats/states/listening_as_router.scxml",
+    "ats/states/listening_to_dial.scxml",
+    "ats/states/offering.scxml",
+    "ats/states/opening.scxml",
+    "ats/states/resetting.scxml",
+    "ats/states/settling.scxml",
     "ats/templates/batch_any.scxml",
     "ats/templates/close_any.scxml",
     "ats/templates/close_of.scxml",
@@ -538,6 +585,7 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/templates/send_close_unknown_ext.scxml",
     "ats/templates/send_declare_keyexpr.scxml",
     "ats/templates/send_declare_keyexpr_extended.scxml",
+    "ats/templates/send_declare_keyexpr_mandatory_ext.scxml",
     "ats/templates/send_declare_keyexpr_unknown_ext.scxml",
     "ats/templates/send_declare_queryable.scxml",
     "ats/templates/send_declare_queryable_of.scxml",
@@ -545,6 +593,7 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/templates/send_declare_subscriber.scxml",
     "ats/templates/send_declare_subscriber_of.scxml",
     "ats/templates/send_declare_token.scxml",
+    "ats/templates/send_end_of_link.scxml",
     "ats/templates/send_fragment.scxml",
     "ats/templates/send_fragment_drop.scxml",
     "ats/templates/send_fragment_marked.scxml",
@@ -576,6 +625,7 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/templates/send_interest_subscribers_scoped.scxml",
     "ats/templates/send_interest_tokens_current.scxml",
     "ats/templates/send_join.scxml",
+    "ats/templates/send_join_next.scxml",
     "ats/templates/send_join_unsized.scxml",
     "ats/templates/send_keep_alive.scxml",
     "ats/templates/send_keep_alive_unknown_ext.scxml",
@@ -616,7 +666,9 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/templates/send_push_schemed.scxml",
     "ats/templates/send_push_scoped.scxml",
     "ats/templates/send_push_unknown_ext.scxml",
+    "ats/templates/send_put_mandatory_ext.scxml",
     "ats/templates/send_query_end.scxml",
+    "ats/templates/send_query_mandatory_ext.scxml",
     "ats/templates/send_query_reply.scxml",
     "ats/templates/send_query_reply_attached.scxml",
     "ats/templates/send_query_reply_delete.scxml",
@@ -624,6 +676,7 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/templates/send_queryable_declare.scxml",
     "ats/templates/send_queryable_declare_complete.scxml",
     "ats/templates/send_queryable_undeclare.scxml",
+    "ats/templates/send_reply_mandatory_ext.scxml",
     "ats/templates/send_request.scxml",
     "ats/templates/send_request_after_id.scxml",
     "ats/templates/send_request_by_id.scxml",
@@ -645,6 +698,7 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/templates/send_response_extended.scxml",
     "ats/templates/send_response_final.scxml",
     "ats/templates/send_response_final_unknown_ext.scxml",
+    "ats/templates/send_response_mandatory_ext.scxml",
     "ats/templates/send_response_unknown_ext.scxml",
     "ats/templates/send_session_close.scxml",
     "ats/templates/send_session_put_2000.scxml",
@@ -666,7 +720,6 @@ pub const DOCUMENTS: &[(&str, &str)] = documents![
     "ats/templates/send_undeclare_keyexpr.scxml",
     "ats/templates/send_undeclare_subscriber.scxml",
     "ats/templates/send_undeclare_subscriber_keyed.scxml",
-    "ats/templates/tmp_any.scxml",
     "ats/types/coord_sync.scxml",
     "ats/zenoh_conformance.scxml",
     "codecs/wire/batch.scxml",
@@ -848,6 +901,79 @@ pub(crate) mod tests {
             assert_eq!(document(path), Some(*text), "{path}");
         }
         assert_eq!(document("ats/cases/none.scxml"), None);
+    }
+
+    const XINCLUDE: &str = "http://www.w3.org/2001/XInclude";
+
+    /// The text of every component, by its path, and of the same after SCE's own expansion.
+    fn components() -> impl Iterator<Item = (&'static str, &'static str, String)> {
+        let of = DOCUMENTS
+            .iter()
+            .filter(|(path, _)| path.starts_with("ats/components/"));
+        of.map(|(path, text)| {
+            let file = wz_codegen_build::data_dir("conformance/suite").join(path);
+            let expanded =
+                sce_build::xinclude::expand(text, file.to_str().unwrap(), file.parent(), &[]);
+            let (expanded, _, _) = expanded.unwrap_or_else(|(e, _)| panic!("{path}: {e}"));
+            (*path, *text, expanded)
+        })
+    }
+
+    #[test]
+    fn sce_includes_each_shared_state_and_no_component_holds_one_state_twice() {
+        let mut named = std::collections::BTreeSet::new();
+        for (path, text, expanded) in components() {
+            let written = roxmltree::Document::parse(text).unwrap();
+            let includes = written.descendants();
+            for node in includes.filter(|node| node.has_tag_name((XINCLUDE, "include"))) {
+                named.insert(imported(path, node.attribute("href").unwrap()).unwrap());
+            }
+            let whole = roxmltree::Document::parse(&expanded).unwrap();
+            let mut ids = std::collections::BTreeSet::new();
+            for state in whole.root_element().children() {
+                assert!(!state.has_tag_name((XINCLUDE, "include")), "{path}");
+                if ["state", "final"].contains(&state.tag_name().name()) {
+                    let id = state.attribute("id").unwrap();
+                    assert!(ids.insert(id), "{path}: holds {id} twice");
+                }
+            }
+        }
+        let shared = DOCUMENTS.iter().map(|(path, _)| *path);
+        let shared: Vec<_> = shared
+            .filter(|path| path.starts_with("ats/states/"))
+            .collect();
+        assert!(named.iter().eq(shared), "{named:?}");
+    }
+
+    /// How many components may each write one state out alike, before it is written once below
+    /// `ats/states/`.
+    const MOST_WRITTEN_OUT: usize = 7;
+
+    #[test]
+    fn a_state_that_many_components_hold_alike_is_written_once() {
+        let mut written = std::collections::BTreeMap::<String, Vec<&str>>::new();
+        for (path, text) in DOCUMENTS {
+            if !path.starts_with("ats/components/") && !path.starts_with("ats/states/") {
+                continue;
+            }
+            let document = roxmltree::Document::parse(text).unwrap();
+            for node in document.root_element().children() {
+                if node.tag_name().name() == "state" {
+                    let state = text[node.range()].split_whitespace().collect();
+                    written.entry(state).or_default().push(path);
+                }
+            }
+        }
+        for paths in written.values() {
+            let shared = paths.iter().find(|path| path.starts_with("ats/states/"));
+            if let Some(shared) = shared {
+                assert_eq!(paths.len(), 1, "include {shared} in each of {paths:?}");
+            }
+            assert!(
+                paths.len() <= MOST_WRITTEN_OUT,
+                "write the state once below ats/states/, for {paths:?}"
+            );
+        }
     }
 
     #[test]

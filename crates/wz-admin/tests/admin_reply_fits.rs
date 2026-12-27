@@ -41,7 +41,8 @@ use wz_session_core::query::{QueryPeer, QueryableRegistry};
 use wz_session_core::query_sink::{BoxedQuerySink, QueryRef, ReplyOut};
 use wz_session_core::reply_pass::ReplyPass;
 use wz_session_core::reply_stage::{
-    PartsBody, PartsKind, ReplyBounds, ReplyParts, ReplyRefusals, RequestFinals,
+    AnswerParts, ErrParts, PartsBody, PartsKind, ReplyBounds, ReplyParts, ReplyRefusals,
+    RequestFinals,
 };
 use wz_session_core::request_build::RequestQueryBuilder;
 use wz_session_core::text_out::TextOut;
@@ -221,10 +222,16 @@ impl Written {
         // A Put's payload is a run, which may lie in more than one slice: it is kept slice by slice.
         let (payload, err) = match parts.kind {
             PartsKind::Reply {
-                body: PartsBody::Put(run),
+                answer:
+                    AnswerParts {
+                        body: PartsBody::Put(run),
+                        ..
+                    },
                 ..
-            } => (run, None),
-            PartsKind::Err { encoding, payload } => (
+            } => (*run, None),
+            PartsKind::Err {
+                error: ErrParts { encoding, payload },
+            } => (
                 wz_session_core::byte_run::ReplyRun::of(payload),
                 Some(encoding.is_some()),
             ),

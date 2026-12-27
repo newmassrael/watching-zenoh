@@ -136,9 +136,12 @@ pub(super) const MAX_PENDING_QUERIES_UNRAISED: usize =
 pub(super) const LINK_NOTED_REQUESTS: usize =
     limit(option_env!("WZ_LIMIT_LINK_NOTED_REQUESTS"), 16);
 pub(super) const MAX_DECL_OBSERVERS: usize = limit(option_env!("WZ_LIMIT_MAX_DECL_OBSERVERS"), 8);
-pub(super) const MAX_LIVELINESS_SUBSCRIPTIONS: usize =
-    limit(option_env!("WZ_LIMIT_MAX_LIVELINESS_SUBSCRIPTIONS"), 8);
-pub(super) const MAX_LOCAL_TOKENS: usize = limit(option_env!("WZ_LIMIT_MAX_LOCAL_TOKENS"), 8);
+pub(super) const MAX_LIVELINESS_SUBSCRIPTIONS: usize = limit(
+    option_env!("WZ_LIMIT_MAX_LIVELINESS_SUBSCRIPTIONS"),
+    no_os_or(8, 100),
+);
+pub(super) const MAX_LOCAL_TOKENS: usize =
+    limit(option_env!("WZ_LIMIT_MAX_LOCAL_TOKENS"), no_os_or(8, 100));
 pub(super) const MAX_PUBLISHERS: usize = limit(option_env!("WZ_LIMIT_MAX_PUBLISHERS"), 100);
 pub(super) const MAX_QUERIERS: usize = limit(option_env!("WZ_LIMIT_MAX_QUERIERS"), 16);
 pub(super) const MAX_MATCHING_LISTENERS: usize =
@@ -149,8 +152,10 @@ pub(super) const MAX_TRANSPORT_EVENTS_LISTENERS: usize =
     limit(option_env!("WZ_LIMIT_MAX_TRANSPORT_EVENTS_LISTENERS"), 4);
 pub(super) const MAX_LINK_EVENTS_LISTENERS: usize =
     limit(option_env!("WZ_LIMIT_MAX_LINK_EVENTS_LISTENERS"), 4);
-pub(super) const MAX_DECLARED_KEYEXPRS: usize =
-    limit(option_env!("WZ_LIMIT_MAX_DECLARED_KEYEXPRS"), 332);
+pub(super) const MAX_DECLARED_KEYEXPRS: usize = limit(
+    option_env!("WZ_LIMIT_MAX_DECLARED_KEYEXPRS"),
+    no_os_or(332, 516),
+);
 pub(super) const HELD_SESSIONS: usize = limit(option_env!("WZ_LIMIT_HELD_SESSIONS"), 4);
 pub(super) const CALLBACK_THREADS: usize = limit(option_env!("WZ_LIMIT_CALLBACK_THREADS"), 8);
 pub(super) const ENGINE_ROWS: usize = limit(option_env!("WZ_LIMIT_ENGINE_ROWS"), 256);

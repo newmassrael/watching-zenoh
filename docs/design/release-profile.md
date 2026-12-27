@@ -28,6 +28,12 @@ It is kept with the sources, not made at the build: counts depend on how the thr
 two recordings differ, and a release that made its own would have bytes no one could make again. Kept, it is
 an input like a lock file: the same commit gives the same library (section 5).
 
+It is kept by the workspace that builds the release, beside that workspace's sources. The key's crates and the
+hash cargo puts into every name are of the workspace a library is built in, so a repository that builds a release
+by a pin of wz makes and keeps its own records, and one of wz's own tree is of the package wz's own entry builds.
+What makes a record, the list of scenes, the recorder and the refusal, is wz's and in one place: such a repository
+runs them from its pinned checkout, on its own manifest.
+
 A record is of one target. A function's counts are matched by its name and a hash of its control flow, and
 cargo puts the target into the hash inside the name, so a record made on Linux names no function of a Windows
 library. Windows runs code Linux does not have, besides.
@@ -53,10 +59,10 @@ standing.
 
 A release build computes the key of what it is about to compile and holds the record's to it before anything
 is compiled. A field that differs refuses the build with exit 2, and the refusal names each crate that moved,
-came or went, the compiler, the configuration, whatever it is; it ends with the command that records again.
-There is no word that ships a stale record. A build that is not a release takes no record and says so in its
-manifest (`compiled_by`), and the release check refuses that manifest, as it refuses a library laid out by no
-plan today.
+came or went, the compiler, the configuration, whatever it is; it ends with the action that records again
+(section 6.1). There is no word that ships a stale record. A package compiled by a record carries the record's key
+(`record/<name>.json`, an entry of the manifest's `inputs`), and one that carries none was compiled by none: that
+is what a build that is not a release is, and what a release is refused for from the first record on.
 
 The compiler's own answer to a stale record is weaker and is not relied on: it warns of a function whose hash
 moved, drops its counts, and goes on.
@@ -105,7 +111,8 @@ Three things hold that:
 ### 6.1 Who makes it
 
 The command is what an action of `bx.toml` runs and not what a person types: one declared action for each record,
-`library-profile-<target>-<arm>`, beside those of the size images.
+`library-profile-<target>-<arm>` (the record's name with its underscores as hyphens), beside those of the size
+images. A repository that builds releases by a pin declares its own, of its own workspace.
 
 - **What it reads is declared.** Its inputs are the library's sources as the size images' actions name them, the
   list of scenes, the program, the recorder's modules and the toolchain's pin. The record is the action's product,
@@ -118,7 +125,7 @@ The command is what an action of `bx.toml` runs and not what a person types: one
   (section 3), and its refusal ends with the name of the action.
 - **One lane renews.** The record lane holds each committed key to main once a night, by the check the build makes
   and with nothing compiled. Where one no longer holds, it takes the action's product, and lands the `.profdata`
-  and its `.json` as an item of their own through the landing queue. Two lanes would write two records of one
+  and its `.json` under `deploy/profiles/` as an item of their own through the landing queue. Two lanes would write two records of one
   content, so no other lane writes under `deploy/profiles/` but `scenes.toml`, and no landing carries a record
   with its sources.
 - **What it does not hold up.** A landing never waits for a record: main may stand with a stale one until the lane's
@@ -169,9 +176,10 @@ says so.
    --profile-record`), refused for any target but a GNU/Linux one. No release uses it yet.
 2. The scenes, their check against the cells (`scripts/lib/profile_scenes.py`), the recorder on Linux
    (`capi_library_build.py --record-profile`).
-3. The action of each Linux record and the lane that renews it (section 6.1); Linux records of both arms, its first
-   products; the release requires one, and its manifest says what it was compiled by; two
-   builds compared; the reading over the cells.
+3. Linux, in three parts. What stands with no record: the action of each arm in `bx.toml`; the package entry takes
+   a record by a word (`wz_package.py --profile-record`), holds it before it builds, and its package says what it was
+   compiled by. Then the first record of each arm, the actions' first products, and the lane that renews them (section
+   6.1). Then the switch: a release with no record is refused; two builds compared; the reading over the cells.
 4. Windows: the instrumented link, the recorder, the order from the record, the reading. Turned on where it
    gains.
 5. The Linux trace a Windows library is laid out by is deleted where the record's order took its place.

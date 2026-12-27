@@ -273,9 +273,9 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "MAX_LIVELINESS_SUBSCRIPTIONS",
         "WZ_LIMIT_MAX_LIVELINESS_SUBSCRIPTIONS",
-        8,
+        100,
     ),
-    ("MAX_LOCAL_TOKENS", "WZ_LIMIT_MAX_LOCAL_TOKENS", 8),
+    ("MAX_LOCAL_TOKENS", "WZ_LIMIT_MAX_LOCAL_TOKENS", 100),
     ("MAX_PUBLISHERS", "WZ_LIMIT_MAX_PUBLISHERS", 100),
     ("MAX_QUERIERS", "WZ_LIMIT_MAX_QUERIERS", 16),
     (
@@ -298,7 +298,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "MAX_DECLARED_KEYEXPRS",
         "WZ_LIMIT_MAX_DECLARED_KEYEXPRS",
-        332,
+        516,
     ),
     ("HELD_SESSIONS", "WZ_LIMIT_HELD_SESSIONS", 4),
     ("CALLBACK_THREADS", "WZ_LIMIT_CALLBACK_THREADS", 8),
@@ -689,6 +689,9 @@ pub const LIMIT_FLOORS: &[(&str, &[&str], u64, u64)] = &[(
 /// as the session core compiles it on such a target: its environment name and that value.
 pub const NO_OS_LIMITS: &[(&str, u64)] = &[
     ("WZ_LIMIT_KEY_ARENA_BYTES", 11984),
+    ("WZ_LIMIT_MAX_LIVELINESS_SUBSCRIPTIONS", 8),
+    ("WZ_LIMIT_MAX_LOCAL_TOKENS", 8),
+    ("WZ_LIMIT_MAX_DECLARED_KEYEXPRS", 332),
     ("WZ_LIMIT_MAX_PEER_KEYEXPR_ALIASES", 16),
     ("WZ_LIMIT_MAX_REMOTE_DECLS", 16),
     ("WZ_LIMIT_MAX_LOCATOR_LEN", 64),
@@ -930,7 +933,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "query-unanswerable-final",
         "WZ_POLICY_QUERY_UNANSWERABLE_FINAL",
         &["none", "empty-final"],
-        "none",
+        "empty-final",
     ),
     (
         "zid-derivation",

@@ -736,26 +736,6 @@ reassembly = ["wz-session-core/reassembly", "codec-frame"]
 # `preset-ap-full` INERT-MEMBER gate existed to say out loud.
 runtime-zero-copy = ["wz-open-plan/runtime-zero-copy", "reassembly"]
 
-# R311y589 — runtime-tokio-uring: ARCHITECTURE §9.5 row 3, the `AP linux +
-# io_uring fixed buffers` incarnation of the SAME §5.E pool lifecycle. Implies
-# `runtime-zero-copy` because the fixed buffers it registers with the kernel ARE
-# that pool's slots — row 3 differs from row 2 only in the edge actions, which is
-# the whole point of the table, and an io_uring adapter with no pool to register
-# would be a second buffer story rather than this one.
-# `dep:libc` is NOT incidental: `register_buffers` takes `&[libc::iovec]`. It
-# built without naming it because another default feature happened to pull libc
-# in, which is precisely the coupling that reds a feature-subset lane later.
-# R2746 — `transport-link-tcp` is NOT added here, and the near-miss is worth
-# recording. The adapter now reads into the LINK-RX table, which lives behind
-# `transport-link-tcp`, so the obvious move was to imply it. That would have
-# destroyed the coverage Layer C1br exists partly to hold: its
-# `--no-default-features --features runtime-tokio-uring` build is the only thing
-# in the tree that selects `reassembly` WITHOUT a transport, and R311y589 found
-# a real dead-code hole there. Implying the link would have made that build have
-# one. The module carries the `all(..)` gate instead, so the transportless build
-# keeps its subject and the adapter appears exactly where it has one.
-runtime-tokio-uring = ["runtime-zero-copy", "dep:io-uring", "dep:libc"]
-
 # transport-fragmentation (R311jm) — forwards the session-core TX
 # fragmentation gate + the runtime `reassembly` RX wiring so the AP
 # profile fragments + reassembles full-duplex.
@@ -2276,20 +2256,6 @@ socket2 = { version = "0.6", features = ["all"], optional = true }
 # to 0.5 to match zenoh-link-vsock 1.5.0.
 [target.'cfg(target_os = "linux")'.dependencies]
 tokio-vsock = { version = "0.5", optional = true }
-# R311y589 — the LOW-LEVEL io_uring interface, deliberately not `tokio-uring`.
-# `tokio-uring` brings its own current-thread runtime, and wz already has a
-# multi-threaded one that everything else in this crate is written against; two
-# reactors competing for the same session would be a different feature from the
-# one ARCHITECTURE §9.5 row 3 describes. This crate is a thin `io_uring_setup` /
-# submission-queue binding, so the adapter registers the pool and submits SQEs
-# from wz's own runtime instead of importing a second one.
-# OPTIONAL: pulled solely by `runtime-tokio-uring`.
-# R2973 — and in THIS table, because the comment above always said "Linux-only"
-# while the line sat in the host-independent one: a macOS or Windows build that
-# named the feature compiled the crate and failed inside it. Upstream's
-# `commons/zenoh-uring` keeps `io-uring` in a `target_os = "linux"` table for
-# the same reason.
-io-uring = { version = "0.7", optional = true }
 
 # R3140 -- the Windows interface table. `getifaddrs` is where the unix hosts read which
 # interfaces the machine has and what addresses each holds; a Windows host reads the same

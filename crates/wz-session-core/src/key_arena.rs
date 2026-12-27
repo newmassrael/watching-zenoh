@@ -168,11 +168,11 @@ use far::{FAR, NEAR_KEY_BYTES};
 struct FarArea {
     /// The bytes past the near blocks.
     bytes: Cell<u32>,
-    /// Whether its state is laid there ([`LAID`]), and below it a mark for each text a block of
-    /// the arena, near or far, may keep ([`mark_of`]). The marks lie here, in the bytes the one
-    /// flag would leave unused: an arena of near blocks alone has no area to name, and few blocks
-    /// to walk.
-    marks: Cell<u32>,
+    /// Whether its state is laid there ([`LAID`]), and below it how many texts the arena's blocks,
+    /// near or far, keep of each class ([`class_of`]): a class of none is one no block is read for.
+    /// The counts lie here, in the bytes the one flag would leave unused: an arena of near blocks
+    /// alone has no area to name, and few blocks to walk.
+    classes: Cell<u32>,
     /// How much of it is committed.
     #[cfg(wz_rows_late)]
     late: Cell<wz_heap::late_commit::LateRows>,
@@ -185,33 +185,46 @@ impl FarArea {
         core::array::from_fn(|_| Self {
             // At most `MAX_KEY_ARENA_BYTES`, a `u32`.
             bytes: Cell::new(bytes.saturating_sub(NEAR_KEY_BYTES) as u32),
-            marks: Cell::new(0),
+            classes: Cell::new(0),
             #[cfg(wz_rows_late)]
             late: Cell::new(wz_heap::late_commit::LateRows::WHOLE),
         })
     }
 }
 
-/// The mark that says the far area's state is laid: the one [`mark_of`] makes of no text.
+/// The mark that says the far area's state is laid, above every class's count.
 const LAID: u32 = 1 << 31;
 
-/// The bytes of near blocks up to which a walk that found no text makes the marks again of the
-/// blocks held ([`KeySpace::mark_again`]): past about as many keys as there are marks, a new text
-/// would find its mark set however often they were made.
-const MARKED_BYTES: u32 = 2048;
+/// The classes texts are counted in, and the bits of each one's count: as many as lie below
+/// [`LAID`]. Few keys lie in few classes, and a count holds as many texts of one as an arena of a few
+/// keys has.
+const CLASSES: u32 = 10;
+const COUNT_BITS: u32 = 3;
 
-/// The mark of a text, one of the 31 below [`LAID`], made of its length and its last bytes, where the
-/// keys of one program differ. A peer that sends keys of one mark has each looked for as a build
-/// with no marks looks for it.
+/// The most a class's count says, which it says from then on: how many more texts there were is not
+/// known, so none that goes is counted off.
+const UNCOUNTED: u32 = (1 << COUNT_BITS) - 1;
+
+const _: () = assert!(CLASSES * COUNT_BITS < u32::BITS, "a count reaches the mark");
+
+/// The class of a text, as where its count starts: made of its length and its last bytes, where the
+/// keys of one program differ. A peer that sends keys of one class has each looked for as a build
+/// that counts none looks for it.
 #[inline]
-fn mark_of(text: &[u8]) -> u32 {
+fn class_of(text: &[u8]) -> u32 {
     let tail = match text.last_chunk::<4>() {
         Some(tail) => u32::from_le_bytes(*tail),
         None => text.last().copied().map_or(0, u32::from),
     };
-    // The highest bits of the product, which every bit below reaches.
-    let of = (tail ^ text.len() as u32).wrapping_mul(0x9E37_79B1) >> 27;
-    1u32.wrapping_shl(of.min(30))
+    // The high half of the product, which every bit below reaches, as a share of the classes.
+    let high = (tail ^ text.len() as u32).wrapping_mul(0x9E37_79B1) >> 16;
+    (high.wrapping_mul(CLASSES) >> 16).wrapping_mul(COUNT_BITS)
+}
+
+/// How many texts `classes` counts of the class at `class`, [`UNCOUNTED`] for as many or more.
+#[inline]
+fn counted(classes: u32, class: u32) -> u32 {
+    classes.wrapping_shr(class) & UNCOUNTED
 }
 
 /// How many of an arena's `bytes` bytes of blocks are near ones.
@@ -316,6 +329,27 @@ impl KeyStore {
         }
     }
 
+    /// Count the text of the held block at `at`, which keeps `len` bytes, among those of its class: one
+    /// more as the block is made, or one fewer as it goes.
+    #[inline(always)]
+    fn count_text(&self, at: u32, len: u32, more: bool) {
+        let Some(far) = self.far.first() else {
+            return;
+        };
+        let (classes, class) = (far.classes.get(), class_of(self.text(at, len)));
+        if counted(classes, class) == UNCOUNTED {
+            cold_path();
+            return;
+        }
+        let one = 1u32.wrapping_shl(class);
+        far.classes.set(if more {
+            classes.wrapping_add(one)
+        } else {
+            debug_assert_ne!(counted(classes, class), 0, "a text goes that none counted");
+            classes.wrapping_sub(one)
+        });
+    }
+
     /// Make `to` follow `prev` in the free list, or head it when `prev` is [`NIL`].
     fn link(&self, prev: u32, to: u32) {
         if prev == NIL {
@@ -325,54 +359,76 @@ impl KeyStore {
         }
     }
 
-    /// A block of at least `need` bytes, its length written in its header, or `None` when no free
-    /// block holds it and neither does the bump area.
-    fn take(&self, need: u32) -> Option<u32> {
-        let (mut prev, mut at) = (NIL, self.free.get());
-        while at != NIL {
-            // The bump area's own block lies in one run of code, a freed one's walk past it.
-            cold_path();
-            let (size, next) = (self.word(at, SIZE), self.word(at, LINK));
-            if let Some(rest) = size.checked_sub(need) {
-                if rest >= MIN_BLOCK {
-                    // The block ends inside the blocks, so its first `need` bytes do too.
-                    let tail = at.wrapping_add(need);
-                    self.set_word(tail, SIZE, rest);
-                    self.set_word(tail, LINK, next);
-                    self.link(prev, tail);
-                    self.set_word(at, SIZE, need);
-                } else {
-                    self.link(prev, next);
-                }
-                return Some(at);
-            }
-            prev = at;
-            at = next;
-        }
+    /// The block at `at` with the header of one of `kind` that keeps `len` bytes, its bytes `slack`
+    /// more than such a block takes, for one holder.
+    #[inline]
+    fn hold(&self, at: u32, len: u32, kind: BlockKind, slack: u32) {
+        self.set_word(at, SIZE, held_word(len, kind, slack));
+        self.set_word(at, LINK, 1);
+    }
+
+    /// A block of `kind` that keeps `len` bytes, held once, and the `need` bytes it takes at the start
+    /// of the bump area, or `None` when that does not hold it.
+    #[inline]
+    fn take_top(&self, need: u32, len: u32, kind: BlockKind) -> Option<(u32, u32)> {
         let top = self.top.get();
         // `top` is never past `bytes`, so the difference is exact and the sum fits.
         if self.bytes.wrapping_sub(top) < need {
             return None;
         }
         self.top.set(top.wrapping_add(need));
-        self.set_word(top, SIZE, need);
-        Some(top)
+        self.hold(top, len, kind, 0);
+        Some((top, need))
     }
 
-    /// Give back the held block at `at`, whose last holder just went: the bytes `used` counts
-    /// and the block itself. Cold and apart from [`KeyRef`]'s drop, as `Arc` keeps its
-    /// `drop_slow`: a drop that leaves a holder behind is the count's exchange alone, with no
-    /// frame for the merge walk of [`Self::give_back`].
+    /// [`Self::take_top`] of an arena with a free block, whose first that holds the bytes is taken
+    /// before the bump area is, or of one whose near blocks do not hold them.
+    #[cold]
+    #[inline(never)]
+    fn take_past_top(&self, need: u32, len: u32, kind: BlockKind) -> Option<(u32, u32)> {
+        let (mut prev, mut at) = (NIL, self.free.get());
+        while at != NIL {
+            let (size, next) = (self.word(at, SIZE), self.word(at, LINK));
+            let Some(rest) = size.checked_sub(need) else {
+                (prev, at) = (at, next);
+                continue;
+            };
+            let slack = if rest >= MIN_BLOCK {
+                // The block ends inside the blocks, so its first `need` bytes do too.
+                let tail = at.wrapping_add(need);
+                self.set_word(tail, SIZE, rest);
+                self.set_word(tail, LINK, next);
+                self.link(prev, tail);
+                0
+            } else {
+                self.link(prev, next);
+                rest
+            };
+            self.hold(at, len, kind, slack);
+            return Some((at, need.wrapping_add(slack)));
+        }
+        self.take_top(need, len, kind)
+            .or_else(|| FAR.then(|| self.take_far(len, kind)).flatten())
+    }
+
+    /// Give back the held block at `at`, whose last holder just went: the bytes `used` counts, the
+    /// text its class counts and the block itself. Cold and apart from [`KeyRef`]'s drop, as `Arc`
+    /// keeps its `drop_slow`: a drop that leaves a holder behind is the count's exchange alone,
+    /// with no frame for the merge walk of [`Self::give_back`].
     #[cold]
     #[inline(never)]
     fn release(&self, at: u32) {
         // The block is one `used` counts, by the bytes it took.
         let counts = |size| self.used.set(self.used.get().wrapping_sub(size));
+        let word = self.word(at, SIZE);
+        if FAR && BlockKind::is_text(word) {
+            self.count_text(at, held_len(word), false);
+        }
         if FAR && at >= self.bytes {
             counts(self.release_far(at));
             return;
         }
-        let size = held_bytes(self.word(at, SIZE));
+        let size = held_bytes(word);
         counts(size);
         self.give_back(at, size);
     }
@@ -549,11 +605,6 @@ impl KeySpace {
     /// leaves its callers small enough that the body was copied into each of them.
     #[inline(never)]
     fn block(&self, held: &[u8], kind: BlockKind) -> Result<ArenaBytes, KeysExhausted> {
-        if BlockKind::is_text(kind.bits()) {
-            if let Some(far) = self.store().far.first() {
-                far.marks.set(far.marks.get() | mark_of(held));
-            }
-        }
         self.block_of(held.len(), kind, |at| {
             // SAFETY: `at` starts `held.len()` writable bytes of the arena's blocks, which the
             // bytes handed in are none of.
@@ -594,37 +645,33 @@ impl KeySpace {
             store.refused.set(store.refused.get().wrapping_add(1));
             KeysExhausted { asked }
         };
-        let Some(need) = block_bytes(len).filter(|_| len <= MAX_KEY_LEN) else {
+        // The length first: the bytes of a block of one not past the bound are never too many.
+        let Some(need) = (len <= MAX_KEY_LEN).then(|| block_bytes(len)).flatten() else {
             return Err(refused(None));
         };
-        let (at, size) = match store.take(need as u32) {
-            Some(at) => {
-                let size = store.word(at, SIZE);
-                // `take` gave a block of at least `need` bytes, so the slack does not wrap.
-                store.set_word(
-                    at,
-                    SIZE,
-                    held_word(len as u32, kind, size.wrapping_sub(need as u32)),
-                );
-                store.set_word(at, LINK, 1);
-                (at, size)
-            }
-            None => match FAR.then(|| store.take_far(len as u32, kind)).flatten() {
-                Some(taken) => taken,
-                None => return Err(refused(Some(need))),
-            },
+        // The bump area's own block lies in one run of code, every other in a body of its own.
+        let (need32, len32) = (need as u32, len as u32);
+        let top = match store.free.get() {
+            NIL => store.take_top(need32, len32, kind),
+            _ => None,
         };
-        // SAFETY: the block at `at` holds its header and at least `len` bytes after it, inside the
-        // blocks, and no key reads them until this one is made.
-        write(unsafe { store.blocks.as_ptr().add(at as usize).add(BLOCK_HEADER) });
-        if FAR && at >= store.bytes && BlockKind::is_text(kind.bits()) {
-            cold_path();
-            store.index_far(at);
-        }
+        let Some((at, size)) = top.or_else(|| store.take_past_top(need32, len32, kind)) else {
+            return Err(refused(Some(need)));
+        };
         // `used` counts held blocks, which lie inside the `u32` bytes of blocks: it does not wrap.
         let used = store.used.get().wrapping_add(size);
         store.used.set(used);
         store.peak.set(store.peak.get().max(used));
+        // SAFETY: the block at `at` holds its header and at least `len` bytes after it, inside the
+        // blocks, and no key reads them until this one is made.
+        write(unsafe { store.blocks.as_ptr().add(at as usize).add(BLOCK_HEADER) });
+        if FAR && BlockKind::is_text(kind.bits()) {
+            store.count_text(at, len as u32, true);
+            if at >= store.bytes {
+                cold_path();
+                store.index_far(at);
+            }
+        }
         Ok(ArenaBytes {
             store: self.store,
             at,
@@ -1235,8 +1282,8 @@ pub use interned::{KeyRef, TextFound};
 /// reads as text alone: it can name neither a key's kind of block nor make a key of a block.
 mod interned {
     use super::{
-        held_bytes, held_len, mark_of, ArenaBytes, FarArea, KeyFound, KeySpace, KeysExhausted,
-        KeysLocked, LAID, LEN_SHIFT, LINK, MARKED_BYTES, NIL, SIZE,
+        class_of, counted, held_bytes, held_len, ArenaBytes, FarArea, KeyFound, KeySpace,
+        KeysExhausted, KeysLocked, LEN_SHIFT, LINK, NIL, SIZE,
     };
 
     /// What a held block keeps, written in its length word (`held_word`): bytes no one reads as
@@ -1310,8 +1357,8 @@ mod interned {
         /// free list, which is in the same order, and then what the far ones answer ([`super::far`]).
         /// A key a row or an object outside the owner's lock asks for then takes no second block for a
         /// text the arena keeps already, whoever holds it. A block of bytes no one reads as text is
-        /// passed over, whatever bytes it holds. A text whose mark no block made is in none, and no
-        /// block is read for it ([`mark_of`]).
+        /// passed over, whatever bytes it holds. A text of a class the blocks keep none of is in none,
+        /// and no block is read for it ([`class_of`]).
         // Out of line: the one search of the blocks, which a key's making and a find of a row by its
         // key both call.
         #[inline(never)]
@@ -1328,8 +1375,8 @@ mod interned {
             }
             let store = self.store();
             store.assert_owner_lock();
-            let marked = |far: &FarArea| far.marks.get() & mark_of(text.as_bytes()) != 0;
-            if !store.far.first().is_none_or(marked) {
+            let kept = |far: &FarArea| counted(far.classes.get(), class_of(text.as_bytes())) != 0;
+            if !store.far.first().is_none_or(kept) {
                 return None;
             }
             self.walked(text)
@@ -1362,41 +1409,9 @@ mod interned {
                 }
                 at = at.wrapping_add(held_bytes(word));
             }
-            let far = store.far.first()?;
-            if far.marks.get() & LAID == 0 {
-                self.mark_again(far);
-                return None;
-            }
             let at = store.kept_far(text.as_bytes())?;
             // No text is past a block's length word, as none longer is kept.
             Some(self.one_more(at, text.len() as u32))
-        }
-
-        /// Make the marks again of the texts the near blocks keep now, as a block given back leaves
-        /// its mark: where a walk for a text found none, a few blocks are all there are
-        /// ([`MARKED_BYTES`]), none of them in `far`, the arena's far area, which is not laid.
-        #[cold]
-        #[inline(never)]
-        fn mark_again(&self, far: &FarArea) {
-            let store = self.store();
-            if store.top.get() > MARKED_BYTES {
-                return;
-            }
-            let (mut at, mut free, mut marks) = (0, store.free.get(), 0);
-            while at < store.top.get() {
-                let word = store.word(at, SIZE);
-                // As in the walk above, no step wraps.
-                if at == free {
-                    free = store.word(at, LINK);
-                    at = at.wrapping_add(word);
-                    continue;
-                }
-                if BlockKind::is_text(word) {
-                    marks |= mark_of(store.text(at, held_len(word)));
-                }
-                at = at.wrapping_add(held_bytes(word));
-            }
-            far.marks.set(marks);
         }
 
         /// The key of the held block at `at`, whose text is `len` bytes, one holder more.
@@ -2095,19 +2110,18 @@ mod tests {
     }
 
     /// A text no block of the arena may keep is looked for in none of them, one a block keeps is
-    /// found, and one whose block was given back is walked for once more at most: the walk that finds
-    /// nothing makes the marks again. Turned red by a search that walks for every text
-    /// (`KeySpace::kept`), by a block made with no mark (`KeySpace::block`), or by a mark that
-    /// outlives its block and the walk after it (`KeySpace::mark_again`).
+    /// found, and one whose block was given back is looked for in none again, the others' texts still
+    /// found. Turned red by a search that walks for every text (`KeySpace::kept`), or by a block made
+    /// that no class counts, or one given back that its class counts still (`KeyStore::count_text`).
     #[test]
     fn a_text_no_block_may_keep_is_walked_for_in_none() {
         use crate::slot_map::finds::of_walks;
         let keys = keys_of(1024);
         let (first, other) = ("demo/marks/0", "demo/marks/1");
         assert_ne!(
-            mark_of(first.as_bytes()),
-            mark_of(other.as_bytes()),
-            "CONTROL: two texts of two marks"
+            class_of(first.as_bytes()),
+            class_of(other.as_bytes()),
+            "CONTROL: two texts of two classes"
         );
         assert_eq!(of_walks(|| keys.kept(first).is_none()), (0, true));
         let held = keys.key(first).expect("room");
@@ -2120,40 +2134,59 @@ mod tests {
         assert_eq!(
             of_walks(|| keys.kept(other).is_none()),
             (0, true),
-            "bytes no one reads as text are marked by none"
+            "bytes no one reads as text are of no class"
         );
-        let gone = keys.key(other).expect("room");
-        drop((gone, schema));
-        assert_eq!(of_walks(|| keys.kept(other).is_none()), (1, true));
-        assert_eq!(
-            of_walks(|| keys.kept(other).is_none()),
-            (0, true),
-            "the walk made the marks again"
-        );
+        for _ in 0..3 {
+            let (gone, again) = (keys.key(other).expect("room"), keys.key(other));
+            assert_eq!(
+                again.as_ref(),
+                Ok(&gone),
+                "CONTROL: one block, counted once"
+            );
+            drop((gone, again));
+            assert_eq!(
+                of_walks(|| keys.kept(other).is_none()),
+                (0, true),
+                "its class counts it no more"
+            );
+        }
+        drop(schema);
+        assert_eq!(of_walks(|| keys.kept(other).is_none()), (0, true));
         assert_eq!(
             of_walks(|| keys.kept(first).as_ref() == Some(&held)),
-            (1, true),
-            "of the texts still kept"
+            (1, true)
         );
     }
 
-    /// Texts of one mark are told apart by the walk, those shorter than the bytes a mark is made of
-    /// among them, and each has a mark that is not the far area's. Turned red by a mark taken for
-    /// the text, or by one as high as [`LAID`].
+    /// Texts of one class are told apart by the walk, those shorter than the bytes a class is made of
+    /// among them, and more of them than its count says are each found as the others go. Turned red by
+    /// a class taken for the text, by a count that wraps into the next class's or the far area's mark,
+    /// or by one counted off once it says no more how many there are (`KeyStore::count_text`).
     #[test]
-    fn texts_of_one_mark_are_told_apart() {
+    fn texts_of_one_class_are_told_apart() {
         let keys = keys_of(4096);
-        let texts: std::vec::Vec<_> = (0..64).map(|at| std::format!("{at}")).collect();
-        let held: std::vec::Vec<_> = texts
-            .iter()
-            .map(|text| keys.key(text).expect("room"))
+        let mut held: std::vec::Vec<_> = (0..128)
+            .map(|at| std::format!("{at}"))
+            .map(|text| (keys.key(&text).expect("room"), text))
             .collect();
-        for (text, key) in texts.iter().zip(&held) {
-            assert_eq!(mark_of(text.as_bytes()) & LAID, 0);
-            assert_eq!(keys.kept(text).as_ref(), Some(key), "{text}");
+        let far = keys.store().far.first().expect("an area");
+        assert_eq!(
+            (0..CLASSES)
+                .map(|class| counted(far.classes.get(), class * COUNT_BITS))
+                .max(),
+            Some(UNCOUNTED),
+            "CONTROL: more of a class than its count says"
+        );
+        assert_eq!(far.classes.get() & LAID, 0, "no block is far");
+        assert!(keys.kept("128").is_none(), "of a class some text has");
+        while let Some((gone, text)) = held.pop() {
+            for (key, text) in &held {
+                assert_eq!(keys.kept(text).as_ref(), Some(key), "{text}");
+            }
+            drop(gone);
+            assert!(keys.kept(&text).is_none(), "{text}");
         }
-        assert!(keys.kept("64").is_none(), "of a mark some text has");
-        assert_eq!(mark_of(b"") & LAID, 0);
+        assert!(class_of(b"") < CLASSES * COUNT_BITS);
     }
 
     /// A key that takes a free block too short to split keeps the block's slack: its length still

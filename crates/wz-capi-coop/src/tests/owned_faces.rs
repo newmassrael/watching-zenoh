@@ -775,3 +775,122 @@ fn a_read_team_hands_each_peers_puts_out_once_and_in_order() {
         }
     });
 }
+
+/// What the checker searches of a path's receive task beside the stop that ends its run.
+#[cfg(all(feature = "link-tasks", feature = "model"))]
+mod searches {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+    use wz_host_sync::yield_now;
+    use wz_session_core::link_settings::{LinkSettings, LinkStatements, PathTasks};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::policy::ConcurrentReads;
+    use wz_session_core::sink::SampleRef;
+
+    use super::super::sim::{every_schedule, SimEngine, STAND_IN_AT};
+    use super::super::{CatchAll, Command};
+    use super::KEY;
+
+    /// Turns of a session or of a thread beside it within which what a search waits for comes.
+    const TURNS: usize = 256;
+
+    /// Wait until `done`, each other thread of the search let run after each `turn`.
+    fn until(what: &str, mut turn: impl FnMut(), mut done: impl FnMut() -> bool) {
+        for _ in 0..TURNS {
+            if done() {
+                return;
+            }
+            turn();
+            yield_now();
+        }
+        panic!("{what} did not come within {TURNS} turns");
+    }
+
+    /// A link the seat turns between the end of a run and the end of the path's receive task of
+    /// that run is not that task's: the stop, once it joined the task, leaves the link owned by
+    /// none, and the receive task of the next run is given it and hands out what comes over it.
+    /// CONTROL: in some schedule the task still took faces in once the seat had turned the link;
+    /// and the next run's task owns it. Turned red by a face given to a task in any run but the
+    /// one the task lets go of it in (`Session::give_path`): the row stays marked, and no thread
+    /// reads its link.
+    #[test]
+    fn a_link_turned_between_a_runs_end_and_its_tasks_is_read_in_the_next_run() {
+        let beside_the_task = Arc::new(AtomicUsize::new(0));
+        let seen = beside_the_task.clone();
+        every_schedule(move |sim| {
+            sim.makes_ready_sets();
+            let router = sim.stand_in(CatchAll::None);
+            let dialled = format!("udp/{STAND_IN_AT}");
+            let receive = PathTasks {
+                receive: true,
+                ..PathTasks::NONE
+            };
+            let mut statements = LinkStatements::new();
+            statements
+                .state_path("own", &[&dialled], LinkSettings::default(), receive)
+                .expect("a path of one endpoint");
+            let config = sim.config().dial(vec![dialled.clone()]);
+            let mut policy = crate::engine::resolve_policy(&config);
+            policy
+                .select_concurrent_reads(ConcurrentReads::On)
+                .expect("a build with a team admits it on");
+            let engine = sim.open_stating_under(config, statements, policy);
+            let heard = Arc::new(AtomicUsize::new(0));
+            let into = heard.clone();
+            engine
+                .declare_entity_on_wire(
+                    KEY,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                            into.fetch_add(1, Ordering::SeqCst);
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+            let step = |engine: &SimEngine| {
+                let _ = SessionDrive::step_once(engine, 0);
+                sim.turn();
+            };
+            let begin = || {
+                let run = engine.start_paths_alone();
+                until("the task's body", || {}, || engine.path_reads(0));
+                run
+            };
+            let run = begin();
+            // The two halves of a stop, the seat's turn of the link between them.
+            engine.end_reader_run();
+            router.send(Command::Push(KEY, b"1"));
+            until(
+                "the seat's turn",
+                || step(&engine),
+                || heard.load(Ordering::SeqCst) == 1,
+            );
+            seen.fetch_add(usize::from(engine.path_reads(0)), Ordering::SeqCst);
+            engine.join_paths_of(run);
+            assert_eq!(engine.rows_of_path_task(0), 0, "owned past its task's end");
+            let run = begin();
+            for n in 2..=3 {
+                router.send(Command::Push(KEY, b"1"));
+                until(
+                    "a put of the next run",
+                    || step(&engine),
+                    || heard.load(Ordering::SeqCst) == n,
+                );
+            }
+            assert_eq!(engine.rows_of_path_task(0), 1, "CONTROL: its own task's");
+            engine.end_reader_run();
+            engine.join_paths_of(run);
+            assert_eq!(engine.rows_of_path_task(0), 0);
+            SessionDrive::close(&*engine);
+        });
+        assert!(
+            beside_the_task.load(Ordering::SeqCst) > 0,
+            "CONTROL: a schedule in which the task took faces in after the seat's turn"
+        );
+    }
+}

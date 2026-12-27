@@ -354,12 +354,15 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// The session is done with `unit` and reads on: it is passed over, and the next unit is handed
     /// as [`Self::next_unit`] hands it, where the link holds input. A link that reads the front behind a
     /// unit to pass over it hands what it read there, so each front is read once. With no unit to
-    /// hand, whether the link holds input all the same, as [`Self::unit_over`] answers it.
+    /// hand, whether the session reads on all the same: the link holds input, as
+    /// [`Self::unit_over`] answers it, or it ended in that read, which the next read finds
+    /// ([`Self::lost`]).
     fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
         if !self.unit_over(unit, AfterUnit::Passed) {
             return Err(false);
         }
-        self.next_unit().ok_or_else(|| self.holds_input())
+        self.next_unit()
+            .ok_or_else(|| self.holds_input() || self.lost().is_some())
     }
 
     /// Hand the next unit to `f` where the link holds it, passed over once `f` returns; `false` when
@@ -4906,6 +4909,12 @@ impl<
         self.record.owes_out_of_band()
     }
 
+    /// Whether a block-first message waits at the link for its room
+    /// ([`LinkSession::firsts_wait`]).
+    pub fn firsts_wait(&self) -> bool {
+        self.record.firsts_wait()
+    }
+
     /// Whether the session is established ([`LinkSession::is_established`]).
     pub fn is_established(&self) -> bool {
         self.record.is_established()
@@ -5064,6 +5073,12 @@ impl<
     /// ([`LinkSession::owes_out_of_band`]).
     pub fn owes_out_of_band(&self) -> bool {
         self.session.owes_out_of_band()
+    }
+
+    /// Whether a block-first message waits at the link for its room
+    /// ([`LinkSession::firsts_wait`]).
+    pub fn firsts_wait(&self) -> bool {
+        self.session.firsts_wait()
     }
 
     /// Whether the session is established ([`LinkSession::is_established`]).
@@ -5477,6 +5492,13 @@ impl<
     /// raises. Read only: the request stays for the service to take.
     pub fn owes_out_of_band(&self) -> bool {
         self.actions().out_of_band_owed()
+    }
+
+    /// Whether a block-first message waits at the link for its room, which a due step of the
+    /// session offers it ([`wz_session_core::session_actions::SessionLinkActions::firsts_wait`]).
+    #[inline]
+    pub fn firsts_wait(&self) -> bool {
+        self.actions().firsts_wait()
     }
 
     /// Whether the session is established, its handshake over and not yet closed: read off its
