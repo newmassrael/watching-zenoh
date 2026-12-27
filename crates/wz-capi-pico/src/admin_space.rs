@@ -79,8 +79,8 @@ use crate::ffi::guarded;
 use crate::link_properties::pico_link_properties;
 use crate::prelude::{String, ToOwned};
 use crate::query::PlainQueryable;
-use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
-use crate::session::{engine_held, session_handle, z_loaned_session_t, PicoSessionHandle};
+use crate::result::{ZResult, Z_OK};
+use crate::session::{engine_held, session_of, z_loaned_session_t, PicoSessionHandle};
 use crate::write_filter::PicoSession;
 use crate::zid::zid_hex;
 
@@ -165,12 +165,6 @@ impl AdminSpaceSlot {
     }
 }
 
-/// The session behind `zs`, whose engine the admin space's queryable is declared on:
-/// `Err(Z_ERR_NULL)` for a null or spent handle.
-unsafe fn slot_of<'a>(zs: *const z_loaned_session_t) -> Result<&'a PicoSessionHandle, ZResult> {
-    session_handle(zs).ok_or(Z_ERR_NULL)
-}
-
 /// Start the session's admin space (pico `zp_start_admin_space`).
 ///
 /// Idempotent, as pico's is: a start while it runs returns `0` and declares
@@ -179,7 +173,7 @@ unsafe fn slot_of<'a>(zs: *const z_loaned_session_t) -> Result<&'a PicoSessionHa
 #[no_mangle]
 pub unsafe extern "C" fn zp_start_admin_space(zs: *mut z_loaned_session_t) -> ZResult {
     guarded(|| {
-        let handle = match slot_of(zs) {
+        let handle = match session_of(zs) {
             Ok(found) => found,
             Err(code) => return code,
         };
@@ -290,8 +284,9 @@ fn declare_snapshot(handle: &PicoSessionHandle, zid: &str) -> Result<PlainQuerya
 #[no_mangle]
 pub unsafe extern "C" fn zp_stop_admin_space(zs: *mut z_loaned_session_t) -> ZResult {
     guarded(|| {
-        let Some(handle) = session_handle(zs) else {
-            return Z_ERR_NULL;
+        let handle = match session_of(zs) {
+            Ok(found) => found,
+            Err(code) => return code,
         };
         // Taken out under the lock and retracted after it is released.
         let stopped = handle.ext.admin_space.running().take();
@@ -720,6 +715,7 @@ fn zid_string(zid: &[u8; 16]) -> String {
 mod tests {
     use super::*;
     use crate::prelude::{format, Vec};
+    use crate::result::{Z_EINVAL, Z_ERR_NULL};
     use core::cell::Cell;
     use wz_session_core::face::FaceSnapshot;
 
@@ -1151,11 +1147,17 @@ mod tests {
         assert_eq!(link_kind("dtls"), None);
     }
 
+    /// Turned red by a door that answers a loan of no session as a null pointer.
     #[test]
-    fn a_null_session_is_refused_by_both_doors() {
+    fn a_null_session_and_a_loan_of_none_are_refused_apart_by_both_doors() {
+        let mut empty = crate::session::z_owned_session_t::null_value();
+        // SAFETY: a null pointer and a loan holding no session are what the doors refuse.
         unsafe {
             assert_eq!(zp_start_admin_space(std::ptr::null_mut()), Z_ERR_NULL);
             assert_eq!(zp_stop_admin_space(std::ptr::null_mut()), Z_ERR_NULL);
+            let loaned = crate::session::z_session_loan_mut(&mut empty);
+            assert_eq!(zp_start_admin_space(loaned), Z_EINVAL);
+            assert_eq!(zp_stop_admin_space(loaned), Z_EINVAL);
         }
     }
 }
