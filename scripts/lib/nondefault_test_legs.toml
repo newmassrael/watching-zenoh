@@ -9576,6 +9576,7 @@
 # the policies the tests select.
 "wz-session-core:files::handshake:::7837edb8" = "wz-session-core|hook|files::handshake::|"
 "wz-session-core:files::handshake:::7837edb8 accept-cookie" = ""
+"wz-session-core:files::handshake:::7837edb8 carries-zenoh-session-rules" = ""
 "wz-session-core:files::handshake:::7837edb8 codec-close" = ""
 "wz-session-core:files::handshake:::7837edb8 codec-declare" = ""
 "wz-session-core:files::handshake:::7837edb8 codec-frame" = ""

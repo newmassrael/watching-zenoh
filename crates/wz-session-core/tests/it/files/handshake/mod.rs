@@ -14,6 +14,7 @@
     feature = "accept-cookie",
     feature = "alloc",
     not(feature = "session-slot"),
+    feature = "carries-zenoh-session-rules",
     feature = "codec-close",
     feature = "codec-declare",
     feature = "codec-frame",
