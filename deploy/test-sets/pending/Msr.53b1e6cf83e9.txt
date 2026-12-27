@@ -1,0 +1,8 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"Msr faces-and-writers :: wz-router-core|src/lib.rs|router_forward::table_sharing_tests::benches::threads::the_faces_and_the_writers_of_the_tables_measured_together" = ""
+"Msr puts-routed :: wz-router-core|src/lib.rs|router_forward::table_sharing_tests::benches::threads::the_puts_routed_measured_against_the_faces_up" = ""
+"Msr readers-under-writer :: wz-router-core|src/lib.rs|router_forward::table_sharing_tests::benches::threads::the_readers_under_a_busy_writer_measured_by_what_the_writes_change" = ""

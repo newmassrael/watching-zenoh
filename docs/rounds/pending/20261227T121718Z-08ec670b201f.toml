@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Five scenes the purposes left out are asked now, chosen where an implementation is likely to err. TP-REQ-12 sends one Request to all, which two queryables of one session match: the Request must be ended once, after the last Response of either query and not as the first of them ends (B-RESP-3). TP-REQ-13 has the user undeclare the queryable while it holds a query: the Request must still be ended once, whether the implementation takes the reply or refuses it. TP-DECL-10 declares one key expression under two expression ids and undeclares one of them: the other must stand (B-DECL-7). TP-FRAG-19 sends a message whole in one Fragment, whose M is clear (B-FRAG-4). TP-SN-10 agrees on sequence numbers of 16 bits, of which the cases had asked none: the OpenSyn may state no first number past the largest, and a Frame of 0 comes after one of 16383 (B-SN-1, B-SN-2). All six libraries pass the five. A sixth scene, a key expression declared under the scope of another, was measured and left out: the definition does not say whose declarations such a scope is read in, and the two upstream implementations read it differently, as the note of B-DECL-3 says.
+'''
+changes = '''
+- TP-REQ-12, TP-REQ-13, TP-DECL-10, TP-FRAG-19 and TP-SN-10, with their documents, their expected verdicts on the six libraries and their made faults, and two records each
+- the template of a Push whole in one Fragment
+- the made implementation gives a Request to all to every queryable it matches, and holds which of its queries has ended; it has eight faults more: it ends a Request with the first of its queries, with each, or as the queryable is undeclared, forgets the queries of that one, gives a Request to all to one queryable, ends every declaration of a key expression with one of them, drops a message whole in one Fragment, and states a first number past the largest of 16 bits
+- the row of unasked.toml for the largest number of 16 bits says that the first number an implementation states is asked, and what it sends after that is not
+'''
+verification = '''
+- wz-conformance-run: interpreted and catalog 73 passed, kept records 4 passed; wz-conformance-suite: 51 passed
+- live on the clock of the tests: zenoh-pico and wz's library for it 1 passed; zenoh, zenoh-c and wz's libraries for them 1 passed
+- clippy with warnings denied on wz-conformance-run and wz-conformance-suite: clean
+'''
+carry = '''
+- a key expression declared under the scope of another is asked by no case: it waits for the definition to say whose declarations that scope is read in
+'''

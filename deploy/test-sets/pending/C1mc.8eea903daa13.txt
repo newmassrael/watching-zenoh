@@ -1,0 +1,20 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1mc close-refuses-writes :: wz-capi-pico|tests/model_sessions.rs|models::a_write_made_once_the_close_has_begun_is_refused_as_on_a_closed_session" = ""
+"C1mc hub-close :: wz-capi-coop|src/lib.rs|tests::router_role::searches::a_hubs_close_ends_in_every_schedule_of_one_preemption" = ""
+"C1mc quick :: wz-capi-pico|tests/model_sessions.rs|models::an_open_its_peer_never_answers_fails_as_its_time_passes" = ""
+"C1mc round-trips :: wz-capi-pico|tests/model_sessions.rs|models::a_batched_round_trip_comes_back_without_the_clock" = ""
+"C1mc round-trips :: wz-capi-pico|tests/model_sessions.rs|models::a_peers_round_trip_comes_back_without_the_clock" = ""
+"C1mc round-trips :: wz-capi-pico|tests/model_sessions.rs|models::a_round_trip_comes_back_without_the_clock" = ""
+"C1mc round-trips :: wz-capi-pico|tests/model_sessions.rs|models::a_round_trip_over_pools_of_two_comes_back_without_the_clock" = ""
+"C1mc round-trips :: wz-capi-pico|tests/model_sessions.rs|models::batched_round_trips_after_a_ping_held_past_its_timeout_come_back" = ""
+"C1mc round-trips :: wz-capi-pico|tests/model_sessions.rs|models::batched_round_trips_after_an_answer_held_past_its_timeout_come_back" = ""
+"C1mc round-trips :: wz-capi-pico|tests/model_sessions.rs|models::round_trips_after_a_ping_held_past_its_timeout_come_back" = ""
+"C1mc round-trips :: wz-capi-pico|tests/model_sessions.rs|models::round_trips_after_an_answer_held_past_its_timeout_come_back" = ""
+"C1mc session-time :: wz-capi-pico|src/lib.rs|pubsub::one_session_time_tests::a_history_clock_set_beside_a_stamping_program_keeps_one_order" = ""
+"C1mc teardown :: wz-capi-pico|tests/model_sessions.rs|models::a_session_whose_dial_is_never_answered_tears_down_without_the_clock" = ""
+"C1mc teardown :: wz-capi-pico|tests/model_sessions.rs|models::a_session_whose_dials_are_refused_tears_down_without_the_clock" = ""
+"C1mc teardown :: wz-capi-pico|tests/model_sessions.rs|models::puts_behind_a_peer_that_stopped_reading_all_arrive_before_a_close_ends" = ""
