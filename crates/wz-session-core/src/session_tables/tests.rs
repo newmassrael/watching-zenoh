@@ -1550,6 +1550,83 @@ fn a_key_of_the_dictionary_is_declared_under_its_id_and_no_other_is() {
     assert_eq!(none.map(|declared| declared.id), Ok(1), "CONTROL");
 }
 
+/// Under `at-first-match` a key the dictionary names is made as `at-declare` makes it, in as many
+/// looks for a row, where every peer that stands holds the dictionary, and held back where one does
+/// not; a key outside it is held back either way. A peer's declaration, read against the keys that
+/// wait, looks for the row of none. One told by match is lacked by some link where a peer does not
+/// hold the dictionary, and by none where each does. Turned red by a row whose stage is read off the
+/// policy alone, a walk that looks for the row it stands on (`SessionTables::held_back_for`), or a
+/// dictionary's key said to be lacked where each peer holds it (`KeyDeclarationRow::told_in_part`).
+#[cfg(feature = "shared-key-ids")]
+#[test]
+fn a_key_every_peer_holds_waits_for_no_match() {
+    use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, WriteFilterScope};
+    let ids = || crate::shared_key_ids::KeyIds::new([(7, "lab/a"), (9, "lab/b")]).expect("valid");
+    let lacked = |tables: &Tables, key, held| {
+        tables
+            .keyexpr(key)
+            .expect("a declaration that stands")
+            .told_in_part(held)
+    };
+    for scope in [WriteFilterScope::Session, WriteFilterScope::Link] {
+        let mut policy = keys_policy(
+            DeclaredKeyAnnounce::AtFirstMatch,
+            DeclaredKeyRetire::AtUndeclare,
+            crate::policy::RedeclaredKeyAnnounce::Once,
+        );
+        policy
+            .select_write_filter_scope(scope)
+            .expect("every value");
+        let mut tables = of_build::<Calls>();
+        tables.rule(&policy);
+        tables.hold_shared_key_ids(Some(ids()));
+        for (key, held, stage) in [
+            ("lab/a", true, KeyexprStage::OnWire),
+            ("lab/b", false, KeyexprStage::Local),
+            ("lab/x", true, KeyexprStage::Local),
+        ] {
+            tables.peers_hold_shared_key_ids(held);
+            let made = tables.declare_keyexpr(key).expect("room");
+            assert_eq!(stage_of(&tables, &made), stage, "{scope:?}, {key}");
+            assert_eq!(made.told, stage != KeyexprStage::Local, "{scope:?}, {key}");
+            assert!(!lacked(&tables, made.handle, held), "{scope:?}, {key}");
+        }
+        // Matched for a peer that does not hold the dictionary, then held again.
+        let b = tables.declare_keyexpr("lab/b").expect("a hold").handle;
+        assert_eq!(tables.tell_matched_keyexpr(b), Some(b));
+        for held in [false, true] {
+            tables.peers_hold_shared_key_ids(held);
+            let again = tables.declare_keyexpr("lab/b").expect("a hold");
+            let some_lacks = !held && tables.tells_by_match();
+            assert_eq!(
+                lacked(&tables, again.handle, held),
+                some_lacks,
+                "{scope:?}, {held}"
+            );
+        }
+        use crate::slot_map::finds;
+        let walked = finds::of(|| tables.held_back_for(&mut 0, |_, key| key == "lab/none"));
+        assert_eq!(walked, (0, None), "{scope:?}");
+
+        policy
+            .select_declared_key_announce(DeclaredKeyAnnounce::AtDeclare)
+            .expect("every value");
+        let mut plain = of_build::<Calls>();
+        plain.rule(&policy);
+        let mut fresh = of_build::<Calls>();
+        policy
+            .select_declared_key_announce(DeclaredKeyAnnounce::AtFirstMatch)
+            .expect("every value");
+        fresh.rule(&policy);
+        let made = |tables: &mut Tables| {
+            tables.hold_shared_key_ids(Some(ids()));
+            tables.peers_hold_shared_key_ids(true);
+            finds::of(|| tables.declare_keyexpr("lab/a").map(|made| made.id))
+        };
+        assert_eq!(made(&mut fresh), made(&mut plain), "{scope:?}");
+    }
+}
+
 /// A rule that refuses the ids up to `held` and those from `end` on, and counts how often it is
 /// asked.
 struct HeldIds<'a> {
@@ -1558,8 +1635,8 @@ struct HeldIds<'a> {
     asked: &'a core::cell::Cell<usize>,
 }
 
-impl KeyIdRule for HeldIds<'_> {
-    fn next_from(&self, from: ExprId) -> Option<ExprId> {
+impl<F: RowCallbacks, P: Storage> KeyIdRule<F, P> for HeldIds<'_> {
+    fn next_from(&self, _tables: &SessionTables<F, P>, from: ExprId) -> Option<ExprId> {
         self.asked.set(self.asked.get() + 1);
         Some(from.max(self.held + 1)).filter(|id| *id < self.end)
     }
@@ -1569,29 +1646,30 @@ impl KeyIdRule for HeldIds<'_> {
 /// up to the last sends the count round as the last id does: from there on the rows are searched,
 /// so an id still declared is not minted twice. Turned red by a mint that asks for each id, or one
 /// that searches no row where the rule and not the count passed the last id
-/// (`SessionTables::mint_by`).
+/// (`SessionTables::mint_expr`).
 #[test]
 fn ids_refused_in_a_row_are_passed_at_once_and_past_the_last_the_rows_are_searched() {
     let asked = core::cell::Cell::new(0);
-    let mut tables = of_build::<Calls>();
-    let minted = |tables: &SessionTables<Calls, _>| {
+    let minted = |tables: &mut SessionTables<Calls, _>| {
         asked.set(0);
         let rule = HeldIds {
             held: 24,
             end: 60_000,
             asked: &asked,
         };
-        let (minted, next, reused) = tables.mint_by("minted", rule);
-        (asked.get(), minted.map(|minted| minted.id), next, reused)
+        let id = tables.mint_expr("minted", rule).map(|minted| minted.id);
+        (asked.get(), id, tables.next_expr, tables.exprs_reused)
     };
-    assert_eq!(minted(&tables), (1, Some(25), 26, false));
+    let first = minted(&mut of_build::<Calls>());
+    assert_eq!(first, (1, Some(25), 26, false));
+    let mut tables = of_build::<Calls>();
     tables.expr_ids_from(25);
     for (key, id) in [("a", 25), ("b", 26)] {
         assert_eq!(tables.declare_keyexpr(key).map(|made| made.id), Ok(id));
     }
     tables.expr_ids_from(60_000);
     // None is left from the count on, then 25 and 26 are declared.
-    assert_eq!(minted(&tables), (4, Some(27), 28, true));
+    assert_eq!(minted(&mut tables), (4, Some(27), 28, true));
 }
 
 #[test]
@@ -7420,7 +7498,7 @@ fn a_declaration_apart_takes_an_id_of_its_own_and_skips_the_unusable_ones() {
     let apart = tables.declare_keyexpr_where("k", true).unwrap();
     assert!(apart.new);
     assert_ne!(apart.id, shared.id);
-    let minted = |usable: fn(ExprId) -> bool| tables.mint_by("j", usable).0.map(|made| made.id);
+    let mut minted = |usable: fn(ExprId) -> bool| tables.mint_expr("j", usable).map(|made| made.id);
     assert_eq!(minted(|id| id != 3), Some(4));
     assert_eq!(minted(|_| false), None, "every id is refused");
 }
@@ -16262,6 +16340,52 @@ fn a_filter_that_asked_for_an_aggregated_answer_reads_the_peers_answer_for_one()
     );
 }
 
+/// A write filter's key is met where a peer's declaration opens the filter, asked once, and where
+/// one meets the key of a filter that asked for an aggregated answer and does not open it, which
+/// stays shut. A filter that asked for answers one by one, one whose key nothing meets and one that
+/// counts no peer are met by none. Turned red by a key met only where its filter opens, or by a
+/// second question where the first answered (`SessionTables::peers_meet`).
+#[test]
+fn a_filters_key_is_met_by_a_declaration_that_does_not_open_it() {
+    let mut tables = of_build::<Calls>();
+    let mut filter = |ask, counts_own| {
+        tables
+            .declare_write_filter_as(Plane::Subscribers, "demo/agg/a", counts_own, ask, None)
+            .unwrap()
+            .handle
+    };
+    let (aggregated, one_by_one) = (filter(Some(true), false), filter(Some(false), false));
+    let met = |tables: &SessionTables<Calls, _>, filter, declares, opens, asks| {
+        let peers = Peers::default();
+        peers.declares.set(declares);
+        peers.aggregated.set(Some(opens));
+        peers
+            .written
+            .set(peers.written.get() + 1 + u64::from(declares) + 2 * u64::from(opens));
+        let met = tables.peers_meet(DeclaredRow::of(filter), &peers);
+        assert_eq!(
+            peers.asked.get(),
+            asks,
+            "declares {declares}, opens {opens}"
+        );
+        (met, tables.write_filter_open(filter, &peers))
+    };
+    assert_eq!(met(&tables, aggregated, true, true, 1), (true, Some(true)));
+    assert_eq!(
+        met(&tables, aggregated, true, false, 2),
+        (true, Some(false))
+    );
+    assert_eq!(
+        met(&tables, aggregated, false, false, 2),
+        (false, Some(false))
+    );
+    assert_eq!(met(&tables, one_by_one, true, false, 1), (true, Some(true)));
+    assert_eq!(
+        met(&tables, one_by_one, false, true, 1),
+        (false, Some(false))
+    );
+}
+
 /// The bounds the tables are sized by, read off their rows' types, are the build's bounds of the
 /// kinds each table lays out: a write filter for each publisher, querier and matching listener, an
 /// entity row for each kind a test build lays out, a pending get for each query (and snapshot where
@@ -16583,21 +16707,12 @@ fn a_declaration_no_peer_was_told_goes_with_nothing_to_retract() {
 /// Under `at-first-match` a write filter tells its key only where a peer already declared what the
 /// key names, its own declaration and its caller's alike, and answers a held-back one neither told
 /// nor to tell again; a listener's key is told with it as under `at-first-entity`, and so is a
-/// write filter's there. Turned red by a filter that tells its key whatever its side answers or a
-/// listener that waits for a peer (`SessionTables::declare`'s `held_back`), or a held-back key
-/// answered to be told again.
+/// write filter's there. Turned red by a filter that tells its key whatever the peers answer
+/// (`SessionTables::tell_waiting`) or a listener that waits for a peer (`SessionTables::declare`'s
+/// `waits`), or a held-back key answered to be told again.
 #[test]
 fn a_write_filters_key_waits_for_a_peers_match_where_the_policy_says() {
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
-    struct Peers(bool);
-    impl own_key::DeclareSide for Peers {
-        fn router_peer(&self) -> bool {
-            false
-        }
-        fn peer_reaches(&self, _key: &str) -> bool {
-            self.0
-        }
-    }
     let first_match = DeclaredKeyAnnounce::AtFirstMatch;
     for (announce, declares, stage) in [
         (first_match, false, KeyexprStage::Local),
@@ -16634,14 +16749,16 @@ fn a_write_filters_key_waits_for_a_peers_match_where_the_policy_says() {
                 stated,
                 links: None,
             };
-            let made = declare_routed(
-                &mut tables,
-                ask,
-                numbered(),
-                &mut Peers(declares),
-                &mut None,
-            )
-            .expect("a filter with room");
+            let mut made = declare_routed(&mut tables, ask, numbered(), &mut || false, &mut None)
+                .expect("a filter with room");
+            assert_eq!(
+                made.waits.get(),
+                announce == first_match,
+                "{announce:?}: {key}"
+            );
+            if made.waits.get() {
+                tables.tell_waiting(&mut made, declares);
+            }
             let filter: WriteFilterHandle = made.entity.row.handle().unwrap();
             let named = tables.write_filters().get(filter).unwrap().own();
             let named = named.expect("its key's declaration");
@@ -16661,14 +16778,12 @@ fn a_write_filters_key_waits_for_a_peers_match_where_the_policy_says() {
                 stated: own_stated(own_key::OwnPrefix::Whole, None, false),
                 links: None,
             };
-            let again = declare_routed(
-                &mut tables,
-                ask,
-                numbered(),
-                &mut Peers(declares),
-                &mut None,
-            )
-            .expect("a second filter with room");
+            let mut again = declare_routed(&mut tables, ask, numbered(), &mut || false, &mut None)
+                .expect("a second filter with room");
+            assert_eq!(again.waits.get(), told.is_none(), "{key} again");
+            if again.waits.get() {
+                tables.tell_waiting(&mut again, declares);
+            }
             assert_eq!((again.told, again.again), ([None; 2], told), "{key} again");
         }
         let ask = Asked {
@@ -16677,14 +16792,9 @@ fn a_write_filters_key_waits_for_a_peers_match_where_the_policy_says() {
             links: None,
         };
         let subscriber = Entity::Listener(ListenerAsk::subscriber(Locality::Any, 5));
-        let made = declare_routed(
-            &mut tables,
-            ask,
-            subscriber,
-            &mut Peers(declares),
-            &mut None,
-        )
-        .expect("a row with room");
+        let made = declare_routed(&mut tables, ask, subscriber, &mut || false, &mut None)
+            .expect("a row with room");
+        assert!(!made.waits.get(), "{announce:?}: a listener's key");
         assert!(made.told[0].is_some(), "{announce:?}: a listener's key");
     }
 }
@@ -16725,16 +16835,25 @@ fn a_held_back_key_is_found_for_the_peers_declaration_it_waits_for() {
         assert_eq!(watched(&tables, kind, key), reached, "{kind:?} on {key}");
     }
     assert!(!tables.held_back_reached(DeclKind::Token, "demo/k"));
-    assert_eq!(tables.held_back_for(|_| true), Some(declared.handle));
-    assert_eq!(tables.held_back_for(|key| key != "demo/k"), None);
+    let found = |tables: &SessionTables<Calls, _>| tables.held_back_for(&mut 0, |_, _| true);
+    assert_eq!(found(&tables), Some(declared.handle));
+    assert_eq!(tables.held_back_for(&mut 0, |_, key| key != "demo/k"), None);
+    let mut from = 0;
+    let walked = |from: &mut usize| tables.held_back_for(from, |_, _| true);
+    assert_eq!(walked(&mut from), Some(declared.handle));
+    assert_eq!(
+        walked(&mut from),
+        None,
+        "a walk goes on past the one it found"
+    );
 
     assert_eq!(tables.tell_keyexpr(declared.handle), Some(declared.handle));
-    assert_eq!(tables.held_back_for(|_| true), None, "told already");
+    assert_eq!(found(&tables), None, "told already");
     assert!(!watched(&tables, DeclKind::Subscriber, "demo/k"));
     tables.untell_keyexprs(&[Some(declared.handle)]);
     moves.moved();
     assert_eq!(tables.filter_moves(), moves, "held back again");
-    assert_eq!(tables.held_back_for(|_| true), Some(declared.handle));
+    assert_eq!(found(&tables), Some(declared.handle));
 
     let mut other = ruled(
         DeclaredKeyAnnounce::AtFirstEntity,
@@ -16743,7 +16862,7 @@ fn a_held_back_key_is_found_for_the_peers_declaration_it_waits_for() {
     let before = other.filter_moves();
     other.declare_keyexpr("demo/k").unwrap();
     assert_eq!(other.filter_moves(), before, "CONTROL: no peer is read");
-    assert_eq!(other.held_back_for(|_| true), None);
+    assert_eq!(found(&other), None);
     assert!(!watched(&other, DeclKind::Subscriber, "demo/k"));
 }
 

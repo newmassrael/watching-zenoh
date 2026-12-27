@@ -151,7 +151,8 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
     match wrote {
         // A link lent to no send here has ended, and the next one is told what stands.
         None | Some(Wrote::Took) => Sent::Took,
-        Some(Wrote::Untold) => Sent::Untold,
+        // The tables of a build that tells at once hold no key back, so no send answers `Held`.
+        Some(Wrote::Untold | Wrote::Held) => Sent::Untold,
         Some(Wrote::NoRoom) => {
             wz_session_core::diag_warn!(
                 target: wz_session_core::diag::LINK_TARGET,
@@ -187,7 +188,8 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
         let ask = Some(RoomAsk::Tries);
         match super::send_change(change, push_id, ask, &mut ended, &wire.actions) {
             Wrote::Took => return Sent::Took,
-            Wrote::Untold => return Sent::Untold,
+            // The tables of a build that tells at once hold no key back, so no send answers `Held`.
+            Wrote::Untold | Wrote::Held => return Sent::Untold,
             Wrote::Refused if ended => return Sent::SendsEnded,
             Wrote::Refused | Wrote::Apart => return Sent::Refused,
             Wrote::NoRoom => {}

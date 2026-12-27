@@ -62,6 +62,9 @@ faults! {
     AnswersUnmatched,
     /// It answers an InitSyn with an InitSyn of its own.
     AnswersWithInitSyn,
+    /// It asks once in each of its own leases whether something came since it last asked, and ends the
+    /// link where nothing did, whatever lease its peer stated.
+    AsksEachOwnLease,
     /// It says of a put to drop that it blocks.
     BlocksDropped,
     /// It writes a key expression its user gave otherwise in canon form.
@@ -76,6 +79,8 @@ faults! {
     CountsEveryBit,
     /// It numbers its Fragments apart from its Frames.
     CountsFragments,
+    /// It counts the lease its peer stated from the opening of the session, whatever comes after.
+    CountsFromOpen,
     /// It counts a KeepAlive as a Frame.
     CountsKeepAlive,
     /// More than one message of its own is on its way as it reads the Close of its peer.
@@ -121,6 +126,8 @@ faults! {
     EchoesOwn,
     /// It ends the Request of a face once one of those it sent it to has.
     EndsAtOne,
+    /// It ends the link once the shorter of its own lease and the one its peer stated has passed.
+    EndsByShorterLease,
     /// It ends a message it gives up with a last Fragment of no bytes, as a receiver may read it.
     EndsCutMessage,
     /// It ends a Request before it answers it.
@@ -514,7 +521,7 @@ struct Implementation {
     first_write: Option<usize>,
     /// Whether it took a Close of its session, or ended it for a reason of its own.
     closed: bool,
-    /// What it holds of the time on the link of a session it dialled, while the session is open.
+    /// What it holds of the time on the link of its session, while the session is open.
     idle: Option<Idle>,
 }
 
@@ -608,6 +615,9 @@ impl Implementation {
         let is_idle = self.room.is_none() && !self.closed;
         let idle = self.idle.as_ref().filter(|_| is_idle)?;
         let lease = match self.fault {
+            // The first time it asks, the last message of the establishment had come.
+            Fault::AsksEachOwnLease => LEASE * 2,
+            Fault::EndsByShorterLease => idle.lease.min(LEASE),
             Fault::EndsLeaseEarly => idle.lease * 3 / 4,
             Fault::OutlivesLease => idle.lease * NEVER,
             _ => idle.lease,
@@ -1907,9 +1917,10 @@ impl Implementation {
     fn accepts(&mut self, message: &[u8], now: Instant) {
         const INIT_SYN: u8 = 0x01;
         const SIZED: u8 = 0x40;
+        const IN_SECONDS: u8 = 0x40;
         // What an Init states that leaves S clear.
         const DEFAULTS: [u8; 3] = [0x0a, 0xff, 0xff];
-        const OPEN_SYN: u8 = 0x42;
+        const OPEN_SYN: u8 = 0x02;
         const FRAME: u8 = 0x25;
         const INTEREST: u8 = 0x19;
         let cookie = match self.fault {
@@ -1957,9 +1968,15 @@ impl Implementation {
                 let ack: [&[u8]; 5] = [&[0x61, 9, 0x31], &ZID, &sizes, &[COOKIE as u8], cookie];
                 self.puts(now, &ack.concat());
             }
-            OPEN_SYN => {
-                assert_eq!(message[1..4], [100, 1, COOKIE as u8]);
-                if message[4..] == cookie[..] || self.fault == Fault::TakesOtherCookie {
+            of if of & !IN_SECONDS == OPEN_SYN => {
+                let (lease, rest) = self.lease_stated(message);
+                assert_eq!(rest[..2], [1, COOKIE as u8]);
+                if rest[2..] == cookie[..] || self.fault == Fault::TakesOtherCookie {
+                    self.idle = Some(Idle {
+                        lease,
+                        heard: now,
+                        spoke: now,
+                    });
                     self.puts(now, &[0x62, 0x0a, 0x05]);
                     self.established = true;
                     self.tells_unasked(now);
@@ -2102,7 +2119,8 @@ impl Implementation {
 
     fn receives_batch(&mut self, batch: &[u8], now: Instant) {
         const KEEP_ALIVE: u8 = 0x04;
-        if let Some(idle) = &mut self.idle {
+        let renews = self.fault != Fault::CountsFromOpen;
+        if let Some(idle) = self.idle.as_mut().filter(|_| renews) {
             idle.heard = now;
         }
         let mut rest = batch;
@@ -2119,6 +2137,18 @@ impl Implementation {
             }
             rest = after;
         }
+    }
+
+    /// The lease that the Open `message` states, and what follows it.
+    fn lease_stated<'a>(&self, message: &'a [u8]) -> (Instant, &'a [u8]) {
+        const IN_SECONDS: u8 = 0x40;
+        let (lease, rest) = read_number(&message[1..]);
+        let of_one = match message[0] & IN_SECONDS {
+            0 => 1000,
+            _ if self.fault == Fault::TakesSecondsForLess => 1000,
+            _ => 1_000_000,
+        };
+        (Instant::try_from(lease).unwrap() * of_one, rest)
     }
 
     fn receives(&mut self, message: &[u8], now: Instant) {
@@ -2153,16 +2183,10 @@ impl Implementation {
                 return;
             }
             _ if message[0] & 0x3f == OPEN_ACK => {
-                const IN_SECONDS: u8 = 0x40;
                 self.handle = 1;
-                let (lease, rest) = read_number(&message[1..]);
-                let of_one = match message[0] & IN_SECONDS {
-                    0 => 1000,
-                    _ if self.fault == Fault::TakesSecondsForLess => 1000,
-                    _ => 1_000_000,
-                };
+                let (lease, rest) = self.lease_stated(message);
                 self.idle = Some(Idle {
-                    lease: Instant::try_from(lease).unwrap() * of_one,
+                    lease,
                     heard: now,
                     spoke: now,
                 });
@@ -2950,6 +2974,34 @@ fn three_leases_longer_than_the_case_are_judged_in_no_way() {
         let prepared = prepare("TP-KA-1", &pics, &environment()).unwrap();
         let (result, _) = recorded_of(&prepared, Fault::None);
         assert_eq!(result.verdict, expected, "{lease}: {:#?}", result.log);
+    }
+}
+
+/// Turned red by a lease the case has no time to wait three of, or one the tolerance is as long as,
+/// judged all the same.
+#[test]
+fn a_lease_whose_threefold_cannot_be_told_or_waited_for_is_judged_in_no_way() {
+    let mut pics = pics("pico");
+    let mut verdict = |id: &str, lease: &str, fault| {
+        let lease = PicsAnswer::Value(lease.to_string());
+        pics.insert("T-LEASE".to_string(), lease);
+        let prepared = prepare(id, &pics, &environment()).unwrap();
+        recorded_of(&prepared, fault).0
+    };
+    for (lease, fault, expected) in [
+        // The tolerance of the environment.
+        ("100", Fault::None, Verdict::Inconclusive),
+        ("101", Fault::None, Verdict::Pass),
+        ("101", Fault::OutlivesLease, Verdict::Fail),
+        ("15000", Fault::None, Verdict::Pass),
+        ("15000", Fault::EndsByShorterLease, Verdict::Fail),
+        ("15001", Fault::None, Verdict::Inconclusive),
+    ] {
+        // A link it dialled, and one it took.
+        for id in ["TP-LEASE-3", "TP-LEASE-5"] {
+            let result = verdict(id, lease, fault);
+            assert_eq!(result.verdict, expected, "{id} {lease}: {:#?}", result.log);
+        }
     }
 }
 

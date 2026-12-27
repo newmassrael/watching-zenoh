@@ -8655,6 +8655,9 @@ mod plain_put;
 // A key told the peers as one first declares what it reaches (`at-first-match`).
 #[cfg(feature = "push")]
 mod key_at_first_match;
+// The same told to the links whose peer declared it alone (`write-filter-scope = link`).
+#[cfg(all(feature = "push", feature = "listen", not(wz_told_at_once)))]
+mod key_told_by_link;
 mod program_clock;
 // The Pushes of one publisher a link's read hands as a run.
 #[cfg(wz_push_runs)]
