@@ -1918,6 +1918,125 @@ A put before the first link finds no word and is answered by the take that refus
 
 The estimate is 15 to 20 lines for a session that declares a publisher before its first link. The step itself is not measured.
 
+## 38. A retraction shuts the filter its declaration opened: DRX-42
+
+A peer's declaration that meets a write filter moves the count the filters' kept answers are read under, and only the filter it
+opened kept an answer under the new count. Every other filter walked the peers' rows again though its answer could not have
+moved. A retraction had every filter walk them. A session with two publishers on two keys, one subscriber of the peer's left
+after the other went, one matching listener (f428329359f, threads, profile build, instructions, measured):
+
+| what judges the filters again after the retraction | instructions |
+|---|---:|
+| `write_verdicts_at` and `write_filter_row_open` | 577 |
+| the relation of two keys, twice | 194 |
+| `RemoteDeclPeer::reaches`, twice | 153 |
+| `any_declares`, twice | 101 |
+| `own_reach` | 57 |
+
+The reference library relates the key that went to each local interest and drops the one target it named by its id. It reads no
+other row.
+
+The peer's row already keeps whether its key met a filter as its declaration read it, under the count of the filters' moves.
+It now keeps which one, where it met one alone, in bits of the same word that were not used. No filter keeps a count or a list
+of rows: the mark comes and goes with the row, so nothing can be added or taken twice.
+
+A filter keeps one of four answers in the byte that held one of three: nothing, shut, open, and open by one declaration. The last
+is what a declaration makes of a filter that stood shut, and a second one makes it open. So:
+
+- a declaration that meets one filter opens it, and every other filter's answer stands under the new count;
+- a retraction whose row names one filter shuts it where that filter is open by one, and has it read again where it is open
+  otherwise; every other filter's answer stands.
+
+Four things have the filters read the rows again, as before: a key that met several filters, a filter declared or undeclared
+since, rows that miss a declaration, and an id declared again on another key. A peer's first answer to an Interest does too,
+because its rows are then read by another rule. A build with a router reads the router's tables for every filter and keeps no
+answer this way.
+
+The estimate for the scene above is 448 instructions less for the two walks and 70 more for the marks. A session with one
+filter loses one walk of about 110. The step itself is not measured.
+
+## 39. A listener's verdict is walked for once: DRX-43
+
+A matching listener is told a change of its status by a walk of the entities' table that takes the first listener owed one.
+After the call the engine took the session again and walked the whole table once more, in case another listener was owed or
+the status had moved while the call ran. A session with one listener found nothing there every time. The same scene as in
+section 38 (f428329359f, threads, profile build, instructions, measured for the two walks together):
+
+| what the walks run | instructions |
+|---|---:|
+| `pin_walk` | 220 |
+| `PinReach::reaches` | 85 |
+| taking the session and letting it go, for each walk | about 77 |
+
+The reference library calls its listener once and reads nothing after it.
+
+The walk already goes on to the table's end after it took a listener, so it now says whether it saw another one owed. A status
+that moves while the call runs is the other reason. The walk that finds it cannot begin a second call of the same listener, so
+it leaves a mark in the word the listener's calls are counted in, in the one atomic step that reads a call running there. The
+end of the call takes the count down and reads the mark in one step too. Whichever comes first, the change is told once: the
+end sees the mark and walks again, or the walk sees no call and begins its own. The end of every other call tests one mask
+where it compared two values.
+
+A listener told as it is declared is followed by a walk only where the same change left another listener of its filter owed.
+
+The estimate is 273 instructions less for each status told, with the walk's share of the table's steps in it. The step itself
+is not measured.
+
+## 40. The arms no declaration of the scenes runs: DRX-44
+
+A publisher declared with a matching listener on a link that is up misses 34 lines more than the reference library does. The
+bytes that run in its lines would lie in 304 of the 505 lines it touches, and four bodies hold most of what does not run beside
+what does (6217813ccf0, threads, profile build, one declaration, measured):
+
+| body | lines that run | lines if they lay together |
+|---|---:|---:|
+| `SessionTables::declare` | 40 | 23 |
+| `decided_apart` | 21 | 13 |
+| `declare_row` | 21 | 15 |
+| `declare_keyexpr_on` | 19 | 12 |
+
+Most of what lies between is run by another kind of entity, and stays as section 35 left it. The step takes the arms that none of
+the five declarations read line by line runs (a subscriber, a queryable, a token, a liveliness subscriber, a publisher with a
+listener):
+
+- a declaration found by its name, for an entity whose caller holds its key declared, was laid out twice in `declare`. It is one
+  body, `named_row`;
+- a key held back for a peer's match, a key told again, and an id passed over are said cold where they are branched to;
+- a token handed to the session's own liveliness subscribers was laid out in the declaration of every kind and in the
+  undeclaration. It is one body.
+
+No value is kept and no order changes. The arms are about 600 bytes, nine or ten lines. The one step of this kind whose lines were
+measured gave three tenths of its paper, so three lines are looked for here and twelve if all four bodies closed up. Neither
+is the 34, and the step of section 39 gives this scene nothing: its listener is told nothing as it is declared, so no
+walk for a verdict runs in it. The step itself is not measured.
+
+## 41. A retraction reads nothing of what a declaration answered: DRX-45
+
+Section 33 gave the walk of an operation's rows (`tell_made`) what its declaration answered, and the answer was read inside
+the walk, in the walk's own body. The answer does not change while the walk runs, so the compiler loads and tests its facts once,
+ahead of the walk. An operation that only retracts holds no answer. It ran all of that and used none of it.
+
+| `tell_made`, threads, the profile build (f8cef6dbab8f, then 6217813ccf0) | before section 33 | after it |
+|---|---:|---:|
+| a token undeclared, one session, instructions | 1,153 | 1,482 |
+| of them with no source line | 132 | 438 |
+| lines run | 45 | 49 |
+| two sessions closed, instructions more | | 162 |
+
+The numbers are measured. The instructions with no source line lie in one run of nine lines ahead of the walk's first read of
+a row, which is where a load lifted out of a loop is put. That they are the answer's facts is read from the source and from that
+place, not from the machine code.
+
+A row that is declared, in an operation whose declaration answered, now has its change written by one body out of the walk
+(`MadeSays::say_to`), where the walk holds it. A retraction, and a declaration of an operation that holds no answer, go to the
+tables' reader (`owed_as`) as they did before section 33.
+
+What is looked for is the 329 instructions back for a retraction. A declaration pays one call for each row it tells and lays the
+answer's code outside the walk's lines; what it keeps of section 33 is not known until it is measured. No value is kept and no
+memory changes.
+
+The step itself is not measured.
+
 ## 42. A write filter is judged for the first that asks: DRX-46
 
 A publisher's declaration moved the count the write filters' verdicts are kept by, so its let-go judged the new filter and wrote

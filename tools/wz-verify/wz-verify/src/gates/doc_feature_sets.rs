@@ -4,9 +4,8 @@
 //! `doc-feature-sets`: which feature configurations Layers C1bz and C1bzr document a crate under,
 //! and which the lanes that build a crate's targets build.
 //!
-//! `scripts/run-ci.sh`, `scripts/lib/nondefault-tests-census.sh` and
-//! `scripts/lib/nondefault-features-gate.sh` run this gate as `scripts/wz-verify.sh
-//! doc_feature_sets`, in place of its script. The script stays for the modules that import it
+//! `scripts/run-ci.sh` and `scripts/lib/nondefault-tests-census.sh` run this gate as
+//! `scripts/wz-verify.sh doc_feature_sets`, in place of its script. The script stays for the modules that import it
 //! (`reduced_docs_gate`, `reduced_points_gate`), until they are ported.
 //!
 //! The port of `scripts/lib/doc_feature_sets.py`, whose docstring (printed whole on a usage
