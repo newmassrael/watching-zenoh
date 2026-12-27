@@ -27,10 +27,9 @@ Only what compiles enters main (owner, 2026-12-26). Of a candidate `BASE`..`TIP`
 - the package that reads each case of what another says (`READER`), where that other changed: a case more is no error in the
   package that has it, and one in the package that must answer it, which did not change and is asked for by nothing above.
 
-An item is also judged alone, where bx looks for the one of a batch that fails, and its pass by itself lands nothing: bx
-says so in `JUDGING_ENV` (its RFC 0024, 4.7f). There the library is asked for in its default build instead, and the core's with
-every feature on is not: what lands is compiled so in the batch that lands it. Any other word, or none, asks for all
-of it.
+An item is also judged alone before it joins a batch, and that pass by itself lands nothing: bx says so in `JUDGING_ENV` (its
+RFC 0024, 4.7f and 4.7m). Nothing is asked for there: what lands is compiled in the batch that lands it, and where one of these
+builds fails in a batch, bx asks that one, by name, of each item. Any other word, or none, asks for all of it.
 
 Any other build is `cargo check -p <package>`: the library and the programs of the package with its default features. No test
 is compiled, no lint is asked and nothing is run: those, and every other form, are `postsubmit-forms`'s after the landing. So
@@ -122,7 +121,7 @@ LIBRARY = "wz-capi-pico-lib"
 #: The set of `row_table.LANE_FORMS_DERIVED` whose forms are the features it ships with, by the profile of each package, as its C
 #: interface's package names them. A build is called by its profile.
 SHIPPED = "pico-shipped"
-#: What bx says a judgement is of, and its word for one whose pass by itself lands nothing (`asked_of`).
+#: What bx says a judgement is of, and its word for one whose pass by itself lands nothing (`ahead`).
 JUDGING_ENV, ALONE = "BX_LAND_JUDGING", "alone"
 #: The name under which its manifest depends on that package.
 INTERFACE = "abi"
@@ -414,17 +413,15 @@ def lean_of(tree, ws: lane_graph.Workspace, forms: dict[str, leg_forms.Form]) ->
     return [form, of_features(form, label, held)]
 
 
-def asked_of(root: Path, base: str, tip: str, alone: bool = False) -> Asked:
-    """What the range `base`..`tip` asks for; no build where no `base` is named, since nothing says then what changed. `alone`
-    is an item judged by itself, whose pass lands nothing: it is asked for the default builds and no other."""
+def asked_of(root: Path, base: str, tip: str) -> Asked:
+    """What the range `base`..`tip` asks for; no build where no `base` is named, since nothing says then what changed."""
     tree = GitTree(root, tip)
     ws = workspace(tree)
     now, forms = made_of(tree), forms_of(tree, ws)
     ships = ships_of(tree, forms)
     library = ships[0].key
     of_library = [forms[library], *ships]
-    if not alone:
-        forms[library] = ships[0]
+    forms[library] = ships[0]
     full, filled = full_of(tree, ws, forms), False
     told, reader = (of_package(forms, package).key for package in READER)
     changed: set[str] = set()
@@ -433,13 +430,13 @@ def asked_of(root: Path, base: str, tip: str, alone: bool = False) -> Asked:
         old = GitTree(root, base)
         was, old_ws = made_of(old), workspace(old)
         changed = {key for key in forms if now.files[key] != was.files.get(key)}
-        shipped = frozenset().union(*(compiled(tree, ws, form) for form in (of_library[:1] if alone else ships)))
+        shipped = frozenset().union(*(compiled(tree, ws, form) for form in ships))
         moved = {key for key in ws.packages if now.files[key] != was.files.get(key)
                  or ws.packages[key].checksum != (old_ws.packages[key].checksum if key in old_ws.packages else None)}
         every = any(tree.entries.get(path) != old.entries.get(path) for path in EVERY)
-        if every or moved & shipped or (not alone and shipped_features(old) != shipped_features(tree)):
+        if every or moved & shipped or shipped_features(old) != shipped_features(tree):
             builds[library] = frozenset(changed & shipped)
-        filled = not alone and (every or bool(moved & compiled(tree, ws, full)))
+        filled = every or bool(moved & compiled(tree, ws, full))
         left = {key for key in changed if key not in builds
                 and (library not in builds or key not in shipped or has_programs(tree, ws.packages[key]))}
         if told in changed:
@@ -454,10 +451,12 @@ def ahead(root: Path, base: str, tip: str, find: Callable[[], object] = prefligh
           start: Callable[[str, list[str]], object] = os.execv, env: Mapping[str, str] = os.environ) -> int:
     """Asks for the units of `base`..`tip` in place of this process, or nothing where there is none: a set asked for nothing would
     take a place of the queue's to say so."""
-    alone = env.get(JUDGING_ENV) == ALONE
-    asked = asked_of(root, base, tip, alone)
+    if env.get(JUDGING_ENV) == ALONE:
+        print(f"{SET}: an item judged alone, whose pass lands nothing, is asked for no build; the batch that lands it is", flush=True)
+        return EXIT_OK
+    asked = asked_of(root, base, tip)
     units = [asked.line(form) for form in asked.asked()]
-    print(f"{SET}: {said(asked)}{' (judged alone: default builds only)' if alone else ''}", flush=True)
+    print(f"{SET}: {said(asked)}", flush=True)
     if not units:
         return EXIT_OK
     bx = find()
@@ -637,11 +636,11 @@ def selftest() -> int:
         pinned = asks({"rust-toolchain.toml": "# new\n"})
         expect("a file every package is built by asks for the library", pinned == {LIBRARY: []}, pinned)
 
-        def named_by(change: dict[str, str], start: dict[str, str] | None = None, alone: bool = False) -> list[str]:
+        def named_by(change: dict[str, str], start: dict[str, str] | None = None) -> list[str]:
             """The builds a landing that made `change` asks for."""
             start = start or fixture_tree()
             base = made(start)
-            return asked_of(root, base, made({**start, **change}, base), alone).names()
+            return asked_of(root, base, made({**start, **change}, base)).names()
 
         # Red if the core is compiled before a landing with the features of the library alone: what two others make together then
         # enters main, or if a landing waits for the build with none of them.
@@ -653,16 +652,9 @@ def selftest() -> int:
         expect("so it is where what it is made of changed", named_by(below) == ["compile:spare", full, less], named_by(below))
         tests, single = "compile:wz-capi-coop.tests", "compile:wz-capi-coop.one-thread"
         expect("and where a file every package is built by did", named_by({"rust-toolchain.toml": "# new\n"}) == [*ships, full, less])
-        # Red if an item judged alone is asked for a build whose day only the batch has room for, or for none of what it changed.
-        every = {"rust-toolchain.toml": "# new\n"}
-        row = {row_table.LANE_FORMS_DERIVED: ROWS.replace("extra,door", "extra")}
-        for name, change, wanted in (("the library by its default build", {**engine, **app}, [plain, "compile:app"]), ("the core by its own", core, [f"compile:{BARE[0]}"]),
-                                     ("the library where a file every package is built by did", every, [plain]), ("nothing where only the features that ship did", row, [])):
-            expect(f"an item judged alone asks for {name}", named_by(change, alone=True) == wanted, named_by(change, alone=True))
-        lone = asked_of(root, first, tip, True)
+        default = both.every()[plain]
         expect("the default build of the library is its own targets with its default features",
-               lone.every()[plain].cargo() == ["check", "--manifest-path", "Cargo.toml", "-p", LIBRARY], lone.every()[plain].cargo())
-        expect("the set is the same however an item is judged, so a red one of either is asked for again", set(lone.every()) == set(both.every()))
+               default.cargo() == ["check", "--manifest-path", "Cargo.toml", "-p", LIBRARY], default.cargo())
         expect("no other package asks for that", named_by({**engine, **app}) == [*ships, "compile:app"], named_by({**engine, **app}))
         # Red if a landing waits for the two other builds of the engine, whose day is past what the owner allows a landing's builds.
         stepped = {f"{ENGINE[0]}/src/lib.rs": "//! new\n"}
@@ -792,14 +784,16 @@ def selftest() -> int:
             start = fixture_tree()
             base = made(start)
             with contextlib.redirect_stdout(io.StringIO()), contextlib.suppress(OSError):
-                ahead(root, base, made({**start, **engine}, base), lambda: "/bx", lambda _program, argv: ran.append(argv), env)
+                if ahead(root, base, made({**start, **engine}, base), lambda: "/bx", lambda _program, argv: ran.append(argv), env) == EXIT_OK:
+                    return []
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 main(ran[0][ran[0].index("--given"):])
             return [json.loads(line)["name"] for line in out.getvalue().splitlines()]
 
-        # Red if the default build stands for the one that ships in a judgement whose pass is main's, or where bx does not say which it is.
-        expect("what bx says of a judgement is read, and only its word for one alone asks for less",
-               [started({JUDGING_ENV: word} if word else {}) for word in (ALONE, "candidate", "other", "")] == [[plain], ships, ships, ships])
+        # Red if a judgement whose pass is main's, or one bx does not say the kind of, is asked for nothing; or if one alone is asked for what
+        # the batch is asked for again.
+        expect("what bx says of a judgement is read, and only its word for one alone asks for nothing",
+               [started({JUDGING_ENV: word} if word else {}) for word in (ALONE, "candidate", "other", "")] == [[], ships, ships, ships])
         expect("the set is named, and given its units", ran[0][:3] == ["/bx", "--checks", SET] and "compile:app" in out.getvalue(), ran)
         given = ran[0][ran[0].index("--given"):]
         with contextlib.redirect_stdout(io.StringIO()) as out:
