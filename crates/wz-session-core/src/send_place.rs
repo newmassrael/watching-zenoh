@@ -2470,13 +2470,14 @@ impl PlaceState {
     /// link before that fragment leaves.
     ///
     /// Behind a chain that ended before its last fragment with no stop (`Self::broken`), a peer
-    /// that reads no marker still holds what came of it. It appends whatever fragment carries the number it
-    /// waits for, zenoh and zenoh-pico alike, and drops the first one past a number missing with
-    /// what it held. So a number is left out, and the chain begins with a fragment that carries
-    /// nothing (`FragmentPlan::led`): the one it drops. It is told so once: that fragment leaves
-    /// the channel owing nothing, and one that finds no room leaves it owed and the number not
-    /// taken, its message answered congested as any with no room is. Every peer is told so, whatever level it
-    /// announced: a listening zenoh-pico answers the level it was offered and reads no marker
+    /// that reads no marker still holds what came of it. It appends whatever fragment carries the
+    /// number it waits for, zenoh and zenoh-pico alike, and drops the first one past a number
+    /// missing with what it held. So a number is left out, and the chain begins with a fragment
+    /// that carries nothing (`FragmentPlan::led`): the one it drops. It is told so once: that
+    /// fragment leaves the channel owing nothing, and one that finds no room leaves it owed and the
+    /// number not taken, its message answered congested as any with no room is. Every peer is told
+    /// so, whatever level it announced: a listening zenoh-pico answers the level it was offered and
+    /// reads no marker
     /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
     /// `iam._body._init._patch = tmsg._body._init._patch;`), and one that reads them drops the
     /// first fragment past a gap too, and starts at the marker of the one behind it.
@@ -4430,7 +4431,7 @@ mod tests {
     fn a_chain_to_its_end_behind_a_told_end_is_kept_whole() {
         let (mut place, socket) = a_place_that_owes_an_end();
         let conf = waits(0);
-        let mut send = |place: &mut Place| {
+        let send = |place: &mut Place| {
             push_by(
                 place,
                 &socket,
