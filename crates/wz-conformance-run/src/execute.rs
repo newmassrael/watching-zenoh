@@ -127,7 +127,8 @@ pub enum Outcome {
 pub enum At {
     /// The upper tester was not reached, or its channel ended before the test case did.
     UpperTester,
-    /// The test link of this name could not be opened.
+    /// The test link of this name could not be opened or read, or it brought more than a run is
+    /// handed of a link, which is what a log holds ([`MOST_LOG_OCTETS`]).
     Link(String),
     /// The tap refused octets of the link or channel of this name.
     Tap(String),
@@ -304,7 +305,7 @@ fn blame(fault: &Fault, upper: Option<&str>, stopped: bool) -> Option<At> {
         Fault::Ended { port, how } => match how {
             Ended::Closed(_) => None,
             Ended::Overlong { .. } => Some(At::Suite),
-            Ended::Unread(_) => Some(At::Link(port.clone())),
+            Ended::Overrun { .. } | Ended::Unread(_) => Some(At::Link(port.clone())),
         },
         Fault::Unsent { port, why } => match why {
             // A test case sends on a link the implementation dials once something has arrived on
@@ -358,6 +359,9 @@ fn live<'a>(
         cancel: cancel.clone(),
         tick: TICK,
         dial_within: DIAL_WITHIN,
+        // The log has each message the run takes, so of what is past its bound the run would write
+        // no line.
+        most: MOST_LOG_OCTETS,
     });
     // The links listen before the upper tester can have the implementation dial them.
     for link in &case.links {
@@ -672,6 +676,16 @@ mod tests {
                 ended("link", Ended::Unread(host())),
                 true,
                 Some(At::Link("link".into())),
+            ),
+            (
+                ended("link", Ended::Overrun { most: 1 }),
+                true,
+                Some(At::Link("link".into())),
+            ),
+            (
+                ended("ut", Ended::Overrun { most: 1 }),
+                true,
+                Some(At::UpperTester),
             ),
             (
                 on("link", Unsent::Refused(WriteRefused::Ungrouped(host()))),

@@ -152,7 +152,10 @@ that is not the run's, so a verdict in the log is the run's only where the outco
 The lines of one run hold at most `MOST_LOG_OCTETS` together, the first aside. A run that was to
 write more, as over an implementation that sends without end, is stopped there and ends with
 `At::Log`. The bound is of what the run writes, so how fast the function takes its lines changes no
-outcome.
+outcome. A run is handed as much of one link, each message counted with 128 octets beside its own.
+What arrives past that is read and dropped, so the implementation never finds the link full, and the
+run ends with `At::Link` once it has taken what came before: a verdict it reaches on that stands,
+however fast the implementation sent the rest.
 
 The **record** is what crossed the lower tester's ports, one line of canonical JSON of the schema
 `sce-test-trace.v1` (`Record::text`, `Record::parse`):

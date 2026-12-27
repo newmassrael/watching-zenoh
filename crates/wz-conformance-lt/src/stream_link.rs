@@ -76,6 +76,12 @@ pub enum LinkEvent {
         /// The body's stated length.
         length: u32,
     },
+    /// The implementation sent more than the link hands on ([`HeardBy::most`]); nothing of the
+    /// link follows it.
+    Overrun {
+        /// The most octets it hands on.
+        most: usize,
+    },
 }
 
 /// One thing a link saw, the key of the link that saw it, and when.
@@ -102,6 +108,61 @@ pub enum Heard {
     Unread(usize, HostError),
     /// The run was cancelled: nothing arrived, and the wait is over.
     Cancelled,
+}
+
+/// The octets a message counts for beside its own, whatever its length: a flood of messages of no
+/// octet fills what holds them too.
+pub const BESIDE_ITS_OCTETS: usize = 128;
+
+/// Who hears a link.
+#[derive(Clone)]
+pub struct HeardBy {
+    /// The key the link's arrivals are tagged with.
+    pub key: usize,
+    /// The channel they go to.
+    pub events: Sender<Heard>,
+    /// The most octets of messages the link hands on in all, each message counted with
+    /// [`BESIDE_ITS_OCTETS`].
+    ///
+    /// The bound is of what the implementation sent and not of what waits to be taken, and passing
+    /// it is an arrival in its place among the others ([`LinkEvent::Overrun`]): how fast either end
+    /// is changes neither. The link reads on and hands nothing, so the implementation does not find
+    /// it full, and no arrival is timed later than it came.
+    pub most: usize,
+}
+
+/// The arrivals of a link on their way to who hears it.
+pub(crate) struct Handing {
+    pub(crate) to: HeardBy,
+    /// The octets of the messages the link was handed.
+    octets: usize,
+}
+
+impl Handing {
+    pub(crate) fn to(to: HeardBy) -> Self {
+        Handing { to, octets: 0 }
+    }
+
+    /// Hand on `event`, seen `at`, or in its place that it is more than the link hands on, and
+    /// nothing after that. Whether the link is still heard.
+    pub(crate) fn hand(&mut self, at: Duration, event: LinkEvent) -> bool {
+        let most = self.to.most;
+        if self.octets > most {
+            return true;
+        }
+        if let LinkEvent::Message { octets, .. } = &event {
+            let counts = octets.len().saturating_add(BESIDE_ITS_OCTETS);
+            self.octets = self.octets.saturating_add(counts);
+        }
+        let event = if self.octets > most {
+            LinkEvent::Overrun { most }
+        } else {
+            event
+        };
+        let key = self.to.key;
+        let arrival = Heard::Link(Arrival { key, at, event });
+        self.to.events.send(arrival).is_ok()
+    }
 }
 
 /// A `split-next-write`: the message leaves as two writes, the first of its first
@@ -186,14 +247,13 @@ pub(crate) struct Tapping {
 }
 
 impl Tapping {
-    /// The tap of `tap` on the link `key` that `carrier` carries from `local` to `peer`, whose
-    /// refusals go to `events`.
+    /// The tap of `tap` on the link `to` hears, that `carrier` carries from `local` to `peer`, and
+    /// whose refusals go there too.
     pub(crate) fn on(
         tap: LinkTap,
         carrier: Carrier,
         (local, peer): (SocketAddr, SocketAddr),
-        key: usize,
-        events: Sender<Heard>,
+        to: &HeardBy,
     ) -> Self {
         Tapping {
             tap: tap.tap,
@@ -204,8 +264,8 @@ impl Tapping {
                 local,
                 peer,
             }),
-            key,
-            events,
+            key: to.key,
+            events: to.events.clone(),
         }
     }
 
@@ -311,8 +371,8 @@ impl Unbegun {
 }
 
 impl StreamLink {
-    /// The link over the connected `stream`, whose arrivals go to `events` tagged `key`, timed
-    /// by `clock`, and whose reads and writes `tap` is told of. `cancel` shuts the link down.
+    /// The link over the connected `stream`, whose arrivals go `to` who hears it, timed by
+    /// `clock`, and whose reads and writes `tap` is told of. `cancel` shuts the link down.
     ///
     /// Nagle's algorithm is turned off, so each write leaves when it is made and the two writes of
     /// a split reach the implementation as two segments.
@@ -320,12 +380,11 @@ impl StreamLink {
         stream: TcpStream,
         framing: Framing,
         clock: Arc<dyn Clock>,
-        key: usize,
-        events: Sender<Heard>,
+        to: HeardBy,
         tap: Option<LinkTap>,
         cancel: &Cancel,
     ) -> io::Result<Self> {
-        let (link, reading) = Self::unread(stream, framing, clock, key, events, tap, cancel)?;
+        let (link, reading) = Self::unread(stream, framing, clock, to, tap, cancel)?;
         reading.begin();
         Ok(link)
     }
@@ -337,8 +396,7 @@ impl StreamLink {
         stream: TcpStream,
         framing: Framing,
         clock: Arc<dyn Clock>,
-        key: usize,
-        events: Sender<Heard>,
+        to: HeardBy,
         tap: Option<LinkTap>,
         cancel: &Cancel,
     ) -> io::Result<(Self, Unbegun)> {
@@ -346,7 +404,7 @@ impl StreamLink {
         let tapping = tap
             .map(|tap| {
                 let ends = (stream.local_addr()?, stream.peer_addr()?);
-                Ok::<_, io::Error>(Tapping::on(tap, Carrier::Tcp, ends, key, events.clone()))
+                Ok::<_, io::Error>(Tapping::on(tap, Carrier::Tcp, ends, &to))
             })
             .transpose()?;
         let stream = Arc::new(stream);
@@ -366,7 +424,7 @@ impl StreamLink {
         let holding = Arc::clone(&hold);
         let reader = thread::spawn(move || {
             if begun.recv() == Ok(true) {
-                read_messages(reading, framing, key, &events, &holding);
+                read_messages(reading, framing, Handing::to(to), &holding);
             }
         });
         let unbegun = Unbegun(begin.clone());
@@ -492,15 +550,9 @@ enum Framed {
     Overlong(u32),
 }
 
-/// Read messages from `reading` into `events` until the link ends, then report how. None is read
+/// Read messages from `reading` and hand them on until the link ends, then report how. None is read
 /// while `hold` holds.
-fn read_messages(
-    mut reading: Reading,
-    framing: Framing,
-    key: usize,
-    events: &Sender<Heard>,
-    hold: &Hold,
-) {
+fn read_messages(mut reading: Reading, framing: Framing, mut handing: Handing, hold: &Hold) {
     let last = loop {
         hold.pass();
         let first = reading.pieces;
@@ -508,12 +560,8 @@ fn read_messages(
             Ok(Framed::Message(octets)) => {
                 // A read asks for no octet past the message, and its length is at least one read.
                 let pieces = first..=reading.pieces - 1;
-                let arrival = Arrival {
-                    key,
-                    at: reading.last_read,
-                    event: LinkEvent::Message { octets, pieces },
-                };
-                if events.send(Heard::Link(arrival)).is_err() {
+                let message = LinkEvent::Message { octets, pieces };
+                if !handing.hand(reading.last_read, message) {
                     return;
                 }
             }
@@ -528,11 +576,7 @@ fn read_messages(
             }
         }
     };
-    let _ = events.send(Heard::Link(Arrival {
-        key,
-        at: reading.last_read,
-        event: last,
-    }));
+    handing.hand(reading.last_read, last);
 }
 
 /// One message, as the run decodes it.
@@ -601,8 +645,8 @@ mod tests {
         let (events, arrivals) = mpsc::channel();
         let clock = Arc::new(WallClock::starting_now());
         let cancel = Cancel::default();
-        let link =
-            StreamLink::over(lower, framing, clock, 3, events, tap, &cancel).expect("the link");
+        let link = StreamLink::over(lower, framing, clock, heard_by(events), tap, &cancel)
+            .expect("the link");
         (link, arrivals, peer)
     }
 
@@ -616,10 +660,77 @@ mod tests {
         let (events, arrivals) = mpsc::channel();
         let clock = Arc::new(WallClock::starting_now());
         let cancel = Cancel::default();
-        let (link, unbegun) =
-            StreamLink::unread(lower, Framing::Batch, clock, 3, events, None, &cancel)
-                .expect("the link");
+        let (link, unbegun) = StreamLink::unread(
+            lower,
+            Framing::Batch,
+            clock,
+            heard_by(events),
+            None,
+            &cancel,
+        )
+        .expect("the link");
         (link, unbegun, arrivals, peer)
+    }
+
+    /// Who hears the link of key 3, all it hands on.
+    fn heard_by(events: Sender<Heard>) -> HeardBy {
+        HeardBy {
+            key: 3,
+            events,
+            most: usize::MAX,
+        }
+    }
+
+    /// Turned red by a bound of what waits, which the link would not reach here: each arrival is
+    /// taken as it comes.
+    #[test]
+    fn a_link_hands_on_its_most_then_says_so_and_nothing_after() {
+        let (events, arrivals) = mpsc::channel();
+        let most = 2 * BESIDE_ITS_OCTETS + 3;
+        let mut handing = Handing::to(HeardBy {
+            key: 3,
+            events,
+            most,
+        });
+        let message = |octets: &[u8]| LinkEvent::Message {
+            octets: octets.to_vec(),
+            pieces: 0..=0,
+        };
+        for octets in [&[1, 2][..], &[3]] {
+            assert!(handing.hand(Duration::ZERO, message(octets)));
+            assert_eq!(next(&arrivals), message(octets));
+        }
+        let at = Duration::from_secs(1);
+        assert!(handing.hand(at, message(&[])));
+        let over = next_arrival(&arrivals);
+        assert_eq!((over.at, over.event), (at, LinkEvent::Overrun { most }));
+        assert!(handing.hand(at, message(&[4])));
+        assert!(handing.hand(at, LinkEvent::Closed { how: Closed::Eof }));
+        assert!(arrivals.try_recv().is_err(), "nothing after it");
+    }
+
+    #[test]
+    fn a_link_that_handed_on_all_it_may_still_tells_its_end() {
+        let (events, arrivals) = mpsc::channel();
+        let mut handing = Handing::to(HeardBy {
+            key: 3,
+            events,
+            most: BESIDE_ITS_OCTETS,
+        });
+        let last = [
+            LinkEvent::Message {
+                octets: Vec::new(),
+                pieces: 0..=0,
+            },
+            LinkEvent::Closed { how: Closed::Eof },
+        ];
+        for event in last {
+            assert!(handing.hand(Duration::ZERO, event.clone()));
+            assert_eq!(next(&arrivals), event);
+        }
+        drop(arrivals);
+        let end = LinkEvent::Closed { how: Closed::Eof };
+        assert!(!handing.hand(Duration::ZERO, end), "nobody hears it");
     }
 
     /// A tap that keeps what it is told.
@@ -801,9 +912,15 @@ mod tests {
         let (events, arrivals) = mpsc::channel();
         let clock: Arc<dyn Clock> = Arc::new(Ticking::default());
         let cancel = Cancel::default();
-        let mut link =
-            StreamLink::over(lower, Framing::Batch, clock, 3, events, Some(tap), &cancel)
-                .expect("link");
+        let mut link = StreamLink::over(
+            lower,
+            Framing::Batch,
+            clock,
+            heard_by(events),
+            Some(tap),
+            &cancel,
+        )
+        .expect("link");
 
         let message = batch(&[1, 2, 3]);
         peer.write_all(&message[..2]).expect("the length");
