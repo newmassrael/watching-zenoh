@@ -95,7 +95,6 @@ use wz_session_core::close_reason::CloseReason;
 use wz_session_core::driver_loop::{DriverOutcome, IterationEvent};
 use wz_session_core::locality::Locality;
 use wz_session_core::observer::ApplicationLayerObserver;
-use wz_session_core::policy::{HandshakeCookie, SessionPolicy};
 use wz_session_core::session_init_params::{cookie_bytes, SessionInitParams};
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::signing_key::SigningKey;
