@@ -11127,6 +11127,46 @@
         "A peer that states a policy value its router does not do does not route for its clients. Each such policy is taken in its own step.",
         "What a peer in a group pays in instructions and in resident memory for being a node from its open is not measured."
       ]
+    },
+    "Round 8311": {
+      "decision_summary": "A closure that a supervisor calls holds the supervisor's lock, on whichever thread polls. The stop of the library's polling task was refused only on that task: asked from a closure the program's own poll ran, it waited for a task that waited for the lock the closure's thread held, and neither ended. The refusal asks now whether the calling thread holds the supervisor, which is the condition both cases share, so the stop is refused with the general error from the closure and from the time base on any thread while a task runs, and the task polls on. The lock's own word says that it is held and not by whom, so the hold names its thread beside it, in builds with threads only.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/stream_supervision.rs: the state is reached through one hold, which names the holding thread; the stop asks it, and the comparison with the task's own thread is deleted. crates/wz-capi-port/include/zext/e2e.h: the two sentences of the refused stop. crates/wz-capi-pico/tests/it/files/stream_supervision_doors.rs: the closure of the program's poll. scripts/run-ci.sh and scripts/lib/nondefault-tests-gate.sh: the test joins the leg stream-task of Layer C1mc."
+      ],
+      "verification_bullets": [
+        "Before the fix a_closure_of_the_programs_poll_is_refused_the_stop_of_the_task failed in the model checker as a deadlock, the program's thread on the end of the task and the task on the lock's word, none to a deadline. On the tip the 6 tests of the supervision doors and the 9 unit tests of the module passed. Clippy is clean for wz-capi-pico in its default form, in the form of the model's features, and in two forms without threads, the default and the two without threads read before the last edit of a unit test they do not compile."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Nothing new."
+      ]
+    },
+    "Round 8312": {
+      "decision_summary": "A report names a group by the slot that reaches it\n\nA put's report, and a get's, named the link of a group by the place of its face in the face table.\nThe groups are placed there from 1 on, past the dial role's face, while the slots number the groups\nby their row in the config from 0 on, so the first group was reported on the slot of the second,\nand the last of a full table on no slot. A program that narrowed its next put to the slot it was\ntold reached nobody. The announcements of the session, which are tested against a set of slots, had\nthe row and were right.\n\nBoth numbers were of one type, so each caller could hand in either. The number of a group is now a\ntype of its own, and there is one way to get it from a place of the face table, which every reader\nof a place goes through: a caller that hands in the place no longer compiles.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/group.rs: NthGroup, which of the session's groups one is, takes the place of the bare row; group_row is gone and NthGroup::at_place is the one reading of a face table's place as a group; GroupFace::row is GroupFace::nth",
+        "crates/wz-capi-coop/src/engine/link_sets.rs: group and reaches_group take NthGroup alone, and group_at names the link of a group a report has by its place",
+        "crates/wz-capi-coop/src/engine/direct.rs, crates/wz-capi-coop/src/engine.rs: the put's report, the get's and the one by member name the group's slot",
+        "crates/wz-capi-coop/src/engine/dropped.rs, crates/wz-capi-coop/src/engine/router_role.rs, crates/wz-capi-coop/src/engine/told.rs, crates/wz-capi-coop/src/engine/replay.rs: the readers of the row carry the type",
+        "crates/wz-capi-coop/src/tests/group.rs: two tests take the slot a report named and narrow the next put and get to it; the stack's and the report's records are under wz_host_sync's lock",
+        "scripts/lib/nondefault_test_legs.toml: the two legs of the groups' slots build link-report too"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop, features app-transport group link-report link-sets listen liveliness query queryable: 20 passed of link_s without tests::link_sets, on the tip; 45 passed of link_sets:: and group_row_tests, on the commit of the fix before main was merged in",
+        "Mutation, the place read as the row in group_at: three tests red, slot 13 where 12 is due",
+        "Mutation, the report by member numbered by the place: a_member_is_reached_again_by_the_slot_its_groups_report_named red",
+        "Mutation, the get's report numbered by the place: the same test red at the get",
+        "clippy with -D warnings at 0 on the tip: all features, the default form, the form above; on the commit before the merge also app-transport group link-report listen queryable, and link-report link-sets"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The images' sizes are read after the tip is handed in",
+        "The C program that showed the defect through zext_put was not run on the fixed library"
+      ]
     }
   },
   "inventory_entries": {
