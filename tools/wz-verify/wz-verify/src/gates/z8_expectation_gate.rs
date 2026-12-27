@@ -979,7 +979,7 @@ fn selftest_examples() -> Result<(), String> {
             return fail(&format!("accepted {}", py_str(bad)));
         }
     }
-    parse_examples_table("a\ts:run:5=z_scout\ts >=1 Hello { zid: x }\tunmeasured\tno\tx\n")?;
+    parse_examples_table("a\ts:run=z_scout\ts >=1 Hello { zid: x }\tunmeasured\tno\tx\n")?;
     let expected: BTreeMap<String, String> = rows
         .iter()
         .map(|(n, row)| (n.clone(), row.status.clone()))
