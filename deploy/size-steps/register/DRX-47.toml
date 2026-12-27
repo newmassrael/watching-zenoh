@@ -1,0 +1,12 @@
+title = "a retraction is written where the walk that tells it holds it"
+design = "docs/size/steps/decl-receive.md"
+section = "43"
+status = "branch"
+branch = "drx-owed-frames-1227"
+change = "I505adf3efc3be6435915948d8f84399ae1ae5b21"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-45"]
+estimate = [-256, 64]
+deletes = ["told_as, owed_as and gone_as, the readers that answer a change by value"]

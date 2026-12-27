@@ -6411,6 +6411,12 @@ impl SessionArena {
         self.arena.bytes()
     }
 
+    /// The address the block the arena is the tail of starts at, its count its first bytes.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    pub(crate) fn block_at(&self) -> usize {
+        self.hold.kept().addr().get()
+    }
+
     /// The arena's tables, each made where the plan it was reserved by laid it out ([`Laid`]),
     /// whose head takes the arena's first `head` bytes ([`ArenaPlan::head_bytes`]).
     ///

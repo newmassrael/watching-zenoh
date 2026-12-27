@@ -170,6 +170,8 @@ FOREIGN_ROOTS = {
     "zenoh_pico_library_dir": "pico-lib",
     # Open-debt item 913 — the multicast-declarations arm's library, the same shape.
     "zenoh_pico_mcdecl_library_dir": "pico-lib",
+    # The arm of upstream's integration workflow, the one whose library has the admin space.
+    "zenoh_pico_integration_library_dir": "pico-lib",
     # (R2566 registered a second resolver here, `zenoh_pico_census_shared_library`,
     # for the oracle built without the connectivity plane. R2984 removed the
     # resolver with the build arm it resolved, so the row is gone with it: a

@@ -4563,9 +4563,6 @@ layer_c0_test_discipline() {
     # What scripts/land.sh says before it submits: an item's conflict with main or with an item
     # ahead, and a merge gate 0m refuses, on fixture repositories with a queue of literals.
     _runci_leg land_preflight.selftest -- python3 scripts/lib/land_preflight.py --selftest
-    # What the landing derives of an item made apart from its submission, which then ends with it, on a
-    # fixture repository with a bx that says how each preview ends.
-    _runci_leg land_making.selftest -- python3 scripts/lib/land_making.py --selftest
     # The compile of the queue's open items at its tip (scripts/lib/queue_forms.py): merges git makes and
     # a compiler refuses, over a fleet that stands in for the machines.
     _runci_leg queue_forms.selftest -- python3 scripts/lib/queue_forms.py --selftest
@@ -5593,6 +5590,8 @@ layer_c0_test_discipline() {
     # (scripts/lib/text_faults.py): read off perf's fault profiles; its readers on synthetic input.
     _runci_leg text_faults.selftest -- python3 scripts/lib/text_faults.py --selftest
     _runci_leg capi_library_build.selftest -- python3 scripts/lib/capi_library_build.py --selftest
+    # The record a release of it is compiled by: which library one is of, and what refuses it.
+    _runci_leg library_profile.selftest -- python3 scripts/lib/library_profile.py --selftest
     _runci_leg capi_library_build.check --after capi_library_build.selftest -- python3 scripts/lib/capi_library_build.py --check
     _runci_leg pinned_library_gate.selftest -- python3 scripts/lib/pinned_library_gate.py --selftest
     _runci_leg pinned_library_gate.lint --after pinned_library_gate.selftest -- python3 scripts/lib/pinned_library_gate.py --lint
@@ -28385,10 +28384,10 @@ layer_c1cc_api_compat_c() {
         --exact "${WZ_TEST_PREFIX}an_open_announces_the_origin_its_original_does_on_wz_and_on_the_original"
     _runci_leg router -- _runci_fixture zenohd
     wz_test_args wz-integration-tests link_lease_twice_and_diff
-    _runci_leg a-quiet-peer-is-held-as-its-original-holds-it --after pico.default,capi-c.oracle-coop,zenoh-c-oracle,router -- _runci_guarded_test "C1cc a quiet peer is held as its original holds it" \
+    _runci_leg a-quiet-peer-is-held-for-the-lease-it-said --after pico.default,capi-c.oracle-coop,zenoh-c-oracle,router -- _runci_guarded_test "C1cc a quiet peer is held for the lease it said" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_quiet_peer_is_held_for_the_lease_its_original_holds_it_for_on_wz_and_on_the_original"
+        --exact "${WZ_TEST_PREFIX}a_quiet_peer_is_held_by_a_lease_it_did_not_say_on_zenoh_pico_alone_on_wz_and_on_the_original"
     wz_test_args wz-integration-tests group_leave_twice_and_diff
     _runci_leg a-member-leaves-its-group-as-its-original-does --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a member leaves its group as its original does" \
         cargo test -p wz-integration-tests \

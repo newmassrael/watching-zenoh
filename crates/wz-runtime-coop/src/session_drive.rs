@@ -209,13 +209,14 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
 
 /// What a take leaves its walk ([`LinkSession::take_input_now`]): the unit it walked, the link's
 /// until the next take or the walk's end lets go of it, whether it left a record there for its sink
-/// to hand ([`TakeEnd::Record`]), and, of a take that let go of one and brought none, whether the link
-/// said it holds more, so its walk asks it nothing again. A walk that takes nothing
-/// (`face_read::ThroughInput::Serve`) finds neither, and asks.
+/// to hand ([`TakeEnd::Record`]) or was not read at all, and, of a take that let go of one and
+/// brought none, whether the link said it holds more, so its walk asks it nothing again. A walk that
+/// takes nothing (`face_read::ThroughInput::Serve`) finds neither, and asks.
 #[derive(Debug, Default)]
 pub struct TakeRest {
     unit: Option<HeldUnit>,
     record: bool,
+    unread: bool,
     more: Option<bool>,
 }
 
@@ -5271,21 +5272,21 @@ impl<
                 // Handed since and the sink asked whether it reads on, by the walk.
                 let left = core::mem::take(&mut rest.record);
                 let (short, ready) = (Self::is_short(&mut turn, unit), turn.ready());
-                if left && short && ready {
+                if short && left && ready {
                     unit
+                } else if short || !ready {
+                    // Let go of at the walk's end, as short as it is.
+                    core::hint::cold_path();
+                    rest.unit = Some(unit);
+                    return TakeEnd::Nothing;
                 } else {
-                    let next = if !short && ready {
-                        self.link.unit_after(unit)
-                    } else {
-                        Err(self.link.unit_over(unit, AfterUnit::kept(short)))
-                    };
-                    match next {
+                    match self.link.unit_after(unit) {
                         // Asked of a unit the link found and not after the one before it: most walks
                         // find one unit, and those ask nothing.
                         Ok(next) if left || on_event.reads_on() => next,
                         Ok(next) => {
                             core::hint::cold_path();
-                            rest.more = Some(self.link.unit_over(next, AfterUnit::Keep));
+                            (rest.unit, rest.unread) = (Some(next), true);
                             return TakeEnd::Nothing;
                         }
                         Err(more) => {
@@ -5344,7 +5345,8 @@ impl<
         };
         rest.record = false;
         // The turn's instant is a dispatch's alone, and none is made.
-        let short = Self::is_short(&mut transport.input_at(0), unit);
+        let short =
+            core::mem::take(&mut rest.unread) || Self::is_short(&mut transport.input_at(0), unit);
         self.link.unit_over(unit, AfterUnit::kept(short))
     }
 
