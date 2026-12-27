@@ -28006,6 +28006,11 @@ layer_c1cc_api_compat_c() {
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}another_cookie_opens_a_session_on_zenoh_pico_alone_on_wz_and_on_the_original"
+    wz_test_args wz-integration-tests handshake_cookie_twice_and_diff
+    _runci_leg a-query-on-an-undeclared-id-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a query on an undeclared id is left unanswered by zenoh-pico alone" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_query_on_an_undeclared_id_is_left_unanswered_by_zenoh_pico_alone_on_wz_and_on_the_original"
     wz_test_args wz-integration-tests fragment_rx_twice_and_diff
     _runci_leg a-first-after-a-gap-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a First after a gap is lost on zenoh-pico alone" \
         cargo test -p wz-integration-tests \

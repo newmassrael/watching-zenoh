@@ -1174,19 +1174,20 @@ impl Default for CrossingLinks {
 }
 
 /// `query-unanswerable-final`: How a node answers a query from a peer that it cannot run at
-/// all because the query's key names an id the peer never declared to this node. `none`
-/// sends nothing, as upstream does, and the asker's query ends only at its own timeout.
-/// `empty-final` answers it at once with a RESPONSE_FINAL and no reply, the answer a query
-/// that matched no queryable gets, so the asker learns now that nothing will come. A query
-/// whose parameters or attachment are longer than the build allows is answered with that
-/// final under either value, and a query that arrives while the node has no room left to
-/// hold another final is refused and counted under either value, since the final it would
-/// owe has nowhere to wait. A node that has refused an id a peer declared, for want of
-/// room, answers that peer's queries whose key it cannot resolve with that final under
-/// either value too, since the key may be one the peer did declare.
-/// Upstream: Drops a query from a peer whose key it cannot resolve (an id the peer never
-/// declared to it) before the query reaches any queryable, and sends nothing back, so the
-/// asker waits out its own timeout.
+/// all because the query's key names an id the peer never declared to this node.
+/// `empty-final`, as zenoh does, answers it at once with a RESPONSE_FINAL and no reply, the
+/// answer a query that matched no queryable gets, so the asker learns now that nothing will
+/// come. `none` sends nothing, as zenoh-pico does, and the asker's query ends only at its
+/// own timeout. A query whose parameters or attachment are longer than the build allows is
+/// answered with that final under either value, and a query that arrives while the node has
+/// no room left to hold another final is refused and counted under either value, since the
+/// final it would owe has nowhere to wait. A node that has refused an id a peer declared,
+/// for want of room, answers that peer's queries whose key it cannot resolve with that
+/// final under either value too, since the key may be one the peer did declare.
+/// Upstream: Answers a query from a peer whose key it cannot resolve (an id the peer never
+/// declared to it) at once with a RESPONSE_FINAL and no reply. zenoh-pico drops the query
+/// before it reaches any queryable and sends nothing back, `none`, so the asker waits out
+/// its own timeout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QueryUnanswerableFinal {
     /// `none`.
@@ -1209,7 +1210,7 @@ impl QueryUnanswerableFinal {
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_QUERY_UNANSWERABLE_FINAL");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::None)
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::EmptyFinal)
     }
 }
 
@@ -3494,9 +3495,10 @@ pub struct SessionPolicy {
     /// that transport (`io/zenoh-transport/src/unicast/manager.rs` @
     /// `self.init_existing_transport_unicast(`).
     crossing_links: CrossingLinksBound,
-    /// `query-unanswerable-final`. Upstream: Drops a query from a peer whose key it cannot
-    /// resolve (an id the peer never declared to it) before the query reaches any
-    /// queryable, and sends nothing back, so the asker waits out its own timeout.
+    /// `query-unanswerable-final`. Upstream: Answers a query from a peer whose key it
+    /// cannot resolve (an id the peer never declared to it) at once with a RESPONSE_FINAL
+    /// and no reply. zenoh-pico drops the query before it reaches any queryable and sends
+    /// nothing back, `none`, so the asker waits out its own timeout.
     query_unanswerable_final: QueryUnanswerableFinalBound,
     /// `zid-derivation`. Upstream: Draws every byte of a zid the configuration does not
     /// state from its random source.
@@ -9394,7 +9396,7 @@ impl PolicyValue for QueryUnanswerableFinal {
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
-        None => Self::None,
+        None => Self::EmptyFinal,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -19539,7 +19541,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("fragment-first-after-gap", "restart"),
         Statement::new("link-tie-order", "zid-number"),
         Statement::new("crossing-links", "keep-each"),
-        Statement::new("query-unanswerable-final", "none"),
+        Statement::new("query-unanswerable-final", "empty-final"),
         Statement::new("zid-derivation", "random"),
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "drawn"),
@@ -19713,7 +19715,7 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("fragment-first-after-gap", "restart"),
         Statement::new("link-tie-order", "zid-number"),
         Statement::new("crossing-links", "keep-each"),
-        Statement::new("query-unanswerable-final", "none"),
+        Statement::new("query-unanswerable-final", "empty-final"),
         Statement::new("zid-derivation", "random"),
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "drawn"),
@@ -20031,7 +20033,7 @@ const OWN_ZENOH_PICO: [OwnValue; 116] = [
     ),
     OwnValue::new(
         "query-unanswerable-final",
-        "none",
+        "empty-final",
         <QueryUnanswerableFinal as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -20464,7 +20466,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
         Statement::new("fragment-first-after-gap", "restart"),
         Statement::new("link-tie-order", "zid-number"),
         Statement::new("crossing-links", "keep-each"),
-        Statement::new("query-unanswerable-final", "none"),
+        Statement::new("query-unanswerable-final", "empty-final"),
         Statement::new("zid-derivation", "random"),
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "drawn"),
@@ -20732,7 +20734,7 @@ const OWN_ZENOH_C: [OwnValue; 116] = [
     ),
     OwnValue::new(
         "query-unanswerable-final",
-        "none",
+        "empty-final",
         <QueryUnanswerableFinal as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -21165,7 +21167,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
         Statement::new("fragment-first-after-gap", "restart"),
         Statement::new("link-tie-order", "zid-number"),
         Statement::new("crossing-links", "tie-by-zid"),
-        Statement::new("query-unanswerable-final", "none"),
+        Statement::new("query-unanswerable-final", "empty-final"),
         Statement::new("zid-derivation", "random"),
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "stateless"),
@@ -21433,7 +21435,7 @@ const OWN_ZENOH: [OwnValue; 116] = [
     ),
     OwnValue::new(
         "query-unanswerable-final",
-        "none",
+        "empty-final",
         <QueryUnanswerableFinal as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -21866,7 +21868,7 @@ const PROFILE_OF_ZENOH: DeclaredProfile = DeclaredProfile {
         Statement::new("fragment-first-after-gap", "restart"),
         Statement::new("link-tie-order", "zid-number"),
         Statement::new("crossing-links", "tie-by-zid"),
-        Statement::new("query-unanswerable-final", "none"),
+        Statement::new("query-unanswerable-final", "empty-final"),
         Statement::new("zid-derivation", "random"),
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "stateless"),

@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! `handshake-cookie` -- whether a listener opens a session for an OpenSyn whose cookie is not the
-//! one its InitAck carried, read off the wire of each original and of wz in that original's place.
-//! A peer listens and a bare initiator written here sends it an InitSyn, reads the InitAck, and
+//! What a listener answers a bare initiator, read off the wire of each original and of wz in that
+//! original's place: `handshake-cookie`, whether it opens a session for an OpenSyn whose cookie is
+//! not the one its InitAck carried, and `query-unanswerable-final`, whether it ends a query whose
+//! key it cannot read.
+//!
+//! `handshake-cookie`: a peer listens and a bare initiator written here sends it an InitSyn, reads the InitAck, and
 //! answers with an OpenSyn of one cookie byte the InitAck did not carry; what the listener sends
 //! next is an OpenAck or is not. The listener is a pico program compiled once against the real
 //! zenoh-pico and once against `wz-capi-pico`, and a zenoh-c program compiled once against the
@@ -17,6 +20,15 @@
 //! sealed (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
 //! `if input.cookie_nonce != cookie.nonce {`), so the two originals' recordings differ, and a run
 //! where they do not grades nothing.
+//!
+//! `query-unanswerable-final`: over the session the InitAck's own cookie opens, the initiator asks
+//! three queries: one of a key no queryable serves, one whose key names an id it never declared,
+//! and one as the first. zenoh ends the second with its Final
+//! (`zenoh/src/net/routing/dispatcher/queries.rs` @ `Route query with unknown scope`), and wz in
+//! the place of either original does; zenoh-pico leaves it unanswered
+//! (`vendor/zenoh-pico/src/session/queryable.c` @
+//! `_Z_CLEAN_RETURN_IF_ERR(_z_session_queryable_get_infos(zn, &qle_infos, q_key, peer), _z_wireexpr_clear(q_key);`):
+//! cell `z_open 0 scene-query-on-an-undeclared-id`.
 //!
 //! ## The oracles are build products
 //!
@@ -41,6 +53,12 @@ use wz_integration_tests::common::{
     zenoh_pico_library_dir, ChildGuard,
 };
 use wz_integration_tests::two_libraries::{each_its_own, Answer as Said, JudgedCell};
+use wz_session_core::frame_encode::encode_frame_with_request;
+use wz_session_core::inbound::{parse_inbound, InboundFrame};
+use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
+use wz_session_core::request_build::build_request_query;
+use wz_session_core::wire_id::RequestId;
+use wz_session_core::wire_key::WireKey;
 use wz_session_wire_fixtures::craft_opensyn_wire_with_lease;
 
 /// The pico listener: a peer listening at `argv[1]` for a while.
@@ -233,9 +251,33 @@ enum Echo {
     ItsOwn,
 }
 
+/// A listener the bare initiator dialled, and how it answered the initiator's OpenSyn.
+struct Dialled {
+    answer: Answer,
+    stream: TcpStream,
+    program: ChildGuard,
+    printed: File,
+}
+
+impl Dialled {
+    /// Ends the link and the program; what the program printed, which only a failure shows.
+    fn end(mut self) -> String {
+        drop(self.stream);
+        std::thread::sleep(Duration::from_millis(200));
+        drop(self.program);
+        read_captured(&mut self.printed)
+    }
+}
+
 /// One arm: `listener` dialled once by the bare initiator, whose OpenSyn carries `echo`; what the
-/// listener answered, and what its program printed, which only a failure shows.
+/// listener answered, and what its program printed.
 fn run_arm(listener: &Path, arm: &str, echo: Echo) -> (Answer, String) {
+    let dialled = dial(listener, arm, echo);
+    (dialled.answer, dialled.end())
+}
+
+/// `listener` started and dialled by the bare initiator, whose OpenSyn carries `echo`.
+fn dial(listener: &Path, arm: &str, echo: Echo) -> Dialled {
     let port = wz_host_test_support::free_port();
     let mut listener_out = tempfile::tempfile().expect("the listener's capture");
     let listener_child = ChildGuard::wrap(
@@ -288,10 +330,113 @@ fn run_arm(listener: &Path, arm: &str, echo: Echo) -> (Answer, String) {
         Ok(None) => Answer::End,
         Err(_) => Answer::Nothing,
     };
-    drop(stream);
-    std::thread::sleep(Duration::from_millis(200));
-    drop(listener_child);
-    (answer, read_captured(&mut listener_out))
+    Dialled {
+        answer,
+        stream,
+        program: listener_child,
+        printed: listener_out,
+    }
+}
+
+/// The query of a key no queryable serves, asked first.
+const SERVED_BY_NONE: RequestId = 5;
+/// The query whose key names an id the initiator never declared.
+const UNREADABLE: RequestId = 7;
+/// The query asked last, of the first's key: its Final says the listener read past the others.
+const LAST: RequestId = 9;
+
+/// The Finals `listener` sends the bare initiator, in the order they came, up to that of
+/// [`LAST`], the link's end or the wait's; and what its program printed.
+fn finals_of(listener: &Path, arm: &str) -> (Vec<RequestId>, String) {
+    let mut dialled = dial(listener, arm, Echo::ItsOwn);
+    assert!(
+        dialled.answer.opened(),
+        "{arm} answered {:?} to the cookie it sent",
+        dialled.answer
+    );
+    let served_by_none = || WireKey::from_parts(0, Some("demo/served/by/none")).expect("a key");
+    let undeclared = WireKey::from_parts(99, None).expect("a key");
+    for (sn, (rid, key)) in [
+        (SERVED_BY_NONE, served_by_none()),
+        (UNREADABLE, undeclared),
+        (LAST, served_by_none()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let query = build_request_query(rid, key).expect("a query");
+        send(
+            &mut dialled.stream,
+            &encode_frame_with_request(sn as u64, query, true),
+        );
+    }
+    let mut finals = Vec::new();
+    let until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < until && !finals.contains(&LAST) {
+        // The listener's keepalives and declarations come between.
+        let Ok(Some(message)) = receive(&mut dialled.stream) else {
+            break;
+        };
+        let Ok(InboundFrame::Frame { payload, .. }) = parse_inbound(&message) else {
+            continue;
+        };
+        finals.extend(
+            parse_frame_payload(&payload)
+                .unwrap_or_else(|e| panic!("{arm}: an unread batch {payload:02x?}: {e:?}"))
+                .into_iter()
+                .filter_map(|message| match message {
+                    NetworkMessage::ResponseFinal(last) => Some(last.request_id),
+                    _ => None,
+                }),
+        );
+    }
+    (finals, dialled.end())
+}
+
+/// The four listeners: zenoh-pico's, the pico interface on wz, zenoh-c's, and the zenoh-c
+/// interface on wz.
+struct Listeners {
+    pico_reference: PathBuf,
+    pico_wz: PathBuf,
+    zc_reference: PathBuf,
+    zc_wz: PathBuf,
+}
+
+fn build_listeners(dir: &Path) -> Listeners {
+    let (zc_include, _libdir, _examples) = zenoh_c_oracle();
+    let zc_libdir = zenoh_c_shared_library()
+        .parent()
+        .expect("libzenohc.so has a parent")
+        .to_path_buf();
+    let pico_lib = wz_capi_pico_cdylib();
+    let pico_wz_libdir = pico_lib.parent().expect("cdylib has a parent");
+    let capi_c_lib = wz_capi_c_cdylib();
+    let capi_c_libdir = capi_c_lib.parent().expect("cdylib has a parent");
+    let pico_reference =
+        compile_pico_listener(dir, &zenoh_pico_library_dir(), "zenohpico", "reference");
+    let pico_wz = compile_pico_listener(dir, pico_wz_libdir, "wz_capi_pico", "wz");
+    let zc_reference = compile_zenoh_c(
+        "cookie_listener_reference",
+        ZENOH_C_LISTENER_SRC,
+        dir,
+        &zc_include,
+        &zc_libdir,
+        "zenohc",
+    );
+    let zc_wz = compile_zenoh_c(
+        "cookie_listener_wz",
+        ZENOH_C_LISTENER_SRC,
+        dir,
+        &zc_include,
+        capi_c_libdir,
+        "wz_capi_c",
+    );
+    Listeners {
+        pico_reference,
+        pico_wz,
+        zc_reference,
+        zc_wz,
+    }
 }
 
 /// An OpenSyn of a cookie the InitAck did not carry opens a session on zenoh-pico, whose acceptor
@@ -305,38 +450,12 @@ fn run_arm(listener: &Path, arm: &str, echo: Echo) -> (Answer, String) {
             with a bare initiator; run by run-ci Layer C1cc"]
 fn another_cookie_opens_a_session_on_zenoh_pico_alone_on_wz_and_on_the_original() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let (zc_include, _libdir, _examples) = zenoh_c_oracle();
-    let zc_libdir = zenoh_c_shared_library()
-        .parent()
-        .expect("libzenohc.so has a parent")
-        .to_path_buf();
-    let pico_lib = wz_capi_pico_cdylib();
-    let pico_wz_libdir = pico_lib.parent().expect("cdylib has a parent");
-    let capi_c_lib = wz_capi_c_cdylib();
-    let capi_c_libdir = capi_c_lib.parent().expect("cdylib has a parent");
-    let pico_reference = compile_pico_listener(
-        dir.path(),
-        &zenoh_pico_library_dir(),
-        "zenohpico",
-        "reference",
-    );
-    let pico_wz = compile_pico_listener(dir.path(), pico_wz_libdir, "wz_capi_pico", "wz");
-    let zc_reference = compile_zenoh_c(
-        "cookie_listener_reference",
-        ZENOH_C_LISTENER_SRC,
-        dir.path(),
-        &zc_include,
-        &zc_libdir,
-        "zenohc",
-    );
-    let zc_wz = compile_zenoh_c(
-        "cookie_listener_wz",
-        ZENOH_C_LISTENER_SRC,
-        dir.path(),
-        &zc_include,
-        capi_c_libdir,
-        "wz_capi_c",
-    );
+    let Listeners {
+        pico_reference,
+        pico_wz,
+        zc_reference,
+        zc_wz,
+    } = build_listeners(dir.path());
 
     for (listener, arm) in [
         (&pico_reference, "zenoh-pico"),
@@ -371,6 +490,50 @@ fn another_cookie_opens_a_session_on_zenoh_pico_alone_on_wz_and_on_the_original(
         Said {
             said: another(&pico_wz, "wz pico").opened(),
             own: false,
+        },
+    );
+}
+
+/// A query whose key names an id its asker never declared is ended with a Final by zenoh-c and by
+/// wz in the place of either original, and by zenoh-pico is left unanswered. The CONTROL is the
+/// query before it, of a key no queryable serves, which each of the four ends. Turned red by a
+/// session of either wz interface that says nothing (`query-unanswerable-final` = `none`).
+// wz-proves: none -- grades the end of an unreadable query on both wz interfaces against both originals
+#[test]
+#[ignore = "cc-compiles a listener against both pico and both zenoh-c libraries and queries each \
+            from a bare initiator; run by run-ci Layer C1cc"]
+fn a_query_on_an_undeclared_id_is_left_unanswered_by_zenoh_pico_alone_on_wz_and_on_the_original() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let listeners = build_listeners(dir.path());
+    let ended = |listener: &Path, arm: &str| {
+        let (finals, printed) = finals_of(listener, arm);
+        assert_eq!(
+            finals.first(),
+            Some(&SERVED_BY_NONE),
+            "CONTROL: {arm} ends the query of a key no queryable serves:\n{printed}"
+        );
+        println!("{arm} ended {finals:?}");
+        finals.contains(&UNREADABLE)
+    };
+    assert!(
+        ended(&listeners.zc_reference, "zenoh-c"),
+        "zenoh-c ends the query whose key it cannot read"
+    );
+    assert!(
+        ended(&listeners.zc_wz, "wz zenoh-c"),
+        "wz under the zenoh-c interface left a query unanswered that zenoh-c ends"
+    );
+    each_its_own(
+        &[JudgedCell::named(
+            "z_open 0 scene-query-on-an-undeclared-id",
+        )],
+        Said {
+            said: ended(&listeners.pico_reference, "zenoh-pico"),
+            own: false,
+        },
+        Said {
+            said: ended(&listeners.pico_wz, "wz pico"),
+            own: true,
         },
     );
 }
