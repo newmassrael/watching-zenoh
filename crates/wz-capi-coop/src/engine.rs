@@ -3143,12 +3143,6 @@ pub struct Session<
     /// `concurrent-reads` policy is off. Read with no take of its lock.
     #[cfg(wz_leaders)]
     sole_reader: bool,
-    /// The config's bound of a read's wait for input (`CoopConfig::idle_wait_ms`): what a wait
-    /// whose session's entries are kept from the one before is bounded by (`Session::seat_wait`),
-    /// a step's of the program's, and an owner's. Beside the bytes above, in room the due's
-    /// alignment leaves.
-    #[cfg(any(feature = "listen", feature = "group"))]
-    idle_wait_ms: u32,
     /// Where the session keeps its own entries in the reader's seat, the session's own due
     /// (`direct::SessionDue`): one word as a face row's due is, which every hold writes as it lets
     /// go and the read task reads with nothing of the session held.
@@ -3408,6 +3402,12 @@ pub struct Session<
     /// thread of its run end: written under the reader's lock.
     #[cfg(feature = "task-deadlines")]
     stop_state: os::Mutex<StopState>,
+    /// The config's bound of a read's wait for input (`CoopConfig::idle_wait_ms`): what a wait
+    /// whose session's entries are kept from the one before is bounded by (`Session::seat_wait`),
+    /// a step's of the program's, and an owner's. Not among the words a step that finds nothing
+    /// reads (`Session::STEP_WORDS`): only a read about to wait asks it.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    idle_wait_ms: u32,
     /// Whether the session is a client, whose flush and stop return once its link wrote what they
     /// handed it (`Self::batch_written`): its config's, fixed at the open, and read with no take
     /// of the session's lock, so a session of another kind takes none for it.
