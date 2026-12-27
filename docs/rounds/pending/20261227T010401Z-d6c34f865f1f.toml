@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A Join that leaves S clear states 32 bits, 32 bits and 8192 bytes. That was read only in the Joins an implementation sends, never in what it makes of one it receives.
+TP-JOIN-3 sends such a Join to a group. The sender must be taken for a member where those are the implementation's own sizes, and not where they are other ones.
+'''
+changes = '''
+- TP-JOIN-3, with its component, configuration, two templates, table of expected verdicts and two records to replay.
+- Its purpose asks B-JOIN-2 of a receiver, whose row in the list of what no case asks is gone. The reason given for a row of B-BATCH-5 said that every Init and Join the cases send states a batch size, which was no longer so, and is corrected.
+- The case judges by which of two Pushes gives the first sample. Where the sizes are the defaults, all four messages are one datagram, so a lost datagram fails nobody.
+- The made member has the batch size of the PICS and reads a datagram of several messages. Two more faults: TakesUnsizedAsOwn and RefusesUnsized.
+'''
+verification = '''
+- The live run of the six libraries: rc 0, every verdict as its table says, 609 records. TP-JOIN-3 passes on all six: zenoh-pico and its counterpart state 2048 bytes and do not take the sender, the other four state 8192 and do.
+- On the tip: the records 4 passed. On the commit before it, which lacks only the two records: the suite's own tests 168 passed, the interpreter with the made faults 80 passed, one of them new, which holds the two faults to their verdicts at 8192 and at 8191 bytes, and clippy of both crates found nothing.
+- The eighteen static gates and the preflight of the tip: no finding. Windows and the image sizes were not run.
+'''
+carry = '''
+- B-JOIN-5 is asked of the batch size alone: no case sends a Join of another version or of other resolutions.
+'''
