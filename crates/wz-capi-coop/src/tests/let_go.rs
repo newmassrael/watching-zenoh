@@ -211,6 +211,8 @@ fn a_peers_declaration_answers_the_filter_it_opens_with_no_search() {
 fn a_peers_retraction_shuts_the_filter_it_alone_opened_with_no_search() {
     let sim = Sim::new(SEED);
     let (router, engine, [first, second]) = filtering(&sim, sim.config());
+    // The router's answer to each filter ended, which is a write of its own.
+    sim.rest(&engine);
     let moved = |command, what: &str| {
         let (written, looks) = (engine.faces_written(), engine.peer_looks());
         router.send(command);

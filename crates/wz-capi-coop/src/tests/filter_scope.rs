@@ -738,6 +738,8 @@ fn under_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_put() {
                 engine.write_filter_active(filter),
                 "{scope:?}: no peer declared anything, whatever the scope"
             );
+            // The router ends its answer to the filter that asked, which holds back from then on.
+            sim.rest(&engine);
             let put = engine.publish_filtered(
                 filter,
                 b"x",
