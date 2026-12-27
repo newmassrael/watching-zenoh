@@ -123,8 +123,7 @@ PRODUCT_DIR = "products/formal-units"
 PRODUCT_FILE = "units.json"
 #: The flag of bx that lays a product (bx docs/rfc/0105).
 PRODUCT_FLAG = "--product"
-#: The plan store the products are kept in by their key (`plan_store.store`), the Rust planner's too
-#: (`STORE` of tools/wz-verify/wz-plan/src/formal_units.rs).
+#: The plan store the products are kept in by their key (`plan_store.store`).
 STORE = "lane-digest/formal-units"
 #: The lane, the directory of its models and the part of its trace checker.
 LANE = "FM"
@@ -412,9 +411,8 @@ def _entry_memory(manifest: str, unit: str, entry: dict) -> Memory | None:
 
 
 def _product_unit(entry: object) -> Unit:
-    """One unit of the product, as the Rust planner reads it (`read_entry` of
-    tools/wz-verify/wz-plan/src/formal_units.rs); Refused for an entry of another shape, inputs
-    that are not sorted paths of the repository, or a part that is not its unit's name."""
+    """One unit of the product; Refused for an entry of another shape, inputs that are not sorted
+    paths of the repository, or a part that is not its unit's name."""
     if not isinstance(entry, dict) or not isinstance(entry.get("manifest"), str):
         raise Refused(f"a unit of the product names no manifest: {entry!r}")
     manifest = entry["manifest"]
@@ -474,7 +472,7 @@ def read_product(text: str) -> list[Unit]:
 
 def unit_line(unit: Unit) -> str:
     """What the digest of the unit's part lists the product with in place of its file: the unit's
-    entry alone, hashed field by field (the Rust planner hashes the same bytes). Its memory is not
+    entry alone, hashed field by field. Its memory is not
     of them: the part's plan line, which the digest holds too, says it (`mem_of`)."""
     fields = [unit.part, unit.manifest, unit.unit, unit.kind, str(unit.weight), unit.key]
     fields += [f"{p}\0{h}" for p, h in unit.inputs]
@@ -595,8 +593,7 @@ def _git_env() -> dict[str, str]:
 
 
 def stored_at(store: Path, key: str) -> Path:
-    """Where `store` keeps the product named `key`: the sha256 of the key, so the Rust planner
-    keeps it at the same place (`tools/wz-verify/wz-plan/src/formal_units.rs`)."""
+    """Where `store` keeps the product named `key`: the sha256 of the key."""
     return store / f"{hashlib.sha256(key.encode('utf-8', 'surrogateescape')).hexdigest()}.json"
 
 
@@ -966,9 +963,9 @@ def selftest() -> int:
     expect("a product that is no JSON is refused", "no JSON" in refused(lambda: read_product("{")))
 
     # The line a part's digest reads. Red if it moves with what is not its unit's, or holds still
-    # when its own input or key moves; the value is the Rust planner's too.
+    # when its own input or key moves.
     first = unit_line(units[0])
-    expect("a unit's line is its entry's, as the Rust planner hashes it",
+    expect("a unit's line is its entry's, each field of it hashed",
            first == UNIT_LINE + hashlib.sha256("\0".join([
                units[0].part, conn, units[0].unit, "run", "3300", hashlib.sha256(b"kConnEvents/ConnEvents.cfg").hexdigest(),
                f"docs/formal/WzApi.tla\0{h['b']}", f"docs/formal/conn-events/ConnEvents.cfg\0{h['c']}",
