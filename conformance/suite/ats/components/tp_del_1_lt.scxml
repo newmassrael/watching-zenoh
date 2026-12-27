@@ -48,7 +48,6 @@
     <data id="keyexpr" sce:type="string[1024]" expr="'a/b'"/>
     <data id="key" sce:type="string[256]" expr="'a/b'"/>
     <data id="attachment" sce:type="bytes[4096]" expr="'beside'"/>
-    <data id="sent_attachment" sce:type="bytes[1024]" expr="'beside'"/>
   </datamodel>
   <xi:include href="../states/greeting.scxml"/>
   <xi:include href="../states/opening.scxml"/>
@@ -58,7 +57,7 @@
   <state id="sending">
     <onentry>
       <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendDelAttached"
-            sce:template-args="sn key sent_attachment"/>
+            sce:template-args="sn key attachment"/>
       <sce:start-timer timer="t_answer"/>
     </onentry>
     <transition sce:receive="ut" sce:test-template="SampleDeleteAttachedOf"
