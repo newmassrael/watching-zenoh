@@ -1287,6 +1287,8 @@ _ENTITIES = {
 #: The calls that declare a subscriber whose key `z_subscriber_keyexpr` does not find in
 #: zenoh-pico: that is that function's own cell, and no part of what these did.
 _KEY_UNREAD = frozenset({"z_liveliness_declare_subscriber", "ze_advanced_subscriber_detect_publishers"})
+#: A role: a start of a task, read by whether the task runs once it answered.
+_STARTS = {"zp_start_read_task": "zp_read_task_is_running", "zp_start_lease_task": "zp_lease_task_is_running"}
 #: The closures a cell counts the calls and the drops of, by stem, and what a call hands each.
 _CLOSURES = {
     "closure_hello": "z_loaned_hello_t *", "closure_link": "z_loaned_link_t *",
@@ -1354,7 +1356,7 @@ _LIVE = {
     # A mutex has no length: what stands beside a free one is one its thread holds.
     "mutex": ("z_mutex_init(&{v})", "(z_mutex_init(&{v}), z_mutex_lock(z_mutex_loan_mut(&{v})))", None),
     "condvar": ("z_condvar_init(&{v})", None, None),
-    "task": ("z_task_init(&{v}, NULL, {p}_runs, &{p}_counts[{at}])", None, None),
+    "task": ("z_task_init(&{v}, NULL, {p}_works, &{p}_counts[{at}])", None, None),
     # zenoh-pico's null config is the config of no property, so its empty one is that state.
     "config": ('(void)(z_config_default(&{v}), zp_config_insert(z_config_loan_mut(&{v}), Z_CONFIG_LISTEN_KEY, "live"))',
                "z_internal_config_null(&{v})", "z_config_default(&{v})"),
@@ -1506,7 +1508,7 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
         if named and named.group(1) in _CLOSURES:
             return Made([], f"{_P}_on_{named.group(1)}")
         counting = {"z_closure_drop_callback_t": f"{_P}_dropped", "void (*)(void *, void *)": f"{_P}_deleted",
-                    "void * (*)(void *)": f"{_P}_runs"}.get(spelling)
+                    "void * (*)(void *)": f"{_P}_works"}.get(spelling)
         if element := {"z_element_free_f": "frees", "z_element_move_f": "moves"}.get(spelling):
             return Made([], f"{_P}_{element}", after=[f'{_P}_int({key}, "{f}.{element}", {_P}_{element}_n);'])
         return Made([], counting) if counting else f"a callback of the type {spelling} is not made yet"
@@ -1639,6 +1641,8 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
         if stem in _SYSTEM_STEMS:
             return Made(decls, f"{ns}_{stem}_loan_mut(&{o})", f"&{o}", read, ends=ends)
         if stem in ("session", "cancellation_token", *_ENTITIES):  # The readers of a handle read through one that holds none.
+            if at == 1 and (runs := _STARTS.get(fn)):
+                read.append(f'{_P}_int({key}, "{f}.running", {runs}({ns}_{stem}_loan(&{o})));')
             read = [f"if ({ns}_internal_{stem}_check(&{o})) {{", *("    " + r for r in read), "}"]
         return Made(decls, f"{ns}_{stem}_loan_mut(&{o})", f"&{o}",
                     [f'{_P}_int({key}, "{f}.source-check", {ns}_internal_{stem}_check(&{o}));', *read], ends=ends)
@@ -2152,7 +2156,7 @@ static void @_deleted(void *data, void *c) {
     @_count_of(c)[2] = data != NULL;
 }
 // What a task of a cell runs.
-static void *@_runs(void *c) {
+static void *@_works(void *c) {
     @_count_of(c)[0]++;
     @_count_of(c)[2] = c != NULL;
     return c;
