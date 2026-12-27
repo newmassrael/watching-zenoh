@@ -652,8 +652,9 @@ pub(crate) fn unstated() -> wz_platform::tls_material::CapiTlsConfig {
 /// A value any of them cannot read refuses the open, as the session's does: a caller that asked
 /// for TLS and silently got something else is worse off than one whose open failed.
 ///
-/// A session that states no key and no endpoint of a link that reads one is made of nothing read
-/// ([`unstated`]), and its open's stack never holds the reading's frame.
+/// It is written over `tls`, which holds that of a session that states none ([`unstated`]): one that
+/// states no key and no endpoint of a link that reads one leaves it so, and its open's stack never
+/// holds the reading's frame.
 #[cfg(any(
     feature = "transport-link-tls",
     feature = "transport-link-quic",
@@ -663,16 +664,17 @@ pub(crate) fn resolve_session_tls<'a>(
     cfg: &crate::config::ConfigState,
     open: &crate::session::OpenConfig<'a>,
     read: &crate::session::ReadEndpoints<'a>,
-) -> Result<wz_platform::tls_material::SessionTls, crate::result::ZResult> {
+    tls: &mut wz_platform::tls_material::SessionTls,
+) -> Result<(), crate::result::ZResult> {
     #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
     let endpoint_reads = tls_endpoints(open, read).next().is_some();
     // A build with no `tls/` link has no endpoint whose link is made of material of its own.
     #[cfg(not(any(feature = "transport-link-tls", feature = "tls-mbedtls")))]
     let endpoint_reads = false;
     if !endpoint_reads && Keys::stating(cfg).is_none() {
-        return Ok(unstated().into());
+        return Ok(());
     }
-    read_session_tls(cfg, open, read)
+    read_session_tls(cfg, open, read, tls)
 }
 
 /// [`resolve_session_tls`] of a session that states a key or an endpoint whose link reads one.
@@ -688,7 +690,8 @@ fn read_session_tls<'a>(
     cfg: &crate::config::ConfigState,
     open: &crate::session::OpenConfig<'a>,
     read: &crate::session::ReadEndpoints<'a>,
-) -> Result<wz_platform::tls_material::SessionTls, crate::result::ZResult> {
+    tls: &mut wz_platform::tls_material::SessionTls,
+) -> Result<(), crate::result::ZResult> {
     let session = resolve(&Keys::of_session(cfg))?;
     #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
     let endpoints = {
@@ -713,7 +716,8 @@ fn read_session_tls<'a>(
         let _ = (open, read);
         Vec::new()
     };
-    Ok(wz_platform::tls_material::SessionTls { session, endpoints })
+    *tls = wz_platform::tls_material::SessionTls { session, endpoints };
+    Ok(())
 }
 
 /// The material of the `tls/` endpoint `own` was read from: its pre-shared key alone when it
@@ -866,7 +870,8 @@ mod tests {
         let open = crate::session::open_config(cfg).expect("a mode pico reads");
         let mut read = crate::session::ReadEndpoints::unread();
         read.fill(&open, false);
-        resolve_session_tls(cfg, &open, &read)
+        let mut tls = unstated().into();
+        resolve_session_tls(cfg, &open, &read, &mut tls).map(|()| tls)
     }
 
     /// The material of the link of the endpoint written `endpoint` in `role`, the first of its role
