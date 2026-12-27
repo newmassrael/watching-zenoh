@@ -2121,6 +2121,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         if (<K::Declared as DeclSink>::OBSERVES || <K::Undeclared as UndeclSink>::OBSERVES)
             && self.liveliness.is_listened_to()
         {
+            core::hint::cold_path();
             #[cfg(feature = "liveliness-get")]
             let claimed = |id: u64| requesters.claims(id);
             #[cfg(not(feature = "liveliness-get"))]

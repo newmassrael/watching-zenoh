@@ -165,7 +165,9 @@ impl<P: Storage> SubscriberPeer<P> {
                     feature = "codec-join",
                     feature = "codec-close",
                 ))]
-                if crate::multicast_member_scope::past_member_keyexprs(key, self.alias_ids(keys)) {
+                if crate::multicast_member_scope::past_member_keyexprs(key, || self.alias_ids(keys))
+                {
+                    core::hint::cold_path();
                     self.naming.count_alias_refused(keys);
                     return;
                 }
@@ -177,7 +179,10 @@ impl<P: Storage> SubscriberPeer<P> {
                 ) {
                     Ok(Some(literal)) => literal,
                     // Unresolvable, or too long for the table's text.
-                    Ok(None) | Err(_) => return,
+                    Ok(None) | Err(_) => {
+                        core::hint::cold_path();
+                        return;
+                    }
                 };
                 // Past the quota or a row's text the alias is dropped; with no room where the rows
                 // keep their keys it is dropped and counted with the alias table's refusals, as
@@ -186,6 +191,7 @@ impl<P: Storage> SubscriberPeer<P> {
                     Ok(text) => text,
                     Err(crate::bounded::KeyUnkept::TooLong) => return,
                     Err(crate::bounded::KeyUnkept::NoRoom) => {
+                        core::hint::cold_path();
                         self.naming.count_alias_refused(keys);
                         return;
                     }
@@ -220,6 +226,7 @@ impl<P: Storage> PeerNaming<P> {
         let quota = self.alias_quota;
         #[cfg(feature = "carries-multicast-declarations")]
         if self.members_aliases != 0 {
+            core::hint::cold_path();
             let rows = usize::from(self.members_aliases);
             // SAFETY: as `aliases_ref`'s.
             let mut aliases = unsafe {

@@ -667,6 +667,8 @@ impl<P: Storage> RemoteDeclPeer<P> {
     pub(crate) fn interest_named(&mut self, interest_id: Option<u64>) -> bool {
         let learnt = answers_an_interest(interest_id) && !self.answers_interests;
         if learnt {
+            // Once for each link of a peer.
+            core::hint::cold_path();
             self.answers_interests = true;
             self.changed(DeclKind::Subscriber);
             self.changed(DeclKind::Queryable);
@@ -783,6 +785,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// what every reach of the kind answers, and so moves its counter. A flag of its own, so the
     /// mark is one store wherever a caller learns of the miss.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[cold]
     pub(super) fn miss(&mut self, kind: DeclKind) {
         *self.missing.of_mut(kind) = true;
         self.changed(kind);
@@ -802,6 +805,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
         match resolution {
             Ok(resolved) => resolved.ok_or(DeclareCame::NOTHING),
             Err(_) => {
+                core::hint::cold_path();
                 self.count_refused(keys, kind);
                 Err(DeclareCame::REFUSED)
             }
@@ -1593,6 +1597,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
     /// key, beside `came`, whether the rows refused it. Every miss answers so, the first and a
     /// repeat alike, as no first is kept apart.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[cold]
     fn missed<Q: Storage>(
         &mut self,
         kind: DeclKind,
@@ -1817,6 +1822,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         let interest_id = declare.interest_id.as_option().copied();
         let learnt = peer.interest_named(interest_id);
         if learnt {
+            core::hint::cold_path();
             reads.watches.unread();
         }
         let came = self.dispatch_declare_view_with_local(

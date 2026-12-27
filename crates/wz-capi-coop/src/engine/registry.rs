@@ -1162,9 +1162,11 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
         // Read where the table answered it: the places beside are no copy a record pays for.
         let mut split = self.split_mut(face.at());
         let Some((place, beside)) = &mut split else {
+            core::hint::cold_path();
             return false;
         };
         if !holds(place, face.id()) {
+            core::hint::cold_path();
             return false;
         }
         // A build that adds no face holds none beside the dial role's, and its verdicts count none.
@@ -1839,6 +1841,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         if let Some(interest_id) =
             wz_session_core::declare::liveliness_get::snapshot_final_view(declare.view())
         {
+            core::hint::cold_path();
             let interest_id = own_interest(
                 declare.sender(),
                 interest_id,
@@ -2015,6 +2018,7 @@ fn lend_token<Abi: EngineCallbacks>(
         );
         Some((own, snapshot_asked_of(&app.tables, own, at)?))
     }) {
+        core::hint::cold_path();
         // The engine reads no count of keys past the room; the claim needs one to write to.
         let mut oversize = 0;
         let claimed = wz_session_core::declare::liveliness_get::claim_answering_token_view(

@@ -2146,6 +2146,10 @@ pub fn resolve_declared_keyexpr_view_over<
     out: KeyexprOut<'k>,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     let (id, suffix_opt) = id_and_suffix_view(body);
+    // A key declared under another: most name a key of their own whole.
+    if id != 0 {
+        core::hint::cold_path();
+    }
     resolve_parts(
         Space::Declared,
         id,
