@@ -2124,8 +2124,11 @@ static void @_say_put(const char *payload) {
 }
 // A query on a key of one byte asks bare; any other states parameters, a source, a value and an attachment.
 static void @_query(z_owned_query_t *v, const char *key) {
-    static const uint8_t asks[] = {0x25, 0x00, 0x7c, 0x01, 0x00}, query[] = {0x03}, full[] = {0xc3},
-                         value[] = {0xc3, 0x0a}, asked[] = {'l', 'i', 'v', 'e'}, attached[] = {0x45};
+    // A request of a peer is numbered apart from every other it has open, and a cell may hold two queries.
+    static uint8_t rid = 1;
+    const uint8_t asks[] = {0x25, 0x00, 0x7c, rid++, 0x00};
+    static const uint8_t query[] = {0x03}, full[] = {0xc3}, value[] = {0xc3, 0x0a}, asked[] = {'l', 'i', 'v', 'e'},
+                         attached[] = {0x45};
     @_say_of(asks, sizeof asks);
     @_text_of(key);
     if (key[1] != 0) {
@@ -3155,6 +3158,7 @@ def _runner_selftest() -> list[str]:
         (f"begun < n && going < {CELLS_AT_ONCE}", "cells run at once, up to a bound"),
         ("if (recv(given, ", "the peer is told what to say at every asking"),
         (".said[1] = sn++;", "each frame the peer says has a number of its own"),
+        ("0x7c, rid++, 0x00}", "each query the peer asks has a number of its own"),
         (f"{_P}_say_rid({_P}_tells.rids[at]);", "an answer names the request by its whole id"),
         (f"{_P}_running = {_P}_cells[i].key;", "a world that was not made is told of its cell"),
         (f'"{_P}\\tcells=%zu\\n"', "the program counts its cells"),
