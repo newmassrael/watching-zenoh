@@ -391,6 +391,17 @@ when = "The LT writes one batch of a Frame, a second Frame, a KeepAlive and a th
 then = "The UT indicates three samples, in the order of the Frames."
 
 [[purpose]]
+id = "TP-BATCH-4"
+asks = [
+    { of = "B-BATCH-5", words = ["A sender sends ... its peer stated:", "or in the peer's Join on a multicast group"] },
+]
+configuration = "CF-MC-GROUP"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
+with = "The implementation is a member of the group, and a sample has shown that it took the LT as one, whose Join states its batch size, T-BATCH-MCAST."
+when = "The UT puts a payload of 4096 bytes with an attachment of 4096 bytes on c with congestion control block."
+then = "No batch the implementation sends on the group is larger than T-BATCH-MCAST, and the put reaches the LT, in Fragments where that is 8192 bytes or less."
+
+[[purpose]]
 id = "TP-KA-1"
 asks = [
     { of = "B-KA-2", words = ["A node sends ... its lease."] },
