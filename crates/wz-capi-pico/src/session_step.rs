@@ -98,7 +98,8 @@ unsafe impl SizedOut for zext_session_step_report_t {
 /// `Z_OK` once the step ran, `report` then written no further than its `struct_size`;
 /// `ZEXT_ERR_READ_TASK_RUNS` while the session's read task runs; `Z_ERR_SESSION_CLOSED` for a
 /// closed session; `ZEXT_ERR_STEP_REENTERED` inside a call the session's own transport makes into
-/// the program; `ZEXT_ERR_UNSUPPORTED` for a session whose engine runs it on a thread of its
+/// the program, but for a step of `timeout_ms` 0 with nothing to do on a session the library
+/// drives, which does nothing and answers `Z_OK`; `ZEXT_ERR_UNSUPPORTED` for a session whose engine runs it on a thread of its
 /// own; `Z_ERR_NULL` for a null session; `Z_EINVAL` for a report whose `struct_size` is short
 /// of the struct, the session not stepped then. `report` is written only with `Z_OK`. A session
 /// has one reader at a time: a step made while another thread's read or step reads it, or from

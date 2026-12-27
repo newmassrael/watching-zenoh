@@ -1936,8 +1936,10 @@ bool wz_capi_c_internal_time_base_check(
  * transport's functions, and any function of the session whose link they
  * are called for: none of those waits there for the call to return. One
  * that would send, declare, ask or close is refused with Z_EGENERIC, a
- * step with WZ_CAPI_C_E_STEP_REENTERED, and one that lets go of something
- * leaves it to the session's next step. The session itself is not dropped
+ * step with WZ_CAPI_C_E_STEP_REENTERED (or, of a session the library
+ * drives, one of timeout_ms 0 with nothing to do answers Z_OK, having done
+ * nothing), and one that lets go of something leaves it to the session's
+ * next step. The session itself is not dropped
  * from inside a call of its own transport.
  *
  * THE STRUCTS. Each carries its size first: struct_size is the

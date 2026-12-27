@@ -109,6 +109,9 @@ impl AtHeld {
     }
 }
 
+/// A step that waits for nothing, by its name among the answers.
+const STEP_OF_NO_WAIT: &str = "zext_session_step of no wait";
+
 /// Each function by its name, and what it answered on `held`'s session.
 unsafe fn calls(held: *mut Held) -> Vec<(&'static str, ZResult)> {
     let zs = z_session_loan((*held).session);
@@ -166,6 +169,10 @@ unsafe fn calls(held: *mut Held) -> Vec<(&'static str, ZResult)> {
     ));
     answers.push((
         "zext_session_step",
+        zext_session_step(zs, 1, core::ptr::null_mut()),
+    ));
+    answers.push((
+        STEP_OF_NO_WAIT,
         zext_session_step(zs, 0, core::ptr::null_mut()),
     ));
     answers
@@ -255,8 +262,12 @@ fn a_function_called_inside_the_transports_own_send_waits_for_nothing() {
             let (answers, closed, dropped) =
                 told.lock().unwrap().take().expect("the send was made");
             for (name, code) in answers {
+                // One with nothing to do waits for nothing, and does nothing.
+                if name == STEP_OF_NO_WAIT && !driven && code == Z_OK {
+                    continue;
+                }
                 let refused = match name {
-                    "zext_session_step" => ZEXT_ERR_STEP_REENTERED,
+                    "zext_session_step" | STEP_OF_NO_WAIT => ZEXT_ERR_STEP_REENTERED,
                     _ => Z_ERR_TRANSPORT_TX_FAILED,
                 };
                 assert_eq!(code, refused, "{name}: {what}");
