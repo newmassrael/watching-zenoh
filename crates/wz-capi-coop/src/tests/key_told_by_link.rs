@@ -353,8 +353,13 @@ fn a_publishers_declaration_asks_its_peer_once() {
         let (listener, to) = listening(&sim, policy);
         let peer = dials(&sim, &listener, to, 3, 1);
         if answers {
-            // The final it answers this filter's Interest with makes the peer one that answers them.
+            // A declaration that answers this filter's Interest makes the peer one that answers
+            // them, whether or not the build's own peers do.
             publishes(&listener, "lab/first");
+            sim.rest(&listener);
+            let asked = peer.seen(|s| s.interest_ids.last().copied());
+            let interest = asked.expect("the filter's Interest");
+            peer.send(Command::AnswerSubscriber(interest, 9, "lab/first"));
             sim.rest(&listener);
         }
         declares(&sim, &listener, &peer, 1, subscribes);

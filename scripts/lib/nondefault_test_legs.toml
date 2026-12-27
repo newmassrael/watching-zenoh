@@ -1432,9 +1432,9 @@
 
 # What a face's record keeps of its link (`engine::up_facts_tests::`) where a session shares a
 # dictionary with its peers (`shared-key-ids`): whether every standing face shares it.
-"wz-capi-coop:engine::up_facts_tests:::d43aeab5" = "wz-capi-coop|hook|engine::up_facts_tests::|"
-"wz-capi-coop:engine::up_facts_tests:::d43aeab5 connectivity" = ""
-"wz-capi-coop:engine::up_facts_tests:::d43aeab5 shared-key-ids" = ""
+"wz-capi-coop:engine::up_facts_tests:::1578f1ae" = "wz-capi-coop|hook|engine::up_facts_tests::|"
+"wz-capi-coop:engine::up_facts_tests:::1578f1ae connectivity" = ""
+"wz-capi-coop:engine::up_facts_tests:::1578f1ae shared-key-ids" = ""
 
 # A write that falls back to its node's groups and reports its sends (`publish-fallback`,
 # `link-report`): its reach names its node and walks the groups, and what this engine refuses of
@@ -3187,11 +3187,11 @@
 # shares a dictionary with its peers: a key of the dictionary is named by its id on the links whose
 # peer holds it, and waits for a match on the others. `query` and `queryable` join for the asks
 # that name such a key.
-"wz-capi-coop:tests::key_told_by_link:::b7b68fbe" = "wz-capi-coop|hook|tests::key_told_by_link::|"
-"wz-capi-coop:tests::key_told_by_link:::b7b68fbe listen" = ""
-"wz-capi-coop:tests::key_told_by_link:::b7b68fbe query" = ""
-"wz-capi-coop:tests::key_told_by_link:::b7b68fbe queryable" = ""
-"wz-capi-coop:tests::key_told_by_link:::b7b68fbe shared-key-ids" = ""
+"wz-capi-coop:tests::key_told_by_link:::707ab829" = "wz-capi-coop|hook|tests::key_told_by_link::|"
+"wz-capi-coop:tests::key_told_by_link:::707ab829 listen" = ""
+"wz-capi-coop:tests::key_told_by_link:::707ab829 query" = ""
+"wz-capi-coop:tests::key_told_by_link:::707ab829 queryable" = ""
+"wz-capi-coop:tests::key_told_by_link:::707ab829 shared-key-ids" = ""
 
 # The keep-alives of a session sent beside its read (`lease-beside-read`,
 # `Session::lease_turn`), whose module only that feature compiles (`tests::lease_turn::`):
