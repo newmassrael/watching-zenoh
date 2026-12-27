@@ -79,12 +79,11 @@
 //! view in both implementations, which is leg 6.
 //!
 //! Every test fn carries the `zenoh_ext` token, per the naming obligation
-//! R311y443 recorded: run-ci's Layer E catch-all skips by that substring and runs
-//! a demo built without these features, where `--group-join` is INERT.
+//! R311y443 recorded: run-ci's Layer E catch-all skips by that substring.
 //!
 //! Opt-in (`#[ignore]`, run-ci Layer Z): zenohd and the zenoh-ext example are
-//! external binaries, and wz-ap-demo must be built `--features group,engine-coop`
-//! (without `group` the demo logs INERT and joins nothing, which the legs assert against).
+//! external binaries. The demo is the build with [`DEMO_FEATURES`], which the legs ask for by
+//! name: without `group` it logs INERT and joins nothing, which the legs assert against.
 //!
 //! Each leg stands twice: on the demo's tokio run and, under its name with `on_the_coop_engine`,
 //! on the run on the zenoh API over the cooperative engine (`--coop-engine`), whose group is
@@ -97,8 +96,11 @@ use std::time::Duration;
 use wz_host_test_support::stall::lasted_at_least;
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, spawn_zenohd_on_ephemeral_tcp, wait_for_substring,
-    zenoh_ext_example_binary, ChildGuard, DemoRun, COOP_RUN, TOKIO_RUN,
+    wz_ap_demo_binary_with, zenoh_ext_example_binary, ChildGuard, DemoRun, COOP_RUN, TOKIO_RUN,
 };
+
+/// The features the demo needs for the member and for the engine its cooperative run is on.
+const DEMO_FEATURES: &[&str] = &["group", "engine-coop"];
 
 /// How long a leg waits for a marker line before declaring the fixture dead.
 const MARKER_TIMEOUT: Duration = Duration::from_secs(20);
@@ -231,7 +233,7 @@ fn spawn_wz_group_member(
     group: &str,
     lease_secs: u64,
 ) -> (ChildGuard, File, String) {
-    let demo = (run.demo)();
+    let demo = wz_ap_demo_binary_with(DEMO_FEATURES);
     // R2622 — every leg in this file spawns the demo through here, so the
     // staleness check belongs here too rather than in six places.
     //
