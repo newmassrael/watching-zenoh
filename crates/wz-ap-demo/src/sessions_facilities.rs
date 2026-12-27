@@ -59,7 +59,7 @@ fn session_requires(spec: &SessionSpec) -> DeviceRequires {
 /// The scouting group a session answers Scouts on, as a group endpoint: the
 /// responder binds and joins it with the same socket policy a group session's
 /// `#iface=` selects.
-#[cfg(feature = "scouting-responder")]
+#[cfg(any(feature = "scouting-responder", feature = "engine-coop"))]
 fn responder_group(spec: &SessionSpec) -> Option<String> {
     let socket = spec.scouting.as_ref()?;
     // A socket's text is a locator's address: an IPv6 group in brackets, as a locator names one.
@@ -70,9 +70,9 @@ fn responder_group(spec: &SessionSpec) -> Option<String> {
     })
 }
 
-/// A build without the responder refuses a session's `scouting` key
+/// A build of the tokio run alone without the responder refuses a session's `scouting` key
 /// (`BuildCapabilities::scouting_responder`), so no session here answers Scouts.
-#[cfg(not(feature = "scouting-responder"))]
+#[cfg(not(any(feature = "scouting-responder", feature = "engine-coop")))]
 fn responder_group(_spec: &SessionSpec) -> Option<String> {
     None
 }
@@ -128,7 +128,7 @@ mod tests {
         assert_eq!(got.may_require, Some(vec!["interface-list", "wall-clock"]));
     }
 
-    #[cfg(feature = "scouting-responder")]
+    #[cfg(any(feature = "scouting-responder", feature = "engine-coop"))]
     #[test]
     fn a_session_that_answers_scouts_requires_its_scouting_group() {
         let got = requires_of(

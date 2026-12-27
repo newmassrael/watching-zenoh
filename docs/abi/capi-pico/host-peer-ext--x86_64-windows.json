@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 152,
+ "revision": 154,
  "open_enums": [
   "_z_link_cap_flow_t",
   "_z_link_cap_transport_t",
@@ -627,7 +627,7 @@
   "local_queryable": false,
   "admin_space": false
  },
- "read_from": "0a4d3a889e6005197e24ae3e11c193f86eec9fd7e6e3e3aead0418debcf3bbfb",
+ "read_from": "4d3d2a803a9aed7e2addef94b47c1e7abcff44730923d244b0fcc4f5e366507e",
  "names": "declared",
  "functions": {
   "z_bytes_clone": "z_result_t z_bytes_clone(z_owned_bytes_t *, const z_loaned_bytes_t *)",
@@ -3685,7 +3685,7 @@
   "ZENOH_PICO_PATCH": "= 2",
   "ZENOH_PICO_TWEAK": "= 0",
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 152",
+  "ZEXT_ABI_REVISION": "= 154",
   "ZEXT_API": "text __declspec(dllimport)",
   "ZEXT_CALL": "text ",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",

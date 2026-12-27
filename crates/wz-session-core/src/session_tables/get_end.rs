@@ -16,7 +16,6 @@ use super::{
     SessionTables,
 };
 use crate::bounded::Storage;
-use crate::policy::HeldRepliesAtDeadline;
 use crate::reply_sink::{DeadlineTold, ReplyRef};
 use crate::row_callback::RowCall;
 use crate::slot_map::Removal;
@@ -86,8 +85,8 @@ pub struct TakenGet<F: RowCallbacks, P: Storage> {
     /// Whether a reply is handed with its timestamp, read off the row as it was taken.
     pub expose: bool,
     /// What it held back, lent whole to hand before its timeout and given back after, with no
-    /// lock on the tables ([`HeldLentChain::give_back`](crate::reply_hold::HeldLentChain::give_back)): none but of a get of a claim whose end hands what it
-    /// held ([`GetFate::hands_held`]).
+    /// lock on the tables ([`HeldLentChain::give_back`](crate::reply_hold::HeldLentChain::give_back)): none but of a get of a claim, whichever of its Finals and
+    /// its deadline ended it.
     #[cfg(feature = "storage-profile")]
     pub held: crate::reply_hold::HeldLentChain<P>,
     /// The call what it held and its timeout are handed through where a call of it ran as it was
@@ -121,8 +120,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Take out of the table the next get at or after `cursor` that `picked` names, under the hold
     /// its caller took: `ender`'s mark run on it first, then retired, its row handed back by value
     /// where no call of it runs; of a get of a claim, the reply its deadline owes and what it held
-    /// back, lent whole where `at_deadline` lets its end hand it, handed through a call of its own
-    /// where one runs. `None` once no get is left to take. The cursor moves past the get, so takes
+    /// back, lent whole, handed through a call of its own where one runs. `None` once no get is left to take. The cursor moves past the get, so takes
     /// from cursor `0` until `None` take each such get once.
     // Out of line: every end of gets takes them out through this one body.
     #[inline(never)]
@@ -130,7 +128,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &mut self,
         picked: GetsPicked,
         cursor: &mut usize,
-        at_deadline: HeldRepliesAtDeadline,
         ender: &mut impl EndsGets<F>,
     ) -> Option<TakenGet<F, P>> {
         let handle = match picked.named() {
@@ -162,7 +159,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let hands = end == GetFate::TimedOut && told == DeadlineTold::Reply;
         #[cfg(feature = "storage-profile")]
         let (held, hands) = {
-            let mut chain = if claim && end.hands_held(at_deadline) {
+            let mut chain = if claim {
                 row.held.take()
             } else {
                 crate::reply_hold::HeldChain::default()
@@ -172,7 +169,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             (held, hands)
         };
         #[cfg(not(feature = "storage-profile"))]
-        let _ = (claim, at_deadline);
+        let _ = claim;
         // Begun before the retirement, which no call begins after: the row stays where it lies
         // until the last call of it ends, this one among them.
         let call = if hands && running {
@@ -182,16 +179,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         // The row is let go of here, under the hold, its key the key arena's: only its callback
         // leaves the table, to be handed through and dropped once the session is let go.
-        let (removed, gap) = Self::retire_entry(
+        let callback = match Self::retire_entry(
             entry,
             #[cfg(feature = "storage-profile")]
             self.held.lend(held_lend),
-            #[cfg(feature = "liveliness-get")]
-            (&mut self.gets_held, handle.place()),
             |callback| ender.mark(callback, end),
-        )?;
-        self.close_gap(gap);
-        let callback = match removed {
+        )? {
             Removal::Taken(GetRow { callback, .. }) => Some(callback),
             Removal::AfterCalls => None,
         };

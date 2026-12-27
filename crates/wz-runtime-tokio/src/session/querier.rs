@@ -148,7 +148,7 @@ pub enum LivelinessGetError {
     /// profile drops it at once (`SendWireError::HeldConduit`). The Interest was not emitted.
     HeldConduit,
     /// The session's pending-get registry refused the snapshot ([`RegisterError`]): it holds
-    /// the quota its creator stated (`MAX_PENDING_LIVELINESS_GETS`) or its capacity. Nothing
+    /// the quota its creator stated (`MAX_PENDING_QUERIES`) or its capacity. Nothing
     /// was registered and the Interest was not emitted.
     Refused(RegisterError),
 }

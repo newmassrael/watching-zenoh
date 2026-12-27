@@ -913,7 +913,7 @@ enum Cells {
 pub struct ExecutorState {
     cells: Cells,
     /// How passes, spawns and sweeps walk `cells`: any count of them, or one at most.
-    walks: &'static Walks,
+    walks: HeldWalks,
     /// The bytes every cell of `cells` has; `None` for cells that have none (a grown table's,
     /// or a reserved one's whose bytes would lie past the address space), which take no task.
     cell_bytes: Option<usize>,
@@ -1025,9 +1025,10 @@ fn fit_cell(cell: &TaskCell, need: usize, align: usize) -> Result<*mut u8, Spawn
 }
 
 /// How an executor's passes, spawns and sweeps walk its cells: over any count of them
-/// (`MANY_CELLS`), over one at most (`ONE_CELL`), or over none (`NO_CELLS`). Each is named only
-/// by the making of a table it walks, so a build that makes no table of many links none of the
-/// walks over many, and one whose runtimes hold no cell links no walk over a cell.
+/// (`MANY_CELLS`), or over one at most (`ONE_CELL`). Each is named only by the making of a table it
+/// walks, so a build that makes no table of many links none of the walks over many, and one whose
+/// runtimes hold no cell, whose table has no walks (`ExecutorState::taskless_in`), links no walk
+/// over a cell.
 struct Walks {
     /// Take a free cell for a task ([`ExecutorState::claim_bytes`]).
     claim: fn(&ExecutorState, u32, usize, usize) -> CellClaim,
@@ -1052,17 +1053,30 @@ static ONE_CELL: Walks = Walks {
     drop_live: ExecutorState::drop_one,
 };
 
-/// The walks of a table of no cell: a spawn is refused, counted, and a pass and a sweep have no
-/// cell to look at, so nothing that polls, settles or drops a task is linked through them.
+/// The walks an executor holds: none for a table of no cell, where a build makes one.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-static NO_CELLS: Walks = Walks {
-    claim: ExecutorState::claim_none,
-    run: ExecutorState::run_none,
-    drop_live: ExecutorState::drop_none,
-};
+type HeldWalks = Option<&'static Walks>;
+#[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
+type HeldWalks = &'static Walks;
 
 impl ExecutorState {
+    /// The walks of the table's cells: none, over a table of no cell, for a spawn that is refused
+    /// and a pass and a sweep that have no cell to look at.
+    #[inline(always)]
+    fn walks(&self) -> Option<&'static Walks> {
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        return self.walks;
+        #[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
+        return Some(self.walks);
+    }
+
     fn over(cells: Cells, cell_bytes: Option<usize>, walks: &'static Walks) -> Self {
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        let walks = Some(walks);
+        Self::walked_by(cells, cell_bytes, walks)
+    }
+
+    fn walked_by(cells: Cells, cell_bytes: Option<usize>, walks: HeldWalks) -> Self {
         Self {
             cells,
             walks,
@@ -1153,7 +1167,7 @@ impl ExecutorState {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     pub(crate) fn taskless_in(store: Shared<TaskStore>) -> Self {
         let cell_bytes = store.cell_bytes;
-        Self::over(Cells::Store(store), cell_bytes, &NO_CELLS)
+        Self::walked_by(Cells::Store(store), cell_bytes, None)
     }
 
     /// A number for a new local set, which its tasks are marked with: never 0, which marks a task
@@ -1289,7 +1303,10 @@ impl ExecutorState {
 
     /// Take a free cell for a task of `need` bytes at `align`, or refuse, counted.
     fn claim_bytes(&self, set: u32, need: usize, align: usize) -> CellClaim {
-        (self.walks.claim)(self, set, need, align)
+        let Some(walks) = self.walks() else {
+            return self.refuse_unplaced(need, align);
+        };
+        (walks.claim)(self, set, need, align)
     }
 
     /// Take `cell` for a spawn on local set `set` when it is free, inside the section `cs`:
@@ -1315,31 +1332,27 @@ impl ExecutorState {
     /// made: the cell when it is free and the task fits it; refused, counted, otherwise.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn claim_one(&self, set: u32, need: usize, align: usize) -> CellClaim {
-        let fits = self.cell_bytes.is_some_and(|cap| need <= cap) && align <= CELL_ALIGN;
         let found = match self.fixed_cells().first() {
-            Some(cell) if fits => crate::cs::with(|cs| Self::take_free(cell, set, cs)),
+            Some(cell) if self.fits(need, align) => {
+                crate::cs::with(|cs| Self::take_free(cell, set, cs))
+            }
             _ => None,
         };
         if let Some(taken) = found {
             return Ok(taken);
         }
-        self.refuse_unplaced(fits)
+        self.refuse_unplaced(need, align)
     }
 
-    /// [`Self::claim_bytes`] over a table of no cell: refused, counted, with the answer a table of
-    /// one cell gives where it holds none, so the two forms of a table with no cell tell a spawn
-    /// apart alike.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    fn claim_none(&self, _set: u32, need: usize, align: usize) -> CellClaim {
-        let fits = self.cell_bytes.is_some_and(|cap| need <= cap) && align <= CELL_ALIGN;
-        self.refuse_unplaced(fits)
+    /// Whether a cell the table was made with has the bytes of a task: every one of them or none.
+    fn fits(&self, need: usize, align: usize) -> bool {
+        self.cell_bytes.is_some_and(|cap| need <= cap) && align <= CELL_ALIGN
     }
 
-    /// The refusal, counted, of a task a table of one cell at most found no free cell for: the
-    /// want of a cell when the task `fits` the table's cells, too large otherwise.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    fn refuse_unplaced(&self, fits: bool) -> CellClaim {
-        let why = if fits {
+    /// The refusal, counted, of a task a table of one cell at most, or of none, found no free cell
+    /// for: the want of a cell when the task fits the table's cells, too large otherwise.
+    fn refuse_unplaced(&self, need: usize, align: usize) -> CellClaim {
+        let why = if self.fits(need, align) {
             SpawnRefusal::NoTaskCell
         } else {
             SpawnRefusal::TooLarge
@@ -1352,8 +1365,7 @@ impl ExecutorState {
     /// took memory for.
     fn claim_among(&self, set: u32, need: usize, align: usize) -> CellClaim {
         let fixed = self.fixed_cells();
-        // Every cell the table was made with has its bytes, so a task fits all of them or none.
-        let fits = self.cell_bytes.is_some_and(|cap| need <= cap) && align <= CELL_ALIGN;
+        let fits = self.fits(need, align);
         // The search is one section: it takes the first free cell it finds, which no other context
         // may take between its look and its claim.
         let found = if fits {
@@ -1504,12 +1516,10 @@ impl ExecutorState {
     /// polled before it, so a task the pass polls costs it no section of its own. The cell polled
     /// last is settled by the pass's closing section, so the table is settled when this returns.
     pub fn run_until_idle(&self) {
-        (self.walks.run)(self)
+        if let Some(walks) = self.walks() {
+            (walks.run)(self)
+        }
     }
-
-    /// [`Self::run_until_idle`] over a table of no cell: nothing to poll or sweep.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    fn run_none(&self) {}
 
     /// [`Self::run_until_idle`] over a table of one cell at most: the look at the cell and its
     /// settling, each in a section of its own, as a pass over many takes for each cell.
@@ -1668,7 +1678,9 @@ impl ExecutorState {
     /// any set, and on none, for `None`); a handle that still waits for one reads
     /// `JoinCancelled`. A task being polled is not one of them.
     fn drop_live(&self, set: Option<u32>) {
-        (self.walks.drop_live)(self, set)
+        if let Some(walks) = self.walks() {
+            (walks.drop_live)(self, set)
+        }
     }
 
     /// [`Self::drop_live`] over the cells of a table of any count of them.
@@ -1685,10 +1697,6 @@ impl ExecutorState {
             Self::drop_cell(cell, set);
         }
     }
-
-    /// [`Self::drop_live`] over a table of no cell: no task to drop.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    fn drop_none(&self, _set: Option<u32>) {}
 
     /// Drop, where it lies, the task `cell` holds when it has not ended and was spawned on local
     /// set `set` (on any set, and on none, for `None`).
