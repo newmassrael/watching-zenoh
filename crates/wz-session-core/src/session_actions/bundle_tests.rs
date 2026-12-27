@@ -14366,7 +14366,9 @@ mod unicast_transport {
     /// (what `LentRecords::asked_read` answers), by one that goes on inside a `Frame` it read to its
     /// end (`unit_walk::walk_units`, which would tell of an empty frame), and by a Query left off a
     /// datagram that is not kept (`LentRecords::asked_read`). A reply and the end of a request's
-    /// replies are left as a Query is, by a build that hands them so.
+    /// replies are left as a Query is, by a build that hands them so. What is left outlives its place
+    /// (`AskPlace::leave_lying`) and is handed once by the next one (`AskPlace::left_in`): turned red
+    /// by a place that lets go of it, or by one made that holds nothing.
     #[cfg(all(
         wz_asked_requests,
         feature = "rx-in-place",
@@ -14478,10 +14480,11 @@ mod unicast_transport {
                 })
                 .expect("built");
             let mut room = AskRoom::new();
+            let room = core::ptr::NonNull::from(&mut room);
             let mut host = Later {
                 // SAFETY: `datagram` outlives the host and is written by nothing, as `room` is by
                 // nothing but the place, and `hand_asked` hands what is left.
-                place: Some(unsafe { AskPlace::after_take(core::ptr::NonNull::from(&mut room)) }),
+                place: Some(unsafe { AskPlace::after_take(room) }),
                 handed: Vec::new(),
                 events: 0,
                 lent: false,
@@ -14507,7 +14510,17 @@ mod unicast_transport {
                 );
                 host.lent = false;
                 made += 1;
-                host.hand_asked();
+                // Where a record was left, the place it was left through is gone before one made of
+                // the room hands it, as the turn of a link's row has it handed.
+                if let Some(place) = host.place.take_if(|place| place.holds()) {
+                    place.leave_lying();
+                    // SAFETY: the record lies in `room` still, and no place is over it.
+                    host.place = Some(unsafe { AskPlace::left_in(room) });
+                    host.hand_asked();
+                    drop(host.place.take());
+                    // SAFETY: as the first, which nothing is left of.
+                    host.place = Some(unsafe { AskPlace::after_take(room) });
+                }
                 if !resumes || ended {
                     break;
                 }

@@ -4316,8 +4316,6 @@ struct StepFront {
         any(feature = "listen", feature = "group")
     ))]
     room: usize,
-    /// The units the row had taken.
-    before: usize,
     /// The Requests kept while the link owed go to the program before any its input holds.
     #[cfg(wz_owes_answers)]
     hands_kept: bool,
@@ -4342,13 +4340,12 @@ enum StepLeft {
 }
 
 /// Where a walk of a link's row ended at a record for the program (`Session::walk_read`): what the
-/// walk that goes on past it goes on by, and the place the record is handed from.
+/// walk that goes on past it goes on by. The record lies in the row's room (`DirectFace::body`). Kept
+/// to what the row does not say itself: a turn has it in its frame, a record left or none.
 #[cfg(feature = "queryable")]
 struct WalkStop {
     at: StoppedAt,
     rest: TakeRest,
-    /// Gone once the record is handed: the walk that goes on makes its own over the same room.
-    asked: Option<AskPlace>,
 }
 
 /// How the walk of a step ended (`Session::walk_read`).
@@ -15119,14 +15116,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut stop = None;
             loop {
                 let looks = self.row_step(face, slot, walk, pass, &mut stop);
-                let Some(stop) = &mut stop else {
+                let Some(stop) = &stop else {
                     break looks;
                 };
                 cold_path();
-                match &mut stop.left {
+                match stop.left {
                     #[cfg(wz_owes_answers)]
                     StepLeft::Kept => self.hand_kept_of(face, slot),
-                    StepLeft::Record(left) => self.hand_left(face, slot, pass, left),
+                    StepLeft::Record(_) => self.hand_left(face, slot, pass),
                 }
             }
         };
@@ -16384,9 +16381,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // asked while the walk's receive holds the unit the record lies in (`TakeEnd::Record`), before
         // the link is told the unit is over, and the row's read slot, held for the walk, keeps the
         // link and its buffer from every other reader and from their end, and the row's room from
-        // every other walk. Where the walk ends at the record, `stop` holds the unit and this place
-        // until it is handed, and the place of the walk that goes on is made once that one is gone
-        // (`Self::hand_left`).
+        // every other walk. Where the walk ends at the record, `stop` holds the unit until it is
+        // handed from a place of its own (`Self::hand_left`), gone before the next walk makes this.
         #[cfg(feature = "queryable")]
         let mut asked = unsafe { AskPlace::after_take(face.body.ask_room()) };
         let mut walk = read.walk_beside(
@@ -16415,10 +16411,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(StepStop {
                 left: StepLeft::Record(left),
                 ..
-            }) = stop.take()
+            }) = stop
             {
-                walk.go_on(left.at, |rx| rx.rest = left.rest);
+                walk.go_on(left.at, |rx| rx.rest = core::mem::take(&mut left.rest));
             }
+            *stop = None;
         }
         #[cfg(not(feature = "router"))]
         let walked = walk.step(input, pass.now_ms);
@@ -16439,21 +16436,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             cold_path();
             let rest = core::mem::take(&mut rx.rest);
             drop(walk);
+            debug_assert!(asked.holds(), "a walk ends at a record it left");
+            asked.leave_lying();
             *stop = Some(StepStop {
                 front,
-                left: StepLeft::Record(WalkStop {
-                    at,
-                    rest,
-                    asked: Some(asked),
-                }),
+                left: StepLeft::Record(WalkStop { at, rest }),
             });
             return StepWalked::Stopped;
         }
         walked.map_or(StepWalked::Unwalked, StepWalked::Walked)
     }
 
-    /// Hand the record `left` was left at (`Self::walk_read`), by a hand of its own over none of the
-    /// walk's frame.
+    /// Hand the record a walk of `face`'s link ended at (`Self::walk_read`), which lies in the row's
+    /// room, by a hand of its own over none of the walk's frame.
     #[cfg(feature = "queryable")]
     #[inline(never)]
     fn hand_left(
@@ -16461,17 +16456,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face: &DirectFace<L, C, Abi>,
         read: &mut RowRead<L, C, Abi>,
         pass: &QuietPass<'_>,
-        left: &mut WalkStop,
     ) {
         #[cfg(not(feature = "query"))]
         let _ = pass;
-        let mut asked = left.asked.take();
+        // SAFETY: the walk that ended at the record left it in the room and let go of its place, no
+        // walk was made since, and `read`, held, keeps the room from every other and the link's unit,
+        // which the record borrows, where it lies: the walk that goes on lets go of it.
+        let mut asked = unsafe { AskPlace::left_in(face.body.ask_room()) };
         let hand = self.hand_of(
             face,
             read.beside_mut(),
             #[cfg(feature = "query")]
             pass.now_us,
-            asked.as_mut(),
+            Some(&mut asked),
         );
         if let Some(mut hand) = hand {
             hand.hand_asked();
@@ -16612,6 +16609,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // stands in the due after it.
         let undue = matches!(front.input, ThroughInput::Walk(ReadInput::Resume));
         let read = slot;
+        // A walk that ended at a record counted none of its units yet: the row says what it had taken
+        // before the first of the step's.
+        let before = read.taken();
         // A link the engine's router holds is read through the router's read of its face.
         #[cfg(feature = "router")]
         let router = self
@@ -16646,7 +16646,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the face owes after its input, and whether its link's session was asked to end, read
         // once: what is told or asked past this stands in the word for the read's next step.
         let debts = face.words.owes.word();
-        let taken = read.taken().wrapping_sub(front.before);
+        let taken = read.taken().wrapping_sub(before);
         // What the step came to: the link's flow is read only where it took nothing.
         took.and(Took::of_step(taken, || carries_datagrams(read)));
         #[cfg(test)]
@@ -16868,7 +16868,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 any(feature = "listen", feature = "group")
             ))]
             room,
-            before: slot.taken(),
             #[cfg(wz_owes_answers)]
             hands_kept: served.hands_kept,
         })

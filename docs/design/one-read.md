@@ -749,7 +749,9 @@ with no unit taken (`run_rx`), where it had a body beside it (`serve_rx`, `throu
 
 **5i3** makes the hand and the walk in the frame that walks, in every build. 5i made them in the caller's,
 so that a record for the program is handed over none of the walk. Now a walk that ends at such a record
-alone leaves a note (`WalkStop`), and the record is handed by a hand made from it (`Session::hand_left`).
+alone leaves a note (`WalkStop`), and the record is handed by a hand of its own (`Session::hand_left`).
+The note says what the row does not: the unit held and what the walk had counted. The record lies in the
+row's room, and the place it is handed from is made of that room again (`AskPlace::left_in`).
 Whether the session stands is asked before a walk's units and past a record: a take that read the unit
 the session left establishment by says so itself (`TakeEnd::Last`). Measured, the hand's cost moved with
 it and did not go: the walk hands it on by reference, so each of its fields is written wherever it is
