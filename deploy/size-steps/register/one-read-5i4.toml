@@ -1,0 +1,14 @@
+title = "one read, step 5i4: a link's row is stepped and walked by one body"
+design = "docs/design/one-read.md"
+section = "6.1"
+status = "branch"
+branch = "rxs-run-end-1227"
+change = "I93e5262edf18007c012f54619e094b53f02d0b61"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# A step of the replacement one-read, judged where that is complete (note 6.1).
+# Asked by the frame of the pump under the chain that answers a query, and by the lines of a declaration received.
+deletes = ["the call from row_step to walk_read", "row_step inside a one-thread pump", "the Requests kept handed inside the step"]
+adds = ["StepFront", "StepStop", "Session::step_front"]
+after = ["one-read-5i3"]
