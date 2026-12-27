@@ -189,7 +189,7 @@ the body `_z_query` writes one face with (section 2), and the next step (`GI-5`)
 that table. Whether the target moves is decided on it.
 
 The rest above zenoh-pico's 2,743 is the work wz does that it does not: a column per face (a lost
-face's leg ends at once where `get-legs-by-face` is built), the groups' places, the key's form per
+face's leg ends at once), the groups' places, the key's form per
 link (`names_on_wire`), the ledger's deadline.
 
 ### 5.1 Where a leg not taken is settled, weighed against the lock form

@@ -1519,7 +1519,9 @@ mod stalled_link {
     use wz_session_core::policy::{SessionPolicy, WriteFilterScope};
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::qos::CongestionControl;
-    use wz_session_core::session_init_params::{HeldDrop, TxQueueConf, WAIT_BEFORE_CLOSE_US};
+    use wz_session_core::session_init_params::{
+        HeldDrop, KeepAliveConf, TxQueueConf, WAIT_BEFORE_CLOSE_US,
+    };
 
     use super::super::sim::{each_seed, IpEngine, Sim, StandIn, SESSION_HOST, STAND_IN_AT};
     use super::super::{client_config, config_zid, CatchAll, Command, ROUTER_ZID};
@@ -4045,18 +4047,25 @@ mod stalled_link {
     /// Under either profile a droppable publish whose chain finds its link full and no room
     /// within its wait is dropped once that wait is spent, and not before: its `wait_before_drop`
     /// extended for the fragments that left, as upstream extends it for each (zenoh's queue up to
-    /// its `max_wait_before_drop_fragments`, pico's not at all), and within a look of its
-    /// deadline. Its caller is told of the drop by pico's queue and not by zenoh's, the session
-    /// stays open, and the peer rejoins nothing of the cut chain. Turned red by a drop at the first
-    /// want of room (a publish that took none of its wait), by a wait that ignores the fragments
-    /// that left (`SendWait::deadline`), or by one past the message's own bound.
+    /// its `max_wait_before_drop_fragments`, pico's not at all) and never past what the lease
+    /// leaves, and within a look of its deadline. Its caller is told of the drop by pico's queue and
+    /// not by zenoh's, the session stays open, and the peer rejoins nothing of the cut chain.
+    /// Turned red by a drop at the first want of room (a publish that took none of its wait), by a
+    /// wait that ignores the fragments that left (`SendWait::deadline`), or by one past the
+    /// message's own bound.
     #[test]
     fn a_droppable_chain_with_no_room_is_dropped_at_its_own_deadline() {
         each_seed(|seed| {
             for (profile, tx_queue) in [("zenoh", zenohs()), ("pico", picos())] {
-                let floor = wz_session_core::tx_deadline::PushDeadline::drop_wait_us(&tx_queue, 1);
-                let ceiling = tx_queue.wait_before_drop_us
-                    + tx_queue.max_wait_before_drop_fragments_us
+                let left_us = KeepAliveConf::default().lease_left_us(
+                    wz_session_core::caps::PICO_LEASE_MS as u64,
+                    wz_session_core::policy::SessionPolicy::defaults().keep_alive_pace(),
+                );
+                let floor = wz_session_core::tx_deadline::PushDeadline::drop_wait_us(&tx_queue, 1)
+                    .min(left_us);
+                let ceiling = (tx_queue.wait_before_drop_us
+                    + tx_queue.max_wait_before_drop_fragments_us)
+                    .min(left_us)
                     + crate::engine::ROOM_LOOK_MS * 1_000;
                 let dropped = droppable_chain_on_a_link(seed, tx_queue, ChainRoom::Never);
                 assert!(

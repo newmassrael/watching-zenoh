@@ -147,7 +147,7 @@ use wz_session_core::driver_loop::LentDeclare;
 use wz_session_core::driver_loop::RepeatSink;
 use wz_session_core::driver_loop::{InPlaceRecord, RecordKind};
 use wz_session_core::face_read::ThroughInput;
-#[cfg(any(feature = "listen", feature = "group"))]
+#[cfg(wz_row_marks)]
 use wz_session_core::face_read::{FaceMarks, RowKind};
 use wz_session_core::face_read::{
     FaceRead, FaceRx, ReadInput, TakeEnd, WalkBeside, Walked, WALKS_OF_A_BUFFER,
@@ -2575,6 +2575,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// The Declare of a key, under the hold its record took: the peer's alias bound or unbound
     /// (`ControlParts::dispatch_key_declare`). No plane and no watch reads one, and the rows refuse
     /// none that is told, so nothing `Self::declare` reads for them is read.
+    #[cfg(feature = "declare")]
     #[inline(never)]
     fn declare_key(&self, core: &mut EngineState<L, C, Abi>, declare: LentDeclare<'_, '_, '_>) {
         self.begin_declare();
@@ -5989,10 +5990,7 @@ fn let_group_go<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     feature = "router",
     wz_plans,
     wz_request_places,
-    all(
-        any(wz_send_waits, wz_in_place),
-        all(wz_send_lock, any(wz_send_legs, feature = "queryable"))
-    ),
+    wz_lends_actions,
     all(wz_owes_answers, wz_send_legs, wz_send_lock),
     all(not(wz_told_at_once), any(feature = "gossip", test))
 ))]
@@ -6017,18 +6015,7 @@ pub(super) trait DirectRow<L: CoopLinks + 'static, C: ClockSource + 'static, Abi
     #[cfg(feature = "group")]
     fn group_place<'h>(&'h self, key: PlaceKey<'h>) -> Option<GroupRowHold<'h, L, C, Abi>>;
 
-    #[cfg(any(
-        feature = "session-close-ingress",
-        feature = "transport-stats",
-        all(
-            any(wz_send_waits, wz_in_place),
-            any(
-                feature = "router",
-                all(wz_send_lock, any(wz_send_legs, feature = "queryable")),
-                wz_plans
-            )
-        )
-    ))]
+    #[cfg(wz_lends_actions)]
     fn lend_actions<U>(&self, f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U) -> Option<U>;
 
     #[cfg(feature = "router")]
@@ -6086,10 +6073,7 @@ pub(super) trait DirectRow<L: CoopLinks + 'static, C: ClockSource + 'static, Abi
     feature = "router",
     wz_plans,
     wz_request_places,
-    all(
-        any(wz_send_waits, wz_in_place),
-        all(wz_send_lock, any(wz_send_legs, feature = "queryable"))
-    ),
+    wz_lends_actions,
     all(wz_owes_answers, wz_send_legs, wz_send_lock),
     all(not(wz_told_at_once), any(feature = "gossip", test))
 ))]
@@ -6162,18 +6146,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     // A router's messages to a face, and a put's legs written after the take that decided them where
     // the faces share the session's send lock (`Session::legs_after_take`), reach the face's link
     // with its place waited for, as is what a plan's decision left a face owed.
-    #[cfg(any(
-        feature = "session-close-ingress",
-        feature = "transport-stats",
-        all(
-            any(wz_send_waits, wz_in_place),
-            any(
-                feature = "router",
-                all(wz_send_lock, any(wz_send_legs, feature = "queryable")),
-                wz_plans
-            )
-        )
-    ))]
+    #[cfg(wz_lends_actions)]
     fn lend_actions<U>(&self, f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U) -> Option<U> {
         let site = &self.site;
         site.lend(|parts| {
@@ -6362,7 +6335,11 @@ trait DirectRowOwn<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     #[cfg(wz_face_joins)]
     unsafe fn release_kernel(&self);
 
-    #[cfg(any(wz_face_joins, all(feature = "gossip", not(wz_told_at_once))))]
+    #[cfg(any(
+        wz_face_joins,
+        feature = "link-admission",
+        all(feature = "gossip", not(wz_told_at_once))
+    ))]
     unsafe fn placed_actions(&self) -> &LinkActions<C, SinkOf<L>>;
 
     #[cfg(feature = "group")]
@@ -6720,7 +6697,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     ///
     /// # Safety
     /// The row holds a placed link (`PlacedActions`), which stays placed while the borrow lives.
-    #[cfg(any(wz_face_joins, all(feature = "gossip", not(wz_told_at_once))))]
+    #[cfg(any(
+        wz_face_joins,
+        feature = "link-admission",
+        all(feature = "gossip", not(wz_told_at_once))
+    ))]
     unsafe fn placed_actions(&self) -> &LinkActions<C, SinkOf<L>> {
         // SAFETY: the caller's contract: the room holds the actions its placing wrote.
         unsafe { RowSession::<L, C, Abi>::actions(self.session.place()) }
@@ -8435,7 +8416,7 @@ impl Drop for WakeWait<'_> {
 #[repr(C)]
 pub(super) struct ReadHalf {
     due: RowTimers<ReadWord>,
-    #[cfg(any(feature = "listen", feature = "group"))]
+    #[cfg(wz_row_marks)]
     marks: FaceMarks<ReadWord>,
 }
 
@@ -9287,6 +9268,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wz_session_core::transport_refusal::HandshakeLoss::Unanswered,
             |records| records.actions.handshake_loss(),
         );
+        // Let go of now and not with the link's parts, which another holder of the row's place may
+        // drop later: a link of the peer's that waited for this one is answered by its end.
+        #[cfg(feature = "link-admission")]
+        let dialled = records_of(self.slot).is_some_and(|records| {
+            records.actions.release_link_admission();
+            !records.actions.link_accepted()
+        });
         // The face goes with the link, so whoever dialled it for a node reads who answered here.
         #[cfg(all(feature = "session-close-ingress", feature = "router"))]
         if records_of(self.slot).is_some_and(|records| records.actions.reached_another_node()) {
@@ -9304,6 +9292,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_place_waits)]
             self.placing.as_mut(),
         );
+        #[cfg(feature = "link-admission")]
+        if dialled {
+            self.engine.answer_links_that_wait(state);
+        }
         why
     }
 
@@ -9318,6 +9310,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.is_group() {
             state.engine.link_came_up = true;
             return;
+        }
+        #[cfg(feature = "link-admission")]
+        if records_of(self.slot).is_some_and(|records| !records.actions.link_accepted()) {
+            self.engine.answer_links_that_wait(state);
         }
         // A link to a peer another face is up to joins that face, or is closed, and is no face of
         // its own either way.
@@ -13789,6 +13785,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_joins_apart)]
             joined_to: None,
         };
+        #[cfg(wz_row_marks)]
         if face.words.read.marks.kind() != RowKind::Face {
             return Some(places);
         }
@@ -16026,7 +16023,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Have `face`'s pump stepped no later than `at_us`, an earlier due its entry holds kept:
     /// what a sender on another thread that made the pump due arms, beside the holder of the read
     /// slot, which arms the due a step leaves (`Self::arm_pump`).
-    #[cfg(any(not(wz_told_at_once), wz_face_joins, feature = "session-close-ingress"))]
+    #[cfg(any(
+        not(wz_told_at_once),
+        wz_face_joins,
+        feature = "session-close-ingress",
+        feature = "link-admission"
+    ))]
     #[inline(always)]
     fn arm_pump_earlier(&self, face: &DirectFace<L, C, Abi>, at_us: u64) {
         face.words.read.due.pump.lower(at_us);
@@ -19645,8 +19647,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// A link the session dialled came up or ended in its handshake: have each link taken off a
+    /// port that waited for one ([`wz_session_core::link_admission::LinkAdmission::waits`]) ask the
+    /// session again, in the turn of its own face. The one place such a wait ends but by the
+    /// waiting link's own end.
+    // Out of line: no look but the last of a dial's handshake runs it.
+    #[cfg(feature = "link-admission")]
+    #[cold]
+    #[inline(never)]
+    fn answer_links_that_wait(&self, core: &EngineState<L, C, Abi>) {
+        for (at, place) in core.faces.placed() {
+            if matches!(place.life.phase(), LinkPhase::Up)
+                || wz_runtime_coop::faces::LinkWire::wire(&place.link).is_none()
+            {
+                continue;
+            }
+            let Some(face) = self.direct.get(at) else {
+                continue;
+            };
+            // A group's row holds no link of a peer's.
+            #[cfg(feature = "group")]
+            if face.words.read.marks.kind() == RowKind::Group {
+                continue;
+            }
+            // SAFETY: the session's record of the face holds its link's wire, which the record
+            // lets go of under the session's lock, held here, before the row's link is dropped
+            // (`DirectFace::drop_recorded_link`).
+            if unsafe { face.placed_actions() }.ask_admission_again() {
+                self.wake_face(face);
+            }
+        }
+    }
+
     /// Mark `face` due and wake the reader, so the face's turn is made.
-    #[cfg(any(wz_plans, wz_request_places, feature = "session-close-ingress"))]
+    #[cfg(any(
+        wz_plans,
+        wz_request_places,
+        feature = "session-close-ingress",
+        feature = "link-admission"
+    ))]
     fn wake_face(&self, face: &DirectFace<L, C, Abi>) {
         self.arm_pump_earlier(face, 0);
         // On one thread no reader waits beside this call.

@@ -227,9 +227,8 @@ const fn row_form(tells_end: bool) -> u8 {
 /// end, a column of the form only the ABI knows.
 ///
 /// The row is judged whole, against the reading with this build's legs and key put back, in whole
-/// units of the row's alignment: a column narrower than the reading's (the count of Finals a build
-/// without `get-legs-by-face` keeps, four bytes where the reading's legs took eight) leaves the
-/// padding beside it in the row, which is the row's bytes in either form and no growth of it.
+/// units of the row's alignment: a column narrower than the reading's leaves the padding beside it in
+/// the row, which is the row's bytes in either form and no growth of it.
 pub const fn get_row_fits<Abi: EngineCallbacks>(tells_end: bool, before: &[GetRowReading]) -> bool {
     let row = size_of::<CoopGet<Abi>>();
     let configured = size_of::<<super::CoopRows<Abi> as RowCallbacks>::GetLegs>()

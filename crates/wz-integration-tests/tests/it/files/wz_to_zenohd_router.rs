@@ -210,8 +210,8 @@ fn wz_publish_routes_through_zenohd_to_pico_zsub() {
     });
     let endpoint = format!("tcp/127.0.0.1:{port}");
 
-    // ── pico z_sub: a client of zenohd, subscribed and ready (retried past any
-    //    transient one-shot open failure). Its declared subscription is the
+    // ── pico z_sub: a client of zenohd, subscribed and ready.
+    //    Its declared subscription is the
     //    route zenohd uses to forward wz's Put.
     let (mut z_sub_child, mut z_sub_stdout_reader) =
         spawn_subscribed_zsub(&z_sub, sub_key, &endpoint, "zenohd", || {
@@ -335,8 +335,8 @@ fn wz_routed_subscribe_from_zenohd() {
         Duration::from_secs(10),
     );
 
-    // ── pico z_pub: publishes on demo/zenohd through zenohd (retried past any
-    //    transient one-shot open). Spawned only after wz's subscription
+    // ── pico z_pub: publishes on demo/zenohd through zenohd.
+    //    Spawned only after wz's subscription
     //    propagated, so zenohd already has the route.
     let z_pub_child = declared.is_ok().then(|| {
         spawn_publishing_zpub(
@@ -992,7 +992,7 @@ fn wz_client_reaches_established_against_zenohd_over_ws() {
 /// ACROSS the two link types. zenoh-pico has no native WS (emscripten-only), so
 /// this pins wz's WS data plane against the REFERENCE zenoh `ws/` link — wz
 /// publishes over WS, the reference router decodes it off its `ws/` listener and
-/// forwards to the pico TCP subscriber. The same Put-burst + retried-zsub shape
+/// forwards to the pico TCP subscriber. The same Put-burst and zsub shape
 /// as [`wz_publish_routes_through_zenohd_to_pico_zsub`], one transport over.
 // wz-proves: transport-link-ws wz->zenohd
 // wz-proves: codec-frame wz->zenohd
@@ -1018,8 +1018,8 @@ fn wz_publish_routes_through_zenohd_to_pico_zsub_over_ws() {
     });
     drop(tcp_res);
 
-    // ── pico z_sub: a TCP client of zenohd, subscribed and ready (retried past
-    //    any transient one-shot open). Its declared subscription is the route
+    // ── pico z_sub: a TCP client of zenohd, subscribed and ready.
+    //    Its declared subscription is the route
     //    zenohd uses to forward wz's WS Put.
     let (mut z_sub_child, mut z_sub_stdout_reader) =
         spawn_subscribed_zsub(&z_sub, sub_key, &endpoint, "zenohd", || {
@@ -1196,8 +1196,8 @@ fn wz_client_reaches_established_against_zenohd_over_unixsock() {
 /// zenoh-pico has no `unixsock-stream` link, so this pins wz's unixsock data
 /// plane against the REFERENCE zenoh `unixsock-stream/` link — wz publishes over
 /// the Unix socket, the reference router decodes it off its `unixsock-stream/`
-/// listener and forwards to the pico TCP subscriber. The same Put-burst +
-/// retried-zsub shape as [`wz_publish_routes_through_zenohd_to_pico_zsub`], one
+/// listener and forwards to the pico TCP subscriber. The same Put-burst and
+/// zsub shape as [`wz_publish_routes_through_zenohd_to_pico_zsub`], one
 /// transport over.
 // wz-proves: transport-link-unixsock wz->zenohd
 // wz-proves: codec-frame wz->zenohd
@@ -1223,8 +1223,8 @@ fn wz_publish_routes_through_zenohd_to_pico_zsub_over_unixsock() {
     });
     drop(tcp_res);
 
-    // ── pico z_sub: a TCP client of zenohd, subscribed and ready (retried past
-    //    any transient one-shot open). Its declared subscription is the route
+    // ── pico z_sub: a TCP client of zenohd, subscribed and ready.
+    //    Its declared subscription is the route
     //    zenohd uses to forward wz's unixsock Put.
     let (mut z_sub_child, mut z_sub_stdout_reader) =
         spawn_subscribed_zsub(&z_sub, sub_key, &endpoint, "zenohd", || {
@@ -1793,8 +1793,8 @@ fn wz_client_reaches_established_against_zenohd_over_tls() {
 /// subscribes over `tcp/`, and zenohd routes wz's Put ACROSS the two link types.
 /// This pins wz's TLS data plane against the REFERENCE zenoh `tls/` link — wz
 /// publishes over the encrypted stream, the reference router decodes it off its
-/// `tls/` listener and forwards to the pico TCP subscriber. The same Put-burst +
-/// retried-zsub shape as [`wz_publish_routes_through_zenohd_to_pico_zsub`], one
+/// `tls/` listener and forwards to the pico TCP subscriber. The same Put-burst and
+/// zsub shape as [`wz_publish_routes_through_zenohd_to_pico_zsub`], one
 /// transport over.
 // wz-proves: transport-link-tls wz->zenohd
 // wz-proves: codec-frame wz->zenohd
@@ -1825,8 +1825,8 @@ fn wz_publish_routes_through_zenohd_to_pico_zsub_over_tls() {
     });
     drop(tcp_res);
 
-    // ── pico z_sub: a TCP client of zenohd, subscribed and ready (retried past
-    //    any transient one-shot open). Its declared subscription is the route
+    // ── pico z_sub: a TCP client of zenohd, subscribed and ready.
+    //    Its declared subscription is the route
     //    zenohd uses to forward wz's TLS Put.
     let (mut z_sub_child, mut z_sub_stdout_reader) =
         spawn_subscribed_zsub(&z_sub, sub_key, &endpoint, "zenohd", || {
@@ -2034,8 +2034,8 @@ fn wz_client_reaches_established_against_zenohd_over_quic() {
 /// pico subscribes over `tcp/`, and zenohd routes wz's Put ACROSS the two link
 /// types. This pins wz's QUIC data plane against the REFERENCE zenoh `quic/` link —
 /// wz publishes over the QUIC stream, the reference router decodes it off its
-/// `quic/` listener and forwards to the pico TCP subscriber. The same Put-burst +
-/// retried-zsub shape as [`wz_publish_routes_through_zenohd_to_pico_zsub_over_tls`],
+/// `quic/` listener and forwards to the pico TCP subscriber. The same Put-burst and
+/// zsub shape as [`wz_publish_routes_through_zenohd_to_pico_zsub_over_tls`],
 /// one transport over.
 // wz-proves: transport-link-quic wz->zenohd
 // wz-proves: codec-frame wz->zenohd
@@ -2066,8 +2066,8 @@ fn wz_publish_routes_through_zenohd_to_pico_zsub_over_quic() {
     });
     drop(tcp_res);
 
-    // ── pico z_sub: a TCP client of zenohd, subscribed and ready (retried past
-    //    any transient one-shot open). Its declared subscription is the route
+    // ── pico z_sub: a TCP client of zenohd, subscribed and ready.
+    //    Its declared subscription is the route
     //    zenohd uses to forward wz's QUIC Put.
     let (mut z_sub_child, mut z_sub_stdout_reader) =
         spawn_subscribed_zsub(&z_sub, sub_key, &endpoint, "zenohd", || {
@@ -2245,8 +2245,8 @@ fn wz_client_reaches_established_against_zenohd_over_udp() {
 /// subscribes over `tcp/`, and zenohd routes wz's Put ACROSS the two link types.
 /// This pins wz's UDP data plane against the REFERENCE zenoh `udp/` link — wz
 /// publishes over datagrams, the reference router decodes them off its `udp/`
-/// listener and forwards to the pico TCP subscriber. The same Put-burst +
-/// retried-zsub shape as [`wz_publish_routes_through_zenohd_to_pico_zsub`], one
+/// listener and forwards to the pico TCP subscriber. The same Put-burst and
+/// zsub shape as [`wz_publish_routes_through_zenohd_to_pico_zsub`], one
 /// transport over.
 // wz-proves: transport-link-udp wz->zenohd
 // wz-proves: codec-frame wz->zenohd
@@ -2272,8 +2272,8 @@ fn wz_publish_routes_through_zenohd_to_pico_zsub_over_udp() {
     });
     drop(tcp_res);
 
-    // ── pico z_sub: a TCP client of zenohd, subscribed and ready (retried past
-    //    any transient one-shot open). Its declared subscription is the route
+    // ── pico z_sub: a TCP client of zenohd, subscribed and ready.
+    //    Its declared subscription is the route
     //    zenohd uses to forward wz's UDP Put.
     let (mut z_sub_child, mut z_sub_stdout_reader) =
         spawn_subscribed_zsub(&z_sub, sub_key, &endpoint, "zenohd", || {

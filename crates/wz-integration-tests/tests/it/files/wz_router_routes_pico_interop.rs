@@ -57,8 +57,8 @@ use std::time::Duration;
 
 use wz_integration_tests::common::{
     ask_once, assert_demo_binary_newer_than_sources, graceful_terminate, read_captured,
-    spawn_on_ephemeral_port, spawn_publishing_zpub, spawn_subscribed_zsub, wait_for_substring,
-    wz_ap_demo_binary_with, zenoh_pico_cli_binary,
+    spawn_answering_zqueryable, spawn_on_ephemeral_port, spawn_publishing_zpub,
+    spawn_subscribed_zsub, wait_for_substring, wz_ap_demo_binary_with, zenoh_pico_cli_binary,
 };
 
 use super::router_events::until_queryable;
@@ -372,56 +372,8 @@ const GET_FINAL: &str = ">> Received query final notification";
 /// loopback (milliseconds); pico's self-timeout is ten seconds. Five seconds
 /// separates them with a factor of two of margin on the side that matters.
 const GET_FINAL_BUDGET: Duration = Duration::from_secs(5);
-/// pico `z_queryable`'s ready marker and its per-query marker.
-const QABL_READY: &str = "Creating Queryable on";
+/// pico `z_queryable`'s per-query marker.
 const QABL_RECEIVED: &str = ">> [Queryable handler] Received Query";
-
-/// Spawn a zenoh-pico `z_queryable` as a CLIENT of `endpoint`, returning once it
-/// has opened its session and declared the queryable. Same retry-on-transient-
-/// open-failure shape as `common::spawn_subscribed_zsub`, and for the same
-/// reason: a session that fails to open is a flake, not a finding, and a fixture
-/// that cannot tell them apart reports the wrong one.
-fn spawn_declared_zqueryable(
-    z_queryable: &std::path::Path,
-    key: &str,
-    value: &str,
-    endpoint: &str,
-) -> (wz_integration_tests::common::ChildGuard, std::fs::File) {
-    const ATTEMPTS: usize = 6;
-    for attempt in 1..=ATTEMPTS {
-        let out = tempfile::tempfile().expect("tempfile for z_queryable stdout");
-        let out_writer = out.try_clone().expect("dup z_queryable stdout handle");
-        let mut out_reader = out;
-        let mut child = wz_integration_tests::common::ChildGuard::wrap(
-            "z_queryable (zenoh-pico)",
-            Command::new("stdbuf")
-                .args(["-oL", "-eL"])
-                .arg(z_queryable)
-                .args(["-k", key, "-v", value, "-e", endpoint, "-m", "client"])
-                .stderr(Stdio::from(
-                    out_writer.try_clone().expect("dup stderr handle"),
-                ))
-                .stdout(Stdio::from(out_writer))
-                .spawn()
-                .expect("spawn z_queryable via stdbuf"),
-        );
-        let deadline = std::time::Instant::now() + Duration::from_secs(8);
-        loop {
-            let cap = read_captured(&mut out_reader);
-            if cap.contains(QABL_READY) {
-                return (child, out_reader);
-            }
-            if cap.contains("Unable to open session") || std::time::Instant::now() >= deadline {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let _ = child.child_mut().kill();
-        let _ = child.child_mut().wait();
-        eprintln!("z_queryable open attempt {attempt}/{ATTEMPTS} did not declare; retrying");
-    }
-    panic!("pico z_queryable failed to declare against the wz --router after {ATTEMPTS} attempts");
-}
 
 /// Spawn a zenoh-pico `z_get` as a CLIENT of `endpoint`. Returns as soon as the
 /// process is up — unlike the queryable there is nothing to wait FOR, since the
@@ -464,8 +416,14 @@ fn wz_router_routes_a_pico_get_to_a_pico_queryable() {
     let z_queryable = zenoh_pico_cli_binary("z_queryable");
     let (mut r_guard, mut r_reader, endpoint) = spawn_wz_router();
 
-    let (mut qabl_child, mut qabl_reader) =
-        spawn_declared_zqueryable(&z_queryable, KEY_QUERY, VALUE_QUERY, &endpoint);
+    let (mut qabl_child, mut qabl_reader) = spawn_answering_zqueryable(
+        &z_queryable,
+        KEY_QUERY,
+        VALUE_QUERY,
+        &endpoint,
+        "the wz --router",
+        || tempfile::tempfile().expect("tempfile for z_queryable stdout"),
+    );
 
     // The router holds the queryable before the querier below exists. Without this the
     // query can legitimately find an empty route and be finalized at once, which is the
