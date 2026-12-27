@@ -35,14 +35,16 @@
 //! or the upper tester's channel carried says beside the line which reads or writes of it, as a
 //! tap counts them, held the message's octets ([`LogRecord::octets`]), and one of a message the
 //! case sent and no link carried says why ([`LogRecord::unsent`]). The records are handed in
-//! the order they were written, the first as the run begins and the others once it has ended,
-//! whichever way it ended.
+//! the order they were written, the first as the run begins and each of the others as the run
+//! writes it; one of a message the case sends is handed once the send has returned. The log of a
+//! run that is cancelled, or whose test system failed, ends where the run was stopped.
 //!
 //! # Threads
 //!
-//! [`run`] and [`execute`] run the test case and hand the log on the thread that called them. A
-//! [`Cancel`] is cancelled from any thread. [`Prepared`] may be sent to another thread and shared.
-//! The tap and the clock are called from the threads of the links too. Two runs may be executed at
+//! [`run`] and [`execute`] hold the thread that called them until the run ends, and hand the log on
+//! it. The test case runs on a thread of its own, which has ended when they return. A [`Cancel`]
+//! is cancelled from any thread, and from the log. [`Prepared`] may be sent to another thread and shared.
+//! The tap and the clock are called from the threads of the run and of its links. Two runs may be executed at
 //! once when they share no address and no upper tester: the crate keeps no state of its own but
 //! the documents of the suite, read once.
 
@@ -51,10 +53,10 @@ use wz_test_panics as _;
 
 mod catalog;
 mod execute;
+mod follow;
 mod interpreted;
 mod log;
 mod record;
-mod watch;
 
 pub use catalog::{
     cases, prepare, CaseEntry, LinkEntry, Pics, Pixit, PlacedLink, Prepared, Refused, Selected,
