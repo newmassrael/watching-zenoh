@@ -12194,6 +12194,16 @@
 "zenoh:files:::9c18b97a transport_udp" = ""
 "zenoh:files:::9c18b97a unstable" = ""
 
+# The host's groups again, under the access rules of a member that governs its group
+# (`files::group`, `govern-multicast`): the leg above states no policy feature.
+"zenoh:files::group:::e1dc15d6" = "zenoh|hook|files::group::|"
+"zenoh:files::group:::e1dc15d6 -default" = ""
+"zenoh:files::group:::e1dc15d6 engine-coop" = ""
+"zenoh:files::group:::e1dc15d6 govern-multicast" = ""
+"zenoh:files::group:::e1dc15d6 transport_tcp" = ""
+"zenoh:files::group:::e1dc15d6 transport_udp" = ""
+"zenoh:files::group:::e1dc15d6 unstable" = ""
+
 # The span an open and a close are called in, carried onto the engine's threads and the facade's
 # close where `tracing-instrument` is on (`files::spans`).
 "zenoh:files::spans:::e90a09c9" = "zenoh|hook|files::spans::|"
