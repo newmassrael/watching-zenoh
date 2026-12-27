@@ -13,17 +13,16 @@
 //! retract the member's announcements, which is the state a peer's view is
 //! meant to show.
 //!
-//! The role sits behind the `group` build feature, like `--group-join`.
+//! Written over the session port, so both engines play it (`crate::sessions_driver::port`). It
+//! needs the `group` build feature on either, as `--group-join` does.
 
 #[cfg(feature = "group")]
 use std::time::Duration;
 
-#[cfg(feature = "group")]
-use wz::runtime_tokio::group::{Group, GroupOptions, Member};
-
+use crate::sessions_driver::port::both_engines;
 #[cfg(feature = "group")]
 use crate::sessions_driver::Args;
-use crate::sessions_driver::{Ctx, KeyDef, KeyKind, Play, RoleDef};
+use crate::sessions_driver::{Ctx, DriverSession, KeyDef, KeyKind, RoleDef};
 
 /// The member id a document that names none joins as: the one `--group-join`
 /// defaults to.
@@ -39,56 +38,46 @@ pub(crate) static ROLE: RoleDef = RoleDef::gated(
     ],
     "group",
     cfg!(feature = "group"),
-    play,
+    both_engines!(run),
 );
 
-/// The member id the entry names, else [`DEFAULT_MEMBER_ID`].
+/// The member a session joins a group as, handed to either engine: its id, and its lease where one
+/// is named, the group module's own default where none is.
 #[cfg(feature = "group")]
-pub(crate) fn member_id_of(args: &Args) -> String {
-    args.text("member_id")
-        .unwrap_or(DEFAULT_MEMBER_ID)
-        .to_string()
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GroupMemberAsk {
+    pub(crate) id: String,
+    pub(crate) lease: Option<Duration>,
 }
 
-/// The lease the entry names; `None` leaves the group module's default.
 #[cfg(feature = "group")]
-pub(crate) fn lease_of(args: &Args) -> Option<Duration> {
-    args.int("lease_ms").map(Duration::from_millis)
-}
-
-/// The member an entry joins as.
-#[cfg(feature = "group")]
-pub(crate) fn member_of(args: &Args) -> Member {
-    let member = Member::new(member_id_of(args));
-    match lease_of(args) {
-        Some(lease) => member.lease(lease),
-        None => member,
+impl GroupMemberAsk {
+    /// The member an entry joins as.
+    pub(crate) fn of(args: &Args) -> Self {
+        GroupMemberAsk {
+            id: args
+                .text("member_id")
+                .unwrap_or(DEFAULT_MEMBER_ID)
+                .to_owned(),
+            lease: args.int("lease_ms").map(Duration::from_millis),
+        }
     }
 }
 
-#[cfg(feature = "group")]
-fn play(ctx: Ctx) -> Play {
-    Box::pin(run(ctx))
-}
-
 #[cfg(not(feature = "group"))]
-fn play(_ctx: Ctx) -> Play {
-    Box::pin(async {})
-}
+async fn run<S: DriverSession>(_ctx: Ctx<S>) {}
 
 #[cfg(feature = "group")]
-async fn run(ctx: Ctx) {
+async fn run<S: DriverSession>(ctx: Ctx<S>) {
     let group = ctx.text("group");
-    let member = member_of(ctx.args());
-    let id = member.id().to_string();
-    match Group::join(&ctx.session, group.clone(), member, GroupOptions::default()) {
+    let member = GroupMemberAsk::of(ctx.args());
+    match ctx.session.join_group(&group, &member).await {
         Ok(_held) => {
-            ctx.say.line(&format!("joined group={group} member={id}"));
+            ctx.say
+                .line(&format!("joined group={group} member={}", member.id));
             ctx.hold().await;
         }
-        // A wildcard or non-canonical id lands here; the debug form names the
-        // variant, which is what tells the two apart.
-        Err(e) => ctx.say.line(&format!("refused group={group}: {e:?}")),
+        Err(e) => ctx.say.line(&format!("refused group={group}: {e}")),
     }
 }
 
@@ -187,7 +176,6 @@ mod tests {
             access_multicast: false,
             driver_roles: Vec::new(),
             schemes: vec!["tcp"],
-            coop_engine: false,
         };
         let refusals: Vec<String> = plan
             .build_refusals(&without)
@@ -206,13 +194,17 @@ mod tests {
     #[cfg(feature = "group")]
     #[test]
     fn the_member_id_and_lease_default_as_the_one_shot_join_does() {
-        let bare = entry(r#"{ role: "group_member", group: "g" }"#).args;
-        assert_eq!(member_id_of(&bare), "wz-member");
-        assert_eq!(lease_of(&bare), None);
-        let named =
-            entry(r#"{ role: "group_member", group: "g", member_id: "m2", lease_ms: 1500 }"#).args;
-        assert_eq!(member_id_of(&named), "m2");
-        assert_eq!(lease_of(&named), Some(Duration::from_millis(1500)));
-        assert_eq!(member_of(&named).id(), "m2");
+        let joins_as = |role: &str| {
+            let GroupMemberAsk { id, lease } = GroupMemberAsk::of(&entry(role).args);
+            (id, lease)
+        };
+        assert_eq!(
+            joins_as(r#"{ role: "group_member", group: "g" }"#),
+            ("wz-member".to_owned(), None)
+        );
+        assert_eq!(
+            joins_as(r#"{ role: "group_member", group: "g", member_id: "m2", lease_ms: 1500 }"#),
+            ("m2".to_owned(), Some(Duration::from_millis(1500)))
+        );
     }
 }

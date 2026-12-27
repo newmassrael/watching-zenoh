@@ -14,7 +14,8 @@ use std::process::{Command, ExitStatus};
 use std::time::{Duration, Instant};
 
 use crate::memory::Memory;
-use crate::stillness::{Image, Moving, Watch};
+use crate::stillness::{one_of_each_process, Moving, Watch};
+use crate::task::{is_let_go_of, Image};
 
 /// What every process on the clock loads.
 const SHIM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shim.so"));
@@ -85,24 +86,12 @@ fn host_time(clock: libc::clockid_t) -> io::Result<i64> {
     Ok(at.tv_sec * 1_000_000_000 + at.tv_nsec)
 }
 
-/// Whether `process` loads the clock's library. One that has ended has no map, and no clock to miss.
-fn has_the_clock(process: i32) -> bool {
-    let map = std::fs::read_to_string(format!("/proc/{process}/maps")).unwrap_or_default();
-    map.is_empty() || map.contains(SHIM_NAME)
-}
-
-fn program_of(process: i32) -> String {
-    let program = std::fs::read_link(format!("/proc/{process}/exe"));
-    let program = program.map(|path| path.display().to_string());
-    program.unwrap_or_else(|_| format!("process {process}"))
-}
-
 struct Keeper {
     memory: &'static Memory,
     watch: Watch,
     signal: libc::c_int,
-    /// The programs found to load the clock's library.
-    on_the_clock: HashSet<(i32, Image)>,
+    /// The programs found to load the clock's library, by a thread, when it began and its program.
+    on_the_clock: HashSet<(i32, u64, Image)>,
 }
 
 /// What a look at the program found.
@@ -126,16 +115,22 @@ impl Keeper {
             Ok(threads) => threads,
             Err(moving) => return Ok(Found::Moving(moving)),
         };
-        for thread in &threads {
-            let program = (thread.process, thread.image);
+        for thread in one_of_each_process(&threads) {
+            let program = (thread.tid, thread.began, thread.image);
             if self.on_the_clock.contains(&program) {
                 continue;
             }
-            if !has_the_clock(thread.process) {
+            let Some(is_on_the_clock) = thread.task().loads(SHIM_NAME)? else {
+                return Ok(Found::Moving(Moving::Threads));
+            };
+            if !is_on_the_clock {
+                let Some(of) = thread.task().program()? else {
+                    return Ok(Found::Moving(Moving::Threads));
+                };
                 return Err(Unkept(format!(
                     "{} is not on the clock: it does not load the C library, or was started \
                      without the environment of the process that started it",
-                    program_of(thread.process)
+                    of.display()
                 )));
             }
             self.on_the_clock.insert(program);
@@ -148,8 +143,12 @@ impl Keeper {
         let of = threads.iter().find(|thread| thread.tid == tid);
         let process = of.expect("the places of the others are free").process;
         // SAFETY: a signal to one thread of a process this one started.
-        done(unsafe { libc::syscall(libc::SYS_tgkill, process, tid, self.signal) } as libc::c_int)?;
-        Ok(Found::Moved)
+        let told = unsafe { libc::syscall(libc::SYS_tgkill, process, tid, self.signal) };
+        match done(told as libc::c_int) {
+            // One that is gone waits no more.
+            Err(error) if !is_let_go_of(&error) => Err(error.into()),
+            _ => Ok(Found::Moved),
+        }
     }
 
     /// The status of `program` once it ended. Every other process that ended is let go of.
