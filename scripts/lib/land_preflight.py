@@ -2142,6 +2142,44 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         expect("land.sh: a folder moved while the queue is read submits nothing",
                rc == 1 and took == [] and "moved to" in said, (rc, said))
         (tools / "aside").unlink()
+        # A folder on no branch, which two callers share: each names its commit, and the call moves the folder to it.
+        git(root, "checkout", "-q", "--detach")
+        second = tools / "second"
+        (tools / "aside").write_text(f'cd "{root}"\nbash scripts/land.sh --commit {queued} >"{second}" 2>&1\necho "ended $?" >>"{second}"\n',
+                                     encoding="utf-8")
+        rc, said, took, after = land(start, "--commit", own)
+        (tools / "aside").unlink()
+        # Red when the second call moves the folder from under the first, which then judges the other's files for its own.
+        expect("land.sh: a folder on no branch is moved to the commit named, and a second call is refused while the first has it",
+               rc == 0 and took == [own] and after == own and "ended 1" in second.read_text(encoding="utf-8")
+               and f"is held by the submission of {own[:12]} (process " in second.read_text(encoding="utf-8"),
+               (rc, said, second.read_text(encoding="utf-8")))
+        holder = root / ".git" / "wz-land-folder"
+        # A process of this number that is not the one that took it. Red when a call that was killed leaves the folder held.
+        holder.write_text(f"{os.getpid()} 1 the submission of an earlier process\n", encoding="utf-8")
+        rc, said, took, _ = land(own, "--commit", own)
+        expect("land.sh: a folder whose holder is gone is free", rc == 0 and took == [own], (rc, said))
+        git(root, "reset", "-q", "--hard", start)
+        (root / "a.txt").write_text("not committed\n", encoding="utf-8")
+        done = subprocess.run(["bash", "scripts/land.sh", "--commit", own], cwd=root, env=env, capture_output=True, text=True, check=False)
+        expect("land.sh: nor is a folder moved with a change no commit holds", done.returncode == 2
+               and _text(root, "rev-parse", "HEAD").strip() == start and (root / "a.txt").read_text(encoding="utf-8") == "not committed\n",
+               done.stderr)
+        git(root, "reset", "-q", "--hard", start)
+        git(root, "checkout", "-q", "-B", "work", own)
+        # The wait for an item that landed moves the folder too.
+        (tools / "ended").write_text("0", encoding="utf-8")
+        mine = subprocess.run(["cut", "-d ", "-f20"], input=Path("/proc/self/stat").read_text(encoding="utf-8").rpartition(") ")[2],
+                              capture_output=True, text=True, check=True).stdout.strip()
+        ends = {}
+        for name, held in (("held", f"{os.getpid()} {mine} the submission of another\n"), ("free", "")):
+            holder.write_text(held, encoding="utf-8")
+            kept.write_text(f"id9 9 {own}\n", encoding="utf-8")
+            rc, said, _, after = land(own, "--wait", "id9")
+            ends[name] = (rc, after, "is held by the submission of another" in said)
+        tip = _text(root, "rev-parse", TARGET).strip()
+        expect("land.sh: a wait moves the branch onto main's tip, and leaves a folder a submission has", ends == {
+            "held": (4, own, True), "free": (0, tip, False)} and tip != own, ends)
         hook = tools / "post-commit"
         hook.write_text(f"#!/bin/sh\ngit reset -q --hard {queued}\n", encoding="utf-8")
         hook.chmod(0o755)
