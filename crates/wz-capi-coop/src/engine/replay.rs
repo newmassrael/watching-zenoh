@@ -1601,7 +1601,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let may = match declared.table {
             // A session that holds no dictionary has declared no key of one.
             #[cfg(feature = "shared-key-ids")]
-            DeclaredTable::Keyexprs => self.key_ids.is_some(),
+            DeclaredTable::Keyexprs => super::tables(&self.app).shared_key_ids().is_some(),
             DeclaredTable::Interests => true,
             // An entity's links are asked of each face as it is told it.
             _ => false,

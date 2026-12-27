@@ -17984,11 +17984,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let made_in = made_in(state);
         let mut calls = LinkMaking::<Abi> {
             #[cfg(feature = "shared-key-ids")]
-            key_ids: &state.key_ids,
+            key_ids: tables(&state.app).shared_key_ids(),
             lent: core::marker::PhantomData,
             face: held_face,
-            #[cfg(feature = "shared-key-ids")]
-            reads_key_ids: false,
             #[cfg(feature = "shared-key-ids")]
             limits: &state.engine.limits,
             #[cfg(feature = "keyexpr-declare-on-interest")]
@@ -18077,12 +18075,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         session
             .actions
             .reopen_peer(unsafe { face.common.place().as_ref() });
-        #[cfg(feature = "shared-key-ids")]
-        let reads_key_ids = calls.reads_key_ids;
-        #[cfg(not(feature = "shared-key-ids"))]
-        let reads_key_ids = false;
         // What the face's set is told of its link, before the link carries anything.
-        state.link_tables(held_face, TablesOf::Link { reads_key_ids });
+        state.link_tables(held_face, TablesOf::Link);
         // SAFETY: the making wrote the records whole at their place (`LinkCalls::wire_parts`), and
         // nothing wrote the row since.
         unsafe { slot.beside_mut().hold_link() };

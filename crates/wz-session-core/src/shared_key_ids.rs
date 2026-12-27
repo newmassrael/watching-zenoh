@@ -18,7 +18,7 @@
 //! # The rules it states once
 //!
 //! * An id the dictionary holds names its key in this node's own space too: the node declares
-//!   that key under it and no other (`session_tables::OwnIds`), so an `M=0` id the dictionary
+//!   that key under it and no other (`SessionTables::hold_shared_key_ids`), so an `M=0` id the dictionary
 //!   holds cannot name anything else.
 //! * A receiver reads an id in the space its `M` bit names first, as it does without the
 //!   dictionary, and in the dictionary only when that space does not hold it
@@ -934,7 +934,7 @@ pub enum KeyWire<'k> {
 /// How `key` goes on the wire to a peer under `form`, the `key-wire-form` policy's value for the
 /// link to it. `named` is the id the sender names the whole key by, 0 where it names it by none:
 /// one of the dictionary's is the dictionary's id for the key, as a node declares no other key
-/// under it ([`crate::session_tables::OwnIds`]), and no name costs less, so under `shared` the
+/// under it ([`crate::session_tables::SessionTables::hold_shared_key_ids`]), and no name costs less, so under `shared` the
 /// key goes as the sender names it. `peer_is_router` is what the peer announced at its handshake: a
 /// router is sent the declared form under `shared`.
 #[cfg(feature = "shared-key-ids")]
@@ -1871,7 +1871,7 @@ impl LinkKeys {
     /// Whether the retraction of this node's declaration `id` is withheld from the link: its
     /// declaration was ([`Self::withholds_declaration`]), which the id alone says, as a node
     /// declares no key but the dictionary's under an id of the dictionary
-    /// ([`crate::session_tables::OwnIds`]).
+    /// ([`crate::session_tables::SessionTables::hold_shared_key_ids`]).
     #[cfg(feature = "shared-key-ids")]
     pub fn withholds_retraction(&self, id: ExprId, peer_is_router: bool) -> bool {
         self.names_by_ids(peer_is_router)
@@ -3211,13 +3211,6 @@ mod registry_tests {
         let (mut registry, heard) = listening();
         push_by_id(&mut registry, 41, None);
         assert!(heard.lock().unwrap().is_empty());
-        registry.set_shared_key_ids(dictionary());
-        registry.clear_shared_key_ids();
-        push_by_id(&mut registry, 41, None);
-        assert!(
-            heard.lock().unwrap().is_empty(),
-            "a released dictionary answers nothing"
-        );
     }
 }
 
