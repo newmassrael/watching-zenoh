@@ -805,16 +805,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if let Some(own) = taken.as_ref().filter(|_| own_stands) {
             says.tells_key(own, cut.prefix.len());
         }
-        let mut told = [own_told, given_told];
-        // Those that wait are named with none moved, and the entity's own is told, once it is, as
-        // it was found here.
+        // The entity's own that waits is told, once it is, as it was found here.
         if HOLDS_FOR_MATCH && waits {
-            told = [
-                own_told.or(own_row.filter(|_| !own_stands)),
-                given
-                    .filter(|&(given, told, _)| !told && Some(given) != own_row)
-                    .map(|(given, ..)| given),
-            ];
             if let Some(own) = &taken {
                 says.tells_key(own, cut.prefix.len());
             }
@@ -850,7 +842,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             entity,
             made,
             again,
-            told,
+            told: if HOLDS_FOR_MATCH && waits {
+                // Those that wait are named with none moved.
+                [
+                    own_told.or(own_row.filter(|_| !own_stands)),
+                    given
+                        .filter(|&(given, told, _)| !told && Some(given) != own_row)
+                        .map(|(given, ..)| given),
+                ]
+            } else {
+                [own_told, given_told]
+            },
             waits: OfMatch::new(waits),
             in_part: OfMatch::new(in_part),
             says,
