@@ -25,7 +25,7 @@ use crate::sessions_driver::{Args, Ctx, DriverSession, KeyDef, KeyKind, RoleDef}
 /// trigger as armed while it never fires.
 pub(crate) const PERIODIC_MAX_MS: u64 = 3_600_000;
 
-pub(crate) static ROLE: RoleDef = RoleDef::gated_played_by(
+pub(crate) static ROLE: RoleDef = RoleDef::gated(
     "advanced_subscribe",
     &[
         KeyDef::required("key", KeyKind::Keyexpr),
@@ -348,7 +348,6 @@ mod tests {
                 .filter(|w| *w != "advanced_subscribe")
                 .collect(),
             schemes: vec!["tcp"],
-            coop_engine: false,
         };
         let refused: Vec<String> = plan
             .build_refusals(&caps)

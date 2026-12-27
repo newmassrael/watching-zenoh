@@ -1,0 +1,13 @@
+title = "every step of a dial is taken in one body"
+design = "docs/size/steps/open-engine-driven.md"
+section = "8.12"
+status = "branch"
+branch = "dial-step-1227"
+change = "I2de90bc0dfb2fcb94db68023a76367a85c386436"
+families = ["open-close", "links"]
+cases = ["*"]
+owner = "one-drive-1220"
+# For the lines a dial runs: 71 now, about 50 after it, an estimate.
+estimate = [-900, 100]
+deletes = ["answer_dial", "settle_dial", "Dial::begin_on", "Dial::answer_on", "Begun::begin_next", "Begun::pass_on", "begin_planned", "begin_dial_on"]
+adds = ["dial::step", "step_dial", "dialled_over"]

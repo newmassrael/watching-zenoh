@@ -10,23 +10,25 @@
 //!
 //! With `size` it also judges the view once: it waits up to `timeout_ms` for the
 //! view to hold at least that many members, the local one included, and says
-//! whether it did. The events keep being printed after the verdict.
+//! whether it did, looking at the view as it joins, at each change and when the
+//! time is up. The events keep being printed after the verdict.
 //!
 //! The event kinds are the variant names of the group module's own event type.
 //! The group module declares `NewLeader` and never emits it, as upstream does:
 //! the leader is a query over the view, not an event.
 //!
-//! The role sits behind the `group` build feature, like `--group-join`.
+//! Written over the session port, so both engines play it (`crate::sessions_driver::port`). It
+//! needs the `group` build feature on either, as `--group-join` does.
 
 #[cfg(feature = "group")]
 use std::time::Duration;
 
 #[cfg(feature = "group")]
-use wz::runtime_tokio::group::{Group, GroupEvent, GroupOptions};
-
+use super::group_member::GroupMemberAsk;
+use crate::sessions_driver::port::both_engines;
 #[cfg(feature = "group")]
-use super::group_member::member_of;
-use crate::sessions_driver::{Args, Ctx, KeyDef, KeyKind, Play, RoleDef};
+use crate::sessions_driver::port::{DriverGroup, GroupNews};
+use crate::sessions_driver::{Args, Ctx, DriverSession, KeyDef, KeyKind, RoleDef};
 
 /// How long `size` is waited for when the document names no `timeout_ms`.
 #[cfg(feature = "group")]
@@ -46,7 +48,7 @@ pub(crate) static ROLE: RoleDef = RoleDef::gated(
     ],
     "group",
     cfg!(feature = "group"),
-    play,
+    both_engines!(run),
 )
 .checked(check);
 
@@ -64,87 +66,58 @@ fn check(args: &Args) -> Vec<(&'static str, String)> {
     }
 }
 
-/// The kind and the member of one group event, as the `event` line prints them.
+/// The `view` line for the members of the view.
 #[cfg(feature = "group")]
-fn event_parts(event: &GroupEvent) -> (&'static str, String) {
-    match event {
-        GroupEvent::Join(member) => ("Join", member.id().to_string()),
-        GroupEvent::Leave(id) => ("Leave", id.clone()),
-        GroupEvent::LeaseExpired(id) => ("LeaseExpired", id.clone()),
-        GroupEvent::NewLeader(id) => ("NewLeader", id.clone()),
-    }
-}
-
-/// The `view` line for the members of the view, sorted.
-#[cfg(feature = "group")]
-fn view_line(mut members: Vec<String>) -> String {
-    members.sort();
+fn view_line(members: &[String]) -> String {
     format!("view size={} members={}", members.len(), members.join(","))
 }
 
-#[cfg(feature = "group")]
-fn play(ctx: Ctx) -> Play {
-    Box::pin(run(ctx))
-}
-
 #[cfg(not(feature = "group"))]
-fn play(_ctx: Ctx) -> Play {
-    Box::pin(async {})
-}
+async fn run<S: DriverSession>(_ctx: Ctx<S>) {}
 
 #[cfg(feature = "group")]
-async fn run(ctx: Ctx) {
-    let group_id = ctx.text("group");
-    let member = member_of(ctx.args());
-    let id = member.id().to_string();
-    // The receiver is installed before the event subscriber is declared, so no
-    // event between the join and the first read is lost.
-    let (group, mut events) = match Group::join_with_events(
-        &ctx.session,
-        group_id.clone(),
-        member,
-        GroupOptions::default(),
-    ) {
-        Ok(joined) => joined,
+async fn run<S: DriverSession>(ctx: Ctx<S>) {
+    let name = ctx.text("group");
+    let member = GroupMemberAsk::of(ctx.args());
+    let mut group = match ctx.session.join_group(&name, &member).await {
+        Ok(group) => group,
         Err(e) => {
-            ctx.say.line(&format!("refused group={group_id}: {e:?}"));
+            ctx.say.line(&format!("refused group={name}: {e}"));
             return;
         }
     };
     ctx.say
-        .line(&format!("joined group={group_id} member={id}"));
+        .line(&format!("joined group={name} member={}", member.id));
 
-    let wanted = ctx
+    // The size still to be judged.
+    let mut wanted = ctx
         .int("size")
         .map(|n| usize::try_from(n).unwrap_or(usize::MAX));
-    let timeout = Duration::from_millis(ctx.int("timeout_ms").unwrap_or(DEFAULT_TIMEOUT_MS));
-    let verdict = async {
-        match wanted {
-            Some(size) => Some((size, group.wait_for_view_size(size, timeout).await)),
-            None => std::future::pending::<Option<(usize, bool)>>().await,
-        }
-    };
-    tokio::pin!(verdict);
-    let mut judged = false;
+    let time_is_up = tokio::time::sleep(Duration::from_millis(
+        ctx.int("timeout_ms").unwrap_or(DEFAULT_TIMEOUT_MS),
+    ));
+    tokio::pin!(time_is_up);
+    let mut members = group.members().await;
     loop {
+        if let Some(size) = wanted.filter(|size| members.len() >= *size) {
+            ctx.say.line(&format!("view reached size={size}"));
+            wanted = None;
+        }
         tokio::select! {
-            event = events.recv() => {
-                // The channel closes only when the group is dropped, which this
-                // loop prevents; the arm keeps the loop total.
-                let Some(event) = event else { break };
-                let (kind, member) = event_parts(&event);
+            news = group.next() => {
+                let Some(GroupNews { kind, member }) = news else { break };
                 ctx.say.line(&format!("event kind={kind} member={member}"));
-                let members = group.view().iter().map(|m| m.id().to_string()).collect();
-                ctx.say.line(&view_line(members));
+                members = group.members().await;
+                ctx.say.line(&view_line(&members));
             }
-            result = &mut verdict, if !judged => {
-                judged = true;
-                match result {
-                    Some((size, true)) => ctx.say.line(&format!("view reached size={size}")),
-                    Some((size, false)) => ctx
-                        .say
-                        .line(&format!("view timed out size={size} have={}", group.size())),
-                    None => {}
+            () = &mut time_is_up, if wanted.is_some() => {
+                members = group.members().await;
+                if let Some(size) = wanted.filter(|size| members.len() < *size) {
+                    ctx.say.line(&format!(
+                        "view timed out size={size} have={}",
+                        members.len()
+                    ));
+                    wanted = None;
                 }
             }
         }
@@ -264,7 +237,6 @@ mod tests {
             access_multicast: false,
             driver_roles: Vec::new(),
             schemes: vec!["tcp"],
-            coop_engine: false,
         };
         let refusals: Vec<String> = plan
             .build_refusals(&without)
@@ -282,33 +254,10 @@ mod tests {
 
     #[cfg(feature = "group")]
     #[test]
-    fn events_are_named_by_the_variants_of_the_event_type() {
-        use wz::runtime_tokio::group::Member;
-        assert_eq!(
-            event_parts(&GroupEvent::Join(Member::new("a"))),
-            ("Join", "a".to_string())
-        );
-        assert_eq!(
-            event_parts(&GroupEvent::Leave("b".into())),
-            ("Leave", "b".to_string())
-        );
-        assert_eq!(
-            event_parts(&GroupEvent::LeaseExpired("c".into())),
-            ("LeaseExpired", "c".to_string())
-        );
-        assert_eq!(
-            event_parts(&GroupEvent::NewLeader("d".into())),
-            ("NewLeader", "d".to_string())
-        );
-    }
-
-    #[cfg(feature = "group")]
-    #[test]
     fn the_view_line_lists_the_members_sorted_and_counts_them() {
-        assert_eq!(
-            view_line(vec!["m2".into(), "m10".into(), "a".into()]),
-            "view size=3 members=a,m10,m2"
-        );
-        assert_eq!(view_line(vec!["only".into()]), "view size=1 members=only");
+        use crate::sessions_driver::port::sorted;
+        let view = |ids: &[&str]| view_line(&sorted(ids.iter().map(|id| (*id).to_owned())));
+        assert_eq!(view(&["m2", "m10", "a"]), "view size=3 members=a,m10,m2");
+        assert_eq!(view(&["only"]), "view size=1 members=only");
     }
 }

@@ -1248,6 +1248,15 @@
 "wz-capi-coop:engine::held::tests::a_hold_is_read_as_the_phase_of_its_session:7e5ee120" = "wz-capi-coop|hook|engine::held::tests::a_hold_is_read_as_the_phase_of_its_session|"
 "wz-capi-coop:engine::held::tests::a_hold_is_read_as_the_phase_of_its_session:7e5ee120 session-state" = ""
 
+# The dials a router made for the nodes it holds by their zid that another node answered
+# (`engine::held_nodes::`, `session-close-ingress` with `router`), in the build of the session
+# lifecycle queries' leg.
+"wz-capi-coop:engine::held_nodes:::0e7207fe" = "wz-capi-coop|hook|engine::held_nodes::|"
+"wz-capi-coop:engine::held_nodes:::0e7207fe query" = ""
+"wz-capi-coop:engine::held_nodes:::0e7207fe router" = ""
+"wz-capi-coop:engine::held_nodes:::0e7207fe session-close-ingress" = ""
+"wz-capi-coop:engine::held_nodes:::0e7207fe tls-rustls" = ""
+
 # A report that notes a group once for each member: a get's members noted at its group leg and a
 # write's kept at the take and settled by the group's leg (`engine::link_report::`, with `group`
 # beside `link-report`, `listen` giving the write its reports).
@@ -4254,8 +4263,8 @@
 
 # The session lifecycle queries over the engine's links (`tests::session_lifecycle::`,
 # `session-close-ingress`): a commander whose link proved its zid reads and closes a peer's links,
-# a peer that only claims that zid closes none, and a node's router names who asked (`router`). The
-# verbs compile beside a secure channel (`tls-rustls`); the world's links prove by the test's word.
+# a peer that only claims that zid closes none, and a node's router names who asked (`router`) and
+# holds the peers it is told to open by their zid until a close. The verbs compile beside a secure channel (`tls-rustls`); the world's links prove by the test's word.
 "wz-capi-coop:tests::session_lifecycle:::0e7207fe" = "wz-capi-coop|hook|tests::session_lifecycle::|"
 "wz-capi-coop:tests::session_lifecycle:::0e7207fe query" = ""
 "wz-capi-coop:tests::session_lifecycle:::0e7207fe router" = ""
@@ -6580,13 +6589,15 @@
 "wz-capi-pico:link_reads:::381637ad matching-links" = ""
 
 # The link reads on sessions of the simulated world (`matching-links`, `link-set-reads`,
-# `keyexpr-on-links`).
+# `keyexpr-on-links`), a key declared on a set under each key-wire form among them
+# (`keyexpr-declare-on-use`).
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042" = "wz-capi-pico|hook|link_reads::tests::sessions::|"
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 app-transport" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 config-drive" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 config-limits" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 config-policy" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 connectivity" = ""
+"wz-capi-pico:link_reads::tests::sessions:::2f68e042 keyexpr-declare-on-use" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 keyexpr-on-links" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 link-set-reads" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 matching-links" = ""
@@ -12182,6 +12193,16 @@
 "zenoh:files:::9c18b97a transport_tcp" = ""
 "zenoh:files:::9c18b97a transport_udp" = ""
 "zenoh:files:::9c18b97a unstable" = ""
+
+# The host's groups again, under the access rules of a member that governs its group
+# (`files::group`, `govern-multicast`): the leg above states no policy feature.
+"zenoh:files::group:::e1dc15d6" = "zenoh|hook|files::group::|"
+"zenoh:files::group:::e1dc15d6 -default" = ""
+"zenoh:files::group:::e1dc15d6 engine-coop" = ""
+"zenoh:files::group:::e1dc15d6 govern-multicast" = ""
+"zenoh:files::group:::e1dc15d6 transport_tcp" = ""
+"zenoh:files::group:::e1dc15d6 transport_udp" = ""
+"zenoh:files::group:::e1dc15d6 unstable" = ""
 
 # The span an open and a close are called in, carried onto the engine's threads and the facade's
 # close where `tracing-instrument` is on (`files::spans`).

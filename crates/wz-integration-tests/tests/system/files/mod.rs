@@ -3,6 +3,7 @@
 
 mod bsd_af_tcpdump_adjudicator;
 mod conformance_answers_on_the_wire;
+#[cfg(target_os = "linux")]
 mod conformance_cases_netns;
 mod conformance_upper_tester_on_pico;
 mod conformance_upper_tester_on_zenoh_c;

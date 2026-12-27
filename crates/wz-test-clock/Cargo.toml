@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-test-clock — runs a program on a clock of its own: `wz-test-clock PROGRAM ARGUMENTS`. Time
+# stands still while any process of the program runs, and goes to the next deadline when all of them
+# wait, so what the program does by the time does not depend on the host's load
+# (docs/deterministic-tests.md, section 13). It names no engine: the program is any that links the
+# host's C library, one of this tree or of upstream's.
+#
+# Linux's alone: a build for another host is a program that says so.
+
+[package]
+name = "wz-test-clock"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Runs a program on a clock that stands still while the program works and goes to its next deadline when every thread waits."
+publish = false
+
+[[bin]]
+name = "wz-test-clock"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[build-dependencies]
+# The host's C compiler, for the library the program's processes load (c/shim.c).
+cc = "1"
+
+[dev-dependencies]
+wz-test-panics = { path = "../wz-test-panics" }
+
+[[test]]
+name = "wz_test_clock_system"
+path = "tests/system/main.rs"
+
+[lints]
+workspace = true
