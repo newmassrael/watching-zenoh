@@ -8837,8 +8837,7 @@ fn an_id_of_the_dictionary_the_tables_hold_is_read_whichever_space_it_is_of() {
     feature = "storage-profile",
     feature = "shared-key-ids",
     feature = "codec-declare",
-    feature = "codec-frame",
-    wz_lent_records
+    feature = "rx-control"
 ))]
 #[test]
 fn a_declare_is_lent_our_rows_for_an_id_of_ours_and_the_dictionary_for_any() {

@@ -1777,12 +1777,12 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
     }
 
     /// A Declare of face `face` lent where its frame lies, of anything but a key
-    /// (`Self::dispatch_key_declare`), which the one dispatch's Declare arm hands here, under one lookup of the face: its peer token lent into `token` (`lend_token`),
-    /// the room a token's record alone is handed with, one a pending liveliness get claims going to
-    /// that get alone, then the declaration to the declaration planes
-    /// against that face's tables (`SlotObserverOf::dispatch_declare_record`), and to the face's
-    /// legs and the snapshots' rows. A face the face table no longer holds hears nothing and lends
-    /// no token. Whether the face's rows refused the declaration.
+    /// (`Self::dispatch_key_declare`), which the one dispatch's Declare arm hands here, under one
+    /// lookup of the face: its peer token lent into `token` (`lend_token`), the room a token's record
+    /// alone is handed with, one a pending liveliness get claims going to that get alone, then the
+    /// declaration to the declaration planes against that face's tables
+    /// (`SlotObserverOf::dispatch_declare_record`), and to the face's legs and the snapshots' rows.
+    /// A face the face table no longer holds hears nothing and lends no token. Whether the face's rows refused the declaration.
     #[cfg(feature = "declare")]
     pub(super) fn dispatch_declare_record(
         &mut self,

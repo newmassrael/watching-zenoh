@@ -1565,14 +1565,13 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     }
 
     /// A Declare lent where its frame lies, of anything but a key (`Self::dispatch_key_declare`),
-    /// for a caller that matched the record's kind once and
-    /// hands each kind to its own entry (a Push's sample handed out one subscriber at a time,
-    /// `SubscriberPeer::lend_in_place_apart`): handed to the declaration planes
-    /// (`Self::planes_of_record`'s Declare arm), and no sample reaches `cx`, so a
-    /// delivery that holds no sample is enough for it. What else the caller took itself it says
-    /// with `taken`, as [`Self::dispatch_record_among`] does. Whether the record moved what the
-    /// session reads the peer's declarations for: a declaration or an
-    /// undeclaration whose key meets none of the session's own write filters moves nothing their
+    /// for a caller that matched the record's kind once and hands each kind to its own entry (a
+    /// Push's sample handed out one subscriber at a time, `SubscriberPeer::lend_in_place_apart`):
+    /// handed to the declaration planes (`Self::planes_of_record`'s Declare arm), and no sample
+    /// reaches `cx`, so a delivery that holds no sample is enough for it. What else the caller took
+    /// itself it says with `taken`, as [`Self::dispatch_record_among`] does. Whether the record
+    /// moved what the session reads the peer's declarations for: a declaration or an undeclaration
+    /// whose key meets none of the session's own write filters moves nothing their
     /// verdicts or listeners read, nor does a token's, nor a Final but the one that ends the peer's
     /// first declarations. Beside it, whether the rows of the subscribers or the queryables refused
     /// the declaration.
@@ -3742,7 +3741,8 @@ mod tests {
     /// takes its subscribers' side: the alias a lent `DeclKexpr` binds there resolves a later Push
     /// the whole fan delivers, and the context is handed no sample of the record. Turned red by an
     /// entry that leaves the subscribers' side out (`SubscriberPeer::take_key_declare`),
-    /// which leaves the later Push unresolved.
+    /// which leaves the later Push unresolved, or by one that does not read which Interest the
+    /// record answers (`RemoteDeclPeer::interest_named`).
     #[cfg(feature = "rx-control")]
     #[test]
     fn a_declares_own_entry_binds_the_aliases_and_delivers_no_sample() {
@@ -3795,6 +3795,24 @@ mod tests {
             !observer.dispatch_key_declare(&mut peers, record.lent_declare().expect("a Declare")),
             "a key that answers no Interest moves nothing"
         );
+        let answering = wz_codecs::declare::DeclareView {
+            interest_id: Some(5).into(),
+            ..declare.clone()
+        };
+        let record = crate::driver_loop::InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Declare(&answering),
+            true,
+            0,
+            crate::qos::Priority::DEFAULT,
+        );
+        for learnt in [true, false] {
+            assert_eq!(
+                observer
+                    .dispatch_key_declare(&mut peers, record.lent_declare().expect("a Declare")),
+                learnt,
+                "the first answer to an Interest alone says that the peer answers them"
+            );
+        }
         let aliased = Push {
             keyexpr: Wireexpr {
                 body: WireexprVariant::WireexprLocal(WireexprLocal {
