@@ -1738,11 +1738,12 @@ The two chains, in bytes, each step's share estimated from the slot tables:
 
 | step | the answer's chain, sessions 1 and 2 | the declaration's chain, session 1 |
 |---|--:|--:|
-| read at 6223d1bba190, which holds S2K-7 and S2K-11 | 3,752 | 3,096 |
+| read at 6223d1bba190, which holds S2K-7 and S2K-11 | 3,752 | 3,080 |
 | S2K-9 | -110 | 0 |
 | S2K-10 | -296 | 0 |
-| S2K-12, the arms of the write and of the refusal | 0 | -330 or more |
-| left | 3,346 | 2,766 |
+| S2K-12, the arms of the write | 0 | -272 to -288 |
+| the values of a refusal, the step after it | 0 | -144 |
+| left | 3,346 | 2,648 to 2,664 |
 | the reference | 2,984 and 3,096 | 2,984 |
 
 The answer's chain is still over by this count: S2K-13 and S2K-14 (9.36, 9.37) take the frames it
@@ -1750,9 +1751,10 @@ stands on.
 
 ### 9.35 S2K-12: each kind of change is written in a function of its own
 
-What fills the four frames a change of the declarations is told through was read at 892e2b20e2e
-(one-thread named profile, the replay of the watch scene): 1,072 bytes, of which 170 are read again
-after the send. Of the rest 300 belong to arms the change does not take.
+What fills the four frames a change of the declarations is told through was read at 6223d1bba190
+(one-thread named profile, the replay of the watch scene): 1,104 bytes. `walk_owed`, the lowest of
+them, reads 162 of its own again after the send; most of the rest belongs to arms the change does not
+take.
 
 - `write_change` calls one function a kind: `write_entity`, `write_declaration` (a key expression's
   declaration, and a retraction), `write_interest` and `end_transfer`. The parts of a retraction, the
@@ -1763,13 +1765,19 @@ after the send. Of the rest 300 belong to arms the change does not take.
 
 | frame | read | expected |
 |---|--:|--:|
-| `write_declaration`, now `write_entity` | 192 | 112 |
+| `write_declaration`, now `write_entity` | 224 | 112 to 128 |
 | the closure of `Reach::send`, now `send_told` | 192 | 64 |
 | `Reach::send` | 96 | 48 |
 
-Expected 256 bytes less under every declaration told to a link, in either session. A change with its
-key beside it holds `send_with_key` besides, about 100. What `walk_owed` (592) and `declare_row`
-(704) hold for a refusal and for a row told ahead are the next steps of this row.
+Expected 272 to 288 bytes less under every declaration told to a link, in either session. A change
+with its key beside it holds `send_with_key` besides, about 100.
+
+The next steps are the frames under these. `declare_row` (704) holds 112 bytes a refusal alone fills:
+the row the tables took back (80) and what a refusal is made of (32); one new word in the frame would
+cost 16 of them. `tell_made` (480) keeps 46 over the send for a refusal, which is 32 of its frame.
+The row taken back has the program's callback in it, which is dropped with no lock held, and
+`decided_apart` returns under the lock: it hands the callback out by the refusal's own way. No peak
+of session 1 falls by these alone: the publication of the same scene stands at 3,096.
 
 ### 9.36 S2K-13: a reply's door and its send are one frame
 
