@@ -8021,6 +8021,110 @@
       "carry_forward_bullets": [
         "Two comments of tools/wz-verify/wz-plan/src/lane_decl.rs still name wz_config.py for these functions. They move with the next change of that crate, since a change of it alone has the gates' binary made again"
       ]
+    },
+    "Round 8163": {
+      "decision_summary": "Every function of a session and of what it declares, and the two calls of the admin space, answers each kind of value it can be handed beside the real zenoh-pico, and the table holds each answer: 107 functions leave the list of what is not compared. Twelve functions told a NULL and a value that holds nothing apart wrongly or not at all, and are put right: the undeclaration of a listener and the batch calls refuse a NULL as one, a liveliness token already undeclared is undeclared again without an error, a sample miss listener already undeclared is refused as invalid, and the read task's stop and the admin space's two calls refuse a loan of no session as invalid, as every other function of a session does. The admin space's cells run on the arm of upstream's integration workflow, the one zenoh-pico library built with it, and the reader of a test's foreign witness knows that library.",
+      "changes_bullets": [
+        "wz-capi-pico: retire_doors!, batch_door, zp_stop_read_task, the sample miss listener's undeclaration, zp_start_admin_space and zp_stop_admin_space tell a NULL from a value that holds nothing",
+        "deploy/capi-pico-differential: 540 rows, 107 names out of not-compared.toml",
+        "pico_cells_twice_and_diff.rs: a test of the sessions' functions and one of the admin space's on its own header arm",
+        "docs/abi/pending/retired-and-null-answered.toml: a change of meaning",
+        "crossimpl_corpus and its port: zenoh_pico_integration_library_dir resolves a real zenoh-pico"
+      ],
+      "verification_bullets": [
+        "the cell tests of sessions, admin space and payloads on the merged tip: 3 passed; none of the 540 cells was left unmeasured",
+        "the 540 rows: 455 answer alike, 76 are zenoh-pico's crashes that wz refuses, 5 are zenoh-pico's defects, 4 are exempt",
+        "wz-capi-pico --lib by name: 51 passed in the default form on the merged tip, 72 with unstable-api and admin-space before the merge; session_check: 4 passed before the merge",
+        "clippy: wz-capi-pico default and wz-integration-tests on the merged tip, wz-capi-pico with unstable-api and admin-space before the merge; forms not run: the others",
+        "images: nostd +16 bytes of text, RAM +0, measured before the merge; pdef, api and ship had not been measured when this was written",
+        "the static gates, the four gates of tools/wz-verify and land_preflight.py --tip exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8164": {
+      "decision_summary": "A put's decision is answered into the place its caller keeps it, and what a get's leg came to is noted by one body off the way of a request every link took.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/push/deciding.rs: Fresh::decide answers the decision alone, and Fresh::taken gives the take back",
+        "crates/wz-capi-coop/src/engine/push/put.rs: the five decisions of a put keep their answer once",
+        "crates/wz-capi-coop/src/engine.rs: GetSend::note_leg, out of line, holds the notes of a leg for each send of one and each end of one with no link",
+        "docs/size/steps/session2-stack.md: section 9.30; deploy/size-steps/register: S2K-5, and the images read of S2K-3, S2W-8 and S2W-9"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop tests:: in the one-thread form with a send place for each face, at the tip d5dfe4e0ccf: 1,055 passed, 0 failed, 6 ignored",
+        "wz-capi-coop tests:: with the full set of features at ab9376f90d0, the step before this one: 1,873 passed, 0 failed, 10 ignored",
+        "land_preflight rc 0 at the tip",
+        "not run yet: clippy with every feature, the full set of features at this tip; not read: this step's images and the frame of put_on_faces"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The images over the main this step stands on are read after it, and what is left of pdef 560 and api 736 bytes of the last get steps stays owed. The frame of put_on_faces is the measuring lane's to read, 1,056 expected for 1,296."
+      ]
+    },
+    "Round 8165": {
+      "decision_summary": "Three test cases of the conformance suite ask what no case asked: that a session whose last link has ended is closed (TP-CLOSE-6), that a key is UTF-8 text (TP-PUSH-6), and that each of the eight priorities counts its own numbers at the receiver (TP-SN-9).\nTP-CLOSE-6 fails both of wz's routers. FaceRouter::deregister takes the subscribers of a face that left out of its tables and tells the faces that asked for them of the tokens alone, so a subscriber stays declared to them after its session has ended. zenoh takes it back. The verdict and its cause are in the case's file, and the fix is an item of its own.",
+      "changes_bullets": [
+        "Added: TP-CLOSE-6, TP-PUSH-6 and TP-SN-9 with their purposes, components, configurations and expected verdicts, and five records of live runs, one of them of zenoh-c, since neither library whose runs are kept passes TP-CLOSE-6.",
+        "Added: the faults KeepsSession, DropsWideText, NarrowsText and DropsControl of the made implementation.",
+        "Deleted: three rows of unasked.toml, whose words a case now asks.",
+        "Changed: the test that runs every case over the made implementation shows every verdict that is not the table's, and no longer ends at the first."
+      ],
+      "verification_bullets": [
+        "Live, on six libraries: 649 records. TP-PUSH-6 passed on all six and TP-SN-9 on the four it is for. TP-CLOSE-6 passed on zenoh and zenoh-c and failed on wz-zenoh and wz-zenoh-c, which the table then said was a pass; no other verdict differed from it. The table was corrected after, and the live run was not made again.",
+        "The tests of wz-conformance-suite, 168 passed; the interpreter's of wz-conformance-run, 81 passed; the replay of the records, 4 passed. Clippy of both crates found nothing.",
+        "The eighteen static gates and the preflight of the tip: no finding."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "FaceRouter::deregister retracts no subscriber of a face that left. Its fix turns TP-CLOSE-6 to a pass on wz-zenoh and wz-zenoh-c, with a new record of the latter, in the same item.",
+        "By the same code a queryable of a session that ended stays declared too. No case asks it yet."
+      ]
+    },
+    "Round 8166": {
+      "decision_summary": "An endpoint that a program makes with no place to receive a message in answered every offer busy, the word for one that has room again later, so the sender asked again without end. It now answers unsupported, the word the protocol already has for a node that takes no such message, and the sender ends its transfer with that cause.",
+      "changes_bullets": [
+        "transfer_endpoint/receiving.rs: an offer to an endpoint of no places is refused as unsupported before any place is looked for",
+        "transfer_endpoint.rs, zext/transfer_endpoint.h: the refusal's words and the shape's places say that an endpoint of none only sends"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-app-schema --features transfer-endpoint --lib -- transfer_endpoint::, 89 tests; an_endpoint_that_only_sends_refuses_what_it_is_offered_for_good was red before the change",
+        "cargo clippy -p wz-app-schema with transfer-endpoint and with every feature, cargo clippy -p wz-capi-port with every feature"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a protocol whose document names no word for unsupported gives its sender no answer, as for every refusal it names none for; the sender's own count of asks ends the transfer"
+      ]
+    },
+    "Round 8167": {
+      "decision_summary": "Look every id of a config document up by one body over one table form",
+      "changes_bullets": [
+        "id_order: IdAt, IdOrder and place_of are the one table form and search",
+        "policies, limits, profiles and members keep ids as numbers in one text",
+        "The halving walks and the walks by table of places are deleted",
+        "A table whose text does not hold its ids in order fails to compile"
+      ],
+      "verification_bullets": [
+        "core id_order, policy_, limit_, profile_: 280 and 26 passed",
+        "pico config_: 26 passed in the default form, 111 with documents",
+        "18 static gates exit 0; land_preflight --tip rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The lines saved are an estimate, 17 of an open under a profile",
+        "DR-3, DR-1, DR-4 and DR-5 of the replacement are still to be built"
+      ]
     }
   },
   "inventory_entries": {
