@@ -1005,6 +1005,8 @@ struct KeptChain {
 fn message_digest(body: WireWriter<'_>) -> u64 {
     let mut digest = DIGEST_START;
     let mut on = |bytes: &[u8]| {
+        #[cfg(test)]
+        DIGESTED.with(|read| read.set(read.get() + bytes.len()));
         digest = digest_on(digest, bytes);
         Ok(())
     };
@@ -1012,6 +1014,17 @@ fn message_digest(body: WireWriter<'_>) -> u64 {
         Ok(()) => digest,
         Err(_) => 0,
     }
+}
+
+// How many bytes this thread's digests read (`message_digest`).
+#[cfg(all(
+    test,
+    feature = "tx-kept-chain",
+    feature = "transport-fragmentation",
+    wz_data_send
+))]
+std::thread_local! {
+    static DIGESTED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
 /// The digest of no bytes (`message_digest`).
@@ -4892,6 +4905,43 @@ mod tests {
                 PushDeadline::probe(false, &conf).of_sender(8)
             ),
             Ok(PushOutcome::Pushed)
+        );
+    }
+
+    /// A sender that waits for its link's room comes back with its message at every look at the
+    /// link, and none of them reads the message again to tell it: over one wait the bytes read for
+    /// that are no more than the message holds, however many looks found no room, and the chain
+    /// goes on to its end then. Turned red by a message digested as it is kept and as its sender
+    /// comes back, at every look.
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+    #[test]
+    fn a_wait_for_room_reads_its_message_no_more_than_once() {
+        const LOOKS: usize = 50;
+        let conf = waits(0);
+        let socket = Socket::with_room(64);
+        let mut place = place(24, false);
+        super::DIGESTED.set(0);
+        keep_a_chain(&mut place, &socket, &conf);
+        let back = || PushDeadline::probe(false, &conf).of_sender(7);
+        for look in 0..LOOKS {
+            socket.rooms.borrow_mut().push_back(LinkRoom::Congested);
+            assert_eq!(
+                push_by(&mut place, &socket, message(true, false), LONG, back()),
+                Ok(PushOutcome::Congested),
+                "look {look} finds no room"
+            );
+        }
+        assert_eq!(socket.seen().len(), 1, "CONTROL: no look wrote a fragment");
+        assert_eq!(
+            push_by(&mut place, &socket, message(true, false), LONG, back()),
+            Ok(PushOutcome::Pushed),
+            "the chain goes on once there is room"
+        );
+        let read = super::DIGESTED.get();
+        assert!(
+            read <= LONG.len(),
+            "{read} bytes read to tell a message of {} over {LOOKS} looks",
+            LONG.len()
         );
     }
 
