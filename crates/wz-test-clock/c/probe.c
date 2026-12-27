@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/epoll.h>
+#include <sys/prctl.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
@@ -312,12 +313,43 @@ static void child(void) {
     printf("child %d %lld\n", status, (long long)(now() - began));
 }
 
-static void off_the_clock(void) {
+static void runs_off_the_clock(const char *subject) {
     char *environment[] = {NULL};
     if (fork() == 0) {
-        execle(self, self, "for-ever", (char *)NULL, environment);
+        execle(self, self, subject, (char *)NULL, environment);
         _exit(1);
     }
+    sleep(1);
+    printf("not reached\n");
+}
+
+static void off_the_clock(void) { runs_off_the_clock("for-ever"); }
+
+static void off_the_clock_by_another_thread(void) { runs_off_the_clock("first-thread-ends"); }
+
+// Gives back what it is sent, so that whoever sent it knows that this runs.
+static void answers(void) {
+    char octet;
+    while (read(STDIN_FILENO, &octet, 1) == 1) {
+        must(write(STDOUT_FILENO, &octet, 1) == 1, "write");
+    }
+}
+
+static void *answers_and_stays(void *unused) {
+    answers();
+    pause();
+    return unused;
+}
+
+static void first_thread_ends(void) {
+    pthread_t thread;
+    must(pthread_create(&thread, NULL, answers_and_stays, NULL) == 0, "pthread_create");
+    pthread_exit(NULL);
+}
+
+static void hides(void) {
+    must(prctl(PR_SET_DUMPABLE, 0) == 0, "PR_SET_DUMPABLE");
+    answers();
     sleep(1);
     printf("not reached\n");
 }
@@ -334,6 +366,9 @@ int main(int count, char **arguments) {
         {"peers", peers},           {"child", child},
         {"peers-beside-an-ended", peers_beside_an_ended},
         {"off-the-clock", off_the_clock}, {"spins", spins},
+        {"off-the-clock-by-another-thread", off_the_clock_by_another_thread},
+        {"first-thread-ends", first_thread_ends}, {"hides", hides},
+        {"answers", answers},
     };
     self = arguments[0];
     const char *asked = count > 1 ? arguments[1] : "";
