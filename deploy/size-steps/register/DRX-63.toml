@@ -9,4 +9,6 @@ cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-rx-1223"
 after = ["DRX-62"]
 estimate = [-128, 420]
+# DRX-60 to DRX-63 together, at a6fa629c11f against 400fc1c579b: owed at the replacement's finish.
+measured = ["nostd=+596", "pdef=+472", "api=+472", "ship=+324"]
 deletes = ["LentView::passed and the question in every kind's read","the view a passed Interest was read into"]
