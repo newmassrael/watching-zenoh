@@ -2195,3 +2195,25 @@ cannot keep are bodies of their own, which no declaration of the scenes runs.
 
 This is the first part of the step. The key's search and its block's are left to the step that gives the key arena its index. The
 estimate of this part is 2 to 3 lines and 10 to 20 instructions; it is not measured.
+
+## 48. The arms no declaration runs lie apart: DRX-55
+
+Measured in the single-thread build (fdf4ea7724de, a token declared on a session with no liveliness subscriber, one order of the
+sections): the bytes of the two bodies that ran, and the code lines they touched.
+
+| body | bytes | ran | lines touched | lines, were the bytes that ran together |
+|---|---:|---:|---:|---:|
+| `DirectSink::declare` | 3,636 | 940 | 24 | 15 |
+| `lend_token` | 1,580 | 536 | 13 | 9 |
+
+Four lines of the first are touched for 2 to 7 bytes and six for 16 to 22. What lay between is taken out of the way:
+
+- marked cold: the peer named to a declaration watch, a Final that ends a snapshot, a token that answers a get, the history told to
+  a standing liveliness subscriber, a face the table does not hold, the refusals of a key and of a row, a peer first seen to answer
+  Interests, a key declared under another, and a group's member's rows;
+- a body of its own: the news of a token some row stands to hear (`TokenNews::hold`), one copy for each reading of a token before;
+  and what a frame's end does where the frame put an answer off, whose two questions alone are asked at every end;
+- a key declared by a link's one peer asks for no row of the alias table, as only a group's member is held to a bound of its own.
+
+The most this can give is 13 lines. Of the arms moved out before, about three tenths showed in the measure, so the estimate is 4
+lines. No instruction is taken away but the call at a frame's end. The step itself is not measured.
