@@ -4597,6 +4597,11 @@ pub(crate) struct ReaderOwn {
     /// input: a port's and a dial's answer's, which a gathered wait alone tells.
     #[cfg(any(feature = "listen", feature = "group"))]
     others: u32,
+    /// The units of input the reads may have taken since one last looked at what the session waits on
+    /// beside its faces, in passes a face's or a group's held input left no wait
+    /// (`Session::looks_beside`).
+    #[cfg(any(feature = "listen", feature = "group"))]
+    unlooked: u16,
     /// The rows whose faces another read steps now, as the reads that led last left them.
     #[cfg(wz_leaders)]
     lent: LentSet,
@@ -4611,6 +4616,12 @@ pub(crate) struct ReaderOwn {
     #[cfg(feature = "listen")]
     ports: PortsFound,
 }
+
+/// The most units of input a session's reads take, one read after another with no wait between them,
+/// before one looks at what the session waits on beside its faces (`Session::looks_beside`): each face
+/// takes as many at most. A look is a wait of no time, whose cost this many units share.
+#[cfg(any(feature = "listen", feature = "group"))]
+const UNLOOKED_UNITS: u16 = 1024;
 
 /// What the reader knows of its session's waits from one wait to the next, a bit each.
 #[cfg(any(feature = "listen", feature = "group"))]
@@ -4681,6 +4692,8 @@ impl ReaderOwn {
             waits: SessionWaits::ANEW,
             #[cfg(any(feature = "listen", feature = "group"))]
             others: 0,
+            #[cfg(any(feature = "listen", feature = "group"))]
+            unlooked: 0,
             #[cfg(wz_leaders)]
             lent: LentSet::new(),
             #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
@@ -13817,7 +13830,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// whether such a wait, its end finding nothing, leaves nothing owed (`Self::pump_wait`): never
     /// where it ends at a due, where a link is owed a turn no entry of the wait tells
     /// (`Self::face_entries`) or waits in its own loop, where a port is asked at every step, or
-    /// before the open's wait is over. `None` once the session closed.
+    /// before the open's wait is over. A face or a group that holds input makes the wait none, but
+    /// where a look at the session's own entries is owed beside it (`Self::looks_beside`). `None` once the session closed.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(never)]
     fn seat_wait(
@@ -13876,11 +13890,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(test)]
         let put = put.filter(|_| !self.takes.finds_input_held());
-        let Some((faces_look, faces_stack_us)) = put else {
+        let looks = put.is_none();
+        if looks {
             #[cfg(test)]
             self.takes.held_input_reads.fetch_add(1, Ordering::Relaxed);
-            return Some((None, None));
-        };
+            if !self.looks_beside(own) {
+                return Some((None, None));
+            }
+            // Such a look is on the session's own entries alone, put anew: the pass turns the face
+            // that holds input whatever it finds, and the next wait puts the faces' again.
+            own.room.clear();
+            own.faces = wz_runtime_coop::faces::FacesNamed::UNTOLD;
+        }
+        let beside_kept = beside_kept && !looks;
+        let (faces_look, faces_stack_us) = put.unwrap_or((false, u64::MAX));
         #[cfg(test)]
         {
             self.takes.pass_wait_dues.fetch_add(1, Ordering::Relaxed);
@@ -13898,11 +13921,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Input a group holds is read at once, so nothing is put and the clock is not read for
             // a wait that would be none.
             #[cfg(feature = "group")]
-            if held.0.groups_hold_input(lent) {
+            let looks = if !looks && held.0.groups_hold_input(lent) {
                 #[cfg(test)]
                 self.takes.held_input_reads.fetch_add(1, Ordering::Relaxed);
-                return Some((None, None));
-            }
+                if !self.looks_beside(own) {
+                    return Some((None, None));
+                }
+                true
+            } else {
+                looks
+            };
             // Marked as a holder that holds no send, so a droppable publish that finds the session
             // held for the wait tries it again at once (`LinkRooms::for_held`).
             _waiting = SendingOn::enter(&self.sending_on, Holder::Waiting);
@@ -13925,7 +13953,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // (`Timing::group_receive_most_us`). The ports are not held for it: they are waited on
             // only once a wait over the rows is gathered.
             #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
-            if self.joins_groups {
+            if self.joins_groups && !looks {
                 if let Some(bound) = core.group_receive_most_us(most_us, lent) {
                     let us = left_us.min(bound);
                     *awaits = (us > 0).then_some(us);
@@ -13971,7 +13999,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let keeps = keeps && !self.joins_groups;
             own.waits.set(SessionWaits::DIALS_NAMED, keeps && dials);
             own.waits.set(SessionWaits::KEPT, keeps && !dials);
-            (session_us, ports_stack_us, look)
+            // A look beside held input lasts no time, and a read that makes one goes on to its pass.
+            if looks {
+                (0, ports_stack_us, true)
+            } else {
+                (session_us, ports_stack_us, look)
+            }
         } else {
             (self.idle_wait_us(), u64::MAX, false)
         };
@@ -14021,6 +14054,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let owes = owes || own.waits.any(SessionWaits::ASKS_PORTS);
         let quiet = undue && !(owes || faces_look || session_look);
         Some((bound, quiet.then_some(due_us)))
+    }
+
+    /// Whether a read that waits for nothing, a face or a group holding input already, looks all the
+    /// same at what the session waits on beside its faces: a connection on a port, a dial's answer and
+    /// a Scout of the scouting group are told by a wait alone, and links that never run dry leave
+    /// none. Owed each time the reads before it may have taken `UNLOOKED_UNITS` of each face with no
+    /// such look, as `own`, what the seat holds, counts them: a read by the run of units it takes at
+    /// most (`FaceRx::RUN`), or by the one it was asked for.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    fn looks_beside(&self, own: &mut ReaderOwn) -> bool {
+        #[cfg(not(feature = "threads"))]
+        let single = self.deliveries.reads_one();
+        #[cfg(feature = "threads")]
+        let single = false;
+        let units = if single {
+            1
+        } else {
+            <RowRx<'_, L, C, Abi> as FaceRx>::RUN as u16
+        };
+        own.unlooked = own.unlooked.wrapping_add(units);
+        if own.unlooked < UNLOOKED_UNITS {
+            return false;
+        }
+        cold_path();
+        own.unlooked = 0;
+        true
     }
 
     /// How long from `now_us` something other than input is due: at `faces_due_us`, the earliest of

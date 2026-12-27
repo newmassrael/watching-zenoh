@@ -1967,6 +1967,49 @@ fn a_read_goes_on_with_the_input_its_step_left_held() {
     });
 }
 
+/// Links that never run dry hold no connection off their session's port: every read finds input
+/// held (`Takes::input_held`, as a stream's does that brings more than each read takes) and waits for
+/// nothing, and a wait alone tells of a connection, so a read looks once the reads before it may
+/// have taken 1,024 units (`UNLOOKED_UNITS`), each as many as a run of a walk takes (`RUN_UNITS`).
+/// The peer that dialled is answered soon after, judged in reads and not in time. The CONTROL is
+/// that every one of those reads found input held. Turned red by a read whose wait held input always
+/// makes none (`Session::seat_wait`), and by one that looks at every read. Run under each seed of
+/// `SEEDS`.
+#[test]
+fn links_that_never_run_dry_hold_no_connection_off_their_port() {
+    // The read that looks, and as many after it as the handshake's first answer waits for at most:
+    // the face's session made, its peer's first message read, and one to spare.
+    const LOOKS: usize = 1024 / 32;
+    const READS: usize = LOOKS + 3;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_reader(&sim, |_| {});
+        let held = || listener.takes.held_input_reads.load(Ordering::SeqCst);
+        listener.takes.input_held.store(true, Ordering::SeqCst);
+        let dialled = raw_dial(&endpoint, 4);
+        assert!(matches!(dialled.write(&init_syn(0xc2)), Ok(9)));
+        let before = held();
+        let mut reads = 0;
+        while waiting(&dialled) == 0 {
+            assert!(
+                reads < READS,
+                "the port was not looked at within {READS} reads (seed {seed:#x})"
+            );
+            let _ = SessionDrive::read(&*listener, false);
+            reads += 1;
+        }
+        assert!(
+            reads >= LOOKS,
+            "a look before its units went by: {reads} reads (seed {seed:#x})"
+        );
+        assert_eq!(
+            held() - before,
+            reads,
+            "CONTROL: a read found no input held (seed {seed:#x})"
+        );
+    });
+}
+
 /// What each read of a listener with three client faces hands out, in the order it hands it: the
 /// client of each run of puts, a run a step of the client's face. The listener shares
 /// `pool` receive buffers among its faces where the build lends its links their buffers
