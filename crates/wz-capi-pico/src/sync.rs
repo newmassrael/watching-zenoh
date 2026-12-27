@@ -372,9 +372,9 @@ pub unsafe extern "C" fn z_task_join(task: *mut z_moved_task_t) -> ZResult {
         if task.is_null() {
             return Z_ERR_NULL;
         }
-        // A null handle is an already-joined / never-started task, which is
-        // SUCCESS rather than an error: the export is idempotent in upstream
-        // too, and joining a null handle is undefined behaviour.
+        // A null handle is an already-joined / never-started task: nothing is left to wait for,
+        // which zenoh-c answers 0 as well (`zenoh-c/src/platform/synchronization.rs` @
+        // `let Some(task) = this_.take_rust_type() else {`), where zenoh-pico joins thread 0.
         if *task == os::TASK_NULL {
             return Z_OK;
         }
