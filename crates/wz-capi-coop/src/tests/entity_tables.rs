@@ -1118,6 +1118,46 @@ fn a_token_past_its_table_is_refused_and_sends_nothing() {
     });
 }
 
+/// A session whose config states no limit holds as many tokens, and as many liveliness
+/// subscribers, as it holds subscribers, each on a key of its own and all at once: a program of
+/// upstream's, whose session bounds neither, is refused none of them. The one past each table is
+/// refused as before. Turned red by a default of either limit, or of the declared keys', under
+/// what the entities need.
+#[cfg(feature = "liveliness")]
+#[test]
+fn a_session_of_no_stated_limit_holds_as_many_tokens_as_subscribers() {
+    let held = wz_session_core::caps::MAX_SUBSCRIPTIONS;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, SessionLimits::defaults());
+        let token = |at: usize| {
+            engine
+                .declare_entity_on_wire(
+                    &format!("demo/t/{at}"),
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::token(()),
+                )
+                .map(|declared| declared.id)
+        };
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let watch =
+            |at: usize| declare_liveliness_subscriber(&engine, &format!("demo/ls/{at}"), &dropped);
+        for at in 0..held {
+            assert!(token(at).is_ok(), "token {at} of {held}");
+            assert!(watch(at).is_ok(), "liveliness subscriber {at} of {held}");
+        }
+        sim.reads_until(&engine, "the router to see every token", || {
+            router.seen(|s| s.tokens.len()) == held
+        });
+        assert_eq!(token(held), Err(Refusal::TableFull), "one token more");
+        assert_eq!(watch(held), Err(Refusal::TableFull), "one watcher more");
+        sim.rest(&engine);
+        assert_eq!(router.seen(|s| s.tokens.len()), held, "nothing was sent");
+    });
+}
+
 /// The liveliness subscribers' table at its limit refuses one more: its callback let go of with
 /// the refusal, no Interest asked.
 #[cfg(feature = "liveliness")]
