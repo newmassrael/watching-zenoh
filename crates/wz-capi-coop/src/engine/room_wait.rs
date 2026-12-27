@@ -376,7 +376,7 @@ impl SendWait {
         let droppable = self.droppable;
         #[cfg(not(feature = "push"))]
         let droppable = false;
-        PushDeadline::new(droppable, conf).within(|| keep_alive.lease_left_us(lease_ms, pace))
+        PushDeadline::new(droppable, conf).within(true, || keep_alive.lease_left_us(lease_ms, pace))
     }
 }
 

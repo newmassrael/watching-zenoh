@@ -426,14 +426,15 @@ impl PushDeadline {
     /// This deadline with its whole wait no longer than `bound_us`, what the fragments of a droppable
     /// message add to it with it: a message waits no longer than what the lease of its link leaves
     /// the link's KeepAlive (`SessionLinkActions::lease_left_us`), whether it may be dropped or not.
-    /// The bound is read only where the deadline has a wait left to bound: a probe's or a spent
-    /// send's waits for nothing, and its sender reads no lease.
+    /// What they add is bounded only where `fragments_add` anything: a send that ends in its call
+    /// has its whole wait at each write. The bound is read only where the deadline has a wait left
+    /// to bound: a probe's or a spent send's waits for nothing, and its sender reads no lease.
     #[must_use]
-    pub fn within(mut self, bound_us: impl FnOnce() -> u64) -> Self {
+    pub fn within(mut self, fragments_add: bool, bound_us: impl FnOnce() -> u64) -> Self {
         if self.left_us != 0 {
             let bound_us = bound_us();
             self.left_us = self.left_us.min(bound_us);
-            if self.droppable() {
+            if fragments_add && self.droppable() {
                 self.rest_us = self.rest_us.min(bound_us.saturating_sub(self.left_us));
             }
         }
@@ -908,12 +909,12 @@ mod tests {
             ..blocking_conf(Some(500))
         };
         for (bound_us, first_us, whole_us) in [(40, 40, 40), (300, 100, 300), (5_000, 100, 1_100)] {
-            let mut drop = PushDeadline::new(true, &conf).within(|| bound_us);
+            let mut drop = PushDeadline::new(true, &conf).within(true, || bound_us);
             assert_eq!(drop.left_us(), first_us, "a bound of {bound_us} us");
             drop.fragments_out(9);
             assert_eq!(drop.left_us(), whole_us, "a bound of {bound_us} us");
         }
-        let mut block = PushDeadline::new(false, &conf).within(|| 700);
+        let mut block = PushDeadline::new(false, &conf).within(true, || 700);
         block.spend(500);
         block.fragments_out(1);
         assert_eq!(
@@ -938,9 +939,9 @@ mod tests {
                 us
             }
         };
-        let waits = PushDeadline::new(false, &conf).within(bound(400));
+        let waits = PushDeadline::new(false, &conf).within(true, bound(400));
         assert_eq!(waits.ask(), RoomWait::Block { wait_us: 400 });
-        let longer = PushDeadline::new(false, &conf).within(bound(5_000));
+        let longer = PushDeadline::new(false, &conf).within(true, bound(5_000));
         assert_eq!(longer.ask(), RoomWait::Block { wait_us: 1_000 });
         assert_eq!(
             reads.get(),
@@ -949,9 +950,9 @@ mod tests {
         );
         #[cfg(feature = "alloc")]
         {
-            let probe = PushDeadline::probe(false, &conf).within(bound(400));
+            let probe = PushDeadline::probe(false, &conf).within(true, bound(400));
             assert_eq!(probe.ask(), RoomWait::Block { wait_us: 0 });
-            let spent = PushDeadline::spent(false, &conf).within(bound(400));
+            let spent = PushDeadline::spent(false, &conf).within(true, bound(400));
             assert_eq!(spent.ask(), RoomWait::Block { wait_us: 0 });
             assert_eq!(
                 reads.get(),

@@ -12544,7 +12544,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         };
         // A message holds the link's KeepAlive behind its wait, whether it may be dropped or not: its
         // lease is read where it has a wait to make, so a probe reads none.
-        let deadline = deadline.within(|| self.lease_left_us());
+        let deadline = deadline.within(!R::SENDS_END_IN_CALL, || self.lease_left_us());
         #[cfg(feature = "tx-kept-chain")]
         let deadline = if R::SENDS_END_IN_CALL {
             deadline
@@ -14158,7 +14158,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // A message that may not be dropped is a reliable one.
         let reliability = crate::reliability::Reliability::from_reliable_bool(true);
         let mut deadline =
-            PushDeadline::new(false, &self.params.tx_queue).within(|| self.lease_left_us());
+            PushDeadline::new(false, &self.params.tx_queue).within(false, || self.lease_left_us());
         self.route()
             .room_within(reliability, priority, false, &mut deadline)
             != crate::link::LinkRoom::Congested

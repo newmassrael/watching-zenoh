@@ -497,11 +497,11 @@ fn a_droppable_put_with_no_room_is_told_by_picos_queue_and_counted_by_every_one(
 }
 
 /// A put its link has no room for keeps its caller as long as the lease leaves the link's KeepAlive,
-/// one that may be dropped as one that may not, where pico's queue gives both the same wait: under
-/// a lease shorter than that wait, at the session's default times, and under a wait shorter than
-/// what the lease leaves. The session is kept. Turned red by a droppable put's wait that reads its
-/// queue's wait and not the lease, which keeps the link of a one-thread session silent past a lease
-/// of a second.
+/// one that may be dropped as one that may not, where the session's queue gives both the same wait:
+/// under a lease shorter than that wait, at the session's default times, and under a wait shorter
+/// than what the lease leaves. The session is kept. Turned red by a droppable put's wait that reads
+/// its queue's wait and not the lease, which keeps the link of a one-thread session silent past a
+/// lease of a second.
 #[test]
 fn a_droppable_put_keeps_its_caller_no_longer_than_a_blocking_one() {
     use wz_session_core::caps::PICO_LEASE_MS;

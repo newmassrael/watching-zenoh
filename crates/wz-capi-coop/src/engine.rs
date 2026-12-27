@@ -6378,6 +6378,22 @@ pub(crate) const fn wait_within_lease_us(
     }
 }
 
+/// How long a droppable message of a session whose queue is `conf` waits behind another of its
+/// senders: its `wait_before_drop` as [`wait_within_lease_us`] bounds it. A build where none waits
+/// there reads no lease for it.
+const fn held_wait_us(
+    conf: &TxQueueConf,
+    lease_ms: u64,
+    keep_alive: &KeepAliveConf,
+    pace: wz_session_core::policy::KeepAlivePace,
+) -> u64 {
+    if cfg!(any(wz_held_waits, wz_behind_waiters)) {
+        wait_within_lease_us(conf.wait_before_drop_us, lease_ms, keep_alive, pace)
+    } else {
+        conf.wait_before_drop_us
+    }
+}
+
 /// Wait, with nothing of the session held, for a link that owes its stack the rest of a frame of a
 /// message that may not be dropped to take it, `left_us` at most: the stack's wait for room on
 /// `on` where it makes one, and a look of the session's clock where the link names nothing to wait
@@ -17602,8 +17618,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the engine holds the handle beside the state that owns the rooms, which is
         // dropped before the handle and hands out no `&mut` of them.
         let rooms = unsafe { core.engine.rooms.share() };
-        let wait_before_drop_us = wait_within_lease_us(
-            core.engine.config.tx_queue.wait_before_drop_us,
+        let wait_before_drop_us = held_wait_us(
+            &core.engine.config.tx_queue,
             core.engine.config.lease_ms,
             &core.engine.config.keep_alive,
             core.engine.policy.keep_alive_pace(),
@@ -26196,8 +26212,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             (
                 "wait_before_drop_us",
                 self.wait_before_drop_us
-                    == wait_within_lease_us(
-                        state.config.tx_queue.wait_before_drop_us,
+                    == held_wait_us(
+                        &state.config.tx_queue,
                         state.config.lease_ms,
                         &state.config.keep_alive,
                         state.policy.keep_alive_pace(),
