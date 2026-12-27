@@ -105,13 +105,13 @@ use wz_runtime_coop::link_storage::TxRegion;
     wz_initial_final
 ))]
 use wz_runtime_coop::session_drive::LinkListener;
-#[cfg(all(wz_owners, feature = "driven-reader"))]
-use wz_runtime_coop::session_drive::ReadySet;
 use wz_runtime_coop::session_drive::{
     AfterUnit, BodyPlace, Dialled, HeapBody, HeldDial, HeldUnit, KeepDial, LinkProto, LinkWait,
     LinkWaits, Locator, OpenedLink, PendingDial, SessionDatagramLink, SessionLinks, SessionRole,
     StackWake, WaitOn,
 };
+#[cfg(all(wz_owners, feature = "driven-reader"))]
+use wz_runtime_coop::session_drive::{AnySet, ReadySet};
 use wz_runtime_coop::stream_link::{
     NoDial, StreamDial, StreamEnds, StreamListen, StreamSocket, Taken,
 };
@@ -2205,7 +2205,7 @@ impl LinkWaits for SimWaits {
     // A set of the network's, made where the world reads a session as a team; the world's
     // allocation, as a wake's is.
     #[cfg(all(wz_owners, feature = "driven-reader"))]
-    fn ready_set(&self) -> Option<Box<dyn ReadySet>> {
+    fn ready_set(&self) -> Option<AnySet> {
         uncounted(|| {
             let mut state = self.net.state();
             if !state.makes_sets {
@@ -2214,10 +2214,10 @@ impl LinkWaits for SimWaits {
             let id = state.handle();
             state.sets.insert(id, SetHeld::default());
             drop(state);
-            Some(Box::new(SimSet {
+            Some(AnySet::new(SimSet {
                 net: self.net.clone(),
                 id,
-            }) as Box<dyn ReadySet>)
+            }))
         })
     }
 

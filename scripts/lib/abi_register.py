@@ -348,7 +348,9 @@ from typing import Callable
 
 # The repository's reader of TOML for the floor interpreter, as round_descriptor.py reads it.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from git_tree import GitError, GitTree  # noqa: E402
+# Whole, and not by its names: a program that imports this module without reading a commit then
+# reads nothing of it but its loading (lane_digest.py), and a GitTree reads the whole environment.
+import git_tree  # noqa: E402
 from decl_toml import read_decl_toml  # noqa: E402
 from wz_config import (  # noqa: E402
     BUILD_BINDING, DEFECT_KEY, ZEXT_INCLUDE, built_default, original_own_value, original_policy_default, policy_domain)
@@ -1896,8 +1898,8 @@ def read_git(spec: str, root: Path = ROOT):
     of git answers: a check reads hundreds."""
     if spec != ":":
         try:
-            tree = GitTree(root, spec[:-1])
-        except GitError as err:
+            tree = git_tree.GitTree(root, spec[:-1])
+        except git_tree.GitError as err:
             raise Refusal(str(err)) from err
         return lambda path: tree.text(path.as_posix())
 
@@ -1980,7 +1982,7 @@ NAMING_OBJECTS = ("vendor/zenoh-pico", "scripts/lib/abi_stamp_gate.py")
 NAMING_PROGRAMS = ("scripts/lib/wz_config.py", "scripts/lib/pico_windows_package.py")
 
 
-def surface_names(tree: GitTree, family: Family) -> set[object]:
+def surface_names(tree: git_tree.GitTree, family: Family) -> set[object]:
     """What names the surface of 'family' in 'tree': a tree that has nothing another lacks adds no name to it."""
     headers = {path: tree.text(path) or "" for path in tree.under(family.headers.as_posix()) if path.endswith(".h")}
     names: set[object] = set()
@@ -1992,7 +1994,7 @@ def surface_names(tree: GitTree, family: Family) -> set[object]:
     return names | objects_of(tree, NAMING_OBJECTS)
 
 
-def objects_of(tree: GitTree, paths: tuple[str, ...]) -> set[object]:
+def objects_of(tree: git_tree.GitTree, paths: tuple[str, ...]) -> set[object]:
     return {(path, tree.entries[path].oid) for path in paths if path in tree.entries}
 
 
@@ -2005,7 +2007,7 @@ def nameless_additions(root: Path, base: str, head: str, family: Family) -> list
     baselines."""
     if family.baselines is None:
         return []
-    now = GitTree(root, head)
+    now = git_tree.GitTree(root, head)
     kept = []
     for name in pending_git(f"{head}:", root):
         try:
@@ -2023,8 +2025,8 @@ def nameless_additions(root: Path, base: str, head: str, family: Family) -> list
     written = done.stdout.strip()
     if done.returncode != 0 or not written:
         return []
-    if surface_names(now, family) - surface_names(GitTree(root, written), family) \
-            or objects_of(now, NAMING_PROGRAMS) != objects_of(GitTree(root, base), NAMING_PROGRAMS):
+    if surface_names(now, family) - surface_names(git_tree.GitTree(root, written), family) \
+            or objects_of(now, NAMING_PROGRAMS) != objects_of(git_tree.GitTree(root, base), NAMING_PROGRAMS):
         return []
     return [f"{', '.join((PENDING / f'{name}.toml').as_posix() for name in kept)}: change = \"addition\", and no name "
             f"of a header is new since the baselines were last written ({written[:10]}) and it gives no row and turns "

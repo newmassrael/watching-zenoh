@@ -24,7 +24,7 @@ projection (`derive_inputs.Projection`), whose tree holds
 - every manifest, lock and cargo configuration, and every other file below `crates`: what resolves an
   image's configuration reads some of them, and few landings move one;
 - of the modules of scripts/lib, those `PROGRAMS` import;
-- of the rest, all but `LEFT_OUT`, whose files are not there: a program that reads one fails.
+- of the rest, all but `LEFT_OUT` and what is below `LEFT_OUT_DIRS`, whose files are not there: a program that reads one fails.
 
 Two commits that differ in nothing an image is built from hold one content at the paths bx.toml names, and
 so one product. The objects are written in the clone, where bx reads the source from, and no ref names
@@ -60,13 +60,15 @@ LIB = "scripts/lib/"
 #: The files beside the packages and the modules that a landing moves often and no build reads: the size
 #: register and its steps, the records of tests and of main's runs, the tables of other gates, the
 #: scripts of the CI and of the landing, and the budgets no tool is held to in a build.
-LEFT_OUT = git_tree.Declaration((
-    "deploy/size-steps/**", "deploy/size_register.toml", "deploy/test-sets/**", "deploy/hosted-read/**",
-    "deploy/fact_owners.json", "deploy/ssot_census.toml", "deploy/gate-landings.toml",
-    "deploy/neutral-basis-owed.toml", "deploy/stack_call_contracts.json", "deploy/capi-pico-differential/**",
+LEFT_OUT = (
+    "deploy/size_register.toml", "deploy/fact_owners.json", "deploy/ssot_census.toml", "deploy/gate-landings.toml",
+    "deploy/neutral-basis-owed.toml", "deploy/stack_call_contracts.json",
     "scripts/run-ci.sh", "scripts/land.sh", "scripts/postsubmit.sh", "scripts/verify.sh", "scripts/wz-verify.sh",
     "scripts/file-round.sh", "scripts/size-verdict.sh", "scripts/lib/tool_budgets.toml",
-))
+)
+#: And the directories of such files, each with its last slash. A path is compared with these and none of
+#: them is opened, which a reader of this module can see (lane_digest.py): who runs it is not keyed by them.
+LEFT_OUT_DIRS = ("deploy/size-steps/", "deploy/test-sets/", "deploy/hosted-read/", "deploy/capi-pico-differential/")
 
 
 def modules(tree: git_tree.GitTree, names: tuple[str, ...]) -> set[str]:
@@ -108,7 +110,7 @@ def project(tree: git_tree.GitTree) -> derive_inputs.Projection:
         elif path.startswith(LIB) and posixpath.dirname(path) + "/" == LIB and path.endswith(".py"):
             if path in programs:
                 entries[path] = entry
-        elif not LEFT_OUT.reads(path):
+        elif path not in LEFT_OUT and not path.startswith(LEFT_OUT_DIRS):
             entries[path] = entry
     return derive_inputs.Projection(tree.commit, git_tree._tree_id(entries), entries)
 
