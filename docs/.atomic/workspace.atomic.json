@@ -9189,6 +9189,24 @@
         "The separation is by payload size: a scene of another size may still run the same paths as a cell, which is what a record is for.",
         "Images, budgets, the instruction ratchet and the performance matrix are unchanged: no build passes the option."
       ]
+    },
+    "Round 8218": {
+      "decision_summary": "A submission reads its folder for as long as a gate's binary takes to make. Two submissions that shared one folder moved it from under each other: the first ended thirty-five minutes on, asking for a file that was gone, in words that named neither cause. land.sh now has the folder for as long as it runs. A second call there is refused at once and is told which submission has it, and a wait for a landed item leaves the branch where a submission has the folder.\n\nThe caller used to move the folder before the call, which no refusal inside the call can prevent. A folder on no branch is therefore moved by land.sh itself, to the commit the call names, once it has the folder; one on a branch is still refused where it is not on that commit.",
+      "changes_bullets": [
+        "scripts/land.sh: hold_folder keeps the call that has the folder by its process and when that started, so a call that was killed holds nothing; a folder on no branch is moved to the commit named and its script run there; on_the_named is asked too where the filing refuses a round.",
+        "scripts/lib/land_preflight.py: the arms of land.sh gain two callers of one folder, a holder that is gone, a folder with a change no commit holds, and a wait while a submission has the folder."
+      ],
+      "verification_bullets": [
+        "land_preflight.py --selftest: pass, the four new arms among them. shellcheck of scripts/land.sh: no finding.",
+        "the 14 static gates of scripts/lib and the four of tools/wz-verify a lane runs itself: pass. land_preflight.py --tip: no gate refuses it.",
+        "not run: a real submission, which only the landing makes; the move of the submodules by bx-wt in a folder land.sh moves, which the arms' repository has none of."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
