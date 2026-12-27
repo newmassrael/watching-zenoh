@@ -3937,6 +3937,20 @@
 "wz-capi-coop:tests::put_targets:::ca9cb1ab query" = ""
 "wz-capi-coop:tests::put_targets:::ca9cb1ab queryable" = ""
 
+# The answers a link has no room for, in the send-lock form whose read waits for no link's room
+# (`reader-never-waits` with no `face-send-places`): a face's place is tried there, and a reply its
+# place lent nothing to is refused to its caller.
+"wz-capi-coop:tests::queryable:::15014106" = "wz-capi-coop|hook|tests::queryable::|"
+"wz-capi-coop:tests::queryable:::15014106 -default" = ""
+"wz-capi-coop:tests::queryable:::15014106 key-matching-listener" = ""
+"wz-capi-coop:tests::queryable:::15014106 listen" = ""
+"wz-capi-coop:tests::queryable:::15014106 push" = ""
+"wz-capi-coop:tests::queryable:::15014106 query" = ""
+"wz-capi-coop:tests::queryable:::15014106 queryable" = ""
+"wz-capi-coop:tests::queryable:::15014106 reader-never-waits" = ""
+"wz-capi-coop:tests::queryable:::15014106 std" = ""
+"wz-capi-coop:tests::queryable:::15014106 threads" = ""
+
 # The answers a link has no room for, in the send-lock form (zenoh-pico's three locks, the
 # multi-threaded library's default), which no other leg builds with `queryable`.
 "wz-capi-coop:tests::queryable:::e71b3f34" = "wz-capi-coop|hook|tests::queryable::|"
@@ -6277,6 +6291,18 @@
 "wz-capi-pico:files::open_declared_sessions:::416211b0 session-state" = ""
 "wz-capi-pico:files::open_declared_sessions:::416211b0 session-step" = ""
 "wz-capi-pico:files::open_declared_sessions:::416211b0 time-base" = ""
+
+# The same over a closed key set (`key-set-closed`), stated by a policy of the config, which each way
+# to declare asks.
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c" = "wz-capi-pico|hook|files::open_declared_sessions::|"
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c app-transport" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c config-drive" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c config-policy" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c key-set-closed" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c object-pool" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c open-declared" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c session-step" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c time-base" = ""
 
 # A session opened and closed with its declarations through the C doors
 # (`files::open_declared_sessions::`), its sessions in the simulated world.
@@ -8675,7 +8701,6 @@
 "wz-runtime-tokio:*:50964007 router-connect-reconcile" = ""
 "wz-runtime-tokio:*:50964007 router-multicast-faces" = ""
 "wz-runtime-tokio:*:50964007 routing-accept" = ""
-"wz-runtime-tokio:*:50964007 routing-gossip" = ""
 "wz-runtime-tokio:*:50964007 routing-interceptor-hotreload" = ""
 "wz-runtime-tokio:*:50964007 routing-interest-pending-gc" = ""
 "wz-runtime-tokio:*:50964007 routing-namespace" = ""

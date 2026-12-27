@@ -49,7 +49,7 @@ pub(super) fn ask<C: ClockSource + 'static, D: ?Sized + DynSink>(
     keyexpr: &str,
     form: WireForm<'_>,
     history: bool,
-    beside: Option<wz_session_core::session_actions::KeyBeside<'_>>,
+    beside: Option<&wz_session_core::session_actions::KeyBeside<'_>>,
 ) -> bool {
     let own = (
         form.mapping,

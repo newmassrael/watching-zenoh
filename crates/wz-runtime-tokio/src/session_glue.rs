@@ -750,7 +750,7 @@ pub use wz_session_core::driver_loop::DriverLoopOutcome;
 // what its link returned and the time, and it walks the unit where the link read it.
 use wz_session_core::drive::LentDatagram;
 use wz_session_core::driver_loop::{Admission, EventSink};
-use wz_session_core::face_read::{FaceRead, FaceRx, HandedRx};
+use wz_session_core::face_read::{FaceRead, FaceRx, HandedRx, TakeEnd};
 use wz_session_core::judged::JudgedFacts;
 use wz_session_core::link::LinkEvent;
 use wz_session_core::unicast_rx::{RxReassembly, UnicastRx};
@@ -1460,15 +1460,15 @@ struct PushedRx<'a, Router> {
 }
 
 impl<Router: RxReassembly> FaceRx for PushedRx<'_, Router> {
-    fn take_held<F: EventSink>(&mut self, _now_ms: u64, _most: usize, _sink: &mut F) -> usize {
-        0
+    fn take<F: EventSink>(&mut self, _now_ms: u64, _on: bool, _sink: &mut F) -> TakeEnd {
+        TakeEnd::Nothing
     }
 
     fn serve<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {
         false
     }
 
-    fn holds_input(&self) -> bool {
+    fn over(&mut self) -> bool {
         false
     }
 
@@ -2958,6 +2958,12 @@ mod link_congestion_tests {
             "no shape before the session is established"
         );
         engine.process_event(E::OpenAckReceived);
+        // A write waits to begin a frame no longer than the session's lease leaves.
+        let default = wz_session_core::link::TxPipeline::DEFAULT;
+        assert!(
+            actions.lease_left_us() < default.begin_wait_us,
+            "CONTROL: the lease leaves less than the configured wait"
+        );
         assert_eq!(
             *link.shapes.lock().expect("shapes"),
             [wz_session_core::link::TxQueueShape {
@@ -2967,7 +2973,8 @@ mod link_congestion_tests {
                 queue_unit_bytes: 1_024,
                 pipeline: wz_session_core::link::TxPipeline {
                     close_wait_us: actions.keepalive_interval_ms() * 1_000,
-                    ..wz_session_core::link::TxPipeline::DEFAULT
+                    begin_wait_us: actions.lease_left_us(),
+                    ..default
                 },
             }]
         );
