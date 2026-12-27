@@ -3174,3 +3174,7 @@ change = "I8c6e3b439604a2a721591c9f38e4819d6ac8b5aa"
 [[landed]]
 step = "DRX-41"
 change = "Iad269406649ed8d90417a1c7dea3a190203dae32"
+
+[[landed]]
+step = "S2K-2"
+change = "I50d7a61d3447aef4e7cd3b13fcbdd19363c8f564"
