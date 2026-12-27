@@ -1,0 +1,32 @@
+format = "wz-conformance-expected"
+format_version = 1
+
+[libraries]
+zenoh-pico = "pass"
+wz-pico = "inconc"
+zenoh = "pass"
+wz-zenoh = "inconc"
+zenoh-c = "pass"
+wz-zenoh-c = "inconc"
+
+[[why]]
+libraries = ["wz-pico", "wz-zenoh", "wz-zenoh-c"]
+text = '''
+wz's library lets a session hold 8 liveliness tokens of its own at once (`MAX_LOCAL_TOKENS`) and refuses
+its user the ninth, so the case has no 20 tokens to read. No message is wrong. zenoh and zenoh-pico
+declare a token with no count of those that stand.
+'''
+sources = [
+    '`zenoh/src/api/session.rs` @ `pub(crate) fn declare_liveliness_inner(&self, key_expr: &KeyExpr) -> ZResult<Id> {`',
+    '`vendor/zenoh-pico/src/session/liveliness.c` @ `zn->_local_tokens = _z_declared_keyexpr_intmap_make();`',
+]
+
+[faults]
+NamesWhole = "pass"
+HoldsFewTokens = "fail"
+RepeatsId = "fail"
+SendsNothing = "fail"
+NamesOther = "inconc"
+MakesNoEntity = "inconc"
+Silent = "inconc"
+NoUpperTester = "inconc"

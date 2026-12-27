@@ -264,6 +264,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/admin_space.rs` | S7 | |
 | `crates/wz-capi-coop/src/admin_space/config.rs` | S7 | |
 | `crates/wz-capi-coop/src/admin_space/entities.rs` | S7 | |
+| `crates/wz-capi-coop/src/admin_space/snapshot.rs` | S7 | |
 | `crates/wz-capi-coop/src/advertised.rs` | S7 | |
 | `crates/wz-capi-coop/src/arena.rs` | S7 | |
 | `crates/wz-capi-coop/src/atomic.rs` | S7 | |
@@ -1731,6 +1732,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/session_actions.rs` | S1 | |
 | `crates/wz-session-core/src/session_actions/bundle_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/session_actions/bundle_tests/recorded_batches.rs` | excluded: test | Test-only file by the module that declares it. |
+| `crates/wz-session-core/src/session_actions/bundle_tests/recorded_rooms.rs` | excluded: test | Test-only file by the module that declares it. |
 | `crates/wz-session-core/src/session_actions/bundle_tests/recorded_sends.rs` | excluded: test | Test-only file by the module that declares it. |
 | `crates/wz-session-core/src/session_actions/send_deferral.rs` | S1 | |
 | `crates/wz-session-core/src/session_init_params.rs` | S1 | |

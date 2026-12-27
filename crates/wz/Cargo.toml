@@ -1519,12 +1519,14 @@ transport-stats = ["wz-runtime-tokio?/transport-stats"]
 # platform's source, the task that takes a snapshot on the period, and each face's message counter;
 # on the cooperative runtime, each link's session counts. The engine of the zenoh-pico and the
 # zenoh-c C libraries implements the cooperative runtime's faces, so each counts too where the
-# runtime does.
+# runtime does, and the zenoh crate's, whose node answers the snapshot in its admin space.
 resource-snapshot = [
     "wz-runtime-tokio?/resource-snapshot",
     "wz-runtime-coop?/resource-snapshot",
     "wz-capi-pico?/resource-snapshot",
     "wz-capi-c?/resource-snapshot",
+    "wz-capi-coop?/resource-snapshot",
+    "zenoh?/resource-snapshot",
 ]
 
 # ============================================================

@@ -24,6 +24,16 @@
 //! of its callers in the file asked. A spawn in a `for <v> in 1..=<N>` loop fails, whatever was
 //! asked before it. An empty population is a failure.
 //!
+//! The same holds of a program started, or a session opened, again until one went through: what it
+//! dials is a door that is open or not, the program waits for its answer by itself, and a second
+//! start hides whatever lost the first. So in every integration test, and in the harness they share,
+//! a loop that starts a program or opens a session fails: a counted one where it leaves early or its
+//! count names nothing (`for _ in 0..N`), and every `loop` and `while`. A loop over things that
+//! differ by its count, left at none, is no retry. A program is started, or a session opened, by a
+//! call of [`STARTS_RE`], one of the harness's `spawn_` functions, or a function of the file that
+//! makes one. [`WATCHED`] names the loops that read a state again until it shows, each with why no
+//! event of the program under test says it; a row that names no such loop fails.
+//!
 //! # Differences from the script
 //! 1. The population is the corpus's files the pathspecs of `test_sources.tracked_pathspecs`
 //!    match (tracked, and untracked but not ignored), where the script lists the tracked ones
@@ -36,7 +46,7 @@ use std::sync::LazyLock;
 
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
-use wz_corpus::Corpus;
+use wz_corpus::{strip, Corpus, Literals};
 
 use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::pylib::test_sources;
@@ -85,6 +95,59 @@ static FN_RE: LazyLock<Re> = LazyLock::new(|| {
 static IDENT_RE: LazyLock<Re> = LazyLock::new(|| Re::new(r"[A-Za-z_][A-Za-z0-9_]*", pyre::NONE));
 static SPAWN_RE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"\.arg\(\s*&?([A-Za-z_][A-Za-z0-9_]*)\s*\)", pyre::NONE));
+
+/// What starts a program or opens a session by itself.
+static STARTS_RE: LazyLock<Re> = LazyLock::new(|| {
+    Re::new(
+        r"\.spawn\(\s*\)|\bzenoh::open\(|\bopen_session\(|\b(?:start_once|ask_once)\(",
+        pyre::NONE,
+    )
+});
+/// A call of the harness's that starts a program, by its name.
+static SPAWNER_RE: LazyLock<Re> = LazyLock::new(|| Re::new(r"\bspawn_([a-z0-9_]+)\(", pyre::NONE));
+/// What a `spawn_` of the runtime starts: a task, and no program.
+const TASKS: [&str; 2] = ["blocking", "local"];
+static LOOP_RE: LazyLock<Re> = LazyLock::new(|| {
+    Re::new(
+        r"^\s*(?:'[a-z_]+:\s*)?(?:for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+[01]\.\.|(?:loop|while)\b)",
+        pyre::NONE,
+    )
+});
+static LEAVES_RE: LazyLock<Re> = LazyLock::new(|| Re::new(r"\b(?:break|return)\b", pyre::NONE));
+/// A function of any visibility, by its name.
+static ANY_FN_RE: LazyLock<Re> = LazyLock::new(|| {
+    Re::new(
+        r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)",
+        pyre::NONE,
+    )
+});
+
+/// The harness the integration tests share.
+const HARNESS: &str = "crates/wz-integration-tests/src/lib.rs";
+
+/// The loops that start programs and are no retry: the file, the function, and why.
+const WATCHED: [(&str, &str, &str); 4] = [
+    (
+        "crates/wz-integration-tests/tests/it/files/wz_peer_gateway_placement_matches_a_stock_gateway.rs",
+        "read_placement",
+        "a stock gateway says where it placed a remote in its admin space alone",
+    ),
+    (
+        "crates/wz-integration-tests/tests/it/files/wz_storage_host_config_hotreload_pico.rs",
+        "status_until",
+        "a write the node applies in place leaves no line of its own",
+    ),
+    (
+        "crates/wz-integration-tests/tests/it/files/wz_storage_host_plugins_section_pico.rs",
+        "status_until",
+        "a write the node applies in place leaves no line of its own",
+    ),
+    (
+        "crates/wz-integration-tests/tests/it/files/wz_router_hat_data_plane_scaling.rs",
+        "measure",
+        "the clients that come and go through the window are its load",
+    ),
+];
 
 /// The integration tests the pathspecs of `test_sources::tracked_pathspecs` name, in the order
 /// `git ls-files` gives; a pathspec's `*` crosses `/`, as git reads it.
@@ -252,6 +315,184 @@ fn audit(text: &str) -> (bool, Vec<usize>, &'static str) {
     }
     (true, offenders, verdict)
 }
+
+/// Each loop of `text` that starts a program or opens a session again: its 1-based line, and the
+/// function it is in.
+fn repeated_starts(text: &str) -> Vec<(usize, String)> {
+    let code = strip(text, Literals::Blank);
+    let lines = py::splitlines(&code);
+    let body = |i: usize| {
+        let end = block_end(&lines, i).unwrap_or(lines.len() - 1);
+        lines[(i + 1).min(end)..=end].join("\n")
+    };
+    let functions: Vec<(usize, &str, String)> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, line)| ANY_FN_RE.match_(line).map(|m| (i, m.g(1), body(i))))
+        .collect();
+    // The functions of the file that start one, by a call of their own or of another of them.
+    let mut starters: BTreeSet<&str> = BTreeSet::new();
+    let starts = |starters: &BTreeSet<&str>, body: &str| {
+        STARTS_RE.is_match(body)
+            || SPAWNER_RE
+                .finditer(body)
+                .iter()
+                .any(|m| !TASKS.contains(&m.g(1)))
+            || starters.iter().any(|name| {
+                Re::new(&format!(r"\b{}\s*\(", pyre::escape(name)), pyre::NONE).is_match(body)
+            })
+    };
+    loop {
+        let found: BTreeSet<&str> = functions
+            .iter()
+            .filter(|(_, name, body)| !starters.contains(name) && starts(&starters, body))
+            .map(|(_, name, _)| *name)
+            .collect();
+        if found.is_empty() {
+            break;
+        }
+        starters.extend(found);
+    }
+    let mut out = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let Some(m) = LOOP_RE.match_(line) else {
+            continue;
+        };
+        let body = body(i);
+        // A counted loop goes over things its count tells apart, unless it is left at one of them
+        // or counts nothing.
+        let again = m
+            .get(1)
+            .is_none_or(|count| count.starts_with('_') || LEAVES_RE.is_match(&body));
+        if again && starts(&starters, &body) {
+            let of = functions.iter().rev().find(|(at, _, _)| *at <= i);
+            out.push((i + 1, of.map_or_else(String::new, |of| of.1.to_string())));
+        }
+    }
+    out
+}
+
+/// The fixtures of [`repeated_starts`]: name, whether a finding is wanted, the source.
+const REPEATS: [(&str, bool, &str); 9] = [
+    (
+        "started again until ready",
+        true,
+        r#"
+fn start(program: &Path) -> ChildGuard {
+    for attempt in 1..=ATTEMPTS {
+        let child = Command::new(program).spawn().expect("spawn");
+        if ready(&child) {
+            return child;
+        }
+    }
+    panic!("gave up");
+}
+"#,
+    ),
+    (
+        "opened again whatever came of it",
+        true,
+        r#"
+fn t() {
+    for _ in 1..=5 {
+        assert!(zenoh::open(config()).wait().is_err());
+    }
+}
+"#,
+    ),
+    (
+        "opened again by a function of the file",
+        true,
+        r#"
+pub(super) fn open_with(user: &str) -> Result<Session> {
+    zenoh::open(config(user)).wait()
+}
+fn t() {
+    for attempt in 0..20 {
+        if let Ok(session) = open_with("u") {
+            return;
+        }
+    }
+}
+"#,
+    ),
+    (
+        "opened again with no count",
+        true,
+        r#"
+unsafe fn connect(lib: &Lib) -> Box<Slot> {
+    loop {
+        if let Some(session) = lib.open_session(KEY, endpoint) {
+            return session;
+        }
+    }
+}
+"#,
+    ),
+    (
+        "started again while none came up",
+        true,
+        r#"
+fn t() {
+    let mut up = None;
+    while up.is_none() {
+        up = spawn_zenohd_or_none(port);
+    }
+}
+"#,
+    ),
+    (
+        "one program for each of several members",
+        false,
+        r#"
+fn t() {
+    let members: Vec<_> = Vec::new();
+    for at in 0..MEMBERS {
+        members.push(spawn_member(at));
+    }
+}
+"#,
+    ),
+    (
+        "started once and waited for in a loop",
+        false,
+        r#"
+fn t() {
+    let child = start_once("z_sub", &z_sub, &args, Door::Dials(&endpoint), READY, capture);
+    loop {
+        if said(&child) {
+            break;
+        }
+    }
+}
+"#,
+    ),
+    (
+        "a word in a string over several lines, and a thread, are no start",
+        false,
+        r#"
+fn t() {
+    for _ in 0..4 {
+        say("{ .spawn() \
+             zenoh::open( {");
+        runtime.spawn_blocking(|| work());
+    }
+}
+"#,
+    ),
+    (
+        "a comment naming one is no start",
+        false,
+        r#"
+fn t() {
+    // It is not `zenoh::open(config)` again.
+    loop {
+        break;
+    }
+}
+"#,
+    ),
+];
 
 /// The fixtures: name, whether a finding is wanted, the source.
 const SELFTEST: [(&str, bool, &str); 13] = [
@@ -469,11 +710,45 @@ fn selftest_lines() -> (Vec<String>, usize) {
             out.push(format!("  ok   selftest {shown}"));
         }
     }
+    for (name, want, src) in REPEATS {
+        let shown = py::py_repr_str(name);
+        if repeated_starts(src).is_empty() == want {
+            out.push(format!(
+                "  FAIL selftest {shown}: expected {}",
+                if want { "a finding" } else { "no finding" }
+            ));
+            failures += 1;
+        } else {
+            out.push(format!("  ok   selftest {shown}"));
+        }
+    }
     (out, failures)
 }
 
 /// The check over `corpus`.
 fn run(corpus: &Corpus) -> Report {
+    run_watching(corpus, &WATCHED)
+}
+
+/// The check over `corpus`, the loops of `watched` no retry.
+fn run_watching(corpus: &Corpus, watched: &[(&str, &str, &str)]) -> Report {
+    let mut again: Vec<String> = Vec::new();
+    let mut named = BTreeSet::new();
+    for path in std::iter::once(HARNESS.to_string()).chain(tracked_tests(corpus)) {
+        let text = match corpus.read(&path) {
+            Ok(Some(bytes)) => py::decode_replace(bytes),
+            Ok(None) => continue,
+            Err(e) => return Report::refused(format!("foreign-query-readiness: {path}: {e}")),
+        };
+        for (line, of) in repeated_starts(&text) {
+            match watched.iter().position(|w| w.0 == path && w.1 == of) {
+                Some(row) => {
+                    named.insert(row);
+                }
+                None => again.push(format!("{path}:{line} (`{of}`)")),
+            }
+        }
+    }
     let mut population: Vec<(String, Vec<usize>, &'static str)> = Vec::new();
     for path in tracked_tests(corpus) {
         let text = match corpus.read(&path) {
@@ -517,6 +792,29 @@ fn run(corpus: &Corpus) -> Report {
             report.out(format!("        {rel}:{line_no}"));
         }
     }
+    for found in &again {
+        report.out(format!(
+            "  FAIL {found} starts a program or opens a session again"
+        ));
+    }
+    let stale: Vec<_> = (0..watched.len())
+        .filter(|row| !named.contains(row))
+        .collect();
+    for row in &stale {
+        let (path, of, _) = watched[*row];
+        report.out(format!(
+            "  FAIL WATCHED names `{of}` of {path}, which starts nothing in a loop"
+        ));
+    }
+    if !again.is_empty() || !stale.is_empty() {
+        report.err(
+            "\nforeign-query-readiness: FAIL - a program is started, or a session opened, once.\n\
+             A second start hides whatever lost the first. Start a program with `start_once(...)`, \
+             which sees the door it dials open before it, and open a session behind a spawner that \
+             returns its program open. A loop that reads a state no event says is a row of `WATCHED`.",
+        );
+        report.code = 1;
+    }
     if failed > 0 {
         report.err(format!(
             "\nforeign-query-readiness: FAIL - {failed} file(s) spawn a foreign \
@@ -530,10 +828,13 @@ fn run(corpus: &Corpus) -> Report {
              `ask_once(...)`."
         ));
         report.code = 1;
+    }
+    if report.code != 0 {
         return report;
     }
     report.out(
-        "foreign-query-readiness: ok - every foreign querier asks once behind a known declaration",
+        "foreign-query-readiness: ok - every foreign querier asks once behind a known declaration, \
+         and every program is started once",
     );
     report
 }
@@ -595,7 +896,7 @@ impl Gate for ForeignQueryReadiness {
         }
         report.out(format!(
             "foreign-query-readiness: selftest ok ({} fixture(s))",
-            SELFTEST.len()
+            SELFTEST.len() + REPEATS.len()
         ));
         report
     }
@@ -603,7 +904,9 @@ impl Gate for ForeignQueryReadiness {
 
 #[cfg(test)]
 mod tests {
-    use super::{audit, code_only, run, selftest_lines, SELFTEST};
+    use super::{
+        audit, code_only, repeated_starts, run_watching, selftest_lines, HARNESS, REPEATS, SELFTEST,
+    };
     use wz_corpus::Corpus;
 
     /// The source of the fixture named `name`.
@@ -629,7 +932,7 @@ mod tests {
     fn foreign_query_readiness_judges_every_fixture_as_the_script_does() {
         let (lines, failures) = selftest_lines();
         assert_eq!(failures, 0, "{lines:?}");
-        assert_eq!(lines.len(), SELFTEST.len());
+        assert_eq!(lines.len(), SELFTEST.len() + REPEATS.len());
         assert_eq!(lines[0], "  ok   selftest 'plain one-shot'");
     }
 
@@ -656,7 +959,7 @@ mod tests {
             ("crates/wz-integration-tests/tests/a.rs", fixture(ONE_SHOT)),
             ("crates/other/tests/c.rs", fixture(ONE_SHOT)),
         ]);
-        let report = run(&corpus);
+        let report = run_watching(&corpus, &[]);
         assert_eq!(report.code, 1);
         assert_eq!(
             report.stdout,
@@ -673,8 +976,59 @@ mod tests {
             "crates/wz-integration-tests/tests/a.rs",
             fixture(NO_DECLARER),
         )]);
-        let report = run(&empty);
+        let report = run_watching(&empty, &[]);
         assert_eq!(report.code, 1);
         assert!(report.stderr.contains("the derived population is EMPTY"));
+    }
+
+    /// The source of the fixture of a repeated start named `name`.
+    fn repeat(name: &str) -> &'static str {
+        REPEATS
+            .iter()
+            .find(|(named, _, _)| *named == name)
+            .unwrap_or_else(|| panic!("no fixture is named {name:?}"))
+            .2
+    }
+
+    const AGAIN: &str = "started again until ready";
+    const BY_ANOTHER: &str = "opened again by a function of the file";
+
+    #[test]
+    fn a_repeated_start_is_named_by_its_line_and_function() {
+        assert_eq!(repeated_starts(repeat(AGAIN)), [(3, "start".to_string())]);
+        assert_eq!(repeated_starts(repeat(BY_ANOTHER)), [(6, "t".to_string())]);
+    }
+
+    /// A repeated start fails in a test and in the harness alike, a watched one does not, and a row
+    /// that names none fails.
+    #[test]
+    fn a_repeated_start_fails_the_check_unless_a_row_watches_it() {
+        const TEST: &str = "crates/wz-integration-tests/tests/a.rs";
+        let corpus = Corpus::in_memory([
+            (
+                "crates/wz-integration-tests/tests/b.rs",
+                fixture(ASKED_ONCE),
+            ),
+            (TEST, repeat(AGAIN)),
+            (HARNESS, repeat(AGAIN)),
+        ]);
+        let report = run_watching(&corpus, &[]);
+        assert_eq!(report.code, 1);
+        for path in [TEST, HARNESS] {
+            assert!(report.stdout.contains(&format!(
+                "  FAIL {path}:3 (`start`) starts a program or opens a session again\n"
+            )));
+        }
+        let rows = [(TEST, "start", "a reason"), (HARNESS, "start", "a reason")];
+        let report = run_watching(&corpus, &rows);
+        assert_eq!((report.code, report.stderr.as_str()), (0, ""));
+        assert!(report
+            .stdout
+            .ends_with("and every program is started once\n"));
+        let report = run_watching(&corpus, &[rows[0], rows[1], (TEST, "gone", "a reason")]);
+        assert_eq!(report.code, 1);
+        assert!(report.stdout.contains(&format!(
+            "  FAIL WATCHED names `gone` of {TEST}, which starts nothing in a loop\n"
+        )));
     }
 }

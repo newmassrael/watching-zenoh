@@ -543,9 +543,10 @@ why = "one compound name in 2 crates, 9 member(s) in common"
 [[type_twin]]
 key = "name:AdminSpace"
 count = 2
-bytes = 270
+bytes = 350
 linked = { api = 0, client = 0, peer = 0 }
 images = []
+allow = "two concepts named alike: the types share no member"
 sites = [
   "crates/wz-capi-coop/src/admin_space.rs:76",
   "crates/wz-runtime-tokio/src/session/admin_space.rs:49",

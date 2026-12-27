@@ -591,7 +591,6 @@
 "feature wz-capi-coop filter-listeners" = "unclassified"
 "feature wz-capi-coop filter-room" = "unclassified"
 "feature wz-capi-coop fragment-pacing" = "unclassified"
-"feature wz-capi-coop get-legs-by-face" = "unclassified"
 "feature wz-capi-coop get-to-peer" = "unclassified"
 "feature wz-capi-coop gossip" = "unclassified"
 "feature wz-capi-coop group" = "unclassified"

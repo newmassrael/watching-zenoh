@@ -1,0 +1,12 @@
+title = "a new block's rare arms lie past its run"
+design = "docs/size/steps/decl-receive.md"
+section = "55"
+status = "branch"
+branch = "drx-passed-read-1228"
+change = "I7c9f745120c55bd1cfb7272a26e9d091e12e3515"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-61"]
+estimate = [-16, 32]
+deletes = ["the freed blocks' walk and the refusals between the parts of a new block's run"]

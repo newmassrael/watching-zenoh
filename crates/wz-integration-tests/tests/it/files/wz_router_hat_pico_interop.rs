@@ -83,8 +83,7 @@ fn wz_router_hat_routes_wz_publish_to_pico_zsub() {
     );
     let endpoint = format!("tcp/127.0.0.1:{port}");
 
-    // pico z_sub: a CLIENT of the wz router, subscribed and ready (retried past any
-    // transient one-shot open).
+    // pico z_sub: a CLIENT of the wz router, subscribed and ready.
     let (mut z_sub_child, mut z_sub_reader) =
         spawn_subscribed_zsub(&z_sub, sub_key, &endpoint, "the wz router-hat", || {
             tempfile::tempfile().expect("tempfile for z_sub stdout")
