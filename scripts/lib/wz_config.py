@@ -12660,7 +12660,7 @@ def cmd_selftest() -> int:
         expect("a landing's library is built with the features the resolver gives each package's profile",
                [(name, features.split(",")) for name, features in shipped]
                == [(name, resolved_features(decl, "pico", resolve([PROFILES / f"{name}.conf"])))
-                   for name in sorted(pico_windows_package.RELEASE_PROFILES)]
+                   for name in sorted(importlib.import_module("pico_windows_package").RELEASE_PROFILES)]
                and lane_profile_features(decl, shipped[0][0], standing, held_in=SHIPPED_FORMS, interpreter=False,
                                          required=False) == shipped[0][1]
                and refusal_text(lambda: lane_profile_features(decl, shipped[0][0], standing, interpreter=False,

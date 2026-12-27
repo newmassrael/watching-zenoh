@@ -29,8 +29,8 @@ Only what compiles enters main (owner, 2026-12-26). Of a candidate `BASE`..`TIP`
 
 An item is also judged alone, where bx looks for the one of a batch that fails, and its pass by itself lands nothing: bx
 says so in `JUDGING_ENV` (its RFC 0024, 4.7f). There the library is asked for in its default build instead, and the core's with
-every feature on is not: what lands is compiled so in the batch that lands it, and asking both of each would take some 280 core-minutes of a
-day where the batch alone takes about 195 (2026-12-27), of the 240 these builds are given. Any other word, or none, asks for all of it.
+every feature on is not: what lands is compiled so in the batch that lands it. Any other word, or none, asks for all
+of it.
 
 Any other build is `cargo check -p <package>`: the library and the programs of the package with its default features. No test
 is compiled, no lint is asked and nothing is run: those, and every other form, are `postsubmit-forms`'s after the landing. So
