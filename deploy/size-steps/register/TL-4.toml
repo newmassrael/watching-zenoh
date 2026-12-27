@@ -17,3 +17,6 @@ deletes = [
 ]
 adds = []
 after = ["TL-3"]
+# Of the default image's growth about 200 bytes lie in the bodies that send, not in the send: with
+# the second body gone the compiler hands the session's two pointers over loaded (section 14).
+measured = ["nostd=+16", "pdef=+384", "api=+336", "ship=+320"]

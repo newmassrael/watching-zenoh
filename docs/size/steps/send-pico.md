@@ -531,4 +531,24 @@ place keeps.
 | `chain_from` beside `chain`, the deadline copied into each | `chain`, which spends the sender's own |
 
 The step is judged by three numbers: what a message runs no more than before the split, the send's one
-frame below 336 bytes, and no image larger. None is measured yet; they go in row TL-4.
+frame below 336 bytes, and no image larger. Frames read off the built images, in bytes with the
+return address:
+
+| image | a message, before | with the step | a chain of fragments, before | with the step |
+|---|--:|--:|--:|--:|
+| one thread, no std | 384 | 208 | 384 | 464 |
+| default | 464 | 272 | 464 | 528 |
+
+The images grew (row TL-4): 16 bytes in the one of one thread, 320 to 384 in the others. Read on the
+default image, call site by call site, there are two causes:
+
+- The send and its chain are 2,958 bytes in two bodies, where the two bodies before were 2,831: the
+  chain lends, releases and refuses for itself.
+- Each body that sends grew by 1 to 37 bytes, some 200 together, though it is written as it was. A
+  session's handle is two pointers, its core and its link. While the send handed the handle on to its
+  second body it took the handle's address; now it only reads the two pointers, so the compiler has
+  every caller load both and pass them, and the callers of those callers too.
+
+The second is paid by a handle of one pointer in a build whose session has one link, its core and its
+link in one place, not by keeping the compiler from passing the two. What a message runs is not
+measured yet.
