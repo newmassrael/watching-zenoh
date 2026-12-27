@@ -507,6 +507,69 @@ fn a_node_answers_an_unwritable_reply_as_its_policy_says() {
     }
 }
 
+/// A peer that answers once what is asked again under an id whose answer is not done
+/// (`repeated-current-interest`) becomes a node with its first client, and the node answers so:
+/// of two Interests of one id in a frame, the same one is answered once and one of another key
+/// is answered as the last, where a node under `answer-each` answers each. The client is sent
+/// what the peer beside it declared. Turned red by a peer the policy keeps from a node
+/// (`SessionPolicy::kept_from_node`: the client is told nothing of A's) and by a router that
+/// answers each as it reads it (`PutOffAnswers` of `wz_router_core::router_forward`).
+#[cfg(all(
+    feature = "std",
+    feature = "interest-answer",
+    feature = "query",
+    feature = "queryable",
+    feature = "push",
+    debug_assertions,
+    wz_place_waits
+))]
+#[test]
+fn a_node_answers_an_id_asked_twice_in_a_frame_as_its_policy_says() {
+    use wz_session_core::policy::RepeatedCurrentInterest;
+    const SAME: u64 = 41;
+    const OTHER: u64 = 43;
+    for value in [
+        RepeatedCurrentInterest::AnswerEach,
+        RepeatedCurrentInterest::AnswerOnce,
+    ] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, at) = hub_stating(&sim, becoming_config(), |policy| {
+                policy
+                    .select_repeated_current_interest(value)
+                    .expect("a test build admits either value");
+            });
+            let _a = peer_beside(&sim, &hub, at);
+            let c = client_beside(&sim, at);
+            sim.turns_until("C to be up on the hub", || {
+                hub.faces_up() == 2 && c.established()
+            });
+            sim.turns_to_rest();
+            c.send(Command::AskInFrame(vec![(SAME, KEY), (SAME, KEY)]));
+            c.send(Command::AskInFrame(vec![
+                (OTHER, "none/of/it"),
+                (OTHER, KEY),
+            ]));
+            sim.turns_to_rest();
+            let answered = |id: u64| {
+                c.seen(|seen| {
+                    let count = |of: &[u64]| of.iter().filter(|asked| **asked == id).count();
+                    (
+                        count(&seen.subscriber_answers),
+                        count(&seen.interest_finals),
+                    )
+                })
+            };
+            let (same, other) = match value {
+                RepeatedCurrentInterest::AnswerEach => ((2, 2), (1, 2)),
+                RepeatedCurrentInterest::AnswerOnce => ((1, 1), (1, 1)),
+            };
+            assert_eq!(answered(SAME), same, "{value:?}: the same twice");
+            assert_eq!(answered(OTHER), other, "{value:?}: another key");
+        });
+    }
+}
+
 /// The client that has the hub become a node asked for no subscriber, so it is told of none and
 /// of the end of none: a peer that reads the end of one it never held closes its session
 /// (`vendor/zenoh-pico/src/session/interest.c` @ `if (prev_decl == NULL) {`). The CONTROL is A, a peer, told it once by the session and

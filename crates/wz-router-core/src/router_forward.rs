@@ -489,6 +489,7 @@ use wz_session_core::transport_profile::owned::{
 use wz_session_core::wire::PushOwnedVariant;
 use wz_session_core::wire::{PushOwned, RequestOwned, ResponseOwned};
 
+pub(crate) mod answer_once;
 #[cfg(feature = "routing-interest-pending-gc")]
 mod brokered_interest;
 #[cfg(test)]
@@ -512,6 +513,7 @@ mod face_rates;
 mod face_table;
 #[cfg(test)]
 mod face_watch_tests;
+use answer_once::{AskedNow, InterestAsk, PutOffAnswers};
 use face_runtime::FaceRuntime;
 use face_seats::{FaceSeat, LeftSeat};
 use face_table::{Face, FaceRowRef, FaceTable};
@@ -9766,7 +9768,11 @@ impl<
     /// tier-agnostic once an interest is admitted, but since R2882 an interest
     /// is admitted only from below and never from a router ([`InterestFlow`]),
     /// as the pin's dispatcher admits it; until then this answered every face.
-    fn respond_to_interest(&mut self, inbound: FaceId, interest: &InterestOwned)
+    ///
+    /// This is the interest's read: its end and its FUTURE half are taken here, and its CURRENT
+    /// half, if it has one, is handed back for [`Self::answer_now`], at once or at the end of its
+    /// frame ([`PutOffAnswers`]).
+    fn respond_to_interest(&mut self, inbound: FaceId, interest: &InterestOwned) -> Option<AskedNow>
     where
         T: std::ops::DerefMut,
     {
@@ -9792,12 +9798,10 @@ impl<
             // R2903 — and a copy of it a gateway still holds is ended there.
             #[cfg(feature = "routing-interest-pending-gc")]
             self.finalize_brokered_future(inbound, Some(interest.interest_id));
-            return;
+            return None;
         }
-        let Some(body) = wz_session_core::interest_build::interest_body(&interest.header_c_or_f)
-        else {
-            return; // a C||F interest always carries a body (the C||F decode gate).
-        };
+        // A C||F interest always carries a body (the C||F decode gate).
+        let body = wz_session_core::interest_build::interest_body(&interest.header_c_or_f)?;
         let interest_id = interest.interest_id;
         // Resolve the RESTRICTED target keyexpr against the inbound face's alias
         // table in ONE scoped borrow (`None` => match-all, deferred; pico always
@@ -9810,7 +9814,7 @@ impl<
             // decline is the same outcome stated one step earlier.
             let s = match classify_inbound(faces, inbound) {
                 InboundFace::Held(s) => s,
-                InboundFace::SourceOnly | InboundFace::Gone => return,
+                InboundFace::SourceOnly | InboundFace::Gone => return None,
             };
             if body.r() {
                 match body
@@ -9824,7 +9828,7 @@ impl<
                     // answered with nothing, a CURRENT one too: zenoh returns before any hat
                     // sees it (`zenoh/src/net/routing/dispatcher/face.rs` @
                     // `fn with_mapped_expr`).
-                    None => return,
+                    None => return None,
                 }
             } else {
                 None
@@ -9955,85 +9959,25 @@ impl<
                 store.store_peer_hat_interest(keys, inbound, interest_id, t.to_owned(), aggregate);
             }
         }
-        // CURRENT (`c()`) half: dump the matching declarations wz holds + the single
-        // terminating DeclareFinal (sent regardless of dump size — 0 matches keeps
-        // the peer's write-filter armed = "no subscriber yet", correct). A
-        // FUTURE-only interest (no `c()`) gets no dump, and its `Final` is the hat's
-        // to owe (`Self::owes_future_final`).
-        //
-        // A CURRENT-only interest in subscribers or queryables is answered too, where the pin
-        // drops it (`zenoh/src/net/routing/dispatcher/interests.rs` @
-        // `Current interests may only refer to tokens (illegal)`): zenoh-pico's peers send it
-        // (`vendor/zenoh-pico/src/net/filtering.c` @
-        // `uint8_t flags = interest_flag | _Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT;`),
-        // and answering serves them and every zenoh sender alike.
+        let ask = InterestAsk {
+            subscribers: body.su(),
+            queryables: body.qu(),
+            tokens: body.to(),
+            aggregate,
+            target,
+        };
         if interest.c() {
-            let self_zid = *self.north_net().self_zid();
-            if body.su() {
-                self.dump_interest_subs(
-                    inbound,
-                    target.as_deref(),
-                    aggregate,
-                    &self_zid,
-                    interest_id,
-                    store_future || (future && peer_hat_face),
-                );
-            }
-            if body.qu() {
-                self.dump_interest_qabls(
-                    inbound,
-                    target.as_deref(),
-                    aggregate,
-                    &self_zid,
-                    interest_id,
-                    store_future_qabl || (future && peer_hat_face),
-                );
-            }
-            // §5.21 routing-token-tables: the CURRENT liveliness-token dump, for the faces
-            // [`asks_for_tokens`](Self::asks_for_tokens) names. A FUTURE interest's reply carries
-            // the id the face is told the token under from then on, as its later pushes do.
-            #[cfg(feature = "routing-token-tables")]
-            if body.to() && self.asks_for_tokens(inbound) {
-                self.dump_interest_tokens(
-                    inbound,
-                    target.as_deref(),
-                    aggregate,
-                    &self_zid,
-                    interest_id,
-                    store_future_token || (future && peer_hat_face),
-                );
-            }
-            // R311y512 (`routing-interest-pending-gc`) — the peer hat's BROKER leg. zenoh does
-            // not close a client's CURRENT interest with what it already knows: it PROPAGATES
-            // it to its gateways and withholds the terminating `DeclareFinal` until the last
-            // one has answered (`zenoh/src/net/routing/hat/peer/interests.rs` @
-            // `Arc::into_inner`, which FAILS while any propagated copy is outstanding). A
-            // gateway keeps its other remotes' declarations to itself, so a publisher's write
-            // filter answered here alone would finalize empty. A non-zero count means the
-            // client's final is now OWED BY THE UNWIND (`finish_brokered_interest`), not by
-            // this line.
-            #[cfg(feature = "routing-interest-pending-gc")]
-            if self.broker_current_interest(
-                inbound,
+            return Some(AskedNow {
                 interest_id,
-                body,
-                aggregate,
+                ask,
                 future,
-                target.as_deref(),
-            ) > 0
-            {
-                return;
-            }
-            if let Some(message) =
-                keyless_declaration(form, &LentDeclaration::FinalReply { interest_id })
-            {
-                self.send_one_to_face(inbound, message);
-            }
-        } else if future {
+            });
+        }
+        if future {
             // A FUTURE-only interest has nothing to answer now, and is routed to the gateways in
             // its own mode as the pin's peer hat routes it ([`Self::broker_future_interest`]).
             #[cfg(feature = "routing-interest-pending-gc")]
-            self.broker_future_interest(inbound, interest_id, body, aggregate, target.as_deref());
+            self.broker_future_interest(inbound, interest_id, &ask);
             // It is ended by a `Final` where the hat of this node's north region resolves it:
             // the router hat every interest (`zenoh/src/net/routing/hat/router/interests.rs` @
             // `fn route_interest`, which answers `ResolvedCurrentInterest` whatever the mode),
@@ -10045,6 +9989,68 @@ impl<
                     self.send_one_to_face(inbound, message);
                 }
             }
+        }
+        None
+    }
+
+    /// Answer `asked`, the CURRENT half of an interest `inbound` sent
+    /// ([`Self::respond_to_interest`]): the matching declarations wz holds + the single
+    /// terminating DeclareFinal (sent regardless of dump size — 0 matches keeps the peer's
+    /// write-filter armed = "no subscriber yet", correct). A FUTURE-only interest (no `c()`) gets
+    /// no dump, and its `Final` is the hat's to owe ([`Self::owes_future_final`]).
+    ///
+    /// A CURRENT-only interest in subscribers or queryables is answered too, where the pin
+    /// drops it (`zenoh/src/net/routing/dispatcher/interests.rs` @
+    /// `Current interests may only refer to tokens (illegal)`): zenoh-pico's peers send it
+    /// (`vendor/zenoh-pico/src/net/filtering.c` @
+    /// `uint8_t flags = interest_flag | _Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT;`),
+    /// and answering serves them and every zenoh sender alike.
+    fn answer_now(&mut self, inbound: FaceId, asked: &AskedNow)
+    where
+        T: std::ops::DerefMut,
+    {
+        let AskedNow {
+            interest_id,
+            ref ask,
+            future,
+        } = *asked;
+        #[cfg(feature = "routing-interest-pending-gc")]
+        if self.answer_goes_on(inbound, asked) {
+            return;
+        }
+        let target = ask.target.as_deref();
+        // The faces whose interests are kept to push to, and not for the admin legs alone.
+        let kept = future && (self.is_client_face(inbound) || self.asks_for_declarations(inbound));
+        let self_zid = *self.north_net().self_zid();
+        if ask.subscribers {
+            self.dump_interest_subs(inbound, target, ask.aggregate, &self_zid, interest_id, kept);
+        }
+        if ask.queryables {
+            self.dump_interest_qabls(inbound, target, ask.aggregate, &self_zid, interest_id, kept);
+        }
+        // §5.21 routing-token-tables: the CURRENT liveliness-token dump, for the faces
+        // [`asks_for_tokens`](Self::asks_for_tokens) names. A FUTURE interest's reply carries
+        // the id the face is told the token under from then on, as its later pushes do.
+        #[cfg(feature = "routing-token-tables")]
+        if ask.tokens && self.asks_for_tokens(inbound) {
+            self.dump_interest_tokens(inbound, target, ask.aggregate, &self_zid, interest_id, kept);
+        }
+        // R311y512 (`routing-interest-pending-gc`) — the peer hat's BROKER leg. zenoh does
+        // not close a client's CURRENT interest with what it already knows: it PROPAGATES
+        // it to its gateways and withholds the terminating `DeclareFinal` until the last
+        // one has answered (`zenoh/src/net/routing/hat/peer/interests.rs` @
+        // `Arc::into_inner`, which FAILS while any propagated copy is outstanding). A
+        // gateway keeps its other remotes' declarations to itself, so a publisher's write
+        // filter answered here alone would finalize empty. A non-zero count means the
+        // client's final is now OWED BY THE UNWIND (`finish_brokered_interest`), not by
+        // this line.
+        #[cfg(feature = "routing-interest-pending-gc")]
+        if self.broker_current_interest(inbound, asked) > 0 {
+            return;
+        }
+        let ended = LentDeclaration::FinalReply { interest_id };
+        if let Some(message) = keyless_declaration(self.declare_form(), &ended) {
+            self.send_one_to_face(inbound, message);
         }
     }
 
@@ -17668,8 +17674,8 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> ReadRun<'a, F,
 /// the thread, and the face the frame is routed as. A frame whose records the receive hands one at
 /// a time ([`FaceRead`]) is routed under one run as a frame handed whole is
 /// ([`FrameRun`]), so a record costs the tables what a message of a whole
-/// frame does. The fields drop in their order: a write still held when the frame ends is published
-/// while the frame's marks stand.
+/// frame does. What the frame put off is answered as it drops, then the fields drop in their order:
+/// a write still held when the frame ends is published while the frame's marks stand.
 struct FrameRun<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> {
     fwd: &'a FaceRouter<F, L, C>,
     /// The face the frame is routed as (a joined link's primary), its tier and its remote's mode;
@@ -17682,8 +17688,16 @@ struct FrameRun<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> {
     writing: Option<OnWrittenTables<'a, F, L, C>>,
     writes_held: usize,
     reading: Option<ReadRun<'a, F, L, C>>,
+    /// The answers to its interests the frame's end owes ([`Self::answer_put_off`]).
+    put_off: PutOffAnswers,
     _routing: egress::Routing,
     _arrival: ReceivingLink,
+}
+
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> Drop for FrameRun<'_, F, L, C> {
+    fn drop(&mut self) {
+        self.answer_put_off();
+    }
 }
 
 impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F, L, C> {
@@ -17734,6 +17748,7 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
             writing: None,
             writes_held: 0,
             reading: None,
+            put_off: PutOffAnswers::of(&fwd.policy, &fwd.limits, TABLE_WRITES_PER_GUARD),
             _routing: routing,
             _arrival: arrival,
         }
@@ -17871,7 +17886,14 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
                 // ([`InterestFlow`]).
                 NetworkMessage::Interest(interest) => {
                     if InterestFlow::Solicitation.admits(tier, whatami) {
-                        on.respond_to_interest(id, interest);
+                        let asked = on.respond_to_interest(id, interest);
+                        #[cfg(feature = "routing-interest-pending-gc")]
+                        if asked.is_none() {
+                            on.let_go_answer(id, interest.interest_id);
+                        }
+                        if let Some(asked) = self.put_off.hear(interest.interest_id, asked) {
+                            on.answer_now(id, &asked);
+                        }
                     } else {
                         wz_session_core::diag_debug!(
                             "router forward: DROP an interest from {whatami:?} face {id:?} in {tier}"
@@ -17944,6 +17966,24 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
             if deliveries.owes() {
                 self.reading = None;
             }
+        }
+    }
+
+    /// Answer what the frame put off, now that it is read whole: under one write of the tables, as
+    /// the interests of a frame are answered. A face that left meanwhile is answered nothing.
+    fn answer_put_off(&mut self) {
+        let asked = self.put_off.take();
+        let Some((place, _, _)) = self.face.filter(|_| !asked.is_empty()) else {
+            return;
+        };
+        self.reading = None;
+        let fwd = self.fwd;
+        let on = self.writing.get_or_insert_with(|| fwd.on_tables_mut());
+        if on.tables.faces.get(&place.id).is_none() {
+            return;
+        }
+        for asked in &asked {
+            on.answer_now(place.id, asked);
         }
     }
 
@@ -22736,6 +22776,150 @@ mod tests {
             Some("other".to_owned()),
         );
         assert_eq!(asked_of(2, zid(0xAB)), [four, six, seven]);
+    }
+
+    /// A node of `mode` whose `repeated-current-interest` is `value`, or `None` in a build whose
+    /// domain leaves that value out.
+    fn answering(
+        mode: WhatAmI,
+        value: wz_session_core::policy::RepeatedCurrentInterest,
+    ) -> Option<RouterForwarder> {
+        let mut policy = wz_session_core::policy::SessionPolicy::of_original(
+            wz_session_core::policy::Original::Zenoh,
+        );
+        policy.select_repeated_current_interest(value).ok()?;
+        Some(RouterForwarder::for_node(
+            mode,
+            zid(0x05),
+            wz_node_time::node_clock::TimestampingEnabled::default(),
+            &policy,
+            &wz_session_core::limits::RuntimeLimits::BUILD,
+        ))
+    }
+
+    /// How many subscribers `sink` was sent as the answer to interest `id`, and how many ends of
+    /// that answer, over every message of every frame.
+    fn answers_to(sink: &RecordingLinkDriver, id: u64) -> (usize, usize) {
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        use wz_session_core::network_message::parse_frame_payload;
+        let (mut subscribers, mut finals) = (0, 0);
+        for at in 0..sink.frame_count() {
+            let Ok(InboundFrame::Frame { payload, .. }) = parse_inbound(&sink.frame_bytes(at))
+            else {
+                continue;
+            };
+            for message in parse_frame_payload(&payload).expect("parse frame payload") {
+                let NetworkMessage::Declare(declare) = message else {
+                    continue;
+                };
+                if declare.interest_id.as_option() != Some(&id) {
+                    continue;
+                }
+                match declare.body {
+                    DeclareOwnedVariant::CodecZenohDeclSubscriber(_) => subscribers += 1,
+                    DeclareOwnedVariant::CodecZenohDeclFinal(_) => finals += 1,
+                    _ => {}
+                }
+            }
+        }
+        (subscribers, finals)
+    }
+
+    /// Under `answer-once` a frame's interests are answered at its end: the same asked twice under
+    /// one id once, two keys under one id as the last, and one the frame ends itself not at all;
+    /// each is answered under `answer-each`. One asked again in the next frame is answered again
+    /// under either, its answer being done.
+    #[test]
+    fn a_frames_interests_of_one_id_are_answered_as_the_policy_says() {
+        use wz_session_core::interest_build::build_interest_final;
+        use wz_session_core::policy::RepeatedCurrentInterest;
+        let mut judged = 0;
+        for (value, same, other, ended) in [
+            (RepeatedCurrentInterest::AnswerEach, (2, 2), (1, 2), (1, 1)),
+            (RepeatedCurrentInterest::AnswerOnce, (1, 1), (0, 1), (0, 0)),
+        ] {
+            let Some(fwd) = answering(WhatAmI::Router, value) else {
+                continue;
+            };
+            judged += 1;
+            let (declares, _sink) = face(zid(0xAA), WIRE_CLIENT);
+            let (asks, sink) = face(zid(0xCC), WIRE_CLIENT);
+            fwd.register(FaceId(0), &declares);
+            fwd.register(FaceId(1), &asks);
+            forward_one(&fwd, FaceId(0), declare_sub("demo/a/x"));
+            sink.reset();
+            let of = |id: u64, key: &str| interest_msg(id, key, true, false, false);
+            let frame = |messages: &[NetworkMessage]| {
+                super::route_frame_lent(&fwd, FaceId(1), messages, true, Priority::DEFAULT);
+            };
+            frame(&[
+                of(7, "demo/a/**"),
+                of(7, "demo/a/**"),
+                of(8, "demo/a/**"),
+                of(8, "demo/b/**"),
+                of(9, "demo/a/**"),
+                NetworkMessage::Interest(build_interest_final(9)),
+            ]);
+            assert_eq!(answers_to(&sink, 7), same, "{value:?}");
+            assert_eq!(answers_to(&sink, 8), other, "{value:?}");
+            assert_eq!(answers_to(&sink, 9), ended, "{value:?}");
+            sink.reset();
+            frame(&[of(7, "demo/a/**")]);
+            assert_eq!(answers_to(&sink, 7), (1, 1), "{value:?}: the next frame");
+        }
+        assert_ne!(judged, 0, "the build's domain holds a value");
+    }
+
+    /// Under `answer-once` a client's answer that waits for the gateway goes on when the client
+    /// asks the same again in a later frame, the gateway asked once; another key under its id has
+    /// the gateway asked again, and what ends the first there ends nothing for the client; and the
+    /// client's own end of the id leaves it owed nothing.
+    #[cfg(feature = "routing-interest-pending-gc")]
+    #[test]
+    fn an_answer_that_waits_for_the_gateway_is_asked_for_once() {
+        use wz_session_core::interest_build::build_interest_final;
+        use wz_session_core::policy::RepeatedCurrentInterest;
+        let Some(fwd) = answering(WhatAmI::Peer, RepeatedCurrentInterest::AnswerOnce) else {
+            return;
+        };
+        let (gateway, sink_gateway) = face(zid(0xAA), WIRE_ROUTER);
+        let (client, sink_client) = face(zid(0xCC), WIRE_CLIENT);
+        fwd.register(FaceId(0), &gateway);
+        fwd.register(FaceId(1), &client);
+        sink_gateway.reset();
+        sink_client.reset();
+        let ask =
+            |key: &str| forward_one(&fwd, FaceId(1), interest_msg(7, key, true, false, false));
+        let ends = |id: u64| {
+            let end = keyless_declaration(
+                fwd.on_tables().declare_form(),
+                &LentDeclaration::FinalReply { interest_id: id },
+            );
+            let end = end.expect("a Final is written");
+            forward_one(&fwd, FaceId(0), end);
+        };
+        ask("demo/a/**");
+        ask("demo/a/**");
+        assert_eq!(sink_gateway.frame_count(), 1, "the gateway is asked once");
+        ask("demo/b/**");
+        assert_eq!(sink_gateway.frame_count(), 2, "and again for another key");
+        assert_eq!(fwd.pending_interests_len(), 1);
+        let asked = |at: usize| forwarded_interest(&sink_gateway.frame_bytes(at)).interest_id;
+        ends(asked(0));
+        assert_eq!(answers_to(&sink_client, 7), (0, 0), "of the first none");
+        ends(asked(1));
+        assert_eq!(answers_to(&sink_client, 7), (0, 1));
+
+        ask("demo/a/**");
+        assert_eq!(fwd.pending_interests_len(), 1, "CONTROL: it waits");
+        forward_one(
+            &fwd,
+            FaceId(1),
+            NetworkMessage::Interest(build_interest_final(7)),
+        );
+        assert_eq!(fwd.pending_interests_len(), 0);
+        ends(asked(2));
+        assert_eq!(answers_to(&sink_client, 7), (0, 1), "and none after");
     }
 
     /// A `Current` interest is brokered to ONE gateway, so that a stateless answer is not

@@ -44,11 +44,11 @@
 //! `fn route_interest`), and the face it is attached to is that node's one gateway. The pin's
 //! router hat propagates by its own rules, which wz's router hats carry separately.
 
+use super::answer_once::answers_once;
 use super::*;
 use crate::interest_broker::{CurrentInterest, PendingCurrentInterests};
 use crate::router_engine::RouterEngine;
 use crate::router_locks::{LockCell, RouterLocks};
-use wz_codecs::interest_body::InterestBodyOwned;
 use wz_session_core::interest_build::{
     build_interest_final_propagated, build_interest_propagated, build_interest_propagated_as,
     InterestKinds,
@@ -134,11 +134,11 @@ impl<L: RouterLocks> InterestBroker<L> {
 /// broker re-emits upstream, or `None` when it names none of them (a KEYEXPRS-only interest has
 /// nothing a gateway could answer, and [`InterestKinds`] cannot represent the empty set on
 /// purpose).
-fn interest_kinds_of(body: &InterestBodyOwned) -> Option<InterestKinds> {
+fn interest_kinds_of(ask: &InterestAsk) -> Option<InterestKinds> {
     [
-        (body.su(), InterestKinds::SUBSCRIBERS),
-        (body.qu(), InterestKinds::QUERYABLES),
-        (body.to(), InterestKinds::TOKENS),
+        (ask.subscribers, InterestKinds::SUBSCRIBERS),
+        (ask.queryables, InterestKinds::QUERYABLES),
+        (ask.tokens, InterestKinds::TOKENS),
     ]
     .into_iter()
     .filter(|(asked, _)| *asked)
@@ -239,31 +239,27 @@ impl<
     /// An unrestricted interest (`target == None`) is propagated unrestricted, because upstream's
     /// matcher admits the whole table for an absent resource
     /// (`zenoh/src/net/routing/hat/peer/token.rs` @ `res.is_none_or`).
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn propagate_current_interest(
+    fn propagate_current_interest(
         &self,
         inbound: FaceId,
-        src_interest_id: u64,
-        options: &InterestBodyOwned,
-        aggregate: bool,
-        current_future: bool,
-        target: Option<&str>,
+        asked: &AskedNow,
         upstreams: Vec<FaceId>,
     ) -> usize {
-        let Some(kinds) = interest_kinds_of(options) else {
+        let ask = &asked.ask;
+        let Some(kinds) = interest_kinds_of(ask) else {
             return 0;
         };
         self.propagate_current_kinds(
             inbound,
-            src_interest_id,
+            asked.interest_id,
             BrokeredKinds {
                 kinds,
-                subscribers: options.su(),
-                queryables: options.qu(),
+                subscribers: ask.subscribers,
+                queryables: ask.queryables,
             },
-            aggregate,
-            current_future,
-            target,
+            ask.aggregate,
+            asked.future,
+            ask.target.as_deref(),
             upstreams,
         )
     }
@@ -401,38 +397,43 @@ impl<
             || (self.tables.north_is_client() && self.asks_for_declarations(face))
     }
 
-    /// Brokering as `respond_to_interest` reaches it: the upstreams for a CURRENT interest from a
+    /// Brokering as an answer reaches it (`answer_now`): the upstreams for a CURRENT interest from a
     /// client of a peer node, and the copies sent. `0` when this is not that case.
-    pub(super) fn broker_current_interest(
-        &self,
-        inbound: FaceId,
-        src_interest_id: u64,
-        options: &InterestBodyOwned,
-        aggregate: bool,
-        future: bool,
-        target: Option<&str>,
-    ) -> usize {
+    pub(super) fn broker_current_interest(&self, inbound: FaceId, asked: &AskedNow) -> usize {
         if !self.tables.routes_interest_north() {
             return 0;
         }
         if !self.brokers_for(inbound) {
             return 0;
         }
-        if future {
-            if let Some(kinds) = interest_kinds_of(options) {
-                self.hold_beside_the_stores(inbound, src_interest_id, kinds, aggregate, target);
-            }
+        if asked.future {
+            self.hold_beside_the_stores(inbound, asked.interest_id, &asked.ask);
         }
-        let upstreams = self.interest_upstreams(inbound, future);
-        self.propagate_current_interest(
-            inbound,
-            src_interest_id,
-            options,
-            aggregate,
-            future,
-            target,
-            upstreams,
-        )
+        let upstreams = self.interest_upstreams(inbound, asked.future);
+        let sent = self.propagate_current_interest(inbound, asked, upstreams);
+        if sent > 0 && answers_once(&self.policy) {
+            L::with(&self.broker.pending, |pending| pending.note(inbound, asked));
+        }
+        sent
+    }
+
+    /// Whether the answer to `asked`, asked by `inbound` again, is one that waits for a gateway
+    /// already and goes on, where the node answers once what is asked again under an id whose
+    /// answer is not done. One of that id that answers otherwise is let go of, and `asked` is
+    /// answered in its place.
+    pub(super) fn answer_goes_on(&self, inbound: FaceId, asked: &AskedNow) -> bool {
+        answers_once(&self.policy)
+            && L::with(&self.broker.pending, |pending| {
+                pending.goes_on(inbound, asked)
+            })
+    }
+
+    /// `inbound` sent the interest `id` asking nothing now: an answer under that id that waits for
+    /// a gateway is let go of, where the node answers an id once.
+    pub(super) fn let_go_answer(&self, inbound: FaceId, id: u64) {
+        if answers_once(&self.policy) {
+            L::with(&self.broker.pending, |pending| pending.let_go(inbound, id));
+        }
     }
 
     /// Brokering a FUTURE-only interest of the faces [`Self::broker_current_interest`] brokers
@@ -448,9 +449,7 @@ impl<
         &self,
         inbound: FaceId,
         src_interest_id: u64,
-        options: &InterestBodyOwned,
-        aggregate: bool,
-        target: Option<&str>,
+        ask: &InterestAsk,
     ) -> usize {
         if !self.tables.routes_interest_north() {
             return 0;
@@ -458,17 +457,18 @@ impl<
         if !self.brokers_for(inbound) {
             return 0;
         }
-        let Some(kinds) = interest_kinds_of(options) else {
+        let Some(kinds) = interest_kinds_of(ask) else {
             return 0;
         };
-        self.hold_beside_the_stores(inbound, src_interest_id, kinds, aggregate, target);
+        self.hold_beside_the_stores(inbound, src_interest_id, ask);
+        let target = ask.target.as_deref();
         let mut sent = 0usize;
         for up in self.interest_upstreams(inbound, true) {
             let up_id = self.mint_interest_id();
             let Ok(msg) = build_interest_propagated_as(
                 up_id,
                 kinds,
-                aggregate,
+                ask.aggregate,
                 false,
                 true,
                 target.map(|t| (0, Some(t))),
@@ -487,8 +487,8 @@ impl<
                         upstream: up,
                         up_id,
                         target: target.map(str::to_owned),
-                        subscribers: options.su(),
-                        queryables: options.qu(),
+                        subscribers: ask.subscribers,
+                        queryables: ask.queryables,
                         finalized: true,
                     })
             });
@@ -528,25 +528,20 @@ impl<
 
     /// Hold a future interest of `face` if no store of the tables does, in place of what the face
     /// asked for under the same id before.
-    fn hold_beside_the_stores(
-        &self,
-        face: FaceId,
-        id: u64,
-        kinds: InterestKinds,
-        aggregate: bool,
-        target: Option<&str>,
-    ) {
-        let asks = |kind: InterestKinds| kinds.bits() & kind.bits() != 0;
-        let stored = target.is_some()
-            && (cfg!(feature = "routing-token-tables") || !asks(InterestKinds::TOKENS));
+    fn hold_beside_the_stores(&self, face: FaceId, id: u64, ask: &InterestAsk) {
+        let Some(kinds) = interest_kinds_of(ask) else {
+            return;
+        };
+        let stored =
+            ask.target.is_some() && (cfg!(feature = "routing-token-tables") || !ask.tokens);
         L::with(&self.broker.beside_the_stores, |held| {
             if stored {
                 held.remove(&(face, id));
             } else {
                 let interest = HeldInterest {
                     kinds,
-                    aggregate,
-                    target: target.map(str::to_owned),
+                    aggregate: ask.aggregate,
+                    target: ask.target.clone(),
                 };
                 held.insert((face, id), interest);
             }

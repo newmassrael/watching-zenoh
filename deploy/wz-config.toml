@@ -11648,8 +11648,7 @@ mutability = "fixed"
 # `wire` is visible: a peer receives a second answer under the id, or does not, and which of
 # two Interests of one id in a frame is answered.
 wire = "visible"
-# The router answers each Interest as it reads it.
-on_node = ["answer-each"]
+on_node = "router"
 since = 2
 help = '''
 What a session answers when a peer asks again, under an id whose answer is

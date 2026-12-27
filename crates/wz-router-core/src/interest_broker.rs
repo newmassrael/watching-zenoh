@@ -54,6 +54,7 @@ use alloc::vec::Vec;
 
 use crate::face::FaceId;
 use crate::hash::{LocalKeyMap, RemoteKeyHasher, RemoteKeyMap};
+use crate::router_forward::answer_once::AskedNow;
 use crate::tick::Tick;
 
 /// The DOWNSTREAM interest a set of propagated upstream interests unwinds to —
@@ -85,6 +86,15 @@ struct PendingEntry {
     deadline: Tick,
 }
 
+/// The answer to one downstream interest while a propagated copy of it is out.
+#[derive(Default)]
+struct Outstanding {
+    copies: usize,
+    /// What was asked, kept where the node answers an id once while its answer is not done
+    /// ([`PendingCurrentInterests::note`]).
+    asked: Option<AskedNow>,
+}
+
 /// The per-node pending-current-interest table. Keyed by
 /// `(upstream face, the interest id THIS node minted for that face)`, which is
 /// how an inbound `Declare` on that face is matched back to the client that is
@@ -95,7 +105,7 @@ pub struct PendingCurrentInterests {
     /// DOWNSTREAM key -> how many `pending` entries still reference it. The
     /// explicit stand-in for zenoh's `Arc` strong count. Keyed by the id the client
     /// chose, so hashed under the router's keys.
-    outstanding: RemoteKeyMap<(FaceId, u64), usize>,
+    outstanding: RemoteKeyMap<(FaceId, u64), Outstanding>,
     /// The id source of this table's tests ([`Self::allocate_id`]).
     #[cfg(test)]
     next_id: u64,
@@ -135,12 +145,44 @@ impl PendingCurrentInterests {
         interest: CurrentInterest,
         deadline: Tick,
     ) {
-        *self
-            .outstanding
+        self.outstanding
             .entry((interest.src_face, interest.src_interest_id))
-            .or_insert(0) += 1;
+            .or_default()
+            .copies += 1;
         self.pending
             .insert((upstream, up_id), PendingEntry { interest, deadline });
+    }
+
+    /// Note what `face` asked by the interest whose copies are out, for the next one of its id
+    /// ([`Self::goes_on`]).
+    pub(crate) fn note(&mut self, face: FaceId, asked: &AskedNow) {
+        if let Some(slot) = self.outstanding.get_mut(&(face, asked.interest_id)) {
+            slot.asked = Some(asked.clone());
+        }
+    }
+
+    /// Whether the answer noted under the id of `asked` answers it too: it asks the same, and
+    /// where it asks for what is declared later the noted one's copies ask for that as well. An
+    /// answer of that id that does not is let go of ([`Self::let_go`]).
+    pub(crate) fn goes_on(&mut self, face: FaceId, asked: &AskedNow) -> bool {
+        let held = self.outstanding.get(&(face, asked.interest_id));
+        let same = held
+            .and_then(|slot| slot.asked.as_ref())
+            .is_some_and(|held| held.ask == asked.ask && (held.future || !asked.future));
+        if !same {
+            self.let_go(face, asked.interest_id);
+        }
+        same
+    }
+
+    /// Let go of the answer to the interest `id` of `face`: what its copies are answered reaches
+    /// `face` no more, and nothing ends it there.
+    pub(crate) fn let_go(&mut self, face: FaceId, id: u64) {
+        if self.outstanding.remove(&(face, id)).is_some() {
+            self.pending.retain(|_, entry| {
+                (entry.interest.src_face, entry.interest.src_interest_id) != (face, id)
+            });
+        }
     }
 
     /// The downstream interest an inbound reply on `(upstream, up_id)` belongs
@@ -234,8 +276,8 @@ impl PendingCurrentInterests {
     fn release(&mut self, interest: CurrentInterest) -> Option<CurrentInterest> {
         let key = (interest.src_face, interest.src_interest_id);
         let slot = self.outstanding.get_mut(&key)?;
-        *slot -= 1;
-        if *slot == 0 {
+        slot.copies -= 1;
+        if slot.copies == 0 {
             self.outstanding.remove(&key);
             return Some(interest);
         }
@@ -297,6 +339,51 @@ mod tests {
             src_interest_id: id,
             current_future: false,
         }
+    }
+
+    fn asked(id: u64, target: &str, future: bool) -> AskedNow {
+        AskedNow {
+            interest_id: id,
+            ask: crate::router_forward::answer_once::InterestAsk {
+                subscribers: true,
+                queryables: false,
+                tokens: false,
+                aggregate: false,
+                target: Some(target.into()),
+            },
+            future,
+        }
+    }
+
+    /// An answer whose copies are out goes on for the same ask of its id and face, and for no
+    /// other: not for one that asks for later what its copies do not, nor for another key. Each of
+    /// those lets it go, copies and all, and so nothing is owed for it. An answer nothing was
+    /// noted of is let go of too, and one of another face or id is left alone.
+    #[test]
+    fn an_answer_goes_on_for_the_same_ask_alone() {
+        let out = |t: &mut PendingCurrentInterests| {
+            t.insert(face(10), 1, interest(face(1), 7), Tick(5));
+            t.insert(face(11), 2, interest(face(1), 7), Tick(5));
+        };
+        let mut t = table();
+        t.insert(face(10), 3, interest(face(2), 7), Tick(5));
+        out(&mut t);
+        t.note(face(1), &asked(7, "a", false));
+        assert!(t.goes_on(face(1), &asked(7, "a", false)));
+        assert_eq!(t.len(), 3);
+        for other in [asked(7, "a", true), asked(7, "b", false)] {
+            t.note(face(1), &asked(7, "a", false));
+            assert!(!t.goes_on(face(1), &other));
+            assert_eq!(t.len(), 1, "the other face's is left");
+            assert_eq!(t.resolve(face(10), 1), None);
+            out(&mut t);
+        }
+        assert!(!t.goes_on(face(1), &asked(7, "a", false)), "none was noted");
+        assert_eq!(t.len(), 1);
+        t.note(face(2), &asked(7, "a", true));
+        assert!(t.goes_on(face(2), &asked(7, "a", false)));
+        assert_eq!(t.resolve(face(10), 3), Some(interest(face(2), 7)));
+        assert!(!t.goes_on(face(2), &asked(7, "a", false)), "it is done");
     }
 
     /// A table is empty until a copy is propagated, and again once its upstream answered.

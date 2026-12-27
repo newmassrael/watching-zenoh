@@ -18928,7 +18928,7 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     0b11,
     #[cfg(feature = "carries-interest-answer")]
     0b10,
-    0b1,
+    0b11,
     0b11,
     #[cfg(feature = "carries-reconnect-pace")]
     0b111111,
