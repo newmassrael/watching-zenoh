@@ -231,7 +231,7 @@ mod searches {
 
     /// A dial one read begins while another sleeps in the seat is answered to the sleeping read:
     /// it gathered its wait with the face's row lent to the read that dials, so its wait holds no
-    /// entry of the dial, and the row given back wakes it to put one (`Session::returning`). The
+    /// entry of the dial, and the row given back wakes it to put one (`Session::back_off_seat`). The
     /// session then stands on its link again with no wait's bound spent, in every order of the two
     /// reads. CONTROL: in some schedule the dial was begun with the other read asleep. Turned red
     /// by a row given back that wakes only for a link's own entry, whose dial's answer nobody
@@ -259,7 +259,7 @@ mod searches {
             drop(router);
             let _router = sim.stand_in(CatchAll::None);
             sim.waits_block();
-            let stepped = Arc::new(Parker::new());
+            let (stepping, stepped) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
             {
                 let (stepped, dials, seen) = (stepped.clone(), dials.clone(), seen.clone());
                 sim.beside_idle_wait(
@@ -277,6 +277,9 @@ mod searches {
             let start = sim.clock().now_us();
             scope(|threads| {
                 threads.spawn(|| {
+                    // The other read begins once this one runs, so one change of threads puts it
+                    // anywhere in these steps.
+                    stepping.unpark();
                     for _ in 0..STEPS {
                         if dials.count() > 0 {
                             break;
@@ -285,15 +288,17 @@ mod searches {
                     }
                     stepped.unpark();
                 });
+                stepping.park();
                 sim.reads_until(&engine, "the session to stand on its link again", || {
+                    let spent_ms = (sim.clock().now_us() - start) / 1_000;
+                    assert!(
+                        spent_ms < u64::from(WAIT_MS),
+                        "{} dials begun and none answered to a read in {spent_ms} ms",
+                        dials.count()
+                    );
                     engine.faces_up() == 1
                 });
             });
-            let spent_ms = (sim.clock().now_us() - start) / 1_000;
-            assert!(
-                spent_ms < u64::from(WAIT_MS),
-                "the dial's answer was read {spent_ms} ms late"
-            );
         });
         assert!(
             beside_a_sleep.load(Ordering::SeqCst) > 0,

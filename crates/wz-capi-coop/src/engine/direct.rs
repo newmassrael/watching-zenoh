@@ -5010,17 +5010,6 @@ struct Claim<'s, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     was_ownable: bool,
 }
 
-/// What a read gives back of the faces it claimed (`Session::returning`).
-#[cfg(wz_leaders)]
-struct Returning {
-    /// Their rows.
-    rows: LentSet,
-    /// Whether one brings what a wait that leaves it out would miss.
-    brings: bool,
-    /// The earliest of their dues.
-    due_us: u64,
-}
-
 /// What a read asks of the pass it leads (`Session::lead`).
 #[cfg(wz_leaders)]
 #[derive(Clone, Copy)]
@@ -11436,9 +11425,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// face's slot let go of first, so a row the next leader takes back in is one no read holds.
     /// Where the reader's seat is free, the read sits in it for no time and takes the rows out of
     /// those lent itself: no read leads, so none is woken. Where a read sits there, the rows are
-    /// marked given back (`ReturnedRows`), and that read's wait is woken where it leaves out what
-    /// a row brings now: an entry of the face's own, input it holds or a write it owes, or a due
-    /// before the wait ends.
+    /// marked given back (`ReturnedRows`), and that read's wait is woken where it left them out.
     #[cfg(wz_leaders)]
     fn give_back(&self, claims: &mut Claims<'_, L, C, Abi>) {
         if claims.is_empty() {
@@ -11446,42 +11433,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let back = self.returning(claims);
         if let Some(mut own) = self.seat.sit(self) {
-            own.lent.give_back(&back.rows);
+            own.lent.give_back(&back);
             return;
         }
         self.back_off_seat(&back);
     }
 
-    /// What a read gives back of the faces it claimed (`Self::give_back`), each face's slot let
-    /// go of: their rows, whether one brings what a wait that leaves it out would miss (an entry
-    /// of the face's own, input it holds, a write it owes), and the earliest of their dues.
+    /// The rows a read gives back of the faces it claimed (`Self::give_back`), each face's slot
+    /// let go of.
     #[cfg(wz_leaders)]
-    fn returning(&self, claims: &mut Claims<'_, L, C, Abi>) -> Returning {
-        let mut back = Returning {
-            rows: LentSet::new(),
-            brings: false,
-            due_us: u64::MAX,
-        };
+    fn returning(&self, claims: &mut Claims<'_, L, C, Abi>) -> LentSet {
+        let mut back = LentSet::new();
         for claim in claims.iter() {
-            let face = claim.face;
             // A face whose link came up in its turn goes to a thread of the read team now, as a
             // pass gives it. Its row stays lent, as the walk leaves what it gives.
             #[cfg(wz_owners)]
             if !claim.was_ownable && self.gives_up(claim) {
                 continue;
             }
-            back.rows.lend(face.at());
-            let facts = face.site.facts();
-            // Where faces are found quiet a face names its own entry of the wait; elsewhere the
-            // dial role's link has one while its session stands.
-            #[cfg(any(feature = "listen", feature = "group"))]
-            let entry = facts.wait().is_some();
-            #[cfg(not(any(feature = "listen", feature = "group")))]
-            let entry = facts.read().established;
-            #[cfg(wz_runtime_link_owes)]
-            let entry = entry || facts.owes_write();
-            back.brings |= entry || facts.read().holds_input;
-            back.due_us = back.due_us.min(self.row_due_us(face));
+            back.lend(claim.face.at());
         }
         // Each face's slot is let go of before its row is given back.
         claims.clear();
@@ -11525,14 +11495,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The rows of `back` given back while a read sits in the seat: marked given back, and that
-    /// read's wait woken where it leaves out what a row brings now or a due before the wait ends.
+    /// read's wait woken where it was gathered with rows lent. It names nothing of a row it left
+    /// out, so what the row waits on now is asked of nobody here: the wait gathered next reads it.
     #[cfg(wz_leaders)]
-    fn back_off_seat(&self, back: &Returning) {
-        if let Some(ends_us) = self.returned.give_back(&back.rows) {
-            if back.brings || back.due_us < ends_us {
-                if let Some(waker) = &self.reader_wake {
-                    waker.wake_by_ref();
-                }
+    fn back_off_seat(&self, back: &LentSet) {
+        if self.returned.give_back(back) {
+            if let Some(waker) = &self.reader_wake {
+                waker.wake_by_ref();
             }
         }
     }
@@ -12280,11 +12249,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(mut own) = self.seat.sit(self) {
             own.lent.give_back(&rows);
         } else {
-            self.back_off_seat(&Returning {
-                rows,
-                brings: true,
-                due_us: 0,
-            });
+            self.back_off_seat(&rows);
         }
         // The driver of a driven read waits with the seat free, on what its last turn gathered
         // before these rows came back, and no hold of the seat says that it does: it is woken
@@ -12336,22 +12301,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The wait of the read in the seat, bounded at `bound` (none for no wait), begins while rows
-    /// are lent to other reads' steps (`leader_seat`): its end told to the reads that step them
+    /// are lent to other reads' steps (`leader_seat`): told to the reads that step them
     /// (`ReturnedRows::begin_wait`), and, where one gave a row back since this read folded them
     /// in, bounded at nothing, so the next pass takes that row in.
     #[cfg(wz_leaders)]
-    fn begin_lent_wait(
-        &self,
-        bound: &mut Option<u64>,
-        #[cfg(any(feature = "listen", feature = "group"))] now_us: u64,
-    ) {
+    fn begin_lent_wait(&self, bound: &mut Option<u64>) {
         let Some(us) = bound else {
             return;
         };
-        #[cfg(not(any(feature = "listen", feature = "group")))]
-        let now_us = self.lead_clock.now_us();
-        let ends_us = now_us.saturating_add(*us);
-        if self.returned.begin_wait(ends_us) {
+        if self.returned.begin_wait() {
             *us = 0;
         }
     }
@@ -12756,8 +12714,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The one wait of a read whose one face is the dial role's (`Self::pump`, `Self::lead`), for
     /// at most `most_us` microseconds, made with nothing of the session held over what
-    /// `Self::one_face_rows` gathers. Where the face is `lent` to another read's step, the wait's
-    /// end is told to that read (`Self::begin_lent_wait`). `Err` once the session closed.
+    /// `Self::one_face_rows` gathers. Where the face is `lent` to another read's step, the wait is
+    /// told to that read (`Self::begin_lent_wait`). `Err` once the session closed.
     #[cfg(not(any(feature = "listen", feature = "group")))]
     #[inline(always)]
     fn one_face_wait(
@@ -12942,9 +12900,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             && self.takes.held_input_reads.load(Ordering::Relaxed) == held_input
             && self.faces_all_quiet()
             && self.takes.quiet_wait_of(bound);
-        // A wait that leaves out the faces lent to other reads' steps tells them when it ends, so
-        // a read that gives a face back wakes it only where the face is to be in it
-        // (`Self::give_back`).
+        // A wait that leaves out the faces lent to other reads' steps tells them so, and a read
+        // that gives one back wakes it (`Self::give_back`).
         #[cfg(wz_leaders)]
         let lends = waits && !lent.none();
         // How many entries, from the first, the wait found ready: every one of a wait on entries
@@ -12964,7 +12921,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut bound = bound;
             #[cfg(wz_leaders)]
             if lends {
-                self.begin_lent_wait(&mut bound, *now_us);
+                self.begin_lent_wait(&mut bound);
             }
             #[cfg(wz_tx_coalesce)]
             let _waiting = on.then(|| WakeWait::enter(&self.readers_waiting));
