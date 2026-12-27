@@ -48,12 +48,13 @@ const PROGRAM_SENDER: u64 = u64::MAX;
 
 /// How the passes of a send that waits for its links' room ended (`Session::passes_until_room`):
 /// with the last pass's outcome as it is, or with it handed to the answer of a sender that waits
-/// for no room and found none.
+/// for no room and found none, with what its caller is told: a drop (`FanoutError::HeldConduit`)
+/// or a refusal (`FanoutError::NoRoom`).
 #[cfg(all(wz_send_waits, not(wz_one_link)))]
 #[derive(Clone, Copy)]
 enum PassesEnded {
     Done,
-    ToReader,
+    ToReader(wz_capi_port::FanoutError),
 }
 
 // A thin callback: the passes after the first are one body in the image, not a second copy behind
@@ -184,19 +185,15 @@ impl SendWait {
     }
 
     /// Whether each link the message waits on is waited on for the wait its statement names
-    /// (`SessionLinkActions::stated_send_wait_us`): one that may not be dropped, until every link
-    /// promised it room.
+    /// (`SessionLinkActions::stated_send_wait_us`), which bounds a droppable one's
+    /// (`PushDeadline::left_on_link`): until every link promised it room.
     #[cfg(all(feature = "link-times", wz_send_waits))]
     fn waits_by_link(&self) -> bool {
         #[cfg(wz_promises)]
         let to_end = self.to_end.get();
         #[cfg(not(wz_promises))]
         let to_end = false;
-        #[cfg(feature = "push")]
-        let droppable = self.droppable;
-        #[cfg(not(feature = "push"))]
-        let droppable = false;
-        !(to_end || droppable)
+        !to_end
     }
 
     /// Whether the links whose own wait is spent end the wait of every other.
@@ -546,8 +543,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// there. What the last pass came to.
     ///
     /// A sender that waits for no room (`Self::waits_for_no_room`) has a pass that found no room
-    /// end the send as `to_reader` answers it, the session kept whatever its expiry policy; a
-    /// droppable message is dropped there and counted, its caller answered as by any drop.
+    /// end the send as `to_reader` answers it, handed what its caller is told, the session kept
+    /// whatever its expiry policy; a droppable message is dropped there, and where the queue profile
+    /// tells no drop it is counted there and ends as its last pass came to.
     ///
     /// Where other threads send, the send waits in the line of each face it waits on
     /// (`LinkRooms::waiting`) from its first wait until its wait is spent, and each wait is a
@@ -576,7 +574,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait: &SendWait,
         first: (O, DroppedOn),
         mut pass: EachPass<'_, O>,
-        to_reader: impl FnOnce(O) -> O,
+        to_reader: impl FnOnce(O, wz_capi_port::FanoutError) -> O,
     ) -> O {
         let (mut out, no_room) = first;
         if no_room.is_empty() {
@@ -594,7 +592,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         match ended {
             PassesEnded::Done => out,
-            PassesEnded::ToReader => to_reader(out),
+            PassesEnded::ToReader(why) => to_reader(out, why),
         }
     }
 
@@ -629,10 +627,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.waits_for_no_room() {
             #[cfg(feature = "push")]
             if wait.droppable() {
+                if self.held_drop.tells() {
+                    return PassesEnded::ToReader(wz_capi_port::FanoutError::HeldConduit);
+                }
                 self.count_unsent_drop();
                 return PassesEnded::Done;
             }
-            return PassesEnded::ToReader;
+            return PassesEnded::ToReader(wz_capi_port::FanoutError::NoRoom);
         }
         #[cfg(all(test, feature = "std", feature = "listen", feature = "push"))]
         let _counted = SlotWaiting::begin(&self.takes);
@@ -814,7 +815,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &SendWait::of(false),
             ((), no_room),
             EachPass::new(&mut pass),
-            |out| out,
+            |out, _| out,
         );
     }
 
@@ -970,7 +971,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(0);
         pass(false, None, &mut no_room);
-        self.until_room(0, &wait, ((), no_room), EachPass::new(&mut pass), |()| ());
+        self.until_room(
+            0,
+            &wait,
+            ((), no_room),
+            EachPass::new(&mut pass),
+            |(), _| (),
+        );
         after.unwrap_or(0)
     }
 
@@ -1026,6 +1033,47 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_room_asks)]
     pub(super) fn waits_for_no_room(&self) -> bool {
         self.program_drives() || self.reads_here()
+    }
+
+    /// What a droppable put dropped for want of room answers its caller: the drop where the queue
+    /// profile tells it (`HeldDrop::tells`), and success where it does not.
+    #[cfg(all(
+        feature = "push",
+        any(wz_one_link, all(feature = "publish-targets", wz_promises))
+    ))]
+    pub(super) fn dropped_for_room(&self) -> Result<usize, wz_capi_port::FanoutError> {
+        if self.held_drop.tells() {
+            Err(wz_capi_port::FanoutError::HeldConduit)
+        } else {
+            Ok(0)
+        }
+    }
+
+    /// `wait_us`, a droppable put's wait for room behind another sender, or as much of it as the
+    /// link of the face at place `at` states for a message on it (`link-times`); as the least of
+    /// what any face's link states where every face is asked together (`None`).
+    #[cfg(all(feature = "push", not(wz_one_link)))]
+    pub(super) fn at_most_stated(&self, at: Option<usize>, wait_us: u64) -> u64 {
+        #[cfg(all(feature = "link-times", wz_held_waits))]
+        {
+            let stated = match at {
+                Some(at) => self
+                    .direct
+                    .get(at)
+                    .and_then(|face| face.stated_send_wait_us()),
+                None => self
+                    .direct
+                    .iter()
+                    .filter_map(|face| face.stated_send_wait_us())
+                    .min(),
+            };
+            stated.map_or(wait_us, |stated_us| wait_us.min(stated_us))
+        }
+        #[cfg(not(all(feature = "link-times", wz_held_waits)))]
+        {
+            let _ = at;
+            wait_us
+        }
     }
 
     /// Whether a send that may be dropped is dropped on a link with no room for it, as zenoh drops
