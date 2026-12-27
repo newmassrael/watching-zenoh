@@ -252,6 +252,17 @@ when = "The LT declares the key expression a under expression id 7, with an exte
 then = "The UT indicates one sample on a/b."
 
 [[purpose]]
+id = "TP-EXT-7"
+asks = [
+    { of = "B-EXT-3", words = ["An extension is known ... the encoding together.", "A receiver that does not know ... the rest of the message."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Push on a/b with an extension of the id 0x1 that is a byte sequence, whose Put has one of the id 0x3 that is a 64-bit integer, M clear on both: the ids of the quality of service and of the attachment, which the base defines in other encodings."
+then = "The UT indicates one sample on a/b, of the priority 5 and with no attachment."
+
+[[purpose]]
 id = "TP-BATCH-1"
 asks = [
     { of = "B-BATCH-1", words = ["On a link ... little-endian."] },
@@ -443,6 +454,50 @@ primitives = ["SESSION-OPEN"]
 with = "A session is established in which the LT stated the lease 2 with flag T set."
 when = "The LT sends nothing more."
 then = "The implementation closes the link once 2 seconds have passed without a message from the LT, within the PIXIT's X-TIMER-TOLERANCE-MS."
+
+[[purpose]]
+id = "TP-LEASE-3"
+asks = [
+    { of = "B-LEASE-1", words = ["A node ... closes it."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "A session is established in which the LT stated a lease of three times the PICS's T-LEASE."
+when = "The LT sends nothing more."
+then = "The implementation closes the link once the lease the LT stated has passed without a message from the LT, within the PIXIT's X-TIMER-TOLERANCE-MS, and not once its own has."
+
+[[purpose]]
+id = "TP-LEASE-4"
+asks = [
+    { of = "B-LEASE-1", words = ["A node ... closes it."] },
+]
+configuration = "CF-UC-LT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation listens on the locator the LT dials, and a session is established in which the LT stated a lease of 2000 milliseconds."
+when = "The LT sends nothing more."
+then = "The implementation closes the link once 2000 milliseconds have passed without a message from the LT, within the PIXIT's X-TIMER-TOLERANCE-MS."
+
+[[purpose]]
+id = "TP-LEASE-5"
+asks = [
+    { of = "B-LEASE-1", words = ["A node ... closes it."] },
+]
+configuration = "CF-UC-LT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation listens on the locator the LT dials, and a session is established in which the LT stated a lease of three times the PICS's T-LEASE."
+when = "The LT sends nothing more."
+then = "The implementation closes the link once the lease the LT stated has passed without a message from the LT, within the PIXIT's X-TIMER-TOLERANCE-MS, and not once its own has."
+
+[[purpose]]
+id = "TP-LEASE-6"
+asks = [
+    { of = "B-LEASE-1", words = ["A node ... closes it."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "A session is established in which the LT stated a lease of 2000 milliseconds."
+when = "The LT sends a KeepAlive 1000 milliseconds later, and nothing more."
+then = "The implementation does not close the link before 2000 milliseconds have passed since the KeepAlive, and closes it before twice as many have, within the PIXIT's X-TIMER-TOLERANCE-MS."
 
 [[purpose]]
 id = "TP-SN-1"

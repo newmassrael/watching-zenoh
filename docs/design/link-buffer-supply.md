@@ -143,6 +143,10 @@ does today.
 - Across lanes the writer takes the highest priority whose front record is published, `Control`
   first, upstream's pull. A record a stream took in part is finished before any other starts: a
   batch is one unit of the stream, as upstream writes a batch whole.
+- A control message is a barrier (`BoxedLinkDriver::tx_fence`): it leaves after every record
+  published before the session raised the fence, and before every record published after it,
+  whatever their lanes, so a retraction does not pass the puts that name what it retracts.
+  Upstream's pull has no such rule.
 - A KeepAlive is answered sent unwritten while any other record is lent or published, whatever its
   lane (`hand_over`'s rule today, upstream's tracker reset by every batch).
 - The Close is written last: it leaves once no other record is lent or published in any lane, as

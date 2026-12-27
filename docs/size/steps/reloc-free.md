@@ -1454,7 +1454,7 @@ three calls are about as deep as each other, the build's 1,056, the prepare's 83
 `state_input`'s 736. The two steps take 607 off the second session's prepare in the plain cell and
 1,746 under the profile (M).
 
-#### 7.3.11 The steps the open's cells still need of the config's side (OD-7 to OD-22, SF5)
+#### 7.3.11 The steps the open's cells still need of the config's side (OD-7 to OD-22, SF1, SF5)
 
 Estimates of the function table of `65c63f53d6f`, a second session's prepare in one thread, the
 plain cell and the profile. A line is a code line of 64 B an open touches, and counts only where
@@ -1470,13 +1470,16 @@ the whole line is gone.
   a profile. A first session pays for the keeping, about 35 code lines.
 - **OD-21, a document with no dictionary is known by its config's place.** A config's place goes back
   to its pool with a text room past its values, and the next config takes the place given back last,
-  the same one. The document and OD-22's record lie at a fixed place of that room, 512 B in, and one
-  word names the slot that holds them. Only the config in a slot reads or writes the word for it: it
+  the same one. The document and OD-22's record lie last in the page the config's values end in, or
+  in the next where that one is short for them, and one word names their place. So a document that
+  finds room beside the values takes no page of its own, and the values still to come have the most
+  room before it; constants hold both. Only the config in a slot reads or writes the word for it: it
   is taken out before a value, or a copy's values, reach that far, and when the pools are given up. No
-  memory is added but the word. A document past 1,024 B with its record, or of a config whose values
-  reach there, is not kept. The record is written and read back by the one body the dictionary's
+  memory is added but the word. A document past 1,024 B with its record is not kept. The record is written and read back by the one body the dictionary's
   place uses (`kept_text`). 2,070 instructions of the plain cell (E); a build whose cells hand no
-  document gains nothing.
+  document gains nothing. What is kept is stated, and what is to be kept composed, in frames of
+  their own, which a document's reading does not lie over: in its frame they cost 64 B of the
+  first session's stack in one thread and 32 B in several (M).
 - **OD-22, a document is kept once, where its reading puts it.** OD-7 kept a document in a second
   pass: it searched the text for the list its reader had just read, moved the place of each key, and
   wrote a row for each policy and limit, 1,307 instructions of a first session's prepare under a
@@ -1536,6 +1539,17 @@ the whole line is gone.
   row of the table says the value's form and its place, and one loop writes it there. The document
   is 240 code lines of a first session's prepare under a profile (M), about 111 so (E). The grammar
   and the refusals stay.
+- **SF1, the open asks a config only what it states.** Between a config's endpoints and its
+  persistence the open asked some fifteen questions, each a branch past a refusal, of every config.
+  One reading answers whether any has something to judge: an endpoint that is not `tcp/`, a
+  listener, a role that is not a client's, a group, a set, a catalogue, a key of TLS, a document
+  that asks for the program's transport where none is handed, or a policy whose value a question
+  reads. A config that states none takes the constant answers, and has the key ids it states
+  admitted, so a config under a profile and its dictionary takes that way too. Every other goes
+  through the one body that holds the questions, cold, in the order and with the codes they had.
+  The two are held to one answer by a test that states each value of each policy in turn. A build
+  without the program's transport asks always.
+  `read_open_in` runs 45 to 54 lines of a prepare (M), about 33 so (E).
 - **SF5, one reader of a row, which lies in one place.** A row of a list was read by two bodies, one
   by the bytes of the row before (OD-10) and one token by token, and a row that differs in its last
   text was read twice. One loop now asks before each value whether the text is the last row's: it

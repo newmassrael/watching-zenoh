@@ -1594,3 +1594,62 @@ What the look tells runs over `look` and `look_held`, 496 bytes before for the t
 over. A replay's turn runs over `look` and `replay_face`, about the 400 of before. Target: the four
 frames together at most 700 bytes for 1,152, which puts the open at 3,030 or under (estimated; the
 frames, and the instructions of an open, are the measuring lane's to read).
+
+
+### 9.28 S2R-8: an answer is left by the read of its kind
+
+A reply left for its hand was written three times: the room was given a record with no ask, the ask
+was laid over it with a body of nothing, and the body was read over that. The one body that left a
+record chose its kind again from the record each read had just named.
+
+| what is left | before | after |
+|---|---|---|
+| a reply | `Asked::Viewed`, then `ReplyAsk` with an empty body, then the body | `ReplyAsk` once, its body's place unwritten, then the body in it |
+| what the reply says beside its body: the node that answered, its QoS | read with the body, through the place | read with the id and the key |
+| the end of a request's replies | `Asked::Viewed`, then `Asked::End` | `Asked::End` |
+| the choice of the kind | made in `AskPlace::leave`, one body of every kind, out of line | made by the read that calls it: an answer's is laid out in its arm, a Request's is `leave_request` |
+
+An ask says whether its body was read (`said`), and hands no body before. `PublicationBody::lent`
+answers the body where it wrote it, for a reply and for a publication alike. The library's asking
+loop leaves an answer over fewer lines of code: `leave` was 12 lines of them (measured), of which 3
+stay in the arms (estimated).
+
+### 9.29 S2K-4: a change is sent over the parts of its own kind alone
+
+The look above a handshake stood at 400 bytes after 9.27: the turn of a replay was not what filled
+it. Where one thread reads, what a look tells a group was laid out in the look of a link, with the
+hold of a send place it takes. The same reading of the declaration's chain, 3,368 bytes of session 1
+where the reference takes 2,840 (measured at 67b87cca43bb), finds two bodies that hold what the send
+under them does not read.
+
+| what lies over the send of an interest | before | after |
+|---|---|---|
+| what a look tells a group | in `Session::look` where one thread reads | `tell_group`, a call in every build |
+| the parts a declaration and its retraction are written from | in `Reach::send` with the interest's | `write_declaration`, a call of its own |
+| the message of a key and its entity in one frame | a second message beside the one it wraps | the one message, its body the two |
+| the key's declaration | made in the sender's frame | made as the frame is written |
+| the key's message handed on | copied at each of five calls | made once and lent |
+
+| frame | before (measured) | target (estimated) |
+|---|---|---|
+| `Session::look` | 400 | 100 |
+| `Reach::send` and what it runs | 384 | 200 |
+| `SessionLinkActions::send_interest` | 352 | 220 |
+
+The write of a pair makes the key's declaration under the send place's hold, where the chain is
+not at its deepest.
+
+### 9.30 S2K-5: a put's decision stands once
+
+The frame of `put_on_faces` is 1,296 bytes in the one-thread profile (measured at 29735ed4ed5), and
+the put's decision, `PutGoes` of 240, stands in it twice. `Fresh::decide` answered the take beside
+the decision, so the decision was made in the pair's place and copied to its own. Now it answers the
+decision alone, and the take is had back by `Fresh::taken`, which gives the `Fresh` up. What the
+module holds is unchanged: only a decision reads the state before the take is had, and nothing
+decides by a take that is had. Target: 1,056 (estimated).
+
+What a request's leg came to is noted by one body out of line, `GetSend::note_leg`, which runs where
+a link did not take the request, its gate answered it, or an earlier leg has a note. The sends of a
+leg and the end of a leg with no link each laid it out. It pays part of what 9.24 and 9.25 left in
+the images: pdef 560 and api 736 bytes (measured at cb00ad95f0a over
+eb8f94d282b).

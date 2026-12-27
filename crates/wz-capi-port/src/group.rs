@@ -130,12 +130,15 @@ impl GroupDeclarations {
         !matches!(self, Self::Entities)
     }
 
-    /// Whether a liveliness subscriber asks the group for its members' tokens: with
-    /// [`Self::Entities`] and [`Self::Mapped`], the groups whose session is told its entities.
-    /// zenoh-pico sends the subscriber's `Interest` over whatever transport it holds, a group
+    /// Whether a liveliness subscriber and a liveliness get ask the group for its members' tokens:
+    /// with [`Self::Entities`] and [`Self::Mapped`], the groups whose session is told its entities.
+    /// zenoh-pico sends the `Interest` of either over whatever transport it holds, a group
     /// included (`vendor/zenoh-pico/src/net/liveliness.c` @
-    /// `z_result_t _z_declare_liveliness_subscriber(`, which sends through `_z_send_declare`).
-    /// Without it the subscriber still hears every token a member announces.
+    /// `z_result_t _z_declare_liveliness_subscriber(` and @ `z_result_t _z_liveliness_query(`,
+    /// which send through `_z_send_declare`), and its members answer it
+    /// (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `z_result_t _z_interest_process_interest(`). Without it the subscriber still hears every
+    /// token a member announces, and a get asks no member.
     pub fn asks_for_liveliness(self) -> bool {
         self.tells_entities()
     }

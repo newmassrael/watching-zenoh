@@ -1844,7 +1844,7 @@ reasoning, so (1) was taken back and the held parts are the confined value's las
      here: the wires and facts of a face's record (`up_wire`, `up_wires_on`, `established_wires_at`,
      `answer_wire`, `has_router_peer`), the dispatch (`hand`), the replay's order (`place`,
      `place_of`, `held_place`), a group's face (`ask_liveliness_of`, `group_place_of`), the
-     declaration watches (`next_decl_watch_call`, which becomes `DeclWatches::next_call_on`, a
+     declaration watches (`next_decl_watch_call`, which becomes `DeclWatches::next_behind_on`, a
      method of this crate's watches over the table of faces handed to it: the logic lies with the
      watches it reads); these go to the extension trait of their responsibility, below;
    - every other method touches the engine's half, and goes to one extension trait of the state
@@ -1895,7 +1895,6 @@ reasoning, so (1) was taken back and the held parts are the confined value's las
 | `wanted_here` | `engine.rs` | engine: policy; session: app | `Declarations` |
 | `passes_ended_links` | `engine.rs` | engine: config | `Ending` |
 | `free_place` | `engine.rs` | session: faces | wz-session-core `FaceTable::first_free_place` |
-| `install_key_gates` | `engine.rs` | engine: key_gate; session: app, gets | `Declarations` |
 | `keep_peer_interests` | `engine.rs` | engine: policy; session: app | `Declarations` |
 | `open_ports` | `engine.rs` | engine: port_wake, transport, config, policy; calls: listen_behind, listen_retrying, goes_on_without | `LinkPlan` |
 | `listen_behind` | `engine.rs` | engine: transport; calls: now_us, listen_again_pace | `LinkPlan` |
@@ -1954,7 +1953,7 @@ reasoning, so (1) was taken back and the held parts are the confined value's las
 | `group_join_judged` | `engine.rs` | engine: groups; session: faces; calls: group_refused | `Groups` |
 | `group_link_judged` | `engine.rs` | engine: groups; session: faces; calls: group_refused | `Groups` |
 | `group_refused` | `engine.rs` | engine: groups; session: faces; calls: listen_again_pace, rest_or_end | `Groups` |
-| `next_decl_watch_call` | `engine.rs` | session: decl_watches, faces | `DeclWatches::next_call_on` |
+| `next_decl_watch_call` | `engine.rs` | session: decl_watches, faces | `DeclWatches::next_behind_on` |
 | `wait_until` | `engine.rs` | nothing of the state | a free function of the engine (no state) |
 | `now_us` | `engine.rs` | engine: now_us | `Timing` |
 | `jobs_due_at` | `engine.rs` | engine: tickers | `Timing` |

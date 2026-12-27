@@ -4,8 +4,8 @@
 
 The caller's tree may be moved to another commit as soon as the caller ends, and python reads a module when it is imported: a
 program that is still loading then reads half of each tree. So the program says when it read everything (`loaded`), and
-who starts it waits for that word and no longer (`started`). What it holds to: the selftests of queue_forms.py and
-land_making.py, which start their work so.
+who starts it waits for that word and no longer (`started`). What it holds to: the selftest of queue_forms.py,
+which starts its work so.
 """
 
 from __future__ import annotations

@@ -1480,8 +1480,7 @@ memory = { floor_mb = 4096, want_mb = 4096 }
 # both again.
 #
 # `cache = true`: the run is kept under its inputs, so a candidate whose inputs a branch already ran
-# it on takes that result, and `scripts/lib/land_preflight.py` asks whether one is kept to say,
-# before a landing, that the generator takes the item's documents. bx runs it in a copy that holds
+# it on takes that result. bx runs it in a copy that holds
 # the inputs alone and refuses a read they miss (`bx --action regen-codegen --learn` names it), so
 # the list is what the run reads and no more: the SCXML sources and the pinned SCE, what each laid
 # program is named by (the sources it is compiled from, scripts/build-xtask.sh), the node

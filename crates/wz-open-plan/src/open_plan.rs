@@ -2278,7 +2278,7 @@ impl OpenPlan {
             .map_or(DEFAULT_BATCH_SIZE, |node| node.batch_size);
         let lease_ms = node.as_ref().map_or(DEFAULT_LEASE_MS, |node| node.lease_ms);
         let keep_alive = node.as_ref().map_or(KeepAliveConf::ZENOH, |node| {
-            KeepAliveConf::zenoh(node.keep_alive)
+            KeepAliveConf::new(node.keep_alive)
         });
         let link_rx = node
             .as_ref()
@@ -2702,8 +2702,8 @@ impl OpenPlan {
         line(format!("batch_size: {}", self.batch_size));
         line(format!("lease_ms: {}", self.lease_ms));
         line(format!(
-            "keep_alive: {} per lease, of the {:?} lease",
-            self.keep_alive.per_lease, self.keep_alive.basis
+            "keep_alive: {} per lease",
+            self.keep_alive.per_lease
         ));
         line(format!(
             "accept: {}ms, {} pending",
