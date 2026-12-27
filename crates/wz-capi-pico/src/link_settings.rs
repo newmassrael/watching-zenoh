@@ -722,9 +722,7 @@ pub(crate) fn admit_at_open(
     open: &OpenConfig<'_>,
 ) -> Result<LinkStatements, ZResult> {
     match cfg.beside() {
-        Some(beside) if !beside.link_settings.is_empty() => {
-            admit_stated(cfg, open, &beside.link_settings)
-        }
+        Some(beside) if !beside.link_settings.is_empty() => admit_stated(cfg, open),
         _ => Ok(LinkStatements::new()),
     }
 }
@@ -733,11 +731,10 @@ pub(crate) fn admit_at_open(
 // Out of line: a statement is some 200 bytes and a path's more, and the open's other tables are
 // admitted under a frame that holds none.
 #[inline(never)]
-fn admit_stated(
-    cfg: &ConfigState,
-    open: &OpenConfig<'_>,
-    statements: &LinkStatements,
-) -> Result<LinkStatements, ZResult> {
+fn admit_stated(cfg: &ConfigState, open: &OpenConfig<'_>) -> Result<LinkStatements, ZResult> {
+    let Some(statements) = cfg.beside().map(|beside| &beside.link_settings) else {
+        return Ok(LinkStatements::new());
+    };
     // A group a row of the config joins is a link of the session as the keys' are.
     #[cfg(feature = "session-groups")]
     let joined = |locator: &str| {
