@@ -201,6 +201,7 @@
 "api-compat-pico wz-integration-tests/tests/it/files/pico_cancellation_token_twice_and_diff.rs::cancellation_token_stops_a_get_identically_on_wz_and_libzenohpico" = ""
 "api-compat-pico wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_admin_spaces_functions_hold_their_rows_against_real_libzenohpico" = ""
 "api-compat-pico wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico" = ""
+"api-compat-pico wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_names_functions_hold_their_rows_against_real_libzenohpico" = ""
 "api-compat-pico wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_payloads_functions_hold_their_rows_against_real_libzenohpico" = ""
 "api-compat-pico wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico" = ""
 "api-compat-pico wz-integration-tests/tests/it/files/pico_connectivity_diff.rs::a_peer_arriving_listed_and_leaving_is_told_the_same_on_wz_and_on_the_real_pico" = ""
