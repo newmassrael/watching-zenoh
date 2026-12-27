@@ -16581,70 +16581,84 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // handed from a place of its own (`Self::hand_left`), gone before the next walk makes this.
         #[cfg(feature = "queryable")]
         let mut asked = unsafe { AskPlace::after_take(face.body.ask_room()) };
-        let mut walk = read.walk_beside(
-            // The row's receive judges each unit by the gates of the row's peer.
-            // SAFETY: the row's gates are written as the row is (`DirectFace::init_at`).
-            |rx| RowRx::of(rx, unsafe { face.common.place().as_ref() }),
-            |records| {
-                self.hand_of(
-                    #[cfg(any(
-                        feature = "queryable",
-                        feature = "interest-answer",
-                        wz_place_waits
-                    ))]
-                    face,
-                    records,
-                    #[cfg(feature = "query")]
-                    pass.now_us,
-                    #[cfg(feature = "queryable")]
-                    Some(&mut asked),
-                )
-            },
-        );
-        #[cfg(feature = "queryable")]
-        if stop.is_some() {
-            cold_path();
-            if let Some(StepStop {
-                left: StepLeft::Record(left),
-                ..
-            }) = stop
-            {
-                walk.go_on(left.at, |rx| rx.rest = TakeRest::of(left.unit, left.unread));
+        // The walk and its hand end with the block, and what is left of them is written before: a copy
+        // of it would stand beside them in the frame.
+        let walked = {
+            let mut walk = read.walk_beside(
+                // The row's receive judges each unit by the gates of the row's peer.
+                // SAFETY: the row's gates are written as the row is (`DirectFace::init_at`).
+                |rx| RowRx::of(rx, unsafe { face.common.place().as_ref() }),
+                |records| {
+                    self.hand_of(
+                        #[cfg(any(
+                            feature = "queryable",
+                            feature = "interest-answer",
+                            wz_place_waits
+                        ))]
+                        face,
+                        records,
+                        #[cfg(feature = "query")]
+                        pass.now_us,
+                        #[cfg(feature = "queryable")]
+                        Some(&mut asked),
+                    )
+                },
+            );
+            #[cfg(feature = "queryable")]
+            if stop.is_some() {
+                cold_path();
+                if let Some(StepStop {
+                    left: StepLeft::Record(left),
+                    ..
+                }) = stop
+                {
+                    walk.go_on(left.at, |rx| rx.rest = TakeRest::of(left.unit, left.unread));
+                }
+                *stop = None;
             }
-            *stop = None;
-        }
-        #[cfg(not(feature = "router"))]
-        let walked = walk.step(input, pass.now_ms);
-        #[cfg(feature = "router")]
-        let walked = match router {
-            None => walk.step(input, pass.now_ms),
-            Some(router) => walk.step_through(input, pass.now_ms, |hand, step| {
-                wz_router_core::router_inbound::RouterInbound::read_unit(
-                    router,
-                    Self::router_face_id(face),
-                    hand,
-                    step,
-                );
-            }),
+            #[cfg(not(feature = "router"))]
+            let walked = walk.step(input, pass.now_ms);
+            #[cfg(feature = "router")]
+            let walked = match router {
+                None => walk.step(input, pass.now_ms),
+                Some(router) => walk.step_through(input, pass.now_ms, |hand, step| {
+                    wz_router_core::router_inbound::RouterInbound::read_unit(
+                        router,
+                        Self::router_face_id(face),
+                        hand,
+                        step,
+                    );
+                }),
+            };
+            #[cfg(not(feature = "queryable"))]
+            {
+                walked.map_or(StepWalked::Unwalked, StepWalked::Walked)
+            }
+            #[cfg(feature = "queryable")]
+            match walk.stopped() {
+                None => walked.map_or(StepWalked::Unwalked, StepWalked::Walked),
+                Some((at, rx)) => {
+                    cold_path();
+                    let (unit, unread) = rx.rest.unit();
+                    *stop = Some(StepStop {
+                        front,
+                        left: StepLeft::Record(WalkStop {
+                            at,
+                            unit,
+                            unread,
+                            over: None,
+                        }),
+                    });
+                    StepWalked::Stopped
+                }
+            }
         };
         #[cfg(feature = "queryable")]
-        if let Some((at, rx)) = walk.stopped() {
-            cold_path();
-            let (unit, unread) = rx.rest.unit();
+        if matches!(walked, StepWalked::Stopped) {
             debug_assert!(asked.holds(), "a walk ends at a record it left");
             asked.leave_lying();
-            *stop = Some(StepStop {
-                front,
-                left: StepLeft::Record(WalkStop {
-                    at,
-                    unit,
-                    unread,
-                    over: None,
-                }),
-            });
-            return StepWalked::Stopped;
         }
-        walked.map_or(StepWalked::Unwalked, StepWalked::Walked)
+        walked
     }
 
     /// Hand the record a walk of `face`'s link ended at (`Self::walk_read`), which lies in the row's

@@ -350,12 +350,12 @@ impl<X: FaceRx, H: EventSink> WalkBeside<'_, X, H> {
     }
 
     /// Where the step ended at a record its hand left, and the receive that holds the unit it lies in:
-    /// what the next walk goes on by once the record is handed. `None` for a step that came to the
-    /// walk's end. The walk and its hand are over, whose places are the caller's again.
+    /// what the next walk goes on by once the record is handed, taken out of the walk before it goes.
+    /// `None` for a step that came to the walk's end.
     #[inline(always)]
-    pub fn stopped(self) -> Option<(StoppedAt, X)> {
+    pub fn stopped(&self) -> Option<(StoppedAt, &X)> {
         let at = self.left?;
-        Some((at, self.rx))
+        Some((at, &self.rx))
     }
 
     /// `input` walked at `now_ms`, or on from the record the last step ended at: an input of the
