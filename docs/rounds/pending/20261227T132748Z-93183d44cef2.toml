@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The pool of what the peers of a session declare keeps 16 rows of each kind (subscribers, queryables, liveliness tokens) for every face and shares others among the faces. The shared rows were counted as four bounds of one face less every kept row, so a session that admits 22 faces or more, as one that listens does by default, shared none: a peer's 17th declaration of a kind was refused with a line of the log, and a liveliness subscriber never heard the token. The shared rows are now counted past the kept ones: four times MAX_REMOTE_DECLS (1,024), never more than every face's bound past its 16, than the session's own limit leaves past the kept rows, nor than the pool names. A face's 16 are taken by no other face; the shared ones go to whichever peer declares first. One peer can take 240 of them for each kind, so two that declare every bound fill them, and a third is then held to its 16, refused and logged as before.
+'''
+changes = '''
+- crates/wz-capi-coop/src/arena.rs: decl_rows counts the shared rows apart from the kept ones
+- deploy/wz-config.toml: SESSION_MAX_REMOTE_DECLS defaults to 17,040, the kept rows of 1,001 faces and the shared 1,024
+- crates/wz-capi-coop/src/tests/arena.rs: a peer declares 17 tokens in a session of 22 faces and in one of the build's own count, and each is heard
+'''
+verification = '''
+- cargo test -p wz-capi-coop --lib with listen, group -- a_peer_declares_past_its_kept_rows before the fix: exit 101, the 17 tokens were not told in a session of 22 faces
+- the same with arena, peer_tables and pools after the fix: exit 0
+- land_preflight.py --tip: exit 0
+- not run when this was written: clippy, the size verdict
+'''
+carry = '''
+- the 17th declaration past a full share of the pool is still told in the log alone
+'''
