@@ -6686,7 +6686,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Write the Close of `reason` and scope `session` on the stack and hand it to this link as
     /// `message` says: its two bytes are copied in behind what the link holds, so no build keeps
-    /// a block of the heap for them, the close a lost link owes its peer included.
+    /// a block of the heap for them, the close a lost link owes its peer included. A Close its link
+    /// took no byte of is told at debug, as the one sent is ([`Self::note_close_sent`]).
     #[cfg(feature = "codec-close")]
     fn send_close_bytes(&self, reason: u8, session: bool, message: crate::transport_tx::Unframed) {
         let mut wire = [0u8; 1 + wz_codecs::close::Close::MAX_ENCODED_BYTES];
@@ -6694,8 +6695,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             crate::handshake_encode::write_close(out, reason, session);
             Ok(())
         });
-        if let Some(close) = written.ok().and_then(|len| wire.get(..len)) {
-            self.route().send_unframed(close, message);
+        let taken = written
+            .ok()
+            .and_then(|len| wire.get(..len))
+            .is_some_and(|close| self.route().send_unframed(close, message));
+        if !taken {
+            crate::diag_debug!(
+                target: crate::diag::LINK_TARGET,
+                "no room for the close on its link: {} reads the link's end alone",
+                crate::diag::PeerId(self.peer_session_zid().as_deref())
+            );
         }
     }
 

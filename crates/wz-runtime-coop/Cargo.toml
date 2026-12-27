@@ -379,12 +379,12 @@ fragment-pacing = ["session-unicast", "wz-session-core/fragment-pacing"]
 # socket holds its sender until it takes the datagram, as zenoh-pico's does.
 multicast-send-hold = ["fragment-pacing"]
 
-# A session whose close tells each link's peer with a Close, over stream links whose ring holds one
-# record (`wz_session_core::tx_ring::RING_RECORDS`): the link keeps a Close sent while the stream
-# holds part of a frame, and its close writes it in that record once the frame is written
-# (`stream_link::StreamFlow::write_kept_close`). A ring of several records has room for the Close
-# behind the frame and keeps none. Without it such a Close is refused and the peer reads the
-# stream's end, which is no loss to a session that says nothing at its end.
+# A session whose close tells each link's peer with a Close, over stream links: the link keeps a
+# Close sent while every record of its ring (`wz_session_core::tx_ring::RING_RECORDS`) holds a frame
+# the stream has yet to take, and its close writes it in a record they leave once they are written
+# (`stream_link::StreamFlow::write_kept_close`). A ring with a record free writes the Close behind
+# its frames in either build. Without it such a Close is refused and the peer reads the stream's
+# end, which is no loss to a session that says nothing at its end.
 close-tells-peers = ["session-unicast"]
 
 # The two buffers of a stream socket (`so_sndbuf`, `so_rcvbuf`) a `tcp/` or `tls/` endpoint's
