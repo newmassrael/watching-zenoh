@@ -139,6 +139,15 @@ fn main() {
     }
     println!("cargo:limits_pico={}", u8::from(pico_alone));
 
+    // Whether a key arena may leave its far blocks for a key's first reach to commit
+    // (`key_arena::KeySpace::leave_far`): on Windows in every build, which charges a page to the
+    // system's commit limit as it is committed and not as it is written, so an arena committed whole
+    // would charge every session for keys it may never keep; elsewhere with `commit-rows`.
+    println!("cargo:rustc-check-cfg=cfg(wz_keys_late)");
+    if on("CARGO_FEATURE_COMMIT_ROWS") || on("CARGO_CFG_WINDOWS") {
+        println!("cargo:rustc-cfg=wz_keys_late");
+    }
+
     // Whether this build admits what a frame walk reads (`drive::decide_admitted`): a build that
     // reads a Frame, on the heap or in a session slot. The condition of that admission and of every
     // session action only it calls, stated once, so that a build without it (an acceptor image

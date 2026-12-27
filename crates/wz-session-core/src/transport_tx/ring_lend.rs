@@ -10,12 +10,12 @@
 //! ([`RingLend::move_off`]), or with the link where the two go together.
 
 use crate::link::SessionRuntime;
-use crate::link::{BoxedLinkDriver, LinkDropCause, LinkRoom, RingRecord};
+use crate::link::{BoxedLinkDriver, LinkDropCause, LinkRoom, RingRecord, RoomWait};
 use crate::qos::Priority;
 use crate::reliability::Reliability;
 use crate::send_place::{BatchBytes, BatchFor, BatchKind, BatchLend, PlaceOffer, Reserved};
 use crate::send_wire_error::SendWireError;
-use crate::tx_deadline::{PushDeadline, PushOutcome};
+use crate::tx_deadline::PushOutcome;
 
 use super::link_place::LinkWire;
 
@@ -100,8 +100,8 @@ impl RingLend {
     }
 
     /// Reserve the record of the binding's link for a batch of up to `want` bytes opened as
-    /// `what` says, with that link's room for the batch's frame waited for within `room` where it
-    /// holds a deadline, which the wait spends. A
+    /// `what` says, with that link's room for the batch's frame asked as `wait` says, where it says
+    /// how; and how much of the message's wait the ask spent. A
     /// frame sent whole is written in what the link lends; every other batch needs the whole ask.
     /// A link that lends no record, or one too short, lends nothing.
     // Out of line: a batch, a fragment and a handshake message are each lent their record here, and
@@ -112,18 +112,16 @@ impl RingLend {
         wire: &LinkWire<'_, '_, R>,
         want: usize,
         what: BatchFor,
-        room: Option<&mut PushDeadline>,
-    ) -> Reserved {
+        wait: Option<RoomWait>,
+    ) -> (Reserved, u64) {
         let route = wire.route;
         let reliability = Reliability::from_reliable_bool(what.reliable);
         let link = route.own;
         let Some(driver) = link.hold() else {
             let _ = route.writer_gone(reliability, what.priority);
-            return Reserved::NoRoom(LinkRoom::Gone);
+            return (Reserved::NoRoom(LinkRoom::Gone), 0);
         };
-        let wait = room
-            .as_deref()
-            .map(|deadline| deadline.ask().for_links(route.links_wait()));
+        let wait = wait.map(|wait| wait.for_links(route.links_wait()));
         // A batch whose sender holds a promise of its room is lent that room, asking for none.
         #[cfg(feature = "room-promises")]
         let (answer, record) = if what.promised {
@@ -138,23 +136,20 @@ impl RingLend {
         #[cfg(not(feature = "room-promises"))]
         let (answer, record) =
             BoxedLinkDriver::ring_reserve(&*driver, want, reliability, what.priority, wait);
-        // A send that ends in its call has its whole wait at each write (`PlaceState::chain_from`).
-        if let Some(deadline) = room.filter(|_| !R::SENDS_END_IN_CALL) {
-            deadline.spend(answer.waited_us);
-        }
+        let waited_us = answer.waited_us;
         if answer.room != LinkRoom::Free {
             drop(driver);
             if answer.room == LinkRoom::Gone {
                 let _ = route.writer_gone(reliability, what.priority);
             }
-            return Reserved::NoRoom(answer.room);
+            return (Reserved::NoRoom(answer.room), waited_us);
         }
         let Some(record) = record else {
-            return Reserved::Unlent;
+            return (Reserved::Unlent, waited_us);
         };
         if what.kind != BatchKind::Frame && record.room() < want {
             BoxedLinkDriver::ring_abort(&*driver, record);
-            return Reserved::Unlent;
+            return (Reserved::Unlent, waited_us);
         }
         let record = record.held_to(want);
         #[cfg(all(feature = "transport-batching", feature = "session-unicast-accept"))]
@@ -162,7 +157,7 @@ impl RingLend {
             self.keeps = what.kind != BatchKind::Batch || BoxedLinkDriver::tx_slot_spare(&*driver);
         }
         self.claim = Some(record);
-        Reserved::Claimed
+        (Reserved::Claimed, waited_us)
     }
 }
 
@@ -202,8 +197,11 @@ impl BatchBytes for RingLend {
 }
 
 impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for RingLend {
+    // The ring held the frame's room before the record was lent.
+    const OFFERS_FULL: bool = false;
+
     fn claim(&mut self, wire: &LinkWire<'r, 'a, R>, want: usize, what: BatchFor) -> bool {
-        self.lend(wire, want, what, None) == Reserved::Claimed
+        self.lend(wire, want, what, None).0 == Reserved::Claimed
     }
 
     /// The record reserved with the frame's room in one ask of the binding's link.
@@ -212,9 +210,9 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for RingLend {
         wire: &LinkWire<'r, 'a, R>,
         want: usize,
         what: BatchFor,
-        room: Option<&mut PushDeadline>,
-    ) -> Reserved {
-        self.lend(wire, want, what, room)
+        wait: Option<RoomWait>,
+    ) -> (Reserved, u64) {
+        self.lend(wire, want, what, wait)
     }
 
     /// The record committed to the link that holds it (`RingLend::hand_on`).

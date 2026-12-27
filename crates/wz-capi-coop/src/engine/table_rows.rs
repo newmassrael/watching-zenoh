@@ -181,10 +181,10 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
             (2 * super::push::published::NamedRows::<super::CoopSubscriber<Abi>>::SPAN),
             #[cfg(wz_plans)]
             super::plan::PlanRows::SPAN,
-            #[cfg(wz_prepared_puts)]
-            super::PREPARED_SPAN,
             #[cfg(wz_owners)]
             super::owners::LaterMarks::SPAN,
+            #[cfg(wz_prepared_puts)]
+            super::PREPARED_SPAN,
         ];
         let (mut bytes, mut left) = (0, spans);
         while let Some((span, rest)) = left.split_first() {
@@ -197,8 +197,10 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
     /// The rows of every table, none written, at `at` of `laid`, where the session's plan laid
     /// [`Self::BYTES`] out for them: a table after another, the one a session seldom uses first.
     /// The plans lie past the lists a subscriber's declaration writes: their slots are written by a
-    /// change told to a group alone. The owners' marks lie last: a session of a few faces writes none
-    /// of them.
+    /// change told to a group alone; the owners' marks past them, as a session of a few faces writes
+    /// none. The prepared puts' slots lie last and are taken from their end
+    /// (`wz_session_core::filter_verdicts::PutPlaces`), so the first puts kept write beside the first
+    /// link's queue, which the open writes.
     #[cfg(wz_rows_apart)]
     pub(super) fn laid(laid: &Laid, at: At) -> Self {
         let mut next = at;
@@ -216,10 +218,10 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
             published: [next_rows(laid, &mut next), next_rows(laid, &mut next)],
             #[cfg(wz_plans)]
             plans: next_rows(laid, &mut next),
-            #[cfg(wz_prepared_puts)]
-            prepared: next_slots(laid, &mut next),
             #[cfg(wz_owners)]
             marks: super::owners::LaterMarks::laid(laid, &mut next),
+            #[cfg(wz_prepared_puts)]
+            prepared: next_slots(laid, &mut next),
             #[cfg(not(wz_pushes_apart))]
             of: core::marker::PhantomData,
         }
@@ -308,16 +310,16 @@ mod tests {
             span(second),
             #[cfg(wz_plans)]
             span(rows.plans),
-            #[cfg(wz_prepared_puts)]
-            (
-                core::ptr::from_ref(&*rows.prepared) as usize,
-                core::mem::size_of_val(&*rows.prepared),
-            ),
             #[cfg(all(wz_owners, wz_rows_apart))]
             {
                 let marks = rows.marks.rows();
                 (marks.as_ptr() as usize, core::mem::size_of_val(marks))
             },
+            #[cfg(wz_prepared_puts)]
+            (
+                core::ptr::from_ref(&*rows.prepared) as usize,
+                core::mem::size_of_val(&*rows.prepared),
+            ),
         ];
         let mut end = base.as_ptr() as usize;
         for &(at, bytes) in spans {

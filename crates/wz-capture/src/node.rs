@@ -68,7 +68,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use wz_session_core::inbound::InboundFrame;
+use wz_session_core::inbound::{FrameKind, InboundFrame};
 use wz_session_core::passive::{Direction, PassiveFrame};
 
 use crate::link::{FlowEnd, FlowKey};
@@ -1305,7 +1305,10 @@ pub fn nodes(dissection: &crate::Dissection) -> NodeCensus {
 /// name a node: what [`named_zid`] asks first, answered
 /// without decoding the message.
 fn may_name_a_zid(kind: u8) -> bool {
-    kind == InboundFrame::KIND_INIT || kind == InboundFrame::KIND_JOIN
+    matches!(
+        FrameKind::of_code(kind),
+        Some(FrameKind::Init | FrameKind::Join)
+    )
 }
 
 /// What a [`NodeMemory`] has done: messages it took, folds it continued and folds

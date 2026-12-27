@@ -1198,7 +1198,7 @@ pub struct ExtraDeadline<'a, G> {
 /// sweep task would compile fine and be unsound.
 ///
 /// Cadence is the whole point. In silent-Established the loop's own wake
-/// is the keepalive one — baseline + `adopted_lease_ms / 3`, i.e. ~3333 ms
+/// is the keepalive one — baseline + `keepalive_interval_ms`, i.e. ~3333 ms
 /// for capi-pico's 10 s lease — and a query timeout is by definition
 /// traffic-free, so nothing else wakes the loop. Honouring a caller's
 /// `timeout_ms = 100` off that cadence would be 33x late.

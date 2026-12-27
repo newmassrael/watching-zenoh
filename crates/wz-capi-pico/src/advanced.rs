@@ -2172,8 +2172,10 @@ pub unsafe extern "C" fn ze_sample_miss_listener_take(
     );
 }
 
-/// Retract a sample-miss listener (pico
-/// `ze_undeclare_sample_miss_listener`).
+/// Retract a sample-miss listener (pico `ze_undeclare_sample_miss_listener`). One that names no
+/// subscriber, a gravestone or a null pointer, is refused `Z_EINVAL`, as pico refuses it
+/// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+/// `z_result_t _ze_sample_miss_listener_drop(_ze_sample_miss_listener_t *listener) {`).
 #[no_mangle]
 pub unsafe extern "C" fn ze_undeclare_sample_miss_listener(
     listener: *mut ze_moved_sample_miss_listener_t,
@@ -2184,7 +2186,7 @@ pub unsafe extern "C" fn ze_undeclare_sample_miss_listener(
     );
     crate::abi::obj_retire(
         listener.cast(),
-        Z_OK,
+        Z_EINVAL,
         <ze_owned_sample_miss_listener_t>::facts(),
     )
 }
@@ -2758,6 +2760,25 @@ mod tests {
             wz_ext_pubsub::advanced_ke::publisher_detection_ke("demo/x"),
             concat!("demo/x/@adv/pub/", "**")
         );
+    }
+
+    /// A sample-miss listener that names no subscriber is refused, as zenoh-pico refuses it: a
+    /// gravestone, and a null pointer. Turned red by a door that answers either `Z_OK`.
+    #[test]
+    fn an_undeclaration_of_no_sample_miss_listener_is_refused() {
+        // SAFETY: a listener's null value is all zero bits.
+        let mut listener: ze_owned_sample_miss_listener_t = unsafe { core::mem::zeroed() };
+        // SAFETY: a gravestone and a null pointer, which the door reads nothing through.
+        unsafe {
+            assert_eq!(
+                ze_undeclare_sample_miss_listener(ze_sample_miss_listener_move(&mut listener)),
+                Z_EINVAL
+            );
+            assert_eq!(
+                ze_undeclare_sample_miss_listener(core::ptr::null_mut()),
+                Z_EINVAL
+            );
+        }
     }
 
     /// A heartbeat of no period is refused where miss detection asks one of either mode, and is

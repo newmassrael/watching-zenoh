@@ -55,11 +55,11 @@ use crate::result::{Z_ERR_OVERFLOW, Z_ERR_SYSTEM_OUT_OF_MEMORY};
 /// Where the block of a dictionary a document states is taken: its place in the process's pools,
 /// where the build has one.
 #[cfg(all(feature = "config-document", feature = "key-wire-forms"))]
-pub(crate) const DICTIONARY_DOOR: &wz_session_core::shared_key_ids::BlockDoor = {
+pub(crate) const DICTIONARY_DOOR: Option<wz_session_core::shared_key_ids::BlockDoor> = {
     #[cfg(all(feature = "shared-key-ids", feature = "os-host", any(unix, windows)))]
-    let door = crate::process_pool::DICTIONARY_DOOR;
+    let door = Some(crate::process_pool::DICTIONARY_DOOR);
     #[cfg(not(all(feature = "shared-key-ids", feature = "os-host", any(unix, windows))))]
-    let door = wz_session_core::shared_key_ids::BlockDoor::HEAP;
+    let door = None;
     door
 };
 

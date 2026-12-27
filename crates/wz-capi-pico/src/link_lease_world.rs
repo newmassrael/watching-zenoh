@@ -2,13 +2,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A session of the simulated world (`crate::sim_world`) whose own lease is shorter than the
-//! keep-alive period of the peer it dialled, in a build with `zenoh-session-rules`: under
-//! `link-lease` = `peers` it holds the link for the lease the peer advertised, as zenoh does, and
-//! under `dialler-adopts`, zenoh-pico's, it lets the link go by its own.
+//! keep-alive period of the peer it dialled: it holds the link for the lease the peer advertised.
+//! zenoh-pico's session holds it for its own, and lets a link go that its peer speaks on in time
+//! (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+//! `param->_lease = (oam._body._open._lease < Z_TRANSPORT_LEASE) ? oam._body._open._lease : Z_TRANSPORT_LEASE;`).
 
-use core::ffi::CStr;
-
-use crate::result::Z_OK;
 use crate::session::{engine_held, session_handle};
 use crate::sim_world::{Node, World};
 use crate::z_session_loan;
@@ -28,59 +26,32 @@ fn faces_up(node: &Node) -> usize {
         .map_or(0, |handle| engine_held(handle).faces_up())
 }
 
-/// Whether the link of a session that states a lease of `SHORT_LEASE_MS` and `link-lease` =
-/// `lease`, dialled to a listener of the build's lease, is let go while the world's time moves
-/// `WATCHED_MS` with nothing put: its link seen down after a step, or dialled a second time.
-fn let_go_under(lease: &'static CStr) -> bool {
-    let world = World::new();
-    let listening = world.listening();
-    world.limit_next_open(&format!("PICO_LEASE_MS={SHORT_LEASE_MS}"));
-    world.configure_next_open(move |config| {
-        // SAFETY: the config the open is about to consume, loaned, and C strings.
-        let told = unsafe {
-            crate::config_policy::zext_config_set_policy(
-                config,
-                c"link-lease".as_ptr(),
-                lease.as_ptr(),
-            )
-        };
-        assert_eq!(
-            told, Z_OK,
-            "a build with zenoh-session-rules holds {lease:?}"
-        );
-    });
-    let dialling = world.dialling();
-    world.turns_until("the link to come up", || {
-        faces_up(&dialling) == 1 && faces_up(&listening) == 1
-    });
-    let from = world.now_ms();
-    let mut let_go = false;
-    while world.now_ms() - from < WATCHED_MS {
-        world.advance_ms(100);
-        world.turn();
-        let_go |= faces_up(&dialling) == 0 || world.dials() > 1;
-    }
-    world.end([dialling, listening]);
-    let_go
-}
-
-/// A session whose own lease is shorter than its peer's keep-alive period holds its link under
-/// `link-lease` = `peers`, for the lease the peer advertised; the CONTROL is the same session
-/// under zenoh-pico's `dialler-adopts`, which adopts its own shorter lease and lets the quiet link
-/// go. Turned red by an open that runs the link under zenoh-pico's lease whatever the policy
-/// states, as a build whose domain of `link-lease` holds zenoh-pico's value alone does.
+/// A session that states a lease of `SHORT_LEASE_MS` and dialled a listener of the build's lease
+/// holds the link while the world's time moves `WATCHED_MS` with nothing put: the link is never
+/// seen down after a step, nor dialled a second time. Turned red by a link let go by the dialler's
+/// own lease (`SessionLinkActions::adopted_lease_ms`).
 #[test]
 fn a_link_held_for_its_peers_lease_outlives_a_shorter_own_lease() {
     assert!(
         wz_session_core::caps::PICO_LEASE_MS as u64 >= 4 * SHORT_LEASE_MS,
         "CONTROL: the listener's lease is told apart from the dialler's"
     );
-    assert!(
-        let_go_under(c"dialler-adopts"),
-        "CONTROL: under dialler-adopts the quiet link goes by the dialler's own lease"
-    );
-    assert!(
-        !let_go_under(c"peers"),
-        "under peers the link is held for the lease the listener advertised"
-    );
+    let world = World::new();
+    let listening = world.listening();
+    world.limit_next_open(&format!("PICO_LEASE_MS={SHORT_LEASE_MS}"));
+    let dialling = world.dialling();
+    world.turns_until("the link to come up", || {
+        faces_up(&dialling) == 1 && faces_up(&listening) == 1
+    });
+    let from = world.now_ms();
+    while world.now_ms() - from < WATCHED_MS {
+        world.advance_ms(100);
+        world.turn();
+        assert!(
+            faces_up(&dialling) == 1 && world.dials() == 1,
+            "the link let go {} ms after it came up",
+            world.now_ms() - from
+        );
+    }
+    world.end([dialling, listening]);
 }

@@ -2909,12 +2909,10 @@ fn read_unit<R: SessionRuntime, T: TimeSource>(
 /// the wire unit is an encode/decode boundary concern, `crate::lease`),
 /// matching the `u64` ms scale of the stamps (R294).
 ///
-/// R311kv — the governing window is `min(local, peer-advertised)`:
-/// zenoh-pico adopts `min(open._lease, Z_TRANSPORT_LEASE)` when the
-/// peer's OPEN arrives (unicast/transport.c:193/269) and expires the
-/// session by it (unicast/lease.c:147). The same min(advertised,
-/// local-cap) shape the multicast per-peer sweep applies (R311ks);
-/// pre-OPEN (`peer_open_lease_ms` empty) the local window governs alone.
+/// The governing window is the lease the peer's Open said
+/// ([`SessionLinkActions::adopted_lease_ms`]), as a group's member is held
+/// for the one its Join said; pre-OPEN (`peer_open_lease_ms` empty) the
+/// local window governs alone.
 ///
 /// The check is the session FSM's lease monitor, so it runs only while the
 /// machine has it started (`start_lease_monitor` on `Established` entry,
