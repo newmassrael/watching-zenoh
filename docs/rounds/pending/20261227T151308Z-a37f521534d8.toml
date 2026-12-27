@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Making the payload functions answer as zenoh-pico's do had cost 256 bytes of flash in the smallest client; this gives 241 of them back with every answer as it was. The two finishes end in one body, where a writer that is no writer is stored as a payload with no room is, so the refusal is no branch of its own; a write into a null writer makes it one through the function that starts a serializer; a boolean is read by the body that reads the numbers. An empty value starts at no place again instead of at a terminator of the library's: only the two functions that show a program where the bytes are need to say what none is, null for a slice and an empty C string for a string, and every other place that makes an empty value holds a constant and no address. An entry copied into a string array always ends in a terminator, so an entry of no bytes is no case of its own.
+'''
+changes = '''
+- wz-capi-pico serde.rs: z_bytes_writer_finish is the one body both finishes end in; a null writer is refused there as a payload with no room is stored; ze_deserialize_bool reads its octet through the readers of numbers; a null slice is refused at the serializer's own door
+- wz-capi-port payload.rs: an empty payload starts at no place again; the library's terminator for it is gone from the crate
+- wz-capi-pico bytes.rs: z_slice_data and z_string_data say what a value of no bytes shows, null and an empty C string
+- wz-capi-pico string_array.rs: a copied entry ends in a terminator, so an entry of no bytes needs no case of its own
+'''
+verification = '''
+- cells_of_the_* against the real libzenohpico, with --ignored: 5 passed; 4190 cells, none not measured
+- wz-capi-pico unit tests of bytes, serde, string_array, encoding, connectivity, keyexpr, message_payload and heap_refusal: 156 passed
+- wz-capi-port payload::, on 56dd7dc5596, whose crate is the same: 35 passed
+- wz_capi_pico_it in the wide form, the modules that read a payload, on 56dd7dc5596: 51 passed; the commit after it moved a serializer's null slice and the sum of an entry's room, which the unit tests and the cells above ran
+- clippy of wz-capi-pico and of wz-capi-port, default: exit 0 each
+- the static gates and land_preflight --tip: exit 0 each
+- size of a37f521534d against 7159f7747f1: pico-client-coop-nostd flash -241, RAM 0; the other three images were still being measured
+'''
+carry = '''
+- an entry copied into a string array takes one byte more of the payload pools than it did
+- the payload answers still cost flash against the library before they were made right; the figure stands in the verification
+'''
