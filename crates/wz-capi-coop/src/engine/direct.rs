@@ -10752,12 +10752,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         bytes
     };
 
-    /// Where the words a step that finds nothing reads lie ([`Self::door`]), each run as its
-    /// address and its bytes: the session's, and those of the first face's row, from the counts of
-    /// its link's writes to what it owes. What the test of a build's own layout counts their lines by.
+    /// Where the words a step that finds nothing reads lie ([`Self::door`]): the address the
+    /// session's block starts at, and each run as how far into the block it starts and its bytes, the
+    /// session's and those of the first face's row, from the counts of its link's writes to what it
+    /// owes. What the test of a build's own layout counts their lines by.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[doc(hidden)]
-    pub fn step_words(&self) -> Option<[(usize, usize); 2]> {
+    pub fn step_words(&self) -> Option<(usize, [(usize, usize); 2])> {
+        let block = self.live()?.0.holds.arena.block_at();
         let face = self.direct.get(0)?;
         const PAST_COUNTS: usize = size_of::<wz_runtime_coop::faces::SiteFacts>() - 8;
         let counts = core::ptr::from_ref(face.site.facts())
@@ -10766,10 +10768,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let owes = core::ptr::from_ref(&face.words.owes)
             .addr()
             .wrapping_add(size_of::<u64>());
-        Some([
-            (core::ptr::from_ref(&*self.direct).addr(), Self::STEP_WORDS),
-            (counts, owes.wrapping_sub(counts)),
-        ])
+        let session = core::ptr::from_ref(&*self.direct).addr();
+        Some((
+            block,
+            [
+                (session.wrapping_sub(block), Self::STEP_WORDS),
+                (counts.wrapping_sub(block), owes.wrapping_sub(counts)),
+            ],
+        ))
     }
 
     /// The read the read task makes, over and over, as one of the reads that lead and follow each

@@ -1602,8 +1602,8 @@ query = [
 # The closed key set (`wz-session-core`'s `key-set-closed`): the session's `key-set` policy is
 # honoured as its open resolved it, `closed` installing a gate over the catalogue the ABI hands the
 # prepared session (`Prepared::hold_key_set`), or over no key, on the session's tables before
-# anything is declared into them, on each face's replies and on its own queryables' replies. Without
-# it every gate is the build's.
+# anything is declared into them, where each reply is judged too, a peer's and its own queryables'.
+# Without it the gate is the build's.
 key-set-closed = ["wz-session-core/key-set-closed"]
 # The receive key plans (`wz-session-core`'s `rx-key-plans`): a Push that names a key its peer
 # declared reaches the rows the plan in the alias's row names, and the engine forgets every face's

@@ -5247,7 +5247,8 @@ mod lent_handshake {
     /// The lend-only Close leaves as its two bytes, header and reason, by the door its build
     /// writes a link's own messages by ([`CLOSE_IN_RECORD`]). A link whose slot is too short for it
     /// still takes the bytes handed to it, and is sent nothing where the Close is written in the
-    /// slot. Turned red by a Close that takes the other door of the two.
+    /// slot, which is counted a send refused for want of one. Turned red by a Close that takes the
+    /// other door of the two, or a refused one no count tells.
     #[cfg(feature = "codec-close")]
     #[test]
     fn a_lent_close_carries_its_reason_by_its_builds_door() {
@@ -5260,9 +5261,10 @@ mod lent_handshake {
                 asks_of_a_close(),
                 "slot of {width}"
             );
-            assert_eq!(actions.tx_refusals().no_slot, 0);
+            let refused = CLOSE_IN_RECORD && width < 2;
+            assert_eq!(actions.tx_refusals().no_slot, u32::from(refused));
             let sent = link.sent.lock().expect("the sends");
-            if CLOSE_IN_RECORD && width < 2 {
+            if refused {
                 assert!(sent.is_empty(), "a record too short is sent with nothing");
                 continue;
             }
@@ -21062,7 +21064,8 @@ mod ring_lend {
     /// A transport message lent outside the data's room (a handshake message) is reserved with
     /// no room asked, written in its record past the link's headroom and committed whole; one its
     /// writer refuses gives the record back unsent. Turned red by a lent send that asks the
-    /// link's room, writes over the headroom, or keeps a record its message was refused for.
+    /// link's room, writes over the headroom, keeps a record its message was refused for, or tells
+    /// nobody of the refusal.
     #[cfg(all(
         feature = "tx-lend-only",
         any(feature = "codec-init-body", feature = "codec-open-body"),
@@ -21102,7 +21105,8 @@ mod ring_lend {
             8,
             &refused,
         );
-        assert!(matches!(sent, Lend::Refused(CodecError::InvalidUtf8)));
+        assert!(matches!(sent, Lend::Refused));
+        assert_eq!(route.tx.refusals().no_slot, 1, "counted");
         assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
         assert_eq!(link.committed().len(), 1);
     }
