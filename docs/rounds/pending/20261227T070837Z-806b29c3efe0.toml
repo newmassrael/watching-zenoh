@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A walk over a table of a peer's rows reads nothing of the pool past the last row, and finds the rows of the table's run in the slots that follow one another without reading a link. Whether the rows hang in a tree is asked only where a row follows past the run. A table of one row had paid for that question and for a link that led nowhere at each of its walks.
+'''
+changes = '''
+- crates/wz-session-core/src/row_pool.rs: RawWalk counts the run and keeps no flag beside it; what follows a link or a tree is a body of its own, past_run
+'''
+verification = '''
+- cargo test -p wz-session-core --lib --all-features -- row_pool peer_tables id_map pubsub: exit 0, 300 passed
+- cargo clippy -p wz-session-core --all-targets -- -D warnings: exit 0
+- cargo clippy -p wz-session-core --all-features --all-targets -- -D warnings: exit 0
+- land_preflight.py --tip: exit 0
+- not run when this was written: the size verdict, the instruction count of the declaration cell
+'''
+carry = '''
+- None.
+'''
