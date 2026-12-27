@@ -854,6 +854,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.rooms.sleep_us()
     }
 
+    /// How many times the answers a link was owed left it and rang the sends they held back.
+    #[cfg(all(test, feature = "std", wz_behind_waiters, feature = "queryable"))]
+    pub(crate) fn rings_of_answers_owed(&self) -> usize {
+        self.rooms.rings()
+    }
+
     /// One look of a send that waits for a slot on the face at place `at`, no link owing
     /// (`Self::look_for_room`).
     #[cfg(all(test, feature = "std", wz_behind_waiters))]

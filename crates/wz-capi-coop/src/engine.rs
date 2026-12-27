@@ -5369,6 +5369,9 @@ pub(crate) struct LinkRooms<W> {
     /// The bound of the last sleep on `Self::rung`, in microseconds, as a test reads it.
     #[cfg(all(test, feature = "std", wz_behind_waiters))]
     sleep_us: core::sync::atomic::AtomicU64,
+    /// How many times what a link was owed left it and rang (`Self::ring`), as a test reads it.
+    #[cfg(all(test, feature = "std", wz_behind_waiters))]
+    rings: core::sync::atomic::AtomicUsize,
     /// Whether a send stands in the line of any face (`RoomTable::lined`), written under the
     /// table's lock by every change of the lines and read without it: a send that asks the lines
     /// where none stands in one is behind no send and takes no lock, as zenoh-pico's put takes
@@ -6063,6 +6066,8 @@ impl<W: LinkWaits> LinkRooms<W> {
                 .write(core::sync::atomic::AtomicUsize::new(0));
             #[cfg(all(test, feature = "std", wz_behind_waiters))]
             core::ptr::addr_of_mut!((*at).sleep_us).write(core::sync::atomic::AtomicU64::new(0));
+            #[cfg(all(test, feature = "std", wz_behind_waiters))]
+            core::ptr::addr_of_mut!((*at).rings).write(core::sync::atomic::AtomicUsize::new(0));
             #[cfg(wz_behind_waiters)]
             core::ptr::addr_of_mut!((*at).lined).write(AtomicBool::new(false));
             #[cfg(wz_behind_waiters)]
@@ -6133,6 +6138,8 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// lock before it sleeps (`Self::sleep_until_rung`) misses none.
     #[cfg(all(wz_behind_waiters, any(feature = "queryable", test)))]
     pub(crate) fn ring(&self) {
+        #[cfg(all(test, feature = "std"))]
+        self.rings.fetch_add(1, Ordering::Relaxed);
         self.ring_held(lock(&self.rooms));
     }
 
@@ -6326,6 +6333,12 @@ impl<W: LinkWaits> LinkRooms<W> {
     ))]
     pub(crate) fn sleep_us(&self) -> u64 {
         self.sleep_us.load(Ordering::Relaxed)
+    }
+
+    /// How many times what a link was owed left it and rang.
+    #[cfg(all(test, feature = "std", wz_behind_waiters, feature = "queryable"))]
+    pub(crate) fn rings(&self) -> usize {
+        self.rings.load(Ordering::Relaxed)
     }
 
     /// The line of the face at place `at`, as a test reads it: the counts of its first and second

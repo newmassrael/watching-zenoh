@@ -1090,8 +1090,9 @@ mod searches {
         sleeps_beside(true, |_, _, ahead| drop(ahead));
     }
 
-    /// The answers its face's link is owed leave. Turned red by a sleep that reads what holds it
-    /// back before it takes the table's lock.
+    /// The answers its face's link is owed leave; that the write of the last of them rings is
+    /// `a_reply_past_the_replies_held_for_a_link_with_no_room_is_refused_and_counted`. Turned red by
+    /// a sleep that reads what holds it back before it takes the table's lock.
     #[test]
     fn a_send_behind_owed_answers_wakes_as_they_leave() {
         sleeps_beside(false, |rooms, owed, _| {
