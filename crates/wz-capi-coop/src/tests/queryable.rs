@@ -3319,8 +3319,11 @@ fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
             let asked: Arc<Mutex<u8>> = Arc::default();
             let count = asked.clone();
             declare(&engine, "demo/late/**", move |engine, query, row| {
-                *count.lock().unwrap() += 1;
-                reply_own(engine, query, row, b"one").expect("a reply held or sent");
+                let mut nth = count.lock().unwrap();
+                *nth += 1;
+                // The next query may be handed as the session ends, where no link takes a reply.
+                let answered = reply_own(engine, query, row, b"one");
+                assert!(answered.is_ok() || *nth > 1, "a reply held or sent");
             });
             sim.steps_until(&engine, 0, "the router to see the queryable", || {
                 router.seen(|s| s.declares) >= 1

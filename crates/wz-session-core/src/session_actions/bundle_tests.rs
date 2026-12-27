@@ -16763,6 +16763,39 @@ mod room_ask {
         assert_eq!(link.sent().len(), 1);
     }
 
+    /// Where a send may be left for its owner to make again, a reply its link's session does not
+    /// take, the session not up, is named as gone nowhere, and one its link had no room for is
+    /// named as the owner's to send again, which reads the refusal
+    /// ([`SessionLinkActions::take_room_refused`]). CONTROL: a reply on a link with room is
+    /// written. Turned red by a reply refused for another reason than room named as sent, which no
+    /// one sends again.
+    #[cfg(all(
+        feature = "codec-response",
+        feature = "storage-profile",
+        not(feature = "tx-lend-only")
+    ))]
+    #[test]
+    fn a_reply_no_owner_comes_back_with_is_named_as_gone_nowhere() {
+        use crate::session_actions::SentReply;
+        let link = RoomLink::new(true);
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        actions.set_room_ask(RoomAsk::Tries);
+        let reply =
+            || actions.send_reply_or_err(&super::staged_replies::staged("demo/asked", None));
+        assert_eq!(reply(), Err(crate::query_sink::ReplyError::NoRoom));
+        assert!(!actions.take_room_refused(), "not refused for room");
+        actions.enter_established();
+        assert_eq!(reply(), Ok(SentReply::Own), "CONTROL");
+        assert_eq!(link.sent().len(), 1, "CONTROL");
+        link.room.store(false, Ordering::SeqCst);
+        assert_eq!(reply(), Ok(SentReply::Own));
+        assert!(actions.take_room_refused(), "the owner's to send again");
+        assert_eq!(link.sent().len(), 1);
+    }
+
     /// A chain of fragments ends at the first its stream took nothing of: none behind it is handed
     /// to the link, as zenoh-pico's chain ends where its socket failed. CONTROL: the message is
     /// longer than a frame, which the same put on a link that takes it shows. Turned red by a chain
