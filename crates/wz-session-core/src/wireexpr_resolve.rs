@@ -472,6 +472,10 @@ enum OwnSpaceRepr<'a, Key, Len, Rows: crate::slot_map::RowLayout> {
             Rows,
             crate::session_tables::KeyexprHead<Len>,
         >,
+        /// The key ids every node of the deployment shares, which the tables hold for the session
+        /// (`crate::session_tables::SessionTables::shared_key_ids`).
+        #[cfg(feature = "shared-key-ids")]
+        Option<&'a crate::shared_key_ids::KeyIds>,
     ),
 }
 
@@ -491,7 +495,7 @@ impl<'a, Key: KeyBacking, Len: crate::bounded::KeyLength, Rows: crate::slot_map:
     fn literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
         match *self {
             Self::Handle(_) => None,
-            Self::Table(table) => {
+            Self::Table(table, ..) => {
                 crate::session_tables::keyexpr_row_by_id(table, id).map(|(_, row)| row.key())
             }
         }
@@ -505,8 +509,31 @@ impl<'a, Key: KeyBacking, Len: crate::bounded::KeyLength, Rows: crate::slot_map:
     ) -> Option<Result<(), crate::bounded::CapacityFull<()>>> {
         match *self {
             Self::Handle(own) => own.append_own_mapping(id, out),
-            Self::Table(_) => self.literal(id).map(|literal| out.push_str(literal)),
+            Self::Table(..) => self.literal(id).map(|literal| out.push_str(literal)),
         }
+    }
+
+    /// The key ids every node of the deployment shares, where the tables the space is of hold them;
+    /// none for a handle, whose host tells the peer's side of them.
+    #[cfg(feature = "shared-key-ids")]
+    fn shared(&self) -> Option<&'a crate::shared_key_ids::KeyIds> {
+        match *self {
+            Self::Handle(_) => None,
+            Self::Table(_, shared) => shared,
+        }
+    }
+
+    /// The key the dictionary beside the space names `id`, where there is one.
+    #[cfg(feature = "shared-key-ids")]
+    fn shared_literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
+        self.shared().and_then(|ids| ids.key_of(id))
+    }
+
+    /// No dictionary in a build without the shared key ids.
+    #[cfg(not(feature = "shared-key-ids"))]
+    #[inline(always)]
+    fn shared_literal(&self, _id: crate::wire_id::ExprId) -> Option<&'a str> {
+        None
     }
 }
 
@@ -519,7 +546,28 @@ impl<'a, P: Storage> OwnSpace<'a, P> {
     /// The session's table of its declarations, as its own space.
     #[cfg(feature = "storage-profile")]
     pub(crate) fn of_keyexprs(table: crate::session_tables::KeyexprsRef<'a, P>) -> Self {
-        Self(OwnSpaceRepr::Table(table))
+        Self(OwnSpaceRepr::Table(
+            table,
+            #[cfg(feature = "shared-key-ids")]
+            None,
+        ))
+    }
+
+    /// This space with `ids`, the key ids every node of the deployment shares, beside it: read, as
+    /// [`MappingSpaces::with_shared`] reads them, for an id the space its `M` bit names does not
+    /// hold. A handle takes none.
+    #[cfg(all(feature = "shared-key-ids", feature = "storage-profile"))]
+    pub(crate) fn with_shared(self, ids: Option<&'a crate::shared_key_ids::KeyIds>) -> Self {
+        Self(match self.0 {
+            OwnSpaceRepr::Handle(own) => OwnSpaceRepr::Handle(own),
+            OwnSpaceRepr::Table(table, _) => OwnSpaceRepr::Table(table, ids),
+        })
+    }
+
+    /// The key ids beside the space ([`Self::with_shared`]).
+    #[cfg(all(feature = "shared-key-ids", feature = "storage-profile"))]
+    pub(crate) fn shared(&self) -> Option<&'a crate::shared_key_ids::KeyIds> {
+        self.0.shared()
     }
 }
 
@@ -528,7 +576,7 @@ impl<P: Storage> OwnMappingSpace for OwnSpace<'_, P> {
     fn resolve_own_mapping(&self, id: crate::wire_id::ExprId) -> Option<String> {
         match self.0 {
             OwnSpaceRepr::Handle(own) => own.resolve_own_mapping(id),
-            OwnSpaceRepr::Table(_) => self.0.literal(id).map(String::from),
+            OwnSpaceRepr::Table(..) => self.0.literal(id).map(String::from),
         }
     }
 
@@ -1889,15 +1937,19 @@ where
         if peer.is_some_and(|peer| peer != out.as_str()) {
             return Ok(None);
         }
-    } else {
+    } else if let Some(base) = peer.or_else(|| pair.half.shared_literal(id)) {
         // The peer's literal alone, or the dictionary's: lent as it is when nothing follows it
         // and the caller lets it lie where its table keeps it.
-        let Some(base) = peer.or_else(|| pair.half.shared_literal(id)) else {
-            return Ok(None);
-        };
         if suffix_opt.is_none() && home == KeyHome::Lent {
             return Ok(Some(base));
         }
+        out.push_str(base).map_err(|_| KeyexprPastBound)?;
+    } else {
+        // The dictionary beside our own space given apart, which is lent for no longer than that
+        // space: copied out of it, as a literal of the space is.
+        let Some(base) = apart.and_then(|apart| apart.shared_literal(id)) else {
+            return Ok(None);
+        };
         out.push_str(base).map_err(|_| KeyexprPastBound)?;
     }
     if let Some(suffix) = suffix_opt {

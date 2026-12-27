@@ -1273,12 +1273,11 @@ pub unsafe extern "C" fn z_undeclare_keyexpr(
     key_expr: *mut z_moved_keyexpr_t,
 ) -> ZResult {
     guarded(|| {
-        if key_expr.is_null() {
-            return Z_ENULL;
-        }
         // SAFETY: the caller's contract.
-        let handle = unsafe { (*key_expr)._this.handle };
-        unsafe { (*key_expr)._this = z_owned_keyexpr_t::null_value() };
+        let Some(taken) = (unsafe { crate::abi::take(key_expr) }) else {
+            return Z_ENULL;
+        };
+        let handle = taken.handle;
         if handle.is_null() {
             return Z_EINVAL;
         }

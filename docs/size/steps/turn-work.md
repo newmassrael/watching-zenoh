@@ -896,3 +896,32 @@ threads. It wins none of the cells alone. The cells of a session with a liveline
 No body is deleted. What is left out is the news, the second hold and the walk, where none can hear.
 
 The step itself is not measured.
+
+## 11. A word of the time base that wakes what is linked and reads nothing for it (CLK-1)
+
+A program that supplies its own clock tells the session that the time moved (`zext_time_base_advanced`), once a pass. The
+engine reads the program's clock once in the turn that follows, and the reference reads it as often. The word read it once
+more, ahead of everything, to know which waits had come due; and an engine the program steps links no wait, only the watch
+of each session, whose wake compares no deadline. The word then built a batch of sixteen wakers on the stack to wake one.
+
+| | before | now |
+|---|---|---|
+| a word, no wait linked | reads the clock, enters the section, walks the watches into a batch, wakes the batch | enters the section, wakes each watch as it is reached |
+| a word, a wait linked | the same, and under the lock takes the waits due into the batch | reads the clock ahead of the section, then under the lock takes one wait due at a time |
+| a watch unlinked from inside a wake | the batch held a clone, and the word looked for its place again | the unlink moves the word's place on |
+| a word told from inside a wake | wakes every watch, and the outer word those it had not | the same; the outer word finds none left |
+
+The count of the waits linked and of the words begun is one atomic word, so the word that raises the second reads the first
+in the same step, and a wait linked after it reads the time the word tells. The reading is taken ahead of the section and
+not inside it: a program's read that takes a lock of its own is not waited for by a thread that wants the section.
+
+A watch has no deadline and keeps none, 8 bytes less a session. The place of the word in the list lies in the time base, in
+the room its section gave back by counting its depth and its waiters in 32 bits: the storage a program gives is as large.
+
+Deleted: `WAKE_BATCH`, `WakeBatch` with its drop, `take_watches`, `link_watch`, `Links` and `NO_WORD`.
+
+Read by the measuring lane at 910381078ca, a subscriber declared to a session with a liveliness subscriber, with threads:
+`TimeBase::wake` 113 instructions on 9 lines, its caller 27 on 2, the program's read 18 on 1, a reading of the time base 42
+on 2. Estimated now: about 65 instructions and 6 lines less. Only the cells whose program tells the word are moved.
+
+The step itself is not measured.

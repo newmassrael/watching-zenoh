@@ -2092,7 +2092,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             // A group's link is ended by no lease of its own, which bounds no wait.
             #[cfg(feature = "link-times")]
             if let Some(wait_us) = stated.send_wait_us(u64::MAX) {
-                params.tx_queue.wait_before_close_us = wait_us;
+                params.tx_queue.state_send_wait(wait_us);
             }
         }
         // A cap the member table cannot hold is refused by its name before the stack is asked to
@@ -2868,6 +2868,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         {
             return self.publish_shm(put, key.mapping_id, suffix, buffer);
         }
+        let mut droppable = false;
         let sent = multicast_tx_publication(
             wz_session_core::declare_form::GroupKey {
                 mapping_id: key.mapping_id,
@@ -2878,12 +2879,15 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             put.meta,
             put.reliable,
             put.priority,
-            |message| self.push(message),
+            |message| {
+                droppable = message.outbound.droppable(&self.actions.params.tx_queue);
+                self.push(message)
+            },
         );
         if unwritable(sent) {
             return Err(FanoutError::ExceedsCapacity);
         }
-        Ok(0)
+        self.dropped_put(sent, droppable)
     }
 }
 
@@ -2924,15 +2928,37 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         let send = OwnedSend::publication(push, put.reliable, put.priority);
         // A Push the group dropped for want of room is answered as one of bytes is, the reference
         // given back with the reservation.
+        let mut droppable = false;
         match with_send(&send, self.actions.declare_form(), |message| {
+            droppable = message.outbound.droppable(&self.actions.params.tx_queue);
             self.push(&message)
         }) {
             Some(PushOutcome::Pushed | PushOutcome::Lost) => {
                 reservation.commit();
                 Ok(0)
             }
-            Some(PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held) => Ok(0),
+            Some(
+                sent @ (PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held),
+            ) => self.dropped_put(sent, droppable),
             Some(PushOutcome::Refused(_)) | None => Err(FanoutError::ExceedsCapacity),
+        }
+    }
+
+    /// What a put the group's link was offered answers, `sent` being what its send came to: one
+    /// the link dropped for want of room is told to its caller where the group's queue profile
+    /// tells a drop (`HeldDrop::tells`), a `droppable` one as a drop and any other as its wait
+    /// spent, no session closed by it; and is the put's success where it does not.
+    fn dropped_put(&self, sent: PushOutcome, droppable: bool) -> Result<usize, FanoutError> {
+        let dropped = matches!(
+            sent,
+            PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held
+        );
+        if !dropped || !self.actions.params.tx_queue.held_drop.tells() {
+            Ok(0)
+        } else if droppable {
+            Err(FanoutError::HeldConduit)
+        } else {
+            Err(FanoutError::Expired)
         }
     }
 
