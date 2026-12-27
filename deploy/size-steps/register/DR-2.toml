@@ -1,0 +1,19 @@
+title = "one table form for the ids a document states, and one body that looks one up"
+design = "docs/size/steps/document-one-walk.md"
+section = "3"
+status = "branch"
+branch = "st-rx-names-1227"
+change = "If870d574d469618df1e58eb74be4e92c1f6805ef"
+families = ["open-close"]
+cases = ["*"]
+owner = "st-rx"
+# Judged on the L1 lines of a first session's prepare under a profile: about 20 less, estimated. The
+# code of the four lookups goes and the tables of places grow, both estimated.
+estimate = [-700, 500]
+deletes = [
+  "PolicyEntry::place_by, order_by_id and id_bytes",
+  "LimitEntry::place_by, place_in and order_by_id",
+  "Table::members and Table::name of the members' table, and its Name",
+  "id_order::halve, order_of and comes_before",
+]
+adds = ["IdAt", "IdOrder", "id_order::place_of"]

@@ -75,7 +75,7 @@ use wz_session_core::json5_rows::{after_member, open_object, read_whole, Refused
 ))]
 use wz_session_core::json5_rows::{read_rows, RowMember, RowValue};
 #[cfg(feature = "config-document")]
-use wz_session_core::limit_binding::{LimitEntry, LimitValue, UNBOUNDED};
+use wz_session_core::limit_binding::{LimitValue, UNBOUNDED};
 use wz_session_core::limits::SessionLimits;
 #[cfg(feature = "config-document")]
 use wz_session_core::limits::{RuntimeLimits, RUNTIME_LIMITS, RUNTIME_LIMIT_COUNT};
@@ -1319,7 +1319,7 @@ impl DocumentRows {
                 // No limit of a session: a runtime's, where the document is one's.
                 Err(LimitNotAdmitted::NoLimitOfASession) => {
                     let rows = runtime.as_deref_mut().ok_or(Refused)?;
-                    let entry = LimitEntry::place_in(&RUNTIME_LIMITS, limit)
+                    let entry = policy_document::runtime_limit(limit)
                         .and_then(|place| RUNTIME_LIMITS.get(place))
                         .ok_or(Refused)?;
                     rows.state(entry.id(), value)?;
