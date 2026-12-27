@@ -197,7 +197,7 @@ mod window {
             clock: &Clock,
             _place: &mut core::mem::MaybeUninit<()>,
         ) {
-            let window = window.take();
+            let window = ValueWritten::into_value(window);
             // A test that stands up a scouting group of its own scouts there.
             #[cfg(test)]
             if crate::scout_world::stands() {

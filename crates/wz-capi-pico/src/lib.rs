@@ -1041,11 +1041,9 @@ mod world_time;
 ))]
 mod redial_world;
 // A session of the simulated world whose own lease is shorter than its peer's keep-alive period,
-// held for the peer's lease under `link-lease` = `peers`.
+// held for the peer's lease.
 #[cfg(all(
     test,
-    feature = "zenoh-session-rules",
-    feature = "config-policy",
     feature = "config-limits",
     feature = "app-transport",
     feature = "peer",

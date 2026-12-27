@@ -20,9 +20,9 @@ use super::get::{ask, remote_get, settle};
 #[cfg(feature = "model")]
 use super::sim::addressed_beside;
 use super::sim::{each_seed, Sim, SimEngine, StandIn, STAND_IN_AT};
-use super::CatchAll;
 #[cfg(feature = "query")]
 use super::Command;
+use super::{CatchAll, ROUTER_ZID};
 use crate::{CoopConfig, LeaseBesideRead, LeaseTurnRefused};
 
 /// The lease the session advertises, short so the ticks pass in a few moves of the clock.
@@ -68,6 +68,48 @@ fn a_lease_turn_sends_the_keep_alive_of_each_silent_tick_with_no_read() {
         );
         SessionDrive::close(&*engine);
         assert_eq!(engine.lease_turn(), Err(LeaseTurnRefused::Closed));
+    });
+}
+
+/// A turn that finds no link sends nothing and owes the next within the tick, so the turns it owes send
+/// the KeepAlive of the link that comes up after it. Turned red by a turn that reached no link and
+/// owes none (`OnLease::next_in_ms`).
+#[test]
+fn a_lease_turn_that_finds_no_link_is_owed_again_and_keeps_the_next_link() {
+    /// Turns past the first tick of a new link, which may have spoken in its bring-up.
+    const TURNS: usize = 6;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    lease_ms: LEASE_MS,
+                    lease_beside_read: Some(LeaseBesideRead),
+                    redial_ms: core::num::NonZeroU64::new(50),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
+        sim.rest(&engine);
+        drop(first);
+        sim.reads_until(&engine, "the link to be lost", || engine.faces_up() == 0);
+        let mut turn = engine.lease_turn().expect("the session is open");
+        assert_eq!(turn.sent, 0, "no link to send on");
+        assert!(
+            (1..=LEASE_MS * 1000).contains(&turn.next_in_us),
+            "the next turn is owed within the tick: {} us",
+            turn.next_in_us
+        );
+        let _next = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        sim.steps_with_time(&engine, 10, "the next link", || engine.faces_up() == 1);
+        let mut sent = 0;
+        for _ in 0..TURNS {
+            sim.advance_us(turn.next_in_us);
+            turn = engine.lease_turn().expect("the session is open");
+            sent += turn.sent;
+        }
+        assert!(sent >= 1, "the turns owed keep the next link");
     });
 }
 

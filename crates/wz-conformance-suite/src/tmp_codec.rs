@@ -688,6 +688,8 @@ pub fn check_tmp_codec(suite: &Suite, structure: &Structure) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use sce_build::ttcn3_export::names::RESERVED;
+
     use super::*;
     use crate::structure::{ASP, CONFIGURATIONS, PURPOSE_FILES, TMP};
 
@@ -775,26 +777,22 @@ mod tests {
         );
     }
 
-    fn reserved_written(structure: &Structure, reserved: &[String]) -> Vec<String> {
+    fn reserved_written(structure: &Structure) -> Vec<String> {
         let suite = Suite::committed().unwrap();
         written_names(&suite, structure)
             .unwrap()
             .into_iter()
-            .filter(|n| reserved.contains(n))
+            .filter(|n| RESERVED.contains(&n.as_str()))
             .collect()
     }
 
     #[test]
     fn no_written_name_is_a_word_the_ttcn3_export_reserves() {
-        let reserved = crate::names::export_reserved_words();
         let (_, structure) = committed();
-        assert_eq!(
-            reserved_written(&structure, &reserved),
-            Vec::<String>::new()
-        );
+        assert_eq!(reserved_written(&structure), Vec::<String>::new());
         let asp = edit(ASP, "name = \"query-timeout\"", "name = \"timeout\"");
         assert_eq!(
-            reserved_written(&edited(&asp, TMP), &reserved),
+            reserved_written(&edited(&asp, TMP)),
             vec!["timeout".to_string()]
         );
     }

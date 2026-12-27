@@ -6536,20 +6536,21 @@ pub(crate) unsafe fn adopt_sample_closure(callback: *mut z_moved_closure_sample_
 ///
 /// # Safety
 /// `callback` is a valid moved sample closure; `options` null or a subscriber's options.
-pub(crate) unsafe fn subscriber_order(
+pub(crate) unsafe fn subscriber_order<'p>(
     callback: *mut c_void,
     options: *const c_void,
     _engine: &crate::session::EngineHold,
     then: Option<wz_capi_port::LetGo>,
-) -> Result<crate::session::Order, crate::locality::FieldRefusal> {
+    place: crate::door::OrderPlace<'p>,
+) -> Result<crate::door::OrderWritten<'p>, crate::locality::FieldRefusal> {
     // SAFETY: the caller's.
     let closure = unsafe { adopt_sample_closure(callback.cast()) };
     // SAFETY: the caller's.
     let origin = unsafe { subscriber_origin(options.cast()) }?;
-    Ok(crate::session::Order::subscriber(
+    Ok(place.write(Some(crate::session::Order::subscriber(
         origin,
         subscriber_sink(closure, then),
-    ))
+    ))))
 }
 
 /// A subscriber's facts. pico's two keys for one subscriber, which are NOT the same one: the

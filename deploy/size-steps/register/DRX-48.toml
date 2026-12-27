@@ -1,0 +1,14 @@
+title = "a delivery in the owner's place is counted neither in nor out"
+design = "docs/design/receive-one-reader.md"
+section = "8.10"
+status = "branch"
+branch = "drx-owner-uncounted-1227"
+change = "I4af28ad5e798a3a04b76339c0e5b055c41ae69ed"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-45"]
+# A step for instructions and lines: the entry and the leave of a delivery of a program that steps its
+# session itself.
+estimate = [-256, 128]
+deletes = ["the word of the thread that stands, its hold and the second door of a delivery"]

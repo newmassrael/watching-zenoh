@@ -719,11 +719,34 @@ The set of ready rows and the walk of every row stay: a wait that found a row tu
 came as well, which no entry names. `ReaderOwn::others` stays: it is what sends a port's or a dial's
 mark to the wait.
 
-What is left of the pump and of the take:
+**5i** walks a read in one loop. The walk's loop (`run_rx`) asked its receive for a run of units, and the
+receive ran a loop of its own over the link (`take_input_now`), each with a count, a bound and an answer
+for what the link holds. A take is one unit now (`FaceRx::take`), and the walk's loop is the only one.
+The unit stays the receive's until the next take or the walk's end (`FaceRx::over`), so the link is
+still told of a unit and asked for the next at once (`unit_after`), and still asks nothing twice.
 
-| step | what goes |
+| deleted by 5i | what does its work |
 |---|---|
-| 5i | the second loop of a read: `Session::walk_read` over `RowRx::take_held` |
+| the loop of `take_input_now`, its count and its bound | the loop of `run_rx` |
+| `FaceRx::leaves_record` | what a take ended at (`TakeEnd::Record`) |
+| `FaceRx::holds_input`, `TakeRest::holds_input` | `FaceRx::over`, the link's last word or one ask |
+| `LinkSession::end_unit`, `let_go` of `LinkSession` and of `LinkRecord` | the front of `take_input_now` and `LinkSession::over` |
+| the sink told of a run by each take | the walk, once for a run (`FaceRx::runs`) |
+| `FaceRead::walk_beside_through` and the walk run whole inside `walk_read` | `WalkBeside`, stepped by the row's turn |
+
+A record a take leaves for the program is handed past the walk's frame. A walk that ends at one says so
+(`WalkBeside::leaves_record`), the row's turn has it handed (`WalkBeside::hand_left`) and steps the walk
+on from there (`Left`, the units counted and what the walk began by): a Query's callback answers inside the hand, the deepest a read goes, and the
+frame of the walk with the take in it (480 B with one thread, 560 B with more) is not under it.
+
+A session that ended at a unit is asked after each unit now and not after a run of them: nothing behind
+the peer's Close is read, where a take read on to what the link held behind it.
+
+**5i2** takes back what 5i cost a unit. A step of a walk (`WalkBeside::step`) takes the receive and gives
+it back where it ends at a record alone, so the unit it holds and the marks beside it are its own frame's
+and not written through its caller's for each unit. A walk that only serves its face is the read's walk
+with no unit taken (`run_rx`), where it had a body beside it (`serve_rx`, `through_rx`). A build that
+leaves no record for the program has the hand and the walk in one frame (`Session::walk_link`).
 
 The four images hold neither the look nor its marks, so 5e to 5i owe them what 5a and 5d left from
 `row_step`, `walk_read` and the take alone.
