@@ -1613,4 +1613,3 @@ An ask says whether its body was read (`said`), and hands no body before. `Publi
 answers the body where it wrote it, for a reply and for a publication alike. The library's asking
 loop leaves an answer over fewer lines of code: `leave` was 12 lines of them (measured), of which 3
 stay in the arms (estimated).
-||||||| c854b6dbe8d
