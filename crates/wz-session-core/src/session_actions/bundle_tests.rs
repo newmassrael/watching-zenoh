@@ -5239,7 +5239,8 @@ mod lent_handshake {
     /// The lend-only Close leaves as its two bytes, header and reason, by the door its build
     /// writes a link's own messages by ([`CLOSE_IN_RECORD`]). A link whose slot is too short for it
     /// still takes the bytes handed to it, and is sent nothing where the Close is written in the
-    /// slot. Turned red by a Close that takes the other door of the two.
+    /// slot, which is counted a send refused for want of one. Turned red by a Close that takes the
+    /// other door of the two, or a refused one no count tells.
     #[cfg(feature = "codec-close")]
     #[test]
     fn a_lent_close_carries_its_reason_by_its_builds_door() {
@@ -5252,9 +5253,10 @@ mod lent_handshake {
                 asks_of_a_close(),
                 "slot of {width}"
             );
-            assert_eq!(actions.tx_refusals().no_slot, 0);
+            let refused = CLOSE_IN_RECORD && width < 2;
+            assert_eq!(actions.tx_refusals().no_slot, u32::from(refused));
             let sent = link.sent.lock().expect("the sends");
-            if CLOSE_IN_RECORD && width < 2 {
+            if refused {
                 assert!(sent.is_empty(), "a record too short is sent with nothing");
                 continue;
             }
