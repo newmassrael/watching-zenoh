@@ -112,10 +112,12 @@ use wz_session_core::stated_policies::StatedPolicies;
 use crate::abi::z_loaned_config_t;
 #[cfg(feature = "config-policy")]
 use crate::config::ConfigState;
+#[cfg(all(feature = "config-document", wz_document_rows))]
+use crate::config_members::RowsForm;
 #[cfg(all(feature = "config-document", feature = "gossip"))]
 use crate::config_members::{at_keyword, read_null, KnownRoom};
 #[cfg(feature = "config-document")]
-use crate::config_members::{DocumentKeys, OneValue, ReadsRows, RowsForm, ValueForm};
+use crate::config_members::{DocumentKeys, OneValue, ReadsRows, ValueForm};
 #[cfg(feature = "config-policy")]
 use crate::ffi::guarded;
 #[cfg(any(test, feature = "config-policy", feature = "key-wire-forms"))]
@@ -1501,6 +1503,7 @@ impl<'t> ReadsRows<'t> for RowsReader<'_> {
         Ok(())
     }
 
+    #[cfg(wz_document_rows)]
     fn read_rows(&mut self, form: RowsForm, lex: &mut Lexer<'t>) -> Result<(), Refused> {
         match form {
             // Read where it lies, into the rows of its entries, by the rules of the reader the
