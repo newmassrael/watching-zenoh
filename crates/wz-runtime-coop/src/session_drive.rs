@@ -1294,6 +1294,7 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).unit_over(unit, after)
     }
 
+    #[inline(always)]
     fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
         (**self).unit_after(unit)
     }
@@ -1400,6 +1401,7 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).unit_over(unit, after)
     }
 
+    #[inline(always)]
     fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
         (**self).unit_after(unit)
     }
@@ -1506,6 +1508,7 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).unit_over(unit, after)
     }
 
+    #[inline(always)]
     fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
         (**self).unit_after(unit)
     }
@@ -6227,6 +6230,7 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
         self.0.unit_over(unit, after)
     }
 
+    #[inline(always)]
     fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
         self.0.unit_after(unit)
     }
