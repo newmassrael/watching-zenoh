@@ -1,61 +1,56 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! R77 — lease deadline driver wiring tests.
-//!
-//! Exercises `check_lease_deadline`, the production-shaped helper
-//! that consumes `SessionLinkActions::last_inbound_at`
-//! (populated by R72b on every inbound KeepAlive) and ends the link
-//! when the window has elapsed: `link.failing -> Closing(Expired)` where
-//! the session owes its peer a Close, `link.lost -> Closed` where not.
-//!
-//! This is the consumer wiring for the R72b lease-timestamp slot
-//! foreshadowed by `inbound_to_fsm_event`'s `KeepAlive -> None`
-//! branch (lease-timer side effect orthogonal to the state graph).
-//! Production driver loops compose this helper between
-//! `poll_and_dispatch_one` iterations.
-//!
-//! R80 — split into per-branch `#[test]` fns (NoBaseline /
-//! WithinLease / Expired / boundary). The mega-test pattern was
-//! load-bearing only until R79 closed the cross-test race carry via
-//! SCE upstream's per-instance ScriptEngine DI.
+//! The lease of an established session, judged at a time the test states (`check_lease_deadline`):
+//! what counts from what, whose lease governs, what a receipt renews, and what the end of the lease
+//! does to the session.
 
 use std::sync::Arc;
-// R294: lease deadline arithmetic migrated to u64 ms
 
 use wz_runtime_core::TimeSource;
-use wz_runtime_tokio::policy::LeaseExpiry;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session_fsm_unicast::{
-    SessionFsmUnicastEvent as E, SessionFsmUnicastMachine, SessionFsmUnicastState as S,
+use wz_session_core::close_reason::{CloseReason, LEASE_EXPIRY_CLOSES};
+use wz_session_core::drive::{check_lease_deadline, dispatch_link_lost, lease_wake_deadline};
+use wz_session_core::driver_loop::Unread;
+use wz_session_core::lease::LeaseCheckOutcome;
+use wz_session_core::link::{LinkCause, LinkCauseKind, LinkEvent, LostCause, RxFrame};
+use wz_session_core::policy::{LeaseExpiry, LossClose};
+use wz_session_core::session_fsm_unicast::{
+    SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
 };
-use wz_runtime_tokio::session_glue::{
-    check_lease_deadline, new_session_actions, new_session_engine, BoxedLinkDriver, CloseReason,
-    LeaseCheckOutcome, SessionActionsBinding, SessionLinkActions,
-};
-use wz_runtime_tokio_test_support::{
-    drive_to_established, fixture_session_init_params, NoopOutboundDriver,
-};
-use wz_session_core::close_reason::LEASE_EXPIRY_CLOSES;
+use wz_session_core::session_init_params::SessionInitParams;
+use wz_session_core::WhatAmI;
 
-fn fresh_setup() -> (
-    Arc<SessionLinkActions>,
-    SessionFsmUnicastMachine<SessionActionsBinding>,
-) {
-    let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopOutboundDriver::default());
-    let actions = new_session_actions(outbound, fixture_session_init_params(), TokioTime::new())
-        .expect("the heap has room");
-    let mut engine = new_session_engine(&actions);
-    engine.initialize().unwrap_or_else(|never| match never {});
-    (actions, engine)
+use super::world::{
+    drive_to_established, fixture_session_init_params, new_session, read_one_unit,
+    LifecycleRecordingDriver, QueueDriver, SessionLinkActions, TestEngine,
+};
+
+/// A session of `params` that has read nothing.
+fn session_of(params: SessionInitParams) -> (Arc<SessionLinkActions>, TestEngine) {
+    new_session(Arc::new(LifecycleRecordingDriver::default()), params)
+}
+
+fn fresh_setup() -> (Arc<SessionLinkActions>, TestEngine) {
+    session_of(fixture_session_init_params())
+}
+
+/// The parameters of a client's session whose loss is told to its peer where the build writes that
+/// Close. Stated: the fixture's policies are a preset's, whose loss-close may be `never`.
+fn client_params() -> SessionInitParams {
+    let mut client = SessionInitParams {
+        whatami: WhatAmI::Client,
+        ..fixture_session_init_params()
+    };
+    client
+        .policy
+        .select_loss_close(LossClose::ClientSessions)
+        .expect("a test build's domain holds client-sessions");
+    client
 }
 
 /// What an expired lease leaves an established session in: Closing where the session core tells the
 /// peer of the expiry (`lease-expiry-close`), and ended, as a lost link ends it, elsewhere.
-fn assert_ended_by_the_lease(
-    actions: &SessionLinkActions,
-    engine: &SessionFsmUnicastMachine<SessionActionsBinding>,
-) {
+fn assert_ended_by_the_lease(actions: &SessionLinkActions, engine: &TestEngine) {
     if LEASE_EXPIRY_CLOSES && actions.params.loss_tells_peer() {
         assert_eq!(engine.get_current_state(), S::Closing);
     } else {
@@ -63,14 +58,10 @@ fn assert_ended_by_the_lease(
     }
 }
 
-// ── Scenario 1: pre-Established → NotMonitored, state unchanged. The
-//                lease monitor is started by Established.onentry, so
-//                before it there is no lease to check, whatever the
-//                stamps hold.
+/// Before the session is established no lease is judged, whatever the stamps hold.
 #[test]
-fn r77_not_monitored_pre_established() {
+fn no_lease_is_judged_before_the_session_is_established() {
     let (actions, mut engine) = fresh_setup();
-    // Do NOT drive to Established — both slots stay None.
     assert!(
         actions.link.fact_last_inbound_at(|slot| *slot).is_none(),
         "keepalive slot starts empty"
@@ -98,12 +89,10 @@ fn r77_not_monitored_pre_established() {
     );
 }
 
-// ── The lease monitor is the machine's duty for Established alone: its
-//    exit stops it, so the established stamp it leaves behind is no
-//    deadline afterwards. A check far past that window raises nothing.
+/// The lease is a duty of the established state alone: the exit stops it, so the stamp the state
+/// leaves behind is no deadline, and a check far past that window ends nothing.
 #[test]
 fn lease_is_not_checked_once_established_is_left() {
-    use wz_runtime_tokio::session_glue::lease_wake_deadline;
     let (actions, mut engine) = fresh_setup();
     drive_to_established(&mut engine);
     assert!(
@@ -138,12 +127,9 @@ fn lease_is_not_checked_once_established_is_left() {
     assert_eq!(engine.get_current_state(), S::Closing);
 }
 
-// ── R84 Scenario A: drive_to_established populates established_at;
-//                    no KeepAlive stamp; check shortly after Established
-//                    entry → WithinLease via established_at fallback
-//                    baseline (session-fsm §2.5)
+/// A peer not heard from yet is held from the establishment (session-fsm 2.5).
 #[test]
-fn r84_within_lease_via_established_baseline_alone() {
+fn a_peer_not_heard_from_is_held_from_the_establishment() {
     let (actions, mut engine) = fresh_setup();
     drive_to_established(&mut engine);
     assert!(
@@ -153,7 +139,7 @@ fn r84_within_lease_via_established_baseline_alone() {
     let established = actions
         .link
         .fact_established_at(|slot| *slot)
-        .expect("Established.onentry populated established_at via R84 hook");
+        .expect("the entry into Established stamps it");
 
     // 1ms after Established entry, well within 10s lease.
     let now = established + 1;
@@ -161,16 +147,14 @@ fn r84_within_lease_via_established_baseline_alone() {
     assert_eq!(
         outcome,
         LeaseCheckOutcome::WithinLease,
-        "established_at-only baseline within lease must surface WithinLease \
-         (pre-R84 this was NoBaseline); got {outcome:?}"
+        "within a lease of the establishment"
     );
     assert_eq!(engine.get_current_state(), S::Established);
 }
 
-// ── R84 Scenario B: established_at only, clock advanced past lease
-//                    → Expired via established_at baseline
+/// A peer that never spoke is lost a lease after the establishment.
 #[test]
-fn r84_expired_via_established_baseline_alone() {
+fn a_peer_that_never_spoke_is_lost_a_lease_after_the_establishment() {
     let (actions, mut engine) = fresh_setup();
     drive_to_established(&mut engine);
     let established = actions.link.fact_established_at(|slot| *slot).unwrap();
@@ -181,13 +165,8 @@ fn r84_expired_via_established_baseline_alone() {
     assert_eq!(
         outcome,
         LeaseCheckOutcome::Expired,
-        "established_at + 20s past 10s lease must surface Expired \
-         (pre-R84 this was NoBaseline indefinitely — wire-spec gap); \
-         got {outcome:?}"
+        "two leases after the establishment"
     );
-    // The expiry is told to the peer only where the session core does so (`lease-expiry-close`,
-    // zenoh-pico's lease task); elsewhere it ends the session as a lost link does, as zenoh's
-    // receive task ends the link.
     if LEASE_EXPIRY_CLOSES && actions.params.loss_tells_peer() {
         assert_eq!(
             engine.get_current_state(),
@@ -208,30 +187,16 @@ fn r84_expired_via_established_baseline_alone() {
     }
 }
 
-// ── R84 Scenario C: both slots populated; the more recent stamp wins
-//                    via max(established_at, last_inbound_at).
-//                    Stale established + recent KeepAlive ⇒ WithinLease.
+/// The later of the two stamps is what the lease counts from: a receipt past the lease of the
+/// establishment keeps the peer.
 #[test]
-fn r84_keepalive_wins_over_stale_established_via_max() {
+fn a_receipt_later_than_the_establishment_is_what_the_lease_counts_from() {
     let (actions, mut engine) = fresh_setup();
     drive_to_established(&mut engine);
     let established = actions.link.fact_established_at(|slot| *slot).unwrap();
 
-    // KeepAlive arrived 5s after Established. 6s after Established
-    // (1s after KeepAlive) is well within 10s lease counted from
-    // KeepAlive — but it would be Expired if counted from
-    // established_at alone (5s + 6s = 11s > 10s lease — actually no,
-    // 6s < 10s either way). Pick stale established that WOULD fail.
-    //
-    // Stage: established = T0, keepalive = T0 + 9s, now = T0 + 9.5s.
-    // Counted from established: 9.5s < 10s ⇒ WithinLease (no expiry).
-    // Counted from keepalive: 0.5s < 10s ⇒ WithinLease (no expiry).
-    // Both paths agree here; tighten to a case where they diverge.
-    //
-    // Better: established = T0, keepalive = T0 + 11s, now = T0 + 12s.
-    // Counted from established (stale): 12s >= 10s ⇒ Expired.
-    // Counted from keepalive (recent): 1s < 10s ⇒ WithinLease.
-    // max() picks keepalive ⇒ WithinLease (correct R84 semantics).
+    // 12 s after the establishment and 1 s after the receipt, of a lease of 10 s: the two
+    // stamps say otherwise.
     let keepalive = established + 11 * 1000;
     actions
         .link
@@ -242,19 +207,16 @@ fn r84_keepalive_wins_over_stale_established_via_max() {
     assert_eq!(
         outcome,
         LeaseCheckOutcome::WithinLease,
-        "max(established=stale, keepalive=recent) baseline must pick keepalive \
-         and surface WithinLease; got {outcome:?}"
+        "one second after the receipt"
     );
     assert_eq!(engine.get_current_state(), S::Established);
 }
 
-// ── Scenario 2: stamp recent, now = stamp + 1ms (lease=10000ms)
-//                → WithinLease, state unchanged
+/// A peer heard from a moment ago is held, and the check changes nothing.
 #[test]
-fn r77_within_lease_when_stamp_recent() {
+fn a_peer_heard_from_within_its_lease_is_held() {
     let (actions, mut engine) = fresh_setup();
     drive_to_established(&mut engine);
-    // Fixture lease_ms = 10_000 ⇒ 10s window (R311ku: always ms).
     let stamp = actions.clock.now_monotonic_ms();
     actions
         .link
@@ -275,15 +237,10 @@ fn r77_within_lease_when_stamp_recent() {
     );
 }
 
-// ── Scenario 3: stamp old, now = stamp + 20s (lease=10000ms)
-//                → Expired, FSM Established -> Closing, close_reason
-//                = Expired, trace surfaces Established.onexit +
-//                Closing.onentry side effects
-// R311fr — asserts Established.onexit stops the keepalive worker
-// (count == 1); that action only exists when transport-keepalive is on.
-#[cfg(feature = "transport-keepalive")]
+/// The end of the lease ends the session: closing with the reason told where the session owes its
+/// peer a Close, at once elsewhere. Either way the exit stops its two duties.
 #[test]
-fn r77_expired_drives_established_to_closing() {
+fn the_end_of_the_lease_ends_the_session_and_its_duties() {
     let (actions, mut engine) = fresh_setup();
     drive_to_established(&mut engine);
     let stamp = actions.clock.now_monotonic_ms();
@@ -359,11 +316,9 @@ fn lost_at(actions: &SessionLinkActions, stamp: u64, lease_ms: u64) -> u64 {
     lost
 }
 
-// ── Scenario 4: boundary — the first reading at which the session's
-//                `lease-expiry` loses the peer → Expired, the one before
-//                → WithinLease; the comparator is `>=`.
+/// The first reading at which the session's rule loses the peer, and the one before it.
 #[test]
-fn r77_expired_at_exact_lease_boundary() {
+fn the_peer_is_lost_at_the_first_reading_its_rule_names() {
     let (actions, mut engine) = fresh_setup();
     drive_to_established(&mut engine);
     let stamp = actions.clock.now_monotonic_ms();
@@ -387,11 +342,10 @@ fn r77_expired_at_exact_lease_boundary() {
     assert_ended_by_the_lease(&actions, &engine);
 }
 
-// ── R311kv: the governing window is min(local, peer-advertised) —
-//    pico adopts min(open._lease, Z_TRANSPORT_LEASE) at OPEN arrival
-//    (unicast/transport.c:193/269) and expires the session by it.
+/// A shorter lease than the session's own, stated in the peer's Open, governs, as zenoh-pico adopts
+/// the smaller of the two.
 #[test]
-fn r311kv_shorter_peer_lease_governs_deadline() {
+fn a_shorter_peer_lease_governs_the_deadline() {
     let (actions, mut engine) = fresh_setup();
     drive_to_established(&mut engine);
     let stamp = actions.clock.now_monotonic_ms();
@@ -413,15 +367,11 @@ fn r311kv_shorter_peer_lease_governs_deadline() {
     assert_ended_by_the_lease(&actions, &engine);
 }
 
-// A peer advertising a LONGER lease than the local window governs the hold too, as zenoh holds a
-// link for its peer's lease. Turned red by a deadline that takes the smaller of the two.
+/// A peer that states a longer lease than the session's own is held for it, as zenoh holds a link
+/// for its peer's lease. Turned red by a deadline that takes the smaller of the two.
 #[test]
 fn a_longer_peer_lease_governs() {
-    let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(NoopOutboundDriver::default());
-    let actions = new_session_actions(outbound, fixture_session_init_params(), TokioTime::new())
-        .expect("the heap has room");
-    let mut engine = new_session_engine(&actions);
-    engine.initialize().unwrap_or_else(|never| match never {});
+    let (actions, mut engine) = fresh_setup();
     drive_to_established(&mut engine);
     let stamp = actions.clock.now_monotonic_ms();
     actions
@@ -433,7 +383,7 @@ fn a_longer_peer_lease_governs() {
     assert_eq!(
         check_lease_deadline(&actions, &mut engine, lost - 1),
         LeaseCheckOutcome::WithinLease,
-        "inside the peer's window, past the local 10 s"
+        "inside the peer's window, past the session's own 10 s"
     );
     assert_eq!(
         check_lease_deadline(&actions, &mut engine, lost),
@@ -443,19 +393,10 @@ fn a_longer_peer_lease_governs() {
     assert_ended_by_the_lease(&actions, &engine);
 }
 
-// ── R311la: any-RX lease baseline (zenoh-pico `_received` parity,
-//    unicast/rx.c:88 — EVERY successfully decoded transport message
-//    resets the lease, lease.c:141-149). The former KeepAlive-only
-//    stamp expired sustained data-only flows: the R311kx TX
-//    suppression guarantees a busy peer sends no KeepAlives, so the
-//    peer's data frames are its liveness signal.
-
-/// A DATA frame (T_MID_FRAME) resets the lease window exactly as a
-/// KeepAlive does — the stamp lives at the `handle_inbound` success
-/// chokepoint, not in the KeepAlive arm.
-#[cfg(feature = "codec-frame")]
+/// A data frame renews the lease as a KeepAlive does, as every message zenoh-pico decodes renews
+/// it: a peer that sends data sends no KeepAlive beside it.
 #[test]
-fn r311la_data_frame_resets_lease_window() {
+fn a_data_frame_renews_the_lease() {
     let (actions, mut engine) = fresh_setup();
     drive_to_established(&mut engine);
     assert!(
@@ -481,114 +422,52 @@ fn r311la_data_frame_resets_lease_window() {
     assert_eq!(engine.get_current_state(), S::Established);
 }
 
-/// An `Unknown` MID does NOT stamp: zenoh-pico never reaches its
-/// `_received` mark for an unrecognized MID (the decode fails before
-/// rx.c:88), and wz tears the session down on the FramingError
-/// projection anyway.
+/// A message no reader knows renews nothing: zenoh-pico fails its decode before it marks a receipt.
 #[test]
-fn r311la_unknown_mid_does_not_stamp() {
+fn a_message_no_reader_knows_renews_nothing() {
     let (actions, _engine) = fresh_setup();
     actions
         .handle_inbound(&[0x1F])
         .expect("unknown MID parses to InboundFrame::Unknown");
     assert!(
         actions.link.fact_last_inbound_at(|slot| *slot).is_none(),
-        "Unknown must not count as RX activity (pico decode-success scope)"
+        "what was not decoded is no receipt"
     );
 }
 
-/// The Finding-A regression pin, end-to-end: a session whose peer
-/// sends ONLY data frames (no KeepAlives — exactly what the R311kx TX
-/// suppression produces on a busy sender) survives well past the
-/// adopted lease window. Wall-clock-short lease per the R76b loop
-/// testing convention: 300 ms lease, a data frame every ~80 ms, run
-/// ~3 windows. Pre-R311la this expired at established+300ms.
-#[cfg(feature = "codec-frame")]
-#[tokio::test]
-async fn r311la_data_only_peer_survives_past_lease_window() {
-    use std::sync::{Arc as StdArc, Mutex};
-    use wz_runtime_core::TimeSource;
-    use wz_runtime_tokio::session_glue::{
-        drive_session_until_terminal, IterationEvent, SessionTimeouts,
-    };
-    use wz_runtime_tokio::{LinkDriver, Reliability, TxFrame};
-    use wz_session_core::link::{LinkEvent, RxFrame};
-    use wz_session_core::session_init_params::SessionInitParams;
-
-    /// Yields one minimal data FRAME every 80 ms, forever — a peer
-    /// that is busy publishing and (pico-parity) never sends a
-    /// KeepAlive.
-    struct PacedDataDriver {
-        sn: u64,
-    }
-    impl LinkDriver for PacedDataDriver {
-        async fn open(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-        async fn send(
-            &mut self,
-            _frame: &TxFrame<'_>,
-            _reliability: Reliability,
-        ) -> std::io::Result<()> {
-            Ok(())
-        }
-        async fn close(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-        async fn poll_event(&mut self) -> LinkEvent {
-            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-            let sn = (self.sn & 0x7F) as u8;
-            self.sn += 1;
-            LinkEvent::Rx(RxFrame::new(vec![0x25, sn]))
-        }
-    }
-
-    let params = SessionInitParams {
+/// A peer that sends data alone, one frame every 80 ms, is held through three of its 300 ms leases,
+/// each frame read as the session's receive reads it and the lease judged beside it; the lease ends
+/// once it stops. Turned red by a receive that renews the lease on a KeepAlive alone.
+#[test]
+fn a_peer_that_sends_data_alone_is_held_past_its_lease() {
+    let (actions, mut engine) = session_of(SessionInitParams {
         lease_ms: 300,
         ..fixture_session_init_params()
-    };
-    let clock = TokioTime::new();
-    let actions = new_session_actions(Arc::new(NoopOutboundDriver::default()), params, clock)
-        .expect("the heap has room");
-    let mut engine = new_session_engine(&actions);
-    engine.initialize().unwrap_or_else(|never| match never {});
+    });
     drive_to_established(&mut engine);
-    let started = clock.now_monotonic_ms();
-
-    let mut driver = PacedDataDriver { sn: 0 };
-    let lease_expired = StdArc::new(Mutex::new(0u32));
-    let lease_for_cb = lease_expired.clone();
-    let outcome = drive_session_until_terminal(
-        &mut driver,
-        &actions,
-        &mut engine,
-        // ~12 data events x 80 ms ≈ 960 ms ≈ 3 lease windows, plus the
-        // interleaved deadline wakes.
-        Some(24),
-        &clock,
-        &SessionTimeouts::spec_defaults(),
-        |event| {
-            if let IterationEvent::Lease(LeaseCheckOutcome::Expired) = event {
-                *lease_for_cb.lock().unwrap() += 1;
-            }
-        },
-    )
-    .await;
-
-    let elapsed = clock.now_monotonic_ms() - started;
-    assert!(
-        elapsed >= 600,
-        "the loop must have run past two lease windows, ran {elapsed}ms"
+    let frames = 12_u8;
+    // A reliable frame of an empty batch: its header and its number.
+    let mut link = QueueDriver::with(
+        (0..frames)
+            .map(|sn| LinkEvent::Rx(RxFrame::new(vec![0x25, sn])))
+            .collect(),
     );
+    for frame in 1..=u64::from(frames) {
+        let now = frame * 80;
+        actions.clock.set(now);
+        read_one_unit(&mut link, &actions, &mut engine, &mut Unread);
+        assert_eq!(
+            check_lease_deadline(&actions, &mut engine, now),
+            LeaseCheckOutcome::WithinLease,
+            "at {now} ms, of a peer whose last frame has just been read"
+        );
+    }
+    assert_eq!(engine.get_current_state(), S::Established);
+    let silent = u64::from(frames) * 80 + 2 * 300;
     assert_eq!(
-        *lease_expired.lock().unwrap(),
-        0,
-        "a data-only peer must never be lease-expired (pico _received parity)"
-    );
-    assert_eq!(
-        engine.get_current_state(),
-        S::Established,
-        "session alive at iteration cap, outcome {outcome:?}"
+        check_lease_deadline(&actions, &mut engine, silent),
+        LeaseCheckOutcome::Expired,
+        "CONTROL: two leases after its last frame"
     );
 }
 
@@ -600,15 +479,8 @@ async fn r311la_data_only_peer_survives_past_lease_window() {
 /// leaves the session open, or by the lease's end told as another cause.
 #[test]
 fn a_clients_expired_lease_closes_where_its_policy_owes_the_close() {
-    use wz_session_core::link::{LinkCause, LinkCauseKind};
-    use wz_session_core::session_init_params::SessionInitParams;
     let expired = |params: SessionInitParams| {
-        let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> =
-            Arc::new(NoopOutboundDriver::default());
-        let actions =
-            new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
-        let mut engine = new_session_engine(&actions);
-        engine.initialize().unwrap_or_else(|never| match never {});
+        let (actions, mut engine) = session_of(params);
         drive_to_established(&mut engine);
         let stamp = actions.clock.now_monotonic_ms();
         actions
@@ -628,15 +500,7 @@ fn a_clients_expired_lease_closes_where_its_policy_owes_the_close() {
         );
         (closing, actions.close_reason())
     };
-    // Stated: the fixture's policies are a preset's, whose loss-close may be `never`.
-    let mut client = SessionInitParams {
-        whatami: wz_session_core::WhatAmI::Client,
-        ..fixture_session_init_params()
-    };
-    client
-        .policy
-        .select_loss_close(wz_session_core::policy::LossClose::ClientSessions)
-        .expect("a test build's domain holds client-sessions");
+    let client = client_params();
     assert!(
         client.loss_tells_peer(),
         "CONTROL: a client's session under client-sessions owes the Close"
@@ -655,7 +519,7 @@ fn a_clients_expired_lease_closes_where_its_policy_owes_the_close() {
     let mut never = client;
     never
         .policy
-        .select_loss_close(wz_session_core::policy::LossClose::Never)
+        .select_loss_close(LossClose::Never)
         .expect("a test build's domain holds never");
     assert_eq!(
         expired(never),
@@ -671,45 +535,18 @@ fn a_clients_expired_lease_closes_where_its_policy_owes_the_close() {
 /// established, which the handshake's states do not take, leaving the session open on no link.
 #[test]
 fn a_clients_link_lost_in_its_handshake_ends_the_session_quiet() {
-    use wz_session_core::link::LostCause;
-    use wz_session_core::session_init_params::SessionInitParams;
-    let opened = || {
-        let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> =
-            Arc::new(NoopOutboundDriver::default());
-        let mut client = SessionInitParams {
-            whatami: wz_session_core::WhatAmI::Client,
-            ..fixture_session_init_params()
-        };
-        client
-            .policy
-            .select_loss_close(wz_session_core::policy::LossClose::ClientSessions)
-            .expect("a test build's domain holds client-sessions");
-        let actions =
-            new_session_actions(outbound, client, TokioTime::new()).expect("the heap has room");
-        let mut engine = new_session_engine(&actions);
-        engine.initialize().unwrap_or_else(|never| match never {});
-        (actions, engine)
-    };
-    let (actions, mut engine) = opened();
+    let (actions, mut engine) = session_of(client_params());
     engine.process_event(E::OutboundStart);
     engine.process_event(E::LinkOpened);
-    wz_session_core::drive::dispatch_link_lost(
-        &mut engine,
-        LostCause::Timeout,
-        &mut wz_session_core::driver_loop::Unread,
-    );
+    dispatch_link_lost(&mut engine, LostCause::Timeout, &mut Unread);
     assert!(
         engine.is_in_final_state(),
         "a loss in the handshake ends the session"
     );
     assert_eq!(actions.close_reason(), None, "with no Close");
-    let (actions, mut engine) = opened();
+    let (actions, mut engine) = session_of(client_params());
     drive_to_established(&mut engine);
-    wz_session_core::drive::dispatch_link_lost(
-        &mut engine,
-        LostCause::Timeout,
-        &mut wz_session_core::driver_loop::Unread,
-    );
+    dispatch_link_lost(&mut engine, LostCause::Timeout, &mut Unread);
     if LEASE_EXPIRY_CLOSES {
         assert_eq!(
             (engine.get_current_state(), actions.close_reason()),

@@ -4515,7 +4515,7 @@ mod tests {
 /// and that chain reassembles — through the same `parse_inbound` +
 /// `ReassemblyDispatcher` the AP drive loop runs — back to the byte-identical
 /// network-message body a single (non-fragmented) PUT produces. The TX
-/// counterpart of `tests/layer3_reassembly_rx.rs` (which proved the RX half),
+/// counterpart of `wz-session-core`'s `files::handshake::fragment_reassembly` (the RX half),
 /// closing zenoh-pico `_z_transport_tx_send_fragment` parity for the AP push
 /// data plane.
 #[cfg(all(test, feature = "transport-fragmentation", feature = "codec-push"))]

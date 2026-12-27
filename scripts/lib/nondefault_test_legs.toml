@@ -8805,10 +8805,6 @@
 # one on. Without this row the tests exist, pass when run by hand, and are
 # executed by no lane at all -- a green backed by a population of zero.
 #
-# `switchboard` rides along because the ingress IS a switchboard target:
-# the registry that matches the keyexpr is `alloc` + `switchboard` gated,
-# so the seam cannot be exercised end to end without it.
-#
 # ⛔ THE FILTER SELECTS THE TEST TARGET, NOT A NAME PREFIX (R2714b), and the
 # difference is a coverage gap this row actually had. It used to read
 # `session_close_ingress`, a NAME substring, under a comment claiming "every
@@ -8831,32 +8827,7 @@
 # and wz-session-core refuses the build without one.
 "wz-runtime-tokio:--test=session_close_ingress:5a42cb5b" = "wz-runtime-tokio|hook|--test=session_close_ingress|"
 "wz-runtime-tokio:--test=session_close_ingress:5a42cb5b session-close-ingress" = ""
-"wz-runtime-tokio:--test=session_close_ingress:5a42cb5b switchboard" = ""
 "wz-runtime-tokio:--test=session_close_ingress:5a42cb5b transport-link-tls" = ""
-
-# The close verb as a QUERY: the runtime half of it, in two rows for the reason
-# the row above gives (an integration TARGET and lib unit tests share no
-# build filter). The census reported five of them `unclaimed` on the hosted
-# run of the push that added them, because the local pre-push does not run it
-# and no row named `session-close-ingress` together with the router and
-# linkstate forwarders these tests exercise.
-#
-# The feature list is what the tests and their modules are gated on, copied
-# whole: the forwarders are `routing-peer` and `routing-router-hat`
-# (`lib.rs`), and a leg naming fewer builds a file that is not there and
-# reports a population of zero as green. `--test=session_close_query` covers
-# every test of that target by construction. The unit test in the router
-# forwarder (the linkstate forwarder it once sat beside is retired) is named
-# by its full module path: the gate admits a bare test name as neither (a
-# name prefix covers whatever the next test is called, R2714b), and a leg on
-# the whole forwarder module would run its hundreds of tests in front of
-# every push. A lifecycle test added to the module is then reported
-# `unclaimed` by the census, which is the reminder to add its path here.
-"wz-runtime-tokio:--test=session_close_query:433b7d03" = "wz-runtime-tokio|hook|--test=session_close_query|"
-"wz-runtime-tokio:--test=session_close_query:433b7d03 routing-peer" = ""
-"wz-runtime-tokio:--test=session_close_query:433b7d03 routing-router-hat" = ""
-"wz-runtime-tokio:--test=session_close_query:433b7d03 session-close-ingress" = ""
-"wz-runtime-tokio:--test=session_close_query:433b7d03 transport-link-tls" = ""
 
 # The storage manager driven through its public path (`tests/it/files/storage_manager_public_path.rs`,
 # its other gates default features): the one executing test outside the module that names
@@ -9577,13 +9548,21 @@
 "wz-session-core:files::handshake:::7837edb8 codec-request" = ""
 "wz-session-core:files::handshake:::7837edb8 codec-response" = ""
 "wz-session-core:files::handshake:::7837edb8 codec-response-final" = ""
+"wz-session-core:files::handshake:::7837edb8 declare-keyexpr" = ""
+"wz-session-core:files::handshake:::7837edb8 declare-subscriber" = ""
+"wz-session-core:files::handshake:::7837edb8 reassembly" = ""
+"wz-session-core:files::handshake:::7837edb8 routing-namespace" = ""
+"wz-session-core:files::handshake:::7837edb8 secure-channel" = ""
+"wz-session-core:files::handshake:::7837edb8 session-close-ingress" = ""
 "wz-session-core:files::handshake:::7837edb8 session-extcompression" = ""
 "wz-session-core:files::handshake:::7837edb8 session-extqos" = ""
 "wz-session-core:files::handshake:::7837edb8 session-extshm" = ""
+"wz-session-core:files::handshake:::7837edb8 session-reconnect" = ""
 "wz-session-core:files::handshake:::7837edb8 session-unicast" = ""
 "wz-session-core:files::handshake:::7837edb8 session-unicast-accept" = ""
 "wz-session-core:files::handshake:::7837edb8 session-unicast-open" = ""
 "wz-session-core:files::handshake:::7837edb8 south-subregions" = ""
+"wz-session-core:files::handshake:::7837edb8 switchboard" = ""
 "wz-session-core:files::handshake:::7837edb8 transport-batching" = ""
 "wz-session-core:files::handshake:::7837edb8 transport-fragmentation" = ""
 "wz-session-core:files::handshake:::7837edb8 transport-keepalive" = ""

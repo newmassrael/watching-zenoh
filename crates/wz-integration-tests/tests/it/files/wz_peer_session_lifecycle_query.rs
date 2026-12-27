@@ -5,8 +5,8 @@
 //! closes the session with a peer and is answered with a verdict, a GET reads the
 //! session's links before it, and a GET lists the verbs the node has.
 //!
-//! `wz-session-core`'s `lifecycle_query` and `wz-runtime-tokio`'s
-//! `session_close_query` witness the answerer and the order it places on a session
+//! `wz-session-core`'s `lifecycle_query` and its
+//! `files::handshake::lifecycle_queries` witness the answerer and the order it places on a session
 //! bundle. What neither can say is that the verb is HOSTED: that a node started
 //! with `--session-lifecycle` registers the queryables, that a query from another
 //! process reaches them and that the verdict comes back over the session. This does.
