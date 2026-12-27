@@ -2813,7 +2813,11 @@ fn what_waits_for_room_runs_once_the_replies_held_left() {
         // SAFETY: the node outlives the session, which runs it for each wait below.
         let wait = || unsafe { engine.after_answer(row, core::ptr::NonNull::from(&node)) };
         assert_eq!(wait(), Ok(()));
-        sim.rest(&engine);
+        // A link that owes what it has no room for does not rest.
+        for _ in 0..8 {
+            SessionDrive::step_once(&*engine, 0).expect("a session without its read task steps");
+            sim.turn();
+        }
         assert_eq!(ran.load(Ordering::SeqCst), 0, "CONTROL: replies are held");
         sim.give_room(STAND_IN_AT);
         sim.rest(&engine);
