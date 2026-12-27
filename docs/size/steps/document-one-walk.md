@@ -42,7 +42,11 @@ snapshot, into the kept document, and into the policies of the open.
   value of plain words, kept for the next config and stated again by one copy. The text of a
   document lies already where its dictionary or its config's place is, so no block is made for it.
 - **The dictionary by the same loop** (DR-4), only where its instructions and its lines both fall.
-- **One body for the config's doors** (DR-5): a door states one value and leaves the rest as it was.
+- **One body for the config's doors** (DR-5): `config::stating` takes a loaned config, refuses a null
+  one and a null handle, and runs what the door states on the config's own state; a door is that
+  statement alone, and its refusal is the door's code. An open runs the doors its program calls and
+  no other, so what this gives an open is a few lines (E, 2 to 6); what it gives the image is one
+  check where each door had its own.
 
 ## 3. The steps
 
@@ -52,7 +56,7 @@ snapshot, into the kept document, and into the policies of the open.
 | DR-3 | `Walk::read_node` and `Walk::read_members`; `read_version`, `read_transport`, `read_profile`, `read_owned_address`, `read_policies` and `read_limits` |
 | DR-1 | `StatedPolicies::start_from` and `document_past_doors`, the snapshot composed as each member is read; the members of the kept document moved one by one; the open's second place for the policies of a session its program steps |
 | DR-4 | the row reader `json5_rows::read_more_rows` and what it is read into |
-| DR-5 | the change of a whole statement made by each door that states one value |
+| DR-5 | `config_policy::amend` and `key_ids::state_of`; the null check and the cast of the config's handle in each door over a config |
 
 ## 4. What it does not reach
 

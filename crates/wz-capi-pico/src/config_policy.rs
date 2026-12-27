@@ -111,6 +111,8 @@ use wz_session_core::stated_policies::StatedPolicies;
 #[cfg(feature = "config-policy")]
 use crate::abi::z_loaned_config_t;
 #[cfg(feature = "config-policy")]
+use crate::config::stating;
+#[cfg(all(feature = "config-policy", any(test, feature = "config-document")))]
 use crate::config::ConfigState;
 #[cfg(all(feature = "config-document", wz_document_rows))]
 use crate::config_members::RowsForm;
@@ -118,14 +120,16 @@ use crate::config_members::RowsForm;
 use crate::config_members::{at_keyword, read_null, KnownRoom};
 #[cfg(feature = "config-document")]
 use crate::config_members::{DocumentKeys, OneValue, ReadsRows, ValueForm};
-#[cfg(feature = "config-policy")]
+#[cfg(feature = "config-document")]
 use crate::ffi::guarded;
 #[cfg(any(test, feature = "config-policy", feature = "key-wire-forms"))]
 use crate::result::ZResult;
 #[cfg(feature = "config-document")]
 use crate::result::Z_EINVAL;
+#[cfg(all(feature = "config-policy", any(test, feature = "config-document")))]
+use crate::result::Z_OK;
 #[cfg(feature = "config-policy")]
-use crate::result::{Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK};
+use crate::result::{Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL};
 use crate::session::OPENING_POLICY;
 
 /// The policies an open of a config runs under ([`PolicyStatements::policy`]).
@@ -1546,26 +1550,6 @@ fn composed_profile(id: &str) -> Option<&'static Profile> {
     Profile::find(id).filter(|profile| profile.composes())
 }
 
-/// `change` made to what `config` states of its policies, where it lies: `change` leaves it as it
-/// was where it refuses.
-///
-/// # Safety
-/// `config` must be null or a live loaned config.
-#[cfg(feature = "config-policy")]
-unsafe fn amend(
-    config: *mut z_loaned_config_t,
-    change: impl FnOnce(&mut PolicyStatements) -> Result<(), ZResult>,
-) -> ZResult {
-    if config.is_null() || (*config).handle.is_null() {
-        return Z_ERR_NULL;
-    }
-    let state = &mut *((*config).handle as *mut ConfigState);
-    match change(&mut state.policies) {
-        Ok(()) => Z_OK,
-        Err(code) => code,
-    }
-}
-
 /// The bytes of a C string argument, `Z_ERR_NULL` for a null one. They are compared with the names
 /// of the build's tables as they are, so those that are no UTF-8 name nothing.
 ///
@@ -1610,11 +1594,9 @@ pub unsafe extern "C" fn zext_config_set_policy(
     policy: *const c_char,
     value: *const c_char,
 ) -> ZResult {
-    guarded(|| {
-        amend(config, |statements| {
-            let (policy, value) = (bytes_of(policy)?, bytes_of(value)?);
-            statements.state_policy(policy, value)
-        })
+    stating(config, |state| {
+        let (policy, value) = (bytes_of(policy)?, bytes_of(value)?);
+        state.policies.state_policy(policy, value)
     })
 }
 
@@ -1632,10 +1614,8 @@ pub unsafe extern "C" fn zext_config_set_profile(
     config: *mut z_loaned_config_t,
     profile: *const c_char,
 ) -> ZResult {
-    guarded(|| {
-        amend(config, |statements| {
-            statements.state_profile(text_of(profile)?)
-        })
+    stating(config, |state| {
+        state.policies.state_profile(text_of(profile)?)
     })
 }
 
@@ -1691,29 +1671,21 @@ pub unsafe extern "C" fn zext_config_apply_document(
     config: *mut z_loaned_config_t,
     json5: *const c_char,
 ) -> ZResult {
-    guarded(|| {
-        if config.is_null() || (*config).handle.is_null() {
-            return Z_ERR_NULL;
-        }
-        match bytes_of(json5) {
-            Ok(text) => apply_document(&mut *((*config).handle as *mut ConfigState), text),
-            Err(code) => code,
-        }
-    })
+    stating(config, |state| apply_document(state, bytes_of(json5)?))
 }
 
 /// The document `text` applied to `state` whole or not at all: read where the config holds its
 /// document, which holds none before the first, and emptied again by a refusal.
 #[cfg(feature = "config-document")]
-fn apply_document(state: &mut ConfigState, text: &[u8]) -> ZResult {
+fn apply_document(state: &mut ConfigState, text: &[u8]) -> Result<(), ZResult> {
     if !state.policies.holds_no_document() {
         return replace_document(state, text);
     }
-    let code = take_document(state, text);
-    if code != Z_OK {
+    let taken = take_document(state, text);
+    if taken.is_err() {
         state.policies.leave_document();
     }
-    code
+    taken
 }
 
 /// The document `text` in place of the one `state` holds, which is set aside while the text's is
@@ -1721,16 +1693,16 @@ fn apply_document(state: &mut ConfigState, text: &[u8]) -> ZResult {
 #[cfg(feature = "config-document")]
 #[cold]
 #[inline(never)]
-fn replace_document(state: &mut ConfigState, text: &[u8]) -> ZResult {
+fn replace_document(state: &mut ConfigState, text: &[u8]) -> Result<(), ZResult> {
     let stated = state.policies.stated;
     let document = core::mem::take(&mut state.policies.document);
     state.policies.leave_document();
-    let code = take_document(state, text);
-    if code != Z_OK {
+    let taken = take_document(state, text);
+    if taken.is_err() {
         state.policies.document = document;
         state.policies.stated = stated;
     }
-    code
+    taken
 }
 
 /// The document `text` stated of `state`, which holds none: as the config of the process that
@@ -1738,7 +1710,7 @@ fn replace_document(state: &mut ConfigState, text: &[u8]) -> ZResult {
 /// document's rows are left as far as they were written, for the caller to replace.
 #[cfg(feature = "config-document")]
 #[inline(never)]
-fn take_document(state: &mut ConfigState, text: &[u8]) -> ZResult {
+fn take_document(state: &mut ConfigState, text: &[u8]) -> Result<(), ZResult> {
     #[cfg(feature = "shared-key-ids")]
     let mut live = None;
     let known = kept::in_place(state, text);
@@ -1752,23 +1724,16 @@ fn take_document(state: &mut ConfigState, text: &[u8]) -> ZResult {
             }
         };
     if known {
-        return judge_document(&state.policies).err().unwrap_or(Z_OK);
+        return judge_document(&state.policies);
     }
     let document = text;
-    let Ok(text) = core::str::from_utf8(text) else {
-        return Z_ERR_CONFIG_INVALID_VALUE;
-    };
+    let text = core::str::from_utf8(text).map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
     #[cfg(feature = "shared-key-ids")]
-    let read = read_document(state, text, live.as_ref());
+    let states_keys = read_document(state, text, live.as_ref())?;
     #[cfg(not(feature = "shared-key-ids"))]
-    let read = read_document(state, text, None);
-    match read {
-        Ok(states_keys) => {
-            kept::keep(state, document, states_keys);
-            Z_OK
-        }
-        Err(code) => code,
-    }
+    let states_keys = read_document(state, text, None)?;
+    kept::keep(state, document, states_keys);
+    Ok(())
 }
 
 /// The document `text` read into `state`, which holds none: its `zext` member into the document's
@@ -1897,23 +1862,21 @@ pub unsafe extern "C" fn zext_config_apply_file(
 ) -> ZResult {
     use crate::result::{Z_ERR_SYSTEM_GENERIC, Z_ERR_SYSTEM_OUT_OF_MEMORY};
     use wz_platform::file::ReadRefused;
-    guarded(|| {
-        if config.is_null() || (*config).handle.is_null() || path.is_null() {
-            return Z_ERR_NULL;
+    stating(config, |state| {
+        if path.is_null() {
+            return Err(Z_ERR_NULL);
         }
-        let Ok(path) = CStr::from_ptr(path).to_str() else {
-            return Z_EINVAL;
-        };
+        let path = CStr::from_ptr(path).to_str().map_err(|_| Z_EINVAL)?;
         if !names_a_document(path) {
-            return Z_EINVAL;
+            return Err(Z_EINVAL);
         }
-        let bytes = match wz_platform::file::read(path, ZEXT_CONFIG_FILE_MOST_BYTES) {
-            Ok(bytes) => bytes,
-            Err(ReadRefused::Unreadable) => return Z_ERR_SYSTEM_GENERIC,
-            Err(ReadRefused::PastBound) => return Z_ERR_CONFIG_INVALID_VALUE,
-            Err(ReadRefused::NoMemory) => return Z_ERR_SYSTEM_OUT_OF_MEMORY,
-        };
-        apply_document(&mut *((*config).handle as *mut ConfigState), &bytes)
+        let read = wz_platform::file::read(path, ZEXT_CONFIG_FILE_MOST_BYTES);
+        let bytes = read.map_err(|refused| match refused {
+            ReadRefused::Unreadable => Z_ERR_SYSTEM_GENERIC,
+            ReadRefused::PastBound => Z_ERR_CONFIG_INVALID_VALUE,
+            ReadRefused::NoMemory => Z_ERR_SYSTEM_OUT_OF_MEMORY,
+        })?;
+        apply_document(state, &bytes)
     })
 }
 
