@@ -12075,7 +12075,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         stage: DispatchStage,
         message: &crate::transport_tx::OutboundMessage<'_>,
     ) -> Result<Dispatched, SendWireError> {
-        use crate::transport_tx::Pushed;
         let stage = stage.made::<R>();
         let conduit = message.outbound.conduit;
         // What the counters take of the message once it is pushed.
