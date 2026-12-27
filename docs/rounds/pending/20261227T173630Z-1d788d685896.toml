@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A message a program may drop waited its queue's whole wait_before_drop for a link's room and never read what the session's lease leaves the link's KeepAlive, where a message that may not be dropped did. Where the two waits are the same time, five seconds, a droppable put on a full link kept its caller, and the KeepAlive behind it, past a lease of one second or of ten, and longer than a blocking put. One place now sets the deadline of both: the queue's wait, never past what the lease leaves, the waits its fragments add with it. Whether the message may be dropped says only what happens at the deadline.
+'''
+changes = '''
+- tx_deadline.rs: PushDeadline::within bounds a droppable message as it does a blocking one, and what its fragments add where they add anything
+- session_actions.rs: deadline_at bounds every message; the branch that left a droppable one alone is gone
+- engine/room_wait.rs, engine.rs: SendWait::deadline names one deadline for both; the wait behind another sender (held_wait_us) and the one of an owed answer read wait_within_lease_us, blocking_wait_us before
+- build.rs: wz_blocking_waits is gone
+'''
+verification = '''
+- cargo test -p wz-session-core --lib -- tx_deadline:: bundle_tests:: (189 passed)
+- cargo test -p wz-capi-coop --lib -- tests::tx_expiry:: tests::congestion:: tests::send_lock::, in the form whose sends end in their call and in the threaded one (81 and 69 passed), a droppable and a blocking put held on a simulated clock under a short lease, the default one and a short wait
+'''
+carry = '''
+- a put that waits when its peer closes the session is still told late, and in a threaded build told it was sent
+- the lease's share is read again for each message; the next step reads it once where the link is made
+'''
