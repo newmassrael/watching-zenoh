@@ -5592,6 +5592,7 @@
 "wz-capi-pico:config_policy::tests:::a6e132d1 shared-key-ids" = ""
 "wz-capi-pico:config_policy::tests:::f5c1be69" = "wz-capi-pico|hook|config_policy::tests::|"
 "wz-capi-pico:config_policy::tests:::f5c1be69 config-document" = ""
+"wz-capi-pico:config_policy::tests:::f5c1be69 zenoh-session-rules" = ""
 
 # The tables a document states or not, told by its sets of links.
 "wz-capi-pico:config_policy::tests::a_document_holds_tables_only_where_it_states_one:6693e228" = "wz-capi-pico|hook|config_policy::tests::a_document_holds_tables_only_where_it_states_one|"
@@ -6605,17 +6606,14 @@
 "wz-capi-pico:link_facts::world_tests:::d1afda0c time-base" = ""
 
 # A session whose own lease is shorter than its peer's keep-alive period, in the simulated world:
-# under `link-lease` = `peers`, which only a build with `zenoh-session-rules` holds, the link is
-# held for the lease its peer advertised, and under zenoh-pico's `dialler-adopts` it goes.
+# the link is held for the lease its peer advertised.
 "wz-capi-pico:link_lease_world:::41db8a19" = "wz-capi-pico|hook|link_lease_world::|"
 "wz-capi-pico:link_lease_world:::41db8a19 app-transport" = ""
 "wz-capi-pico:link_lease_world:::41db8a19 config-drive" = ""
 "wz-capi-pico:link_lease_world:::41db8a19 config-limits" = ""
-"wz-capi-pico:link_lease_world:::41db8a19 config-policy" = ""
 "wz-capi-pico:link_lease_world:::41db8a19 connectivity" = ""
 "wz-capi-pico:link_lease_world:::41db8a19 session-step" = ""
 "wz-capi-pico:link_lease_world:::41db8a19 time-base" = ""
-"wz-capi-pico:link_lease_world:::41db8a19 zenoh-session-rules" = ""
 "wz-capi-pico:link_peer:::59875b29" = "wz-capi-pico|hook|link_peer::|"
 "wz-capi-pico:link_peer:::59875b29 link-peer" = ""
 
@@ -6735,8 +6733,8 @@
 
 # The sets of links the entities of a closed key set name, and the numbers the open judges, on
 # sessions of the simulated world (`entity-link-table` with `key-set-closed`, and the document's
-# sets, their group rows named by id with `named-link-sets`); the leg above reads the build
-# without a key set.
+# sets, their group rows named by id with `named-link-sets`), an entity declared with the open among
+# them (`open-declared`); the leg above reads the build without a key set.
 "wz-capi-pico:link_table::tests::sessions:::041e8186" = "wz-capi-pico|hook|link_table::tests::|"
 "wz-capi-pico:link_table::tests::sessions:::041e8186 app-transport" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 config-document" = ""
@@ -6748,6 +6746,7 @@
 "wz-capi-pico:link_table::tests::sessions:::041e8186 key-set-closed" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 link-set-reads" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 named-link-sets" = ""
+"wz-capi-pico:link_table::tests::sessions:::041e8186 open-declared" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 session-step" = ""
 "wz-capi-pico:link_table::tests::sessions:::041e8186 time-base" = ""
 "wz-capi-pico:locality:::988f9d12" = "wz-capi-pico|hook|locality::|"

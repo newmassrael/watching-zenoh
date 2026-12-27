@@ -7,7 +7,8 @@ change = "Id11dff6811c0268ea08690edf8186e1a4f4708bc"
 families = ["query"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "s2stack-1222"
-# The images are read after the step and recorded here; the lines are the measuring lane's.
+# Read with S2W-8 at cb00ad95f0a over eb8f94d282b: nostd 0, pdef 560 and api 736 bytes of flash, and
+# no byte of RAM. S2K-5 pays from it; the lines are the measuring lane's.
 deletes = [
     "the second look-up of a get's row, for the legs it owes",
     "the read of a get's faces after its row is begun",

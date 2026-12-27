@@ -1235,7 +1235,9 @@ pub(crate) use impl_handle_ownership7;
 /// An undeclaration of a gravestone (a null pointer or a null handle) answers
 /// `Z_ERR_ENTITY_UNKNOWN`, as zenoh-pico answers one of an entity that names no session
 /// (`vendor/zenoh-pico/src/net/primitives.c` @ `if (sub == NULL || _Z_RC_IS_NULL(&sub->_zn)) {`);
-/// a row whose zenoh-pico door answers otherwise (a listener's, `Z_OK`) names its code.
+/// a row whose zenoh-pico door answers a gravestone otherwise (a listener's, `Z_OK`) names its
+/// code. Such a door of zenoh-pico reads through a null pointer, so the row refuses one
+/// `Z_ERR_NULL`: a program that names nothing is not told its entity is undeclared.
 ///
 /// A row's attributes (its doc, a `cfg`) go to its export, so a row of a feature has no export in
 /// a build without it. The owned type's `facts()` comes from its ownership family or from
@@ -1251,17 +1253,27 @@ macro_rules! retire_doors {
         }
     };
     (@door [$($attr:tt)*] $door:ident($Moved:ty => $Owned:ty) [$ret:ty] []) => {
-        $crate::abi::retire_doors!(
-            @door [$($attr)*] $door($Moved => $Owned) [$ret]
-            [$crate::result::Z_ERR_ENTITY_UNKNOWN]
-        );
+        $($attr)*
+        #[no_mangle]
+        pub unsafe extern "C" fn $door(obj: *mut $Moved) -> $ret {
+            $crate::abi::owned_row!(drop $Owned, $door);
+            $crate::abi::obj_retire(
+                obj.cast(),
+                $crate::result::Z_ERR_ENTITY_UNKNOWN,
+                <$Owned>::facts(),
+            )
+        }
     };
     (@door [$($attr:tt)*] $door:ident($Moved:ty => $Owned:ty) [$ret:ty] [$vacant:expr]) => {
         $($attr)*
         #[no_mangle]
         pub unsafe extern "C" fn $door(obj: *mut $Moved) -> $ret {
             $crate::abi::owned_row!(drop $Owned, $door);
-            $crate::abi::obj_retire(obj.cast(), $vacant, <$Owned>::facts())
+            $crate::abi::obj_retire(
+                obj.cast(),
+                $crate::abi::vacant_code(obj, $vacant),
+                <$Owned>::facts(),
+            )
         }
     };
     ($(
@@ -2095,10 +2107,12 @@ mod tests {
         assert!(moved._this.handle.is_null());
     }
 
-    /// A row that names its gravestone's code answers it for a null pointer and a null handle,
-    /// and a release that answers a code is answered by the row, the block nulled after it. Turned
-    /// red by a row whose named code is not passed on (`[$crate::result::Z_ERR_ENTITY_UNKNOWN]`
-    /// for every row), or by a release whose code is dropped (`Release::Block(free) => free(obj)`).
+    /// A row that names its gravestone's code answers it for a null handle and refuses a null
+    /// pointer, and a release that answers a code is answered by the row, the block nulled after
+    /// it. Turned red by a row whose named code is not passed on
+    /// (`$crate::result::Z_ERR_ENTITY_UNKNOWN` for every row) or is answered for a null pointer
+    /// too (`$vacant` with no `vacant_code`), or by a release whose code is dropped
+    /// (`Release::Block(free) => free(obj)`).
     #[test]
     fn a_retire_row_answers_its_gravestones_code_and_its_releases_code() {
         let mut moved = RetireMoved {
@@ -2111,7 +2125,7 @@ mod tests {
         unsafe {
             assert_eq!(
                 wz_test_retire_listener(core::ptr::null_mut()),
-                crate::result::Z_OK
+                crate::result::Z_ERR_NULL
             );
             assert_eq!(
                 wz_test_retire_block(&mut moved),

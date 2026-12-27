@@ -9357,6 +9357,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         if self.is_group() {
             if !state.engine.released {
+                // As before a link's loss below.
+                state.judge_unasked(self.engine.published());
                 self.end_join(state, at);
             }
             return;
@@ -9489,6 +9491,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .losses_noted
                     .fetch_add(1, Ordering::Relaxed);
                 state.note_link_lost(at, cause);
+                // A filter nothing asked for its verdict yet is judged by what the link's peer
+                // declared before that goes: the session's writes are let on or held back by it as
+                // long as the session holds no other link (`Declarations::write_verdicts_at`).
+                state.judge_unasked(self.engine.published());
             }
             // The face's facts go with its link: what its queries left owed is sent on no link
             // the row holds from here (`DirectWords::generation`).
@@ -10750,12 +10756,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         bytes
     };
 
-    /// Where the words a step that finds nothing reads lie ([`Self::door`]), each run as its
-    /// address and its bytes: the session's, and those of the first face's row, from the counts of
-    /// its link's writes to what it owes. What the test of a build's own layout counts their lines by.
+    /// Where the words a step that finds nothing reads lie ([`Self::door`]): the address the
+    /// session's block starts at, and each run as how far into the block it starts and its bytes, the
+    /// session's and those of the first face's row, from the counts of its link's writes to what it
+    /// owes. What the test of a build's own layout counts their lines by.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[doc(hidden)]
-    pub fn step_words(&self) -> Option<[(usize, usize); 2]> {
+    pub fn step_words(&self) -> Option<(usize, [(usize, usize); 2])> {
+        let block = self.live()?.0.holds.arena.block_at();
         let face = self.direct.get(0)?;
         const PAST_COUNTS: usize = size_of::<wz_runtime_coop::faces::SiteFacts>() - 8;
         let counts = core::ptr::from_ref(face.site.facts())
@@ -10764,10 +10772,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let owes = core::ptr::from_ref(&face.words.owes)
             .addr()
             .wrapping_add(size_of::<u64>());
-        Some([
-            (core::ptr::from_ref(&*self.direct).addr(), Self::STEP_WORDS),
-            (counts, owes.wrapping_sub(counts)),
-        ])
+        let session = core::ptr::from_ref(&*self.direct).addr();
+        Some((
+            block,
+            [
+                (session.wrapping_sub(block), Self::STEP_WORDS),
+                (counts.wrapping_sub(block), owes.wrapping_sub(counts)),
+            ],
+        ))
     }
 
     /// The read the read task makes, over and over, as one of the reads that lead and follow each
@@ -18679,20 +18691,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// to take back, as it does one refused under the lock.
     #[cfg(wz_plans)]
     #[inline(always)]
-    pub(super) fn planned_whole<U>(
+    pub(super) fn planned_in<U>(
         &self,
         key: &str,
+        made: &mut super::replay::Made,
         decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
     ) -> Option<(U, bool)> {
         let mut planning = self.begin_plan()?;
-        let mut made = super::replay::Made::NONE;
         let decided = {
             let (core, legs) = planning.parts();
             let mut legs = legs.about(key);
-            legs.make_in(&mut made);
+            legs.make_in(made);
             decide(core, &mut legs)
         };
-        let refused = self.finish_plan(planning, Some(&mut made), key, None);
+        let refused = self.finish_plan(planning, Some(made), key, None);
         Some((decided, refused))
     }
 

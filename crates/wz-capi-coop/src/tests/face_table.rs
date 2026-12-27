@@ -11,6 +11,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::Ordering;
+#[cfg(feature = "key-matching-listener")]
 use std::sync::{Arc, Mutex};
 
 #[cfg(feature = "key-matching-listener")]
