@@ -44,9 +44,10 @@
 //! A reply made inside a callback is refused once the session holds all it may for the link. The
 //! cache then keeps the query ([`Kept`]) and where its answer stands ([`Rest`]), and goes on from
 //! there each time the session has room again, outside the callback, on the thread that found it. The
-//! area holds one snapshot, so a query that comes meanwhile waits for its turn ([`AnswerLine`]). A final leaves for a [`Told`] alone, which
-//! is made of an answer whose every frame went, or of an error reply that did; an answer that can be
-//! given neither ends with no final, so its requester waits out its get.
+//! area holds one snapshot, so a query that comes meanwhile waits for its turn ([`AnswerLine`]). A
+//! final leaves for a [`Told`] alone, which is made of an answer whose every frame went, or of an
+//! error reply that did; an answer that can be given neither ends with no final, so its requester
+//! waits out its get.
 
 use alloc::boxed::Box;
 use alloc::format;
