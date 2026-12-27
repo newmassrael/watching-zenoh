@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The batching example expects the code its doors answer for a NULL session.
+'''
+changes = '''
+- examples/c/batching.c expects _Z_ERR_NULL of the three batch calls on a NULL session; it expected the closed session's code, which they stopped answering
+'''
+verification = '''
+- the doors' own test by name; the static gates; the example itself was not compiled or run here: the hosted examples job does that on Linux and Windows; forms not run: all
+'''
+carry = '''
+- None.
+'''
