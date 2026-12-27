@@ -30,9 +30,9 @@ use super::told::{told_entity, EntitySays, MadeSays, ToldFacts};
 #[cfg(doc)]
 use super::FilterFacts;
 use super::{
-    DeclaredEntity, DeclaredTable, FilterAsk, KeyForm, KeyGoes, KeyIdRule, KeyexprDeclared,
-    KeyexprGone, KeyexprHandle, KeyexprRef, ListenerAsk, ListenerCallback, OfMatch, OwnDeclaration,
-    Plane, Retraction, RowCallbacks, RowWrite, SessionTables, TakenRow, HOLDS_FOR_MATCH,
+    DeclaredEntity, DeclaredTable, FilterAsk, KeyForm, KeyGoes, KeyIdRule, KeyexprGone,
+    KeyexprHandle, KeyexprRef, ListenerAsk, ListenerCallback, OfMatch, OwnDeclaration, Plane,
+    Retraction, RowCallbacks, RowWrite, SessionTables, TakenRow, HOLDS_FOR_MATCH,
 };
 use crate::bounded::Storage;
 use crate::policy::{
@@ -585,15 +585,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let held_by_peers = usable.held_by_peers();
         let own = match cut.named {
             None => {
-                let declared = or_refuse!(
+                let mut declared = or_refuse!(
                     self.declare_keyexpr_on(cut.prefix, links, false, usable, Some(evicted)),
                     why => RefusedAt::Key(Unnamed::Table(why))
                 );
                 made = declared.new;
-                taken = Some(KeyexprDeclared {
-                    told: self.told_for(declared.handle, declared.told, filters),
-                    ..declared
-                });
+                if HOLDS_FOR_MATCH {
+                    declared.told = self.told_for(declared.handle, declared.told, filters);
+                }
+                taken = Some(declared);
                 KeyexprRef {
                     id: declared.id,
                     row: Some(declared.handle),

@@ -1641,7 +1641,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let asks = self.engine.asks_faces();
         let tables = super::tables_mut(&mut self.app);
         // Where one face stands alone, what the peers answered for the key is what that face does.
-        let answered = made.met && tables.tells_by_match() && self.faces.taken().nth(1).is_none();
+        let answered =
+            made.met.get() && tables.tells_by_match() && self.faces.taken().nth(1).is_none();
         let Some(face) = self.faces.face_mut(at) else {
             cold_path();
             return false;
@@ -1666,7 +1667,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut from = 0_usize;
         // Whether the face holds the entity's own key: not where it was passed over for one.
-        let mut holds_key = made.named;
+        let mut holds_key = made.named.get();
         let mut pairs = KEY_BESIDE;
         // Whether the link refused the retraction the operation answers for.
         let mut unsent = false;
@@ -4321,7 +4322,8 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     #[cfg(not(wz_told_at_once))]
     pub(super) fn judged(&mut self, meets: bool, named: bool) {
         if let Some(made) = self.made.as_deref_mut() {
-            (made.met, made.named) = (meets, named);
+            use wz_session_core::session_tables::OfMatch;
+            (made.met, made.named) = (OfMatch::new(meets), OfMatch::new(named));
         }
     }
 
@@ -4329,7 +4331,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     /// ([`Self::judged`]).
     #[cfg(all(feature = "group", not(wz_told_at_once)))]
     fn names_to_all(&self) -> bool {
-        self.made.as_deref().is_some_and(|made| made.named)
+        self.made.as_deref().is_some_and(|made| made.named.get())
     }
 
     /// These legs of an operation that declares on `key`.

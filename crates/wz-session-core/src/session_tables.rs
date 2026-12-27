@@ -1274,7 +1274,7 @@ pub struct OfMatch([bool; HOLDS_FOR_MATCH as usize]);
 impl OfMatch {
     /// `so`, where the build holds a key back at all.
     #[inline(always)]
-    fn new(so: bool) -> Self {
+    pub const fn new(so: bool) -> Self {
         Self([so; HOLDS_FOR_MATCH as usize])
     }
 
@@ -5589,7 +5589,7 @@ fn give_back_hold<Key, Len: crate::bounded::KeyLength>(
         on: row.told_on(),
         told: row.told(),
     };
-    if retires && row.told() {
+    if retires && (row.stage() == KeyexprStage::OnWire || row.by_match()) {
         row.stage.set(KeyexprStage::Retired);
         return None;
     }

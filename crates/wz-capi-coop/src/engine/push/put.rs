@@ -5144,7 +5144,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A key sent whole because a link was not told its declaration yet is planned once every
         // link the put goes to was: the links name it by no two ids.
         #[cfg(wz_prepared_puts)]
-        if record.wire.get().declared().id != 0 && named.wire().id() == 0 {
+        if wz_session_core::session_tables::HOLDS_FOR_MATCH
+            && record.wire.get().declared().id != 0
+            && named.wire().id() == 0
+        {
             return;
         }
         #[cfg(all(wz_prepared_puts, feature = "routing-namespace"))]
@@ -5546,7 +5549,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // declaration (`Replays::names_everywhere`, `Replays::names_to`), and the put waits for no
         // replay.
         let declared = put.wire.get().declared();
-        let declared = if core.names_everywhere(declared.id) && core.names_to(declared, reach) {
+        let declared = if core.names_everywhere(declared.id)
+            && (!wz_session_core::session_tables::HOLDS_FOR_MATCH || core.names_to(declared, reach))
+        {
             declared
         } else {
             wz_session_core::session_tables::KeyexprRef::by_id(0)
