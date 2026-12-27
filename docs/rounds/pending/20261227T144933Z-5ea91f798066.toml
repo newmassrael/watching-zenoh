@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Under zenoh-pico's queue a droppable put dropped for want of room is told to its caller since 234420fe497. A message the session told as dropped is one it did not accept, and a link's count of lost messages is of those the session accepted, so such a put is no loss of its link. The rule stands in the code, and the count is right.
+
+The test of the rows of a face two links carry filled each link under the default queue and read the losses there, so it asked for a count the queue no longer makes. It states zenoh's queue now, which answers the drop as sent and counts it.
+
+The other half of the rule had no test: a put whose caller was told of its drop is counted by neither row. A second test holds it, under both queues that tell.
+'''
+changes = '''
+- each_row_of_a_joined_face_says_what_its_own_link_lost states zenoh's queue (HeldDrop::WaitForRoom) and asserts that no caller is told of a drop.
+- a_put_told_dropped_is_lost_by_no_row_of_a_joined_face fills each link under WaitThenTell and DropAtOnce, asserts that callers are told, and that both rows still say 0.
+- What the two share is in three helpers of the test module; no code outside the tests changes.
+'''
+verification = '''
+- Red first: each_row_of_a_joined_face_says_what_its_own_link_lost failed on 351df21fa35, whose base is main at b735396b24e (seed 0x5eed0001, the second link's count 0 where a loss was expected). It was not run on that main by itself.
+- wz-capi-coop on 5ea91f79806, the two tests by name: every feature, 2 passed and 0 failed; the form of the leg e962b14e (default and connectivity, gossip, link-facts, listen, router, session-extqos, transmit-hold, transport-multilink, transport-shm), 2 passed and 0 failed. Each runs every seed of the world's list.
+- The eighteen static gates and the preflight of the tip on 5ea91f79806: exit 0.
+- Not run at the submission: clippy of the crate, and the other tests of the module. The second test was not seen red against a count that includes a told drop.
+'''
+carry = '''
+- None.
+'''
