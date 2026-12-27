@@ -11382,6 +11382,23 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8323": {
+      "decision_summary": "The method that adds up the rows of the pool of the peers' key aliases is called only where the peers' rows lie in pools, and was built everywhere. A build of the session core without peer-row-pools warned that nothing calls it, and the narrow form of the tokio runtime that Layer C1bi lints with warnings denied failed on it. It is now built with its callers.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/peer_tables.rs: alias_rows is built under peer-row-pools, as each of its callers is"
+      ],
+      "verification_bullets": [
+        "clippy -D warnings over all targets: wz-session-core in its default form, and wz-runtime-tokio in the narrow form of Layer C1bi, which failed before the change",
+        "the static gates, the four gates of wz-verify and the landing preflight of the tip passed",
+        "no test was run: no code that a build has with the pools changed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
