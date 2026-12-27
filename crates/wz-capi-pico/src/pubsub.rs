@@ -47,6 +47,7 @@ use wz_session_core::publish_options::KeptBody;
 use wz_session_core::publish_options::{KeptOwn, PublishOptions, WriteBody, WriteOwn};
 use wz_session_core::qos::OwnLevels;
 use wz_session_core::reliability::Reliability;
+use wz_session_core::reply_stage::TimestampParts;
 use wz_session_core::sample::{EncodingRef, SampleKind};
 use wz_session_core::session_tables::FilterFacts;
 use wz_session_core::sink::SampleRef;
@@ -2568,7 +2569,9 @@ impl WriteFilter {
             &mut ts,
         ) {
             // SAFETY: a live local.
-            Z_OK => unsafe { timestamp_hint_of(&ts) }.ok_or(Z_ERR_GENERIC),
+            Z_OK => unsafe { timestamp_parts_of(&ts) }
+                .and_then(hint_of)
+                .ok_or(Z_ERR_GENERIC),
             code => Err(code),
         }
     }
@@ -3532,8 +3535,14 @@ impl SendParts {
 
     /// The timestamp the options state, read where it lies and not taken.
     pub(crate) fn timestamp(&self) -> Option<wz_session_core::sample::TimestampHint> {
-        // SAFETY: `Self::of`'s caller's: the field is null or a valid timestamp.
-        unsafe { timestamp_hint_of(self.pointer(self.facts.timestamp).cast_const().cast()) }
+        self.timestamp_lent().and_then(hint_of)
+    }
+
+    /// [`Self::timestamp`] lent where the options hold it, for a door that sends it from there.
+    pub(crate) fn timestamp_lent(&self) -> Option<TimestampParts<'_>> {
+        // SAFETY: `Self::of`'s caller's: the field is null or a valid timestamp, which stands with
+        // the options for as long as these parts do.
+        unsafe { timestamp_parts_of(self.pointer(self.facts.timestamp).cast_const().cast()) }
     }
 
     /// The source info the options state; none without the field.
@@ -5475,22 +5484,24 @@ pub const Z_RELIABILITY_RELIABLE: z_reliability_t = 0;
 /// pico `Z_RELIABILITY_BEST_EFFORT`.
 pub const Z_RELIABILITY_BEST_EFFORT: z_reliability_t = 1;
 
-/// Read a caller-supplied `z_timestamp_t*` option field into a wz hint.
+/// The timestamp at `ptr` lent where it lies, its id the whole sixteen bytes: `None` for null and
+/// for a value pico holds unset.
 ///
 /// # Safety
-/// `ptr` must be null or point at a valid `z_timestamp_t`.
-pub(crate) unsafe fn timestamp_hint_of(
-    ptr: *const z_timestamp_t,
-) -> Option<wz_session_core::sample::TimestampHint> {
-    if ptr.is_null() {
-        return None;
-    }
-    let ts = &*ptr;
-    if !ts.valid {
-        return None;
-    }
+/// `ptr` must be null or point at a valid `z_timestamp_t` that outlives what is answered.
+unsafe fn timestamp_parts_of<'a>(ptr: *const z_timestamp_t) -> Option<TimestampParts<'a>> {
+    // SAFETY: the caller's.
+    let ts = unsafe { ptr.as_ref() }.filter(|ts| ts.valid)?;
+    Some(TimestampParts {
+        time: ts.time,
+        zid: &ts.id.id,
+    })
+}
+
+/// The owned form of a lent timestamp.
+fn hint_of(stamp: TimestampParts<'_>) -> Option<wz_session_core::sample::TimestampHint> {
     // The wire form strips trailing zeros; the codec re-pads. Sixteen bytes are always an id.
-    wz_session_core::sample::TimestampHint::new(ts.time, &ts.id.id)
+    wz_session_core::sample::TimestampHint::new(stamp.time, stamp.zid)
 }
 
 /// Read a caller-supplied `z_source_info_t*` option field as a source info of wz's own. The inverse

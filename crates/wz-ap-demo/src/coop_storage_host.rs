@@ -41,8 +41,8 @@ use zenoh::{Config, Session, Wait};
 
 use crate::args::{SessionAdminSpec, TransportTuning};
 use crate::coop_demo::{
-    admin_members, json_list, json_text, listening_lines, locator_of, tuning_is_carried,
-    tuning_members, TUNING_NOT_CARRIED,
+    admin_members, json_list, json_text, listening_lines, locator_of, locators_of,
+    tuning_is_carried, tuning_members, TUNING_NOT_CARRIED,
 };
 
 /// The plugin this host starts, beside the plugins of a library the node loads itself.
@@ -377,14 +377,7 @@ pub(crate) async fn run(host: CoopStorageHost) -> io::Result<()> {
     for line in storage_lines(&[], &hosted) {
         log::info!("{line}");
     }
-    let locators: Vec<String> = session
-        .info()
-        .locators()
-        .wait()
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    for line in listening_lines(&locators, &host.listen) {
+    for line in listening_lines(&locators_of(&session), &host.listen) {
         log::info!("{line}");
     }
     log::info!(
