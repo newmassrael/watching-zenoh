@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A new link's handshake is begun over no frame of a replay: a replay's turn is a call of its own in every build, what a look tells runs at the end of its part under the session's lock, and each effect of a face's life is a call.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine/direct.rs: replay_face is out of line where a build writes no plan too; look_told is gone and look_held tells what the look left once the lock is let go of, in the order of before; a dial, a dial given up, a handshake's end and a link's loss are out of line
+- docs/size/steps/session2-stack.md: section 9.27
+- deploy/size-steps/register/S2K-2.toml: the frames and the images read of that step
+'''
+verification = '''
+- wz-capi-coop tests:: with the full set of features at 29735ed4ed5: 1,850 passed, 2 failed, 10 ignored; both failures are of fragments put together again and stand on main without this step too: a_fault_on_any_fragment_of_a_message_takes_no_more_than_the_rules_say and a_best_effort_message_that_finds_the_pool_held_is_dropped_and_counted
+- the one-thread form with a send place for each face, at the same commit: 1,036 passed, 2 failed, 6 ignored; the first of the two above, and a_blocking_wait_ends_at_its_wait_or_what_the_lease_leaves_past_its_pace, whose expectation reads two paces of a build that has one, by a change of main
+- images of the step before this one, 8f66ac42e7b over 11cd21fc8e1: nostd 80, pdef 128 and api 128 bytes of flash more, RAM 0
+- land_preflight rc 0 at the merged tip
+- clippy of wz-capi-coop at the merged tip stops in wz-session-core, at a division in row_pool.rs that main brought, so this step's own lines were not judged by it
+- not run: this step's own images, the frames and the instructions of an open, a test of the merged tip
+'''
+carry = '''
+- The frames of the open and the instructions of an open are the measuring lane's to read, against 3,480 bytes before and 3,096 of the reference; the receive path at 3,192 bytes and an answer's hand at 4,328 stand behind it.
+'''
