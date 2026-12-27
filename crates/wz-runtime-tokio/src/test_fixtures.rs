@@ -12,9 +12,8 @@
 //! `Session::new` and exposes no `pub(crate)` / private API here (see
 //! the `feedback-test-support-dev-dep-cycle` note). Built locally,
 //! these produce the same crate version the unit tests compile against,
-//! so `build_session`, the `reconstruct_outbound_keyexpr` shape table,
-//! and the wire-byte send guards all converge onto ONE fixture with no
-//! per-test exceptions.
+//! so the tests of the sends and of the sessions over them all converge
+//! onto ONE fixture with no per-test exceptions.
 //!
 //! `fixture_session_init_params` deliberately stays in the sibling: the
 //! integration tests (`tests/*.rs`) consume it, and it returns a
@@ -35,38 +34,21 @@ use crate::session_glue::{
 use crate::Reliability;
 
 /// Test [`BoxedLinkDriver`] that records every outbound frame so a
-/// behavioural guard can assert the emitted wire bytes / reliability
-/// channel, or the *no-emit* half of a typed-reject contract
-/// (`frame_count() == 0` — "no wire bytes leave on Err").
+/// behavioural guard can assert the emitted wire bytes, or the *no-emit* half
+/// of a typed-reject contract (`frame_count() == 0` — "no wire bytes leave on
+/// Err").
 pub(crate) struct RecordingLinkDriver {
-    /// Every frame, in the order it was handed over, each with its channel and
-    /// (R2919) the priority it arrived at: what `send_prioritized` was handed,
+    /// Every frame, in the order it was handed over, each with (R2919) the
+    /// priority it arrived at: what `send_prioritized` was handed,
     /// or `Priority::DEFAULT` for a bare `send_blocking`. One entry under one
     /// lock, so a thread that counts the frames while another records one sees
     /// the frame whole or not at all; the priorities were a second vector once,
     /// and a count taken between the two pushes found them unequal.
-    frames: Mutex<Vec<(Vec<u8>, Reliability, wz_session_core::qos::Priority)>>,
-    /// Each time the session raised the link's fence ([`BoxedLinkDriver::tx_fence`]), the number
-    /// of frames it had handed over by then.
-    fences: Mutex<Vec<usize>>,
-    /// Each time the session asked the link to pull what it staged ([`BoxedLinkDriver::tx_staged`]),
-    /// the number of frames it had handed over by then. The recorder pulls nothing itself.
-    staged: Mutex<Vec<usize>>,
+    frames: Mutex<Vec<(Vec<u8>, wz_session_core::qos::Priority)>>,
     /// R2943 — the link this recorder stands for, when a test needs one:
     /// egress selection reads a link's intrinsic reliability class off its
     /// kind. `None` (the default) is a driver that names no kind.
     subject: Option<wz_session_core::link::LinkSubject>,
-    /// What [`BoxedLinkDriver::batch_length_prefixed`] answers: `true` for a
-    /// recorder that stands for a streamed link's driver, so the session spends
-    /// the length's bytes of the batch on it. The recorder keeps the frames
-    /// without the length either way.
-    length_prefixed: bool,
-    /// The bound of the best-effort frames, carried bare, when the recorder stands
-    /// for a link that carries them apart from its reliable ones (a QUIC link with
-    /// a datagram companion): what [`BoxedLinkDriver::link_mtu_for`] answers for
-    /// them, with [`BoxedLinkDriver::batch_length_prefixed_for`] `false`. `None`
-    /// is a link that carries both classes the same way.
-    best_effort_mtu: Option<usize>,
 }
 
 impl RecordingLinkDriver {
@@ -87,42 +69,16 @@ impl RecordingLinkDriver {
             .clone()
     }
 
-    /// Reliability channel the `idx`-th recorded frame was emitted on
-    /// (panics if absent) — pins the action layer's reliable/best-effort
-    /// channel pick (e.g. Close + Reply are reliable-only).
-    pub(crate) fn frame_reliability(&self, idx: usize) -> Reliability {
-        self.frames.lock().expect("recording driver mutex poisoned")[idx].1
-    }
-
     /// R2919 — the priority the `idx`-th frame was handed to the link at
-    /// (panics if absent): the key the link's writer queues it by.
-    #[cfg(feature = "transport-qos")]
-    pub(crate) fn frame_priority(&self, idx: usize) -> wz_session_core::qos::Priority {
-        self.frames.lock().expect("recording driver mutex poisoned")[idx].2
-    }
-
-    /// The number of frames handed over at each raising of the fence, in order. Gated like its
-    /// consumer, the test of what the session does around a declaration.
-    #[cfg(all(feature = "declare-keyexpr", feature = "codec-push"))]
-    pub(crate) fn fences(&self) -> Vec<usize> {
-        self.fences
-            .lock()
-            .expect("recording driver mutex poisoned")
-            .clone()
-    }
-
-    /// The number of frames handed over at each request to pull what was staged, in order. Gated
-    /// like its consumers, the tests of the caller's batch window on a link that pulls.
+    /// (panics if absent): the key the link's writer queues it by. Gated like its consumers, the
+    /// tests of the lane each frame is handed over on.
     #[cfg(all(
-        feature = "transport-batching",
+        feature = "transport-qos",
         feature = "codec-push",
         feature = "codec-frame"
     ))]
-    pub(crate) fn staged_requests(&self) -> Vec<usize> {
-        self.staged
-            .lock()
-            .expect("recording driver mutex poisoned")
-            .clone()
+    pub(crate) fn frame_priority(&self, idx: usize) -> wz_session_core::qos::Priority {
+        self.frames.lock().expect("recording driver mutex poisoned")[idx].1
     }
 
     /// Discard all recorded frames — lets a test ignore set-up emits (e.g. a
@@ -157,48 +113,19 @@ impl BoxedLinkDriver for RecordingLinkDriver {
     fn send_prioritized(
         &self,
         bytes: &[u8],
-        reliability: Reliability,
+        _reliability: Reliability,
         priority: wz_session_core::qos::Priority,
     ) -> LinkSendOutcome {
         self.frames
             .lock()
             .expect("recording driver mutex poisoned")
-            .push((bytes.to_vec(), reliability, priority));
+            .push((bytes.to_vec(), priority));
         LinkSendOutcome::Sent
-    }
-    fn tx_fence(&self) {
-        let handed = self.frame_count();
-        self.fences
-            .lock()
-            .expect("recording driver mutex poisoned")
-            .push(handed);
-    }
-    fn tx_staged(&self) {
-        let handed = self.frame_count();
-        self.staged
-            .lock()
-            .expect("recording driver mutex poisoned")
-            .push(handed);
     }
     fn open_blocking(&self) {}
     fn close(&self, _: wz_session_core::link::CloseWait) {}
     fn link_subject(&self) -> Option<&wz_session_core::link::LinkSubject> {
         self.subject.as_ref()
-    }
-    fn batch_length_prefixed(&self) -> bool {
-        self.length_prefixed
-    }
-    fn link_mtu_for(&self, class: Reliability) -> usize {
-        match (class, self.best_effort_mtu) {
-            (Reliability::BestEffort, Some(mtu)) => mtu,
-            _ => self.link_mtu(),
-        }
-    }
-    fn batch_length_prefixed_for(&self, class: Reliability) -> bool {
-        match (class, self.best_effort_mtu) {
-            (Reliability::BestEffort, Some(_)) => false,
-            _ => self.length_prefixed,
-        }
     }
 }
 
@@ -248,14 +175,10 @@ pub(crate) fn recording_driver_over(
 ) -> Arc<RecordingLinkDriver> {
     Arc::new(RecordingLinkDriver {
         frames: Mutex::new(Vec::new()),
-        fences: Mutex::new(Vec::new()),
-        staged: Mutex::new(Vec::new()),
         subject: Some(wz_session_core::link::LinkSubject {
             kind: Some(kind),
             ..wz_session_core::link::LinkSubject::UNKNOWN
         }),
-        length_prefixed: false,
-        best_effort_mtu: None,
     })
 }
 
@@ -264,7 +187,7 @@ pub(crate) fn recording_driver_over(
 /// ([`SessionLinkActions::enter_established`]) as a session that completed its
 /// handshake stands, so a data send leaves. Returns both
 /// handles so a caller can drive a signature-stable emit method and then
-/// assert on the emitted frames (count / bytes / reliability).
+/// assert on the emitted frames (count / bytes).
 pub(crate) fn recording_actions() -> (Arc<SessionLinkActions>, Arc<RecordingLinkDriver>) {
     recording_actions_with_params(fixture_session_init_params())
 }
@@ -315,56 +238,8 @@ pub(crate) fn established_actions(
 pub(crate) fn recording_driver() -> Arc<RecordingLinkDriver> {
     Arc::new(RecordingLinkDriver {
         frames: Mutex::new(Vec::new()),
-        fences: Mutex::new(Vec::new()),
-        staged: Mutex::new(Vec::new()),
         subject: None,
-        length_prefixed: false,
-        best_effort_mtu: None,
     })
-}
-
-/// [`handshaking_actions_with_params`] over a recorder that stands for a streamed
-/// link's driver ([`BoxedLinkDriver::batch_length_prefixed`] answers `true`), for
-/// a test of what the session leaves of a batch for its frame on such a link. Not
-/// established: the test feeds the InitAck the batch is negotiated by, then establishes.
-#[cfg(all(feature = "transport-fragmentation", feature = "codec-push"))]
-pub(crate) fn recording_actions_length_prefixed(
-    params: SessionInitParams,
-) -> (Arc<SessionLinkActions>, Arc<RecordingLinkDriver>) {
-    let driver = Arc::new(RecordingLinkDriver {
-        frames: Mutex::new(Vec::new()),
-        fences: Mutex::new(Vec::new()),
-        staged: Mutex::new(Vec::new()),
-        subject: None,
-        length_prefixed: true,
-        best_effort_mtu: None,
-    });
-    let actions =
-        new_session_actions(driver.clone(), params, TokioTime::new()).expect("the heap has room");
-    (actions, driver)
-}
-
-/// [`recording_actions_length_prefixed`] over a recorder that also stands for a
-/// datagram companion: its best-effort frames are bounded by `best_effort_mtu`
-/// and carried with no length in front, for a test of what the session leaves
-/// of a batch for each class on such a link. Not established, for the reason
-/// [`recording_actions_length_prefixed`] is not.
-#[cfg(all(feature = "transport-fragmentation", feature = "codec-push"))]
-pub(crate) fn recording_actions_with_datagram_companion(
-    params: SessionInitParams,
-    best_effort_mtu: usize,
-) -> (Arc<SessionLinkActions>, Arc<RecordingLinkDriver>) {
-    let driver = Arc::new(RecordingLinkDriver {
-        frames: Mutex::new(Vec::new()),
-        fences: Mutex::new(Vec::new()),
-        staged: Mutex::new(Vec::new()),
-        subject: None,
-        length_prefixed: true,
-        best_effort_mtu: Some(best_effort_mtu),
-    });
-    let actions =
-        new_session_actions(driver.clone(), params, TokioTime::new()).expect("the heap has room");
-    (actions, driver)
 }
 
 /// A4 — [`recording_actions`] variant that accepts the caller's driver

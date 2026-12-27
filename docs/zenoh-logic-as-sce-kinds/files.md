@@ -1322,7 +1322,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/session/shm_query_value_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-tokio/src/session/shm_reply_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-tokio/src/session/subscriber.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/session/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-tokio/src/session/transport.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/session_glue.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/session_lifecycle_open.rs` | S4 | |
