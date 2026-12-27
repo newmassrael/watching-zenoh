@@ -325,7 +325,12 @@ pub(super) fn each_locator_of_a_node_told_of_is_dialled_once(
                             stated(CoopConfig {
                                 whatami: WhatAmI::Peer,
                                 zid: config_zid(0xc3),
-                                gossip: shipped(),
+                                // The hub's list may come with its answer to the open, which would
+                                // wait for the dial of B this test is to cut.
+                                gossip: shipped().map(|ask| GossipAsk {
+                                    start_window_ms: 0,
+                                    ..ask
+                                }),
                                 ..config
                             })
                         })
