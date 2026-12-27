@@ -2575,6 +2575,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// The Declare of a key, under the hold its record took: the peer's alias bound or unbound
     /// (`ControlParts::dispatch_key_declare`). No plane and no watch reads one, and the rows refuse
     /// none that is told, so nothing `Self::declare` reads for them is read.
+    #[cfg(feature = "declare")]
     #[inline(never)]
     fn declare_key(&self, core: &mut EngineState<L, C, Abi>, declare: LentDeclare<'_, '_, '_>) {
         self.begin_declare();
