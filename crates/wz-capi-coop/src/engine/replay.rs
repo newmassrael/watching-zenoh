@@ -1193,6 +1193,12 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
     fn tell_owed_faces(&mut self, legs: &mut Legs<'_, C, L, Abi>) -> bool;
 
+    /// Whether the link of a face that is up failed before this decision, as what it was owed was
+    /// written ahead of it: such a face is told nothing more, so no write of the decision's own
+    /// finds the refusal.
+    #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
+    fn link_failed_before(&self, legs: &Legs<'_, C, L, Abi>) -> bool;
+
     /// The faces that are up and owed something still, but for those whose replay waits for the time
     /// of its next turn: what the session's reader writes once their links have room.
     #[cfg(not(wz_told_at_once))]
@@ -1478,10 +1484,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the link was owed was written before this decision.
         #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
         {
-            fails_whole(true, self.engine.config.whatami)
-                && self.faces.placed().any(|(_, place)| {
-                    super::FaceRec::up_wire(place).is_some_and(|wire| legs.link_failed(&wire))
-                })
+            fails_whole(true, self.engine.config.whatami) && self.link_failed_before(legs)
         }
     }
 
@@ -1506,9 +1509,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.tell_faces_again(declared, legs);
         if fails_whole(whole, self.engine.config.whatami) {
             legs.fails_whole_at_write(declared);
-            // Written now, as [`Self::announce`] writes one made now.
+            // Written now, as [`Self::announce`] writes one made now. One the link was owed was
+            // written before this decision.
             #[cfg(not(wz_plans))]
-            if self.tell_rows(legs) || self.tell_owed_faces(legs) {
+            if self.tell_rows(legs) || self.tell_owed_faces(legs) || self.link_failed_before(legs) {
                 return true;
             }
         }
@@ -2503,6 +2507,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         refused
+    }
+
+    #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
+    fn link_failed_before(&self, legs: &Legs<'_, C, L, Abi>) -> bool {
+        self.faces.placed().any(|(_, place)| {
+            super::FaceRec::up_wire(place).is_some_and(|wire| legs.link_failed(&wire))
+        })
     }
 
     #[cfg(not(wz_told_at_once))]

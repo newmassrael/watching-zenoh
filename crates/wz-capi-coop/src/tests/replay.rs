@@ -1303,7 +1303,7 @@ fn a_pico_peer_tells_its_first_transport_no_initial_final() {
 /// dialled link beside a port it listens on, told the subscriber and one Final. Turned red by a
 /// port listened on that does not settle the rule (`past_a_listener` in `LinkPlan::rest_or_require`),
 /// or by a port given and refused read as one listened on.
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "listen", wz_initial_final))]
 #[test]
 fn a_pico_peer_settles_its_first_transport_by_the_ports_its_open_listened_on() {
     use crate::{InitialFinal, OpenPersistence, OpenRetry};

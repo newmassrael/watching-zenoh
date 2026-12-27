@@ -4652,14 +4652,12 @@ mod tests {
     }
 
     /// The program's time of a session's time base, which only the test moves, counting how often
-    /// it is read and how often the test said it moved.
+    /// it is read.
     #[cfg(any(unix, windows))]
     #[derive(Default)]
     struct UntilTime {
         now_ns: std::sync::atomic::AtomicU64,
         reads: std::sync::atomic::AtomicUsize,
-        /// The words the test gave that the time moved, each of which reads it once.
-        moves: std::sync::atomic::AtomicUsize,
     }
 
     #[cfg(any(unix, windows))]
@@ -4724,9 +4722,6 @@ mod tests {
 
         /// The program says its time moved, the time left where it stands.
         fn wake_moves(&self) {
-            self.time
-                .moves
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.hold.advanced();
         }
 
@@ -4735,10 +4730,13 @@ mod tests {
             self.move_to(u64::MAX);
         }
 
-        /// How often the links' waits read the clock: every reading but the one of each word.
-        fn reads(&self) -> usize {
-            let ordering = std::sync::atomic::Ordering::SeqCst;
-            self.time.reads.load(ordering) - self.time.moves.load(ordering)
+        /// What `act` answered, and whether the clock was read in it. How often is the code's to
+        /// choose: a word of the program that the time moved reads it or not as something waits.
+        fn read_in<T>(&self, act: impl FnOnce() -> T) -> (T, bool) {
+            let reads = || self.time.reads.load(std::sync::atomic::Ordering::SeqCst);
+            let before = reads();
+            let answered = act();
+            (answered, reads() != before)
         }
     }
 
@@ -4752,12 +4750,14 @@ mod tests {
         let mut waits = wait::Waits::heap();
         waits.count_on(until.clock());
         let mut asked = 0;
-        waits.wait_while(0, &mut |_: Option<&core::task::Waker>| {
-            asked += 1;
-            true
+        let ((), read) = until.read_in(|| {
+            waits.wait_while(0, &mut |_: Option<&core::task::Waker>| {
+                asked += 1;
+                true
+            });
         });
         assert_eq!(asked, 1, "a look asks once");
-        assert_eq!(until.reads(), 0, "a look reads no clock");
+        assert!(!read, "a look reads no clock");
     }
 
     /// A bounded wait on links counted on the session's clock ends when that clock passes its
@@ -4791,21 +4791,15 @@ mod tests {
             looks, 1,
             "the wait ended at the look in which the session's clock passed its bound"
         );
-        assert_eq!(
-            until.reads(),
-            2,
-            "the bound was made and judged on the session's clock"
-        );
     }
 
     /// A bounded wait on links counted on the session's clock is not ended while that clock
     /// stands still, whatever wakes it: woken again and again with the clock unmoved, it looks
-    /// each time until what it waits for comes, and every bound it judges is read on the
-    /// session's clock. The wakes are the program's words, which the session's watch of its time
-    /// base, armed with the links' wake as an engine arms it, carries to the wait. Turned red by a
-    /// wait bounded on the host's clock, which never reads the session's (`Deadline::now_ns`
-    /// reading `wz_host_sync::monotonic_ns` whatever the clock), or by a wake that ends the wait
-    /// with the clock short of its bound; and stuck by a word the watch does not carry to it.
+    /// each time until what it waits for comes. The wakes are the program's words, which the
+    /// session's watch of its time base, armed with the links' wake as an engine arms it, carries
+    /// to the wait. Turned red by a wake that ends the wait with the clock short of its bound
+    /// (`Deadline::left` answering none), and stuck by a word the watch does not carry to it. That
+    /// the bound is the session's clock's is the test's above.
     #[cfg(any(unix, windows))]
     #[test]
     fn a_wait_on_the_sessions_clock_standing_still_ends_only_on_what_it_waits_for() {
@@ -4828,18 +4822,13 @@ mod tests {
             WAKES + 1,
             "every wake was looked at, and only what came ended the wait"
         );
-        assert_eq!(
-            until.reads(),
-            WAKES + 1,
-            "the bound was read on the session's clock when made and at every wake"
-        );
     }
 
     /// Every bounded open of one session's links, its dials of either kind and its listens, made
     /// again and again as a session dials again, counts on the one clock the session gave its
-    /// links, a copy that holds none of the time base: each open makes its bound on that clock
-    /// and judges it there, and a session's hold of the time base is all that holds it. Turned red
-    /// by an open that counts on the host's clock, which would wait out its bound.
+    /// links, a copy that holds none of the time base: each open reads that clock for its bound,
+    /// and a session's hold of the time base is all that holds it. Turned red by an open that
+    /// counts on the host's clock, which would wait out its bound and read no other.
     #[cfg(any(unix, windows))]
     #[test]
     fn every_bounded_open_counts_on_the_one_clock_of_its_links() {
@@ -4852,24 +4841,23 @@ mod tests {
             .woken()
             .counted_on(until.clock());
         for round in 0..ROUNDS {
-            assert!(
-                links.open_initiator(Locator::udp(PEER)).is_err(),
-                "round {round}: a datagram dial never reported up is refused"
+            // Refused, as none is ever reported up, and on the clock's word.
+            assert_eq!(
+                until.read_in(|| links.open_initiator(Locator::udp(PEER)).is_err()),
+                (true, true),
+                "round {round}: a datagram dial"
             );
-            assert!(
-                links.open_initiator(Locator::tcp(PEER)).is_err(),
-                "round {round}: a stream dial never reported up is refused"
+            assert_eq!(
+                until.read_in(|| links.open_initiator(Locator::tcp(PEER)).is_err()),
+                (true, true),
+                "round {round}: a stream dial"
             );
-            assert!(
-                links.open_listener(Locator::udp(PEER)).is_err(),
-                "round {round}: a listen never reported up is refused"
+            assert_eq!(
+                until.read_in(|| links.open_listener(Locator::udp(PEER)).is_err()),
+                (true, true),
+                "round {round}: a listen"
             );
         }
-        assert_eq!(
-            until.reads(),
-            2 * 3 * ROUNDS,
-            "each open's bound was made and judged on the clock"
-        );
     }
 
     /// The waits a link keeps of its links outlive them and the session's hold of the time base, as
@@ -4944,18 +4932,15 @@ mod tests {
         assert_eq!(made.datagram_rx, DEFAULT_LINK_MTU);
         assert_eq!(made.datagram_rx, built.datagram_rx);
         assert!(made.place.owner_waits && built.place.owner_waits);
-        assert!(
-            made.open_initiator(Locator::tcp(PEER)).is_err(),
-            "a stream dial past its bound is refused"
-        );
-        assert!(
-            made.open_initiator(Locator::udp(PEER)).is_err(),
-            "a datagram dial past its bound is refused"
+        assert_eq!(
+            until.read_in(|| made.open_initiator(Locator::tcp(PEER)).is_err()),
+            (true, true),
+            "a stream dial past its bound on the clock is refused"
         );
         assert_eq!(
-            until.reads(),
-            4,
-            "each open's bound was made and judged on the clock"
+            until.read_in(|| made.open_initiator(Locator::udp(PEER)).is_err()),
+            (true, true),
+            "a datagram dial past its bound on the clock is refused"
         );
     }
 

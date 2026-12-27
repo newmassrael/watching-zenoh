@@ -3861,8 +3861,8 @@ pub(crate) const ARGV_ONLY_KIND_LEDGER: &[(&str, &str, &str)] = &[
     // local deadlines: they decide how much THIS node buffers per priority and
     // how long a sender waits before dropping or closing, and a peer sees only
     // the consequence (a message that never came, a session closed as
-    // unresponsive), never the number. Judged in the runtime crate by
-    // `session_glue`'s `link_congestion_tests` and `writer_queue`'s tests.
+    // unresponsive), never the number. Judged by the session
+    // core's `recorded_rooms` and the runtime crate's `writer_queue` tests.
     (
         "transport/link/tx/queue/size/control",
         KIND_OFF_WIRE,
