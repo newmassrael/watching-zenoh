@@ -1,0 +1,13 @@
+title = "the declaration watches ask one word"
+design = "docs/size/steps/decl-receive.md"
+section = "44"
+status = "branch"
+branch = "drx-watch-one-lock-1227"
+change = "Ic54d30d4c0bc3b3fd52cf250ce971530399be967"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-48"]
+# A step for instructions and lines, in builds with a declaration watch.
+estimate = [-1024, 128]
+deletes = ["the cell of a watch with its lock and holds, the claim of the telling, and the copy of an event"]

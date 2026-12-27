@@ -23,7 +23,7 @@ const ASKS_QUERYABLES_AND_TOKENS: u8 = 0x3c;
 const KEEPS_EVERY: Instant = 2_500_000;
 
 /// What one client declared.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Face {
     /// Its client ended the establishment.
     open: bool,
@@ -33,8 +33,8 @@ struct Face {
     queryables: Vec<(u8, String, bool)>,
     /// The id and the key expression of each liveliness token.
     tokens: Vec<(u8, String)>,
-    /// The id and the key expression of each Interest in subscribers.
-    asked: Vec<(u8, String)>,
+    /// The id, the key expression and the options of each Interest.
+    asked: Vec<(u8, String, u8)>,
     /// When it sends its next KeepAlive on the link.
     keeps: Option<Instant>,
 }
@@ -173,6 +173,7 @@ impl Router {
         const FRAME: u8 = 0x25;
         /// A Close of the link it comes on alone, which is the one link the session has.
         const CLOSE_LINK: u8 = 0x03;
+        const CLOSE_SESSION: u8 = 0x23;
         self.writer.link = LINKS[from];
         match message[0] {
             INIT_SYN if self.writer.fault == Fault::Silent => {}
@@ -200,10 +201,10 @@ impl Router {
                 }
             }
             FRAME => self.routes(from, &message[2..], now),
-            CLOSE_LINK if self.writer.fault == Fault::KeepsSession => {}
-            CLOSE_LINK => {
+            CLOSE_LINK | CLOSE_SESSION if self.writer.fault == Fault::KeepsSession => {}
+            CLOSE_LINK | CLOSE_SESSION => {
                 let gone = std::mem::take(&mut self.faces[from]);
-                self.tells_later(from, &gone.subscribed, now);
+                self.tells_later(from, &gone, now);
             }
             other => panic!("{other} is not sent to a router"),
         }
@@ -223,7 +224,7 @@ impl Router {
         let others: Vec<usize> = others.collect();
         match message[0] {
             DECLARE => {
-                let before = self.faces[from].subscribed.clone();
+                let before = self.faces[from].clone();
                 self.takes_declaration(from, &message[1..]);
                 self.tells_later(from, &before, now);
             }
@@ -231,11 +232,10 @@ impl Router {
             INTEREST => {
                 let (key, rest) = whole(&message[3..]);
                 assert_eq!(rest, []);
+                let asked = (message[1], key.clone(), message[2]);
+                self.faces[from].asked.push(asked);
                 let kinds: &[u8] = match message[2] {
-                    ASKS_SUBSCRIBERS => {
-                        self.faces[from].asked.push((message[1], key.clone()));
-                        &[SUBSCRIBER]
-                    }
+                    ASKS_SUBSCRIBERS => &[SUBSCRIBER],
                     ASKS_QUERYABLES_AND_TOKENS if fault == Fault::AnswersFirstKind => &[QUERYABLE],
                     ASKS_QUERYABLES_AND_TOKENS => &[QUERYABLE, TOKEN],
                     other => panic!("{other} is no Interest's options of the cases"),
@@ -356,35 +356,41 @@ impl Router {
         self.writer.frames(now, &message);
     }
 
-    /// Tells the other faces, by the Interests they sent, how the subscribers of the face `from` differ
-    /// from those it had `before`.
-    fn tells_later(&mut self, from: usize, before: &[(u8, String)], now: Instant) {
+    /// Tells the other faces, by the Interests they sent, how what the face `from` declares differs
+    /// from what it declared `before`.
+    fn tells_later(&mut self, from: usize, before: &Face, now: Instant) {
         let fault = self.writer.fault;
         if [Fault::TellsNothingLater, Fault::SendsNothing].contains(&fault) {
             return;
         }
-        let after = self.faces[from].subscribed.clone();
-        for to in (0..LINKS.len()).filter(|to| *to != from) {
-            let asked = self.faces[to].asked.clone();
-            let asks = |of: &str| asked.iter().find(|(_, key)| intersect(of, key));
-            for (id, key) in after.iter().filter(|of| !before.contains(of)) {
-                match asks(key) {
-                    None => {}
-                    Some((interest, _)) if fault == Fault::TellsLaterUnderId => {
-                        self.declares(to, now, &[0x3e, *interest, SUBSCRIBER, *id], key);
+        for (kind, option) in [(SUBSCRIBER, 0x02), (QUERYABLE, 0x04), (TOKEN, 0x08)] {
+            let leaves = match fault {
+                Fault::UndeclaresUnsaid => true,
+                Fault::LeavesQueryable => kind == QUERYABLE,
+                Fault::LeavesToken => kind == TOKEN,
+                _ => false,
+            };
+            let (before, after) = (before.declared(kind), self.faces[from].declared(kind));
+            for to in (0..LINKS.len()).filter(|to| *to != from) {
+                let mut asked = self.faces[to].asked.clone();
+                asked.retain(|(_, _, options)| options & option != 0);
+                let asks = |of: &str| asked.iter().find(|(_, key, _)| intersect(of, key));
+                for (id, key) in after.iter().filter(|of| !before.contains(of)) {
+                    match asks(key) {
+                        None => {}
+                        Some((interest, ..)) if fault == Fault::TellsLaterUnderId => {
+                            self.declares(to, now, &[0x3e, *interest, kind, *id], key);
+                        }
+                        Some(_) => self.declares(to, now, &[0x1e, kind, *id], key),
                     }
-                    Some(_) => self.declares(to, now, &[0x1e, SUBSCRIBER, *id], key),
                 }
-            }
-            for (id, key) in before.iter().filter(|of| !after.contains(of)) {
-                let id = match fault {
-                    Fault::UndeclaresUnsaid => continue,
-                    Fault::UndeclaresOther => id + 1,
-                    _ => *id,
-                };
-                if asks(key).is_some() {
+                for (id, key) in before.iter().filter(|of| !after.contains(of)) {
+                    if leaves || asks(key).is_none() {
+                        continue;
+                    }
+                    let id = id + u8::from(fault == Fault::UndeclaresOther);
                     self.writer.link = LINKS[to];
-                    self.writer.frames(now, &[0x1e, SUBSCRIBER + 1, id]);
+                    self.writer.frames(now, &[0x1e, kind + 1, id]);
                 }
             }
         }
