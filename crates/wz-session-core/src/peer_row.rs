@@ -24,7 +24,7 @@
 //! link's handshake writes them before its first data frame.
 //!
 //! The lease is judged there, once, for both kinds of peer ([`PeerCommon::lapsed`]): a peer is
-//! lost once its lease, capped by the transport's own, has wholly passed since the millisecond it
+//! lost once its lease has wholly passed since the millisecond it
 //! was last heard in. A group judges each of its members so, at its own lapse
 //! (`MulticastDispatcher::sweep_one`).
 //!
@@ -212,33 +212,24 @@ impl<W: WordCell> PeerCommon<W> {
     }
 
     /// The first millisecond at which [`Self::lapsed`] answers `true` as the peer was last heard,
-    /// its lease capped at `cap_ms`; `None` for a row that holds no peer. A host holds it as the
+    /// `None` for a row that holds no peer. A host holds it as the
     /// peer's lease due and reads it anew when that due comes: a receipt since only moves it later.
-    pub fn lapse_due_ms(&self, cap_ms: u64) -> Option<u64> {
+    pub fn lapse_due_ms(&self) -> Option<u64> {
         self.zid?;
-        let lease_ms = self.lease_ms.load(Ordering::Relaxed).min(cap_ms);
         Some(
             self.heard_ms
                 .load(Ordering::Relaxed)
-                .saturating_add(lease_ms)
+                .saturating_add(self.lease_ms.load(Ordering::Relaxed))
                 .saturating_add(1),
         )
     }
 
-    /// Whether the peer's lease, capped at `cap_ms`, has wholly passed at `now_ms` since the
+    /// Whether the peer's lease has wholly passed at `now_ms` since the
     /// millisecond it was last heard in: a reading names the millisecond that has begun, so the
     /// window runs from its end, and a peer is never lost before a whole lease has passed. A row
     /// that holds no peer has none to lose.
-    pub fn lapsed(&self, now_ms: u64, cap_ms: u64) -> bool {
-        if self.zid.is_none() {
-            return false;
-        }
-        let lease_ms = self.lease_ms.load(Ordering::Relaxed).min(cap_ms);
-        now_ms
-            > self
-                .heard_ms
-                .load(Ordering::Relaxed)
-                .saturating_add(lease_ms)
+    pub fn lapsed(&self, now_ms: u64) -> bool {
+        self.lapse_due_ms().is_some_and(|due_ms| now_ms >= due_ms)
     }
 }
 
@@ -291,11 +282,11 @@ mod common_tests {
     #[test]
     fn a_peer_lapses_a_whole_lease_after_it_was_last_heard() {
         let peer = admitted(100, 10);
-        assert!(!peer.lapsed(110, u64::MAX), "a whole lease has not passed");
-        assert!(peer.lapsed(111, u64::MAX));
+        assert!(!peer.lapsed(110), "a whole lease has not passed");
+        assert!(peer.lapsed(111));
         peer.heard(50);
-        assert!(!peer.lapsed(150, u64::MAX), "the receipt started it again");
-        assert!(peer.lapsed(151, u64::MAX));
+        assert!(!peer.lapsed(150), "the receipt started it again");
+        assert!(peer.lapsed(151));
     }
 
     /// The lease due is the first millisecond the peer is judged lapsed, read as it was last heard:
@@ -304,39 +295,26 @@ mod common_tests {
     #[test]
     fn the_lease_due_is_the_first_millisecond_the_peer_has_lapsed() {
         let peer = admitted(100, 10);
-        let due = peer.lapse_due_ms(u64::MAX).expect("a peer is held");
-        assert!(
-            !peer.lapsed(due - 1, u64::MAX),
-            "CONTROL: the peer stands before it"
-        );
-        assert!(peer.lapsed(due, u64::MAX));
-        assert_eq!(
-            peer.lapse_due_ms(40),
-            Some(10 + 40 + 1),
-            "the cap is the shorter"
-        );
+        let due = peer.lapse_due_ms().expect("a peer is held");
+        assert!(!peer.lapsed(due - 1), "CONTROL: the peer stands before it");
+        assert!(peer.lapsed(due));
         peer.heard(50);
-        assert_eq!(
-            peer.lapse_due_ms(u64::MAX),
-            Some(151),
-            "a receipt moves it later"
-        );
-        assert_eq!(row().lapse_due_ms(u64::MAX), None);
+        assert_eq!(peer.lapse_due_ms(), Some(151), "a receipt moves it later");
+        assert_eq!(row().lapse_due_ms(), None);
     }
 
-    /// The lease a peer states is held to the transport's own when that is shorter, and a row that
-    /// holds no peer, or no longer does, never lapses. Turned red by a judge that ignores the cap,
-    /// or one that judges an empty row.
+    /// A peer that states another lease is held for that one from its last receipt, and a row that
+    /// holds no peer, or no longer does, never lapses. Turned red by a judge that keeps the first
+    /// lease, or one that judges an empty row.
     #[test]
-    fn a_lease_is_capped_by_the_transports_and_an_empty_row_never_lapses() {
+    fn a_restated_lease_holds_the_peer_and_an_empty_row_never_lapses() {
         let mut peer = admitted(100, 10);
-        assert!(peer.lapsed(51, 40), "the cap is the shorter");
-        assert!(!peer.lapsed(50, 40));
         peer.hold_to(20);
-        assert!(peer.lapsed(31, 40), "the adopted lease is the shorter now");
+        assert!(!peer.lapsed(30));
+        assert!(peer.lapsed(31), "the restated lease has passed");
         peer.clear();
-        assert!(!peer.lapsed(u64::MAX, 0));
-        assert!(!row().lapsed(u64::MAX, 0));
+        assert!(!peer.lapsed(u64::MAX));
+        assert!(!row().lapsed(u64::MAX));
         assert!(peer.zid().is_none() && peer.whatami().is_none());
     }
 

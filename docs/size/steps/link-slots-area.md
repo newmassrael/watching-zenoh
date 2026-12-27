@@ -30,8 +30,8 @@ zenoh-pico has no link set. So the contract is two lines:
 
 Read from the receipts' symbol lines (`nm -S -C`, defined text and data). The features of the
 session core each image resolves were read with `cargo tree -i wz-session-core -e features` for
-the image's feature list: none of the three off images resolves `link-sets`,
-`publish-statements` or `shared-application-half`, so `RowLinks` and `FaceLink` are zero-sized
+the image's feature list: none of the three off images resolves `link-sets`
+or `publish-statements`, so `RowLinks` and `FaceLink` are zero-sized
 in them (`crates/wz-session-core/src/link_restriction.rs` @ `#[cfg(feature = "link-sets")]`).
 
 | image | area capabilities | area bodies with a symbol | bytes |

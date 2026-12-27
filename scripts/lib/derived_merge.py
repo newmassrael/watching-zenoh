@@ -284,7 +284,7 @@ from typing import Iterator
 # merge driver is run as `python3 scripts/lib/derived_merge.py`, so its directory is put first.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from bx_patterns import covered, files_covered  # noqa: E402
-from decl_toml import read_decl_toml  # noqa: E402
+from decl_toml import BX_PLATFORM, read_decl_toml, tool_entry  # noqa: E402
 from git_tree import (FIXTURE_COMMIT_ENV, Fixture, clean_env, env_alternates, git, glob_regex,  # noqa: E402
                       links_beside, object_dirs_env)
 from lock_resolve import (CRATES_IO, HEADER, LOCK, CrateHost, Key, Lock, Malformed, Package, Refused,  # noqa: E402
@@ -293,8 +293,7 @@ from lock_resolve import (CRATES_IO, HEADER, LOCK, CrateHost, Key, Lock, Malform
 from own_scratch import (SCRATCH_PARENT, in_scratch, process_start, scratch_dir, scratch_parent,  # noqa: E402
                          sweep_scratch)
 import pinning_layout  # noqa: E402  (a workspace that holds wz under its root, laid out in a tree)
-from wz_config import (BX_PLATFORM, KCONFIG_HOOK_TOOL, KCONFIG_TOOL, tool_entry, tool_prefix,  # noqa: E402
-                       venv_sites)
+from wz_config import KCONFIG_HOOK_TOOL, KCONFIG_TOOL, tool_prefix, venv_sites  # noqa: E402
 
 #: What `--check` reads of the tree (changed_gate_selftests.py).
 ARM_READS = {

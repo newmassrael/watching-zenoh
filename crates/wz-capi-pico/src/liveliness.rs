@@ -85,13 +85,14 @@ pub struct z_moved_liveliness_token_t {
 ///
 /// # Safety
 /// None of its own; a function of the facts' type, which every order is.
-pub(crate) unsafe fn token_order(
+pub(crate) unsafe fn token_order<'p>(
     _callback: *mut c_void,
     _options: *const c_void,
     _engine: &EngineHold,
     _then: Option<wz_capi_port::LetGo>,
-) -> Result<crate::session::Order, crate::locality::FieldRefusal> {
-    Ok(crate::session::Order::token(()))
+    place: crate::door::OrderPlace<'p>,
+) -> Result<crate::door::OrderWritten<'p>, crate::locality::FieldRefusal> {
+    Ok(place.write(Some(crate::session::Order::token(()))))
 }
 
 /// A token's facts. R2959 — pico declares the whole key, announces the token on that declaration,
@@ -223,9 +224,12 @@ crate::abi::impl_type_facts!(z_owned_liveliness_token_t, entity);
 
 crate::abi::retire_doors! {
     /// Retract a liveliness token, notifying subscribers (pico `z_liveliness_undeclare_token`).
-    /// Consumes the moved value.
+    /// Consumes the moved value. A gravestone is answered `Z_OK`, as pico's undeclaration
+    /// answers a token that holds nothing to retract
+    /// (`vendor/zenoh-pico/src/api/liveliness.c` @
+    /// `z_result_t _z_liveliness_token_clear(_z_liveliness_token_t *token) {`).
     z_liveliness_undeclare_token(z_moved_liveliness_token_t => z_owned_liveliness_token_t)
-        -> ZResult;
+        -> ZResult, vacant crate::result::Z_OK;
     /// Drop a liveliness token (pico `z_liveliness_token_drop`): the same path as its
     /// undeclaration. This UNDECLARES (see the module docs): upstream's `z_liveliness.c` never
     /// calls the explicit undeclare, so a drop that only freed memory would leave every
@@ -390,21 +394,24 @@ pub(crate) static LIVELINESS_SUBSCRIBER: crate::door::DeclareRow = crate::door::
 ///
 /// # Safety
 /// `callback` is a valid moved sample closure; `options` null or liveliness subscriber options.
-pub(crate) unsafe fn liveliness_subscriber_order(
+pub(crate) unsafe fn liveliness_subscriber_order<'p>(
     callback: *mut c_void,
     options: *const c_void,
     _engine: &EngineHold,
     then: Option<wz_capi_port::LetGo>,
-) -> Result<crate::session::Order, crate::locality::FieldRefusal> {
+    place: crate::door::OrderPlace<'p>,
+) -> Result<crate::door::OrderWritten<'p>, crate::locality::FieldRefusal> {
     // SAFETY: the caller's.
     let closure = unsafe { crate::pubsub::adopt_sample_closure(callback.cast()) };
     let options = options.cast::<z_liveliness_subscriber_options_t>();
     // SAFETY: the caller's: null or liveliness subscriber options.
     let history = !options.is_null() && unsafe { (*options).history };
-    Ok(crate::session::Order::liveliness_subscriber(
-        history,
-        liveliness_sink(closure, then),
-    ))
+    Ok(
+        place.write(Some(crate::session::Order::liveliness_subscriber(
+            history,
+            liveliness_sink(closure, then),
+        ))),
+    )
 }
 
 /// A liveliness subscriber's facts. R2959 — pico declares the WHOLE key for a liveliness

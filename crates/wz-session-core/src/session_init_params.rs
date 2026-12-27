@@ -491,48 +491,28 @@ pub const KEEP_ALIVE_PER_LEASE: u32 = 4;
 /// `set(Z_TRANSPORT_LEASE_EXPIRE_FACTOR 3 CACHE STRING "Default session lease expire factor.")`).
 pub const PICO_LEASE_EXPIRE_FACTOR: u32 = 3;
 
-/// Which lease a keepalive interval is a share of.
-///
-/// The two originals divide different leases. zenoh divides the lease the
-/// session itself was configured with, whatever the peer advertised
-/// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
-/// `let keep_alive = self.manager.config.unicast.lease`). zenoh-pico divides
-/// the lease the session adopted at its handshake, the smaller of its own and
-/// the peer's (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-/// `param->_lease = (oam._body._open._lease < Z_TRANSPORT_LEASE) ? oam._body._open._lease : Z_TRANSPORT_LEASE;`),
-/// which every task of the transport then reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LeaseBasis {
-    /// The lease this session advertises: zenoh's.
-    Own,
-    /// The lease the session adopted, the smaller of the two advertised:
-    /// zenoh-pico's.
-    Adopted,
-}
-
-/// How often a session's keepalive speaks on an idle link: every lease of
-/// `basis`, divided by `per_lease`.
+/// How often a session's keepalive speaks on an idle link: the lease the peer may let this end
+/// go after, divided by `per_lease`.
 ///
 /// It is the transmit side of liveness. The peer closes a session it has heard
 /// nothing from for its lease, so a session that sends nothing else sends a
 /// keepalive whenever it has been silent for one interval, and the peer hears
 /// about `per_lease` of them in each lease. Upstream configures it as
 /// `transport/link/tx/keep_alive` (4 by default) and zenoh-pico builds it in as
-/// `Z_TRANSPORT_LEASE_EXPIRE_FACTOR` (3 by default); the two also divide
-/// different leases ([`LeaseBasis`]), so each interface states both halves.
+/// `Z_TRANSPORT_LEASE_EXPIRE_FACTOR` (3 by default), which is `Default`.
 ///
-/// `Default` is the cadence every wz session kept before this was a value:
-/// the adopted lease in three, which is zenoh-pico's. The zenoh interface
-/// states zenoh's own, [`Self::ZENOH`], and a node that honours the key
-/// `transport/link/tx/keep_alive` builds it from the key; a router's
-/// capacity model still reads the three it was calibrated on.
+/// The lease divided is the smaller of the two the link's ends said
+/// (`SessionLinkActions::keepalive_interval_ms`), under either count. zenoh divides its own
+/// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+/// `let keep_alive = self.manager.config.unicast.lease`), which a zenoh-pico peer of a shorter
+/// lease lets go of: it holds the link for the smaller
+/// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+/// `param->_lease = (oam._body._open._lease < Z_TRANSPORT_LEASE) ? oam._body._open._lease : Z_TRANSPORT_LEASE;`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeepAliveConf {
     /// Keepalives in one lease; at least 1 (a config stating 0 is refused
     /// before it reaches a session, as upstream's division by it would fail).
     pub per_lease: u32,
-    /// Which lease is divided.
-    pub basis: LeaseBasis,
 }
 
 impl Default for KeepAliveConf {
@@ -543,25 +523,14 @@ impl Default for KeepAliveConf {
 
 impl KeepAliveConf {
     /// zenoh-pico's keepalive at its default factor.
-    pub const PICO: Self = Self::pico(PICO_LEASE_EXPIRE_FACTOR);
+    pub const PICO: Self = Self::new(PICO_LEASE_EXPIRE_FACTOR);
 
     /// zenoh's keepalive at its default `transport/link/tx/keep_alive`.
-    pub const ZENOH: Self = Self::zenoh(KEEP_ALIVE_PER_LEASE);
+    pub const ZENOH: Self = Self::new(KEEP_ALIVE_PER_LEASE);
 
-    /// zenoh's keepalive: `per_lease` of them in the session's own lease.
-    pub const fn zenoh(per_lease: u32) -> Self {
-        Self {
-            per_lease,
-            basis: LeaseBasis::Own,
-        }
-    }
-
-    /// zenoh-pico's keepalive: the adopted lease divided by `factor`.
-    pub const fn pico(factor: u32) -> Self {
-        Self {
-            per_lease: factor,
-            basis: LeaseBasis::Adopted,
-        }
+    /// `per_lease` keepalives in a lease.
+    pub const fn new(per_lease: u32) -> Self {
+        Self { per_lease }
     }
 
     /// What a session whose lease is `lease_ms` leaves a message that may not be dropped to keep its
@@ -569,23 +538,18 @@ impl KeepAliveConf {
     /// that lease before any peer advertised one: a link's own, once it holds a peer, is
     /// `SessionLinkActions::lease_left_us`.
     pub const fn lease_left_us(&self, lease_ms: u64, pace: crate::policy::KeepAlivePace) -> u64 {
-        crate::lease::lease_left_us(lease_ms, self.interval_ms(lease_ms, lease_ms), pace)
+        crate::lease::lease_left_us(lease_ms, self.interval_ms(lease_ms), pace)
     }
 
-    /// The interval, in milliseconds, for a session whose own lease is
-    /// `own_ms` and whose adopted lease is `adopted_ms`. Never 0, so a
+    /// The interval, in milliseconds, of a lease of `lease_ms`. Never 0, so a
     /// degenerate lease does not spin the emitter; a `per_lease` of 0 reads as 1.
-    pub const fn interval_ms(&self, own_ms: u64, adopted_ms: u64) -> u64 {
-        let lease = match self.basis {
-            LeaseBasis::Own => own_ms,
-            LeaseBasis::Adopted => adopted_ms,
-        };
+    pub const fn interval_ms(&self, lease_ms: u64) -> u64 {
         let per_lease = if self.per_lease == 0 {
             1
         } else {
             self.per_lease as u64
         };
-        match lease.checked_div(per_lease) {
+        match lease_ms.checked_div(per_lease) {
             Some(0) | None => 1,
             Some(interval) => interval,
         }
@@ -1342,18 +1306,11 @@ mod tcp_mtu_tests {
 mod keep_alive_tests {
     use super::{KeepAliveConf, PICO_LEASE_EXPIRE_FACTOR};
 
-    /// The two originals divide different leases by different numbers, and a session built for
-    /// one is not the other when the peer advertises a shorter lease than its own: zenoh keeps
-    /// its own lease's share, zenoh-pico the adopted (smaller) lease's.
+    /// Each original's count divides the lease it is given. Turned red by one count read for both.
     #[test]
-    fn zenoh_divides_its_own_lease_and_pico_the_adopted_one() {
-        let (own, adopted) = (10_000, 4_000);
-        assert_eq!(KeepAliveConf::ZENOH.interval_ms(own, adopted), 2_500);
-        assert_eq!(KeepAliveConf::PICO.interval_ms(own, adopted), 1_333);
-        // Control: with no shorter peer lease the two bases agree on the lease, so the
-        // difference above is the basis and the number, not the arithmetic.
-        assert_eq!(KeepAliveConf::pico(4).interval_ms(10_000, 10_000), 2_500);
-        assert_eq!(KeepAliveConf::zenoh(3).interval_ms(10_000, 10_000), 3_333);
+    fn a_lease_is_divided_by_the_count_of_its_original() {
+        assert_eq!(KeepAliveConf::ZENOH.interval_ms(10_000), 2_500);
+        assert_eq!(KeepAliveConf::PICO.interval_ms(10_000), 3_333);
     }
 
     /// What no session was given is what every wz session kept: pico's cadence.
@@ -1374,9 +1331,9 @@ mod keep_alive_tests {
     /// one rather than dividing by it.
     #[test]
     fn a_degenerate_lease_or_count_never_gives_a_zero_interval() {
-        assert_eq!(KeepAliveConf::pico(3).interval_ms(0, 0), 1);
-        assert_eq!(KeepAliveConf::zenoh(4).interval_ms(2, 2), 1);
-        assert_eq!(KeepAliveConf::zenoh(0).interval_ms(10_000, 10_000), 10_000);
+        assert_eq!(KeepAliveConf::new(3).interval_ms(0), 1);
+        assert_eq!(KeepAliveConf::new(4).interval_ms(2), 1);
+        assert_eq!(KeepAliveConf::new(0).interval_ms(10_000), 10_000);
     }
 }
 

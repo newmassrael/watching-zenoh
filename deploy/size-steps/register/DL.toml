@@ -9,5 +9,6 @@ cases = ["*"]
 owner = "one-drive-1220"
 # For the lines a dial runs: 71 now, about 50 after it, an estimate.
 estimate = [-900, 100]
+measured = ["nostd=-624", "pdef=-512", "api=-608", "ship=-648"]
 deletes = ["answer_dial", "settle_dial", "Dial::begin_on", "Dial::answer_on", "Begun::begin_next", "Begun::pass_on", "begin_planned", "begin_dial_on"]
 adds = ["dial::step", "step_dial", "dialled_over"]

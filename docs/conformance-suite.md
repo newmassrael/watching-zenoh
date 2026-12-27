@@ -77,8 +77,8 @@ purpose quotes nor a row of that file has is refused.
    - `X-IUT-BATCH-UNICAST`, `X-IUT-LEASE` and `X-IUT-KA-PER-LEASE`: what the implementation is
      configured with, where its PICS says a value is read from its configuration;
    - `X-TIMER-TOLERANCE-MS`: how far, in milliseconds, an instant the lower tester sees may be off
-     the one it expects, for a case that judges when something comes (`TP-KA-1`, `TP-LEASE-1`,
-     `TP-LEASE-2`). It
+     the one it expects, for a case that judges when something comes (`TP-KA-1` and `TP-LEASE-1`
+     to `TP-LEASE-6`). It
      holds the delays of the host the implementation runs on and of the test system's own, and is
      1000 at most. A host busier than that fails an implementation that did right. A test system
      that starts the implementation as a program of a Linux host avoids it by running itself on a

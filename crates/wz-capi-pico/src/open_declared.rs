@@ -731,7 +731,10 @@ unsafe fn drop_closure(kind: Kind, callback: *mut c_void) {
 /// # Safety
 /// The session of `handle` is prepared and nothing else reaches it; `element` was judged
 /// ([`Elements::judged`]).
-unsafe fn declare_one(handle: &crate::session::PicoSessionHandle, element: Parts) -> ZResult {
+unsafe fn declare_one(
+    handle: &crate::session::PicoSessionHandle,
+    element: Parts,
+) -> Result<(), ZResult> {
     let (facts, moves) = match element.kind {
         Kind::Subscriber => (
             &crate::pubsub::SUBSCRIBER_FACTS,
@@ -806,8 +809,7 @@ impl BeforeLinks for Declaring<'_> {
             };
             // The declaration consumes the closure whatever it answers.
             self.handed = self.handed.saturating_add(1);
-            let code = declare_one(handle, element);
-            if code != Z_OK {
+            if let Err(code) = declare_one(handle, element) {
                 return code;
             }
             self.declared = self.declared.saturating_add(1);

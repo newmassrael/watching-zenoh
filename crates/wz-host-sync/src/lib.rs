@@ -723,6 +723,27 @@ impl RawLock {
         }
     }
 
+    /// Leave the note `notes` to the lock's holder where one has it, the lock never taken
+    /// ([`NotedRawMutex::leave_held`]): whether one had it.
+    pub fn leave_held(&self, notes: u8) -> bool {
+        preempt();
+        let note = u32::from(notes & NOTE_BITS) << NOTE_SHIFT;
+        // Acquire: a word found free tells the caller what its last holder wrote.
+        let mut state = self.state.load(Ordering::Acquire);
+        while state & (LOCKED | HANDED) != 0 {
+            match self.state.compare_exchange(
+                state,
+                state | note,
+                Ordering::Release,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return true,
+                Err(now) => state = now,
+            }
+        }
+        false
+    }
+
     /// The notes left to the hold so far, taken out of the word, the lock still held
     /// ([`NotedRawMutex::take_notes`]).
     ///
@@ -810,7 +831,7 @@ const fn notes_of(state: u32) -> u8 {
 }
 
 // SAFETY: a note is written only into a held or handed word, by an exchange that reads the word
-// held (`RawLock::leave`), so a free word keeps none and a take of one is handed none; it leaves
+// held (`RawLock::leave`, `RawLock::leave_held`), so a free word keeps none and a take of one is handed none; it leaves
 // the word only by the holder's exchange that takes it out (`RawLock::release_noted`,
 // `RawLock::take_notes`) or by the sleeper's take of a handed word (`RawLock::take_handed`),
 // each an acquire of the leaver's release; and the release that frees the word is an exchange from
@@ -825,6 +846,11 @@ unsafe impl NotedRawMutex for RawLock {
     #[inline]
     fn leave(&self, notes: u8) -> bool {
         RawLock::leave(self, notes)
+    }
+
+    #[inline]
+    fn leave_held(&self, notes: u8) -> bool {
+        RawLock::leave_held(self, notes)
     }
 
     #[inline]
@@ -1887,14 +1913,21 @@ mod tests {
 
     /// A note left to a held lock is kept in its word, past a spin and a look for waiters, and a
     /// release of the hold is handed it with the lock still held; a note left to a free lock takes
-    /// it. Turned red by a leave that takes a held lock or notes a free one (`RawLock::leave`), a
+    /// it, unless it is left to a holder alone. Turned red by a leave that takes a held lock or notes a
+    /// free one (`RawLock::leave`), one that takes or notes a free lock (`RawLock::leave_held`), a
     /// release that frees a word with a note in it (`RawLock::unlock_noted`), or a note read as a
     /// thread waiting (`RawLock::is_awaited`).
     #[test]
     fn a_note_left_to_a_held_lock_is_handed_to_its_release() {
         let lock = RawLock::new();
+        assert!(!lock.leave_held(0b001), "a free lock has no holder");
+        assert_eq!(
+            lock.state.load(Ordering::SeqCst),
+            UNLOCKED,
+            "and stays free"
+        );
         assert!(lock.leave(0b001), "a free lock is taken by the leave");
-        assert!(!lock.leave(0b100), "a held one keeps the note");
+        assert!(lock.leave_held(0b100), "a held one keeps the note");
         assert_eq!(lock.noted(), 0b100);
         assert!(!lock.is_awaited(), "a note is no thread waiting");
         assert_eq!(lock.spin(), LOCKED + (0b100 << NOTE_SHIFT), "spun past");
