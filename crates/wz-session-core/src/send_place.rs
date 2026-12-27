@@ -4000,7 +4000,7 @@ mod tests {
     fn a_chain_none_of_which_left_owes_its_peer_nothing() {
         const LONG: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ";
         let send = |place: &mut Place, socket: &Socket| {
-            ride_within(place, socket, message(true, false), LONG, ALONE, &waits(0))
+            ride_within(place, socket, message(true, true), LONG, ALONE, &waits(0))
         };
         let of_place = || SendPlace::new(OwnBatch::new(vec![0; 256]), limits(24), false);
         let unbroken = Socket::with_room(64);
