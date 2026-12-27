@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A check of the shipped library before a landing now reads what the cooperative engine asserts of its own types. cargo check evaluates a free constant and no other: not a constant of a type, and none written inline in a function, generic or not. So an engine bound that a change broke passed every build a landing waits for, and the build that makes the engine's code, after the landing, was the first to say so (E0080). The seven assertions of the engine that this concerns are named by one constant of its session type (BUILD_HOLDS), and the crate that names the engine's concrete types reads it in a free constant; an assertion the engine gains over its own types is named there beside the use it guards. Asking a build that makes code instead was weighed: a first such run of the library with threads took 84 processor seconds, where the constant's cost is about 2 a check (16 against 14 on one machine, one run each). Of about 109 assertions counted in the sources that a check does not evaluate, 107 of them in the crates of the shipped library, these seven are held; most of the rest state alignment, a role or a misuse, and a few bounds that grow with a build in other crates are still said by the first build alone.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine/direct.rs: Session::BUILD_HOLDS, and the bound of a face's words as a constant of the type.
+- crates/wz-capi-coop/src/engine/pinned.rs, engine/registry/placed.rs: the pinned call's assertion as a constant of the type, and the application's laid room visible to the engine.
+- crates/wz-capi-pico/src/session.rs: the free constant that reads it for the engine this library makes.
+'''
+verification = '''
+- cargo check through bx of the library in each of the two release profiles: pass. On a probe commit, never to land, one of the seven bounds was made false: the same check fails with E0080 at that line.
+- cargo clippy through bx of wz-capi-coop and of wz-capi-pico, default features, all targets, warnings denied: pass.
+- the static gates of scripts/lib and the four of tools/wz-verify a lane runs itself, and the landing's own checks (land_preflight.py --tip): exit 0.
+- not run: the size of the images, whose verdict was still being made when this was written; clippy in the release profiles; the engine's assertions on a 32-bit or a Windows target; the lanes after the landing.
+'''
+carry = '''
+- None.
+'''
