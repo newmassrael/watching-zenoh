@@ -266,7 +266,7 @@ Which messages stop their source, and for how long, is upstream's rule:
 |---|---|---|
 | best effort, or congestion control `Drop` | waits `wait_before_drop` (1 ms; a fragmented one up to `max_wait_before_drop_fragments`, 50 ms), is dropped and counted, and marks its priority congested: the next such message is dropped at once (`io/zenoh-transport/src/common/pipeline.rs` @ `let (wait_time, max_wait_time) = if msg.is_droppable() {`) | the same, by the link's own send. The source is not stopped |
 | reliable and `Block` | the receiving task waits up to `wait_before_close` (5 s) | the source's reading stops, its frame stays where it was received, and the destination is marked owed |
-| reliable and `BlockFirst` | one a link and priority waits on a thread of its own; another waits `wait_before_drop` for that place, then is dropped and counted (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `if msg.congestion_control() == CongestionControl::BlockFirst {`) | the source is not stopped, so the one that waits needs a place of its own. Step 3 settles the count of those places from a limit the open reads; with none free the message is dropped and counted |
+| reliable and `BlockFirst` | one a link and priority waits on a thread of its own; another waits `wait_before_drop` for that place, then is dropped and counted (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `if msg.congestion_control() == CongestionControl::BlockFirst {`) | the source is not stopped: the message keeps the link's own send, as a droppable one does, and the one that waits has its priority's place at the destination's link (`crates/wz-session-core/src/session_actions/first_waits.rs`), eight a link and none of them the open's to size. With the place taken the next is dropped and counted once its `wait_before_drop` is spent. A build whose links keep no such place (no `link-pipeline`) sends it as `Block` |
 
 **After `wait_before_close`** upstream closes the destination and not the source
 (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `fn handle_push_result(`): the link is marked
@@ -372,14 +372,16 @@ by its declared id reads one flag more, under the hold it has: whether its peers
 now. A get that found no room
 for its one leg on the router ends by its deadline.
 
-**What is a node from its open**: a peer that listens and is under a namespace or a traffic policy.
-Its links would key and judge for themselves what a node leaves to its router, and have nothing to
-hand to one made later, so its router does both from the first link on, with or without a client. The
-same peer listening on nothing stays a plain session, as no client comes to it.
+**What is a node from its open**: a peer that listens and is under a namespace or a traffic policy, or
+joins a group. The links of the first two would key and judge for themselves what a node leaves to
+its router, and have nothing to hand to one made later, so its router does both from the first link
+on, with or without a client. The members of the third would be told of the session twice, by it and
+by a router made later, so its router holds the group from the open. The same peer listening on
+nothing stays a plain session, as no client comes to it.
 
 **What stays a plain session**, as its peers were told by then what a router cannot take back: one
-that joined a group, and one that states a policy value its router does not do
-(`SessionPolicy::kept_from_node`): entities that name the links they are told on, or no answer to a
+that joined more than one group, as a router holds one, and one that states a policy value its router
+does not do (`SessionPolicy::kept_from_node`): entities that name the links they are told on, or no answer to a
 peer's Interest, say. Each policy's declaration says who does it once a router speaks for the session
 (`on_node`, `deploy/wz-config.toml`), so a new policy is judged as it is added. A client of such a
 peer reaches that peer alone, as before.

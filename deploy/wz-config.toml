@@ -10686,8 +10686,9 @@ id = "query-unanswerable-final"
 kind = "choice"
 kconfig = "WZ_POLICY_QUERY_UNANSWERABLE_FINAL"
 choices = ["none", "empty-final"]
-default = "none"
-upstream = "Drops a query from a peer whose key it cannot resolve (an id the peer never declared to it) before the query reaches any queryable, and sends nothing back, so the asker waits out its own timeout."
+default = "empty-final"
+defect = "z_open 0 scene-query-on-an-undeclared-id"
+upstream = "Answers a query from a peer whose key it cannot resolve (an id the peer never declared to it) at once with a RESPONSE_FINAL and no reply. zenoh-pico drops the query before it reaches any queryable and sends nothing back, `none`, so the asker waits out its own timeout."
 scope = "session"
 binding = "open"
 mutability = "fixed"
@@ -10699,11 +10700,11 @@ on_node = "any"
 since = 2
 help = '''
 How a node answers a query from a peer that it cannot run at all because the
-query's key names an id the peer never declared to this node. `none` sends
-nothing, as upstream does, and the asker's query ends only at its own timeout.
-`empty-final` answers it at once with a RESPONSE_FINAL and no reply, the answer
-a query that matched no queryable gets, so the asker learns now that nothing
-will come. A query whose parameters or attachment are longer than the build
+query's key names an id the peer never declared to this node. `empty-final`,
+as zenoh does, answers it at once with a RESPONSE_FINAL and no reply, the
+answer a query that matched no queryable gets, so the asker learns now that
+nothing will come. `none` sends nothing, as zenoh-pico does, and the asker's
+query ends only at its own timeout. A query whose parameters or attachment are longer than the build
 allows is answered with that final under either value, and a query that
 arrives while the node has no room left to hold another final is refused and
 counted under either value, since the final it would owe has nowhere to wait.
@@ -10713,10 +10714,15 @@ too, since the key may be one the peer did declare.
 '''
 
 [policy.original_default]
+# zenoh and zenoh-c send the Final (`zenoh/src/net/routing/dispatcher/queries.rs` @
+# `Route query with unknown scope`), the default.
 # zenoh-pico leaves a query whose key it cannot resolve before it runs a queryable or sends a Final
 # (`vendor/zenoh-pico/src/session/queryable.c` @
 # `_Z_CLEAN_RETURN_IF_ERR(_z_session_queryable_get_infos(zn, &qle_infos, q_key, peer), _z_wireexpr_clear(q_key);`).
 zenoh-pico = "none"
+
+[policy.basis]
+empty-final = "upstream: zenoh ends a query whose key names an id it was never told with a Final, sent at once (`zenoh/src/net/routing/dispatcher/queries.rs` @ `Route query with unknown scope`)."
 
 [[policy]]
 id = "zid-derivation"
@@ -13514,7 +13520,7 @@ fragment-first-after-gap = "restart"
 link-tie-order = "zid-number"
 crossing-links = "keep-each"
 group-tx-coalesce = "off"
-query-unanswerable-final = "none"
+query-unanswerable-final = "empty-final"
 zid-derivation = "random"
 handshake-stray-message = "fail"
 handshake-cookie = "drawn"
@@ -13638,7 +13644,7 @@ fragment-first-after-gap = "restart"
 link-tie-order = "zid-number"
 crossing-links = "keep-each"
 group-tx-coalesce = "off"
-query-unanswerable-final = "none"
+query-unanswerable-final = "empty-final"
 zid-derivation = "random"
 handshake-stray-message = "fail"
 handshake-cookie = "drawn"

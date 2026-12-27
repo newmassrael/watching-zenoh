@@ -13410,7 +13410,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             face,
             FaceKind::Group,
             (times, LinkRole::Dial, 1),
-            link_sets::group(at),
+            link_sets::group(group::NthGroup::of_config(at)),
         ) {
             return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
         }
@@ -13482,7 +13482,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         let tables = tables(&self.app);
         let rows = tables.liveliness_subscribers().iter();
         for (handle, _) in
-            rows.filter(|(_, row)| link_sets::reaches_group(row.links(), group.row()))
+            rows.filter(|(_, row)| link_sets::reaches_group(row.links(), group.nth()))
         {
             let ask = tables.declared_as::<replay::Delta<'_>>(
                 DeclaredRow::of(handle),
@@ -13674,7 +13674,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // A group whose session ended holds no members to read; its leg notes it once.
             if !group.has_ended() {
-                report.keep_members(at, link_sets::group(at), group);
+                report.keep_members(at, link_sets::group(group.nth()), group);
             }
         }
     }
@@ -23848,7 +23848,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 link_report::LinkOutcome::Dropped
                             };
                             reported.note_group_of(
-                                link_sets::group(at),
+                                link_sets::group_at(at),
                                 group.map(|group| group as &dyn link_report::MemberIds),
                                 outcome,
                             );
@@ -24931,7 +24931,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Locality::Any,
                 )
                 .is_some();
-            if !group.has_ended() && announced && link_sets::reaches_group(token.links, group.row())
+            if !group.has_ended() && announced && link_sets::reaches_group(token.links, group.nth())
             {
                 // A group no face holds the place of has no link a set names.
                 let link = core

@@ -106,6 +106,10 @@ type Owing = wz_runtime_coop::faces::OwingWaits;
 pub(super) struct SendWait {
     #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
     droppable: bool,
+    /// Whether the message is block-first and waits for its priority's place at a link
+    /// ([`Self::goes_first`]).
+    #[cfg(all(feature = "push", wz_link_pipeline))]
+    first: core::cell::Cell<bool>,
     /// Whether nothing but the loss of its links ends it ([`Self::go_to_the_end`]).
     #[cfg(wz_promises)]
     to_end: core::cell::Cell<bool>,
@@ -166,6 +170,8 @@ impl SendWait {
         Self {
             #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
             droppable,
+            #[cfg(all(feature = "push", wz_link_pipeline))]
+            first: core::cell::Cell::new(false),
             #[cfg(wz_promises)]
             to_end: core::cell::Cell::new(false),
             #[cfg(wz_promises)]
@@ -181,6 +187,28 @@ impl SendWait {
             #[cfg(all(feature = "link-times", feature = "publish-targets", wz_promises))]
             whole: core::cell::Cell::new(false),
         }
+    }
+
+    /// Wait as a `first` message, one sent block-first: a link with no room keeps the one that asks
+    /// first and lets its sender go on, so a send still waiting has another of its priority before
+    /// it, and waits for that one's place as long as a message that may be dropped does
+    /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @
+    /// `.wait_timeout(self.manager.config.wait_before_drop)`).
+    #[cfg(all(feature = "push", wz_link_pipeline))]
+    pub(super) fn goes_first(&self, first: bool) {
+        self.first
+            .set(first && wz_session_core::session_actions::KEEPS_FIRSTS);
+    }
+
+    /// Whether the message is dropped once its wait is spent: one that may be, or a block-first one
+    /// that waits for its priority's place.
+    #[cfg(all(feature = "push", wz_send_waits))]
+    fn drops_past_its_wait(&self) -> bool {
+        #[cfg(wz_link_pipeline)]
+        if self.first.get() {
+            return true;
+        }
+        self.droppable
     }
 
     /// Wait as a message sent to every face of its set or to none: the first link whose own wait
@@ -396,7 +424,7 @@ impl SendWait {
             return PushDeadline::new(false, &until_lost);
         }
         #[cfg(feature = "push")]
-        let droppable = self.droppable;
+        let droppable = self.drops_past_its_wait();
         #[cfg(not(feature = "push"))]
         let droppable = false;
         PushDeadline::new(droppable, conf).within(true, || keep_alive.lease_left_us(lease_ms, pace))
@@ -641,7 +669,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         if self.waits_for_no_room() {
             #[cfg(feature = "push")]
-            if wait.droppable() {
+            if wait.drops_past_its_wait() {
                 if self.held_drop.tells() {
                     return PassesEnded::ToReader(wz_capi_port::FanoutError::HeldConduit);
                 }
@@ -785,6 +813,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let config = &core.0.engine.config;
         if wait.turned_to_the_end() {
             *spending = None;
+        }
+        // A lowlatency transport has no block-first
+        // (`io/zenoh-transport/src/unicast/lowlatency/link.rs` @ `pub(super) fn send(`): its links
+        // keep none.
+        #[cfg(all(feature = "push", feature = "transport-lowlatency", wz_link_pipeline))]
+        if config.transport_mode == Some(crate::engine::TransportMode::LowLatency) {
+            wait.goes_first(false);
         }
         let spending = spending.get_or_insert_with(|| {
             Spending::new(

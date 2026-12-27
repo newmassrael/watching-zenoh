@@ -1590,23 +1590,24 @@ config WZ_POLICY_CROSSING_LINKS_ALLOWS_KEEP_EACH
 
 choice WZ_POLICY_QUERY_UNANSWERABLE_FINAL
 	prompt "query-unanswerable-final"
-	default WZ_POLICY_QUERY_UNANSWERABLE_FINAL_NONE
+	default WZ_POLICY_QUERY_UNANSWERABLE_FINAL_EMPTY_FINAL
 	help
 	  How a node answers a query from a peer that it cannot run at all because the
-	  query's key names an id the peer never declared to this node. `none` sends
-	  nothing, as upstream does, and the asker's query ends only at its own timeout.
-	  `empty-final` answers it at once with a RESPONSE_FINAL and no reply, the answer
-	  a query that matched no queryable gets, so the asker learns now that nothing
-	  will come. A query whose parameters or attachment are longer than the build
+	  query's key names an id the peer never declared to this node. `empty-final`,
+	  as zenoh does, answers it at once with a RESPONSE_FINAL and no reply, the
+	  answer a query that matched no queryable gets, so the asker learns now that
+	  nothing will come. `none` sends nothing, as zenoh-pico does, and the asker's
+	  query ends only at its own timeout. A query whose parameters or attachment are longer than the build
 	  allows is answered with that final under either value, and a query that
 	  arrives while the node has no room left to hold another final is refused and
 	  counted under either value, since the final it would owe has nowhere to wait.
 	  A node that has refused an id a peer declared, for want of room, answers that
 	  peer's queries whose key it cannot resolve with that final under either value
 	  too, since the key may be one the peer did declare.
-	  Upstream: Drops a query from a peer whose key it cannot resolve (an id the
-	  peer never declared to it) before the query reaches any queryable, and sends
-	  nothing back, so the asker waits out its own timeout.
+	  Upstream: Answers a query from a peer whose key it cannot resolve (an id the
+	  peer never declared to it) at once with a RESPONSE_FINAL and no reply.
+	  zenoh-pico drops the query before it reaches any queryable and sends nothing
+	  back, `none`, so the asker waits out its own timeout.
 
 config WZ_POLICY_QUERY_UNANSWERABLE_FINAL_NONE
 	bool "none"

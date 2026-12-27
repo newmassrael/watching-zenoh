@@ -1146,6 +1146,17 @@ mod tests {
                 original.id()
             );
         }
+        // A query whose key cannot be read is ended, zenoh's rule, in every original's sessions: what
+        // zenoh-pico does is judged by the cell `z_open 0 scene-query-on-an-undeclared-id`.
+        for original in [Original::ZenohPico, Original::Zenoh, Original::ZenohC] {
+            assert_eq!(original_default("query-unanswerable-final", original), None);
+            assert_eq!(
+                SessionPolicy::of_original(original).query_unanswerable_final(),
+                QueryUnanswerableFinal::EmptyFinal,
+                "{}",
+                original.id()
+            );
+        }
         // zenoh-pico sets SO_KEEPALIVE on its TCP sockets; zenoh leaves the system's setting, and
         // zenoh-c opens zenoh's links.
         assert_eq!(original_default("tcp-keepalive", Original::ZenohPico), None);

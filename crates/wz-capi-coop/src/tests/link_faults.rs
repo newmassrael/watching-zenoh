@@ -141,6 +141,14 @@ fn three_leases(sim: &Sim) {
     });
 }
 
+/// What [`closes_in`] reads of a client's stream whose link was lost and could still be written to:
+/// one Close as its last batch, or none in a build that owes its peer none
+/// (`wz_session_core::close_reason::LEASE_EXPIRY_CLOSES`).
+const LOSS_CLOSES: (usize, bool) = match wz_session_core::close_reason::LEASE_EXPIRY_CLOSES {
+    true => (1, true),
+    false => (0, false),
+};
+
 /// The Closes the batches of one stream `stream` carried, each batch behind its little-endian
 /// length: how many batches opened with a Close, and whether the stream's last batch is one. A
 /// Close is written in a batch of its own, as a transport message that is no network message's.
@@ -261,8 +269,9 @@ fn a_dialled_link_that_reads_a_framing_error_closes_once_and_is_dialled_again() 
 }
 
 /// A client whose established link reads a length past any batch it takes ends the link at once, the
-/// clock standing, with one Close as its last batch, and dials it again, whether the length comes
-/// alone or in one read behind a whole batch; a put after it is heard. Turned red by a link that
+/// clock standing, with one Close as its last batch where its build owes one ([`LOSS_CLOSES`]), and
+/// dials it again, whether the length comes alone or in one read behind a whole batch; a put after
+/// it is heard. Turned red by a link that
 /// says it holds no input where such a length lies behind a batch (`Behind::after`), whose end then
 /// waits for the next thing that turns the session, and by one that takes no Close once it ended
 /// on what it could not read (`StreamFlow::unwritable`).
@@ -285,8 +294,8 @@ fn a_length_past_a_batch_ends_a_dialled_link_at_once_with_its_close() {
             );
             assert_eq!(
                 closes_in(&sim.recorded_writes()[0]),
-                (1, true),
-                "seed {seed:#x}, {bytes:?}: the link ends with its one Close"
+                LOSS_CLOSES,
+                "seed {seed:#x}, {bytes:?}: the link ends with the Close its build owes"
             );
             assert_eq!(put(&client, b"after"), Ok(()));
             sim.turns_until("the listener to hear the put after the length", || {
@@ -348,7 +357,8 @@ fn a_jump_behind_an_old_frame_ends_the_link_of_a_peer_that_declares_still() {
 }
 
 /// A client whose peer ends its sending half and reads on tells the peer its end: one Close is the
-/// link's last batch, read by the peer, the clock standing, and the client dials again. Turned red
+/// link's last batch where its build owes one ([`LOSS_CLOSES`]), the clock standing, and the client
+/// dials again. Turned red
 /// by a link that takes no Close once it read its peer's end (`StreamFlow::refuses`).
 #[test]
 fn a_link_whose_peer_ends_its_sending_half_ends_with_its_close() {
@@ -362,8 +372,8 @@ fn a_link_whose_peer_ends_its_sending_half_ends_with_its_close() {
         assert_eq!(sim.clock().now_us(), since, "seed {seed:#x}: no wait");
         assert_eq!(
             closes_in(&sim.recorded_writes()[0]),
-            (1, true),
-            "seed {seed:#x}: the link ends with its one Close"
+            LOSS_CLOSES,
+            "seed {seed:#x}: the link ends with the Close its build owes"
         );
     });
 }

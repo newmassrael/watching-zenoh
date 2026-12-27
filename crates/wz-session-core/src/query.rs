@@ -6612,37 +6612,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn dispatch_messages_skips_final_when_keyexpr_unresolvable() {
-        let mut reg = QueryableRegistry::new();
-        reg.register("sensors/temp", |_q, responder| {
-            let _ = responder.send(AnswerParts::put(b"21.0"));
-        })
-        .expect("no quota is stated on this table");
-
-        // mapping_id=99 not in peer table -> dispatch drops silently.
-        let messages = vec![NetworkMessage::Request(Box::new(request_query(
-            99, 99, None,
-        )))];
-        let mut replies = KeptReplies::new();
-        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
-        QueryPeer::default().dispatch_messages(
-            &mut reg,
-            &messages,
-            &HashMap::new(),
-            &mut replies,
-            &mut finals.of_link(1, 0),
-        );
-        assert!(replies.is_empty());
-        assert!(
-            finals.is_empty(),
-            "un-resolvable mapping id must not enqueue a Final"
-        );
-    }
-
-    /// `query-unanswerable-final = empty-final`: the same query whose mapping id the peer never
-    /// declared is answered with an empty Final, and still runs no queryable. Stating `none`
-    /// again returns the registry to upstream's silence. A value the build's domain leaves out is
+    /// `query-unanswerable-final = empty-final`, zenoh's and the default: a query whose mapping id
+    /// the peer never declared is answered with an empty Final, and runs no queryable. Stating
+    /// `none` leaves the asker to its own timeout. A value the build's domain leaves out is
     /// one no snapshot of the build holds, and stating it leaves the registry as it was, so each
     /// answer below is the domain's, whichever `WZ_POLICY_*_ALLOWS_*` the test build states.
     #[test]
@@ -6697,7 +6669,7 @@ mod tests {
                     "empty-final: the asker is told at once that nothing will come"
                 );
             } else {
-                assert!(finals.is_empty(), "none: upstream's silence");
+                assert!(finals.is_empty(), "none: the asker is told nothing");
             }
         }
     }
@@ -6760,7 +6732,7 @@ mod tests {
             } else {
                 assert!(
                     finals.is_empty(),
-                    "none, nothing refused: upstream's silence"
+                    "none, nothing refused: the asker is told nothing"
                 );
             }
         }

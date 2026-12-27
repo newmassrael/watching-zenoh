@@ -1732,6 +1732,12 @@ pub struct LinkState<R: SessionRuntime> {
     /// (`HalvesMaking::lend_due`, `crate::due_word`), so the table's wait reads it with nothing
     /// of the link held; the link's own elsewhere.
     due_ms: LinkDue<R::Word>,
+    /// Whether a block-first message waits in [`Self::firsts`]: what every send on the link reads.
+    #[cfg(wz_first_waits)]
+    firsts_wait: R::Flag,
+    /// The block-first messages that wait for the link's room, one a priority (`first_waits`).
+    #[cfg(wz_first_waits)]
+    firsts: R::OwnLock<first_waits::FirstWaits>,
     /// The reason this link's Close frame carries: written by the FSM's
     /// `set_close_reason_*` on the transition into `Closing`, read by
     /// `send_close_frame_with_reason` on its entry. `None` until a
@@ -2558,6 +2564,11 @@ pub struct BlockFirstJob {
     body: alloc::vec::Vec<u8>,
 }
 
+/// Whether a link of this build keeps a block-first message for its room with the sender gone on
+/// (`first_waits`), so a second one of its priority waits no longer than a message that may be
+/// dropped.
+pub const KEEPS_FIRSTS: bool = cfg!(wz_first_waits);
+
 /// Which pass through [`SessionLinkActions::dispatch_network_message_at`] a message is on: what
 /// holds of its send, a bit for each answer the chokepoint asks. A stage is one of the values named
 /// below, so the chokepoint reads the word and never which stage it was.
@@ -2598,6 +2609,15 @@ impl DispatchStage {
     /// no room it lacks closes the group.
     #[cfg(all(feature = "session-multicast", feature = "alloc"))]
     const GROUP: u16 = 1 << 9;
+    /// The message was judged against those that wait at the link (`first_waits`).
+    #[cfg(wz_first_waits)]
+    const JUDGED: u16 = 1 << 10;
+    /// It is one of those that wait there ([`Self::of_first`]).
+    #[cfg(wz_first_waits)]
+    const FIRST: u16 = 1 << 11;
+    /// The mark of such a message and its priority, the three bits past it.
+    #[cfg(wz_first_waits)]
+    const FIRST_PLACE: u16 = Self::FIRST | 0b111 << 12;
 
     /// The caller's own send: observed, and scheduled if it is block-first.
     const FRESH: Self = Self(Self::OWN | Self::COUNTS | Self::SCHEDULES);
@@ -2743,6 +2763,59 @@ impl DispatchStage {
     #[inline(always)]
     const fn is_group(self) -> bool {
         self.has(Self::GROUP)
+    }
+
+    /// Whether the message is to be judged against those that wait at the link: a sender's own that
+    /// was not, and neither one sent under what an earlier pass was promised, nor a group's, nor
+    /// the push of a runtime's own background sender.
+    #[cfg(wz_first_waits)]
+    const fn unjudged(self) -> bool {
+        let apart = Self::HOLDS_ROOM | Self::JUDGED;
+        #[cfg(wz_chain_to_end)]
+        let apart = apart | Self::TO_END;
+        #[cfg(feature = "session-multicast")]
+        let apart = apart | Self::GROUP;
+        self.0 & apart == 0 && self.0 != Self::SCHEDULED.0
+    }
+
+    /// This stage, of a message judged to go beside those that wait: made as it was asked, and not
+    /// deferred again.
+    #[cfg(wz_first_waits)]
+    const fn beside(self) -> Self {
+        Self(self.0 & !Self::OWN | Self::JUDGED)
+    }
+
+    /// This stage, of the message in the place of `priority` among those that wait.
+    #[cfg(wz_first_waits)]
+    const fn of_first(self, priority: Priority) -> Self {
+        Self(self.beside().0 | Self::FIRST | (priority as u16) << 12)
+    }
+
+    /// The name a message that waits at the link keeps a chain under, whoever offers it again:
+    /// its place's, past every name a sender counts up to. `None` for every other message, which
+    /// keeps it under the one its session named (`SessionLinkActions::set_chain_sender`).
+    #[cfg(wz_first_waits)]
+    #[inline(always)]
+    const fn first_name(self) -> Option<u64> {
+        if self.0 & Self::FIRST == 0 {
+            return None;
+        }
+        Some(!((self.0 & Self::FIRST_PLACE) as u64))
+    }
+
+    /// Whether a message pushed at this stage is observed as it is: a probe's, which was not as it
+    /// entered.
+    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+    #[inline(always)]
+    const fn counts_pushed(self) -> bool {
+        #[cfg(wz_first_waits)]
+        {
+            self.0 & !(Self::JUDGED | Self::FIRST_PLACE) == Self::PROBE.0
+        }
+        #[cfg(not(wz_first_waits))]
+        {
+            self.0 == Self::PROBE.0
+        }
     }
 
     /// The stage a send asked at this one is made at in a session of `R`. A send that ends in its
@@ -3439,6 +3512,13 @@ impl<'a> KeptParts<'a> {
 
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 impl<'a, B> KeptPut<'a, B> {
+    /// Whether the Put is block-first: one of its priority waits for a link's room with its caller
+    /// gone on.
+    #[inline(always)]
+    pub fn block_first(&self) -> bool {
+        self.message.outbound.qos.congestion() == crate::qos::CongestionControl::BlockFirst
+    }
+
     /// The Put `put` on `key`, or the write `whole` says of it where there is one, sent as `send`
     /// says, with `beside` kept beside it.
     ///
@@ -3727,8 +3807,13 @@ pub type BlockFirstHandoff = alloc::boxed::Box<dyn Fn(BlockFirstJob) + Send + Sy
 // message's encoded body.
 #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
 mod send_deferral;
+
+#[cfg(wz_first_waits)]
+mod first_waits;
 #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
 use crate::send_deferral::SendDeferral;
+#[cfg(wz_first_waits)]
+pub(crate) use first_waits::FirstWaits;
 
 /// A session is a sender its owner may owe a flush to, beside the other kinds of sender the
 /// owner defers sends on.
@@ -4935,6 +5020,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 tx: crate::transport_tx::LinkTx::over_place(place),
                 stamps: StampWords::new(),
                 due_ms: due,
+                #[cfg(wz_first_waits)]
+                firsts_wait: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
+                #[cfg(wz_first_waits)]
+                firsts: R::own_lock(first_waits::FirstWaits::default()),
                 establish_phase: core::sync::atomic::AtomicU8::new(EstablishPhase::Before as u8),
                 close_reason: <R::Word as crate::runtime_cell::WordCell>::new(CloseReason::word_of(
                     None,
@@ -6238,24 +6327,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// before it is queued.
     #[cfg(all(feature = "alloc", not(feature = "tx-lend-only"), wz_data_send))]
     fn send_deferred(&self, deferred: send_deferral::DeferredSend) {
-        let send_deferral::DeferredSend {
-            conduit,
-            qos,
-            count,
-            body,
-        } = deferred;
+        let body = crate::tx_buf::kept_body(&deferred.body);
         let _ = self.dispatch_network_message_in(
             DispatchStage::LET_THROUGH,
-            &crate::transport_tx::OutboundMessage {
-                outbound: crate::transport_tx::Outbound {
-                    conduit,
-                    qos,
-                    size: body.len(),
-                },
-                count,
-                told: crate::transport_tx::LossAnswer::Untold,
-                body: crate::tx_buf::WireWriter::new(&crate::tx_buf::kept_body(&body)),
-            },
+            &deferred.message(crate::tx_buf::WireWriter::new(&body)),
         );
     }
 
@@ -7452,6 +7527,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(all(feature = "tx-kept-chain", wz_data_send))]
     fn chain_sender(&self) -> u64 {
         crate::runtime_cell::WordCell::load(&self.chain_sender, Ordering::Relaxed)
+    }
+
+    /// The name a message sent at `stage` keeps a chain under: its session's sender
+    /// ([`Self::chain_sender`]), or its place's where it waits at its link (`first_waits`).
+    #[cfg(all(feature = "tx-kept-chain", wz_data_send))]
+    #[inline(always)]
+    fn sender_of(&self, stage: DispatchStage) -> u64 {
+        #[cfg(wz_first_waits)]
+        if let Some(place) = stage.first_name() {
+            return place;
+        }
+        #[cfg(not(wz_first_waits))]
+        let _ = stage;
+        self.chain_sender()
     }
 
     /// How a send of the caller's own on this session asks its link for room
@@ -11546,6 +11635,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.core.out_of_band.staged() || self.transport_deletion_owed()
     }
 
+    /// Whether a block-first message waits at this link for its room (`first_waits`), which the
+    /// link's read offers it at each step: the step after the room comes is due at once.
+    #[inline]
+    pub fn firsts_wait(&self) -> bool {
+        #[cfg(wz_first_waits)]
+        {
+            self.link.firsts_wait()
+        }
+        #[cfg(not(wz_first_waits))]
+        {
+            false
+        }
+    }
+
     /// Whether the transport was deleted on another link and this one has not taken it yet; a
     /// build without multilink has no other link. The mutex is taken only once a deletion stands.
     fn transport_deletion_owed(&self) -> bool {
@@ -12157,6 +12260,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if stage.is_own() && self.deferred_sends.engaged() {
             return self.dispatch_deferrable(message);
         }
+        // Out of line for the few sends made while a block-first message waits at the link, and for
+        // such a message itself.
+        #[cfg(wz_first_waits)]
+        if self.meets_firsts(stage, message.outbound.qos) {
+            return self.dispatch_by_firsts(stage, message);
+        }
         // R2371 (`transport-stats`) — the NETWORK-message counters. Charged in
         // this function and not at `emit_on_link` because one wire write
         // carries a whole batch of these: the wire seam counts transport
@@ -12233,7 +12342,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.session_send_available()
         } else {
             let open = self.sends_open();
-            if open && self.sends_held() && !stage.holds_room() && !self.goes_on_with_a_chain() {
+            if open && self.sends_held() && !stage.holds_room() && !self.goes_on_with_a_chain(stage)
+            {
                 return self.answer_held_back(
                     #[cfg(feature = "alloc")]
                     stage,
@@ -12627,7 +12737,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let deadline = if R::SENDS_END_IN_CALL {
             deadline
         } else {
-            deadline.of_sender(self.chain_sender())
+            deadline.of_sender(self.sender_of(stage))
         };
         deadline
     }
@@ -12712,7 +12822,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         count: crate::transport_tx::TxCount,
     ) {
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-        if stage == DispatchStage::PROBE {
+        if stage.counts_pushed() {
             self.observe_payload(
                 crate::stats_registry::StatsDirection::Tx,
                 priority,
@@ -17995,13 +18105,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(all(feature = "codec-linkstate", wz_data_send))]
     #[cold]
     #[inline(never)]
-    fn goes_on_with_a_chain(&self) -> bool {
+    fn goes_on_with_a_chain(&self, stage: DispatchStage) -> bool {
         #[cfg(feature = "tx-kept-chain")]
         {
-            self.keeps_chain_for(self.chain_sender())
+            self.keeps_chain_for(self.sender_of(stage))
         }
         #[cfg(not(feature = "tx-kept-chain"))]
         {
+            let _ = stage;
             false
         }
     }
@@ -20551,6 +20662,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // The send limits were settled from the capabilities cleared below: the shut gate
             // withdraws them until the next establishment settles them anew and opens it.
             self.link.tx.transport_available.close();
+            // What waited for the closed transport's room is lost with it.
+            #[cfg(wz_first_waits)]
+            self.link.drop_firsts();
             // The next peer has been asked for nothing: the answers owed by the last are not
             // owed to it, and the replay asks again, noting each interest as it does.
             R::with_own_lock(&self.declaration_sync, |sync| sync.clear());

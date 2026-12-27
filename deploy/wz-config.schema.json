@@ -497,7 +497,7 @@
                 "none",
                 "empty-final"
               ],
-              "default": "none",
+              "default": "empty-final",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
