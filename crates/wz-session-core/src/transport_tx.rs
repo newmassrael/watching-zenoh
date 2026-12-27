@@ -3214,6 +3214,21 @@ impl TxCount {
     }
 }
 
+/// What the sender of a message is told where its link did not take it: its frame failed with the
+/// link, or its wait for room was spent on a session that expiry closes.
+#[cfg(wz_data_send)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LossAnswer {
+    /// Nothing: no caller waits for an answer of it.
+    Untold,
+    /// The loss of its link, in a session that answers a write its link failed
+    /// ([`crate::policy::SendWithoutLink::fails_unsent`]).
+    ByPolicy,
+    /// Either, whatever the session says of its other writes: a queryable's reply, which a get
+    /// waits for and which its program is told went nowhere.
+    Always,
+}
+
 /// One network message a transport sends, lent for the call: the message before its body
 /// ([`Outbound`]), what the counters take of it once pushed ([`TxCount`]) and the encoder that
 /// writes its body where the frame is built. A message written from borrowed parts is sent as this
@@ -3225,10 +3240,11 @@ pub struct OutboundMessage<'a> {
     pub outbound: Outbound,
     /// What the counters take of it once it is pushed.
     pub count: TxCount,
-    /// Whether its sender is told that its link failed it: a publication's, a query's, a reply's, a
-    /// declaration's or its retraction's, and an interest's, each of which a caller waits for the
-    /// answer of. No other message has one.
-    pub told: bool,
+    /// What its sender is told where its link did not take it: a publication's, a query's, a
+    /// relayed reply's, a declaration's or its retraction's, and an interest's as the session's
+    /// policy says, and always a queryable's own reply's. No other message has a caller that waits
+    /// for the answer.
+    pub told: LossAnswer,
     /// The encoder of the network message the frame carries.
     pub body: crate::tx_buf::WireWriter<'a>,
 }
@@ -3242,16 +3258,16 @@ impl<'a> OutboundMessage<'a> {
         class: crate::stats::NetworkStatsClass,
         body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
-        Self::made(outbound, class, false, body)
+        Self::made(outbound, class, LossAnswer::Untold, body)
     }
 
-    /// [`Self::new`], its sender told that its link failed it where `told` (`Self::told`): made
-    /// whole, so no message is made and then copied to set the flag.
+    /// [`Self::new`], its sender told of its loss as `told` says (`Self::told`): made whole, so no
+    /// message is made and then copied to set it.
     #[inline(always)]
     fn made(
         outbound: Outbound,
         class: crate::stats::NetworkStatsClass,
-        told: bool,
+        told: LossAnswer,
         body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
         Self {
@@ -3274,7 +3290,7 @@ impl<'a> OutboundMessage<'a> {
         Self::made(
             Outbound::publication(priority, reliable, qos, size),
             class,
-            true,
+            LossAnswer::ByPolicy,
             body,
         )
     }
@@ -3287,10 +3303,12 @@ impl<'a> OutboundMessage<'a> {
         class: crate::stats::NetworkStatsClass,
         body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
-        Self::made(Outbound::own_band(qos, reliable, size), class, true, body)
+        let outbound = Outbound::own_band(qos, reliable, size);
+        Self::made(outbound, class, LossAnswer::ByPolicy, body)
     }
 
-    /// A reply to a query, on the band its own QoS names.
+    /// A reply to a query, on the band its own QoS names: one relayed, or held for its link after
+    /// its queryable was answered.
     pub fn reply(
         qos: crate::sample::QosLevel,
         reliable: bool,
@@ -3298,7 +3316,20 @@ impl<'a> OutboundMessage<'a> {
         class: crate::stats::NetworkStatsClass,
         body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
-        Self::made(Outbound::own_band(qos, reliable, size), class, true, body)
+        let outbound = Outbound::own_band(qos, reliable, size);
+        Self::made(outbound, class, LossAnswer::ByPolicy, body)
+    }
+
+    /// [`Self::reply`] a queryable makes now, which is always told where its link did not take it.
+    pub fn own_reply(
+        qos: crate::sample::QosLevel,
+        reliable: bool,
+        size: SizeHint,
+        class: crate::stats::NetworkStatsClass,
+        body: crate::tx_buf::WireWriter<'a>,
+    ) -> Self {
+        let outbound = Outbound::own_band(qos, reliable, size);
+        Self::made(outbound, class, LossAnswer::Always, body)
     }
 
     /// The final of a query's replies, on the band of the query's QoS as its replies ride: a pure
@@ -3327,7 +3358,7 @@ impl<'a> OutboundMessage<'a> {
         Self::made(
             Outbound::control(qos, reliable, size),
             crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Declare),
-            true,
+            LossAnswer::ByPolicy,
             body,
         )
     }
@@ -3342,7 +3373,7 @@ impl<'a> OutboundMessage<'a> {
         Self::made(
             Outbound::control(qos, reliable, size),
             crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Interest),
-            true,
+            LossAnswer::ByPolicy,
             body,
         )
     }

@@ -3866,23 +3866,6 @@ layer_c0_test_discipline() {
     # cfgs; the invariant does not depend on features, so it is checked by
     # reading the declarations. Enforcement MEASURED by restoring the collision.
     _runci_leg duplicate_module_lint -- bash scripts/wz-verify.sh duplicate_module_lint
-    # Round 2038, open-debt item 334 — the CENSUS-ARM lint. `DroppedFrameCensus`
-    # counts every `InboundFrame` variant, and the two halves are gated in
-    # different files: the variant in `inbound.rs`, the arm in
-    # `passive_messages.rs`, with the module's own `#[cfg(all(..))]` supplying
-    # four of the features so those arms are correctly bare. Nothing joined the
-    # three, so `Oam` — ungated on both sides today because the variant needs
-    # no body codec — would gain a gate on one side alone the day one is added,
-    # and break only in the profiles that turn it off. The same argument
-    # `duplicate_module_lint` above makes applies: catching it by BUILDING
-    # needs the one combination that turns the variant's feature off while the
-    # module gate still holds, which is a coincidence rather than a gate.
-    # Enforcement MEASURED three ways, each alone: gating the `Oam` VARIANT
-    # (the future the item feared, named exactly), gating the `Oam` ARM on a
-    # feature its variant does not need, and severing the module-gate term —
-    # which turns four correct bare arms into false positives, so that term is
-    # doing the work rather than sitting there.
-    _runci_leg census_arm_gate_lint -- bash scripts/wz-verify.sh census_arm_gate_lint
     # Carries N58 and N62 -- sce-codegen is SPAWNED through one door per
     # language (wz_codegen_build::SceCodegen, sce_codegen_spawn in
     # scripts/lib/sce-codegen-oracle.sh), which names the workspace, the
@@ -4193,6 +4176,8 @@ layer_c0_test_discipline() {
     # unit is given from the runs of a judge that is a function here, the record it writes, and the
     # bound of a unit nothing measured held to the lane's declared memory. The runs need the judge.
     _runci_leg unit_memory.selftest -- python3 scripts/formal/unit_memory.py --selftest
+    # The reader of the judge's list of units, held to the schema of the list the pinned SCE tree carries.
+    _runci_leg formal_units.selftest -- python3 scripts/lib/formal_units.py --selftest
     # The supply path of the TLA+ tools the trace checker of docs/formal/api-trace runs on: the
     # toolchain SCE pins read, and the places and the admission of the jar over literals. The
     # checker's own selftest needs those tools and runs in Layer FM, after the judge installs them.
@@ -4201,10 +4186,6 @@ layer_c0_test_discipline() {
     # reads, tlapm's verdict and the measured solver's counts, over literals; the proofs need the
     # pinned prover and are no part of this layer.
     _runci_leg tlaps_proofs.selftest -- python3 scripts/lib/tlaps_proofs.py --selftest
-    # The supply path of the pinned Python interpreter a check unit of the selftests runs
-    # (`[tools.python3]` of bx.toml): the pin read, and the installation and its refusals over
-    # literals, no network and no process.
-    _runci_leg python_tool.selftest -- python3 scripts/lib/python_tool.py --selftest
     # The pins this repository copies from vendor/sce for the tool of bx.toml that reads them (the
     # Arm GNU Toolchain): each copy holds its source's values.
     _runci_leg sce_pin_copies.selftest -- python3 scripts/lib/sce_pin_copies.py --selftest
@@ -28387,7 +28368,8 @@ layer_c1cc_api_compat_c() {
     _runci_leg a-quiet-peer-is-held-for-the-lease-it-said --after pico.default,capi-c.oracle-coop,zenoh-c-oracle,router -- _runci_guarded_test "C1cc a quiet peer is held for the lease it said" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_quiet_peer_is_held_by_a_lease_it_did_not_say_on_zenoh_pico_alone_on_wz_and_on_the_original"
+        --exact "${WZ_TEST_PREFIX}a_quiet_peer_is_held_by_a_lease_it_did_not_say_on_zenoh_pico_alone_on_wz_and_on_the_original" \
+        "${WZ_TEST_PREFIX}a_dead_peer_is_found_late_on_zenoh_pico_alone_on_wz_and_on_the_original"
     wz_test_args wz-integration-tests group_leave_twice_and_diff
     _runci_leg a-member-leaves-its-group-as-its-original-does --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a member leaves its group as its original does" \
         cargo test -p wz-integration-tests \

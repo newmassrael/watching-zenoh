@@ -2175,8 +2175,8 @@ static int check_follow_door(void) {
             /* (ABI 70) Numbered keys: the document named in text, whose last
              * member is the key table, at the revision of the text-key document
              * in `big`, as the header promises. The revision is this consumer's
-             * own literal, as the documents' further down are: 46, where a
-             * value read under a limit gained whether it was cut. */
+             * own literal, as the documents' further down are: 47, where a
+             * key let go of for a ceiling was told from one never declared. */
             rc = wz_dissect_live_row_facts_since_flagged(
                 h, NULL, 0, "", 0, 0,
                 WZ_DISSECT_ROW_FACTS_CHANGED_HEADS | WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS,
@@ -2186,7 +2186,7 @@ static int check_follow_door(void) {
                   flagged_needed);
             {
                 static const unsigned char revision[] = {0x68, 'r', 'e', 'v', 'i', 's',
-                                                         'i',  'o', 'n', 0x18, 46};
+                                                         'i',  'o', 'n', 0x18, 47};
                 static const unsigned char table[] = {0x64, 'k', 'e', 'y', 's'};
                 int text_at = 0, numbered_at = 0, keyed = 0;
                 for (size_t i = 0; i + sizeof revision <= needed; i++) {
@@ -2208,7 +2208,7 @@ static int check_follow_door(void) {
                     }
                 }
                 CHECK(text_at && numbered_at && keyed,
-                      "row facts at revision 46: text keys %d, numbered keys %d, a key "
+                      "row facts at revision 47: text keys %d, numbered keys %d, a key "
                       "table %d",
                       text_at, numbered_at, keyed);
             }
@@ -4843,8 +4843,10 @@ int main(void) {
      * TCP flow keeps together. A key arrives; nothing retires.
      * 31: `dropped_by_limits` gains `bodies` and `body_bytes`, what the byte
      * ceiling took from rows that stay, and the payload plane `retired`. Keys
-     * arrive; nothing retires. */
-    revisioned[0].revision = 31;
+     * arrive; nothing retires.
+     * 32: `cause` gains `declaration_let_go`. A word arrives; nothing
+     * retires. */
+    revisioned[0].revision = 32;
     revisioned[0].doc = NULL;
     rc = wz_dissect_pcap_census(pcap, sizeof pcap, &revisioned[0].doc);
     CHECK(rc == WZ_DISSECT_OK, "census rc=%d", rc);
@@ -5239,8 +5241,10 @@ int main(void) {
      * 104: `dropped_by_limits` gains `bodies` and `body_bytes`, and a row
      * with no walk `declined_by`. Keys arrive; nothing retires.
      * 105: a value of a payload read under a limit gains `cut`, beside its
-     * `whole_bytes`. A key arrives; nothing retires. */
-    revisioned[2].revision = 105;
+     * `whole_bytes`. A key arrives; nothing retires.
+     * 106: `keyexpr_cause` gains `declaration_let_go`. A word arrives;
+     * nothing retires. */
+    revisioned[2].revision = 106;
     revisioned[2].doc = NULL;
     rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, &revisioned[2].doc);
     CHECK(rc == WZ_DISSECT_OK, "fields rc=%d", rc);
@@ -5281,8 +5285,10 @@ int main(void) {
      * 9: `dropped_by_limits` gains `bodies` and `body_bytes`. Keys arrive;
      * nothing retires.
      * 10: `body_bytes` counts what a message leaves when its body goes, and a
-     * declaration. A value moves under a stationary key; nothing retires. */
-    revisioned[4].revision = 10;
+     * declaration. A value moves under a stationary key; nothing retires.
+     * 11: it counts the keys that messages no longer held declared. A value
+     * moves under a stationary key; nothing retires. */
+    revisioned[4].revision = 11;
     revisioned[4].doc = NULL;
     {
         wz_dissect_live *retained = NULL;

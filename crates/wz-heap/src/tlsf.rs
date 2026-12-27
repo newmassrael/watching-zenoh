@@ -259,6 +259,12 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
         any
     }
 
+    /// The bytes from the area's start that blocks have reached, up to the untouched tail: what a
+    /// holder that commits the area in parts must have committed.
+    pub fn reached_bytes(&self) -> usize {
+        self.fresh as usize * GRANULE
+    }
+
     /// The bytes of the free blocks and of the untouched tail.
     pub fn free_bytes(&self) -> usize {
         self.free + self.tail_bytes()

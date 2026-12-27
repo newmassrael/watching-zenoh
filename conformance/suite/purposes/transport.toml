@@ -617,6 +617,20 @@ when = "The LT sends eight reliable Frames, each with a Push on a/b, one of each
 then = "The UT indicates the sample of each of the eight."
 
 [[purpose]]
+id = "TP-SN-10"
+asks = [
+    { of = "B-SN-1", words = ["and 0 after the largest. The agreed resolution gives the largest:", "2^14 - 1 for 16 bits,"] },
+    { of = "B-SN-2", words = ["where b comes after a", "modulo that many."] },
+    { of = "B-INIT-8", words = ["and the session runs at the value the InitAck states."] },
+    { of = "B-OPEN-6", words = ["and it is the sequence number ... on each channel."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is opened whose InitAck states sequence numbers of 16 bits, or of the 8 bits the InitSyn states where it states those, and whose OpenAck states the largest of them as the initial sequence number, and the UT has declared a subscriber on a/b."
+when = "The LT sends a reliable Frame of the largest number with a Push on a/b, then a Frame of the same channel of the sequence number 0 with another Push."
+then = "The initial sequence number of the OpenSyn is no larger than the largest, and the UT indicates both samples, the first Frame's first."
+
+[[purpose]]
 id = "TP-FRAG-1"
 asks = [
     { of = "B-FRAG-4", words = ["A message ... one network message."] },
@@ -848,6 +862,29 @@ primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
 with = "A session is established whose InitAck states no patch, sequence numbers of 8 bits and a batch size of 256 bytes, the LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
 when = "The LT reads the Fragments of a put of 2000 bytes on a/b, then nothing, while the UT makes the same put again and again with congestion control drop, up to one that is refused; then it reads on, and the UT makes the put once more, with congestion control block, and one that a Frame holds."
 then = "A message is given up between two of its Fragments, the last put comes whole or the link ends with no end of the message given up, and no Fragments of consecutive sequence numbers up to one whose M is clear hold more bytes than the first put."
+
+[[purpose]]
+id = "TP-FRAG-19"
+asks = [
+    { of = "B-FRAG-4", words = ["A message ... one network message."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitAck states no patch, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Push on a/b whole in one Fragment of the reliable channel, whose M is clear, then a Frame with another Push."
+then = "The UT indicates the sample of the first Push, and then that of the Frame."
+
+[[purpose]]
+id = "TP-FRAG-20"
+asks = [
+    { of = "B-FRAG-5", words = ["A receiver ... the session goes on."] },
+    { of = "B-FRAG-4", words = ["A message ... one network message."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitAck states no patch, and the UT has declared a subscriber on a/b."
+when = "The LT sends the first, the third and the last of the four Fragments of a Push on a/b, each with its own sequence number, then another Push in two Fragments, none missing, and then a Frame with a third."
+then = "The first sample the UT indicates is that of the second Push, whole, and the next is that of the third."
 
 [[purpose]]
 id = "TP-JOIN-1"

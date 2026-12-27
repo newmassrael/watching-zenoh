@@ -174,7 +174,7 @@ TOOLS = "{tools}"
 READ_THROUGH = {
     # Of the budgets, the rows of the tools the arm can be or start: no other bears on what it says.
     "scripts/lib/tool_memory.py": (("scripts/lib/tool_budgets.toml", r'^\[tool\."(?:{tools})(?: [^"]*)?"\]\n.*\n.*$'),),
-    "scripts/lib/lane_units.py": ("tools/wz-verify/wz-plan/lane_units.toml",),
+    "scripts/lib/lane_units.py": ("scripts/lib/lane_units.toml",),
 }
 #: Where a machine keeps the passes of the selftests that declare what they read (plan_store.py).
 PASSES_STORE = "gate-arms"

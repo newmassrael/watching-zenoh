@@ -73,7 +73,7 @@ use wz_session_core::reply_stage::RequestFinals;
 use wz_session_core::response_sink::LivelinessGetPrune;
 #[cfg(feature = "interest-answer")]
 use wz_session_core::response_sink::{DeclareReplySink, ResponseSink};
-#[cfg(not(any(feature = "listen", feature = "group")))]
+#[cfg(not(wz_counts_others))]
 use wz_session_core::slot_observer::NoOtherPeers;
 #[cfg(not(feature = "liveliness-get"))]
 use wz_session_core::slot_observer::NoRequesters;
@@ -82,9 +82,11 @@ use wz_session_core::slot_observer::NoRequesters;
     feature = "declarations-synced-event"
 )))]
 use wz_session_core::slot_observer::NoSink;
-#[cfg(any(feature = "listen", feature = "group"))]
+#[cfg(wz_counts_others)]
 use wz_session_core::slot_observer::OtherPeers;
-use wz_session_core::slot_observer::{ObserverSinks, SlotObserverOf, TakenAhead};
+#[cfg(feature = "declare")]
+use wz_session_core::slot_observer::TakenAhead;
+use wz_session_core::slot_observer::{ObserverSinks, SlotObserverOf};
 
 #[cfg(feature = "query")]
 use super::GetCall;
@@ -1167,17 +1169,18 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
         if !holds(place, face.id()) {
             return false;
         }
-        // A build that adds no face holds none beside the dial role's, and its verdicts count none.
-        #[cfg(any(feature = "listen", feature = "group"))]
+        // A build that adds no face holds none beside the dial role's, and one without the Declare
+        // holds nothing of a peer's: their verdicts count none.
+        #[cfg(wz_counts_others)]
         let beside = |mut holds: HoldsFace<'_>| {
             beside
                 .clone()
                 .filter(|place| !place.told.departed())
                 .any(|place| holds.call(&place.row))
         };
-        #[cfg(any(feature = "listen", feature = "group"))]
+        #[cfg(wz_counts_others)]
         let others = Others(OtherSets::new(&beside));
-        #[cfg(not(any(feature = "listen", feature = "group")))]
+        #[cfg(not(wz_counts_others))]
         let others = {
             let _ = beside;
             NoOtherPeers
@@ -1313,13 +1316,13 @@ pub(super) trait FaceSets {
     fn each_retracting(&mut self, each: OnRetracting<'_>);
 }
 
-#[cfg(any(feature = "listen", feature = "group"))]
+#[cfg(wz_counts_others)]
 wz_session_core::thin_fn_mut! {
     /// What a verdict asks of each face beside the one a call acts on.
     pub(super) struct HoldsFace: FnMut(face: &FaceRow) -> bool;
 }
 
-#[cfg(any(feature = "listen", feature = "group"))]
+#[cfg(wz_counts_others)]
 wz_session_core::thin_fn! {
     /// The sets of the faces held beside the one a call acts on, which the matching verdicts of
     /// that call count, the face table's rows but the caller's: whether `holds` answers `true`
@@ -1329,10 +1332,10 @@ wz_session_core::thin_fn! {
 
 /// The faces other than the one a call acts on, as the session core's verdicts read them
 /// ([`OtherSets`]).
-#[cfg(any(feature = "listen", feature = "group"))]
+#[cfg(wz_counts_others)]
 pub(super) struct Others<'a>(OtherSets<'a>);
 
-#[cfg(any(feature = "listen", feature = "group"))]
+#[cfg(wz_counts_others)]
 impl OtherPeers for Others<'_> {
     fn subscribes(
         &self,
@@ -1354,12 +1357,12 @@ impl OtherPeers for Others<'_> {
 }
 
 /// The other faces of a call, as the verdicts of a build that adds faces count them.
-#[cfg(any(feature = "listen", feature = "group"))]
+#[cfg(wz_counts_others)]
 type OtherFaces<'a> = Others<'a>;
 
 /// See the form of a build that adds faces: a session of its dial role's face alone has no face
 /// beside the caller's, and its verdicts count none.
-#[cfg(not(any(feature = "listen", feature = "group")))]
+#[cfg(not(wz_counts_others))]
 type OtherFaces<'a> = NoOtherPeers;
 
 // What builds each face's set where its record lies, in each form of the session's tables.
@@ -1778,6 +1781,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
     /// against that face's tables (`SlotObserverOf::dispatch_declare_record`), and to the face's
     /// legs and the snapshots' rows. A face the face table no longer holds hears nothing and lends
     /// no token. Whether the face's rows refused the declaration.
+    #[cfg(feature = "declare")]
     pub(super) fn dispatch_declare_record(
         &mut self,
         face: HeldFace,
@@ -2337,6 +2341,7 @@ fn face_holds_tokens(face: &FaceRow, links: wz_session_core::link_restriction::R
 /// handed to the queryables by the read, and without them dropped unread, so no plane stages a
 /// reply or a Final the engine would have to drain; and, with liveliness, every peer token,
 /// handed to the liveliness subscribers by the read (`tokens`).
+#[cfg(feature = "declare")]
 const READ_TAKES: TakenAhead = TakenAhead {
     queries: true,
     tokens: cfg!(feature = "liveliness"),
@@ -3914,13 +3919,13 @@ pub(super) mod test_faces {
     }
 
     /// The sets of the places beside a split one.
-    #[cfg(any(feature = "listen", feature = "group"))]
+    #[cfg(wz_counts_others)]
     struct Beside<'a> {
         ids: [&'a [Option<FaceId>]; 2],
         sets: [&'a [MaybeUninit<RowHold>]; 2],
     }
 
-    #[cfg(any(feature = "listen", feature = "group"))]
+    #[cfg(wz_counts_others)]
     impl Beside<'_> {
         fn any(&self, mut holds: HoldsFace<'_>) -> bool {
             self.ids.iter().zip(self.sets.iter()).any(|(ids, sets)| {
@@ -3966,7 +3971,7 @@ pub(super) mod test_faces {
             if self.ids.get(face.at()) != Some(&Some(face.id())) {
                 return false;
             }
-            #[cfg(any(feature = "listen", feature = "group"))]
+            #[cfg(wz_counts_others)]
             let (set, beside) = {
                 let (before, rest) = self.sets.split_at_mut(face.at());
                 let Some((set, after)) = rest.split_first_mut() else {
@@ -3978,9 +3983,9 @@ pub(super) mod test_faces {
                 };
                 (set, move |holds: HoldsFace<'_>| beside.any(holds))
             };
-            #[cfg(any(feature = "listen", feature = "group"))]
+            #[cfg(wz_counts_others)]
             let others = Others(OtherSets::new(&beside));
-            #[cfg(not(any(feature = "listen", feature = "group")))]
+            #[cfg(not(wz_counts_others))]
             let (set, others) = match self.sets.get_mut(face.at()) {
                 Some(set) => (set, NoOtherPeers),
                 None => return false,
@@ -4297,7 +4302,8 @@ mod tests {
     ) -> Result<Held, LendRefused> {
         let limits = SessionLimits::defaults();
         let block = RegionMemory::zeroed();
-        let mut arena = SessionArena::of_bytes(1 << 20, AnyMemory::of(&AllocatorMemory))
+        let room = (1 << 20) + limits.key_arena_bytes();
+        let mut arena = SessionArena::of_bytes(room, AnyMemory::of(&AllocatorMemory))
             .expect("the host has the memory");
         let peers = test_peers(faces, pools);
         // SAFETY: the block is a zeroed region this test alone reaches, which stands until after
