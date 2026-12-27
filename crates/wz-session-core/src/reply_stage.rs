@@ -27,9 +27,9 @@ use crate::byte_run::ReplyRun;
 use crate::caps;
 use crate::limit_binding::Quota;
 use crate::query_sink::ReplyError;
+use crate::sample::QosLevel;
 #[cfg(feature = "alloc")]
 use crate::sample::TimestampHint;
-use crate::sample::{QosLevel, SourceInfo};
 
 /// A reply's encoding as borrowed parts: the wire `packed_id` and the optional schema, read
 /// where their holder keeps them. The one borrowed encoding of the crate, so a reply's encoding
@@ -143,33 +143,40 @@ pub trait ReplyClock {
     fn next_stamp(&self) -> Option<ReplyStamp>;
 }
 
-/// The body of a data reply, borrowed: the body of the answer it was made from.
-pub use crate::query_sink::PartsBody;
+/// The answer a reply is made from, of either kind, and the body of a data reply's.
+pub use crate::query_sink::{AnswerParts, ErrParts, PartsBody};
 
-/// What kind of reply is written, borrowed.
+/// What kind of reply is written: the answer it was made from, read where its answerer laid it.
 #[derive(Clone, Copy)]
 pub enum PartsKind<'a> {
     /// A successful reply, Put or Del.
     Reply {
-        /// The Put payload or the Del.
-        body: PartsBody<'a>,
-        /// The value's encoding (the inner body's E-flag), if any.
-        encoding: Option<ReplyEncoding<'a>>,
-        /// The value's timestamp, if any.
-        timestamp: Option<TimestampParts<'a>>,
-        /// The opaque attachment, if any.
-        attachment: Option<ReplyRun<'a>>,
-        /// The sample's source info, if any.
-        source_info: Option<&'a SourceInfo>,
+        /// The answer. Its key, its QoS and whether it asks for a stamp were read as it was staged
+        /// ([`ReplyParts::keyexpr`], [`ReplyParts::qos`], `stamp`).
+        answer: &'a AnswerParts<'a>,
+        /// The timestamp minted for an answer that states none and asks for one.
+        stamp: Option<&'a ReplyStamp>,
     },
     /// An Err reply.
     #[cfg(feature = "query-reply-err")]
     Err {
-        /// The error body's encoding id and schema, if any.
-        encoding: Option<(u32, Option<&'a [u8]>)>,
-        /// The error payload.
-        payload: &'a [u8],
+        /// The error.
+        error: &'a ErrParts<'a>,
     },
+}
+
+impl<'a> PartsKind<'a> {
+    /// The timestamp the reply goes with: its answer's own, or the one minted for it. An Err goes
+    /// with none.
+    pub fn timestamp(&self) -> Option<TimestampParts<'a>> {
+        match *self {
+            Self::Reply { answer, stamp } => {
+                answer.timestamp.or_else(|| stamp.map(ReplyStamp::parts))
+            }
+            #[cfg(feature = "query-reply-err")]
+            Self::Err { .. } => None,
+        }
+    }
 }
 
 impl PartsKind<'_> {
@@ -183,8 +190,10 @@ impl PartsKind<'_> {
             return Some(
                 const {
                     &PartsKind::Err {
-                        encoding: None,
-                        payload: ReplyParts::UNWRITABLE_PAYLOAD,
+                        error: &ErrParts {
+                            encoding: None,
+                            payload: ReplyParts::UNWRITABLE_PAYLOAD,
+                        },
                     }
                 },
             );
@@ -386,7 +395,10 @@ impl<'a> ReplyParts<'a> {
     pub fn bounded_lengths(&self) -> (usize, usize) {
         match &self.kind {
             PartsKind::Reply {
-                body, attachment, ..
+                answer: AnswerParts {
+                    body, attachment, ..
+                },
+                ..
             } => (
                 match body {
                     PartsBody::Put(payload) => payload.len(),
@@ -397,7 +409,9 @@ impl<'a> ReplyParts<'a> {
                 attachment.map_or(0, |attachment| attachment.len()),
             ),
             #[cfg(feature = "query-reply-err")]
-            PartsKind::Err { payload, .. } => (payload.len(), 0),
+            PartsKind::Err {
+                error: ErrParts { payload, .. },
+            } => (payload.len(), 0),
         }
     }
 }
@@ -611,10 +625,10 @@ impl ReplyBounds {
         let identity_too_long = parts
             .responder
             .is_some_and(|(zid, _)| zid.len() > ZID_BYTES)
-            || matches!(
-                &parts.kind,
-                PartsKind::Reply { timestamp: Some(ts), .. } if ts.zid.len() > ZID_BYTES
-            );
+            || parts
+                .kind
+                .timestamp()
+                .is_some_and(|stamp| stamp.zid.len() > ZID_BYTES);
         if !payload_most.admits(payload_len)
             || !payload_most.admits(attachment_len)
             || (P::ENFORCES_CAPACITY && identity_too_long)
@@ -643,19 +657,19 @@ mod tests {
     use super::*;
     use crate::bounded::Static;
 
-    /// A Put of `payload` on `"a/b"`, answered by `responder`.
-    fn put<'a>(payload: &'a [u8], responder: Option<(&'a [u8], u32)>) -> ReplyParts<'a> {
+    /// A reply of two bytes.
+    const OK: &AnswerParts<'static> = &AnswerParts::put(b"ok");
+
+    /// `answer` on `"a/b"`, answered by `responder`.
+    fn put<'a>(answer: &'a AnswerParts<'a>, responder: Option<(&'a [u8], u32)>) -> ReplyParts<'a> {
         ReplyParts::new(
             1,
             "a/b",
             responder,
             QosLevel::DEFAULT,
             PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::ReplyRun::of(payload)),
-                encoding: None,
-                timestamp: None,
-                attachment: None,
-                source_info: None,
+                answer,
+                stamp: None,
             },
         )
     }
@@ -677,8 +691,10 @@ mod tests {
             None,
             asked,
             PartsKind::Err {
-                encoding: None,
-                payload: b"no",
+                error: &ErrParts {
+                    encoding: None,
+                    payload: b"no",
+                },
             },
         );
         let form = |qos| ErrForm {
@@ -698,7 +714,7 @@ mod tests {
         }
         let reply = ReplyParts {
             qos: asked,
-            ..put(b"ok", None)
+            ..put(OK, None)
         };
         assert_eq!(reply.with_err_form(form(ReplyErrQos::DataBlock)).qos, asked);
     }
@@ -720,10 +736,15 @@ mod tests {
             assert_eq!(read.qos, copied.qos);
             match (read.kind, &copied.kind) {
                 (
-                    PartsKind::Err { encoding, payload },
                     PartsKind::Err {
-                        encoding: copied_encoding,
-                        payload: copied_payload,
+                        error: ErrParts { encoding, payload },
+                    },
+                    PartsKind::Err {
+                        error:
+                            ErrParts {
+                                encoding: copied_encoding,
+                                payload: copied_payload,
+                            },
                     },
                 ) => {
                     assert_eq!(encoding.is_some(), copied_encoding.is_some());
@@ -735,12 +756,14 @@ mod tests {
         };
         let reply = ReplyParts {
             qos: QosLevel::from_parts(Priority::RealTime, CongestionControl::Drop, true),
-            ..put(b"ok", None)
+            ..put(OK, None)
         };
         let err = ReplyParts {
             kind: PartsKind::Err {
-                encoding: None,
-                payload: b"no",
+                error: &ErrParts {
+                    encoding: None,
+                    payload: b"no",
+                },
             },
             ..reply
         };
@@ -783,7 +806,34 @@ mod tests {
             unwritable: UnwritableReply::AnswerErr,
             ..ErrForm::default()
         };
-        assert!(put(b"ok", None).err_on_wire(form).is_none());
+        assert!(put(OK, None).err_on_wire(form).is_none());
+    }
+
+    /// A reply goes with its answer's own timestamp, whatever was minted beside it, and with the
+    /// minted one where its answer states none; an Err goes with none. Turned red by a
+    /// `PartsKind::timestamp` that reads the minted one first, or none of it.
+    #[test]
+    fn a_reply_goes_with_its_answers_timestamp_or_the_one_minted_for_it() {
+        let minted = ReplyStamp::new(7, &[2]).expect("one byte is an identity");
+        let own = TimestampParts { time: 5, zid: &[1] };
+        let body = PartsBody::Put(crate::byte_run::ReplyRun::of(b"ok"));
+        let stated = AnswerParts::stated(body, None, Some(own), None, None);
+        let time = |kind: PartsKind<'_>| kind.timestamp().map(|stamp| (stamp.time, stamp.zid[0]));
+        let of = |answer, stamp| PartsKind::Reply { answer, stamp };
+        assert_eq!(time(of(&stated, Some(&minted))), Some((5, 1)));
+        assert_eq!(time(of(&stated, None)), Some((5, 1)));
+        assert_eq!(time(of(OK, Some(&minted))), Some((7, 2)));
+        assert_eq!(time(of(OK, None)), None);
+        #[cfg(feature = "query-reply-err")]
+        assert_eq!(
+            time(PartsKind::Err {
+                error: &ErrParts {
+                    encoding: None,
+                    payload: b"no",
+                },
+            }),
+            None
+        );
     }
 
     /// What a keeper of Finals was told of each Request, in order.
@@ -869,22 +919,22 @@ mod tests {
         let long_zid = [0u8; ZID_BYTES + 1];
         let fits = [0u8; ZID_BYTES];
         assert_eq!(
-            ReplyBounds::BUILD.admit::<Static>(&put(b"x", Some((&fits, 1)))),
+            ReplyBounds::BUILD.admit::<Static>(&put(OK, Some((&fits, 1)))),
             Ok(())
         );
         assert_eq!(
-            ReplyBounds::BUILD.admit::<Static>(&put(b"x", Some((&long_zid, 1)))),
+            ReplyBounds::BUILD.admit::<Static>(&put(OK, Some((&long_zid, 1)))),
             Err(ReplyError::PayloadTooLarge)
         );
         #[cfg(feature = "alloc")]
         {
             let past = alloc::vec![0u8; caps::MAX_REPLY_PAYLOAD_BYTES + 1];
             assert_eq!(
-                ReplyBounds::BUILD.admit::<Static>(&put(&past, None)),
+                ReplyBounds::BUILD.admit::<Static>(&put(&AnswerParts::put(&past), None)),
                 Err(ReplyError::PayloadTooLarge)
             );
             assert_eq!(
-                ReplyBounds::BUILD.admit::<crate::bounded::Heap>(&put(b"x", Some((&long_zid, 1)))),
+                ReplyBounds::BUILD.admit::<crate::bounded::Heap>(&put(OK, Some((&long_zid, 1)))),
                 Ok(()),
                 "the growable policy holds no identity cap"
             );
