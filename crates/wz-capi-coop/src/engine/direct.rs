@@ -21035,24 +21035,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "local-queryable"
     ))]
     pub(crate) fn settings_read(&self) -> (SettingsAt, std::vec::Vec<SettingsAt>) {
-        let own = {
-            let held = self.lock_called();
-            (
-                &raw const *held.0.engine.policy,
-                &raw const *held.0.engine.limits,
-            )
-        };
+        // One hold for both: in the one-lock form a face's place is taken under it alone.
+        let held = self.lock_called();
+        let own = (
+            &raw const *held.0.engine.policy,
+            &raw const *held.0.engine.limits,
+        );
+        let key = PlaceKey::under(&held.0);
         let of_links = self
             .turned()
             .filter_map(|face| {
-                face.site
-                    .lend(|parts| {
-                        parts.tx.wire().map(|wire| {
-                            let params = &wire.actions.params;
-                            (&raw const *params.policy, &raw const *params.limits)
-                        })
+                let lent = face.site.try_lend_under(key, |parts| {
+                    parts.tx.wire().map(|wire| {
+                        let params = &wire.actions.params;
+                        (&raw const *params.policy, &raw const *params.limits)
                     })
-                    .flatten()
+                });
+                match lent {
+                    Lend::Lent(read) => read,
+                    Lend::Empty => None,
+                    Lend::Held => panic!("a face's place is held beside its test"),
+                }
             })
             .collect();
         (own, of_links)
