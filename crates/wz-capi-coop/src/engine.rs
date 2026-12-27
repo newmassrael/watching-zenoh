@@ -5361,10 +5361,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 pub(crate) struct LinkRooms<W> {
     waits: W,
     rooms: Mutex<RoomTable>,
+    /// What a send passed over on every face it waits on sleeps on, the table's lock let go of, until
+    /// what holds it back there may have gone (`Self::ring`).
+    #[cfg(wz_behind_waiters)]
+    rung: os::Condvar,
     /// How many times a send's question of the lines (`Self::behind`, `Self::waited`) took the
     /// table's lock, as a test reads it.
     #[cfg(all(test, feature = "std", wz_behind_waiters))]
     table_reads: core::sync::atomic::AtomicUsize,
+    /// The bound of the last sleep on `Self::rung`, in microseconds, as a test reads it.
+    #[cfg(all(test, feature = "std", wz_behind_waiters))]
+    sleep_us: core::sync::atomic::AtomicU64,
+    /// How many times what a link was owed left it and rang (`Self::ring`), as a test reads it.
+    #[cfg(all(test, feature = "std", wz_behind_waiters, feature = "queryable"))]
+    rings: core::sync::atomic::AtomicUsize,
     /// Whether a send stands in the line of any face (`RoomTable::lined`), written under the
     /// table's lock by every change of the lines and read without it: a send that asks the lines
     /// where none stands in one is behind no send and takes no lock, as zenoh-pico's put takes
@@ -5382,12 +5392,25 @@ pub(crate) struct LinkRooms<W> {
 struct RoomTable {
     places: RoomPlaces,
     mark: u64,
+    /// How many sends sleep on `LinkRooms::rung` now: a ring with none asleep wakes nothing.
+    #[cfg(wz_behind_waiters)]
+    asleep: usize,
+    /// Whether the session closed (`LinkRooms::close`): no send sleeps past it.
+    #[cfg(wz_behind_waiters)]
+    closed: bool,
 }
 
 impl RoomTable {
     /// The table over `places`, every place free and none written.
     const fn over(places: RoomPlaces) -> Self {
-        Self { places, mark: 0 }
+        Self {
+            places,
+            mark: 0,
+            #[cfg(wz_behind_waiters)]
+            asleep: 0,
+            #[cfg(wz_behind_waiters)]
+            closed: false,
+        }
     }
 
     /// The place `at`, for its face to take, the free ones before it that no face took yet written
@@ -5440,11 +5463,13 @@ impl RoomTable {
     /// its generation is served once its pass since its last stand looked at the links
     /// (`Line::looked`), or where it counts alone (`FaceLine`).
     /// Answers whether the send is passed over on every face of `set` for a wait ahead of it
-    /// (`Line::behind_at`), and whether a send stands in the line of any face now.
+    /// (`Line::behind_at`), whether a send stands in the line of any face now, and whether the send
+    /// left the line of one.
     ///
     /// One walk of the table: every change of a send's lines is this one.
     #[cfg(wz_behind_waiters)]
-    fn stand(&mut self, line: &mut Line, set: &DroppedOn) -> (bool, bool) {
+    fn stand(&mut self, line: &mut Line, set: &DroppedOn) -> (bool, bool, bool) {
+        let mut left = false;
         let mark = *line.mark.get_or_insert(self.mark);
         // The most sends a generation may count for the send's stand to serve it: any once its pass
         // looked at the links since its last stand, else itself alone, which looks next with no
@@ -5462,6 +5487,7 @@ impl RoomTable {
                 if let Some(second) = own.filter(|_| !asked) {
                     place.line.leave(second);
                     line.joined.set(at, false);
+                    left = true;
                 } else if asked && own.is_none() && place.since <= mark {
                     own = place.line.join();
                     match own {
@@ -5487,10 +5513,21 @@ impl RoomTable {
             }
             if !full {
                 line.looked = behind == 0;
-                return (behind == set.len(), lined);
+                return (behind == set.len(), lined, left);
             }
             line.lined = false;
         }
+    }
+
+    /// Whether each face of `set` still holds back a send standing in the lines as `line` says: for
+    /// a wait ahead of it there (`Line::behind_at`), or for what `owes` answers the face's link is
+    /// owed first. A face that went holds back no send.
+    #[cfg(wz_behind_waiters)]
+    fn holds_back(&mut self, line: &Line, set: &DroppedOn, owes: &dyn Fn(usize) -> bool) -> bool {
+        self.held_rows()
+            .filter(|(at, place)| set.contains(*at) && (line.behind_at(*at, place) || owes(*at)))
+            .count()
+            == set.len()
     }
 
     /// Whether a send stands in the line of any face that holds its place: a send in a line
@@ -5518,9 +5555,10 @@ pub(crate) const fn link_rooms_bytes<L: CoopLinks>() -> usize {
 /// What the face at a place of the table of rooms names.
 #[derive(Clone, Copy)]
 pub(crate) struct RoomPlace {
-    /// What a wait for the face's room waits on, which the held-conduit wait asks, and the handle
-    /// a blocking send's look waits on for the face (`Session::look_for_room`).
-    #[cfg(any(wz_held_waits, wz_behind_waiters))]
+    /// What a wait for the face's room waits on, which the held-conduit wait asks, and, where no
+    /// other thread sends, the handle a blocking send's look waits on for the face
+    /// (`Session::look_for_room`).
+    #[cfg(wz_held_waits)]
     on: WaitOn,
     /// The table's mark when the face took the place.
     #[cfg(all(
@@ -5684,7 +5722,6 @@ impl Line {
 /// (`Session::until_room`): the faces the last one found no room on, the only ones it sends
 /// to, and, where other threads send, the send's places in those faces' lines.
 #[cfg(all(wz_send_waits, not(wz_one_link)))]
-#[derive(Clone, Copy)]
 pub(crate) struct Again {
     #[cfg(any(wz_send_legs, feature = "link-times"))]
     faces: DroppedOn,
@@ -5694,6 +5731,21 @@ pub(crate) struct Again {
     alone: bool,
     #[cfg(wz_behind_waiters)]
     line: Line,
+    /// What the pass handed this came to on the faces it tried (`Session::passes_over`).
+    #[cfg(wz_behind_waiters)]
+    tried: core::cell::Cell<Tried>,
+}
+
+/// What a pass of a send that waits for room came to on the faces it tried.
+#[cfg(wz_behind_waiters)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tried {
+    /// It tried none.
+    None,
+    /// It passed over each, for what goes before the send there.
+    Behind,
+    /// It asked the link of one, which may have no room for a reason of its own.
+    Asked,
 }
 
 #[cfg(all(wz_send_waits, not(wz_one_link)))]
@@ -5714,7 +5766,20 @@ impl Again {
                 lined: false,
                 ..Line::NEW
             },
+            #[cfg(wz_behind_waiters)]
+            tried: core::cell::Cell::new(Tried::None),
         }
+    }
+
+    /// The pass handed this tried a face, and passed it over where `behind`.
+    #[cfg(wz_behind_waiters)]
+    pub(crate) fn tried_a_face(&self, behind: bool) {
+        self.tried
+            .set(if behind && self.tried.get() != Tried::Asked {
+                Tried::Behind
+            } else {
+                Tried::Asked
+            });
     }
 
     /// Whether a pass made for some faces alone leaves the leg on the face at place `at` to the
@@ -5772,9 +5837,28 @@ impl<W: LinkWaits> WaitingOnSet<'_, W> {
             #[cfg(all(feature = "link-times", wz_plans))]
             alone: false,
             line: Line::NEW,
+            tried: core::cell::Cell::new(Tried::None),
         });
         again.faces = *no_room;
         self.rooms.stand(&mut again.line, no_room)
+    }
+
+    /// Where the last pass passed over every face it tried, sleep until one of those the send waits
+    /// on may hold it back no more, `bound_us` at most (`LinkRooms::sleep_until_rung`): whether it
+    /// was so passed over. `owes` answers whether the link of the face at a place is owed what goes
+    /// before the send. A pass that asked a link leaves something to look at there, a chain the link
+    /// keeps for the send among it.
+    pub(crate) fn slept_passed_over(&self, bound_us: u64, owes: &dyn Fn(usize) -> bool) -> bool {
+        let Some(again) = &self.again else {
+            return false;
+        };
+        let passed_over = again.tried.replace(Tried::None) == Tried::Behind;
+        if passed_over {
+            self.rooms.sleep_until_rung(bound_us, &|rooms| {
+                rooms.holds_back(&again.line, &again.faces, owes)
+            });
+        }
+        passed_over
     }
 
     /// Its wait spent or ended: counted out of the line of every face it waits on at once, so the
@@ -5989,8 +6073,14 @@ impl<W: LinkWaits> LinkRooms<W> {
             #[cfg(all(test, feature = "std", wz_behind_waiters))]
             core::ptr::addr_of_mut!((*at).table_reads)
                 .write(core::sync::atomic::AtomicUsize::new(0));
+            #[cfg(all(test, feature = "std", wz_behind_waiters))]
+            core::ptr::addr_of_mut!((*at).sleep_us).write(core::sync::atomic::AtomicU64::new(0));
+            #[cfg(all(test, feature = "std", wz_behind_waiters, feature = "queryable"))]
+            core::ptr::addr_of_mut!((*at).rings).write(core::sync::atomic::AtomicUsize::new(0));
             #[cfg(wz_behind_waiters)]
             core::ptr::addr_of_mut!((*at).lined).write(AtomicBool::new(false));
+            #[cfg(wz_behind_waiters)]
+            os::condvar_in(NonNull::new_unchecked(core::ptr::addr_of_mut!((*at).rung)));
             os::mutex_in(
                 NonNull::new_unchecked(core::ptr::addr_of_mut!((*at).rooms)),
                 |rooms| rooms.write(RoomTable::over(places)),
@@ -6013,17 +6103,17 @@ impl<W: LinkWaits> LinkRooms<W> {
         let Some(place) = rooms.place_to_take(at) else {
             return;
         };
-        #[cfg(not(any(wz_held_waits, wz_behind_waiters)))]
+        #[cfg(not(wz_held_waits))]
         let _ = on;
         if place.is_some() {
-            #[cfg(any(wz_held_waits, wz_behind_waiters))]
+            #[cfg(wz_held_waits)]
             if let Some(held) = place.as_mut() {
                 held.on = on;
             }
             return;
         }
         *place = Some(RoomPlace {
-            #[cfg(any(wz_held_waits, wz_behind_waiters))]
+            #[cfg(wz_held_waits)]
             on,
             #[cfg(all(
                 feature = "push",
@@ -6048,6 +6138,78 @@ impl<W: LinkWaits> LinkRooms<W> {
         }
         #[cfg(wz_behind_waiters)]
         self.relined(&mut rooms);
+        #[cfg(wz_behind_waiters)]
+        self.ring_held(rooms);
+    }
+
+    /// What may have held a send back on a face it is passed over on went: the sends that sleep
+    /// for it look again. Called once the change is made, so a send that reads it under the table's
+    /// lock before it sleeps (`Self::sleep_until_rung`) misses none.
+    #[cfg(all(
+        wz_behind_waiters,
+        any(
+            feature = "queryable",
+            all(test, feature = "model", any(feature = "listen", feature = "group"))
+        )
+    ))]
+    pub(crate) fn ring(&self) {
+        #[cfg(all(test, feature = "std", feature = "queryable"))]
+        self.rings.fetch_add(1, Ordering::Relaxed);
+        self.ring_held(lock(&self.rooms));
+    }
+
+    /// The session closed, which its mark says already: each send that sleeps finds it so.
+    #[cfg(wz_behind_waiters)]
+    pub(crate) fn close(&self) {
+        let mut rooms = lock(&self.rooms);
+        rooms.closed = true;
+        self.ring_held(rooms);
+    }
+
+    /// Let go of the table and wake the sends that sleep, if any does.
+    #[cfg(wz_behind_waiters)]
+    fn ring_held(&self, rooms: MutexGuard<'_, RoomTable>) {
+        let asleep = rooms.asleep != 0;
+        drop(rooms);
+        if asleep {
+            self.rung.notify_all();
+        }
+    }
+
+    /// Sleep until rung (`Self::ring_held`), `bound_us` at most, where `held_back` still says yes
+    /// under the table's lock. With nothing of the session held, and once: the caller looks again
+    /// at what it waits for and on the session's clock.
+    #[cfg(wz_behind_waiters)]
+    #[inline(never)]
+    fn sleep_until_rung(&self, bound_us: u64, held_back: &dyn Fn(&mut RoomTable) -> bool) {
+        if bound_us == 0 {
+            return;
+        }
+        #[cfg(all(test, feature = "std"))]
+        if crate::tests::passes_in_the_world(bound_us.min(wz_runtime_coop::session_drive::LOOK_US))
+        {
+            return;
+        }
+        let mut rooms = lock(&self.rooms);
+        if rooms.closed || !held_back(&mut rooms) {
+            return;
+        }
+        #[cfg(all(test, feature = "std"))]
+        self.sleep_us.store(bound_us, Ordering::Relaxed);
+        rooms.asleep = rooms.asleep.saturating_add(1);
+        let ms = u64::from(wz_runtime_coop::session_drive::wait_ms(bound_us));
+        (rooms, _) = self.rung.wait_timeout_ms(rooms, ms);
+        rooms.asleep = rooms.asleep.saturating_sub(1);
+    }
+
+    /// Sleep a look at most, or until rung: a send's wait for a slot or a buffer nothing names a
+    /// wait for, which another send that waits may hold until it leaves the lines.
+    #[cfg(wz_behind_waiters)]
+    pub(crate) fn sleep_a_look(&self, left_us: u64) {
+        self.sleep_until_rung(
+            left_us.min(wz_runtime_coop::session_drive::LOOK_US),
+            &|_| true,
+        );
     }
 
     /// Write whether a send stands in a line (`Self::lined`) as `rooms`, the table held,
@@ -6084,8 +6246,11 @@ impl<W: LinkWaits> LinkRooms<W> {
     #[inline(never)]
     fn stand(&self, line: &mut Line, set: &DroppedOn) -> bool {
         let mut rooms = lock(&self.rooms);
-        let (behind, lined) = rooms.stand(line, set);
+        let (behind, lined, left) = rooms.stand(line, set);
         self.lined.store(lined, Ordering::Release);
+        if left {
+            self.ring_held(rooms);
+        }
         behind
     }
 
@@ -6094,7 +6259,7 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// one link has none of: its send waits on that link.
     #[cfg(all(
         wz_send_waits,
-        all(not(wz_one_link), any(wz_held_waits, wz_behind_waiters))
+        all(not(wz_one_link), wz_held_waits, not(wz_behind_waiters))
     ))]
     pub(crate) fn wait_of_first(&self, set: &DroppedOn) -> Option<WaitOn> {
         lock(&self.rooms)
@@ -6171,6 +6336,24 @@ impl<W: LinkWaits> LinkRooms<W> {
     ))]
     pub(crate) fn table_reads(&self) -> usize {
         self.table_reads.load(Ordering::Relaxed)
+    }
+
+    /// The bound of the last sleep of a send on what holds it back, in microseconds.
+    #[cfg(all(
+        test,
+        feature = "std",
+        wz_behind_waiters,
+        feature = "push",
+        feature = "threads"
+    ))]
+    pub(crate) fn sleep_us(&self) -> u64 {
+        self.sleep_us.load(Ordering::Relaxed)
+    }
+
+    /// How many times what a link was owed left it and rang.
+    #[cfg(all(test, feature = "std", wz_behind_waiters, feature = "queryable"))]
+    pub(crate) fn rings(&self) -> usize {
+        self.rings.load(Ordering::Relaxed)
     }
 
     /// The line of the face at place `at`, as a test reads it: the counts of its first and second
@@ -18610,6 +18793,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "engine-rows", test))]
         self.reach.end();
         self.closed.mark();
+        #[cfg(wz_behind_waiters)]
+        self.rooms.close();
         #[cfg(any(feature = "listen", feature = "group"))]
         self.look_moved();
         #[cfg(wz_push_runs)]
@@ -27262,6 +27447,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.closed.begin_close();
         #[cfg(not(feature = "threads"))]
         self.closed.mark();
+        #[cfg(wz_behind_waiters)]
+        self.rooms.close();
         #[cfg(feature = "threads")]
         if !joins {
             self.tell_run_over();
