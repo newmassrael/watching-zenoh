@@ -468,7 +468,7 @@ fn put_by(
         .expect("a put the link carries");
     sim.rest(client);
     peer.seen(|seen| {
-        assert_eq!(seen.undeclared_pushes, []);
+        assert_eq!(seen.undeclared_pushes, [] as [ExprId; 0]);
         (seen.keyexprs.clone(), seen.push_keys.last().cloned())
     })
 }
@@ -547,7 +547,7 @@ fn a_matched_key_whose_link_makes_no_room_is_told_over_the_next_link() {
         );
         assert_eq!(
             peer.seen(|seen| seen.keyexprs.clone()),
-            [],
+            [] as [u64; 0],
             "CONTROL: told no key (seed {seed:#x})"
         );
         drop(peer);

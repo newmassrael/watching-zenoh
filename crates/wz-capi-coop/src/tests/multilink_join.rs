@@ -985,6 +985,48 @@ fn a_face_carried_over_a_joined_link_tells_its_own_link_went_and_goes_as_the_las
     });
 }
 
+/// A watcher that asks for the history is told a face that stands with the link that joined it, and
+/// that link's arrival, still owed to the watchers, no second time. CONTROL: a watcher from before
+/// the join is told it as the hand-out goes on. Turned red by a history of the face's own link
+/// alone, and by a watch owed the changes not yet told.
+#[test]
+fn a_history_tells_a_face_with_the_link_that_joined_it_once() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
+        let first = newest_link(&sim, &endpoint);
+        sim.turns_to_rest();
+        let before = watch_links(&listener, first);
+        let _ = listener.begin_face_history();
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && client.joined_links() == 1
+        });
+        let told: Arc<Mutex<Vec<(FaceEventKind, usize)>>> = Arc::default();
+        let into = told.clone();
+        let sink = move |kind: FaceEventKind, face: &FaceSnapshot| {
+            into.lock().unwrap().push((kind, face.links.len()));
+        };
+        listener
+            .watch_faces_with(FaceEventSink::of_arc(Arc::new(sink)), true)
+            .expect("an open session watches its faces");
+        listener.end_face_history();
+        sim.turns_to_rest();
+        assert_eq!(
+            *told.lock().unwrap(),
+            [(FaceEventKind::Up, 2)],
+            "seed {seed:#x}"
+        );
+        assert_eq!(
+            *before.lock().unwrap(),
+            [(FaceEventKind::LinkUp, vec![false])],
+            "CONTROL: seed {seed:#x}"
+        );
+    });
+}
+
 /// A link's departure is told with the texts its link had as it went, not as they read when it is
 /// handed out: a history of the listener's faces holds the hand-out over the loss of the face's
 /// own link and then of the joined link it went on over, and the own link's departure, handed out

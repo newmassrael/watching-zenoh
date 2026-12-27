@@ -240,6 +240,20 @@ pub(in crate::engine) enum NodesPass {
     Lost,
 }
 
+#[cfg(feature = "publish-targets")]
+impl NodesPass {
+    /// What the publish came to where its sender waits for no room and its links had none, `why`
+    /// being what its caller is told: a droppable one no face was sent stays short of room, which
+    /// is answered as its drop, and any other ends with the refusal.
+    pub(in crate::engine) fn refused(self, why: FanoutError) -> Self {
+        if self == Self::Short && why == FanoutError::HeldConduit {
+            self
+        } else {
+            Self::Ended(Err(why))
+        }
+    }
+}
+
 #[cfg(test)]
 mod promises_tests {
     use super::*;

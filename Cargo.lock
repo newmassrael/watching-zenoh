@@ -5035,6 +5035,7 @@ name = "wz-conformance-suite"
 version = "0.1.0"
 dependencies = [
  "roxmltree",
+ "sce-build",
  "serde",
  "sha2",
  "toml 0.9.12+spec-1.1.0",
@@ -6016,6 +6017,16 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "wz-test-panics",
+]
+
+[[package]]
+name = "wz-test-clock"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "libc",
+ "wz-host-test-support",
  "wz-test-panics",
 ]
 

@@ -172,6 +172,11 @@ unsafe fn open_with(
 /// A session of `world` left prepared by its open (`ZEXT_OPEN_START_LATER`), listening over
 /// `streams`.
 fn prepared(world: &World, streams: &Arc<Streams>) -> Node {
+    prepared_from(world, &mut listening(streams, Streams::LOCATOR))
+}
+
+/// A session of `world` left prepared by its open (`ZEXT_OPEN_START_LATER`) from `config`.
+fn prepared_from(world: &World, config: &mut z_owned_config_t) -> Node {
     // SAFETY: `ext` is a live value of this frame, its size stated as a program states it, and
     // names no declaration.
     unsafe {
@@ -180,10 +185,9 @@ fn prepared(world: &World, streams: &Arc<Streams>) -> Node {
         zext_open_options_default(&mut ext);
         ext.start = ZEXT_OPEN_START_LATER;
         world
-            .open_through(
-                &mut listening(streams, Streams::LOCATOR),
-                |session, moved| zext_open(session, moved, std::ptr::null(), &ext),
-            )
+            .open_through(config, |session, moved| {
+                zext_open(session, moved, std::ptr::null(), &ext)
+            })
             .expect("a prepared session opens")
     }
 }
@@ -343,8 +347,8 @@ fn after_extensions(mut bytes: &[u8]) -> &[u8] {
     bytes
 }
 
-/// The kind of each key expression and subscriber declaration and retraction the bytes a stream's
-/// sender handed carry, in order: its batches
+/// The kind of each key expression and subscriber declaration and retraction, and of each queryable's
+/// and token's declaration, the bytes a stream's sender handed carry, in order: its batches
 /// one after the other, each behind its length in two bytes, little-endian, and each frame's
 /// network messages decoded by the session core. A batch of no frame (the handshake's, a
 /// keep-alive's, the close's) declares nothing.
@@ -377,6 +381,8 @@ fn declarations_in(bytes: &[u8]) -> Vec<&'static str> {
                 B::CodecZenohUndeclKexpr(_) => "undeclare-keyexpr",
                 B::CodecZenohDeclSubscriber(_) => "subscriber",
                 B::CodecZenohUndeclSubscriber(_) => "undeclare-subscriber",
+                B::CodecZenohDeclQueryable(_) => "queryable",
+                B::CodecZenohDeclToken(_) => "token",
                 // A Final or another kind's: none the tests read.
                 _ => continue,
             });
@@ -838,6 +844,251 @@ fn refuse_pending_closes_a_session_that_owes_nothing() {
     }
 }
 
+/// A dialler of `streams` that declares two subscribers, a publisher and, where the build has them, a
+/// queryable and a token, as its open's declarations (`by_array`) or each through its kind's door once
+/// the open left it prepared, and is then started: what its peer was told, by kind, in order. Its
+/// closures add their drops to `drops`; the publisher then puts, and each entity is undeclared before
+/// the close.
+fn told_by_a_dialler(by_array: bool, drops: &AtomicUsize) -> Vec<&'static str> {
+    let (world, streams) = (World::new(), Streams::new());
+    let keys = [
+        c"demo/od/kinds/wild/*",
+        c"demo/od/kinds/plain",
+        c"demo/od/kinds/put",
+        c"demo/od/kinds/ask/**",
+        c"demo/od/kinds/token",
+    ]
+    .map(view);
+    // SAFETY: every pointer is to a live value of this frame, of the kind its element or its door
+    // names, and each closure is moved once.
+    unsafe {
+        let keys: Vec<*const z_loaned_keyexpr_t> =
+            keys.iter().map(|key| z_view_keyexpr_loan(key)).collect();
+        let listener = streams.open_listening(&world, &mut listening_config());
+        streams.record_next();
+        let mut closures = [counted_closure(drops), counted_closure(drops)];
+        let mut subs: [z_owned_subscriber_t; 2] = std::mem::zeroed();
+        let mut publ: z_owned_publisher_t = std::mem::zeroed();
+        let [first, second] = &mut subs;
+        let [for_first, for_second] = &mut closures;
+        #[cfg(feature = "queryable")]
+        let (mut queryable, mut answers): (
+            wz_capi_pico::z_owned_queryable_t,
+            wz_capi_pico::z_owned_closure_query_t,
+        ) = std::mem::zeroed();
+        #[cfg(feature = "queryable")]
+        assert_eq!(
+            wz_capi_pico::z_closure_query(
+                &mut answers,
+                None,
+                Some(count_drop),
+                std::ptr::from_ref(drops).cast_mut().cast(),
+            ),
+            Z_OK
+        );
+        #[cfg(feature = "liveliness")]
+        let mut token: wz_capi_pico::liveliness::z_owned_liveliness_token_t = std::mem::zeroed();
+
+        let mut declarations = Vec::new();
+        if by_array {
+            declarations.push(subscriber(
+                ZEXT_DECLARE_SUBSCRIBER,
+                keys[0],
+                for_first,
+                first,
+            ));
+            declarations.push(subscriber(
+                ZEXT_DECLARE_SUBSCRIBER,
+                keys[1],
+                for_second,
+                second,
+            ));
+            declarations.push(publisher(keys[2], &mut publ));
+            #[cfg(feature = "queryable")]
+            {
+                let mut element = publisher(keys[3], std::ptr::null_mut());
+                element.kind = wz_capi_pico::open_declared::ZEXT_DECLARE_QUERYABLE;
+                element.data = zext_declaration_data_t {
+                    queryable: wz_capi_pico::open_declared::zext_declaration_queryable_t {
+                        callback: wz_capi_pico::z_closure_query_move(&mut answers),
+                        options: std::ptr::null(),
+                        entity: &mut queryable,
+                    },
+                };
+                declarations.push(element);
+            }
+            #[cfg(feature = "liveliness")]
+            {
+                let mut element = publisher(keys[4], std::ptr::null_mut());
+                element.kind = wz_capi_pico::open_declared::ZEXT_DECLARE_TOKEN;
+                element.data = zext_declaration_data_t {
+                    token: wz_capi_pico::open_declared::zext_declaration_token_t {
+                        options: std::ptr::null(),
+                        entity: &mut token,
+                    },
+                };
+                declarations.push(element);
+            }
+        }
+        let mut ext: zext_open_options_t = std::mem::zeroed();
+        ext.struct_size = std::mem::size_of::<zext_open_options_t>();
+        zext_open_options_default(&mut ext);
+        ext.start = ZEXT_OPEN_START_LATER;
+        ext.count = declarations.len();
+        if by_array {
+            ext.declarations = declarations.as_mut_ptr();
+        }
+        let mut dialler = world
+            .open_through(&mut dialling(&streams), |session, moved| {
+                zext_open(session, moved, std::ptr::null(), &ext)
+            })
+            .expect("the dialler is prepared");
+        if !by_array {
+            let session = z_session_loan(&*dialler);
+            let none = std::ptr::null();
+            for (sub, key, closure) in [(first, keys[0], for_first), (second, keys[1], for_second)]
+            {
+                let closure = z_closure_sample_move(closure);
+                assert_eq!(
+                    wz_capi_pico::z_declare_subscriber(session, sub, key, closure, none),
+                    Z_OK
+                );
+            }
+            assert_eq!(
+                z_declare_publisher(session, &mut publ, keys[2], std::ptr::null()),
+                Z_OK
+            );
+            #[cfg(feature = "queryable")]
+            assert_eq!(
+                wz_capi_pico::z_declare_queryable(
+                    session,
+                    &mut queryable,
+                    keys[3],
+                    wz_capi_pico::z_closure_query_move(&mut answers),
+                    std::ptr::null(),
+                ),
+                Z_OK
+            );
+            #[cfg(feature = "liveliness")]
+            assert_eq!(
+                wz_capi_pico::liveliness::z_liveliness_declare_token(
+                    session,
+                    &mut token,
+                    keys[4],
+                    std::ptr::null(),
+                ),
+                Z_OK
+            );
+        }
+        assert!(declarations_handed(&streams).is_empty(), "nothing told yet");
+        assert_eq!(drops.load(Ordering::SeqCst), 0, "every closure held");
+        assert_eq!(zext_session_start(z_session_loan(&*dialler)), Z_OK);
+        let last = if cfg!(feature = "liveliness") {
+            "token"
+        } else if cfg!(feature = "queryable") {
+            "queryable"
+        } else {
+            "subscriber"
+        };
+        world.until("the listener to be told every kind", || {
+            let told = declarations_handed(&streams);
+            told.iter().filter(|kind| **kind == "subscriber").count() == 2 && told.contains(&last)
+        });
+        let told = declarations_handed(&streams);
+        assert_eq!(writes(&dialler, c"demo/od/kinds/put", &publ), [Z_OK; 4]);
+
+        #[cfg(feature = "liveliness")]
+        assert_eq!(
+            wz_capi_pico::liveliness::z_liveliness_undeclare_token(
+                wz_capi_pico::liveliness::z_liveliness_token_move(&mut token)
+            ),
+            Z_OK
+        );
+        #[cfg(feature = "queryable")]
+        assert_eq!(
+            wz_capi_pico::z_undeclare_queryable(wz_capi_pico::z_queryable_move(&mut queryable)),
+            Z_OK
+        );
+        assert_eq!(z_undeclare_publisher(z_publisher_move(&mut publ)), Z_OK);
+        for sub in &mut subs {
+            assert_eq!(
+                wz_capi_pico::z_undeclare_subscriber(wz_capi_pico::z_subscriber_move(sub)),
+                Z_OK
+            );
+        }
+        assert_eq!(close_with(&world, &mut dialler, std::ptr::null()), Z_OK);
+        World::release(dialler);
+        world.close(listener);
+        told
+    }
+}
+
+/// Every kind an open declares is declared as its kind's door declares it: the peer is told the same
+/// kinds, keys declared before them among them, in the same order, and each handle written is one its
+/// kind's doors take. The CONTROL is the same entities declared through their doors into a session
+/// left prepared. Turned red by a kind whose key rule, order or handle the open states by itself.
+#[test]
+fn an_opens_declarations_tell_the_peer_what_the_doors_would() {
+    let _program = crate::programs::admit();
+    let (by_doors, by_array) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let control = told_by_a_dialler(false, &by_doors);
+    assert!(control.contains(&"keyexpr"), "CONTROL: keys are declared");
+    assert_eq!(told_by_a_dialler(true, &by_array), control);
+    let closures = 2 + usize::from(cfg!(feature = "queryable"));
+    assert_eq!(by_doors.load(Ordering::SeqCst), closures, "CONTROL");
+    assert_eq!(by_array.load(Ordering::SeqCst), closures, "each once");
+}
+
+/// An element its declaration refuses ends the open by the code its kind's door answers, with no
+/// session written: the elements before it undone, their closures and those after it dropped once and
+/// every handle left null. The CONTROL is the door's own refusal of the same options. Turned red by a
+/// refusal that leaves the declared element's handle written, or an element past it unforgone.
+#[test]
+fn a_refused_element_undoes_those_before_it_and_answers_its_doors_code() {
+    let _program = crate::programs::admit();
+    let (world, streams) = (World::new(), Streams::new());
+    let key = view(c"demo/od/element");
+    let drops = AtomicUsize::new(0);
+    // SAFETY: every pointer is to a live value of this frame, of the kind its element names.
+    unsafe {
+        let key = z_view_keyexpr_loan(&key);
+        let mut options: wz_capi_pico::z_publisher_options_t = std::mem::zeroed();
+        wz_capi_pico::z_publisher_options_default(&mut options);
+        options.congestion_control = 99;
+        let mut publ: z_owned_publisher_t = std::mem::zeroed();
+        let node = prepared(&world, &streams);
+        let refused = z_declare_publisher(z_session_loan(&*node), &mut publ, key, &options);
+        assert_ne!(refused, Z_OK, "CONTROL: the door refuses the options");
+        world.close(node);
+
+        let mut closures = [counted_closure(&drops), counted_closure(&drops)];
+        let [for_first, for_last] = &mut closures;
+        let mut first: z_owned_subscriber_t = std::mem::zeroed();
+        let mut last: z_owned_subscriber_t = std::mem::zeroed();
+        let mut bad = publisher(key, &mut publ);
+        bad.data = zext_declaration_data_t {
+            publisher: zext_declaration_publisher_t {
+                options: &options,
+                entity: &mut publ,
+            },
+        };
+        let mut declarations = [
+            subscriber(ZEXT_DECLARE_SUBSCRIBER, key, for_first, &mut first),
+            bad,
+            subscriber(ZEXT_DECLARE_SUBSCRIBER, key, for_last, &mut last),
+        ];
+        let mut config = listening(&streams, Streams::LOCATOR);
+        assert_eq!(
+            open_with(&world, &mut config, declarations.as_mut_ptr(), 3).err(),
+            Some(refused)
+        );
+        assert!(!z_internal_subscriber_check(&first), "undone");
+        assert!(!z_internal_publisher_check(&publ), "refused");
+        assert!(!z_internal_subscriber_check(&last), "never declared");
+        assert_eq!(drops.load(Ordering::SeqCst), 2, "each closure, once");
+    }
+}
+
 /// A listener whose locator another session holds is refused once the declarations are in: the
 /// open answers what `z_open` answers for the same config, the declarations are undone, their
 /// handles left null and their closures dropped once, and no session is written. The CONTROL is
@@ -1023,4 +1274,168 @@ fn state_of(node: &Node) -> (i8, u8, u8) {
     // SAFETY: a session of the world's and a local struct.
     let code = unsafe { zext_session_get_state(z_session_loan(&**node), &mut out) };
     (code, out.phase, out.busy)
+}
+
+/// A session whose key set is closed, declared into through each of the program's ways.
+#[cfg(all(feature = "key-set-closed", feature = "config-policy"))]
+mod closed_key_set {
+    use wz_capi_pico::config_policy::zext_config_set_policy;
+    use wz_capi_pico::entity_kind::ZEXT_ENTITY_PUBLISHER;
+    use wz_capi_pico::key_set::{zext_config_set_key_set, zext_key_set_entity_t, zext_key_set_t};
+    use wz_capi_pico::result::{ZEXT_ERR_KEY_OUTSIDE_SET, ZEXT_ERR_KEY_ROLE_UNDECLARED};
+    use wz_capi_pico::{z_declare_subscriber, z_subscriber_move, z_undeclare_subscriber};
+
+    use super::*;
+
+    // One key, "lab/ks/pub", and a publisher on it. A key's cells are publisher, subscriber,
+    // queryable, querier, token.
+    static TEXT: &[u8] = b"lab/ks/pub";
+    static ENDS: [u16; 1] = [10];
+    static OFFSETS: [u16; 6] = [0, 1, 1, 1, 1, 1];
+    static MEMBERS: [u16; 1] = [0];
+    static ENTITIES: [zext_key_set_entity_t; 1] = [zext_key_set_entity_t {
+        kind: ZEXT_ENTITY_PUBLISHER,
+        link_set: 0,
+        key: 0,
+    }];
+
+    /// How a program declares an entity into its session.
+    #[derive(Clone, Copy, Debug)]
+    enum Way {
+        /// Through its door, the session open.
+        Opened,
+        /// Through its door, the session prepared and not started.
+        Prepared,
+        /// As an element of its open, behind the publisher the set declares.
+        ByOpen,
+    }
+
+    /// A config of `streams` that listens, its key set closed over the one key.
+    fn closed(streams: &Arc<Streams>) -> z_owned_config_t {
+        let mut config = listening(streams, Streams::LOCATOR);
+        let set = zext_key_set_t {
+            struct_size: std::mem::size_of::<zext_key_set_t>(),
+            text: TEXT.as_ptr().cast(),
+            text_len: TEXT.len(),
+            ends: ENDS.as_ptr(),
+            key_count: ENDS.len(),
+            offsets: OFFSETS.as_ptr(),
+            offset_count: OFFSETS.len(),
+            members: MEMBERS.as_ptr(),
+            member_count: MEMBERS.len(),
+            entities: ENTITIES.as_ptr(),
+            entity_count: ENTITIES.len(),
+        };
+        // SAFETY: a live config, and a set whose arrays are static.
+        unsafe {
+            let loaned = wz_capi_pico::z_config_loan_mut(&mut config);
+            assert_eq!(
+                zext_config_set_policy(loaned, c"key-set".as_ptr(), c"closed".as_ptr()),
+                Z_OK
+            );
+            assert_eq!(zext_config_set_key_set(loaned, &set), Z_OK);
+        }
+        config
+    }
+
+    /// What a declaration on `key` answers a session closed over the one key, made `way`: of a
+    /// publisher where `publishes` and of a subscriber otherwise. An entity declared is undeclared
+    /// before its session closes, and one refused leaves its handle null.
+    fn answered(way: Way, key: &CStr, publishes: bool) -> i8 {
+        let (world, streams) = (World::new(), Streams::new());
+        let drops = AtomicUsize::new(0);
+        let (first_key, viewed) = (view(c"lab/ks/pub"), view(key));
+        let mut config = closed(&streams);
+        // SAFETY: every pointer is to a live value of this frame, of the kind its element or its
+        // door names, and the closure is moved once.
+        let code = unsafe {
+            let viewed = z_view_keyexpr_loan(&viewed);
+            let mut closure = counted_closure(&drops);
+            let mut first: z_owned_publisher_t = std::mem::zeroed();
+            let mut publ: z_owned_publisher_t = std::mem::zeroed();
+            let mut sub: z_owned_subscriber_t = std::mem::zeroed();
+            let (code, node) = match way {
+                Way::ByOpen => {
+                    let mut elements = [
+                        publisher(z_view_keyexpr_loan(&first_key), &mut first),
+                        if publishes {
+                            publisher(viewed, &mut publ)
+                        } else {
+                            subscriber(ZEXT_DECLARE_SUBSCRIBER, viewed, &mut closure, &mut sub)
+                        },
+                    ];
+                    match open_with(&world, &mut config, elements.as_mut_ptr(), elements.len()) {
+                        Ok(node) => (Z_OK, Some(node)),
+                        Err(code) => {
+                            assert!(!z_internal_publisher_check(&first), "undone");
+                            (code, None)
+                        }
+                    }
+                }
+                Way::Opened | Way::Prepared => {
+                    let node = if matches!(way, Way::Prepared) {
+                        prepared_from(&world, &mut config)
+                    } else {
+                        open_with(&world, &mut config, std::ptr::null_mut(), 0)
+                            .expect("a closed session opens")
+                    };
+                    let session = z_session_loan(&*node);
+                    let code = if publishes {
+                        z_declare_publisher(session, &mut publ, viewed, std::ptr::null())
+                    } else {
+                        let callback = z_closure_sample_move(&mut closure);
+                        z_declare_subscriber(session, &mut sub, viewed, callback, std::ptr::null())
+                    };
+                    (code, Some(node))
+                }
+            };
+            assert_eq!(z_internal_publisher_check(&publ), publishes && code == Z_OK);
+            assert_eq!(
+                z_internal_subscriber_check(&sub),
+                !publishes && code == Z_OK
+            );
+            for publ in [&mut publ, &mut first] {
+                if z_internal_publisher_check(publ) {
+                    assert_eq!(z_undeclare_publisher(z_publisher_move(publ)), Z_OK);
+                }
+            }
+            if z_internal_subscriber_check(&sub) {
+                assert_eq!(z_undeclare_subscriber(z_subscriber_move(&mut sub)), Z_OK);
+            }
+            if let Some(node) = node {
+                world.close(node);
+            }
+            if publishes {
+                wz_capi_pico::z_closure_sample_drop(z_closure_sample_move(&mut closure));
+            }
+            code
+        };
+        assert_eq!(drops.load(Ordering::SeqCst), 1, "the closure, once");
+        code
+    }
+
+    /// A declaration on a key outside the set answers `ZEXT_ERR_KEY_OUTSIDE_SET` and one in a role
+    /// the set does not declare on its key `ZEXT_ERR_KEY_ROLE_UNDECLARED`, whichever way the program
+    /// makes it, and an open refused for its element undoes the one before it. The CONTROL is the
+    /// publisher the set declares. Turned red by a gate the session is given as its links are opened,
+    /// which a declaration made before passes.
+    #[test]
+    fn each_way_to_declare_asks_the_key_set() {
+        let _program = crate::programs::admit();
+        for way in [Way::Opened, Way::Prepared, Way::ByOpen] {
+            assert_eq!(answered(way, c"lab/ks/pub", true), Z_OK, "{way:?}: CONTROL");
+            for publishes in [true, false] {
+                assert_eq!(
+                    answered(way, c"lab/ks/elsewhere", publishes),
+                    ZEXT_ERR_KEY_OUTSIDE_SET,
+                    "{way:?}, a publisher: {publishes}"
+                );
+            }
+            assert_eq!(
+                answered(way, c"lab/ks/pub", false),
+                ZEXT_ERR_KEY_ROLE_UNDECLARED,
+                "{way:?}"
+            );
+        }
+    }
 }

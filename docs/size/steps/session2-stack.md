@@ -1519,3 +1519,122 @@ more by the retirement. The walk passes every get that stands before the ended o
 A claim of more than one get (a sweep of deadlines, a face lost) walks as before. The handle of the
 get that ended last is one word of the tables beside the claim's word. A get that left between its
 end and its take is found by no one: the handle's generation is not its slot's any more.
+
+### 9.24 S2W-8: the faces a get is asked of are kept once
+
+A get written after its take kept the faces it was asked of six times: the set the take read, a set
+owed built from it one place at a time, a copy of that, and three planes of notes, one of which was
+a bit set for each link that took the request. The issue then folded the planes back into the set.
+Where every link takes the request the six say one thing.
+
+| what | before | after |
+|---|---|---|
+| a leg whose link took it | a bit set in `Took` | nothing: `LegNote::Lost` is noted of a link that did not |
+| the legs owed | a walk of the take's faces, a bit set for each | the words of the take's set, taken whole |
+| a key named by a declaration | asked of each face in that walk, a bit set for each face not told it | asked once (`names_everywhere`), as a put asks it, and named one way on every link |
+| the fold after the write | made of every get | made where a face was noted |
+
+A leg may be left with nothing told of it: a face with no room when the wait was given up, or one of
+a session closed while the request waited. It is noted lost before the try that may be its last. A
+build that sends the request under its take, or under the session's send lock, notes every face
+lost before the first is asked, and each link that takes the request clears its own.
+
+A key some face was not told the declaration of goes whole to every face, as a put's does: the
+other faces are sent the longer name until that face's replay has told it. The column of faces a
+get named its key whole to, and the flag of the face it went to next, are gone.
+
+### 9.25 S2W-9: a get's row is written once
+
+The row of a get written after its take was begun owing nothing, and found again by its handle in
+the same hold to be told which faces owe it a Final. The faces are now read before the row is
+reserved, which nothing of the row is needed for, and the row is begun owing them.
+
+| what | before | after |
+|---|---|---|
+| the faces a get is asked of | read after its row is begun | read before its row is reserved |
+| the legs it owes | `SessionTables::owe_legs`, a second look-up of the row | an argument of `GetSlot::fill` |
+| the deadline told to the ledger | an `Option` made of `u64::MAX` | the deadline itself |
+
+A get refused for want of a row, or begun under a token that is cancelling, has read its faces by
+then and is written to none of them: the write after the take asks whether the get stands. A build
+that sends under its take still owes each leg as its link takes it, by `owe_legs`.
+
+### 9.26 S2K-2: a replay's end is sent over no frame of its walk
+
+The deepest call of an open in the one-thread profile (the `keys` scene) is a new link's first turn
+of its replay, down to the socket: 3,576 bytes at da8726c649a against 3,256 at 567ddbfba4d, the
+reference 3,096 (measured on the target's own scenes). The two chains have the same 20 frames and
+differ in one, `tell_owing`: 336 bytes before the walk of a face's debts was brought into it, 656
+after. What that chain sends is the `DeclareFinal` behind the walk, over the walk's own locals.
+
+| the call under | before | after |
+|---|---|---|
+| a replay's `DeclareFinal`, a frame's end, a refusal's answer | `tell_owing` with the walk's change, its key and the offer in it (656 B) | `tell_owing` and `settle_owed`, which hold what the walk came to: a record of nine facts |
+| a replay's turn from a look | `look` with what the look under the lock came to, the gets it ended among it (400 B) | `look` with what the turn's answer is read by; `look_told` returned |
+
+A change of the walk itself is written over one frame more than before, `tell_owing`'s own, which
+keeps no local but the record. Target: `tell_owing` and `settle_owed` together at most 336 bytes
+and `look` at most 240, which puts the open at 3,096 or under (estimated; the frames are the
+measuring lane's to read). The receive path stands at 3,192 behind it and is not this step's.
+
+### 9.27 S2K-3: a handshake's first send is made over no frame of a replay
+
+With the replay's end off its walk the open stands at 3,480 bytes in the one-thread profile (measured
+at 9d21e0ae7d4), 384 over the reference. The deepest send is now the `InitSyn` of a handshake, 23
+frames, and four of them are the looks: `Session::look` 400, `look_told` 96, `look_held` 304 and
+the life's `SessionState::look` 352. The first holds the turn of a replay, which that send is not in.
+
+| what lies over a handshake's first send | before | after |
+|---|---|---|
+| the turn of a replay: the hold it takes, the legs it writes through | in `Session::look` where a build writes no plan, whose `replay_face` was laid out in it | `replay_face`, a call of its own in every build |
+| what the look tells once nothing is held | `look_told`, a frame between the two looks | the end of `look_held` |
+| a dial's begin, a dial given up, a handshake's end, a link's loss | laid out in the life's look | a call each |
+
+What the look tells runs over `look` and `look_held`, 496 bytes before for the two frames it ran
+over. A replay's turn runs over `look` and `replay_face`, about the 400 of before. Target: the four
+frames together at most 700 bytes for 1,152, which puts the open at 3,030 or under (estimated; the
+frames, and the instructions of an open, are the measuring lane's to read).
+
+
+### 9.28 S2R-8: an answer is left by the read of its kind
+
+A reply left for its hand was written three times: the room was given a record with no ask, the ask
+was laid over it with a body of nothing, and the body was read over that. The one body that left a
+record chose its kind again from the record each read had just named.
+
+| what is left | before | after |
+|---|---|---|
+| a reply | `Asked::Viewed`, then `ReplyAsk` with an empty body, then the body | `ReplyAsk` once, its body's place unwritten, then the body in it |
+| what the reply says beside its body: the node that answered, its QoS | read with the body, through the place | read with the id and the key |
+| the end of a request's replies | `Asked::Viewed`, then `Asked::End` | `Asked::End` |
+| the choice of the kind | made in `AskPlace::leave`, one body of every kind, out of line | made by the read that calls it: an answer's is laid out in its arm, a Request's is `leave_request` |
+
+An ask says whether its body was read (`said`), and hands no body before. `PublicationBody::lent`
+answers the body where it wrote it, for a reply and for a publication alike. The library's asking
+loop leaves an answer over fewer lines of code: `leave` was 12 lines of them (measured), of which 3
+stay in the arms (estimated).
+
+### 9.29 S2K-4: a change is sent over the parts of its own kind alone
+
+The look above a handshake stood at 400 bytes after 9.27: the turn of a replay was not what filled
+it. Where one thread reads, what a look tells a group was laid out in the look of a link, with the
+hold of a send place it takes. The same reading of the declaration's chain, 3,368 bytes of session 1
+where the reference takes 2,840 (measured at 67b87cca43bb), finds two bodies that hold what the send
+under them does not read.
+
+| what lies over the send of an interest | before | after |
+|---|---|---|
+| what a look tells a group | in `Session::look` where one thread reads | `tell_group`, a call in every build |
+| the parts a declaration and its retraction are written from | in `Reach::send` with the interest's | `write_declaration`, a call of its own |
+| the message of a key and its entity in one frame | a second message beside the one it wraps | the one message, its body the two |
+| the key's declaration | made in the sender's frame | made as the frame is written |
+| the key's message handed on | copied at each of five calls | made once and lent |
+
+| frame | before (measured) | target (estimated) |
+|---|---|---|
+| `Session::look` | 400 | 100 |
+| `Reach::send` and what it runs | 384 | 200 |
+| `SessionLinkActions::send_interest` | 352 | 220 |
+
+The write of a pair makes the key's declaration under the send place's hold, where the chain is
+not at its deepest.

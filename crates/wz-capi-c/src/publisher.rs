@@ -920,6 +920,10 @@ pub(crate) unsafe fn declare_publisher_stated(
     statement: Result<PublishOptions<'static>, ZResult>,
 ) -> ZResult {
     guarded(|| {
+        // What the options state, resolved before anything else is read: it takes the moved
+        // encoding, which every refusal below lets go of.
+        // SAFETY: the caller's contract for `options`.
+        let stated = unsafe { resolve_publisher_options(options) };
         if publisher.is_null() {
             return Z_ENULL;
         }
@@ -955,8 +959,7 @@ pub(crate) unsafe fn declare_publisher_stated(
         // `None`, so no put on this publisher takes the plain way past it. The QoS the
         // configuration gives the key is the publisher's, over what the declaration states, as
         // upstream's declaration takes it.
-        // SAFETY: the caller's contract for `options`.
-        let stated = match unsafe { resolve_publisher_options(options) } {
+        let stated = match stated {
             Ok(stated) => stated,
             Err(refusal) => return refusal,
         };

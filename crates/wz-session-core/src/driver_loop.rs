@@ -687,8 +687,7 @@ pub const RX_LENT_ONLY: bool = cfg!(feature = "rx-lent-only");
 /// Frame) has no record to hand, so a test of a table that is handed frames needs one.
 // Its callers are the tests of the tables, each under the features of its own table: the limits'
 // (a queryable), the observer's (a Push it routes, a subscriber's interest, a liveliness get), and
-// the group reply sink's, and the faces' tokens over one shared half. The table tests of `pubsub`
-// and `slot_observer` need a Push and a `pubsub-put`, which the observer's clause holds.
+// the group reply sink's. The table tests of `pubsub` and `slot_observer` need a Push and a `pubsub-put`, which the observer's clause holds.
 #[cfg(all(
     test,
     feature = "alloc",
@@ -715,11 +714,6 @@ pub const RX_LENT_ONLY: bool = cfg!(feature = "rx-lent-only");
             feature = "declare-final",
             feature = "storage-profile",
             any(feature = "liveliness-token", feature = "declare-subscriber")
-        ),
-        all(
-            feature = "shared-application-half",
-            feature = "liveliness-subscriber",
-            feature = "liveliness-token"
         )
     )
 ))]
@@ -760,11 +754,6 @@ pub(crate) fn deliver_frame(
             feature = "declare-final",
             feature = "storage-profile",
             any(feature = "liveliness-token", feature = "declare-subscriber")
-        ),
-        all(
-            feature = "shared-application-half",
-            feature = "liveliness-subscriber",
-            feature = "liveliness-token"
         )
     )
 ))]
@@ -856,11 +845,6 @@ mod lent_delivery {
                     feature = "declare-final",
                     feature = "storage-profile",
                     any(feature = "liveliness-token", feature = "declare-subscriber")
-                ),
-                all(
-                    feature = "shared-application-half",
-                    feature = "liveliness-subscriber",
-                    feature = "liveliness-token"
                 )
             )
         ),
@@ -977,20 +961,6 @@ pub struct InPlaceRecord<'a, 'f: 'a> {
     reliable: bool,
     sn: u64,
     priority: crate::qos::Priority,
-    // Where an accessor reads it: a lending build that reads no control kind off
-    // the wire (no `rx-control`, no lent ResponseFinal) has no record to lend.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        all(
-            feature = "codec-frame",
-            any(
-                feature = "rx-control",
-                all(feature = "codec-response-final", feature = "rx-response")
-            )
-        )
-    ))]
     record: RecordView<'a, 'f>,
     // The member of a group that sent the record, by whose own ids the keys it names are read
     // (0: the one peer of a link). Only a group that lends its records and keeps its members apart
@@ -1045,18 +1015,6 @@ pub enum RecordKind {
 /// it, each under its own registry's features); a build without it still has
 /// the type, so that the record's accessors are the same API in every build,
 /// and may construct no variant.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    all(
-        feature = "codec-frame",
-        any(
-            feature = "rx-control",
-            all(feature = "codec-response-final", feature = "rx-response")
-        )
-    )
-))]
 #[cfg_attr(
     not(any(feature = "session-unicast", wz_group_frames)),
     allow(dead_code)
@@ -1111,7 +1069,7 @@ pub(crate) enum RecordView<'a, 'f> {
     ))]
     /// A ResponseFinal, where control records are lent.
     ResponseFinal(&'a wz_codecs::response_final::ResponseFinalView<'f>),
-    #[cfg(all(feature = "alloc", feature = "rx-control"))]
+    #[cfg(all(feature = "alloc", feature = "codec-frame", feature = "rx-control"))]
     /// An Oam, where control records are lent to a heap host: what a mesh's topology is read off.
     Oam(&'a wz_codecs::oam::OamView<'f>),
     #[cfg(all(feature = "codec-frame", feature = "rx-control"))]
@@ -1660,18 +1618,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     /// What the record is, as data: the one question a sink switches on to hand the record to the
     /// one plane that reads it, as zenoh-pico's dispatch switches on the record's tag
     /// (`vendor/zenoh-pico/src/session/rx.c` @ `switch (msg->_tag) {`).
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        all(
-            feature = "codec-frame",
-            any(
-                feature = "rx-control",
-                all(feature = "codec-response-final", feature = "rx-response")
-            )
-        )
-    ))]
     pub fn kind(&self) -> RecordKind {
         match self.record {
             RecordView::Never(never, _) => match never {},
@@ -1698,7 +1644,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             RecordView::ResponseFinal(_) => RecordKind::ResponseFinal,
             #[cfg(all(feature = "codec-frame", feature = "rx-control"))]
             RecordView::Interest(_) => RecordKind::Interest,
-            #[cfg(all(feature = "alloc", feature = "rx-control"))]
+            #[cfg(all(feature = "alloc", feature = "codec-frame", feature = "rx-control"))]
             RecordView::Oam(_) => RecordKind::Oam,
         }
     }
@@ -1964,17 +1910,17 @@ pub trait EventSink {
     /// where it lies, and the records after it end again. Defaults to nothing.
     fn end_records(&mut self) {}
 
-    /// Whether the read of a face's input hands this sink another unit, in the same take
-    /// (`face_read::FaceRx::take_held`) or by the walk's next one: a sink whose session closed
-    /// reads none past the unit it was handed. Asked between two units. Defaults to `true`.
+    /// Whether the read of a face's input hands this sink another unit
+    /// (`face_read::FaceRx::take`): a sink whose session closed reads none past the unit it was
+    /// handed. Asked between two units. Defaults to `true`.
     fn reads_on(&self) -> bool {
         true
     }
 
-    /// A take of whole units begins (`begun`) or ended: between the two this sink is handed what
-    /// the link already holds, one unit after another while it reads on ([`Self::reads_on`]), and
-    /// the link is neither read nor waited for. A host that keeps something from one unit to the
-    /// next lets go of it as the take ends. A sink around another that does not pass this on leaves
+    /// Takes of whole units begin (`begun`) or ended (`face_read::FaceRx::runs`): between the two
+    /// this sink is handed what the link already holds, one unit after another while it reads on
+    /// ([`Self::reads_on`]), and the link is not waited for. A host that keeps something from one unit
+    /// to the next lets go of it as they end. A sink around another that does not pass this on leaves
     /// its host keeping nothing. No default, for that reason: a sink around another passes it on.
     fn takes_units(&mut self, begun: bool);
 
@@ -2249,6 +2195,21 @@ struct LeftAsk<'a, 'f> {
     record: InPlaceRecord<'a, 'f>,
 }
 
+#[cfg(wz_asked_requests)]
+impl LeftAsk<'_, '_> {
+    /// Whether the record is to be handed under its read: where `asked` says so, and where its key
+    /// is a member's literal. One that is not keeps no view.
+    #[inline(always)]
+    fn under_read(&mut self, asked: bool) -> bool {
+        #[cfg(feature = "multicast-declarations")]
+        let asked = asked || self.record.literal_key().is_some();
+        if !asked {
+            self.record.record = RecordView::Left;
+        }
+        asked
+    }
+}
+
 /// What a record left for its host asks or says ([`LeftAsk`]), of the frame alone.
 #[cfg(wz_asked_requests)]
 enum Asked<'f> {
@@ -2388,11 +2349,82 @@ impl AskPlace {
     /// Leave `record` as what it asks. Whether it is to be handed now, under its read: where the
     /// caller hands it at once (`leaves` being false), where it is handed by its view, as a
     /// publication is, and where its key is a member's literal, which is lent for the hand alone.
-    // Out of line: what a record asks is read into the room by a frame that has returned before the
-    // program is called, and by one body for every kind left.
+    // Compiled into the read of each kind, whose frame has returned before the program is called: the
+    // read names the kind, so an answer's asks nothing of it and is no call of its own.
+    #[cfg(wz_asked_requests)]
+    #[inline(always)]
+    fn leave<'a, 'f>(&mut self, record: InPlaceRecord<'a, 'f>, kept: bool, leaves: bool) -> bool {
+        match record.record {
+            #[cfg(wz_asked_replies)]
+            RecordView::Response(read) => {
+                let left = self.lie(LeftAsk {
+                    ask: Asked::Reply(crate::reply::ReplyAsk::envelope(read)),
+                    record,
+                });
+                let said = match &mut left.ask {
+                    Asked::Reply(ask) => ask.read_said(read) == Ok(true),
+                    _ => false,
+                };
+                // Its view is owed to its owned projection alone; with none, it is left with its id.
+                let by_view = !said && OwedToProjection::BUILT;
+                if by_view {
+                    left.ask = Asked::Viewed;
+                }
+                left.under_read(!leaves || by_view)
+            }
+            #[cfg(wz_asked_replies)]
+            RecordView::ResponseFinal(view) => self
+                .lie(LeftAsk {
+                    ask: Asked::End(view.clone()),
+                    record,
+                })
+                .under_read(!leaves),
+            RecordView::Request(read) => self.leave_request(read, record, kept, leaves),
+            _ => self
+                .lie(LeftAsk {
+                    ask: Asked::Viewed,
+                    record,
+                })
+                .under_read(true),
+        }
+    }
+
+    /// [`Self::leave`] of the Request `record`, read as `read`.
+    // Out of line: a Request is left at two places of its read, kept and not.
     #[cfg(wz_asked_requests)]
     #[inline(never)]
-    fn leave<'a, 'f>(&mut self, record: InPlaceRecord<'a, 'f>, kept: bool, leaves: bool) -> bool {
+    fn leave_request<'a, 'f>(
+        &mut self,
+        read: &'a crate::network_message::RequestRead<'f>,
+        record: InPlaceRecord<'a, 'f>,
+        kept: bool,
+        leaves: bool,
+    ) -> bool {
+        // Its envelope written where it lies and then the rest: a Query read whole first would be held
+        // here and copied there.
+        let ask = crate::query::RequestAsk::envelope(read, record.effective_qos());
+        let left = self.lie(LeftAsk {
+            ask: if kept {
+                Asked::Kept(ask)
+            } else {
+                Asked::Request(ask)
+            },
+            record,
+        });
+        let by_view = match &mut left.ask {
+            Asked::Request(ask) | Asked::Kept(ask) => {
+                ask.read_query(read);
+                cfg!(wz_request_publication) && !ask.carries_query()
+            }
+            _ => true,
+        };
+        left.under_read(!leaves || by_view)
+    }
+
+    /// `left` laid in the room, where it lies.
+    #[cfg(wz_asked_requests)]
+    #[inline(always)]
+    fn lie<'a, 'f>(&mut self, left: LeftAsk<'a, 'f>) -> &mut LeftAsk<'a, 'f> {
         debug_assert!(!self.left, "a record is left over one no one was handed");
         // SAFETY: the room is this place's alone and valid for writes (`Self::under_walk`), and the
         // lifetimes alone are changed. What is handed under its read is handed before this lend of
@@ -2406,56 +2438,7 @@ impl AskPlace {
                 .cast::<core::mem::MaybeUninit<LeftAsk<'a, 'f>>>()
         };
         self.left = true;
-        let left = room.write(LeftAsk {
-            ask: Asked::Viewed,
-            record,
-        });
-        // Each kind written where it lies by an arm of its own, its envelope and then the rest: one
-        // value of every kind would be held here and copied there.
-        let by_view = match record.record {
-            RecordView::Request(read) => {
-                let ask = crate::query::RequestAsk::envelope(read, record.effective_qos());
-                left.ask = if kept {
-                    Asked::Kept(ask)
-                } else {
-                    Asked::Request(ask)
-                };
-                match &mut left.ask {
-                    Asked::Request(ask) | Asked::Kept(ask) => {
-                        ask.read_query(read);
-                        cfg!(wz_request_publication) && !ask.carries_query()
-                    }
-                    _ => true,
-                }
-            }
-            #[cfg(wz_asked_replies)]
-            RecordView::Response(read) => {
-                left.ask = Asked::Reply(crate::reply::ReplyAsk::envelope(read));
-                let said = match &mut left.ask {
-                    Asked::Reply(ask) => ask.read_said(read) == Ok(true),
-                    _ => false,
-                };
-                // Its view is owed to its owned projection alone; with none, it is left with its id.
-                let by_view = !said && OwedToProjection::BUILT;
-                if by_view {
-                    left.ask = Asked::Viewed;
-                }
-                by_view
-            }
-            #[cfg(wz_asked_replies)]
-            RecordView::ResponseFinal(view) => {
-                left.ask = Asked::End(view.clone());
-                false
-            }
-            _ => true,
-        };
-        let under_read = !leaves || by_view;
-        #[cfg(feature = "multicast-declarations")]
-        let under_read = under_read || left.record.literal_key().is_some();
-        if !under_read {
-            left.record.record = RecordView::Left;
-        }
-        under_read
+        room.write(left)
     }
 
     /// Whether what lies here is an answer, a reply or the end of a request's replies.
@@ -2867,6 +2850,15 @@ impl<'r, 'a, 'f> LentDeclare<'r, 'a, 'f> {
             _ => return false,
         };
         matches!(keyexpr.body, WireexprViewVariant::WireexprNonlocal(_))
+    }
+
+    /// Whether a dispatch lends the reader's own space to resolve what it names: where it names its
+    /// key by an id of that space ([`Self::names_own_space`]), and always in a build of the shared
+    /// key ids, whose dictionary lies beside that space and names an id of either space, the key an
+    /// undeclaration carries among them.
+    #[inline(always)]
+    pub fn reads_own_space(self) -> bool {
+        cfg!(feature = "shared-key-ids") || self.names_own_space()
     }
 
     /// Whether it declares or undeclares a key: what binds the sender's aliases, and no plane of

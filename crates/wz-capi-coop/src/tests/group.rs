@@ -3195,8 +3195,11 @@ mod asked {
         pub(super) ended: bool,
     }
 
+    /// What the legs of a get saw, held by the test and by each leg's callback.
+    type SeenByLegs = Arc<Mutex<Seen>>;
+
     /// Owned by a leg's callback: the get is over when the last one is dropped.
-    struct Ends(Arc<Mutex<Seen>>);
+    struct Ends(SeenByLegs);
 
     impl Drop for Ends {
         fn drop(&mut self) {
@@ -3213,7 +3216,7 @@ mod asked {
     >(
         engine: &Session<AppLinks<E>, C>,
         keyexpr: &str,
-    ) -> (Result<usize, Refusal>, Arc<Mutex<Seen>>) {
+    ) -> (Result<usize, Refusal>, SeenByLegs) {
         ask_under(engine, keyexpr, Locality::Remote, None)
     }
 
@@ -3226,7 +3229,7 @@ mod asked {
         keyexpr: &str,
         destination: Locality,
         token: Option<wz_capi_port::cancellation::TokenRef>,
-    ) -> (Result<usize, Refusal>, Arc<Mutex<Seen>>) {
+    ) -> (Result<usize, Refusal>, SeenByLegs) {
         let mut opts = QueryOptions::get();
         opts.allowed_destination = destination;
         opts.timeout_ms = 3_000;
@@ -3242,7 +3245,7 @@ mod asked {
         keyexpr: &str,
         opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
         token: Option<wz_capi_port::cancellation::TokenRef>,
-    ) -> (Result<usize, Refusal>, Arc<Mutex<Seen>>) {
+    ) -> (Result<usize, Refusal>, SeenByLegs) {
         let seen = Arc::new(Mutex::new(Seen::default()));
         let issued = ask_into(engine, keyexpr, opts, token, &seen);
         (issued, seen)
@@ -3258,7 +3261,7 @@ mod asked {
         keyexpr: &str,
         opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
         token: Option<wz_capi_port::cancellation::TokenRef>,
-        seen: &Arc<Mutex<Seen>>,
+        seen: &SeenByLegs,
     ) -> Result<usize, Refusal> {
         let into = Arc::clone(seen);
         into.lock().unwrap().open += 1;
@@ -3873,7 +3876,7 @@ mod asked {
                 opts.timeout_ms = 3_000;
                 opts
             };
-            let keys = |seen: &Arc<Mutex<Seen>>| {
+            let keys = |seen: &SeenByLegs| {
                 let mut keys: Vec<_> = seen
                     .lock()
                     .unwrap()
@@ -4322,6 +4325,178 @@ mod asked {
         SessionDrive::close(&*third);
         SessionDrive::close(&*second);
         SessionDrive::close(&*first);
+    }
+
+    /// The members of a group whose gets lie each in the same row of its own session, every one of
+    /// them asking before any was answered, are each answered by every other member once, whichever
+    /// order they are stepped in: a member hears the answers to the others' gets as it hears its
+    /// own, and takes none of them for its own. Turned red by a group's Requests carrying the ids
+    /// a link's do (`wz_session_core::wire_id::RequestNames`), which every session draws alike: the
+    /// answers to another's get then reach the first one that asked and spend the Finals it is owed.
+    #[test]
+    fn the_gets_members_of_a_group_ask_at_once_are_each_answered_their_own_answers() {
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let sim = Sim::new(7);
+            let (clock, network) = (sim.clock(), Arc::new(Network::default()));
+            let members = three_answering_members(&sim, &network, order);
+            let asked = members
+                .each_ref()
+                .map(|member| ask_every_answer(member, "demo/group/*"));
+            for (issued, _) in &asked {
+                assert_eq!(*issued, Ok(1), "one leg: the group");
+            }
+            step_until("every get's end", members.each_ref(), order, &clock, || {
+                asked.iter().all(|(_, seen)| seen.lock().unwrap().ended)
+            });
+            for (at, (_, seen)) in asked.iter().enumerate() {
+                assert_eq!(
+                    answers_of(seen),
+                    (0..3).filter(|other| *other != at).collect::<Vec<_>>(),
+                    "the answers to member {at}'s get in the order {order:?}"
+                );
+            }
+            for member in members.iter().rev() {
+                SessionDrive::close(&**member);
+            }
+        }
+    }
+
+    /// A get of the group is asked of it though another member's get, in the same row of its own
+    /// session, is answered between the issue's first hold and the group's write: the member that
+    /// asks hears those answers while its get owes the issue's own leg alone. The CONTROL is the
+    /// other member's get, which ended inside the issue. Turned red by a Final of another member's
+    /// get taken for the issue's leg in a build that counts a get's Finals
+    /// (`wz_session_core::get_legs::FinalCount`): the get is over before the group is asked, its
+    /// caller told of no refusal and no member asked.
+    #[test]
+    fn a_get_of_the_group_is_asked_though_another_members_ends_before_its_write() {
+        for order in [[0, 1, 2], [2, 1, 0]] {
+            let sim = Sim::new(7);
+            let (clock, network) = (sim.clock(), Arc::new(Network::default()));
+            let members = three_answering_members(&sim, &network, order);
+            let (others, theirs) = ask_every_answer(&members[2], "demo/group/*");
+            assert_eq!(others, Ok(1), "one leg: the group");
+            let (stepped, ended, hook_clock) = (members.clone(), Arc::clone(&theirs), sim.clock());
+            members[0].takes.mid_issue.set(Box::new(move || {
+                step_until(
+                    "the other member's get to end",
+                    stepped.each_ref(),
+                    order,
+                    &hook_clock,
+                    || ended.lock().unwrap().ended,
+                );
+                for member in &stepped {
+                    SessionDrive::step_once(&**member, 0).expect("no read task steps a member");
+                }
+            }));
+            let (issued, seen) = ask_every_answer(&members[0], "demo/group/*");
+            assert_eq!(
+                answers_of(&theirs),
+                [0, 1],
+                "CONTROL: the other member's get ended inside the issue"
+            );
+            assert_eq!(issued, Ok(1), "one leg: the group");
+            step_until("the get's end", members.each_ref(), order, &clock, || {
+                seen.lock().unwrap().ended
+            });
+            assert_eq!(
+                answers_of(&seen),
+                [1, 2],
+                "every other member was asked, in the order {order:?}"
+            );
+            for member in members.iter().rev() {
+                SessionDrive::close(&**member);
+            }
+        }
+    }
+
+    /// Three members of a group of `sim`'s world, each with a queryable of `demo/group/**` that
+    /// answers on `demo/group/<its place here>`, once each lists the two others.
+    fn three_answering_members(
+        sim: &Sim,
+        network: &Arc<Network>,
+        order: [usize; 3],
+    ) -> [EngineHold<WorldMember>; 3] {
+        use wz_capi_port::PeerLists;
+
+        let members = [1, 2, 3].map(|member| {
+            open_in_world(network, member, sim.clock(), sim.entropy()).expect("a member joins")
+        });
+        for (member, keyexpr) in
+            members
+                .iter()
+                .zip(["demo/group/0", "demo/group/1", "demo/group/2"])
+        {
+            member
+                .declare_entity_on_wire(
+                    "demo/group/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::queryable(
+                        Locality::Remote,
+                        false,
+                        false,
+                        crate::tests::answering(member, move |_, out| {
+                            out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                                keyexpr, b"answer",
+                            ))
+                            .expect("a reply on a key of the query's");
+                        }),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+        }
+        step_until(
+            "every member to list the others",
+            members.each_ref(),
+            order,
+            &sim.clock(),
+            || {
+                members
+                    .iter()
+                    .all(|member| member.group_member_zids().len() == 2)
+            },
+        );
+        members
+    }
+
+    /// Ask the peers of `member` on `keyexpr`, every answer handed as it comes, with a deadline no
+    /// test reaches.
+    fn ask_every_answer(
+        member: &EngineHold<WorldMember>,
+        keyexpr: &str,
+    ) -> (Result<usize, Refusal>, SeenByLegs) {
+        let mut opts = QueryOptions::get()
+            .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
+        opts.allowed_destination = Locality::Remote;
+        opts.timeout_ms = 60_000;
+        ask_with(member, keyexpr, &opts, None)
+    }
+
+    /// The members whose answers `seen` holds, by their places of [`three_answering_members`], in
+    /// their order, one that answered twice twice.
+    fn answers_of(seen: &SeenByLegs) -> Vec<usize> {
+        let mut from: Vec<usize> = seen
+            .lock()
+            .unwrap()
+            .replies
+            .iter()
+            .map(|(_, keyexpr, _)| {
+                keyexpr
+                    .strip_prefix("demo/group/")
+                    .and_then(|place| place.parse().ok())
+                    .expect("a member's own key")
+            })
+            .collect();
+        from.sort_unstable();
+        from
     }
 
     /// The Final a member owes a get it has no queryable for, made by its read while another
@@ -5197,6 +5372,155 @@ mod alive {
         SessionDrive::read(&*member, false).expect("the session reads");
         assert_eq!(asked(), 2, "and once only");
         SessionDrive::close(&*member);
+    }
+}
+
+/// A liveliness get of the group: it asks the members which tokens they hold now, as zenoh-pico
+/// asks one over whatever transport it holds, and each member ends its answer with a DeclFinal.
+#[cfg(feature = "liveliness-get")]
+mod alive_now {
+    use std::sync::Arc;
+
+    use wz_capi_port::group::GroupDeclarations;
+    use wz_capi_port::{ListenerAsk, PeerLists, SessionDrive, WireKey};
+
+    use super::super::group_stack::WorldMember;
+    use super::super::snapshot::{ask, keys};
+    use super::{each_seed, member_config, Network, Turns, GROUP};
+    use crate::EngineHold;
+
+    /// Hold a token on `key` in `engine`.
+    fn hold(engine: &EngineHold<WorldMember>, key: &str) {
+        engine
+            .declare_entity_on_wire(key, WireKey::literal(), None, ListenerAsk::token(()))
+            .expect("the engine has liveliness");
+    }
+
+    /// Turn the world until each of `members` lists every other.
+    fn until_each_lists_the_others(turns: &Turns, members: &[EngineHold<WorldMember>]) {
+        turns.until("each member to list the others", || {
+            members
+                .iter()
+                .all(|member| member.group_member_zids().len() == members.len() - 1)
+        });
+    }
+
+    /// A session of a group alone hears the tokens each of its members holds, and its get ends once
+    /// every member ended its answer. The CONTROLs are the get asked while the group holds no
+    /// member, which asks nobody and is over at once, and the token on a key it does not ask.
+    /// Turned red by a get of tokens that asks its links alone (`beside` in
+    /// `Session::issue_order`), or one owed fewer Finals than the group has members
+    /// (`GroupFace::token_finals`).
+    #[test]
+    fn a_liveliness_get_is_answered_by_every_member_of_the_group() {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let open = |member: u8| {
+                turns
+                    .open(&network, member, member_config(member, GROUP))
+                    .expect("the member joins")
+            };
+            let asker = open(1);
+            let (issued, leg) = ask(&asker, "demo/now/**", 0, None);
+            assert_eq!(issued, Ok(0), "a group with no member is asked nothing");
+            assert!(leg.lock().unwrap().ended, "and the get is over");
+
+            let members = [asker, open(2), open(3)];
+            hold(&members[1], "demo/now/two");
+            hold(&members[1], "demo/else/two");
+            hold(&members[2], "demo/now/three");
+            until_each_lists_the_others(&turns, &members);
+
+            let (issued, leg) = ask(&members[0], "demo/now/**", 0, None);
+            assert_eq!(issued, Ok(1), "one leg: the group's");
+            assert!(!leg.lock().unwrap().ended, "owed the Final of each member");
+            turns.until("the get to end", || leg.lock().unwrap().ended);
+            assert_eq!(keys(&leg), ["demo/now/three", "demo/now/two"]);
+            for member in &members {
+                SessionDrive::close(&**member);
+            }
+        });
+    }
+
+    /// Members that ask at once are each answered by the others alone: every one of them hears the
+    /// answers to every Interest, and each has drawn the same id for its own. Turned red by a get
+    /// asked under the id as the session drew it, or an answer read by it
+    /// (`registry::own_interest`): a member then hears a token once for each member that asked, or
+    /// ends at the Finals of another's.
+    #[test]
+    fn members_that_ask_for_tokens_at_once_are_each_answered_alone() {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let members = [1, 2, 3].map(|member| {
+                turns
+                    .open(&network, member, member_config(member, GROUP))
+                    .expect("the member joins")
+            });
+            let held = ["demo/now/one", "demo/now/two", "demo/now/three"];
+            for (member, key) in members.iter().zip(held) {
+                hold(member, key);
+            }
+            until_each_lists_the_others(&turns, &members);
+
+            let legs = members.each_ref().map(|member| {
+                let (issued, leg) = ask(member, "demo/now/**", 0, None);
+                assert_eq!(issued, Ok(1), "one leg: the group's");
+                leg
+            });
+            turns.until("every get to end", || {
+                legs.iter().all(|leg| leg.lock().unwrap().ended)
+            });
+            for (leg, own) in legs.iter().zip(held) {
+                let mut others: Vec<&str> = held.into_iter().filter(|key| *key != own).collect();
+                others.sort_unstable();
+                assert_eq!(keys(leg), others, "asked by the member that holds {own}");
+            }
+            for member in &members {
+                SessionDrive::close(&**member);
+            }
+        });
+    }
+
+    /// A get of tokens asks the members of a group told the session's entities, by each of
+    /// zenoh-pico's two ways, and no member of one joined as zenoh joins a group, whose members
+    /// answer no Interest. Turned red by a get that reads no dialect
+    /// (`GroupDeclarations::asks_for_liveliness`): it stands until its deadline.
+    #[test]
+    fn a_liveliness_get_asks_no_group_joined_as_zenoh_joins_one() {
+        each_seed(|seed| {
+            for (told, asked) in [
+                (GroupDeclarations::None, false),
+                (GroupDeclarations::Subscribers, false),
+                (GroupDeclarations::Entities, true),
+                (GroupDeclarations::Mapped, true),
+            ] {
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let mut config = member_config(1, GROUP);
+                config.groups[0].declarations = told;
+                let members = [
+                    turns.open(&network, 1, config).expect("the first joins"),
+                    turns
+                        .open(&network, 2, member_config(2, GROUP))
+                        .expect("the second joins"),
+                ];
+                hold(&members[1], "demo/now/two");
+                until_each_lists_the_others(&turns, &members);
+                let (issued, leg) = ask(&members[0], "demo/now/**", 0, None);
+                assert_eq!(issued, Ok(usize::from(asked)), "{told:?}");
+                if !asked {
+                    assert!(leg.lock().unwrap().ended, "{told:?}: over at once");
+                }
+                turns.until("the get to end", || leg.lock().unwrap().ended);
+                let expected: &[&str] = if asked { &["demo/now/two"] } else { &[] };
+                assert_eq!(keys(&leg), expected, "{told:?}");
+                for member in &members {
+                    SessionDrive::close(&**member);
+                }
+            }
+        });
     }
 }
 
@@ -6569,7 +6893,11 @@ mod cut {
                 .with_locality(Locality::Remote)
                 .with_congestion_control(CongestionControl::Drop),
         );
-        assert_eq!(sent, Ok(0), "a dropped put succeeds, as zenoh's does");
+        assert_eq!(
+            sent,
+            Err(FanoutError::HeldConduit),
+            "pico's queue tells of a drop"
+        );
         assert_eq!(
             first.engine.group_congestion_drops(),
             crate::tests::group_congested::counted(1),

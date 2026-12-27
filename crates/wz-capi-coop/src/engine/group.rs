@@ -2092,7 +2092,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             // A group's link is ended by no lease of its own, which bounds no wait.
             #[cfg(feature = "link-times")]
             if let Some(wait_us) = stated.send_wait_us(u64::MAX) {
-                params.tx_queue.wait_before_close_us = wait_us;
+                params.tx_queue.state_send_wait(wait_us);
             }
         }
         // A cap the member table cannot hold is refused by its name before the stack is asked to
@@ -2339,6 +2339,18 @@ impl<
         }
     }
 
+    /// The Finals the group's members owe a snapshot of the tokens alive asked of it: one of each
+    /// member, as each ends its answer (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `_Z_SET_IF_OK(ret, _z_interest_send_declare_final(zn, id, NULL));`), and none where the group
+    /// is asked no tokens.
+    #[cfg(feature = "liveliness-get")]
+    pub(super) fn token_finals(&self) -> u16 {
+        if !self.declarations().asks_for_liveliness() {
+            return 0;
+        }
+        u16::try_from(self.member_count()).unwrap_or(u16::MAX)
+    }
+
     /// Whether a member of the group now is the node `node` names, by the id its JOIN gave: a get
     /// addressed to that node that no link reaches is asked of such a group alone, and a write so
     /// addressed is sent on one such group.
@@ -2356,6 +2368,35 @@ impl<
             .any(|member| {
                 wz_session_core::peer_target::names_node(node.as_slice(), member.as_slice())
             })
+    }
+
+    /// Ask the group for the tokens its members hold now on `keyexpr`, named to the peers as `wire`,
+    /// by the Interest `id`, as zenoh-pico asks a liveliness get over whatever transport it holds, a
+    /// group included (`vendor/zenoh-pico/src/net/liveliness.c` @
+    /// `ret = _z_send_declare(zn, &n_msg);`). `false` when nothing was queued: the egress rules
+    /// refuse the Interest, or it cannot be written.
+    #[cfg(feature = "liveliness-get")]
+    pub(super) fn ask_tokens(
+        &self,
+        push: &GroupTx<K, C>,
+        id: wz_session_core::wire_id::InterestId,
+        keyexpr: &str,
+        wire: &WireKey,
+    ) -> bool {
+        #[cfg(feature = "access-acl-multicast")]
+        if told_refused(
+            push,
+            JudgedKind::Interest {
+                current: true,
+                future: false,
+                tokens: true,
+            },
+            Some(keyexpr),
+        ) {
+            return false;
+        }
+        let key = self.declarations().names(keyexpr, wire.names_in(keyexpr));
+        ask(push, u64::from(id), InterestKinds::TOKENS, true, false, key)
     }
 
     /// Ask the group the query `rid` on `keyexpr`, named to the peers as `wire`, asking what
@@ -2868,6 +2909,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         {
             return self.publish_shm(put, key.mapping_id, suffix, buffer);
         }
+        let mut droppable = false;
         let sent = multicast_tx_publication(
             wz_session_core::declare_form::GroupKey {
                 mapping_id: key.mapping_id,
@@ -2878,12 +2920,15 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             put.meta,
             put.reliable,
             put.priority,
-            |message| self.push(message),
+            |message| {
+                droppable = message.outbound.droppable(&self.actions.params.tx_queue);
+                self.push(message)
+            },
         );
         if unwritable(sent) {
             return Err(FanoutError::ExceedsCapacity);
         }
-        Ok(0)
+        self.dropped_put(sent, droppable)
     }
 }
 
@@ -2924,15 +2969,37 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         let send = OwnedSend::publication(push, put.reliable, put.priority);
         // A Push the group dropped for want of room is answered as one of bytes is, the reference
         // given back with the reservation.
+        let mut droppable = false;
         match with_send(&send, self.actions.declare_form(), |message| {
+            droppable = message.outbound.droppable(&self.actions.params.tx_queue);
             self.push(&message)
         }) {
             Some(PushOutcome::Pushed | PushOutcome::Lost) => {
                 reservation.commit();
                 Ok(0)
             }
-            Some(PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held) => Ok(0),
+            Some(
+                sent @ (PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held),
+            ) => self.dropped_put(sent, droppable),
             Some(PushOutcome::Refused(_)) | None => Err(FanoutError::ExceedsCapacity),
+        }
+    }
+
+    /// What a put the group's link was offered answers, `sent` being what its send came to: one
+    /// the link dropped for want of room is told to its caller where the group's queue profile
+    /// tells a drop (`HeldDrop::tells`), a `droppable` one as a drop and any other as its wait
+    /// spent, no session closed by it; and is the put's success where it does not.
+    fn dropped_put(&self, sent: PushOutcome, droppable: bool) -> Result<usize, FanoutError> {
+        let dropped = matches!(
+            sent,
+            PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held
+        );
+        if !dropped || !self.actions.params.tx_queue.held_drop.tells() {
+            Ok(0)
+        } else if droppable {
+            Err(FanoutError::HeldConduit)
+        } else {
+            Err(FanoutError::Expired)
         }
     }
 
@@ -4959,7 +5026,7 @@ fn told_refused<K: ?Sized + DynSink, C: ClockSource + 'static>(
 
 /// Ask the group by `interest_id` for its members' declarations of `kinds` on `key`: the ones
 /// that stand now when `current`, the ones to come when `future`. Best effort: an Interest the
-/// codec cannot write is asked nowhere.
+/// codec cannot write is asked nowhere. Whether it was queued.
 fn ask<K: ?Sized + DynSink, C: ClockSource + 'static>(
     push: &GroupTx<K, C>,
     interest_id: u64,
@@ -4967,17 +5034,20 @@ fn ask<K: ?Sized + DynSink, C: ClockSource + 'static>(
     current: bool,
     future: bool,
     key: wz_session_core::declare_form::GroupKey<'_>,
-) {
+) -> bool {
     // The Interest lends the suffix where it is held here.
-    if let Ok(interest) = interest_exact(
+    interest_exact(
         interest_id,
         kinds,
         current,
         future,
         Some((key.mapping_id, key.suffix)),
-    ) {
-        multicast_tx_interest(&interest, |message| push.push(message));
-    }
+    )
+    .is_ok_and(|interest| {
+        !unwritable(multicast_tx_interest(&interest, |message| {
+            push.push(message)
+        }))
+    })
 }
 
 /// Tell a group whose declarations are `told`, through `push`, `change`, a change of the session's declarations as the links are told it
@@ -5070,7 +5140,7 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
                 return;
             }
             let key = told.names(key, (form.mapping, Some(form.suffix)));
-            return ask(
+            let _ = ask(
                 push,
                 u64::from(id),
                 InterestKinds::TOKENS,
@@ -5078,6 +5148,7 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
                 true,
                 key,
             );
+            return;
         }
         Delta::Filter {
             groups: Some(filter),
@@ -5100,7 +5171,8 @@ fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
                 return;
             }
             let key = told.names(filter.keyexpr, filter.names);
-            return ask(push, filter.id, kinds, true, false, key);
+            let _ = ask(push, filter.id, kinds, true, false, key);
+            return;
         }
         Delta::InterestEnds {
             id,

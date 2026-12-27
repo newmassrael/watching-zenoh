@@ -264,28 +264,81 @@ mod entries {
         }
     }
 
-    /// Where the bytes of a table's text begin that keep the document its config was handed last
-    /// ([`ConfigEntries::keep_document`]), and how many they are: past the values of a config of a
-    /// few endpoints, and few enough that they lie in the pages those values took.
-    #[cfg(feature = "config-document")]
-    const KEPT_AT: usize = 512;
+    /// The most bytes of a table's text that keep the document its config was handed last
+    /// ([`ConfigEntries::keep_document`]).
     #[cfg(feature = "config-document")]
     const KEPT_BYTES: usize = 1024;
 
-    /// The place of the table whose text keeps a document, 0 for none: a slot of the pool of
-    /// configs, which stays as its config left it until the next one takes it.
-    ///
-    /// Only the config in a slot reads this for that slot, writes the slot's place here and takes it
-    /// out before it writes over what is kept. A slot passes from one config to the next through
-    /// the pools' lock, so a config that finds its own place here finds what the last of them to
-    /// write it kept, and no order of its own is needed.
+    /// The fewest bytes a host's page has: a wider one holds each such run of them whole.
     #[cfg(feature = "config-document")]
-    static KEPT_IN: AtomicUsize = AtomicUsize::new(0);
+    const PAGE: usize = 4096;
+
+    /// Where in a text that lies at the address `text`, and whose values end at `end`, `need` bytes
+    /// of a document are kept: last in the page the next value would be written in, or in the page
+    /// after it where that one is short for them, and never past the text. So a document a config's
+    /// values leave room for beside them takes no page of its own, and the values still to come
+    /// find the most room there is before they reach it. `None` for a text short for them.
+    #[cfg(feature = "config-document")]
+    const fn kept_at(text: usize, end: usize, need: usize) -> Option<usize> {
+        let Some(room) = caps::CONFIG_TEXT_BYTES.checked_sub(end) else {
+            return None;
+        };
+        let left = PAGE.saturating_sub(text.wrapping_add(end) % PAGE);
+        let span = if need <= left {
+            left
+        } else {
+            left.saturating_add(PAGE)
+        };
+        let span = if span < room { span } else { room };
+        match span.checked_sub(need) {
+            Some(past) => end.checked_add(past),
+            None => None,
+        }
+    }
+
+    // Wherever a text lies in its page and its values end, what is kept lies past them, within the
+    // text and in one page, which is that of the next value where that page has the room.
+    #[cfg(feature = "config-document")]
+    const _: () = {
+        assert!(KEPT_BYTES <= PAGE);
+        let mut text = PAGE;
+        while text < 2 * PAGE {
+            let mut end = 0;
+            while end < 2 * PAGE {
+                let mut need = 1;
+                while need <= KEPT_BYTES {
+                    if let Some(at) = kept_at(text, end, need) {
+                        assert!(at >= end && at + need <= caps::CONFIG_TEXT_BYTES);
+                        let (next, first) = ((text + end) / PAGE, (text + at) / PAGE);
+                        let fits = PAGE - (text + end) % PAGE >= need;
+                        let whole = end + 2 * PAGE <= caps::CONFIG_TEXT_BYTES;
+                        assert!(!fits || first == next);
+                        assert!(!whole || first == (text + at + need - 1) / PAGE);
+                    } else {
+                        assert!(end + need > caps::CONFIG_TEXT_BYTES);
+                    }
+                    need += 341;
+                }
+                end += 409;
+            }
+            text += 136;
+        }
+    };
+
+    /// The address in a table's text that a document is kept at, 0 for none: the table is a slot of
+    /// the pool of configs, which stays as its config left it until the next one takes it.
+    ///
+    /// Only the config in a slot reads this for that slot, writes a place in it here and takes it
+    /// out before it writes over what is kept. A slot passes from one config to the next through
+    /// the pools' lock, so a config that finds a place of its own here finds what the last of them
+    /// to write it kept, and no order of its own is needed.
+    #[cfg(feature = "config-document")]
+    static KEPT: AtomicUsize = AtomicUsize::new(0);
 
     /// No table keeps a document any longer: what the pools' owner says before their memory goes.
     #[cfg(feature = "config-document")]
     pub(crate) fn forget_kept_document() {
-        KEPT_IN.store(0, Ordering::Relaxed);
+        KEPT.store(0, Ordering::Relaxed);
     }
 
     /// The numbered keys of a config and their values, each value NUL-terminated in one text.
@@ -456,46 +509,62 @@ mod entries {
         #[cfg(feature = "config-document")]
         #[inline(always)]
         fn text_reaches(at: *const Self, end: usize) {
-            if end > KEPT_AT {
-                Self::let_go_of_kept(at);
-            }
-        }
-
-        /// The table at `at` keeps no document any longer.
-        // Out of line: the values of few configs reach what is kept.
-        #[cfg(feature = "config-document")]
-        #[cold]
-        #[inline(never)]
-        fn let_go_of_kept(at: *const Self) {
-            // Another table named between the two is one the process then reads again.
-            if KEPT_IN.load(Ordering::Relaxed) == at.addr() {
+            if Self::kept_from(at).is_some_and(|from| from < end) {
+                // Another table named between the two is one the process then reads again.
                 forget_kept_document();
             }
         }
 
+        /// Where the text of the table at `at` lies.
+        #[cfg(feature = "config-document")]
+        #[inline(always)]
+        fn text_at(at: *const Self) -> usize {
+            at.addr().wrapping_add(core::mem::offset_of!(Self, text))
+        }
+
+        /// Where in the text of the table at `at` the process keeps a document: `None` where it
+        /// keeps none there.
+        #[cfg(feature = "config-document")]
+        #[inline(always)]
+        fn kept_from(at: *const Self) -> Option<usize> {
+            let from = KEPT.load(Ordering::Relaxed).wrapping_sub(Self::text_at(at));
+            (from < caps::CONFIG_TEXT_BYTES).then_some(from)
+        }
+
         /// Keep `document` with `value` and `numbers`, what its reader has to know of it, for the
         /// next config of this one's place ([`Self::kept_document`]), in place of the one the
-        /// process kept. Nothing is kept by a table in no slot of the pools, whose place no next
-        /// config takes, by one whose values reach that far, or of a document that finds no room.
+        /// process kept, where [`kept_at`] says. Nothing is kept by a table in no slot of the pools,
+        /// whose place no next config takes, or of a document that finds no room.
         #[cfg(feature = "config-document")]
         pub(crate) fn keep_document<T: Copy + Send + Sync + 'static>(
             &mut self,
             document: &[u8],
             value: &T,
-            numbers: impl Iterator<Item = usize>,
+            numbers: impl Iterator<Item = usize> + Clone,
         ) {
-            let at = core::ptr::from_ref(self);
             let place = core::ptr::NonNull::from(&*self).cast();
-            if self.end() > KEPT_AT || !crate::process_pool::lies_in_pools(place) {
+            let text = Self::text_at(self);
+            let need = kept_text::text_bytes::<T>(document.len(), numbers.clone().count());
+            let need = need.filter(|need| *need <= KEPT_BYTES);
+            let Some(from) = need.and_then(|need| kept_at(text, self.end(), need)) else {
+                return;
+            };
+            if !crate::process_pool::lies_in_pools(place) {
                 return;
             }
-            Self::let_go_of_kept(at);
-            let room = self.text.get_mut().get_mut(KEPT_AT..).unwrap_or_default();
-            let bytes = room.len().min(KEPT_BYTES);
-            let room = room.get_mut(..bytes).unwrap_or_default();
+            // What is written lies past the values, so all of the text is let go of.
+            Self::text_reaches(self, caps::CONFIG_TEXT_BYTES);
+            let room = self.text.get_mut().get_mut(from..).unwrap_or_default();
             if kept_text::keep_text(room, document, value, numbers).is_some() {
-                KEPT_IN.store(at.addr(), Ordering::Relaxed);
+                KEPT.store(text.wrapping_add(from), Ordering::Relaxed);
             }
+        }
+
+        /// Whether the process keeps a document with this table's place ([`Self::keep_document`]).
+        #[cfg(feature = "config-document")]
+        #[inline(always)]
+        pub(crate) fn keeps_a_document(&self) -> bool {
+            Self::kept_from(self).is_some()
         }
 
         /// What was kept of `document` with this table's place ([`Self::keep_document`]), by this
@@ -505,12 +574,8 @@ mod entries {
             &self,
             document: &[u8],
         ) -> Option<(T, impl Iterator<Item = usize> + '_)> {
-            if KEPT_IN.load(Ordering::Relaxed) != core::ptr::from_ref(self).addr() {
-                return None;
-            }
-            let room = self.text_read().get(KEPT_AT..)?;
-            let room = room.get(..room.len().min(KEPT_BYTES))?;
-            // SAFETY: `KEPT_IN` names this place, so the last `keep_text` of these bytes answered
+            let room = self.text_read().get(Self::kept_from(self)?..)?;
+            // SAFETY: `KEPT` names this place, so the last `keep_text` of these bytes answered
             // `Some`, and no value was written over them since ([`Self::text_reaches`]) nor were
             // the pools given up, whose slots nothing but a config of theirs writes past the links
             // of a free one.
@@ -1477,6 +1542,61 @@ pub(crate) struct ConfigState {
 }
 
 impl ConfigState {
+    /// Whether the config states, beside its keys' values, anything the open has a question about
+    /// (`crate::session::read_asked`): a group, a set, a catalogue, a TLS key, or a row of its
+    /// document that is one of these. What it states of its transport, its time, its entropy and
+    /// its drive the open takes as it is, its key ids and its links' settings it admits either way,
+    /// and its policies are asked by value.
+    #[cfg(feature = "app-transport")]
+    #[inline(always)]
+    pub(crate) fn states_beside_its_keys(&self) -> bool {
+        // Every member is named, so one added is judged here.
+        let Self {
+            policies,
+            transport,
+            #[cfg(any(
+                feature = "key-wire-forms",
+                feature = "link-settings",
+                feature = "session-groups"
+            ))]
+                beside: _,
+            #[cfg(feature = "time-base")]
+                time_base: _,
+            #[cfg(feature = "entropy-source")]
+                entropy: _,
+            #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+                drive: _,
+            #[cfg(feature = "entity-link-table")]
+            link_sets,
+            #[cfg(feature = "key-set-closed")]
+            key_set,
+            #[cfg(feature = "peer-slots")]
+            peer_slots,
+            #[cfg(feature = "object-pool-region")]
+                region: _,
+            #[cfg(feature = "listen-set")]
+                listen_shares: _,
+            made_of_null: _,
+            entries: _,
+        } = self;
+        let asks = policies.document_asks_at_open(transport.is_some());
+        #[cfg(feature = "session-groups")]
+        let asks = asks | crate::session_groups::door_states_a_row(self);
+        #[cfg(feature = "entity-link-table")]
+        let asks = asks | !link_sets.is_empty();
+        #[cfg(feature = "key-set-closed")]
+        let asks = asks | key_set.is_some();
+        #[cfg(feature = "peer-slots")]
+        let asks = asks | !peer_slots.is_empty();
+        #[cfg(any(
+            feature = "transport-link-tls",
+            feature = "transport-link-quic",
+            feature = "tls-mbedtls"
+        ))]
+        let asks = asks | crate::tls_config::states_material(self);
+        asks
+    }
+
     #[inline]
     pub(crate) fn get(&self, key: u8) -> Option<&str> {
         self.entries.get(key)
