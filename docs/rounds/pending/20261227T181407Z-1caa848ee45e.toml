@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The 63 tests left in the tokio engine's session_glue.rs are gone, each read for what it asserts and paired by that. The promises that live belong to the session core: 34 of the tests had their pair already, in the core or in the cooperative engine, and 20 are held by ten tests written now beside the core code they judge. Nine asserted the retired engine's own parts and go with it. The test that a reopen keeps the numbers of a link still live is one of the ten: its guard is in the core, so the leg that ran it alone goes and the core's wide leg runs it.
+'''
+changes = '''
+- session_glue.rs holds no test: the modules for priority, congestion, reconnect and the Init's statements are deleted, 63 tests
+- wz-session-core gains ten tests in bundle_tests.rs, recorded_sends.rs and the new recorded_rooms.rs, for the promises that had no holder
+- test_fixtures.rs loses the recorded priority, recording_actions_with_driver and frame_priority, which only those tests used
+- deploy/test-sets/removed.toml names the six recorded tests that go and what holds each promise now
+- the C1ba leg of one deleted test goes from run-ci.sh, and the inventory reason of transport-multilink cites the core's test by name
+'''
+verification = '''
+- cargo test of wz-session-core in its widest form, the new tests by name: 10 passed, 0 failed
+- cargo clippy with warnings denied: wz-session-core widest, wz-runtime-tokio with all features and in its lean form, all clean
+- the static gates, the four gates of wz-verify and the door's judgement of the merged tip: all pass
+'''
+carry = '''
+- config.rs and advanced_subscriber.rs of the tokio engine, 101 tests, are the next to be paired
+'''
