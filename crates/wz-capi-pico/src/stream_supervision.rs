@@ -811,10 +811,11 @@ pub unsafe extern "C" fn zext_stream_supervisor_start_task(
     })
 }
 
-/// Stop the task that polls, and wait for it: no poll of it runs after this returns. Returns
+/// Stop the task that polls: `Z_OK` says the task has ended, and no poll of it runs after, to each
+/// thread that stops it, however many do at once, and also when none runs. Returns
 /// `Z_ERR_NULL` for a null supervisor or the gravestone; `Z_ERR_GENERIC` when a task runs and the
 /// call comes from the callback or the time base, whichever thread they run on: the task may be that
-/// thread, or be waiting for it; `Z_OK` otherwise, also when no task runs.
+/// thread, or be waiting for it. The refusal stops nothing.
 ///
 /// # Safety
 /// `this_` is null or a loaned supervisor.
@@ -831,22 +832,25 @@ pub unsafe extern "C" fn zext_stream_supervisor_stop_task(
     })
 }
 
-/// Stop and join the task of `handle`, when one runs.
+/// Stop and join the task of `handle`, when one runs. The task's slot is held until the task has
+/// ended, so a second thread's stop waits there for the same end, and its release is the wake.
 #[cfg(feature = "multi-thread")]
 fn stop_task(handle: &Handle) -> ZResult {
-    let mut slot = locked(&handle.task);
-    // The task runs the program's code only while it polls, holding the state.
-    if slot.is_some() && handle.state.held_here() {
-        return Z_ERR_GENERIC;
+    if handle.state.held_here() {
+        // Inside the time base or the closure, where the task may be this thread or wait for it, so
+        // nothing is waited for here: a slot another thread holds is a task it starts or stops.
+        return match handle.task.try_lock() {
+            Some(slot) if slot.is_none() => Z_OK,
+            _ => Z_ERR_GENERIC,
+        };
     }
-    let Some(task) = slot.take() else {
-        return Z_OK;
-    };
-    drop(slot);
-    let (stopped, wake) = &*task.stop;
-    *locked(stopped) = true;
-    wake.notify_all();
-    join_task(task.thread);
+    let mut slot = locked(&handle.task);
+    if let Some(task) = slot.take() {
+        let (stopped, wake) = &*task.stop;
+        *locked(stopped) = true;
+        wake.notify_all();
+        join_task(task.thread);
+    }
     Z_OK
 }
 

@@ -516,6 +516,26 @@ fn a_closure_of_the_programs_poll_is_refused_the_stop_of_the_task() {
     in_every_schedule(closure_of_a_poll_asks_for_the_stop);
 }
 
+/// Every thread that stops the task is told `Z_OK` once the task has ended, the second no sooner than
+/// the first: a program lets go of the closure's context on that answer. Turned red by a stop that
+/// answers a second thread while the first still waits for the task.
+#[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
+#[test]
+fn two_stops_at_once_both_return_after_the_task_has_ended() {
+    in_every_schedule(two_threads_stop_the_task);
+}
+
+/// A closure that asks for the stop while another thread is stopping the task is refused, as at any
+/// other time, and holds nobody up: on the task, whose end the other thread waits for, and on the
+/// program's own poll, whose lock the task waits for. Turned red by a stop that tells the closure
+/// `Z_OK` of a task that still runs, or one that waits there, which the model reports as a deadlock.
+#[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
+#[test]
+fn a_closure_that_asks_while_the_task_is_being_stopped_is_refused() {
+    in_every_schedule(closure_of_the_task_asks_while_it_is_being_stopped);
+    in_every_schedule(closure_of_a_poll_asks_while_the_task_is_being_stopped);
+}
+
 /// Run `scenario` under the schedules of its threads the model checker's search reaches.
 #[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
 fn in_every_schedule(scenario: fn()) {
@@ -640,5 +660,101 @@ fn closure_of_a_poll_asks_for_the_stop() {
     clock.set(42);
     until("the refused task's loss", || !losses.take().is_empty());
     assert_eq!(unsafe { zext_stream_supervisor_stop_task(this) }, Z_OK);
+    drop_supervisor(&mut owned);
+}
+
+/// A supervisor of one stream past its deadline since the poll at time 0, the library's task started
+/// on it: the first poll from here on, the task's a period from now or the program's, tells the loss.
+#[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
+fn overdue_with_a_task(
+    storage: &mut Storage,
+    clock: &ModelClock,
+    losses: &Losses,
+) -> zext_owned_stream_supervisor_t {
+    let mut owned = supervisor(storage, Some(clock), losses, 0);
+    let this = unsafe { zext_stream_supervisor_loan_mut(&mut owned) };
+    add(this, 10, 4);
+    assert_eq!(poll(this), 0, "the poll at time 0 activates the supervisor");
+    clock.set(21);
+    assert_eq!(
+        unsafe { zext_stream_supervisor_start_task(this, TASK_PERIOD_MS) },
+        Z_OK
+    );
+    owned
+}
+
+/// Sleep into the closure the task's first poll runs: it starts a period after the task does and
+/// sleeps two, so half a period past its start is inside it in every schedule.
+#[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
+fn sleep_into_the_closure() {
+    wz_host_sync::sleep_ms(u64::from(TASK_PERIOD_MS + TASK_PERIOD_MS / 2));
+}
+
+/// One run of [`two_stops_at_once_both_return_after_the_task_has_ended`].
+#[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
+fn two_threads_stop_the_task() {
+    let mut storage = storage();
+    let clock = ModelClock::at(0);
+    let losses = Losses::default();
+    let mut owned = overdue_with_a_task(&mut storage, &clock, &losses);
+    let this = AtomicPtr::new(unsafe { zext_stream_supervisor_loan_mut(&mut owned) });
+    losses
+        .stops
+        .store(this.load(Ordering::SeqCst), Ordering::SeqCst);
+    let stop = || {
+        sleep_into_the_closure();
+        let answer = unsafe { zext_stream_supervisor_stop_task(this.load(Ordering::SeqCst)) };
+        (answer, losses.seen.lock().unwrap().len())
+    };
+    let (here, there) = wz_host_sync::model::scope(|scope| {
+        let other = scope.spawn(stop);
+        (stop(), other.join())
+    });
+    // The closure tells its loss as its last act.
+    assert_eq!((here, there), ((Z_OK, 1), (Z_OK, 1)));
+    drop_supervisor(&mut owned);
+}
+
+/// A run of [`a_closure_that_asks_while_the_task_is_being_stopped_is_refused`], the closure on the
+/// task.
+#[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
+fn closure_of_the_task_asks_while_it_is_being_stopped() {
+    let mut storage = storage();
+    let clock = ModelClock::at(0);
+    let losses = Losses::default();
+    let mut owned = overdue_with_a_task(&mut storage, &clock, &losses);
+    let this = unsafe { zext_stream_supervisor_loan_mut(&mut owned) };
+    losses.stops.store(this, Ordering::SeqCst);
+    sleep_into_the_closure();
+    assert_eq!(unsafe { zext_stream_supervisor_stop_task(this) }, Z_OK);
+    assert_eq!(losses.take().len(), 1, "the stop waited for the closure");
+    assert_eq!(losses.answered.load(Ordering::SeqCst), Z_ERR_GENERIC);
+    drop_supervisor(&mut owned);
+}
+
+/// A run of [`a_closure_that_asks_while_the_task_is_being_stopped_is_refused`], the closure on the
+/// program's poll, at which the task waits.
+#[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
+fn closure_of_a_poll_asks_while_the_task_is_being_stopped() {
+    let mut storage = storage();
+    let clock = ModelClock::at(0);
+    let losses = Losses::default();
+    let mut owned = overdue_with_a_task(&mut storage, &clock, &losses);
+    let this = AtomicPtr::new(unsafe { zext_stream_supervisor_loan_mut(&mut owned) });
+    losses
+        .stops
+        .store(this.load(Ordering::SeqCst), Ordering::SeqCst);
+    let stopped = wz_host_sync::model::scope(|scope| {
+        let other = scope.spawn(|| {
+            sleep_into_the_closure();
+            unsafe { zext_stream_supervisor_stop_task(this.load(Ordering::SeqCst)) }
+        });
+        // The task's first poll is a period away: the loss is this poll's.
+        assert_eq!(poll(this.load(Ordering::SeqCst)), 1);
+        other.join()
+    });
+    assert_eq!(stopped, Z_OK);
+    assert_eq!(losses.answered.load(Ordering::SeqCst), Z_ERR_GENERIC);
+    assert_eq!(losses.take().len(), 1);
     drop_supervisor(&mut owned);
 }
