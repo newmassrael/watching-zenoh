@@ -226,10 +226,14 @@ faults! {
     LeavesParameters,
     /// It numbers what it sends of each priority apart, and does not say the priority.
     LeavesPriorityUnsaid,
+    /// It takes back no queryable of a face that ended.
+    LeavesQueryable,
     /// It sends the encoding of a put with no schema, whatever its user gave.
     LeavesSchema,
     /// It sends a get with no timeout, whatever its user gave.
     LeavesTimeout,
+    /// It takes back no liveliness token of a face that ended.
+    LeavesToken,
     /// It does not hold what its peer declared.
     LosesDeclared,
     /// It closes with the last put it was given not sent.

@@ -47,6 +47,7 @@ purposes = [
     "TP-CLOSE-4",
     "TP-CLOSE-5",
     "TP-CLOSE-6",
+    "TP-CLOSE-7",
     "TP-LEASE-1",
     "TP-LEASE-2",
     "TP-SN-1",
