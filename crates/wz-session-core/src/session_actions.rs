@@ -2070,13 +2070,13 @@ impl<W: crate::runtime_cell::WordCell> StampWords<W> {
         }
     }
 
-    /// The words of the establishment and of the later of it and the last receipt.
+    /// The word of the later of the establishment and the last receipt.
     #[inline]
-    fn heard(&self) -> (u64, u64) {
+    fn heard(&self) -> u64 {
         let acquire = core::sync::atomic::Ordering::Acquire;
         let established = self.established_at.load(acquire);
         let received = self.last_inbound_at.load(acquire);
-        (established, later_word(established, received))
+        later_word(established, received)
     }
 
     /// End the keepalive tick whose start the word `read` holds by starting the next at `began_ms`:
@@ -2129,10 +2129,10 @@ macro_rules! link_stamp_doors {
                 self.stamps.row()
             }
 
-            /// The establishment, and the later of it and the last receipt, as the words that
-            /// hold them: what the lease counts from.
+            /// The later of the establishment and the last receipt, as the word that holds it:
+            /// what the lease counts from.
             #[inline]
-            pub(crate) fn heard_words(&self) -> (u64, u64) {
+            pub(crate) fn heard_word(&self) -> u64 {
                 self.stamps.heard()
             }
 
@@ -2147,8 +2147,13 @@ macro_rules! link_stamp_doors {
                 )
             }
 
-            /// The word of the establishment's stamp: what the keep-alive's first tick ends at.
-            #[cfg(feature = "transport-keepalive")]
+            /// The word of the establishment's stamp: what the keep-alive's first tick ends at, and
+            /// the watch of the peer's initial declarations counts from.
+            #[cfg(any(
+                feature = "transport-keepalive",
+                feature = "declaration-sync-watch",
+                feature = "declaration-sync-lose-link"
+            ))]
             #[inline]
             pub(crate) fn established_word(&self) -> u64 {
                 crate::runtime_cell::WordCell::load(
@@ -6681,7 +6686,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Write the Close of `reason` and scope `session` on the stack and hand it to this link as
     /// `message` says: its two bytes are copied in behind what the link holds, so no build keeps
-    /// a block of the heap for them, the close a lost link owes its peer included.
+    /// a block of the heap for them, the close a lost link owes its peer included. A Close its link
+    /// took no byte of is told at debug, as the one sent is ([`Self::note_close_sent`]).
     #[cfg(feature = "codec-close")]
     fn send_close_bytes(&self, reason: u8, session: bool, message: crate::transport_tx::Unframed) {
         let mut wire = [0u8; 1 + wz_codecs::close::Close::MAX_ENCODED_BYTES];
@@ -6689,8 +6695,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             crate::handshake_encode::write_close(out, reason, session);
             Ok(())
         });
-        if let Some(close) = written.ok().and_then(|len| wire.get(..len)) {
-            self.route().send_unframed(close, message);
+        let taken = written
+            .ok()
+            .and_then(|len| wire.get(..len))
+            .is_some_and(|close| self.route().send_unframed(close, message));
+        if !taken {
+            crate::diag_debug!(
+                target: crate::diag::LINK_TARGET,
+                "no room for the close on its link: {} reads the link's end alone",
+                crate::diag::PeerId(self.peer_session_zid().as_deref())
+            );
         }
     }
 

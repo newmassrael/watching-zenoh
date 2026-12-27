@@ -154,7 +154,7 @@ why = "No case sends or reads a region name."
 [[unasked]]
 requirement = "B-INIT-8"
 text = "and the session runs at the value the InitAck states."
-beside = ["TP-SN-2"]
+beside = ["TP-SN-2", "TP-SN-10"]
 because = "unwritten"
 why = '''
 It is asked of the sequence numbers: no InitAck a case sends states less for the request ids
@@ -215,11 +215,11 @@ why = "No case judges the bits in an extension it reads, or sets them in one it 
 [[unasked]]
 requirement = "B-SN-1"
 text = "2^14 - 1 for 16 bits"
-beside = ["TP-SN-6"]
+beside = ["TP-SN-6", "TP-SN-10"]
 because = "unwritten"
 why = '''
-It is asked of what the implementation takes. What it sends itself is followed to the largest of
-8 bits alone.
+It is asked of what the implementation takes and of the first number it states itself. What it
+sends after that is followed to the largest of 8 bits alone.
 '''
 
 [[unasked]]
@@ -265,12 +265,6 @@ requirement = "B-JOIN-5"
 text = "version, resolutions or"
 because = "unwritten"
 why = "The Join the case has ignored differs in its batch size alone."
-
-[[unasked]]
-requirement = "B-NET-1"
-text = "OAM 0x1f"
-because = "unwritten"
-why = "No case sends or reads a network OAM."
 
 [[unasked]]
 requirement = "B-NET-4"
@@ -368,14 +362,6 @@ why = "The one case whose Interest sets it judges no answer by it."
 
 [[unasked]]
 requirement = "B-INT-1"
-text = "bit 6 M"
-because = "unwritten"
-why = '''
-The Interests the cases send have their key expression whole, with no id that is anyone's.
-'''
-
-[[unasked]]
-requirement = "B-INT-1"
 text = "Then the extensions when Z is set ... node id 0x3)."
 because = "unwritten"
 why = "No case sends or judges one of them."
@@ -385,11 +371,6 @@ requirement = "B-INT-3"
 text = "and sends a peer none."
 because = "unwritten"
 why = "The lower tester of the cases is a client."
-
-[[unasked]]
-requirement = "B-NOAM-1"
-because = "unwritten"
-why = "No case sends or reads a network OAM."
 
 [[unasked]]
 requirement = "B-BODY-1"

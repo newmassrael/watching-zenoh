@@ -196,8 +196,10 @@ default = [
 os-zephyr = [
     "dep:wz-capi-coop",
     "dep:wz-runtime-zephyr",
-    # zenoh-pico's put, delete and publisher write the Push.
+    # zenoh-pico's put, delete and publisher write the Push, and its entities are declared to the
+    # peers.
     "wz-capi-coop/push",
+    "wz-capi-coop/declare",
     # zenoh-pico's decoder reads a Request whose body is a Put or a Del.
     "wz-capi-coop/request-put-del",
     "wz-capi-coop/c-library-form",
@@ -218,8 +220,10 @@ os-lwip = [
     "dep:freertos-sys",
     "wz-link-lwip/coop",
     "wz-link-lwip/alloc",
-    # zenoh-pico's put, delete and publisher write the Push.
+    # zenoh-pico's put, delete and publisher write the Push, and its entities are declared to the
+    # peers.
     "wz-capi-coop/push",
+    "wz-capi-coop/declare",
     # zenoh-pico's decoder reads a Request whose body is a Put or a Del.
     "wz-capi-coop/request-put-del",
     "wz-capi-coop/c-library-form",
@@ -255,8 +259,10 @@ os-host = [
     # gives back (`wz-host-sync`'s `spawn_fn`).
     "wz-host-sync/alloc",
     "dep:wz-runtime-posix",
-    # zenoh-pico's put, delete and publisher write the Push.
+    # zenoh-pico's put, delete and publisher write the Push, and its entities are declared to the
+    # peers.
     "wz-capi-coop/push",
+    "wz-capi-coop/declare",
     # zenoh-pico's decoder reads a Request whose body is a Put or a Del.
     "wz-capi-coop/request-put-del",
     "wz-capi-coop/host-sys",
@@ -1159,7 +1165,8 @@ lease-expiry-close = [
     "wz-session-core/lease-expiry-close",
 ]
 # `close-tells-peers`: the Close a session's close tells the peer of a link with, kept where the
-# link's stream took part of a frame and written behind it (the engine's feature of the same name).
+# link's ring is full of frames its stream has yet to take, and written behind them (the engine's
+# feature of the same name).
 # Off, a link in that state ends with no Close. Every other link is told the close whatever the
 # build, unless the session's policy of the same name is off (`src/session.rs`,
 # `pico_link_policy`).

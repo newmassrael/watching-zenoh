@@ -271,7 +271,7 @@ pub(super) const SESSION_MAX_PEER_KEYEXPR_ALIASES: usize = limit(
     16016,
 );
 pub(super) const SESSION_MAX_REMOTE_DECLS: usize =
-    limit(option_env!("WZ_LIMIT_SESSION_MAX_REMOTE_DECLS"), 16016);
+    limit(option_env!("WZ_LIMIT_SESSION_MAX_REMOTE_DECLS"), 17040);
 pub(super) const SESSION_MAX_INBOUND_SUB_INTERESTS: usize = limit(
     option_env!("WZ_LIMIT_SESSION_MAX_INBOUND_SUB_INTERESTS"),
     16016,

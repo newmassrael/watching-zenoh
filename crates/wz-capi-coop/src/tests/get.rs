@@ -1705,6 +1705,36 @@ fn a_querier_past_its_bound_is_refused_alone_until_a_get_of_it_ends() {
     }
 }
 
+/// A querier's get that ends by its final gives its place back, with no deadline met and nothing
+/// cancelled: at a bound of one, the second get is refused while the first stands and taken once the
+/// final came. Turned red by a place that goes back at a deadline or a cancel alone.
+#[test]
+fn a_queriers_get_that_ends_by_its_final_gives_its_place_back() {
+    use wz_capi_port::GetsOwner;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let config = sim.config().under(super::entity_tables::lowered(|limits| {
+            limits.select_querier_max_pending_queries(Quota::at_most(1))
+        }));
+        let (_router, engine) = opened(&sim, config, Command::Answer("demo/g/**", b"r"));
+        let one: &'static Owner = Box::leak(Box::default());
+        let name = GetsOwner::of_querier(one);
+        let ask =
+            |tag| ask_named(&engine, "demo/g/a", one, tag, name, &remote_get()).map_err(|_| ());
+        assert_eq!(ask(1), Ok(1));
+        assert_eq!(ask(2), Err(()), "CONTROL: the first get stands");
+        let ended = || one.ended.lock().unwrap().clone();
+        assert_eq!(
+            ended(),
+            [2],
+            "a refused get's callback is let go of at once"
+        );
+        sim.rest(&engine);
+        assert_eq!(ended(), [2, 1], "the final ended the first");
+        assert_eq!(ask(3), Ok(1), "a final gives the place back");
+    });
+}
+
 /// The cancellation of one owner's gets ends each of them once, handing back its tag, and no get
 /// of another owner: two gets of one owner both end with the walk, and a third of another owner
 /// stands until its own owner's. The CONTROL is the third get, open after the first walk. Turned

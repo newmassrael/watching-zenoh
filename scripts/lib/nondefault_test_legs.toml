@@ -1057,10 +1057,19 @@
 "wz-capi-coop:*:ee1e8921 transport-compression" = ""
 "wz-capi-coop:*:ee1e8921 udp-listen" = ""
 
+# A session that only puts (`tests/no_declare.rs`): the crate's unit tests declare, so the form
+# without `declare` has its test in a file of its own, over a fed link (`runtime-plan`).
+"wz-capi-coop:--test=no_declare:31b13078" = "wz-capi-coop|lane|--test=no_declare|"
+"wz-capi-coop:--test=no_declare:31b13078 -default" = ""
+"wz-capi-coop:--test=no_declare:31b13078 push" = ""
+"wz-capi-coop:--test=no_declare:31b13078 runtime-plan" = ""
+"wz-capi-coop:--test=no_declare:31b13078 std" = ""
+
 # The engine in a build that keeps no process table of engines (`engine-rows` off, which the
 # defaults turn on): `tests/no_engine_rows.rs` is `#![cfg(not(feature = "engine-rows"))]`, so no
 # default or named build above compiles it. The smallest build that opens an engine on the
-# host: no defaults, `std` for the host's lock. Scope `lane`: its seconds are not measured yet.
+# host: no defaults, `std` for the host's lock, neither the Push nor the Declare. Scope `lane`: its
+# seconds are not measured yet.
 "wz-capi-coop:--test=no_engine_rows:8c0048c7" = "wz-capi-coop|lane|--test=no_engine_rows|"
 "wz-capi-coop:--test=no_engine_rows:8c0048c7 -default" = ""
 "wz-capi-coop:--test=no_engine_rows:8c0048c7 std" = ""
@@ -1191,6 +1200,13 @@
 "wz-capi-coop:engine::direct::parts_size_tests:::65bc6508" = "wz-capi-coop|hook|engine::direct::parts_size_tests::|"
 "wz-capi-coop:engine::direct::parts_size_tests:::65bc6508 app-transport" = ""
 "wz-capi-coop:engine::direct::parts_size_tests:::65bc6508 group" = ""
+
+# The registry of the session's transports, by the places of its faces and of its groups
+# (`engine::face_stats::`).
+"wz-capi-coop:engine::face_stats:::8bcf74fb" = "wz-capi-coop|hook|engine::face_stats::|"
+"wz-capi-coop:engine::face_stats:::8bcf74fb admin-space" = ""
+"wz-capi-coop:engine::face_stats:::8bcf74fb group" = ""
+"wz-capi-coop:engine::face_stats:::8bcf74fb transport-stats" = ""
 
 # A publish addressed to a set of nodes (`publish-targets`): the reach takes the face of each node.
 "wz-capi-coop:engine::filter_scope::nodes_tests:::a443a241" = "wz-capi-coop|hook|engine::filter_scope::nodes_tests::|"
@@ -1433,6 +1449,7 @@
 "wz-capi-coop:engine::seat::tests:::0eda59a7 wz-session-core/limits-zenoh" = ""
 "wz-capi-coop:engine::seat::tests:::34595c67" = "wz-capi-coop|hook|engine::seat::tests::|"
 "wz-capi-coop:engine::seat::tests:::34595c67 -default" = ""
+"wz-capi-coop:engine::seat::tests:::34595c67 declare" = ""
 "wz-capi-coop:engine::seat::tests:::34595c67 std" = ""
 "wz-capi-coop:engine::seat::tests:::34595c67 threads" = ""
 "wz-capi-coop:engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone:65bc6508" = "wz-capi-coop|hook|engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone|"
@@ -1782,6 +1799,7 @@
 # rows without the defaults name `push`, as the tests they run put or hear one.
 "wz-capi-coop:tests::a_session_built_without_the_push_refuses_each_publish_by_name:34595c67" = "wz-capi-coop|hook|tests::a_session_built_without_the_push_refuses_each_publish_by_name|"
 "wz-capi-coop:tests::a_session_built_without_the_push_refuses_each_publish_by_name:34595c67 -default" = ""
+"wz-capi-coop:tests::a_session_built_without_the_push_refuses_each_publish_by_name:34595c67 declare" = ""
 "wz-capi-coop:tests::a_session_built_without_the_push_refuses_each_publish_by_name:34595c67 std" = ""
 "wz-capi-coop:tests::a_session_built_without_the_push_refuses_each_publish_by_name:34595c67 threads" = ""
 
@@ -1900,6 +1918,7 @@
 "wz-capi-coop:tests::app_step:::7e77dbe4" = "wz-capi-coop|hook|tests::app_step::|"
 "wz-capi-coop:tests::app_step:::7e77dbe4 -default" = ""
 "wz-capi-coop:tests::app_step:::7e77dbe4 app-transport-lend" = ""
+"wz-capi-coop:tests::app_step:::7e77dbe4 declare" = ""
 "wz-capi-coop:tests::app_step:::7e77dbe4 listen" = ""
 "wz-capi-coop:tests::app_step:::7e77dbe4 push" = ""
 "wz-capi-coop:tests::app_step:::7e77dbe4 push-runs" = ""
@@ -1907,6 +1926,7 @@
 "wz-capi-coop:tests::app_step:::a461ebb1" = "wz-capi-coop|hook|tests::app_step::|"
 "wz-capi-coop:tests::app_step:::a461ebb1 -default" = ""
 "wz-capi-coop:tests::app_step:::a461ebb1 app-transport-lend" = ""
+"wz-capi-coop:tests::app_step:::a461ebb1 declare" = ""
 "wz-capi-coop:tests::app_step:::a461ebb1 listen" = ""
 "wz-capi-coop:tests::app_step:::a461ebb1 push" = ""
 "wz-capi-coop:tests::app_step:::a461ebb1 std" = ""
@@ -2212,6 +2232,15 @@
 "wz-capi-coop:tests::calls_beside_a_loss:::e3927ecf" = "wz-capi-coop|lane|tests::calls_beside_a_loss::|"
 "wz-capi-coop:tests::calls_beside_a_loss:::e3927ecf model" = ""
 
+# The Close of a session closed beside another call of it, under every schedule of the two
+# (`model`), on a session whose sends take their face's place alone (`listen` beside the default
+# `threads` and `face-send-places`).
+"wz-capi-coop:tests::close_told:::029c0ae0" = "wz-capi-coop|hook|tests::close_told::|"
+"wz-capi-coop:tests::close_told:::029c0ae0 listen" = ""
+"wz-capi-coop:tests::close_told:::029c0ae0 model" = ""
+"wz-capi-coop:tests::close_told:::029c0ae0 query" = ""
+"wz-capi-coop:tests::close_told:::029c0ae0 queryable" = ""
+
 # A start of a read team refused a thread inside a callback, which joins the thread it made: the
 # team leads and follows only in a build that takes no faces, whose threads are the session's own.
 "wz-capi-coop:tests::closure_drops::searches::a_start_inside_a_callback:ad837d68" = "wz-capi-coop|hook|tests::closure_drops::searches::a_start_inside_a_callback|"
@@ -2251,6 +2280,7 @@
 # that had no room. NOT YET MEASURED.
 "wz-capi-coop:tests::congestion::stalled_link:::68dd05fd" = "wz-capi-coop|hook|tests::congestion::stalled_link::|"
 "wz-capi-coop:tests::congestion::stalled_link:::68dd05fd -default" = ""
+"wz-capi-coop:tests::congestion::stalled_link:::68dd05fd declare" = ""
 "wz-capi-coop:tests::congestion::stalled_link:::68dd05fd key-matching-listener" = ""
 "wz-capi-coop:tests::congestion::stalled_link:::68dd05fd listen" = ""
 "wz-capi-coop:tests::congestion::stalled_link:::68dd05fd push" = ""
@@ -2474,6 +2504,7 @@
 # entity's filter is taken. No other row builds without it, so this one runs the refusal.
 "wz-capi-coop:tests::entity_tables::a_build_without_key_listeners_refuses_one_as_not_built:34595c67" = "wz-capi-coop|hook|tests::entity_tables::a_build_without_key_listeners_refuses_one_as_not_built|"
 "wz-capi-coop:tests::entity_tables::a_build_without_key_listeners_refuses_one_as_not_built:34595c67 -default" = ""
+"wz-capi-coop:tests::entity_tables::a_build_without_key_listeners_refuses_one_as_not_built:34595c67 declare" = ""
 "wz-capi-coop:tests::entity_tables::a_build_without_key_listeners_refuses_one_as_not_built:34595c67 std" = ""
 "wz-capi-coop:tests::entity_tables::a_build_without_key_listeners_refuses_one_as_not_built:34595c67 threads" = ""
 
@@ -3195,6 +3226,7 @@
 "wz-capi-coop:tests::key_table:::4bc9aec2 -default" = ""
 "wz-capi-coop:tests::key_table:::4bc9aec2 @env:WZ_STATIC_KEY_IDS=src/static_key_ids/fixture_generated.rs" = ""
 "wz-capi-coop:tests::key_table:::4bc9aec2 app-transport-lend" = ""
+"wz-capi-coop:tests::key_table:::4bc9aec2 declare" = ""
 "wz-capi-coop:tests::key_table:::4bc9aec2 listen" = ""
 "wz-capi-coop:tests::key_table:::4bc9aec2 push" = ""
 "wz-capi-coop:tests::key_table:::4bc9aec2 push-runs" = ""
@@ -3490,6 +3522,7 @@
 # tests compiled in that form, whose imports no default feature then keeps in use.
 "wz-capi-coop:tests::local:::89862d80" = "wz-capi-coop|hook|tests::local::|"
 "wz-capi-coop:tests::local:::89862d80 -default" = ""
+"wz-capi-coop:tests::local:::89862d80 declare" = ""
 "wz-capi-coop:tests::local:::89862d80 local-subscriber" = ""
 "wz-capi-coop:tests::local:::89862d80 push" = ""
 "wz-capi-coop:tests::local:::89862d80 std" = ""
@@ -3802,6 +3835,7 @@
 "wz-capi-coop:tests::plain_put:::ac59aa7f" = "wz-capi-coop|hook|tests::plain_put::|"
 "wz-capi-coop:tests::plain_put:::ac59aa7f -default" = ""
 "wz-capi-coop:tests::plain_put:::ac59aa7f c-library-form" = ""
+"wz-capi-coop:tests::plain_put:::ac59aa7f declare" = ""
 "wz-capi-coop:tests::plain_put:::ac59aa7f host-pages" = ""
 "wz-capi-coop:tests::plain_put:::ac59aa7f host-sys" = ""
 "wz-capi-coop:tests::plain_put:::ac59aa7f push" = ""
@@ -3814,6 +3848,7 @@
 "wz-capi-coop:tests::plain_put:::cd900643" = "wz-capi-coop|hook|tests::plain_put::|"
 "wz-capi-coop:tests::plain_put:::cd900643 -default" = ""
 "wz-capi-coop:tests::plain_put:::cd900643 c-library-form" = ""
+"wz-capi-coop:tests::plain_put:::cd900643 declare" = ""
 "wz-capi-coop:tests::plain_put:::cd900643 host-pages" = ""
 "wz-capi-coop:tests::plain_put:::cd900643 host-sys" = ""
 "wz-capi-coop:tests::plain_put:::cd900643 listen" = ""
@@ -3883,6 +3918,7 @@
 "wz-capi-coop:tests::push_runs:::7e77dbe4" = "wz-capi-coop|hook|tests::push_runs::|"
 "wz-capi-coop:tests::push_runs:::7e77dbe4 -default" = ""
 "wz-capi-coop:tests::push_runs:::7e77dbe4 app-transport-lend" = ""
+"wz-capi-coop:tests::push_runs:::7e77dbe4 declare" = ""
 "wz-capi-coop:tests::push_runs:::7e77dbe4 listen" = ""
 "wz-capi-coop:tests::push_runs:::7e77dbe4 push" = ""
 "wz-capi-coop:tests::push_runs:::7e77dbe4 push-runs" = ""
@@ -3892,6 +3928,7 @@
 # lock, the form the pico library with the capability and without `face-send-places` takes.
 "wz-capi-coop:tests::push_runs:::b063026c" = "wz-capi-coop|hook|tests::push_runs::|"
 "wz-capi-coop:tests::push_runs:::b063026c -default" = ""
+"wz-capi-coop:tests::push_runs:::b063026c declare" = ""
 "wz-capi-coop:tests::push_runs:::b063026c listen" = ""
 "wz-capi-coop:tests::push_runs:::b063026c push" = ""
 "wz-capi-coop:tests::push_runs:::b063026c push-runs" = ""
@@ -3903,6 +3940,7 @@
 "wz-capi-coop:tests::push_runs:::eefce769" = "wz-capi-coop|hook|tests::push_runs::|"
 "wz-capi-coop:tests::push_runs:::eefce769 -default" = ""
 "wz-capi-coop:tests::push_runs:::eefce769 app-transport-lend" = ""
+"wz-capi-coop:tests::push_runs:::eefce769 declare" = ""
 "wz-capi-coop:tests::push_runs:::eefce769 listen" = ""
 "wz-capi-coop:tests::push_runs:::eefce769 push" = ""
 "wz-capi-coop:tests::push_runs:::eefce769 push-runs" = ""
@@ -3914,6 +3952,7 @@
 "wz-capi-coop:tests::push_runs:::f13f8ccf" = "wz-capi-coop|hook|tests::push_runs::|"
 "wz-capi-coop:tests::push_runs:::f13f8ccf -default" = ""
 "wz-capi-coop:tests::push_runs:::f13f8ccf app-transport-lend" = ""
+"wz-capi-coop:tests::push_runs:::f13f8ccf declare" = ""
 "wz-capi-coop:tests::push_runs:::f13f8ccf listen" = ""
 "wz-capi-coop:tests::push_runs:::f13f8ccf push" = ""
 "wz-capi-coop:tests::push_runs:::f13f8ccf push-runs" = ""
@@ -4026,6 +4065,7 @@
 "wz-capi-coop:tests::reader_room:::00c7a85d -default" = ""
 "wz-capi-coop:tests::reader_room:::00c7a85d c-library-form" = ""
 "wz-capi-coop:tests::reader_room:::00c7a85d connectivity" = ""
+"wz-capi-coop:tests::reader_room:::00c7a85d declare" = ""
 "wz-capi-coop:tests::reader_room:::00c7a85d push" = ""
 "wz-capi-coop:tests::reader_room:::00c7a85d reader-never-waits" = ""
 "wz-capi-coop:tests::reader_room:::00c7a85d std" = ""
@@ -4174,6 +4214,15 @@
 "wz-capi-coop:tests::router_role::becomes::searches:::7a26a3d9 liveliness" = ""
 "wz-capi-coop:tests::router_role::becomes::searches:::7a26a3d9 model" = ""
 "wz-capi-coop:tests::router_role::becomes::searches:::7a26a3d9 router" = ""
+
+# What the links of a routing session counted (`transport-stats`, with the registry `admin-space`
+# reads), read under the model checker beside a thread that takes the session's lock under a face's
+# send place, with the wait each way the search has to find (`tests::router_role::counts::`).
+"wz-capi-coop:tests::router_role::counts:::30f5faea" = "wz-capi-coop|lane|tests::router_role::counts::|"
+"wz-capi-coop:tests::router_role::counts:::30f5faea admin-space" = ""
+"wz-capi-coop:tests::router_role::counts:::30f5faea model" = ""
+"wz-capi-coop:tests::router_role::counts:::30f5faea router" = ""
+"wz-capi-coop:tests::router_role::counts:::30f5faea transport-stats" = ""
 
 # A node's own gossip (`gossip`): the peers its router's link-state names, dialled as its
 # autoconnect admits, and its ports named in the lists it sends.
@@ -4375,6 +4424,7 @@
 "wz-capi-coop:tests::shared_memory:::f30da8fd admission-retry" = ""
 "wz-capi-coop:tests::shared_memory:::f30da8fd atomic-tx" = ""
 "wz-capi-coop:tests::shared_memory:::f30da8fd connectivity" = ""
+"wz-capi-coop:tests::shared_memory:::f30da8fd declare" = ""
 "wz-capi-coop:tests::shared_memory:::f30da8fd key-matching-listener" = ""
 "wz-capi-coop:tests::shared_memory:::f30da8fd listen" = ""
 "wz-capi-coop:tests::shared_memory:::f30da8fd local-subscriber" = ""
@@ -4419,6 +4469,7 @@
 "wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:625747da" = "wz-capi-coop|hook|tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame|"
 "wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:625747da -default" = ""
 "wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:625747da close-tells-peers" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:625747da declare" = ""
 "wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:625747da listen" = ""
 "wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:625747da push" = ""
 "wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:625747da std" = ""
@@ -4427,6 +4478,7 @@
 "wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:780a97e6" = "wz-capi-coop|hook|tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame|"
 "wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:780a97e6 -default" = ""
 "wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:780a97e6 close-tells-peers" = ""
+"wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:780a97e6 declare" = ""
 "wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:780a97e6 listen" = ""
 "wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:780a97e6 push" = ""
 "wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:780a97e6 std" = ""
@@ -8410,6 +8462,13 @@
 "wz-runtime-coop:stream_link::tests:::c4578ed0 session-unicast" = ""
 "wz-runtime-coop:stream_link::tests:::c4578ed0 transport-lowlatency" = ""
 
+# A Close on a ring of several records whose frames fill it, in a build whose sessions tell their
+# end (`close-tells-peers`): kept behind them all. The leg below is the ring of one record.
+"wz-runtime-coop:stream_link::tests::a_close_:9a923a6d" = "wz-runtime-coop|hook|stream_link::tests::a_close_|"
+"wz-runtime-coop:stream_link::tests::a_close_:9a923a6d alloc" = ""
+"wz-runtime-coop:stream_link::tests::a_close_:9a923a6d close-tells-peers" = ""
+"wz-runtime-coop:stream_link::tests::a_close_:9a923a6d session-unicast" = ""
+
 # A Close behind a frame the stream took part of, on a link whose ring holds one record in a build
 # whose sessions tell their end (`close-tells-peers`); the legs above hold the ring of several.
 "wz-runtime-coop:stream_link::tests::a_close_behind_a_frame_taken_in_part_is_written_once_the_frame_is:beed2781" = "wz-runtime-coop|hook|stream_link::tests::a_close_behind_a_frame_taken_in_part_is_written_once_the_frame_is|"
@@ -10764,6 +10823,12 @@
 "wz-session-core:session_actions::bundle_tests::paced_window:::1ebf77c7 codec-push" = ""
 "wz-session-core:session_actions::bundle_tests::paced_window:::1ebf77c7 paced-window" = ""
 
+# A send whose codec the build leaves out is refused by that name, and nothing goes to the link:
+# the form with a handshake codec for the bundle's tests and none of the codecs a send is made of.
+"wz-session-core:session_actions::bundle_tests::recorded_sends::a_send_the_build_has_no_codec_for_is_refused_with_nothing_written:dd89fd4a" = "wz-session-core|hook|session_actions::bundle_tests::recorded_sends::a_send_the_build_has_no_codec_for_is_refused_with_nothing_written|"
+"wz-session-core:session_actions::bundle_tests::recorded_sends::a_send_the_build_has_no_codec_for_is_refused_with_nothing_written:dd89fd4a codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::recorded_sends::a_send_the_build_has_no_codec_for_is_refused_with_nothing_written:dd89fd4a session-unicast" = ""
+
 # `reply-egress-gate`, the egress admission of the replies a session sends: a Response the
 # installed gate denies never reaches the link, one it admits is written, and with the gate
 # taken away it is written unasked. `codec-response` is the reply's codec, `session-unicast`
@@ -11059,6 +11124,16 @@
 # test that states what a wild row meets states it of this build too.
 "wz-session-core:session_tables::tests:::43253f51" = "wz-session-core|hook|session_tables::tests::|"
 "wz-session-core:session_tables::tests:::43253f51 -default" = ""
+
+# What a peer's Declare names its key over in a build that shares key ids (`shared-key-ids` beside
+# `codec-declare` and `rx-control`): the session's rows for an id of ours alone, and the
+# dictionary for any.
+"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:92694bc5" = "wz-session-core|hook|session_tables::tests::a_declare_is_lent_our_rows|"
+"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:92694bc5 codec-declare" = ""
+"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:92694bc5 codec-push" = ""
+"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:92694bc5 pubsub-put" = ""
+"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:92694bc5 rx-control" = ""
+"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:92694bc5 shared-key-ids" = ""
 
 # The matching listeners reserved for a write filter's entity (`filter-listeners`).
 "wz-session-core:session_tables::tests::a_filters_reserved_listeners_are_taken_by_no_other:9b365678" = "wz-session-core|hook|session_tables::tests::a_filters_reserved_listeners|"

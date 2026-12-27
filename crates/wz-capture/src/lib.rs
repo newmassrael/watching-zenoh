@@ -9297,12 +9297,22 @@ impl Dissection {
         let Some(continues) = list_continuations(&current, Some(&prev.lists)) else {
             return alloc::vec::Vec::new();
         };
+        let mut lists_of: BTreeMap<agg::SpaceOwner, usize> = BTreeMap::new();
+        for (list, (_, _, messages)) in current.iter().enumerate() {
+            for owner in grouping.owners(list) {
+                *lists_of.entry(owner).or_default() += usize::from(messages.produced() > 0);
+            }
+        }
         self.taken_ids()
             .zip(continues)
             .enumerate()
             .map(|(list, (taken, at))| agg::GoneIds {
                 owners: grouping.owners(list),
                 list,
+                alone: grouping
+                    .owners(list)
+                    .iter()
+                    .all(|owner| lists_of.get(owner).is_none_or(|lists| *lists <= 1)),
                 taken,
                 mark: at.map(|at| &prev.lists[at]),
             })
