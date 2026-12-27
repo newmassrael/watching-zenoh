@@ -18944,7 +18944,7 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     #[cfg(feature = "carries-concurrent-reads")]
     0b11,
     #[cfg(feature = "carries-query-replies-with-final")]
-    0b1,
+    0b11,
     #[cfg(feature = "carries-reassembly-router")]
     0b11,
     #[cfg(feature = "carries-multicast-send-hold")]

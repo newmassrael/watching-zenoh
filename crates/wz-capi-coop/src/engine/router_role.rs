@@ -610,6 +610,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
             )))
     }
 
+    fn hold_replies(&self) -> bool {
+        self.read(|actions| actions.hold_replies()).unwrap_or(false)
+    }
+
+    // A reply the link lost of those held is lost as one sent alone is: the router ends the query.
+    fn release_replies(&self) {
+        let _ = self.read(|actions| actions.release_replies(true));
+    }
+
     // A link of this engine tells no watcher of its room: the read that wrote what the link owed
     // owes the router its offer (`Session::owe_router_room`).
     fn watch_link_room(&self, _waker: Option<Arc<dyn Fn() + Send + Sync>>) {}

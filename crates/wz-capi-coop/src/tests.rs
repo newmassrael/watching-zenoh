@@ -1114,6 +1114,14 @@ struct Seen {
     /// (`tests::queryable` reads it).
     #[cfg(all(wz_owes_answers, not(wz_told_at_once)))]
     declares_before: Vec<usize>,
+    /// The sequence number of the frame each of `answers` came in, in their order
+    /// (`tests::router_role` reads which of them one frame carried).
+    #[cfg(all(
+        feature = "router",
+        feature = "queryable",
+        feature = "query-replies-with-final"
+    ))]
+    answer_sns: Vec<u64>,
     /// The request id each of `answers` names, in their order.
     #[cfg(any(feature = "queryable", feature = "request-put-del"))]
     answer_ids: Vec<u32>,
@@ -1978,6 +1986,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             seen.declares_before.push(heard);
                         }
                         seen.answers.push("reply");
+                        #[cfg(all(
+                            feature = "router",
+                            feature = "queryable",
+                            feature = "query-replies-with-final"
+                        ))]
+                        seen.answer_sns.push(record.sn());
                         seen.answer_ids.push(response.request_id);
                         seen.responses.push(match &response.body {
                             wz_codecs::response::ResponseViewVariant::CodecZenohErr(err) => {
@@ -2010,6 +2024,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             seen.declares_before.push(heard);
                         }
                         seen.answers.push("final");
+                        #[cfg(all(
+                            feature = "router",
+                            feature = "queryable",
+                            feature = "query-replies-with-final"
+                        ))]
+                        seen.answer_sns.push(record.sn());
                         seen.answer_ids.push(response_final.request_id);
                         #[cfg(feature = "queryable")]
                         seen.final_headers.push(response_final.header);

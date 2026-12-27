@@ -11967,8 +11967,9 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
-# The router sends each reply as it is made.
-on_node = ["off"]
+# The router has the session hold the replies of its own queryable to a face until that
+# queryable's end (`FaceIo::hold_replies` of wz-router-core), which reads the policy.
+on_node = "session"
 since = 2
 help = '''
 Whether the replies a queryable's callbacks make leave with the query's Final.

@@ -4257,6 +4257,14 @@
 "wz-capi-coop:tests::router_role::becomes:::8fd766ee router" = ""
 "wz-capi-coop:tests::router_role::becomes:::8fd766ee routing-namespace" = ""
 
+# A node's own queryable answers a client in one frame with the query's Final, or in a frame for
+# each, as `query-replies-with-final` says: the policy's `on` is in a build of that feature alone.
+"wz-capi-coop:tests::router_role::becomes::a_nodes_replies_leave_with_their_final_as_its_policy_says:9267488a" = "wz-capi-coop|hook|tests::router_role::becomes::a_nodes_replies_leave_with_their_final_as_its_policy_says|"
+"wz-capi-coop:tests::router_role::becomes::a_nodes_replies_leave_with_their_final_as_its_policy_says:9267488a interest-answer" = ""
+"wz-capi-coop:tests::router_role::becomes::a_nodes_replies_leave_with_their_final_as_its_policy_says:9267488a query-replies-with-final" = ""
+"wz-capi-coop:tests::router_role::becomes::a_nodes_replies_leave_with_their_final_as_its_policy_says:9267488a queryable" = ""
+"wz-capi-coop:tests::router_role::becomes::a_nodes_replies_leave_with_their_final_as_its_policy_says:9267488a router" = ""
+
 # What is put and declared on a thread of its own as a peer's first client has it become a node, in
 # every schedule the model checker searches (`model`), 70 s of the module's 71: each reaches a peer
 # that stood there once (`tests::router_role::becomes::searches::`).

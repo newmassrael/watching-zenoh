@@ -570,6 +570,72 @@ fn a_node_answers_an_id_asked_twice_in_a_frame_as_its_policy_says() {
     }
 }
 
+/// The replies a node's own queryable makes to a client's query leave in the frame of the query's
+/// Final under `query-replies-with-final` on, and each in a frame of its own under it off, in the
+/// order they were made; a query asked after is answered so too, the hold of the first having
+/// ended with it. Turned red by a peer the policy keeps from a node
+/// (`SessionPolicy::kept_from_node`: A does not hear the client's put) and by a router that raises no hold (`FaceRouter::hold_replies_to`).
+#[cfg(all(feature = "queryable", feature = "query-replies-with-final"))]
+#[test]
+fn a_nodes_replies_leave_with_their_final_as_its_policy_says() {
+    use wz_session_core::policy::QueryRepliesWithFinal;
+    use wz_session_core::query_sink::AnswerParts;
+    for value in [QueryRepliesWithFinal::Off, QueryRepliesWithFinal::On] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, at) = hub_stating(&sim, becoming_config(), |policy| {
+                policy
+                    .select_query_replies_with_final(value)
+                    .expect("a build carrying the capability admits either value");
+            });
+            hub.declare_entity_on_wire(
+                "demo/two/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    crate::tests::answering(hub.holder(), |query, out| {
+                        for payload in [b"one", b"two"] {
+                            out.send(AnswerParts::keyed(query.keyexpr, payload))
+                                .expect("a reply on the query's own key");
+                        }
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+            let a = peer_beside(&sim, &hub, at);
+            let c = client_beside(&sim, at);
+            sim.turns_until("C to be up on the hub", || {
+                hub.faces_up() == 2 && c.established()
+            });
+            c.push(KEY, b"of a client");
+            sim.turns_to_rest();
+            assert_eq!(times(&a, b"of a client"), 1, "{value:?}: the hub routes");
+            for rid in [51, 52] {
+                c.send(Command::Query(rid, "demo/two/a"));
+                sim.turns_to_rest();
+                let (kinds, frames) = c.seen(|seen| {
+                    let of = || {
+                        seen.answer_ids
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, id)| **id == rid)
+                    };
+                    let kinds: Vec<_> = of().map(|(at, _)| seen.answers[at]).collect();
+                    let mut frames: Vec<_> = of().map(|(at, _)| seen.answer_sns[at]).collect();
+                    frames.dedup();
+                    (kinds, frames.len())
+                });
+                assert_eq!(kinds, ["reply", "reply", "final"], "{value:?}");
+                let held = value == QueryRepliesWithFinal::On;
+                assert_eq!(frames, if held { 1 } else { 3 }, "{value:?}");
+            }
+        });
+    }
+}
+
 /// The client that has the hub become a node asked for no subscriber, so it is told of none and
 /// of the end of none: a peer that reads the end of one it never held closes its session
 /// (`vendor/zenoh-pico/src/session/interest.c` @ `if (prev_decl == NULL) {`). The CONTROL is A, a peer, told it once by the session and

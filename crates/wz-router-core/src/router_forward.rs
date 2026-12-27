@@ -3875,6 +3875,16 @@ pub struct HeldRecord {
     inbound: FaceId,
 }
 
+/// The replies a face holds while a hosted queryable answers it ([`FaceIo::hold_replies`]), sent
+/// as this drops.
+struct HeldReplies<F: FaceIo>(F);
+
+impl<F: FaceIo> Drop for HeldReplies<F> {
+    fn drop(&mut self) {
+        self.0.release_replies();
+    }
+}
+
 /// The call of a hosted queryable that a route owes ([`local_publish::DeliveryScope`]): the
 /// handler, the query it is to be handed (as it was routed to the node's own session), and the
 /// branch of the query's fan the call answers. The call is made, and what it answers sent, once
@@ -5492,7 +5502,9 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         };
         // Each reply leaves as the handler makes it, under the tables taken for reading for that
         // send alone: nothing is held between two replies, so no count of rows bounds how many
-        // one query has, as zenoh-pico's queryable sends each at the call.
+        // one query has, as zenoh-pico's queryable sends each at the call. The face's session may
+        // send them with the `Final` that ends the branch, which this then ends after.
+        let _with_final = self.hold_replies_to(inbound);
         let namespaced = record.namespaced;
         {
             let mut replies = wz_session_core::reply_pass::ReplyPass::new(
@@ -5517,6 +5529,15 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         }
         // The handler has returned: its hold is let go, and the branch ends with the last.
         self.release_held(&record);
+    }
+
+    /// The hold of the replies sent to `face` until it drops, `None` where its session holds none.
+    fn hold_replies_to(&self, face: FaceId) -> Option<HeldReplies<F>> {
+        let actions = {
+            let on = self.on_tables();
+            on.tables.faces.get(&face)?.runtime.actions.clone()
+        };
+        actions.hold_replies().then(|| HeldReplies(actions))
     }
 
     /// The router's `local_get`: the query of the node's own session, with the calls of its
