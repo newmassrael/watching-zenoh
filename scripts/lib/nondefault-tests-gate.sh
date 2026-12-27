@@ -282,6 +282,8 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|files::stream_supervision_doors::a_task_of_the_library_polls_until_it_is_stopped|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|files::stream_supervision_doors::a_closure_of_the_programs_poll_is_refused_the_stop_of_the_task|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|files::app_transport_doors::two_sessions_joined_by_the_programs_transport_carry_a_put_a_sequence_and_a_query|\
 Layer C1mq's, presubmit and bounded; a search of the model checker this table would run again"
     "wz-capi-pico|files::app_transport_doors::an_open_over_the_transport_refuses_what_it_does_not_carry_by_name|\
