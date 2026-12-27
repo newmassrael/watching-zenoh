@@ -187,7 +187,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 {
     /// A reach of the engine that keeps nothing of it standing.
     pub fn downgrade(this: &Self) -> EngineHandle<Session<L, C, Abi>> {
-        EngineHandle::reaching(this.reach)
+        // SAFETY: the prepare wrote the field (`Session::prepare_over`), which stands while the
+        // engine is held. Read by itself, as the engine of a parked session is not written whole.
+        EngineHandle::reaching(unsafe { (*Self::as_ptr(this)).reach })
     }
 }
 

@@ -150,7 +150,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -684,7 +684,8 @@ def ship_prefixes(metadata: Mapping, env: Mapping[str, str] | None, sysroot: str
     return [(role, path) for path, role in roles.items()]
 
 
-def ship_mappings(sources: list[tuple[str, str]], prefixes: list[tuple[str, str]]) -> list[tuple[str, str]]:
+def ship_mappings(sources: list[tuple[str, str]], prefixes: list[tuple[str, str]],
+                  name_of: Callable[[str], str] = ship_name) -> list[tuple[str, str]]:
     """(FROM, TO) in command-line order: the broad prefixes first (`ship_prefixes`: each with its
     role), one that another starts with before it, each to its role's token (`ship_role_token`;
     a directory named twice keeps its first role), then every file (`ship_sources`: each spelling
@@ -708,11 +709,11 @@ def ship_mappings(sources: list[tuple[str, str]], prefixes: list[tuple[str, str]
                                                if other != src and src.startswith(other)))
     named: dict[str, str] = {}
     for _, identity in sources:
-        name = ship_name(identity)
+        name = name_of(identity)
         if named.setdefault(name, identity) != identity:
             raise NormalizationError(f"{named[name]} and {identity} both map to {name}; a source map "
                                      f"would read them as one file")
-    files = [(src, ship_name(identity)) for src, identity in dict(sources).items() if src not in tokens]
+    files = [(src, name_of(identity)) for src, identity in dict(sources).items() if src not in tokens]
     return [(src, tokens[src]) for src in broad] + files
 
 
@@ -1272,15 +1273,11 @@ def selftest() -> int:
             expect("a path with a line break is refused", False)
         except NormalizationError as e:
             expect("a path with a line break is refused, saying why", "line break" in str(e))
-        named = globals()["ship_name"]
-        globals()["ship_name"] = lambda _identity: SHIP_TO + "0" * 12
         try:
-            ship_mappings([("/x/a.rs", "p:a.rs"), ("/x/b.rs", "p:b.rs")], [])
+            ship_mappings([("/x/a.rs", "p:a.rs"), ("/x/b.rs", "p:b.rs")], [], lambda _identity: SHIP_TO + "0" * 12)
             expect("two files of one name are refused", False)
         except NormalizationError as e:
             expect("two files of one name are refused, naming both", "p:a.rs" in str(e) and "p:b.rs" in str(e))
-        finally:
-            globals()["ship_name"] = named
         out = top / "args"
         config = write_ship_config(maps, out, "x86_64-unknown-linux-gnu")
         args_files = sorted(out.glob(f"{SHIP_ARGS_STEM}*.args"))

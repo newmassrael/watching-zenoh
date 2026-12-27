@@ -36,12 +36,9 @@ from pathlib import Path
 from typing import NamedTuple
 
 FAIL = "nondefault-tests: FAIL -- "
-#: The tiers of the member set (`nondefault-features-gate.sh --list-members`) with no population, and why.
-#: A `lib-only` member's legs still run: what is not checked is that no test of it is claimed by none.
+#: The tiers of the member set (`nondefault-members.sh --list-members`) with no population, and why.
 UNLISTED = {
-    "excluded": "gate 7 excludes it from all-features",
-    "lib-only": "gate 7 checks it lib-only (its tests do not build with every feature on), so its feature-only "
-                "tests are not derived",
+    "excluded": "no build of it with every feature on exists",
 }
 
 
@@ -243,7 +240,7 @@ def selftest() -> int:
     # A shard's blocks and another's of the same leg are one leg's.
     assert read_names(["leg k\ntest t\nend k 1\n", "leg k\ntest u\nend k 1\n"]) == {"k": {"t", "u"}}
 
-    members = {"a": "all-targets", "b": "all-targets", "out": "excluded", "lib": "lib-only"}
+    members = {"a": "all-targets", "b": "all-targets", "out": "excluded"}
     held = {"a": Population("ok", frozenset({"d"}), frozenset({"d", "m::one", "m::moved", "m::skipped", "m::owed"})),
             "b": Population("ok", frozenset({"n::t"}), frozenset({"n::t"}))}
     rows = read_legs("a:*:1|a|hook|x||\na:m:::2|a|lane|y|m::|m::moved\nb:*:3|b|hook|||\n")
@@ -260,7 +257,7 @@ def selftest() -> int:
         "  census: the join received 2 of 2 unit(s) and the names of 3 of 3 leg(s)",
         "  census: a 4 only-with-features -- 2 run by a leg, 1 skipped by name, 1 owed a leg",
         "  census: b 0 only-with-features",
-        f"  census: out SKIPPED -- {UNLISTED['excluded']}", f"  census: lib SKIPPED -- {UNLISTED['lib-only']}",
+        f"  census: out SKIPPED -- {UNLISTED['excluded']}",
         "  census: 1 crate(s) carry 4 test(s) only a feature build reaches"], good.out
 
     def one(verdict: Verdict, *words: str) -> None:

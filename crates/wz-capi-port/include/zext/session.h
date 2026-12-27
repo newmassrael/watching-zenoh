@@ -642,8 +642,9 @@ zext_close_options_default(zext_close_options_t *options);
  * and no read task started; every declare function works on it, nothing is
  * sent, and zext_session_start starts it. A put, a delete, a publisher's put
  * or delete and a get on it before its start are refused
- * ZEXT_ERR_SESSION_NOT_STARTED with nothing taken. A close of a prepared
- * session closes it with nothing sent.
+ * ZEXT_ERR_SESSION_NOT_STARTED with nothing sent, then or later: what the call
+ * moves in is consumed, as on every path, a get's callback dropped. A close
+ * of a prepared session closes it with nothing sent.
  * Requires: open-declared. Stable. */
 ZEXT_API z_result_t ZEXT_CALL zext_open(z_owned_session_t *session,
                                         z_moved_config_t *config,

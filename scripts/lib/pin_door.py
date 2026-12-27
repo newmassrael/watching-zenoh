@@ -28,9 +28,14 @@ An image, its RAM, its stack and its instructions are what they are built from. 
 the same inputs, each of those answers is the base's, and nothing is measured. The inputs are the same when
 
 - the generated tree (`out/**`), made again at the candidate's pin, is the base's in every byte;
-- the engine's packages an image is linked with, whatever its features, hold the same files at both pins;
-- the engine's workspace manifest, whose keys its packages inherit, is the same;
+- the engine's packages an image is linked with, whatever its features, hold the same files at both pins,
+  tests and what cargo reads nothing of (`unread`) left out;
+- the engine's workspace manifest is the same but for what cargo reads of the workspace it builds alone,
+  which is ours: its members and its profiles (`inherited`);
+- the lock is the same in the entries an image's packages reach (`lock_entries`), and in its own head;
 - the rest of what the images are built from (`size_inputs.project`) is the same but for the pin.
+
+Only what is known to reach no image is left out: a file, a table or a lock of another shape is a difference.
 
 The candidate carries the base's generated tree, since the landing makes it, so the tree of the commit
 proves nothing: `made` runs the action that makes it and writes each file's id with the commit it was made
@@ -62,6 +67,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import posixpath
 import re
 import subprocess
 import sys
@@ -73,6 +79,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gate_ledger  # noqa: E402
 import git_tree  # noqa: E402
 import lane_digest  # noqa: E402
+import lane_graph  # noqa: E402
 import runci_plan  # noqa: E402
 import sce_autoroll  # noqa: E402
 import size_inputs  # noqa: E402
@@ -86,6 +93,11 @@ RUNCI = "scripts/run-ci.sh"
 GENERATED, ACTION = "out/", "regen-codegen"
 IMAGES = ("nostd", "pdef", "api", "ship")
 FORMS = ("st-default", "st-profile", "mt-default", "mt-profile")
+#: The files of a package another build tool reads and cargo does not: Bazel's.
+OTHER_TOOLS = frozenset(("BUILD.bazel",))
+#: What a workspace's manifest says of the build of that workspace: no package of it built as another
+#: workspace's dependency is built by it.
+OF_ITS_OWN_BUILD = {"": ("profile",), "workspace": ("members", "default-members", "exclude")}
 #: How many link orders the mean of a value the layout moves is taken over.
 LINKS = 20
 #: The metrics the layout of a link moves, whatever its values under a few orders say.
@@ -146,16 +158,96 @@ def engine_packages(*trees) -> dict[str, set[str]]:
     return found
 
 
+def unread(path: str, place: str, *trees) -> bool:
+    """Whether cargo reads nothing of `path` as it builds the package in `place`, in any of `trees`: a file
+    of another tool's, where the package runs no build script, which may read any file, and neither its manifest
+    nor a source of it names the file or takes in a directory."""
+    if posixpath.basename(path) not in OTHER_TOOLS:
+        return False
+    names = re.compile(rf"{re.escape(posixpath.basename(path))}|\binclude_dir!")
+    package = lane_graph.Package("", place, "", "", "", (place,), (), False)
+    for tree in trees:
+        manifest = f"{place}/Cargo.toml"
+        if manifest in tree.entries and lane_graph.runs_build_script(tree, package):
+            return False
+        sources = [one for one in tree.under(place) if one.endswith(".rs") and sce_autoroll._built_part_of(one, place)]
+        if any(names.search(tree.text(one) or "") for one in (manifest, *sources)):
+            return False
+    return True
+
+
 def moved_packages(before, after) -> set[str]:
     """The engine's packages whose files a dependent builds differ between two of its trees. The templates
     are the generator's own, wherever they lie."""
     changed = [path for path in before.entries.keys() | after.entries.keys()
                if before.entries.get(path) != after.entries.get(path)]
     moved = {name for name, places in engine_packages(before, after).items()
-             if any(sce_autoroll._built_part_of(path, place) for path in changed for place in places)}
+             if any(sce_autoroll._built_part_of(path, place) and not unread(path, place, before, after)
+                    for path in changed for place in places)}
     if any(path.startswith(sce_autoroll.TEMPLATES) for path in changed):
         moved.add(sce_autoroll.GENERATOR_PACKAGE)
     return moved
+
+
+def inherited(manifest: str) -> dict:
+    """A workspace's manifest without what it says of its own build (`OF_ITS_OWN_BUILD`): what a package of
+    it takes from it wherever it is built, and every table the door does not know."""
+    said = lane_graph.read_toml(manifest)
+    for table, names in OF_ITS_OWN_BUILD.items():
+        held = said.get(table) if table else said
+        for name in names if isinstance(held, dict) else ():
+            held.pop(name, None)
+    return said
+
+
+def manifest_moved(before: str, after: str) -> bool:
+    if before == after:
+        return False
+    try:
+        return inherited(before) != inherited(after)
+    except lane_graph.TomlError:
+        return True
+
+
+def lock_entries(lock: str) -> dict[str, tuple]:
+    """The entries of a lock the packages `size_inputs.BUILT` reach, each by its name, version and source, with
+    every field of it and the entries it depends on; and its head, whose words hold for each. An entry is
+    not read by how it names another, which a second version of that name changes."""
+    head, *tables = lock.split("[[package]]")
+    if re.search(r"^\s*\[", head + "".join(re.sub(_LISTED, "", table) for table in tables), re.M):
+        raise lane_graph.GraphError("a table of another kind than [[package]]")
+    read = lane_graph.parse_lock(lock, LOCK)
+    by_name: dict[str, list[dict]] = {}
+    for entry in read:
+        by_name.setdefault(entry["name"], []).append(entry)
+    fields = {lane_graph._key(entry): re.sub(_LISTED, "", table).strip() for entry, table in zip(read, tables, strict=True)}
+    todo = [entry for name in size_inputs.BUILT for entry in by_name.get(name, ())]
+    if not todo:
+        raise lane_graph.GraphError("no package an image is built from")
+    out: dict[str, tuple] = {"its head": (head.strip(),)}
+    while todo:
+        entry = todo.pop()
+        key = lane_graph._key(entry)
+        if key not in out:
+            on = [lane_graph._dep_target(one, by_name, LOCK) for one in entry["dependencies"]]
+            out[key] = (fields[key], frozenset(map(lane_graph._key, on)))
+            todo += on
+    return out
+
+
+#: The list of what an entry of a lock depends on, whose brackets open no table.
+_LISTED = re.compile(r"^dependencies\s*=\s*\[.*?\]", re.S | re.M)
+
+
+def lock_apart(before: str, after: str) -> list[str]:
+    """The entries of a lock an image is built from that differ between two of them."""
+    if before == after:
+        return []
+    try:
+        was, now = lock_entries(before), lock_entries(after)
+    except lane_graph.GraphError as why:
+        return [f"what does not read ({why})"]
+    return sorted(key for key in was.keys() | now.keys() if was.get(key) != now.get(key))
 
 
 def pin_of(tree) -> str:
@@ -215,10 +307,13 @@ def inputs(base, head, engine_base, engine_head, made: dict[str, str] | None, bu
     out = Inputs([], reached & images, reached - images)
     if out.linked:
         out.differ.append(f"the engine's {some(sorted(out.linked))}, which an image is linked with, moved")
-    if engine_base.text("Cargo.toml") != engine_head.text("Cargo.toml"):
-        out.differ.append("the engine's workspace manifest moved, whose keys its packages inherit")
+    if manifest_moved(engine_base.text("Cargo.toml") or "", engine_head.text("Cargo.toml") or ""):
+        out.differ.append("the engine's workspace manifest moved in what its packages inherit")
+    entries = lock_apart(base.text(LOCK) or "", lock)
+    if entries:
+        out.differ.append(f"{len(entries)} entries of the lock an image is built from differ: {some(entries)}")
     apart = sorted(path for path in built_base.keys() | built_head.keys()
-                   if path != ENGINE and not path.startswith(GENERATED) and built_base.get(path) != built_head.get(path))
+                   if path not in (ENGINE, LOCK) and not path.startswith(GENERATED) and built_base.get(path) != built_head.get(path))
     if apart:
         out.differ.append(f"{len(apart)} other file(s) an image is built from differ: {some(apart)}")
     if made is None:
@@ -581,10 +676,15 @@ def _forms(**one: object) -> list[str]:
     return [_table(FORMS[0], **one), *(_table(form) for form in FORMS[1:])]
 
 
-_LOCK = ('[[package]]\nname = "wz-capi-pico"\ndependencies = [\n "eng-codec",\n]\n'
-         '[[package]]\nname = "eng-codec"\n[[package]]\nname = "sce-build"\n'
-         '[[package]]\nname = "eng-mesh"\ndependencies = [\n "sce-build",\n]\n'
-         '[[package]]\nname = "wz-client"\ndependencies = [\n "eng-mesh",\n]\n')
+def _locked(name: str, *on: str, version: str = "0.1.0", more: str = "") -> str:
+    listed = "dependencies = [\n" + "".join(f' "{one}",\n' for one in on) + "]\n" if on else ""
+    return f'\n[[package]]\nname = "{name}"\nversion = "{version}"\n{more}{listed}'
+
+
+_CRATES = 'source = "registry+crates"\nchecksum = "{}"\n'.format
+_LOCK = ("version = 4\n" + _locked("wz-capi-pico", "eng-codec") + _locked("eng-codec", "log")
+         + _locked("log", version="0.4.1", more=_CRATES("1a")) + _locked("sce-build")
+         + _locked("eng-mesh", "sce-build") + _locked("wz-client", "eng-mesh"))
 _RUNCI = ('layer_m() {\n    _helper\n}\n\n_helper() {\n    cargo test -p wz-tests -- the_client_meets_the_kit\n}\n\n'
           'layer_o() {\n    cargo test -p wz-tests -- another\n}\n\nrun_layer M layer_m || overall=1\nrun_layer O layer_o || overall=1\n')
 
@@ -600,7 +700,7 @@ def _wz(pin: str, files: dict[str, str] | None = None) -> git_tree.MemoryTree:
 
 
 def _engine(files: dict[str, str] | None = None) -> git_tree.MemoryTree:
-    name = '[package]\nname = "{}"\n'.format
+    name = "[package]\nname = \"{}\"\n[target.'cfg(not(any(target_os = \"none\", loom)))'.dependencies]\nlog = \"0.4\"\n".format
     return git_tree.MemoryTree({
         "Cargo.toml": '[workspace]\nmembers = [\n  "rust/*",\n  "build",\n]\n',
         "rust/codec/Cargo.toml": name("eng-codec"), "rust/codec/src/lib.rs": "one", "rust/codec/tests/t.rs": "one",
@@ -616,8 +716,8 @@ def selftest() -> int:
         if not ok:
             failures.append(f"{what}: {got!r}")
 
-    def of(after, made: dict | None, base: dict | None = None, head: dict | None = None) -> Inputs:
-        return inputs(_wz("1" * 40), _wz("2" * 40), _engine(), after, made, base or {}, head or {})
+    def of(after, made: dict | None, base: dict | None = None, head: dict | None = None, was=None, lock: str = _LOCK) -> Inputs:
+        return inputs(_wz("1" * 40), _wz("2" * 40, {LOCK: lock}), was or _engine(), after, made, base or {}, head or {})
 
     # -- the inputs
     same = listed(_wz("1" * 40))
@@ -633,9 +733,63 @@ def selftest() -> int:
                not got.differ and got.beside == {"sce-build", "eng-mesh"}, got)
     got = of(_engine({"rust/codec/src/lib.rs": "two"}), same)
     expect("a package an image is linked with is measured", got.linked == {"eng-codec"} and len(got.differ) == 1, got)
-    manifest = '[workspace]\nmembers = [\n  "rust/*",\n  "build",\n]\n[workspace.package]\nedition = "2024"\n'
-    got = of(_engine({"Cargo.toml": manifest}), same)
-    expect("the manifest its packages inherit from is an input", len(got.differ) == 1 and "manifest" in got.differ[0], got)
+    # A file of another build tool's. Red when one cargo may read is taken for one it does not.
+    bazel = "rust/codec/BUILD.bazel"
+    script = {"rust/codec/build.rs": "fn main() {}"}
+    named = '[package]\nname = "eng-codec"\nbuild = "make.rs"\n'
+    for what, path, beside_it, reads in (
+            ("of a package with no build script", bazel, {}, False),
+            ("a test of the package names", bazel, {"rust/codec/tests/t.rs": 'include_str!("../BUILD.bazel")'}, False),
+            ("of a package with a build script", bazel, script, True),
+            ("of a package whose manifest names its build script", bazel, {"rust/codec/Cargo.toml": named}, True),
+            ("of a package whose manifest does not read", bazel, {"rust/codec/Cargo.toml": '[package]\nname = "eng-codec"\n=\n'}, True),
+            ("a source of the package names", bazel, {"rust/codec/src/lib.rs": 'include_str!("../BUILD.bazel")'}, True),
+            ("of a package that takes in a directory", bazel, {"rust/codec/src/lib.rs": 'include_dir!("$CARGO_MANIFEST_DIR")'}, True),
+            ("of a kind the door does not know", "rust/codec/words.txt", {}, True),
+            ("that is the package's manifest", "rust/codec/Cargo.toml", {}, True)):
+        name = '[package]\nname = "eng-codec"\n'
+        got = of(_engine({**beside_it, path: name + "# two\n"}), same, was=_engine({**beside_it, path: name}))
+        expect(f"a moved file {what} is " + ("measured" if reads else "no input"),
+               (got.linked, len(got.differ)) == (({"eng-codec"}, 1) if reads else (set(), 0)), got)
+    got = of(_engine({bazel: "two", **script}), same, was=_engine({bazel: "one"}))
+    expect("a build script at one side alone may read it", got.linked == {"eng-codec"}, got)
+
+    # The engine's workspace manifest. Red when what a package inherits, or a table the door does not know, moves unseen.
+    space = ('[workspace]\nmembers = [\n  "rust/*",\n  # the `generator\'s` "own"\n  "build",\n]\n[workspace.lints.rust]\n'
+             "unexpected_cfgs = { level = \"warn\", check-cfg = ['cfg(loom)', 'cfg(kani)'] }\n[workspace.dependencies]\n"
+             'data = { version = "=2.2.0", default-features = false, features = ["one"] }\n')
+    for what, text, moves in (
+            ("a member more", space.replace('"build"', '"build", "more"'), False), ("a member left out", space.replace("[workspace.lints", 'exclude = ["x"]\n[workspace.lints'), False),
+            ("a profile", space + "[profile.dev.package.sce-build]\ndebug = false\n", False), ("a comment", "# read\n" + space, False),
+            ("a package key", space + '[workspace.package]\nedition = "2024"\n', True),
+            ("a dependency", space + 'log = "0.4"\n', True), ("a feature of a dependency", space.replace('["one"]', '["two"]'), True),
+            ("a lint", space.replace("'cfg(kani)'", "'cfg(other)'"), True), ("a resolver", space.replace("members", 'resolver = "3"\nmembers'), True),
+            ("a patch", space + '[patch.crates-io]\nlog = { path = "x" }\n', True), ("what does not read", space + "=\n", True)):
+        got = of(_engine({"Cargo.toml": text}), same, was=_engine({"Cargo.toml": space}))
+        expect(f"{what} in the engine's workspace manifest is " + ("an input" if moves else "none"),
+               (len(got.differ) == 1 and "manifest" in got.differ[0]) if moves else not got.differ, got)
+
+    # The lock. Red when an entry an image reaches moves unseen, or one it does not is measured.
+    beside_log = _LOCK.replace(' "log",', ' "log 0.4.1",') + _locked("log", version="0.3.0", more=_CRATES("2b"))
+    for what, text, moves in (
+            ("a package no image reaches", _LOCK.replace(_locked("sce-build"), _locked("sce-build", "gen-core")) + _locked("gen-core"), False),
+            ("a second version of a name, reached by neither", beside_log, False),
+            ("the other version reached", beside_log.replace(' "log 0.4.1",', ' "log 0.3.0",'), True),
+            ("another version", _LOCK.replace("0.4.1", "0.4.2"), True), ("another checksum", _LOCK.replace("1a", "1b"), True),
+            ("another source", _LOCK.replace("registry+crates", "git+crates"), True),
+            ("a dependency more", _LOCK.replace(' "log",', ' "log",\n "sce-build",'), True),
+            ("a dependency more on what is reached", _LOCK.replace(' "eng-codec",', ' "eng-codec",\n "log",'), True),
+            ("a dependency less", _LOCK.replace(_locked("eng-codec", "log"), _locked("eng-codec")), True),
+            ("a field the door does not know", _LOCK.replace('checksum = "1a"\n', 'checksum = "1a"\nreplace = "x"\n'), True),
+            ("another form of lock", _LOCK.replace("version = 4", "version = 5"), True),
+            ("a table of another kind", _LOCK + '\n[[patch.unused]]\nname = "x"\n', True),
+            ("a dependency it does not hold", _LOCK.replace(' "log",', ' "gone",'), True)):
+        got = of(unmoved, same, lock=text)
+        expect(f"{what} in the lock is " + ("an input" if moves else "none"),
+               (len(got.differ) == 1 and "the lock" in got.differ[0]) if moves else not got.differ, got)
+    changed = {LOCK: git_tree.Entry("100644", "blob", "4" * 40)}
+    got = of(unmoved, same, head=changed)
+    expect("the lock is judged by its entries", not got.differ, got)
     # Red when the generated tree a commit carries stands for the one its pin makes.
     got = of(unmoved, None)
     expect("a tree not made again is not the same", len(got.differ) == 1 and "not made" in got.differ[0], got)

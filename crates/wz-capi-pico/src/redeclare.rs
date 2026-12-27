@@ -37,8 +37,8 @@ pub(crate) fn result_of(told: Result<usize, wz_capi_port::RedeclareRefusal>) -> 
 
 /// Tell the peers the declaration of the entity whose block `loaned` is again: one body for the
 /// three kinds, each block holding the entity's handle (`crate::entity_handle::EntityHandle`).
-/// `Z_ERR_NULL` for a null block, or one whose entity was undeclared through its handle, and
-/// `Z_ERR_SESSION_CLOSED` for one whose session is gone.
+/// `Z_ERR_NULL` for a null block, `Z_ERR_ENTITY_UNKNOWN` for one whose entity was undeclared
+/// through its handle, and `Z_ERR_SESSION_CLOSED` for one whose session is gone.
 ///
 /// # Safety
 /// `loaned` is null or a live loaned subscriber, queryable or liveliness token of this library.
@@ -46,7 +46,7 @@ pub(crate) fn result_of(told: Result<usize, wz_capi_port::RedeclareRefusal>) -> 
 unsafe fn redeclare_entity(loaned: *const core::ffi::c_void) -> ZResult {
     // SAFETY: the caller's.
     let Some(handle) = (unsafe { crate::entity_handle::entity_of(loaned) }) else {
-        return Z_ERR_NULL;
+        return crate::abi::vacant_code(loaned, Z_ERR_ENTITY_UNKNOWN);
     };
     let Some(engine) = handle.engine() else {
         return crate::result::Z_ERR_SESSION_CLOSED;
@@ -149,6 +149,38 @@ mod tests {
             result_of(Err(RedeclareRefusal::Undeclared)),
             Z_ERR_ENTITY_UNKNOWN
         );
+    }
+
+    /// The loan of an entity its undeclaration left vacant is an entity whose declaration no
+    /// longer stands, for each kind. Turned red by a vacant block answered as a null one.
+    #[test]
+    fn an_undeclared_entity_is_unknown() {
+        // SAFETY: a block of zero bits is what an undeclaration leaves.
+        unsafe {
+            let subscriber: crate::z_owned_subscriber_t = core::mem::zeroed();
+            assert_eq!(
+                zext_subscriber_redeclare(crate::z_subscriber_loan(&subscriber)),
+                Z_ERR_ENTITY_UNKNOWN
+            );
+            #[cfg(feature = "queryable")]
+            {
+                let queryable: crate::z_owned_queryable_t = core::mem::zeroed();
+                assert_eq!(
+                    zext_queryable_redeclare(crate::z_queryable_loan(&queryable)),
+                    Z_ERR_ENTITY_UNKNOWN
+                );
+            }
+            #[cfg(feature = "liveliness")]
+            {
+                let token: crate::liveliness::z_owned_liveliness_token_t = core::mem::zeroed();
+                assert_eq!(
+                    zext_liveliness_token_redeclare(crate::liveliness::z_liveliness_token_loan(
+                        &token
+                    )),
+                    Z_ERR_ENTITY_UNKNOWN
+                );
+            }
+        }
     }
 
     /// A null entity of each kind is refused before anything is read.
