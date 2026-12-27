@@ -213,6 +213,31 @@ impl HeldInput {
     }
 }
 
+/// What ended a wait of a send for its stream ([`StreamSocket::wait_to_write`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteWake {
+    /// The stream takes more bytes, or has failed, which the write that follows reports.
+    Room,
+    /// The stream holds input unread and has no room.
+    Input,
+    /// The peer ended its half of the stream and there is no room: a peer that sends no more reads
+    /// no more, as neither zenoh nor zenoh-pico ends one half alone.
+    PeerLeft,
+    /// The time was up first.
+    Spent,
+}
+
+impl WriteWake {
+    /// What a wait for room alone answers.
+    pub const fn of_room(room: bool) -> Self {
+        if room {
+            Self::Room
+        } else {
+            Self::Spent
+        }
+    }
+}
+
 /// One connected byte stream, IPv4 or IPv6: a platform's TCP socket, or a channel over one. A
 /// link's read and a send on it may reach the stream from two threads at once (a session's read
 /// task beside a thread that publishes), and each half is serialized: [`Self::try_read`] is made
@@ -404,6 +429,16 @@ pub trait StreamSocket: Sized {
     fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
         let _ = timeout_us;
         (true, 0)
+    }
+
+    /// [`Self::wait_writable`] for a send whose own call is what steps its link, as nothing else
+    /// reads the link while the send waits: a wait its peer's leaving ends too, and, where `input`,
+    /// the stream's input, which may hold the peer's word that it leaves. Room is answered before
+    /// either. The provided form is the wait for room of a stream that tells of nothing else.
+    fn wait_to_write(&self, timeout_us: u64, input: bool) -> (WriteWake, u64) {
+        let _ = input;
+        let (room, took_us) = self.wait_writable(timeout_us);
+        (WriteWake::of_room(room), took_us)
     }
 
     /// Have the stream answer room ([`Self::wait_writable`]) only while it can take `bytes`
@@ -5341,8 +5376,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
-    // The link's peer went quiet past its lease: its close waits for no room, and neither does a
-    // send that waits for it now.
+    // The link's peer left it or went quiet past its lease: its close waits for no room, and neither
+    // does a send that waits for it now.
     pub(crate) fn peer_gone(&self) {
         if let Some(state) = self.stream() {
             state.wait_no_more();

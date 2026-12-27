@@ -24,8 +24,18 @@
 //! session's other peers from its KeepAlives. The wait is made under what the
 //! send holds, a transmit lock its session's other sends on the link wait behind, and never what
 //! the link's reader steps under.
+//!
+//! The peer may leave inside that wait. A stream with a reader on another thread is told so by it
+//! ([`StreamFlow::end_wait`]). In a build of one thread nothing else reads the link while the send
+//! waits, so the send reads it ahead: the wait ends on the stream's input too, which is kept
+//! behind what the link holds for its next receive, and looked through for the peer's Close, and
+//! no further ([`StreamFlow::read_ahead`]). Every form's wait ends as the peer ends its stream.
+//! What is read ahead is handed over by the reads after the call, as the callbacks it may run are
+//! the program's, which is inside its own send.
 
 use core::sync::atomic::fence;
+
+use wz_session_core::wire_const::T_MID_CLOSE;
 
 use super::*;
 
@@ -34,6 +44,101 @@ use super::*;
 const MANY: bool = wz_session_core::tx_ring::RING_RECORDS > 1;
 
 impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
+    /// Whether the thread that sends is the one that reads the link, so a send that waits reads it
+    /// ahead: where the link's cells are one thread's.
+    const READS_AHEAD: bool = !<C::Count as wz_session_core::byte_cells::CountCell>::ATOMIC;
+
+    /// Read what the stream holds behind what the link has of it, for a send that waits for its
+    /// room, and look for the peer's Close among the whole batches held: whether the read added
+    /// input, so that more of it is worth a wait, or the failure of a link whose peer left. None is
+    /// read while the session is handed a batch of the buffer, nor where the buffer is a pool's, is
+    /// full, or is read through or in places of the stream's own. A Close behind another message
+    /// of its batch, or in a batch written compressed, is the next receive's to find.
+    // Cold and apart: a send reaches it only once its stream took no more.
+    #[cold]
+    #[inline(never)]
+    fn read_ahead(&self) -> Result<bool, SocketFault> {
+        if self.rx.out.get() || self.reads_in_place() {
+            return Ok(false);
+        }
+        #[cfg(feature = "handshake-sieve")]
+        if self.reading_through() {
+            return Ok(false);
+        }
+        #[cfg(feature = "ws")]
+        if self.framing().opening() {
+            return Ok(false);
+        }
+        let Ok(mut reading) = self.rx.reading.try_borrow_mut() else {
+            return Ok(false);
+        };
+        let Reading { buf, right } = &mut *reading;
+        let Some((bytes, None)) = buf.bytes_watched() else {
+            return Ok(false);
+        };
+        let socket = self.stream_socket();
+        // A read posted into the buffer would take the input the wait is to end on: ended here, or
+        // found done, in the room the receive that posted it left it, which nothing moved since.
+        let posted = socket.completes_into_buffer() && {
+            socket.wait_readable_by(right.lend(), 0);
+            match socket.posted_read() {
+                PostedRead::Pending => return Ok(false),
+                PostedRead::Done => true,
+                PostedRead::None => false,
+            }
+        };
+        let mut start = self.rx.spent.get();
+        let mut held = self.rx.held.get();
+        if start > 0 && held == bytes.len() {
+            if let Some(whole) = bytes.get_mut(..held).filter(|_| start < held) {
+                whole.copy_within(start.., 0);
+            }
+            held = held.saturating_sub(start);
+            start = 0;
+        }
+        let room = bytes.get_mut(held..).unwrap_or_default();
+        let asked = room.len();
+        let read = match asked {
+            0 => None,
+            // SAFETY: the read posted here completed, so this call takes it and posts none.
+            _ if posted => unsafe { socket.read_posted_by(right.lend(), room)? },
+            _ => socket.try_read_by(right.lend(), room)?,
+        };
+        if read == Some(0) {
+            return Err(SocketFault::PEER_LEFT);
+        }
+        let more = match read {
+            Some(got) => got == asked,
+            None => self.rx.behind.get().more(),
+        };
+        held = held.saturating_add(read.unwrap_or(0));
+        self.rx.spent.set(start);
+        self.rx.held.set(held);
+        let first = self.front_of(bytes, start, held, false);
+        self.rx.behind.set(Behind::after(Some(first), more));
+        let (mut at, mut unit) = (start, first);
+        loop {
+            at = match unit {
+                Front::Skip(used) if used > 0 => at.saturating_add(used),
+                Front::Batch {
+                    at: body,
+                    len,
+                    used,
+                } if used > 0 => {
+                    let body = at.saturating_add(body);
+                    let header = bytes.get(body).filter(|_| len > 0);
+                    if header.is_some_and(|header| header & 0x1F == T_MID_CLOSE) {
+                        return Err(SocketFault::PEER_LEFT);
+                    }
+                    at.saturating_add(used)
+                }
+                Front::Closed => return Err(SocketFault::PEER_LEFT),
+                _ => return Ok(read.is_some()),
+            };
+            unit = self.front_of(bytes, at, held, false);
+        }
+    }
+
     /// Whether a published record leads the ring unwritten: one published behind a frame the
     /// session still writes, which leaves with that frame, or one left for a later write.
     pub(super) fn owes_held(&self, tx: &TxHold<'_, C>) -> bool {
@@ -42,11 +147,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     /// Wait for the stream's room, `left_us` at most and no longer than a write of the link's waits
     /// whole for a frame its stream began (`begun`) or did not, and not at all once such a wait was
-    /// spent (`TxHalf::note_spent`): whether it has some and how long the wait took, which
-    /// `left_us` is less by.
+    /// spent (`TxHalf::note_spent`): whether it has some, or the failure of a link whose peer left
+    /// in the wait, and how long the wait took, which `left_us` is less by.
     // The one wait for room, a write's and a question's: out of line, so each asks by a call.
     #[inline(never)]
-    fn wait_room(&self, left_us: &mut u64, begun: bool) -> (bool, u64) {
+    fn wait_room(&self, left_us: &mut u64, begun: bool) -> (Result<bool, SocketFault>, u64) {
         let spent = self.tx.wait_spent();
         let told = StreamState::<C>::TOLD_BESIDE && !spent;
         if told {
@@ -60,11 +165,35 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             true => 0,
             false => whole_us.min(*left_us),
         };
-        let (room, took_us) = self.stream_socket().wait_writable(wait_us);
+        let mut took_us = 0u64;
+        // The peer's Close may lie in what the link holds already.
+        let mut ahead = match Self::READS_AHEAD {
+            true => self.read_ahead().map(|_| true),
+            false => Ok(false),
+        };
+        let room = loop {
+            let input = match ahead {
+                Ok(input) => input,
+                Err(fault) => break Err(fault),
+            };
+            let (woke, waited_us) = self
+                .stream_socket()
+                .wait_to_write(wait_us.saturating_sub(took_us), input);
+            took_us = took_us.saturating_add(waited_us);
+            match woke {
+                WriteWake::Room => break Ok(true),
+                WriteWake::Spent => break Ok(false),
+                WriteWake::PeerLeft => break Err(SocketFault::PEER_LEFT),
+                // Input the link has no room for, or cannot read now, is waited for no more, so
+                // each turn of the wait but the last adds to what the link holds.
+                WriteWake::Input if Self::READS_AHEAD => ahead = self.read_ahead(),
+                WriteWake::Input => ahead = Ok(false),
+            }
+        };
         if told {
             self.tx.note_full(true);
         }
-        if !room && wait_us == whole_us {
+        if room == Ok(false) && wait_us == whole_us {
             self.tx.note_spent();
         }
         // Counted at least a tick, so a stream whose answer of room its writes do not bear out
@@ -93,7 +222,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// Hand the stream `bytes`, of a frame published under `mark` and begun already where `begun`,
     /// until it took them all, waiting for its room where it has none: how many it took, them all or,
     /// of a frame it took no byte of for the link's whole wait, none. The failure the link ends with
-    /// is the stream's, or the wait spent with the frame begun.
+    /// is the stream's, its peer's leaving, or the wait spent with the frame begun.
     fn write_whole(&self, bytes: &[u8], mut begun: bool, mark: u8) -> Result<usize, SocketFault> {
         #[cfg(not(feature = "quic"))]
         let _ = mark;
@@ -123,7 +252,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     left_us = u64::MAX;
                 }
             }
-            if left_us == 0 || !self.wait_room(&mut left_us, begun).0 {
+            if left_us == 0 || !self.wait_room(&mut left_us, begun).0? {
                 self.tx.note_spent();
                 return match begun {
                     true => Err(SocketFault::TAKES_NOTHING),
@@ -301,11 +430,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         {
             let (room, waited_us) = self.wait_room(&mut wait.wait_us(), false);
             answer.waited_us = waited_us;
-            if !room {
-                answer.room = LinkRoom::Congested;
-                return (answer, None);
+            match room {
+                Ok(true) => self.tx.note_full(false),
+                Ok(false) => {
+                    answer.room = LinkRoom::Congested;
+                    return (answer, None);
+                }
+                Err(fault) => self.fail(&self.tx.hold(), fault),
             }
-            self.tx.note_full(false);
         }
         if !lend && !cfg!(wz_room_promises) {
             return (answer, None);
