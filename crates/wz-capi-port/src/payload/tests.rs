@@ -914,8 +914,8 @@ fn a_block_shared_past_any_count_is_refused() {
 }
 
 /// A string's bytes are followed by a terminator its payload does not count, however many parts
-/// it is made of; an empty string holds no block and starts at a terminator. Turned red by
-/// `ByteBuf::text_of` or `Block::copy_of_parts` leaving the terminator out or counting it.
+/// it is made of; an empty string is the empty payload. Turned red by `ByteBuf::text_of` or
+/// `Block::copy_of_parts` leaving the terminator out or counting it.
 #[test]
 fn a_strings_terminator_lies_past_its_payload() {
     let text = ByteBuf::text_of(&[b"te", b"", b"xt"]).expect("room");
@@ -924,9 +924,7 @@ fn a_strings_terminator_lies_past_its_payload() {
     assert_eq!((text.as_slice(), text.pieces()), (&b"text"[..], 1));
     let empty = ByteBuf::text_of(&[b"", b""]).expect("no room is asked for");
     assert!(empty.block.is_none());
-    assert_eq!(empty.extent, 0);
-    // SAFETY: an empty string's start is a terminator of the library's.
-    assert_eq!(unsafe { *empty.start.as_ptr() }, 0);
+    assert_eq!((empty.extent, empty.start), (0, ByteBuf::EMPTY_START));
     let slice = ByteBuf::copy_of_parts(&[b"te", b"xt"]).expect("room");
     assert_eq!(slice.as_slice(), b"text");
 }
