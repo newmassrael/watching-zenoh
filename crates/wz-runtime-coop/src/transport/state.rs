@@ -22,7 +22,7 @@ use wz_session_core::link::SessionRuntime;
 #[cfg(feature = "link-admission")]
 use wz_session_core::link_admission::PlacedAdmission;
 #[cfg(feature = "link-settings")]
-use wz_session_core::link_settings::{LinkCarrier, LinkSettings, LinkStatements};
+use wz_session_core::link_settings::{LinkSettings, RowStatements};
 use wz_session_core::placed::PlacedRef;
 #[cfg(all(feature = "queryable", feature = "group"))]
 use wz_session_core::response_sink::ResponseSink;
@@ -48,9 +48,11 @@ use crate::dial::DialOver;
 use crate::dial::HostWalk;
 #[cfg(feature = "listen")]
 use crate::faces::Accepted;
+#[cfg(feature = "link-settings")]
+use crate::faces::EndpointRole;
 #[cfg(feature = "listen")]
 use crate::faces::PortsFound;
-use crate::faces::{Dial, EndpointTexts, FaceId, FacePlaces, LinkSupervisor, PeerLink};
+use crate::faces::{Dial, EndpointTexts, FaceId, FacePlaces, LinkSupervisor, MadeOn, PeerLink};
 use crate::link_cells::{CellRef, CountKind, OneTask, PlacedHalves};
 #[cfg(feature = "listen")]
 use crate::locator_text::{read_listen_target, DialTarget};
@@ -359,11 +361,10 @@ pub struct TransportState<T: TransportFaces> {
     /// endpoint apart from it (`key-wire-forms`).
     #[cfg(feature = "key-wire-forms")]
     pub key_forms: LinkKeyForms,
-    /// What a link the session opens states apart from the session's, by the endpoint it was
-    /// dialled to, taken on or joined on: its width and its first sequence number
-    /// (`link-settings`).
+    /// What a link the session opens states apart from the session's, by where the config lists the
+    /// endpoint it was dialled to, taken on or joined on (`link-settings`).
     #[cfg(feature = "link-settings")]
-    pub link_settings: LinkStatements,
+    pub link_settings: RowStatements,
     /// The capabilities every link the session dials or takes offers in its handshake, staged on
     /// the link's actions before it sends or reads anything (`transport-qos`,
     /// `transport-lowlatency`, `transport-compression`, `transport-shm`).
@@ -446,9 +447,9 @@ pub struct OpenedAs<'e> {
     pub face: FaceId,
     /// The role of the link's handshake.
     pub role: SessionRole,
-    /// The text of the endpoint the link was dialled to or taken on; none for one taken on a port
-    /// that states none.
-    pub endpoint: Option<&'e str>,
+    /// The endpoint the link was dialled to or taken on; none for one taken on a port that states
+    /// none.
+    pub endpoint: Option<MadeOn<'e>>,
     /// The node the link was dialled for, whose zid its InitAck must carry, or the link closes
     /// before its Open, as upstream's dial of a node it found
     /// (`io/zenoh-transport/src/unicast/establishment/open.rs` @
@@ -788,31 +789,30 @@ impl<T: TransportFaces> TransportState<T> {
         row: usize,
         hold: &mut H,
     ) -> wz_session_core::link_life::LinkInput {
-        let over = self.dial_over(self.endpoints.dial_text(row));
+        let over = self.dial_over(EndpointAt::Dial(row));
         self.links.dial(faces, at, over, &self.endpoints, hold)
     }
 
-    /// Begin `dial`, of the endpoint it names apart, `endpoint`, before its face is made
+    /// Begin `dial`, of the endpoint it names apart, before its face is made
     /// ([`LinkSupervisor::begin_dial`]): the link made in the call, or why none is begun; the caller
     /// names the endpoint in the refusal.
     pub fn begin_dial<H: MadeHold<BodyOf<T>, CountOf<T>, Made = MadeOf<T>>>(
         &self,
         dial: &mut DialOf<T>,
-        endpoint: &str,
         hold: &mut H,
     ) -> Result<Option<MadeOf<T>>, Refusal> {
-        let over = self.dial_over(endpoint);
+        let over = self.dial_over(EndpointAt::Named);
         self.links.begin_dial(dial, over, &self.endpoints, hold)
     }
 
-    /// The stack a dial of `endpoint` is begun on: the one its statement names, where the links
-    /// hold more than one (`link-settings`).
-    fn dial_over(&self, endpoint: &str) -> DialOver {
+    /// The stack a dial of the endpoint `at` is begun on: the one its statement names, where the
+    /// links hold more than one (`link-settings`).
+    fn dial_over(&self, at: EndpointAt) -> DialOver {
         #[cfg(not(feature = "link-settings"))]
-        let _ = endpoint;
+        let _ = at;
         DialOver {
             #[cfg(feature = "link-settings")]
-            carrier: self.carrier_of(endpoint),
+            carrier: self.link_settings.carrier_of(at),
         }
     }
 
@@ -886,13 +886,6 @@ impl<T: TransportFaces> TransportState<T> {
         (held, actions)
     }
 
-    /// The key-wire form of a link dialled to or taken on `endpoint`: the one stated for the
-    /// endpoint apart from the session's, or the session's (`key-wire-forms`).
-    #[cfg(feature = "key-wire-forms")]
-    pub fn key_form_of(&self, endpoint: Option<&str>) -> wz_session_core::policy::KeyWireForm {
-        self.key_forms.form_of(endpoint)
-    }
-
     /// The offer of the link dialled to or taken on `endpoint` as `role`: the session's, with the
     /// QoS band and class the endpoint states (`prio`, `rel`) in place of the session's, on a
     /// session that offers the QoS transport (`session-extqos`). An endpoint that states neither
@@ -940,9 +933,9 @@ impl<T: TransportFaces> TransportState<T> {
         }
     }
 
-    /// The statement the link dialled to or taken on `endpoint` reads before its handshake, apart
+    /// The statement the link dialled to or taken on `on` reads before its handshake, apart
     /// from the session's (`link-settings`): its endpoint's, and where it is dialled for `node`
-    /// the statement made for that node read inside it ([`LinkStatements::of_node`]), with what
+    /// the statement made for that node read inside it ([`RowStatements::of_node`]), with what
     /// the endpoint's own config states where neither does ([`LinkSettings::read_endpoint_config`]).
     /// `None` for a link of no endpoint, and in a session that makes no statement for one whose
     /// endpoint's config is empty: a link that reads none runs none of what reads or applies one.
@@ -950,28 +943,32 @@ impl<T: TransportFaces> TransportState<T> {
     #[inline(always)]
     fn link_settings_of(
         &self,
-        endpoint: Option<&str>,
+        on: Option<MadeOn<'_>>,
         node: Option<&crate::faces::NodeZid>,
     ) -> Option<LinkSettings> {
-        let endpoint = endpoint.filter(|endpoint| {
+        let on = on.filter(|on| {
             !self.link_settings.is_empty()
-                || !wz_session_core::locator_grammar::endpoint_config(endpoint).is_empty()
+                || !wz_session_core::locator_grammar::endpoint_config(on.text).is_empty()
         })?;
         let node: &[u8] = node.map_or(&[], |node| node);
-        let mut stated = self.link_settings.of_node(Some(endpoint), node);
-        stated.read_endpoint_config(endpoint);
+        let mut stated = self.link_settings.of_node(Some(on.at), node);
+        stated.read_endpoint_config(on.text);
         Some(stated)
     }
 
-    /// The statement [`Self::link_settings_of`] reads for the endpoint whose text, as the config
-    /// writes it, is `endpoint`: one that states nothing where it reads none.
+    /// The statement [`Self::link_settings_of`] reads for the endpoint to dial in `row`: one that
+    /// states nothing where it reads none.
     #[cfg(feature = "link-settings")]
-    pub fn link_settings_for(
-        &self,
-        endpoint: &str,
-        node: Option<&crate::faces::NodeZid>,
-    ) -> LinkSettings {
-        self.link_settings_of(Some(endpoint), node)
+    pub fn dial_settings(&self, row: usize) -> LinkSettings {
+        self.link_settings_of(Some(self.endpoints.on(EndpointRole::Dial, row)), None)
+            .unwrap_or_default()
+    }
+
+    /// The statement [`Self::link_settings_of`] reads for the endpoint to listen on in `row`, as
+    /// [`Self::dial_settings`] reads one to dial.
+    #[cfg(all(feature = "link-times", feature = "listen"))]
+    fn listen_settings(&self, row: usize) -> LinkSettings {
+        self.link_settings_of(Some(self.endpoints.on(EndpointRole::Listen, row)), None)
             .unwrap_or_default()
     }
 
@@ -985,7 +982,7 @@ impl<T: TransportFaces> TransportState<T> {
         row: usize,
         session: wz_session_core::link_life::PaceRule,
     ) -> wz_session_core::link_life::PaceRule {
-        session.of_endpoint(&self.link_settings_for(self.endpoints.listen_text(row), None))
+        session.of_endpoint(&self.listen_settings(row))
     }
 
     /// The rule the tries of the endpoint to dial in `row` are paced by, where the session's
@@ -996,11 +993,10 @@ impl<T: TransportFaces> TransportState<T> {
         row: usize,
         session: wz_session_core::link_life::PaceRule,
     ) -> wz_session_core::link_life::PaceRule {
-        session.of_endpoint(&self.link_settings_for(self.endpoints.dial_text(row), None))
+        session.of_endpoint(&self.dial_settings(row))
     }
 
-    /// What the life of a link dialled to `endpoint` or taken on it, as the config writes it, reads
-    /// of its statement (`link-settings`), the statement of `node`, the node it is dialled for,
+    /// What the life of a link dialled to `on` or taken on it reads of its statement (`link-settings`), the statement of `node`, the node it is dialled for,
     /// read inside it.
     // Out of line: the statement is read into this frame alone, and has gone when the caller goes
     // on to open a port, make a link or tell a face what the session holds.
@@ -1008,18 +1004,11 @@ impl<T: TransportFaces> TransportState<T> {
     #[inline(never)]
     pub fn life_times(
         &self,
-        endpoint: &str,
+        on: MadeOn<'_>,
         node: Option<&crate::faces::NodeZid>,
     ) -> wz_session_core::link_settings::LifeTimes {
-        self.link_settings_of(Some(endpoint), node)
+        self.link_settings_of(Some(on), node)
             .map_or_else(Default::default, |stated| stated.life_times())
-    }
-
-    /// The stack the link to `endpoint`, as the config writes it, rides: its statement's, or the
-    /// config's where it has none (`link-settings`).
-    #[cfg(feature = "link-settings")]
-    fn carrier_of(&self, endpoint: &str) -> LinkCarrier {
-        self.link_settings.carrier_of(endpoint)
     }
 
     /// The record of a link built in `place`, which its owner
@@ -1133,7 +1122,7 @@ impl<T: TransportFaces> TransportState<T> {
         let links = self.links.links();
         // The stack the endpoint states resolves its host, where the links hold more than one.
         #[cfg(all(feature = "link-settings", feature = "listen-host-names"))]
-        let carrier = self.carrier_of(text);
+        let carrier = self.link_settings.carrier_of(EndpointAt::Listen(row));
         // Asked of the links, so over a stack whose constant says it resolves no name the walk of a
         // host's addresses is no code.
         #[cfg(all(feature = "link-settings", feature = "listen-host-names"))]
@@ -1185,7 +1174,7 @@ impl<T: TransportFaces> TransportState<T> {
         // Over the stack its endpoint states, where the links hold more than one.
         #[cfg(feature = "link-settings")]
         {
-            let carrier = self.carrier_of(endpoint);
+            let carrier = self.link_settings.carrier_of(EndpointAt::Listen(row));
             self.links.listen_on(at, endpoint, row, named, carrier)
         }
         #[cfg(not(feature = "link-settings"))]
@@ -1376,7 +1365,7 @@ impl<T: TransportFaces> TransportState<T> {
             #[cfg(not(feature = "session-extqos"))]
             let staged = actions.apply_offer(&self.offer);
             #[cfg(feature = "session-extqos")]
-            let staged = actions.apply_offer(&self.offer_of(endpoint, role));
+            let staged = actions.apply_offer(&self.offer_of(endpoint.map(|on| on.text), role));
             debug_assert!(
                 staged.is_ok(),
                 "the open admits only an offer its build carries: {staged:?}"
@@ -1416,7 +1405,7 @@ impl<T: TransportFaces> TransportState<T> {
         // the type the stack's links are: the link a face reads too (`RowLink::facts`).
         let link = <PumpOf<T> as SharedPump<CountOf<T>>>::share(pump);
         #[cfg(feature = "key-wire-forms")]
-        let key_form = Some(self.key_form_of(endpoint));
+        let key_form = Some(self.key_forms.form_of(endpoint.map(|on| on.at)));
         #[cfg(not(feature = "key-wire-forms"))]
         let key_form = None;
         calls.link_made(face, &actions, key_form);

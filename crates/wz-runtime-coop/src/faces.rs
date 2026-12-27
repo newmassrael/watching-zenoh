@@ -3273,6 +3273,18 @@ impl EndpointRole {
     }
 }
 
+/// The endpoint a link is made on: where the config lists it, which what the config states of the
+/// link is read by, and the text its row keeps of it, which its link's own config is read of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MadeOn<'e> {
+    /// Where the config lists it, or that a dial named it apart. Kept where a link reads what the
+    /// config states of its endpoint, and nowhere else.
+    #[cfg(any(feature = "link-settings", feature = "key-wire-forms"))]
+    pub at: EndpointAt,
+    /// Its text, as far as its link reads it.
+    pub text: &'e str,
+}
+
 /// Why an endpoint's text has no row ([`EndpointTexts::write`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndpointTextRefused {
@@ -3388,6 +3400,16 @@ impl<P: Storage> EndpointTexts<P> {
     #[inline]
     pub fn listen_text(&self, at: usize) -> &str {
         self.text(EndpointRole::Listen, at)
+    }
+
+    /// The endpoint of `role` at `row`, for a link made on it.
+    #[inline]
+    pub fn on(&self, role: EndpointRole, row: usize) -> MadeOn<'_> {
+        MadeOn {
+            #[cfg(any(feature = "link-settings", feature = "key-wire-forms"))]
+            at: role.at(row),
+            text: self.text(role, row),
+        }
     }
 
     /// How many endpoints the session dials.
@@ -3553,31 +3575,23 @@ impl<D> Dial<D> {
         }
     }
 
-    /// The text of the endpoint the dial reaches: the one it names apart from the session's, or
-    /// the session's own to dial in `row`, the row its face's life dials, read in `texts`.
-    pub fn endpoint_text<'a, Q: Storage>(
+    /// The endpoint the dial reaches: the one it names apart from the session's, or the session's
+    /// own to dial in `row`, the row its face's life dials, read in `texts`.
+    pub fn reaches<'a, Q: Storage>(
         &'a self,
         row: usize,
         texts: &'a EndpointTexts<Q>,
-    ) -> &'a str {
-        endpoint_text(&self.named, row, texts)
+    ) -> MadeOn<'a> {
+        #[cfg(feature = "listen")]
+        if let Some(text) = &self.named.text {
+            return MadeOn {
+                #[cfg(any(feature = "link-settings", feature = "key-wire-forms"))]
+                at: EndpointAt::Named,
+                text,
+            };
+        }
+        texts.on(EndpointRole::Dial, row)
     }
-}
-
-/// The text of the endpoint a dial that holds `named` reaches ([`Dial::endpoint_text`]), read
-/// from the dial's field alone, so the dial's other fields can be lent beside it.
-fn endpoint_text<'a, Q: Storage>(
-    named: &'a DialNamed,
-    row: usize,
-    texts: &'a EndpointTexts<Q>,
-) -> &'a str {
-    #[cfg(feature = "listen")]
-    if let Some(text) = &named.text {
-        return text;
-    }
-    #[cfg(not(feature = "listen"))]
-    let DialNamed {} = named;
-    texts.dial_text(row)
 }
 
 /// The endpoint a dial that holds `named` reaches, as each address of it is begun: the one it
@@ -12568,7 +12582,10 @@ mod tests {
         let texts = texts_of(NAMED);
         let found = [0xF0; 16];
         let listed = dialing(None);
-        assert_eq!(listed.endpoint_text(0, &texts), NAMED);
+        let reached = listed.reaches(0, &texts);
+        assert_eq!(reached.text, NAMED);
+        #[cfg(any(feature = "link-settings", feature = "key-wire-forms"))]
+        assert_eq!(reached.at, EndpointAt::Dial(0));
         assert_eq!(listed.name().refused_at(2), EndpointAt::Dial(2));
         assert_eq!(listed.name().dialled_for(Some(found)), Some(found));
         assert_eq!(listed.name().dialled_for(None), None);
@@ -12581,7 +12598,14 @@ mod tests {
                 (DialNamed::for_node(text.clone(), node), Some(node)),
             ] {
                 let dial = Dial::named(named, Begun::alone(Answer(None, None)));
-                assert_eq!(dial.endpoint_text(0, &texts), "tcp/1.2.3.4:1");
+                let reached = dial.reaches(0, &texts);
+                assert_eq!(reached.text, "tcp/1.2.3.4:1");
+                #[cfg(any(feature = "link-settings", feature = "key-wire-forms"))]
+                assert_eq!(
+                    reached.at,
+                    EndpointAt::Named,
+                    "what a row states is not the endpoint's named apart"
+                );
                 assert_eq!(dial.name().refused_at(2), EndpointAt::Named);
                 assert_eq!(dial.name().dialled_for(Some(found)), made_for);
             }

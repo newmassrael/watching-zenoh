@@ -29,7 +29,6 @@
 
 use alloc::boxed::Box;
 use alloc::ffi::CString;
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::ffi::CStr;
 use core::mem::MaybeUninit;
@@ -42,7 +41,8 @@ use wz_heap::Block;
 use wz_platform::os::{self, JoinHandle};
 #[cfg(feature = "link-dispatch")]
 use wz_session_core::limits::SessionLimits;
-use wz_session_core::link_settings::{LinkPath, LinkStatements};
+use wz_session_core::link_settings::{RowPath, RowStatements};
+use wz_session_core::transport_refusal::EndpointAt;
 
 use super::keep_alive_judge::OnLease;
 use super::own_msg::OwnMsg;
@@ -95,7 +95,7 @@ const KINDS: usize = if cfg!(feature = "link-dispatch") {
 
 /// Whether `path` asks the task of each of the [`KINDS`], in a build whose threads own the faces
 /// a receive task reads or own none.
-fn asks(path: &LinkPath) -> [bool; KINDS] {
+fn asks(path: &RowPath) -> [bool; KINDS] {
     let tasks = path.tasks();
     [
         tasks.receive && cfg!(wz_owners),
@@ -107,7 +107,7 @@ fn asks(path: &LinkPath) -> [bool; KINDS] {
 
 /// The paths of `statements` that ask tasks of their own, of which a session runs the first
 /// [`MOST_PATH_TASKS`], in the order the statements bundle them.
-fn asking(statements: &LinkStatements) -> impl Iterator<Item = &LinkPath> {
+fn asking(statements: &RowStatements) -> impl Iterator<Item = &RowPath> {
     statements
         .paths()
         .filter(|path| path.tasks().any())
@@ -126,7 +126,7 @@ pub(super) struct PathTasks {
     dispatches: usize,
     /// The endpoints each path that asks a task bundles, as the config writes them, in the order
     /// the statements bundle the paths: what a link's path is found by.
-    members: Vec<Vec<String>>,
+    members: Vec<Vec<EndpointAt>>,
     /// The path the link in each row stands at, its place in [`Self::members`], [`NO_PATH`] for
     /// none: written as a link is placed in the row, read as the row's face is given and as a
     /// lease task chooses its links.
@@ -273,7 +273,7 @@ impl PathTasks {
     // in place.
     #[inline(always)]
     pub(super) fn of(
-        statements: &LinkStatements,
+        statements: &RowStatements,
         #[cfg(feature = "link-dispatch")] limits: &SessionLimits,
     ) -> Option<Self> {
         if asking(statements).next().is_none() {
@@ -296,7 +296,7 @@ impl PathTasks {
     /// [`Self::of`] of statements a path of which asks a task.
     #[inline(never)]
     fn made(
-        statements: &LinkStatements,
+        statements: &RowStatements,
         #[cfg(feature = "link-dispatch")] limits: &SessionLimits,
     ) -> Option<Self> {
         let mut counts = [0; KINDS];
@@ -343,7 +343,7 @@ impl PathTasks {
             #[cfg(feature = "link-dispatch")]
             dispatches,
             members: asking(statements)
-                .map(|path| path.members().map(String::from).collect())
+                .map(|path| path.members().to_vec())
                 .collect(),
             of_row: core::array::from_fn(|_| AtomicU8::new(NO_PATH)),
         };
@@ -359,18 +359,19 @@ impl PathTasks {
         Some(this)
     }
 
-    /// The path that bundles `endpoint`, as the config writes it, where it asks a task.
-    fn path_of(&self, endpoint: &str) -> Option<u8> {
+    /// The path that bundles the endpoint the config lists at `endpoint`, where it asks a task.
+    fn path_of(&self, endpoint: EndpointAt) -> Option<u8> {
         let path = self
             .members
             .iter()
-            .position(|members| members.iter().any(|member| member == endpoint))?;
+            .position(|members| members.contains(&endpoint))?;
         u8::try_from(path).ok()
     }
 
-    /// The link placed in row `at` stands at `endpoint`, none known with `None`: its face goes
-    /// to the tasks of the path that bundles it, where one asks them.
-    pub(super) fn place(&self, at: usize, endpoint: Option<&str>) {
+    /// The link placed in row `at` stands at the endpoint the config lists at `endpoint`, none
+    /// known with `None`: its face goes to the tasks of the path that bundles it, where one asks
+    /// them.
+    pub(super) fn place(&self, at: usize, endpoint: Option<EndpointAt>) {
         let path = endpoint
             .and_then(|endpoint| self.path_of(endpoint))
             .unwrap_or(NO_PATH);
@@ -947,13 +948,13 @@ mod tests {
     use core::alloc::Layout;
     use core::num::NonZeroUsize;
     use std::format;
-    use wz_session_core::link_settings::{LinkSettings, PathTasks as Asked};
+    use wz_session_core::link_settings::{LinkSettings, LinkStatements, PathTasks as Asked};
 
     /// The bytes of the first path's lane, the next one's one more.
     const LANE: usize = 4_099;
 
-    /// Two paths, each asking every task.
-    fn two_paths() -> LinkStatements {
+    /// Two paths of one endpoint each, the two the config dials, each asking every task.
+    fn two_paths() -> RowStatements {
         let mut statements = LinkStatements::new();
         for n in 0..2 {
             let tasks = Asked {
@@ -972,7 +973,13 @@ mod tests {
                 )
                 .expect("a path of one endpoint");
         }
+        let rows = [
+            (EndpointAt::Dial(0), "tcp/127.0.0.1:7000"),
+            (EndpointAt::Dial(1), "tcp/127.0.0.1:7001"),
+        ];
         statements
+            .bind(rows.into_iter())
+            .expect("the heap has room")
     }
 
     /// The tasks lie by their kind and then by their path, each named after its path, and a lane
@@ -1001,7 +1008,7 @@ mod tests {
                 ("p1/dispatch", 1, true),
             ]
         );
-        assert_eq!(made.path_of("tcp/127.0.0.1:7001"), Some(1));
+        assert_eq!(made.path_of(EndpointAt::Dial(1)), Some(1));
     }
 
     /// Paths that ask no task are given none, and a link at one's endpoint stands at no path of a
@@ -1014,10 +1021,13 @@ mod tests {
         statements
             .state_path("p", &[member], LinkSettings::default(), Asked::NONE)
             .expect("a path of one endpoint");
+        let statements = statements
+            .bind([(EndpointAt::Dial(0), member)].into_iter())
+            .expect("the heap has room");
         let made = PathTasks::of(&statements, &SessionLimits::defaults()).expect("room");
         assert!(made.tasks.is_empty());
         assert_eq!((made.reads, made.leases_end(), made.dispatches), (0, 0, 0));
-        assert_eq!(made.path_of(member), None);
+        assert_eq!(made.path_of(EndpointAt::Dial(0)), None);
     }
 
     /// The heap refusing the tasks' block, or the block or the area of either lane, refuses the

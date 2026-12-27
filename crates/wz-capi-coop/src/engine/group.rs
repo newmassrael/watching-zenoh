@@ -268,7 +268,7 @@ impl<
     /// the session's.
     fn init_in(
         slot: &mut core::mem::MaybeUninit<Self>,
-        join: &GroupJoin<&str>,
+        join: (usize, &GroupJoin<&str>),
         joins: JoinsToRead<'_>,
         chains: &super::ChainSource,
         member_keys: MemberKeys,
@@ -517,7 +517,7 @@ pub(super) type ReadJoin = GroupJoin<Result<GroupPlan, super::Refusal>>;
 pub(super) struct JoinsToRead<'a> {
     joins: &'a [GroupJoin<&'a str>],
     #[cfg(feature = "link-settings")]
-    statements: &'a wz_session_core::link_settings::LinkStatements,
+    statements: &'a wz_session_core::link_settings::RowStatements,
 }
 
 impl<'a> JoinsToRead<'a> {
@@ -525,7 +525,7 @@ impl<'a> JoinsToRead<'a> {
     pub(super) fn of(
         joins: &'a [GroupJoin<&'a str>],
         #[cfg(feature = "link-settings")]
-        statements: &'a wz_session_core::link_settings::LinkStatements,
+        statements: &'a wz_session_core::link_settings::RowStatements,
     ) -> Self {
         Self {
             joins,
@@ -534,8 +534,11 @@ impl<'a> JoinsToRead<'a> {
         }
     }
 
-    /// `join` with its endpoint read, once, beside the statement made for it.
-    fn read(self, join: &GroupJoin<&str>) -> ReadJoin {
+    /// `join`, the config's in its row `row`, with its endpoint read, once, beside the statement
+    /// made for that row.
+    fn read(self, (row, join): (usize, &GroupJoin<&str>)) -> ReadJoin {
+        #[cfg(not(feature = "link-settings"))]
+        let _ = row;
         join.with_endpoint(|endpoint| {
             GroupPlan::read(
                 endpoint,
@@ -543,7 +546,7 @@ impl<'a> JoinsToRead<'a> {
                     loopback: join.loopback,
                 },
                 #[cfg(feature = "link-settings")]
-                self.statements.of(Some(endpoint)),
+                self.statements.of(Some(super::EndpointAt::Group(row))),
             )
         })
     }
@@ -555,7 +558,7 @@ impl<'a> JoinsToRead<'a> {
     ///
     /// `place` is valid for a write of one join, which nothing reads before it.
     #[inline(never)]
-    unsafe fn read_into(self, join: &GroupJoin<&str>, place: *mut ReadJoin) {
+    unsafe fn read_into(self, join: (usize, &GroupJoin<&str>), place: *mut ReadJoin) {
         // SAFETY: the caller's contract.
         unsafe { place.write(self.read(join)) }
     }
@@ -741,7 +744,12 @@ impl<
         chains: &super::ChainSource,
         member_keys: MemberKeys,
     ) -> Self {
-        for join in joins.joins.iter().take(crate::arena::GROUP_FACES) {
+        for join in joins
+            .joins
+            .iter()
+            .take(crate::arena::GROUP_FACES)
+            .enumerate()
+        {
             let keys = member_keys.clone();
             let made = |row: &mut core::mem::MaybeUninit<GroupSlot<K, C, G, Abi>>| {
                 GroupSlot::init_in(row, join, joins, chains, keys);
@@ -6922,8 +6930,8 @@ mod place_tests {
     /// `joins` to be read as an open that states no link apart reads them.
     fn to_read<'a>(joins: &'a [GroupJoin<&'a str>]) -> JoinsToRead<'a> {
         #[cfg(feature = "link-settings")]
-        static NONE_STATED: wz_session_core::link_settings::LinkStatements =
-            wz_session_core::link_settings::LinkStatements::new();
+        static NONE_STATED: wz_session_core::link_settings::RowStatements =
+            wz_session_core::link_settings::RowStatements::new();
         JoinsToRead::of(
             joins,
             #[cfg(feature = "link-settings")]
@@ -6934,7 +6942,7 @@ mod place_tests {
     /// `joins` read one by one as an open that states no link apart reads them.
     fn joins_read<'a>(joins: &'a [GroupJoin<&'a str>]) -> impl Iterator<Item = ReadJoin> + 'a {
         let read = to_read(joins);
-        joins.iter().map(move |join| read.read(join))
+        joins.iter().enumerate().map(move |join| read.read(join))
     }
 
     /// The open reads each group's endpoint once, in the order the groups are handed, and keeps

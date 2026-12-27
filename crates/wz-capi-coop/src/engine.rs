@@ -2181,20 +2181,24 @@ pub(crate) fn group_policy_notice(
     )
 }
 
-/// The layer an endpoint's statement is judged against at the open: the group the config joins
-/// by `endpoint`, or else the session's links, which a node's statement is judged against too
+/// The layer an endpoint's statement is judged against at the open: the group in the row `at` names,
+/// or else the session's links, which a node's statement is judged against too
 /// (`None`). A member table that does not grow holds its rows and no more, so they are the cap of a
 /// group that states none or a larger one.
 #[cfg(feature = "link-settings")]
 fn outer_layer_of(
     config: &CoopConfig,
     groups: &[GroupJoin<&str>],
-    endpoint: Option<&str>,
+    at: Option<EndpointAt>,
 ) -> wz_session_core::link_settings::OuterLayer {
     use wz_session_core::link_settings::OuterLayer;
     use wz_session_core::table_growth::TableGrowth;
     let rows = (!<crate::PeerGrowth as TableGrowth>::GROWS).then_some(caps::MAX_GROUP_MEMBERS);
-    match endpoint.and_then(|endpoint| groups.iter().find(|group| group.endpoint == endpoint)) {
+    let group = match at {
+        Some(EndpointAt::Group(row)) => groups.get(row),
+        _ => None,
+    };
+    match group {
         Some(group) => OuterLayer {
             sn_resolution: group.profile.seq_num_res,
             batch_size: group.profile.batch_size,
@@ -2232,7 +2236,7 @@ pub enum PathTaskRefused {
 /// Whether a session whose policy is `policy` runs every task the paths of `statements` ask.
 #[cfg(feature = "link-settings")]
 fn admit_path_tasks(
-    statements: &wz_session_core::link_settings::LinkStatements,
+    statements: &wz_session_core::link_settings::RowStatements,
     policy: &SessionPolicy,
 ) -> Result<(), PathTaskRefused> {
     #[cfg(not(feature = "link-dispatch"))]
@@ -2280,20 +2284,29 @@ fn admit_path_tasks(
 mod path_task_admission {
     use super::{admit_path_tasks, PathTaskRefused, SessionPolicy};
     use alloc::format;
+    use alloc::string::String;
+    use alloc::vec::Vec;
     use core::num::NonZeroUsize;
-    use wz_session_core::link_settings::{LinkSettings, LinkStatements, PathTasks};
+    use wz_session_core::link_settings::{LinkSettings, LinkStatements, PathTasks, RowStatements};
+    use wz_session_core::transport_refusal::EndpointAt;
 
-    /// `count` paths of one endpoint each, every one asking `tasks`.
-    fn paths(count: usize, tasks: PathTasks) -> LinkStatements {
+    /// `count` paths of one dialled endpoint each, every one asking `tasks`.
+    fn paths(count: usize, tasks: PathTasks) -> RowStatements {
+        let members: Vec<String> = (0..count)
+            .map(|n| format!("tcp/127.0.0.1:{}", 7_000 + n))
+            .collect();
         let mut statements = LinkStatements::new();
-        for n in 0..count {
+        for (n, member) in members.iter().enumerate() {
             let name = format!("p{n}");
-            let member = format!("tcp/127.0.0.1:{}", 7_000 + n);
             statements
                 .state_path(&name, &[member.as_str()], LinkSettings::default(), tasks)
                 .expect("a path of one endpoint");
         }
-        statements
+        let rows = members
+            .iter()
+            .enumerate()
+            .map(|(row, member)| (EndpointAt::Dial(row), member.as_str()));
+        statements.bind(rows).expect("the heap has room")
     }
 
     /// The tasks of a path read apart by a task of its own.
@@ -2558,8 +2571,7 @@ pub(crate) fn admit_config(
     groups: &[GroupJoin<&str>],
     #[cfg(feature = "link-settings")] policy: &SessionPolicy,
     #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))] key_ids: &OpenKeyIds,
-    #[cfg(feature = "link-settings")]
-    link_settings: &wz_session_core::link_settings::LinkStatements,
+    #[cfg(feature = "link-settings")] link_settings: &wz_session_core::link_settings::RowStatements,
 ) -> Result<(), OpenError> {
     admit_sn_widths(config, groups)?;
     #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
@@ -2570,7 +2582,7 @@ pub(crate) fn admit_config(
     }
     #[cfg(feature = "link-settings")]
     link_settings
-        .admit_under(|endpoint| outer_layer_of(config, groups, endpoint))
+        .admit_under(|at| outer_layer_of(config, groups, at))
         .map_err(|(_, refused)| OpenError::LinkSettings(refused))?;
     #[cfg(feature = "link-settings")]
     admit_path_tasks(link_settings, policy).map_err(OpenError::PathTasks)?;
@@ -2872,14 +2884,17 @@ impl OpenKeyIds {
 
     /// The forms of the session's links under `policy`'s key-wire form: `shared`, for the
     /// session or an endpoint, needs a dictionary, and an endpoint is stated once. The dictionary
-    /// is then held to the session's `MAX_SHARED_KEY_IDS` in `limits`.
+    /// is then held to the session's `MAX_SHARED_KEY_IDS` in `limits`. Each form is bound to where
+    /// the config lists its endpoint in `endpoints`.
     #[cfg(feature = "key-wire-forms")]
     fn admit(
         &self,
         policy: &SessionPolicy,
         limits: &SessionLimits,
+        endpoints: &OpenEndpoints<'_>,
     ) -> Result<LinkKeyForms, OpenError> {
-        let forms = self.at_open.forms_under(policy).map_err(|refused| {
+        let forms = self.at_open.forms_under(policy, endpoints.rows());
+        let forms = forms.map_err(|refused| {
             OpenError::KeyWireForm(match refused {
                 KeyIdsRefused::DuplicateLink { .. } => KeyWireFormRefused::LinkStatedTwice,
                 KeyIdsRefused::OnUseNotCarried => KeyWireFormRefused::NotInBuild,
@@ -12967,11 +12982,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let transport = &self.engine.transport;
         let endpoints = &transport.endpoints;
         let connect = &mut self.engine.config.persistence.connect;
-        let first = connect.first_open((0..endpoints.dials()).map(|row| {
-            transport
-                .link_settings_for(endpoints.dial_text(row), None)
-                .first_open_ms()
-        }));
+        let first = connect.first_open(
+            (0..endpoints.dials()).map(|row| transport.dial_settings(row).first_open_ms()),
+        );
         *connect = first.retry;
         if let Some(place) = self.faces.get_mut(0) {
             place.life.open_for(first.retry);
@@ -16712,6 +16725,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map_err(OpenError::RuntimeVariable)?;
         #[cfg(feature = "fragment-pacing")]
         admit_fragment_pacing::<L>(policy, limits)?;
+        // What the config states of its links, each bound to where the config lists its endpoint:
+        // nothing reads a statement by its endpoint's text from here on, as a row's text may leave a
+        // part of the endpoint out.
+        #[cfg(feature = "link-settings")]
+        let mut statements = match link_settings {
+            Some(stated) => stated
+                .bind(endpoints.rows())
+                .map_err(|_| OpenError::HeapRefused)?,
+            None => wz_session_core::link_settings::RowStatements::new(),
+        };
         // Every refusal of the config that costs nothing, asked before anything is taken.
         admit_config(
             config,
@@ -16721,17 +16744,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
             &key_ids,
             #[cfg(feature = "link-settings")]
-            link_settings,
+            &statements,
         )?;
         #[cfg(feature = "key-wire-forms")]
-        let key_forms = key_ids.admit(policy, limits)?;
+        let key_forms = key_ids.admit(policy, limits, endpoints)?;
         #[cfg(not(feature = "key-wire-forms"))]
         key_ids.admit(policy)?;
         // Made after every refusal that costs nothing, where the open may still refuse the heap's
         // answer.
         #[cfg(feature = "link-tasks")]
         let paths = path_tasks::PathTasks::of(
-            link_settings,
+            &statements,
             #[cfg(feature = "link-dispatch")]
             limits,
         )
@@ -16883,7 +16906,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "group")]
                 member_keys,
                 #[cfg(all(feature = "group", feature = "link-settings"))]
-                statements: link_settings,
+                statements: &statements,
             },
         );
         // The session's watch of its time base's word, made of the hold the timed links hand
@@ -16960,7 +16983,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "key-wire-forms")]
             addr_of_mut!((*transport).key_forms).write(key_forms);
             #[cfg(feature = "link-settings")]
-            addr_of_mut!((*transport).link_settings).write(core::mem::take(link_settings));
+            addr_of_mut!((*transport).link_settings).write(core::mem::take(&mut statements));
             #[cfg(any(
                 feature = "transport-qos",
                 feature = "transport-lowlatency",

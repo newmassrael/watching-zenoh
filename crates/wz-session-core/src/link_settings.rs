@@ -11,7 +11,7 @@
 //! A link reads four layers, each member from the innermost layer that states it: the session's
 //! own, its path's (a named bundle of endpoints, [`LinkPath`]), its endpoint's (one the
 //! configuration dials, listens on or joins) and its node's, once the link names the node it
-//! reached ([`LinkStatements::of_node`]). One rule resolves them ([`LinkSettings::within`]), so a
+//! reached ([`RowStatements::of_node`]). One rule resolves them ([`LinkSettings::within`]), so a
 //! member an inner layer leaves unstated is never read as the session's while an outer one states
 //! it.
 //!
@@ -23,7 +23,7 @@
 //! * A width is one the build's `sn-resolution` domain holds ([`crate::sn::sn_resolution_admitted`]),
 //!   and an origin lies on the ring of the width the same statement states.
 //! * An origin of a statement that leaves the width to the session lies on the session's ring,
-//!   judged at the open, once the session's width is known ([`LinkStatements::admit_under`]).
+//!   judged at the open, once the session's width is known ([`RowStatements::admit_under`]).
 //! * A value that sizes memory or the wire (a batch, a group's member capacity) is at most the
 //!   layer outside it ([`OuterLayer`]), whose buffers and tables the open sized; a value of time
 //!   (a lease, a keep-alive count, a beacon interval) is any but zero, as the session's own is.
@@ -36,8 +36,9 @@
 //!   negotiated, as zenoh projects its derived one (`SessionLinkActions::state_initial_sn`): a
 //!   peer may narrow the ring the statement was judged against.
 //!
-//! The statements are data an open is handed and holds on the heap; a link made after the open
-//! reads them where they lie and takes no memory.
+//! The statements are data an open is handed by the text of each endpoint and binds once to where
+//! its config lists it ([`LinkStatements::bind`]), on the heap; a link made after the open reads
+//! them where they lie, by its endpoint's row, and takes no memory.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -46,6 +47,7 @@ use core::num::NonZeroUsize;
 use crate::credential_identity::{zid_from_wire, CREDENTIAL_ZID_BYTES};
 use crate::policy::{CrossingLinks, SnResolution, SubscriberOverload};
 use crate::policy_binding::PolicyValue;
+use crate::transport_refusal::EndpointAt;
 
 /// The stack a link rides.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1042,23 +1044,6 @@ impl LinkPath {
     pub fn tasks(&self) -> PathTasks {
         self.tasks
     }
-
-    /// A copy, taken fallibly.
-    fn try_clone(&self) -> Result<Self, PathRefused> {
-        let mut members = Vec::new();
-        members
-            .try_reserve_exact(self.members.len())
-            .map_err(|_| PathRefused::NoRoom)?;
-        for member in &self.members {
-            members.push(owned(member).ok_or(PathRefused::NoRoom)?);
-        }
-        Ok(Self {
-            name: owned(&self.name).ok_or(PathRefused::NoRoom)?,
-            members,
-            settings: self.settings,
-            tasks: self.tasks,
-        })
-    }
 }
 
 /// Why a path was refused.
@@ -1098,9 +1083,9 @@ pub enum PathRefused {
 /// What a refusal of the statements at the open names: the endpoint, or the node, whose statement
 /// it judged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StatedFor<'s> {
+pub enum StatedFor {
     /// An endpoint's statement, read inside its path's.
-    Endpoint(&'s str),
+    Endpoint(EndpointAt),
     /// A node's statement, in the sixteen-byte form of its zid.
     Node([u8; CREDENTIAL_ZID_BYTES]),
 }
@@ -1255,41 +1240,60 @@ impl LinkStatements {
         Ok(())
     }
 
-    /// A copy of the statements, taken fallibly as [`Self::state`] takes one: what an open holds
-    /// once the configuration it was opened from is let go of.
-    pub fn try_clone(&self) -> Result<Self, LinkSettingsRefused> {
-        let mut copy = Self::new();
-        copy.links
-            .try_reserve_exact(self.links.len())
-            .map_err(|_| LinkSettingsRefused::NoRoom)?;
-        // Each was judged and named once when it was stated, so it is copied as it stands.
-        for (locator, settings) in self.iter() {
-            let named = owned(locator).ok_or(LinkSettingsRefused::NoRoom)?;
-            copy.links.push((named, *settings));
+    /// The statements as an open holds them: each endpoint of `rows`, where the config lists it and
+    /// its text as the config writes it, read once here, its own statement inside the one of the path
+    /// that bundles it, and kept by where it is listed. A link reads what is stated for its endpoint
+    /// by that alone, whatever part of the text the session keeps. An endpoint the config lists and
+    /// the open passed over is no row, so no link reads its statement; two rows of one text read the
+    /// same one. Taken fallibly as [`Self::state`] takes one.
+    pub fn bind<'e>(
+        &self,
+        rows: impl Iterator<Item = (EndpointAt, &'e str)>,
+    ) -> Result<RowStatements, LinkSettingsRefused> {
+        const NO_ROOM: LinkSettingsRefused = LinkSettingsRefused::NoRoom;
+        let mut bound = RowStatements::new();
+        if self.is_empty() {
+            return Ok(bound);
         }
-        copy.nodes
+        bound
+            .nodes
             .try_reserve_exact(self.nodes.len())
-            .map_err(|_| LinkSettingsRefused::NoRoom)?;
-        copy.nodes.extend_from_slice(&self.nodes);
-        copy.paths
+            .map_err(|_| NO_ROOM)?;
+        bound.nodes.extend_from_slice(&self.nodes);
+        bound
+            .paths
             .try_reserve_exact(self.paths.len())
-            .map_err(|_| LinkSettingsRefused::NoRoom)?;
+            .map_err(|_| NO_ROOM)?;
         for path in &self.paths {
-            copy.paths
-                .push(path.try_clone().map_err(|_| LinkSettingsRefused::NoRoom)?);
+            bound.paths.push(RowPath {
+                name: owned(&path.name).ok_or(NO_ROOM)?,
+                members: Vec::new(),
+                tasks: path.tasks,
+            });
         }
-        Ok(copy)
+        for (at, text) in rows {
+            let own = self.links.iter().find(|(stated, _)| stated == text);
+            let path = self.paths.iter().position(|path| path.holds(text));
+            if own.is_none() && path.is_none() {
+                continue;
+            }
+            let mut read = own.map(|(_, settings)| *settings).unwrap_or_default();
+            if let Some(path) = path.and_then(|path| self.paths.get(path)) {
+                read.read_within(&path.settings);
+            }
+            bound.links.try_reserve(1).map_err(|_| NO_ROOM)?;
+            bound.links.push((at, read));
+            if let Some(path) = path.and_then(|path| bound.paths.get_mut(path)) {
+                path.members.try_reserve(1).map_err(|_| NO_ROOM)?;
+                path.members.push(at);
+            }
+        }
+        Ok(bound)
     }
 
-    /// The statement the link to `locator` opens with: its endpoint's, read inside the path's that
-    /// bundles the endpoint, and one that states nothing where neither does.
-    pub fn of(&self, locator: Option<&str>) -> LinkSettings {
-        self.of_node(locator, &[])
-    }
-
-    /// The stack the link to `locator` rides, as [`Self::of`] says it: its endpoint's, or the path's
-    /// where the endpoint leaves it to the path. Read alone, as an open asks it of every link before
-    /// it reads anything else a statement holds.
+    /// The stack the link to `locator`, as the config writes it, rides: its endpoint's, or the path's
+    /// where the endpoint leaves it to the path. Asked of the config itself, before an open has a row
+    /// for any endpoint of it; a session's links read it of their rows ([`RowStatements::carrier_of`]).
     #[inline(always)]
     pub fn carrier_of(&self, locator: &str) -> LinkCarrier {
         if self.is_empty() {
@@ -1322,53 +1326,13 @@ impl LinkStatements {
         }
     }
 
-    /// The statement a link to `locator` reads once it names its node `node` (its zid on the
-    /// wire, or no byte before it names one): the node's, read inside the endpoint's
-    /// ([`Self::of`]), its width and its batch no wider than the endpoint's; one that states
-    /// nothing where no layer does.
-    // Out of line: every reader of a link's statement reads its layers through this one body.
-    #[inline(never)]
-    pub fn of_node(&self, locator: Option<&str>, node: &[u8]) -> LinkSettings {
-        let mut read = LinkSettings::default();
-        if let Some(locator) = locator {
-            if let Some((_, endpoint)) = self.links.iter().find(|(stated, _)| stated == locator) {
-                read = *endpoint;
-            }
-            if let Some(path) = self.path_of(locator) {
-                read.read_within(&path.settings);
-            }
-        }
-        match self.node(node) {
-            Some(own) => own.narrowed_within(&read),
-            None => read,
-        }
-    }
-
     /// The statement made for the node whose zid on the wire is `node`, alone.
     pub fn node(&self, node: &[u8]) -> Option<LinkSettings> {
         stated_for_node(&self.nodes, node)
     }
 
-    /// The statements made for nodes, copied for a link taken on a listener ([`NodeAnswers`]):
-    /// empty when none is made, and [`LinkSettingsRefused::NoRoom`] when the heap has no room for
-    /// the copy.
-    pub fn node_answers(&self) -> Result<NodeAnswers, LinkSettingsRefused> {
-        let mut nodes = Vec::new();
-        nodes
-            .try_reserve_exact(self.nodes.len())
-            .map_err(|_| LinkSettingsRefused::NoRoom)?;
-        nodes.extend_from_slice(&self.nodes);
-        Ok(NodeAnswers { nodes })
-    }
-
-    /// Whether a statement is made for any node: what a link taken on a listener reads its node's
-    /// statement for once its handshake names it.
-    pub fn states_nodes(&self) -> bool {
-        !self.nodes.is_empty()
-    }
-
     /// The path that bundles `locator`, when one does.
-    pub fn path_of(&self, locator: &str) -> Option<&LinkPath> {
+    fn path_of(&self, locator: &str) -> Option<&LinkPath> {
         self.paths.iter().find(|path| path.holds(locator))
     }
 
@@ -1410,19 +1374,136 @@ impl LinkStatements {
         stated.chain(bundled)
     }
 
-    /// Whether a session may open its links under these statements: each endpoint's, read inside
-    /// its path's ([`Self::of`]), judged against the layer `outer_of` gives the endpoint, and
-    /// each node's against the layer `outer_of` gives `None`, the session's links' own
-    /// ([`LinkSettings::admit_under`]). The refusal names the endpoint or the node whose statement
-    /// it judged.
+    /// The first endpoint stated or bundled that `names` does not hold: a statement no link of the
+    /// session would read.
+    pub fn first_unnamed(&self, names: impl Fn(&str) -> bool) -> Option<&str> {
+        self.endpoints().find(|locator| !names(locator))
+    }
+}
+
+/// A path of an open's statements ([`RowStatements`]): its name, the endpoints it bundles by where
+/// the config lists them, and its tasks. What it states is read into each endpoint's own already.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowPath {
+    name: String,
+    members: Vec<EndpointAt>,
+    tasks: PathTasks,
+}
+
+impl RowPath {
+    /// The path's name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The endpoints the path bundles, in the order the config lists them.
+    pub fn members(&self) -> &[EndpointAt] {
+        &self.members
+    }
+
+    /// The tasks the path runs.
+    pub fn tasks(&self) -> PathTasks {
+        self.tasks
+    }
+}
+
+/// The statements of a session's links as its open holds them ([`LinkStatements::bind`]): each
+/// endpoint's by where the config lists it, read inside its path's, each node's by its zid, and the
+/// paths. A link made on an endpoint named apart from the config reads its node's alone.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RowStatements {
+    links: Vec<(EndpointAt, LinkSettings)>,
+    nodes: Vec<([u8; CREDENTIAL_ZID_BYTES], LinkSettings)>,
+    paths: Vec<RowPath>,
+}
+
+impl RowStatements {
+    /// No link stated apart.
+    pub const fn new() -> Self {
+        Self {
+            links: Vec::new(),
+            nodes: Vec::new(),
+            paths: Vec::new(),
+        }
+    }
+
+    /// The statement read for the endpoint `at`, where one is made.
+    fn stated(&self, at: EndpointAt) -> Option<&LinkSettings> {
+        self.links
+            .iter()
+            .find(|(stated, _)| *stated == at)
+            .map(|(_, settings)| settings)
+    }
+
+    /// The statement the link to the endpoint `at` opens with, and one that states nothing where
+    /// none is made.
+    pub fn of(&self, at: Option<EndpointAt>) -> LinkSettings {
+        self.of_node(at, &[])
+    }
+
+    /// The stack the link to the endpoint `at` rides, as [`Self::of`] says it.
+    pub fn carrier_of(&self, at: EndpointAt) -> LinkCarrier {
+        self.stated(at)
+            .map_or(LinkCarrier::Config, LinkSettings::carrier)
+    }
+
+    /// The statement a link to the endpoint `at` reads once it names its node `node` (its zid on
+    /// the wire, or no byte before it names one): the node's, read inside the endpoint's
+    /// ([`Self::of`]), its width and its batch no wider than the endpoint's; one that states
+    /// nothing where no layer does.
+    // Out of line: every reader of a link's statement reads its layers through this one body.
+    #[inline(never)]
+    pub fn of_node(&self, at: Option<EndpointAt>, node: &[u8]) -> LinkSettings {
+        let read = at
+            .and_then(|at| self.stated(at))
+            .copied()
+            .unwrap_or_default();
+        match stated_for_node(&self.nodes, node) {
+            Some(own) => own.narrowed_within(&read),
+            None => read,
+        }
+    }
+
+    /// The statements made for nodes, copied for a link taken on a listener ([`NodeAnswers`]):
+    /// empty when none is made, and [`LinkSettingsRefused::NoRoom`] when the heap has no room for
+    /// the copy.
+    pub fn node_answers(&self) -> Result<NodeAnswers, LinkSettingsRefused> {
+        let mut nodes = Vec::new();
+        nodes
+            .try_reserve_exact(self.nodes.len())
+            .map_err(|_| LinkSettingsRefused::NoRoom)?;
+        nodes.extend_from_slice(&self.nodes);
+        Ok(NodeAnswers { nodes })
+    }
+
+    /// Whether a statement is made for any node: what a link taken on a listener reads its node's
+    /// statement for once its handshake names it.
+    pub fn states_nodes(&self) -> bool {
+        !self.nodes.is_empty()
+    }
+
+    /// Each path, in the order they were first stated.
+    pub fn paths(&self) -> impl Iterator<Item = &RowPath> {
+        self.paths.iter()
+    }
+
+    /// Whether no link, node or path is stated apart.
+    pub fn is_empty(&self) -> bool {
+        self.links.is_empty() && self.nodes.is_empty() && self.paths.is_empty()
+    }
+
+    /// Whether a session may open its links under these statements: each endpoint's judged against
+    /// the layer `outer_of` gives the endpoint, and each node's against the layer `outer_of` gives
+    /// `None`, the session's links' own ([`LinkSettings::admit_under`]). The refusal names the
+    /// endpoint or the node whose statement it judged.
     pub fn admit_under(
         &self,
-        outer_of: impl Fn(Option<&str>) -> OuterLayer,
-    ) -> Result<(), (StatedFor<'_>, LinkSettingsRefused)> {
-        self.endpoints().try_for_each(|locator| {
-            self.of(Some(locator))
-                .admit_under(outer_of(Some(locator)))
-                .map_err(|refused| (StatedFor::Endpoint(locator), refused))
+        outer_of: impl Fn(Option<EndpointAt>) -> OuterLayer,
+    ) -> Result<(), (StatedFor, LinkSettingsRefused)> {
+        self.links.iter().try_for_each(|(at, settings)| {
+            settings
+                .admit_under(outer_of(Some(*at)))
+                .map_err(|refused| (StatedFor::Endpoint(*at), refused))
         })?;
         let session = outer_of(None);
         self.nodes.iter().try_for_each(|(node, settings)| {
@@ -1430,12 +1511,6 @@ impl LinkStatements {
                 .admit_under(session)
                 .map_err(|refused| (StatedFor::Node(*node), refused))
         })
-    }
-
-    /// The first endpoint stated or bundled that `names` does not hold: a statement no link of the
-    /// session would read.
-    pub fn first_unnamed(&self, names: impl Fn(&str) -> bool) -> Option<&str> {
-        self.endpoints().find(|locator| !names(locator))
     }
 }
 
@@ -1445,6 +1520,19 @@ mod tests {
 
     const DIAL: &str = "tcp/192.0.2.7:7447";
     const LISTEN: &str = "udp/0.0.0.0:7448";
+
+    /// Where the config of [`bound`] lists each of the tests' endpoints.
+    const AT_DIAL: EndpointAt = EndpointAt::Dial(0);
+    const AT_LISTEN: EndpointAt = EndpointAt::Listen(0);
+    const AT_OTHER: EndpointAt = EndpointAt::Dial(1);
+
+    /// `statements` as the open of a config that dials [`DIAL`] and then [`OTHER`] and listens on
+    /// [`LISTEN`] holds them.
+    fn bound(statements: &LinkStatements) -> RowStatements {
+        statements
+            .bind([(AT_DIAL, DIAL), (AT_OTHER, OTHER), (AT_LISTEN, LISTEN)].into_iter())
+            .expect("the heap has room")
+    }
 
     const BATCH: u16 = 2048;
 
@@ -1778,22 +1866,24 @@ mod tests {
         assert_eq!(statements.state(DIAL, first), Ok(()));
         let refused = width_of(SnResolution::Bits8).with_initial_sn(Some(0x80));
         assert!(statements.state(DIAL, refused).is_err());
-        assert_eq!(statements.of(Some(DIAL)), first, "the refused left none");
+        assert_eq!(
+            bound(&statements).of(Some(AT_DIAL)),
+            first,
+            "the refused left none"
+        );
         let second = width_of(SnResolution::Bits8);
         assert_eq!(statements.state(DIAL, second), Ok(()));
         assert_eq!(
-            statements.of(Some(DIAL)),
+            bound(&statements).of(Some(AT_DIAL)),
             second,
             "neither the origin nor the carrier of the first survives"
         );
         assert_eq!(statements.iter().count(), 1);
         assert_eq!(
-            statements.try_clone(),
-            Ok(statements.clone()),
-            "a copy holds the same"
+            bound(&statements).of(Some(AT_LISTEN)),
+            LinkSettings::default()
         );
-        assert_eq!(statements.of(Some(LISTEN)), LinkSettings::default());
-        assert_eq!(statements.of(None), LinkSettings::default());
+        assert_eq!(bound(&statements).of(None), LinkSettings::default());
     }
 
     /// The open's two checks: the origin of each statement on its link's ring, and an endpoint no
@@ -1806,13 +1896,13 @@ mod tests {
         assert_eq!(statements.state(DIAL, LinkSettings::default()), Ok(()));
         assert_eq!(statements.state(LISTEN, origin), Ok(()));
         assert_eq!(
-            statements.admit_under(|_| link_under(SnResolution::Bits16)),
+            bound(&statements).admit_under(|_| link_under(SnResolution::Bits16)),
             Ok(())
         );
         assert_eq!(
-            statements.admit_under(|_| link_under(SnResolution::Bits8)),
+            bound(&statements).admit_under(|_| link_under(SnResolution::Bits8)),
             Err((
-                StatedFor::Endpoint(LISTEN),
+                StatedFor::Endpoint(AT_LISTEN),
                 LinkSettingsRefused::OriginPastRing {
                     origin: 0x200,
                     ring: 0x7F
@@ -1982,18 +2072,18 @@ mod tests {
         let mut statements = LinkStatements::new();
         let join = LinkSettings::default().with_join_interval_ms(Some(500));
         assert_eq!(statements.state(LISTEN, join), Ok(()));
-        let outer_of = |locator: Option<&str>| {
-            if locator == Some(LISTEN) {
+        let outer_of = |at: Option<EndpointAt>| {
+            if at == Some(AT_LISTEN) {
                 group_under(None)
             } else {
                 link_under(SnResolution::Bits32)
             }
         };
-        assert_eq!(statements.admit_under(outer_of), Ok(()));
+        assert_eq!(bound(&statements).admit_under(outer_of), Ok(()));
         assert_eq!(
-            statements.admit_under(|_| link_under(SnResolution::Bits32)),
+            bound(&statements).admit_under(|_| link_under(SnResolution::Bits32)),
             Err((
-                StatedFor::Endpoint(LISTEN),
+                StatedFor::Endpoint(AT_LISTEN),
                 LinkSettingsRefused::NotOfItsKind(LinkMember::JoinInterval)
             ))
         );
@@ -2317,20 +2407,18 @@ mod tests {
             "its own"
         );
         assert_eq!(statements.carrier_of(OTHER), LinkCarrier::Config);
-        for locator in [DIAL, LISTEN, OTHER] {
-            assert_eq!(
-                statements.carrier_of(locator),
-                statements.of(Some(locator)).carrier(),
-                "{locator}"
-            );
+        let held = bound(&statements);
+        for (at, locator) in [(AT_DIAL, DIAL), (AT_LISTEN, LISTEN), (AT_OTHER, OTHER)] {
+            let carrier = statements.carrier_of(locator);
+            assert_eq!(held.of(Some(at)).carrier(), carrier, "{locator}");
+            assert_eq!(held.carrier_of(at), carrier, "{locator}, read alone");
         }
     }
 
     /// A carrier is stated where an endpoint states it or a path does, a statement with none puts no
-    /// link on one, and a copy states what it was copied from. Turned red by a reading that leaves
-    /// out the paths or the endpoints, or by a copy that drops a statement.
+    /// link on one. Turned red by a reading that leaves out the paths or the endpoints.
     #[test]
-    fn a_carrier_is_stated_by_an_endpoint_or_a_path_and_a_copy_states_the_same() {
+    fn a_carrier_is_stated_by_an_endpoint_or_a_path() {
         let rides = |carrier| LinkSettings::default().with_carrier(carrier);
         let mut statements = LinkStatements::new();
         assert!(!statements.states_carrier(LinkCarrier::Program));
@@ -2349,7 +2437,6 @@ mod tests {
         for stated in [statements, by_path] {
             assert!(stated.states_carrier(LinkCarrier::Program));
             assert!(!stated.states_carrier(LinkCarrier::System));
-            assert_eq!(stated.try_clone().as_ref(), Ok(&stated));
         }
     }
 
@@ -2368,15 +2455,16 @@ mod tests {
         assert!(!statements.is_empty());
         assert_eq!(statements.state(LISTEN, lease_of(900)), Ok(()));
         assert_eq!(statements.state(OTHER, lease_of(800)), Ok(()));
-        assert_eq!(statements.of(Some(DIAL)), path);
+        assert_eq!(bound(&statements).of(Some(AT_DIAL)), path);
         assert_eq!(
-            statements.of(Some(LISTEN)),
+            bound(&statements).of(Some(AT_LISTEN)),
             lease_of(900).with_batch_size(Some(1024))
         );
-        assert_eq!(statements.of(Some(OTHER)), lease_of(800));
+        assert_eq!(bound(&statements).of(Some(AT_OTHER)), lease_of(800));
         assert_eq!(
-            statements.of(Some("udp/192.0.2.3:1")),
-            LinkSettings::default()
+            bound(&statements).of(Some(EndpointAt::Named)),
+            LinkSettings::default(),
+            "an endpoint named apart from the config"
         );
         assert_eq!(statements.path_of(DIAL).map(LinkPath::name), Some(PATH));
         assert_eq!(statements.path_of(OTHER), None);
@@ -2390,14 +2478,14 @@ mod tests {
             "a member the config does not name is a statement no link reads"
         );
         // The path's batch is judged for each member it reaches, the refusal naming the member.
-        let narrow = |locator: Option<&str>| OuterLayer {
-            batch_size: if locator == Some(DIAL) { 512 } else { BATCH },
+        let narrow = |at: Option<EndpointAt>| OuterLayer {
+            batch_size: if at == Some(AT_DIAL) { 512 } else { BATCH },
             ..link_under(SnResolution::Bits32)
         };
         assert_eq!(
-            statements.admit_under(narrow),
+            bound(&statements).admit_under(narrow),
             Err((
-                StatedFor::Endpoint(DIAL),
+                StatedFor::Endpoint(AT_DIAL),
                 LinkSettingsRefused::PastOuter {
                     member: LinkMember::Batch,
                     stated: 1024,
@@ -2406,10 +2494,57 @@ mod tests {
             ))
         );
         assert_eq!(
-            statements.admit_under(|_| link_under(SnResolution::Bits32)),
+            bound(&statements).admit_under(|_| link_under(SnResolution::Bits32)),
             Ok(())
         );
-        assert_eq!(statements.try_clone(), Ok(statements.clone()));
+    }
+
+    /// An open holds what is stated by where its config lists each endpoint: two endpoints that
+    /// differ only in their configs read each its own statement, one text the config lists twice, to
+    /// dial and to listen on, reads its one in both rows, an endpoint stated and listed in no row is
+    /// read by no link, and a path bundles the rows of its members in the config's order. Turned red
+    /// by a binding that reads an endpoint without its config, or that stops at the first row of a
+    /// text.
+    #[test]
+    fn a_statement_is_bound_to_every_row_of_its_text_and_to_no_other() {
+        const PLAIN: &str = "tls/192.0.2.7:7447";
+        const KEYED: &str = "tls/192.0.2.7:7447#root_ca_certificate_file=/ca.pem";
+        let mut statements = LinkStatements::new();
+        assert_eq!(statements.state(PLAIN, lease_of(700)), Ok(()));
+        assert_eq!(statements.state(KEYED, lease_of(800)), Ok(()));
+        assert_eq!(statements.state(OTHER, lease_of(900)), Ok(()));
+        let batch = LinkSettings::default().with_batch_size(Some(512));
+        assert_eq!(
+            statements.state_path(PATH, &[OTHER, KEYED], batch, PathTasks::default()),
+            Ok(())
+        );
+        let rows = [
+            (EndpointAt::Dial(0), PLAIN),
+            (EndpointAt::Dial(1), KEYED),
+            (EndpointAt::Dial(2), DIAL),
+            (EndpointAt::Listen(0), KEYED),
+            (EndpointAt::Group(0), LISTEN),
+        ];
+        let held = statements
+            .bind(rows.into_iter())
+            .expect("the heap has room");
+        let bundled = lease_of(800).with_batch_size(Some(512));
+        for (at, read) in [
+            (EndpointAt::Dial(0), lease_of(700)),
+            (EndpointAt::Dial(1), bundled),
+            (EndpointAt::Dial(2), LinkSettings::default()),
+            (EndpointAt::Listen(0), bundled),
+            (EndpointAt::Group(0), LinkSettings::default()),
+        ] {
+            assert_eq!(held.of(Some(at)), read, "{at:?}");
+        }
+        let paths: Vec<_> = held.paths().map(RowPath::members).collect();
+        assert_eq!(paths, [[EndpointAt::Dial(1), EndpointAt::Listen(0)]]);
+        assert_eq!(held.paths().next().map(RowPath::name), Some(PATH));
+        assert_eq!(
+            LinkStatements::new().bind(rows.into_iter()),
+            Ok(RowStatements::new())
+        );
     }
 
     /// A dispatch task's lane takes the bounds and the answer its path states, and a path refuses
@@ -2643,10 +2778,12 @@ mod tests {
             Ok(())
         );
         assert_eq!(
-            statements.of_node(Some(DIAL), &NODE),
+            bound(&statements).of_node(Some(AT_DIAL), &NODE),
             lease_of(700).with_batch_size(Some(256))
         );
-        let answers = statements.node_answers().expect("the heap has room");
+        let answers = bound(&statements)
+            .node_answers()
+            .expect("the heap has room");
         assert!(!answers.is_empty());
         assert_eq!(
             answers.of(&NODE_PADDED),
@@ -2654,7 +2791,7 @@ mod tests {
             "one node, two spellings"
         );
         assert_eq!(answers.of(&[0xa2]), None);
-        assert!(LinkStatements::new()
+        assert!(RowStatements::new()
             .node_answers()
             .expect("nothing to copy")
             .is_empty());
@@ -2671,7 +2808,7 @@ mod tests {
     #[test]
     fn a_nodes_statement_is_a_links_read_inside_its_endpoints() {
         let mut statements = LinkStatements::new();
-        assert!(!statements.states_nodes());
+        assert!(!bound(&statements).states_nodes());
         for (settings, member) in [
             (
                 LinkSettings::default().with_carrier(LinkCarrier::System),
@@ -2701,7 +2838,7 @@ mod tests {
         assert!(statements.is_empty(), "every refusal left nothing");
         let node = lease_of(1_200).with_keep_alive(Some(2));
         assert_eq!(statements.state_node(&NODE, node), Ok(()));
-        assert!(statements.states_nodes());
+        assert!(bound(&statements).states_nodes());
         assert_eq!(
             statements.node(&NODE_PADDED),
             Some(node),
@@ -2714,19 +2851,21 @@ mod tests {
             Ok(())
         );
         assert_eq!(
-            statements.of_node(Some(DIAL), &NODE),
+            bound(&statements).of_node(Some(AT_DIAL), &NODE),
             node.with_handshake_ms(Some(700))
         );
-        assert_eq!(statements.of_node(Some(LISTEN), &NODE), node);
+        assert_eq!(bound(&statements).of_node(Some(AT_LISTEN), &NODE), node);
         assert_eq!(
-            statements.of_node(Some(DIAL), &[0xa2]),
-            statements.of(Some(DIAL))
+            bound(&statements).of_node(Some(AT_DIAL), &[0xa2]),
+            bound(&statements).of(Some(AT_DIAL))
         );
-        assert_eq!(statements.of_node(None, &[0xa2]), LinkSettings::default());
+        assert_eq!(
+            bound(&statements).of_node(None, &[0xa2]),
+            LinkSettings::default()
+        );
         // Stated again, the node's statement is replaced whole.
         assert_eq!(statements.state_node(&NODE_PADDED, lease_of(900)), Ok(()));
         assert_eq!(statements.node(&NODE), Some(lease_of(900)));
-        assert_eq!(statements.try_clone(), Ok(statements.clone()));
     }
 
     /// A node's statement is judged against the session's links' layer at the open, the refusal
@@ -2737,7 +2876,7 @@ mod tests {
         let wide = LinkSettings::default().with_batch_size(Some(BATCH + 1));
         assert_eq!(statements.state_node(&NODE, wide), Ok(()));
         assert_eq!(
-            statements.admit_under(|_| link_under(SnResolution::Bits32)),
+            bound(&statements).admit_under(|_| link_under(SnResolution::Bits32)),
             Err((
                 StatedFor::Node(NODE_PADDED),
                 LinkSettingsRefused::PastOuter {
