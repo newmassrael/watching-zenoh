@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The links' waits are judged by the clock that ends them
+
+Four tests of the links over a program's transport counted how often the session's clock was read,
+and took one reading off for each word that the time moved, since each such word read the program's
+time once. A word on a time base with no wait linked reads no time now, and these tests link none:
+the links are woken through a watch. So the count came out one short a word (1 for 2, 0 for 17, 17
+for 18, 3 for 4), while the links read the clock exactly as often as before.
+
+How often a wait reads the clock is no promise of the links, so the tests no longer hold a number.
+The bounded wait is held to end at the look in which the session's clock passes its bound, the wait
+on a standing clock to end only on what it waits for, each bounded open to read the session's clock,
+and a look to read none.
+'''
+changes = '''
+- crates/wz-runtime-coop/src/app_link.rs: Until counts no words, read_in says whether the clock was read in an act, and the four tests hold which clock ends a wait instead of the number of its readings
+'''
+verification = '''
+- wz-runtime-coop --features app-link,time-base, the six tests of the session clock: on main 4 failed with 1, 0, 3 and 17 readings; on the tip 6 passed
+'''
+carry = '''
+- The tests of the engine that count clock_reads of one step, receive or get (wz-capi-coop) are unchanged: there the number is the cost the test is of
+'''
