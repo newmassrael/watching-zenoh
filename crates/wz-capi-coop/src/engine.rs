@@ -14537,13 +14537,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // sweep that wake runs settles it on the next standing get), and so is a periodic job the program started, and a group's session when it is next due
         // with nothing arriving (its beacon, its sweep, what the session pushed onto it, its join
         // again).
-        // Those kept in whole milliseconds are read at the microsecond they begin.
-        let at_us = |due_ms: u64| due_ms.saturating_mul(1_000);
         let due_us = [
             #[cfg(feature = "query")]
             next_get_due(self),
+            // Kept in whole milliseconds, and read at the microsecond it begins.
             #[cfg(feature = "ticker")]
-            self.engine.tickers.next_due_ms().map(at_us),
+            self.engine
+                .tickers
+                .next_due_ms()
+                .map(|due_ms| due_ms.saturating_mul(1_000)),
             // The one link the read steps itself, by its life, the next turn of its replay and its
             // session's deadlines.
             (faces_due_us != u64::MAX).then_some(faces_due_us),
