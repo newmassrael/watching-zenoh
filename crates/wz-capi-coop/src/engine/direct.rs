@@ -1388,8 +1388,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// it holds one (a group's, and a link's in the one-lock form), handed to the dispatch rather
     /// than let go of and taken again, else a take of its own (`Session::live`). The step takes its
     /// hold again after it (`Self::take_again`). A closed session hands nothing.
-    // Out of line: every record's arm and every event's dispatch share one copy of both takes.
-    #[inline(never)]
+    // Out of line where there are two takes: every record's arm and every event's dispatch share one
+    // copy of both. A build of one thread has one, the session's own call.
+    #[cfg_attr(feature = "threads", inline(never))]
+    #[cfg_attr(not(feature = "threads"), inline(always))]
     fn take_session(&mut self) -> Option<LiveCore<'a, L, C, Abi>> {
         #[cfg(feature = "threads")]
         if let Some(held) = self.take_held() {
