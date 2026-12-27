@@ -1085,7 +1085,7 @@ pub(crate) enum RecordView<'a, 'f> {
     ))]
     /// A ResponseFinal, where control records are lent.
     ResponseFinal(&'a wz_codecs::response_final::ResponseFinalView<'f>),
-    #[cfg(all(feature = "alloc", feature = "rx-control"))]
+    #[cfg(all(feature = "alloc", feature = "codec-frame", feature = "rx-control"))]
     /// An Oam, where control records are lent to a heap host: what a mesh's topology is read off.
     Oam(&'a wz_codecs::oam::OamView<'f>),
     #[cfg(all(feature = "codec-frame", feature = "rx-control"))]
@@ -1660,7 +1660,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
             RecordView::ResponseFinal(_) => RecordKind::ResponseFinal,
             #[cfg(all(feature = "codec-frame", feature = "rx-control"))]
             RecordView::Interest(_) => RecordKind::Interest,
-            #[cfg(all(feature = "alloc", feature = "rx-control"))]
+            #[cfg(all(feature = "alloc", feature = "codec-frame", feature = "rx-control"))]
             RecordView::Oam(_) => RecordKind::Oam,
         }
     }
