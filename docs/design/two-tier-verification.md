@@ -108,7 +108,7 @@ The tier is DECLARED in the lane's entry in `scripts/lib/lanes.toml`
 - `runci_plan.py --check` cross-checks the declaration against the units it plans: a unit whose
   lane declares no tier is refused (`TIER`), every part of a parted lane is its lane's tier, and
   the check prints how many lanes and units each tier holds;
-- `lane_digest.py --check` refuses a presubmit lane that is opaque (rule 2);
+- `lane_digest_check.py --check` refuses a presubmit lane that is opaque (rule 2);
 - rule 3 is a measurement, which lives on a machine and not in the tree, so it is held the way
   Bazel holds a size: `unit_times.py tiers` prints, for every lane, the tier rules 1 to 3 give
   from this machine's measurements beside the declared one (`DIFFERS` where they part), and

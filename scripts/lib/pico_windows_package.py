@@ -7524,12 +7524,14 @@ def size_libraries(arch: str, part: str, out: pathlib.Path) -> int:
     """Build part `part` of the libraries of `--size-features` for the width `arch` in `out`, with the
     zenoh-pico of this tree beside them, and leave their texts in `out`/`TEXTS_FILE` for
     `--size-join` (`--size-libraries`): 1 when one was not built whole. It grades nothing."""
-    import pico_windows_recorded  # noqa: PLC0415 -- it reads this module's plan as it does a commit's
+    # The plan reads this module as it does a commit's. By its name and not from `sys.modules`, through which any
+    # name could be reached: every program that imports this one then reads all of it, and has no key.
+    import pico_windows_package as lane  # noqa: PLC0415
+    import pico_windows_recorded  # noqa: PLC0415
 
     names = part_of([kept_library_dir(library) for library in feature_builds(library_places(wz_config.load_decl()))],
                     *part_selection(part))
     out.mkdir(parents=True, exist_ok=True)
-    lane = sys.modules[__name__]
     (out / "plan.json").write_text(json.dumps(pico_windows_recorded.own_plan(lane, arch, None)), encoding="utf-8")
 
     def step(words: list[str]) -> None:

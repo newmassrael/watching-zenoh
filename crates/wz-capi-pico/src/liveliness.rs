@@ -560,8 +560,8 @@ pub unsafe extern "C" fn z_liveliness_get_options_default(
 /// the get's place as its owner across the fan so a leg that answers and
 /// finalises early cannot complete the get while later legs are still being
 /// issued — the discipline of [`crate::get`]'s fan, which this one is. The
-/// place is one of the session's pending liveliness gets
-/// (`MAX_PENDING_LIVELINESS_GETS`), refused with `_Z_ERR_SYSTEM_OUT_OF_MEMORY`
+/// place is one of the session's pending gets
+/// (`MAX_PENDING_QUERIES`), refused with `_Z_ERR_SYSTEM_OUT_OF_MEMORY`
 /// when every one is held.
 #[cfg(feature = "liveliness-get")]
 #[no_mangle]
