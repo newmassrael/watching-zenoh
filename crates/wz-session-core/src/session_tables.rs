@@ -4450,9 +4450,6 @@ pub struct KeyexprDeclared {
     /// named on it moves it to the wire no more: read where the hold was taken, with no second look
     /// at the row.
     pub told: bool,
-    /// Whether it was told to the links that matched it alone, so one that stands may lack it
-    /// ([`KeyDeclarationRow::told_in_part`]): read where the hold was taken, as `told` is.
-    pub in_part: OfMatch,
     /// Whether every node holds it already, by the dictionary ([`ToldOn::held_by_all`]).
     #[cfg(feature = "shared-key-ids")]
     pub in_dictionary: bool,
@@ -6238,7 +6235,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     id: row.id(),
                     new: false,
                     told: true,
-                    in_part: OfMatch::new(row.told_in_part(held_by_peers)),
                     #[cfg(feature = "shared-key-ids")]
                     in_dictionary: row.in_dictionary,
                     at: row.held_at(),
@@ -6251,7 +6247,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         id: row.id(),
                         new: false,
                         told: !holds_local || row.told(),
-                        in_part: OfMatch::new(row.told_in_part(held_by_peers)),
                         #[cfg(feature = "shared-key-ids")]
                         in_dictionary: row.in_dictionary,
                         at: row.held_at(),
@@ -6330,7 +6325,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             id,
             new: true,
             told: !holds_local || row.told(),
-            in_part: OfMatch::new(row.told_in_part(held_by_peers)),
             #[cfg(feature = "shared-key-ids")]
             in_dictionary,
             at: row.held_at(),
