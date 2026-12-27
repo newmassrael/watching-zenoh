@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A read that waits while another read of its session has a face's row out waits on nothing of that row, so the row given back always wakes such a wait, whatever the row came back with, and the entries put while a dialling row was out are not kept for the wait after. The gather itself tells that a dial under way names its answer, put or left out with its row.
+'''
+changes = '''
+- The rows lent say whether a wait gathered beside them stands, and the row given back wakes it: the list of what a row may have brought, and the clock the leader kept for that list alone, are deleted. The session's half of a wait answers whether a dial names its answer, so a wait keeps its entries only with none. A search over two reads of one session begins a dial at each step of the read that sleeps.
+'''
+verification = '''
+- The search was red before the first change and red again with it alone, and green with both: features of the listening build and the default build with the model. 111, 11 and 25 tests of the neighbours in three forms, 4 of the supervisor's waits. Clippy of the engine in four forms and of the runtime in two.
+'''
+carry = '''
+- None.
+'''
