@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Say the default number of gets in the test of the limits
+
+The default number of pending gets became 24 when the two limits of gets and token questions were made one, and a test of the session core still asked for the old 16. The code is right and the test is corrected.
+'''
+changes = '''
+- crates/wz-session-core limits: the test states 24, the default of the one limit
+'''
+verification = '''
+- The test failed on main at 731711b1fb7 with 16 against 24, read from its message; its run at this commit is queued and the lane after the landing answers
+'''
+carry = '''
+- None.
+'''
