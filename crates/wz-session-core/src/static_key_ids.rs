@@ -34,6 +34,7 @@
 //! and the empty table
 //! (`static_key_ids/none_generated.rs`) where it names none (`build.rs`).
 
+use crate::text_hash::{fnv_byte, mix, FNV_OFFSET};
 use crate::wire_id::ExprId;
 
 /// The place of a key in a table ([`StaticKeyTable`]): `0..LEN` for the build's, every place

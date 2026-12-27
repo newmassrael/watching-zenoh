@@ -66,7 +66,9 @@ config WZ_LIMIT_OPEN_COMMITTED_ROWS
 	  chunk at a time as rows past these are first used, and one whose chunk the
 	  system refuses is refused with an out-of-memory error. The default guarantees
 	  every row. A page a guaranteed row shares with the rows after it is committed
-	  with it.
+	  with it. Whatever the count, the bytes of KEY_ARENA_BYTES past its first 11,984
+	  are committed as keys first reach them, a key whose page the system refuses
+	  being refused as one that finds no room.
 
 config WZ_LIMIT_MAX_SUBSCRIPTIONS
 	int "MAX_SUBSCRIPTIONS"

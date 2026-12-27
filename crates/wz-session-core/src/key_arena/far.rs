@@ -157,7 +157,9 @@ impl KeyStore {
         let ends = blocks.reached_bytes().checked_add(need)?;
         let ends = ends.checked_next_multiple_of(GRANULE)?;
         let area = self.far.first()?.bytes.get() as usize;
-        let ends = ends.checked_add(head_bytes(area) + GRANULE)?.min(area);
+        let ends = ends
+            .checked_add(head_bytes(area).saturating_add(GRANULE))?
+            .min(area);
         if !self.reach_far(ends) {
             return None;
         }

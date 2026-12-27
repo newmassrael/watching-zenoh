@@ -2567,7 +2567,7 @@ mod tests {
         while keys.counts().used < NEAR_KEY_BYTES - 64 {
             rows.push(keys.key(&std::format!("demo/near/{}", rows.len())).unwrap());
         }
-        assert_eq!(recorded::taken(), [], "the near blocks ask nothing");
+        assert!(recorded::taken().is_empty(), "the near blocks ask nothing");
         while rows
             .last()
             .is_none_or(|key| (key.parts().0 as usize) < NEAR_KEY_BYTES)

@@ -18156,9 +18156,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The bytes of [`Self::memory_rows`] the session has reserved and not committed: the rows of its
-    /// tables past the count its open guaranteed (`OPEN_COMMITTED_ROWS`) that no slot has reached yet
-    /// (`commit-rows`). Zero for a session whose open committed all it reserved, as every one does
-    /// without that feature. It only falls for the engine's whole life.
+    /// tables past the count its open guaranteed (`OPEN_COMMITTED_ROWS`) that no slot has reached yet,
+    /// and the bytes of its keys past those an arena walks that no key has (`commit-rows`). Zero
+    /// for a session whose open committed all it reserved, as every one does without that feature.
+    /// It only falls for the engine's whole life.
     #[cfg(feature = "memory-rows")]
     pub fn waiting_bytes(&self) -> usize {
         #[cfg(wz_rows_late)]
