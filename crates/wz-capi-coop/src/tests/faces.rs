@@ -77,12 +77,15 @@ fn a_closed_session_refuses_a_face_watch() {
 /// The kinds of the changes a watcher of `engine` is told from now on, its history first where
 /// `history` asks for it.
 #[cfg(all(feature = "push", feature = "listen"))]
-fn kinds_told(engine: &super::sim::IpEngine, history: bool) -> Arc<Mutex<Vec<FaceEventKind>>> {
-    let told: Arc<Mutex<Vec<FaceEventKind>>> = Arc::default();
+fn kinds_told(
+    engine: &super::sim::IpEngine,
+    history: bool,
+) -> Arc<wz_host_sync::Mutex<Vec<FaceEventKind>>> {
+    let told = Arc::new(wz_host_sync::Mutex::new(Vec::new()));
     let into = told.clone();
     let sink =
         wz_session_core::face::FaceEventSink::of_arc(Arc::new(move |kind, _: &FaceSnapshot| {
-            into.lock().unwrap().push(kind);
+            into.lock().push(kind);
         }));
     engine
         .watch_faces_with(sink, history)
@@ -107,7 +110,7 @@ fn a_face_whose_arrival_is_owed_is_told_by_the_history_alone() {
             super::transport_mode::dialler(&sim, &listener, &endpoint, super::client_config());
         let quiet = kinds_told(&listener, false);
         let asking = kinds_told(&listener, true);
-        let told = || [&before, &quiet, &asking].map(|told| told.lock().unwrap().clone());
+        let told = || [&before, &quiet, &asking].map(|told| told.lock().clone());
         let (up, down) = (FaceEventKind::Up, FaceEventKind::Down);
         assert_eq!(told(), [vec![], vec![], vec![up]], "seed {seed:#x}");
         listener.end_face_history();
@@ -153,11 +156,7 @@ fn a_history_whose_sink_unwinds_holds_no_change_back() {
         drop(client);
         sim.turns_until("the face to go", || listener.faces_up() == 0);
         sim.turns_to_rest();
-        assert_eq!(
-            *before.lock().unwrap(),
-            [FaceEventKind::Down],
-            "seed {seed:#x}"
-        );
+        assert_eq!(*before.lock(), [FaceEventKind::Down], "seed {seed:#x}");
     });
 }
 
