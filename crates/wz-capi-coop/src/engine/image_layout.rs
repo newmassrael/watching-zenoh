@@ -466,7 +466,6 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     half.push(("scout_answer", offset_of!(Half, scout_answer)));
     #[cfg(feature = "lookup-walk")]
     half.push(("lookup", offset_of!(Half, lookup)));
-    half.push(("replays_under_way", offset_of!(Half, replays_under_way)));
     half.push(("lives", offset_of!(Half, lives)));
     half.push(("standing", offset_of!(Half, standing)));
     lay_level(

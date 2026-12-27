@@ -7,6 +7,7 @@
 use super::*;
 
 const LINKS: [&str; 4] = ["lt1", "lt2", "lt3", "lt4"];
+const CONTROLS: [&str; 4] = ["ac_lt1", "ac_lt2", "ac_lt3", "ac_lt4"];
 const COOKIE_GIVEN: [u8; COOKIE] = [7; COOKIE];
 /// The id of the Requests it sends on, which is not the requester's.
 const OWN_REQUEST: u8 = 9;
@@ -37,6 +38,10 @@ struct Face {
     asked: Vec<(u8, String, u8)>,
     /// When it sends its next KeepAlive on the link.
     keeps: Option<Instant>,
+    /// The lease its client stated.
+    lease: Instant,
+    /// When that lease runs out where nothing more comes on the link.
+    expires: Option<Instant>,
 }
 
 impl Face {
@@ -169,12 +174,15 @@ impl Router {
 
     fn receives(&mut self, from: usize, message: &[u8], now: Instant) {
         const INIT_SYN: u8 = 0xc1;
-        const OPEN_SYN: u8 = 0x42;
+        const OPEN_SYN: u8 = 0x02;
+        const OPEN_SYN_IN_SECONDS: u8 = 0x42;
         const FRAME: u8 = 0x25;
         /// A Close of the link it comes on alone, which is the one link the session has.
         const CLOSE_LINK: u8 = 0x03;
         const CLOSE_SESSION: u8 = 0x23;
         self.writer.link = LINKS[from];
+        let face = &mut self.faces[from];
+        face.expires = face.expires.map(|_| now + face.lease);
         match message[0] {
             INIT_SYN if self.writer.fault == Fault::Silent => {}
             INIT_SYN => {
@@ -191,10 +199,13 @@ impl Router {
                 ];
                 self.writer.puts(now, &ack.concat());
             }
-            OPEN_SYN => {
-                assert_eq!(message[4..], COOKIE_GIVEN);
+            OPEN_SYN | OPEN_SYN_IN_SECONDS => {
+                let (lease, rest) = self.writer.lease_stated(message);
+                assert_eq!(rest[2..], COOKIE_GIVEN);
                 self.writer.puts(now, &[0x62, 0x0a, 0x05]);
                 self.faces[from].open = true;
+                self.faces[from].lease = lease;
+                self.faces[from].expires = Some(now + lease);
                 if self.role == 1 {
                     self.faces[from].keeps = Some(now + KEEPS_EVERY);
                     self.last = from;
@@ -225,7 +236,11 @@ impl Router {
         match message[0] {
             DECLARE => {
                 let before = self.faces[from].clone();
-                self.takes_declaration(from, &message[1..]);
+                let mut next = self.takes_declaration(from, &message[1..]);
+                while let [DECLARE, declaration @ ..] = next {
+                    next = self.takes_declaration(from, declaration);
+                }
+                assert_eq!(next, [], "a Frame of declarations alone");
                 self.tells_later(from, &before, now);
             }
             INTEREST if fault == Fault::AnswersNoInterest => {}
@@ -396,9 +411,23 @@ impl Router {
         }
     }
 
+    /// Ends the session of the face `from`, whose client said nothing for the lease it stated.
+    fn expires(&mut self, from: usize, now: Instant) {
+        if self.writer.fault == Fault::OutlivesLease {
+            self.faces[from].expires = None;
+            return;
+        }
+        let gone = std::mem::take(&mut self.faces[from]);
+        self.writer.says(CONTROLS[from], now, Vec::new());
+        if self.writer.fault != Fault::EndsByCloseAlone {
+            self.tells_later(from, &gone, now);
+        }
+    }
+
     /// Takes the declaration of a subscriber, a token, or a queryable that says whether it is
-    /// complete, of the face `from`, or the undeclaration of a subscriber.
-    fn takes_declaration(&mut self, from: usize, declaration: &[u8]) {
+    /// complete, of the face `from`, or the undeclaration of a subscriber. What follows it in its
+    /// Frame.
+    fn takes_declaration<'a>(&mut self, from: usize, declaration: &'a [u8]) -> &'a [u8] {
         const SUBSCRIBER_WHOLE: u8 = SUBSCRIBER | 0x20;
         const QUERYABLE_WHOLE: u8 = QUERYABLE | 0xa0;
         const TOKEN_WHOLE: u8 = TOKEN | 0x20;
@@ -419,23 +448,25 @@ impl Router {
             }
             SUBSCRIBER_WHOLE => {
                 let (key, rest) = whole(&declaration[2..]);
-                assert_eq!(rest, []);
                 subscribed.push((id, key));
+                return rest;
             }
             TOKEN_WHOLE => {
                 let (key, rest) = whole(&declaration[2..]);
-                assert_eq!(rest, []);
                 self.faces[from].tokens.push((id, key));
+                return rest;
             }
             QUERYABLE_WHOLE => {
                 let (key, rest) = whole(&declaration[2..]);
-                let [0x21, complete @ (0 | 1)] = rest else {
+                let [0x21, complete @ (0 | 1), rest @ ..] = rest else {
                     panic!("{rest:?} is no queryable info of the cases");
                 };
                 self.faces[from].queryables.push((id, key, *complete == 1));
+                return rest;
             }
             other => panic!("{other} is no declaration of the cases"),
         }
+        &[]
     }
 }
 
@@ -451,14 +482,18 @@ impl SystemAdapter for Router {
     }
 
     fn next_input(&self) -> Option<Instant> {
-        let keeps = self.faces.iter().filter_map(|face| face.keeps);
-        keeps.chain(self.writer.next_input()).min()
+        let faces = self.faces.iter();
+        let due = faces.flat_map(|face| [face.keeps, face.expires]).flatten();
+        due.chain(self.writer.next_input()).min()
     }
 
     fn take_inputs_due(&mut self, now: Instant) -> Vec<(String, Crossing)> {
         for on in 0..LINKS.len() {
             if self.faces[on].keeps.is_some_and(|at| at <= now) {
                 self.keeps(on, now);
+            }
+            if self.faces[on].expires.is_some_and(|at| at <= now) {
+                self.expires(on, now);
             }
         }
         self.writer.take_inputs_due(now)

@@ -433,6 +433,20 @@ when = "lt2 sends a Close of reason generic (0x00) with S set."
 then = "lt1 reads the undeclaration of that queryable and of that token, each by the id it was declared under."
 
 [[purpose]]
+id = "TP-CLOSE-8"
+asks = [
+    { of = "B-CLOSE-5", words = ["A session whose last link has ended is closed."] },
+    { of = "B-LEASE-1", words = ["A node ... closes it."] },
+    { of = "B-ROUTE-3", words = ["A router declares to a face the", ", queryables and tokens", "of its other faces ... an Interest the face sent", "and B-INT-3"] },
+    { of = "B-INT-3", words = ["After an Interest of mode future, or current and future ... without an interest id"] },
+]
+configuration = "CF-ROUTER-TWO"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt1 has sent an Interest of mode current and future for the queryables and the tokens that match b/**, and has read the declaration of the queryable and of the liveliness token on b/x that lt2 declared after it. lt2 stated a lease of 10 seconds."
+when = "lt2 sends nothing more."
+then = "The implementation ends the link of lt2 with no Close from it, and lt1 reads the undeclaration of that queryable and of that token, each by the id it was declared under."
+
+[[purpose]]
 id = "TP-LEASE-1"
 asks = [
     { of = "B-LEASE-1", words = ["A node ... closes it."] },
@@ -925,3 +939,36 @@ primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "The implementation is a member of the group, and the UT has declared a subscriber on a/b."
 when = "The LT sends a Join that leaves S clear and a Frame with a Push on a/b, then a Join stating the implementation's own parameters and a Frame with another Push on a/b. Where the implementation's parameters are the defaults the four are one datagram, sent again each second until the UT indicates a sample; where they are not, the last two are."
 then = "The first sample the UT indicates is of the first Push where the implementation's resolutions and batch size are 32 bits, 32 bits and 8192 bytes, and of the second Push where they are not."
+
+[[purpose]]
+id = "TP-JOIN-4"
+asks = [
+    { of = "B-JOIN-5", words = ["A member of a group ignores a Join whose version", "differ ... as a member."] },
+]
+configuration = "CF-MC-GROUP"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "The implementation is a member of the group, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Join of the protocol version 8 that states the implementation's own parameters and a Frame with a Push on a/b, then a Join stating the implementation's own parameters and a Frame with another Push on a/b, both again each second until the UT indicates a sample."
+then = "The UT indicates no sample of the first Push; that of the second shows it was not still to come."
+
+[[purpose]]
+id = "TP-JOIN-5"
+asks = [
+    { of = "B-JOIN-5", words = ["A member of a group ignores a Join whose", "resolutions or", "differ ... as a member."] },
+]
+configuration = "CF-MC-GROUP"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "The implementation is a member of the group, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Join stating a frame sequence number resolution one step from the implementation's and a Frame with a Push on a/b, then a Join stating the implementation's own parameters and a Frame with another Push on a/b, both again each second until the UT indicates a sample."
+then = "The UT indicates no sample of the first Push; that of the second shows it was not still to come."
+
+[[purpose]]
+id = "TP-JOIN-6"
+asks = [
+    { of = "B-JOIN-5", words = ["A member of a group ignores a Join whose", "resolutions or", "differ ... as a member."] },
+]
+configuration = "CF-MC-GROUP"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "The implementation is a member of the group, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Join stating a request id resolution one step from the implementation's and a Frame with a Push on a/b, then a Join stating the implementation's own parameters and a Frame with another Push on a/b, both again each second until the UT indicates a sample."
+then = "The UT indicates no sample of the first Push; that of the second shows it was not still to come."

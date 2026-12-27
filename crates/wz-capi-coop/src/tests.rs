@@ -8068,7 +8068,12 @@ mod path_lease;
 #[cfg(feature = "listen")]
 mod dial_set;
 mod direct_receive;
-#[cfg(all(feature = "push", feature = "threads", feature = "std"))]
+#[cfg(all(
+    feature = "push",
+    feature = "threads",
+    feature = "std",
+    feature = "declare"
+))]
 mod direct_receive_host;
 #[cfg(feature = "runtime-plan")]
 mod open_walk_time;
@@ -8754,6 +8759,8 @@ mod scout_autoconnect;
 mod sim;
 #[cfg(all(feature = "admission-retry", feature = "listen", feature = "push"))]
 pub(crate) use sim::beside_a_retry_pause;
+#[cfg(wz_behind_waiters)]
+pub(crate) use sim::passes_in_the_world;
 pub(crate) use sim::sleeps_in_the_world;
 #[cfg(feature = "liveliness-get")]
 mod snapshot;

@@ -295,7 +295,15 @@ mod tests {
     fn config(document: &str) -> AdminConfig {
         let parsed = json5::parse(document).expect("json5");
         let statement = AdminSpaceStatement::of_written(parsed).expect("the reader takes it");
-        let space = AdminSpace::new([0x11; 16], WhatAmI::Peer, "v", true, "null", "{}");
+        let space = AdminSpace::new(
+            [0x11; 16],
+            WhatAmI::Peer,
+            "v",
+            true,
+            "null",
+            "{}",
+            &wz_session_core::limits::RuntimeLimits::BUILD,
+        );
         AdminConfig::new(&space, statement)
     }
 

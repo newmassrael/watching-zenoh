@@ -757,14 +757,24 @@ class Checkout:
         """What the arm's module declares it reads, or None where it declares nothing."""
         return declared_reads(self.read(arm.module) or "").get(arm.arm) if is_lib_module(arm.module) else None
 
+    def reads_nothing(self, rel: str, arm: str, declared: tuple[Read, ...]) -> list[str]:
+        """Each read the arm declares that names no tracked path, or no text of one."""
+        out = [f"{glob} names no tracked path" for glob in whole(declared)
+               if not any(matches(path, (glob,)) for path in self.oids)]
+        out += [f"{said_read(part)} is no text of the tree" for part in parts(declared)
+                if part[0] not in self.oids or not part_of_text(self.read(part[0]) or "", part[1])]
+        return [f"{rel} {arm}: {said}, so it declares a read of nothing" for said in out]
+
     def judge(self, arm: Arm) -> tuple[int, str]:
         """The arm's status and what it said, one that declares its reads run under the audit and refused
-        where it reads past them."""
+        where it reads past them, or declares one of nothing."""
         declared = self.reads(arm)
         if declared is None:
             result = subprocess.run(arm_command(arm), cwd=self.root, capture_output=True, text=True,
                                     stdin=subprocess.DEVNULL, check=False)
             return result.returncode, result.stdout + result.stderr
+        if nothing := self.reads_nothing(arm.module, arm.arm, declared):
+            return 1, "\n".join(nothing)
         status, reads, _, output = audit_arm(self, arm.module, arm.arm)
         return audited_verdict(status, output,
                                missed_reads(arm.module, arm.arm, reads, self.closure(arm.module), declared))
@@ -1094,12 +1104,7 @@ def check() -> int:
             if not carries_constant(source, arm):
                 findings.append(f"{rel}: {ARM_READS_NAME} declares {arm}, an arm the module does not accept")
                 continue
-            for glob in whole(arm_reads):
-                if not any(matches(path, (glob,)) for path in tree.oids):
-                    findings.append(f"{rel} {arm}: {glob} names no tracked path, so it declares a read of nothing")
-            for part in parts(arm_reads):
-                if part[0] not in tree.oids or not part_of_text(tree.read(part[0]) or "", part[1]):
-                    findings.append(f"{rel} {arm}: {said_read(part)} is no text of the tree, so it declares a read of nothing")
+            findings += tree.reads_nothing(rel, arm, arm_reads)
             declared[Arm(rel, arm, "")] = arm_reads
 
     def audited(arm: Arm) -> tuple[int, str]:
@@ -1476,6 +1481,13 @@ def selftest() -> int:
         listing = [f"100644 {ids.get(Path(rel).stem, '1')} 0\t{rel}" for rel in files]
         return Checkout(ours, listing, list(moved), files.get).pass_key(Arm(f"scripts/lib/{module}.py", arm, ""), day, table)
 
+    # Red if a read that names nothing is taken for one: it selects its arm for no change.
+    held = Checkout(ours, [f"100644 1 0\t{rel}" for rel in files], [], files.get)
+    got = held.reads_nothing("scripts/lib/judge.py", "--check", ("t", "t/*"))
+    expect("an arm that declares a directory by its name alone declares a read of nothing",
+           got == ["scripts/lib/judge.py --check: t names no tracked path, so it declares a read of nothing"], got)
+    parted = [held.reads_nothing("m.py", "--check", ((path, pattern),)) for path, pattern in (("t/a", "x"), ("gone", "x"))]
+    expect("so is one that names a part no file has", [len(one) for one in parted] == [1, 1], parted)
     first = name()
     expect("a pass is found over the same content, whatever else moved", first is not None and first == name(other="2"))
     expect("and not once a path it reads, a module it imports or the day is another",

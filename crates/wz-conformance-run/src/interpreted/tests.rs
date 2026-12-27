@@ -134,6 +134,8 @@ faults! {
     EndsAtOne,
     /// It ends the Requests whose queries a queryable holds when that one is undeclared.
     EndsAtUndeclare,
+    /// It holds what a face declared whose session ended with no Close.
+    EndsByCloseAlone,
     /// It ends the link once the shorter of its own lease and the one its peer stated has passed.
     EndsByShorterLease,
     /// It ends a message it gives up with a last Fragment of no bytes, as a receiver may read it.
@@ -426,10 +428,16 @@ faults! {
     StatesOwnSizes,
     /// Its Join states the next sequence numbers of its priorities, too.
     StatesPriorities,
+    /// It takes a Join of any frame sequence number resolution for one of its own.
+    TakesAnyFrameResolution,
     /// It takes the sender of any Join as a member.
     TakesAnyMember,
+    /// It takes a Join of any request id resolution for one of its own.
+    TakesAnyRequestResolution,
     /// It takes a Request of any target.
     TakesAnyTarget,
+    /// It takes a Join of any protocol version for one of its own.
+    TakesAnyVersion,
     /// It takes a Frame of every sequence number but the last one it took.
     TakesBehind,
     /// It takes an Interest of mode current alone, or of mode future alone, for none.
@@ -3138,6 +3146,42 @@ fn a_join_without_sizes_is_of_a_member_of_the_default_ones() {
     ] {
         let result = verdict(batch, fault);
         assert_eq!(result.verdict, expected, "{batch}: {:#?}", result.log);
+    }
+}
+
+/// The first Join states another resolution than the second at the narrowest too, where there is none
+/// a step below it.
+#[test]
+fn the_join_to_be_ignored_states_one_other_resolution() {
+    let mut pics = pics("pico");
+    let mut stated = |id: &str, frame: &str, request: &str| {
+        for (item, bits) in [("T-FSN-RES", frame), ("T-RID-RES", request)] {
+            pics.insert(item.to_string(), PicsAnswer::Value(bits.to_string()));
+        }
+        let prepared = prepare(id, &pics, &environment()).unwrap();
+        let (_, record) = recorded_of(&prepared, Fault::TakesAnyMember);
+        let sent = record.trace().outputs.as_deref().unwrap();
+        let joins = sent.iter().filter_map(|message| match &message.payload {
+            TracePayload::Octets(octets) if message.port == "link" && octets[0] & 0x1f == 7 => {
+                Some(octets[11])
+            }
+            _ => None,
+        });
+        joins.take(2).collect::<Vec<_>>()
+    };
+    for (id, frame, request, expected) in [
+        ("TP-JOIN-5", "8", "32", [0b1001, 0b1000]),
+        ("TP-JOIN-5", "16", "32", [0b1000, 0b1001]),
+        ("TP-JOIN-5", "64", "8", [0b0010, 0b0011]),
+        ("TP-JOIN-6", "32", "8", [0b0110, 0b0010]),
+        ("TP-JOIN-6", "32", "16", [0b0010, 0b0110]),
+        ("TP-JOIN-6", "8", "64", [0b1000, 0b1100]),
+    ] {
+        assert_eq!(
+            stated(id, frame, request),
+            expected,
+            "{id}: {frame}, {request}"
+        );
     }
 }
 
