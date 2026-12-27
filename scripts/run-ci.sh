@@ -5592,6 +5592,9 @@ layer_c0_test_discipline() {
     _runci_leg capi_library_build.selftest -- python3 scripts/lib/capi_library_build.py --selftest
     # The record a release of it is compiled by: which library one is of, and what refuses it.
     _runci_leg library_profile.selftest -- python3 scripts/lib/library_profile.py --selftest
+    # The scenes that record is made from: what the program can run, and none a measured cell holds.
+    _runci_leg profile_scenes.selftest -- python3 scripts/lib/profile_scenes.py --selftest
+    _runci_leg profile_scenes.check --after profile_scenes.selftest -- python3 scripts/lib/profile_scenes.py --check
     _runci_leg capi_library_build.check --after capi_library_build.selftest -- python3 scripts/lib/capi_library_build.py --check
     _runci_leg pinned_library_gate.selftest -- python3 scripts/lib/pinned_library_gate.py --selftest
     _runci_leg pinned_library_gate.lint --after pinned_library_gate.selftest -- python3 scripts/lib/pinned_library_gate.py --lint

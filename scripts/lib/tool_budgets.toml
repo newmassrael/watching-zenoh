@@ -1524,6 +1524,14 @@ where = "local"
 mem_mb = 192
 where = "local"
 
+[tool."profile_scenes.py"]
+mem_mb = 128
+where = "local"
+
+[tool."profile_scenes.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."prose_dep_graph_gate.py"]
 mem_mb = 512
 where = "local"
