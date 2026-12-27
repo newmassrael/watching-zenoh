@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two landings of 2026-12-26 broke builds of the engine under the C interface that nothing compiles before a landing: its unit tests with sessions that listen, and the library as one thread steps it. Both reds were found hours later, by the forms' turns.
+
+The two builds are asked for after the landings, in the set of builds that already asks for the widest one. Each is asked for once what it is made of moved, and no sooner than 96 minutes after its last answer unless it is red. No landing waits for either. Asked for before each landing the two would take some 440 core-minutes of a day, past the 240 the builds a landing waits for are given; every 96 minutes they take at most 46.
+
+A red of them holds no landing and returns no item. It is named with the item it came in with, as the widest build's is, and is asked for again by the turn after the landing that mends it.
+'''
+changes = '''
+- scripts/lib/land_compiles.py: the builds of the engine, their features read from the manifest less those that take the place of what they compile; the stamp of the tests' build takes in what only the tests use
+- scripts/lib/postsubmit_forms.py: the set of builds asks for them, each no sooner than 96 minutes after its last answer
+- scripts/lib/leg_forms.py: a plain build of the tests says it takes in the packages only tests use
+- bx.toml, docs/agent-reference.md: what the set asks for
+'''
+verification = '''
+- Selftests of the three modules: land_compiles 57 cases, postsubmit_forms 344, leg_forms OK. A landing that changes the engine is held to ask for its default build alone, and each of the two to be asked for by its own time
+- Both builds compiled in the fleet at a tree that holds the repair of the one-thread build: exit 0, 85 and 98 core-seconds, the machine held 109 s and 60 s. On main the one-thread build is red until that repair lands, so the first turn may name it
+- The fourteen static gates and the four gates of wz-verify a lane runs by hand: exit 0 on the commit before the last, which changes a docstring alone. The landing preflight's --tip: exit 0
+- Not run: the plan of the set in a real turn, which the first landing after this one makes
+'''
+carry = '''
+- None.
+'''
