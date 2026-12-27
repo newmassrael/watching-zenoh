@@ -364,7 +364,11 @@ mod link_writer;
 #[cfg(any(
     all(feature = "group", any(feature = "query", not(wz_one_lock))),
     feature = "router",
-    all(feature = "link-times", wz_send_waits, not(wz_one_link))
+    all(
+        feature = "link-times",
+        not(wz_one_link),
+        any(wz_send_waits, all(feature = "push", wz_held_waits))
+    )
 ))]
 use direct::DirectRow;
 // The judgement of what a face's peer sends by the session's ingress rules.
@@ -5828,8 +5832,9 @@ const EVERY_FACE_ALLOWED: bool =
 /// send that holds it (`LinkRooms::for_held`). Pico's profile drops the send on it at once and
 /// tells the caller, as pico's put fails when the transmit lock a blocking put holds drops it;
 /// zenoh's asks that face for room within the send's `wait_before_drop`, spent once whatever the
-/// number of faces, and drops it there when none comes, as zenoh's queue drops a droppable message
-/// it held behind a blocking one. The other faces are sent it as ever.
+/// number of faces, and within no more than the wait the face's link states for its messages, and
+/// drops it there when none comes, as zenoh's queue drops a droppable message it held behind a
+/// blocking one. The other faces are sent it as ever.
 #[cfg(wz_behind_waiters)]
 struct BehindWaiters {
     droppable: bool,
@@ -5850,24 +5855,29 @@ impl BehindWaiters {
         }
     }
 
-    /// Whether the send is dropped on the face at place `at`, as `held_drop` answers it there.
+    /// Whether the send is dropped on the face at place `at`, as `held_drop` answers it there,
+    /// `at_most` bounding what is left of its wait by what the face's link states
+    /// (`Session::at_most_stated`).
     fn drops<W: LinkWaits>(
         &mut self,
         rooms: &LinkRooms<W>,
         held_drop: HeldDrop,
         at: usize,
+        at_most: impl FnOnce(u64) -> u64,
     ) -> bool {
         if !self.droppable || !rooms.behind(at, None) {
             return false;
         }
         let holder = Holder::Sending(mark_of_place(at));
-        let dropped = match rooms.for_held(held_drop, holder, self.left_us, Some(at)) {
+        let asked_us = at_most(self.left_us);
+        let dropped = match rooms.for_held(held_drop, holder, asked_us, Some(at)) {
             Room::Held(_) => {
                 self.told = true;
                 true
             }
             Room::Congested(_) => {
-                self.left_us = 0;
+                self.left_us = self.left_us.saturating_sub(asked_us);
+                self.told |= held_drop.tells();
                 true
             }
             Room::Free | Room::Stepping | Room::Unasked => false,
@@ -20624,7 +20634,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         while let Some(at) = to.next_from(from) {
             from = at.saturating_add(1);
             #[cfg(wz_behind_waiters)]
-            if behind.drops(&self.rooms, self.held_drop, at) {
+            if behind.drops(&self.rooms, self.held_drop, at, |left_us| {
+                self.at_most_stated(Some(at), left_us)
+            }) {
                 continue;
             }
             // Found by its place once, and what it owes its link read off it from here on.
@@ -20880,7 +20892,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wait,
             (made, no_room),
             room_wait::EachPass::new(&mut pass),
-            |_| Err(FanoutError::NoRoom),
+            |_, why| {
+                // One that may not be dropped is counted by the put's caller, and a request never.
+                #[cfg(feature = "push")]
+                if why == FanoutError::HeldConduit {
+                    self.count_unsent_drop();
+                }
+                Err(why)
+            },
         )
     }
 
@@ -20945,7 +20964,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             room_wait::EachPass::new(&mut |spent, again, no_room| {
                 self.request_pass(&passes, spent, again, no_room);
             }),
-            |()| (),
+            |(), _| (),
         );
     }
 
@@ -21105,7 +21124,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 self.request_pass(&leg, fan, again.map_or(to, Again::faces));
             }),
-            |()| (),
+            |(), _| (),
         );
     }
 
