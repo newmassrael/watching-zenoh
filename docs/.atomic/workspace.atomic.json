@@ -9614,6 +9614,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8238": {
+      "decision_summary": "Defect fix, a build break of mine on main. The capture crate gained the cause declaration_let_go, and the analyzer's text matches the causes one by one, so that crate and everything built on it did not compile. The text says now that a message no longer held declared the id, or may have, and that its key is not known: the byte ceiling let go of it, or it was written after another id in a session of several links.",
+      "changes_bullets": [
+        "crates/wz-analyze/src/lib.rs: unresolved_text holds the sentence of every cause, and payload_block asks it. No other crate matches that enum; an integration test compares it only."
+      ],
+      "verification_bullets": [
+        "On the tip: the two tests of the terminal's words for an unresolved key pass, the new one among them."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Nothing new."
+      ]
     }
   },
   "inventory_entries": {
