@@ -457,7 +457,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "SESSION_MAX_REMOTE_DECLS",
         "WZ_LIMIT_SESSION_MAX_REMOTE_DECLS",
-        16016,
+        17040,
     ),
     (
         "SESSION_MAX_INBOUND_SUB_INTERESTS",
