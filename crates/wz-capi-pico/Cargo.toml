@@ -1159,7 +1159,8 @@ lease-expiry-close = [
     "wz-session-core/lease-expiry-close",
 ]
 # `close-tells-peers`: the Close a session's close tells the peer of a link with, kept where the
-# link's stream took part of a frame and written behind it (the engine's feature of the same name).
+# link's ring is full of frames its stream has yet to take, and written behind them (the engine's
+# feature of the same name).
 # Off, a link in that state ends with no Close. Every other link is told the close whatever the
 # build, unless the session's policy of the same name is off (`src/session.rs`,
 # `pico_link_policy`).
