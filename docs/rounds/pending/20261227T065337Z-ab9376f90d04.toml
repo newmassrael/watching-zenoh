@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A change a link is told is sent over the parts of its own kind alone: an interest over no declaration's parts, a key and the entity made on it as one message, and a link's look over nothing a group is told.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine/direct.rs: what a look tells a group is a call in every build
+- crates/wz-capi-coop/src/engine/replay.rs: a declaration and its retraction are written by a call of their own, write_declaration; the key's message is made once and lent to each send; whether a key may be named by its declaration is answered by one word while no face is owed a change
+- crates/wz-session-core/src/session_actions.rs: a key and its entity leave as one message whose body writes both, the key's declaration made as the frame is written; a second message around the first, and the copies of the key's message, are gone
+- docs/size/steps/session2-stack.md: section 9.29; deploy/size-steps/register/S2K-3.toml: the frames read of that step
+'''
+verification = '''
+- wz-capi-coop tests:: in the one-thread form with a send place for each face, at 68fb3f952a9: 1,055 passed, 0 failed, 6 ignored
+- wz-session-core bundle_tests:: in the lend-only form, where a key and its entity go in one frame, at the same commit: 197 passed, 0 failed
+- land_preflight rc 0 at the merged tip ab9376f90d0
+- images of the step before this one, 29735ed4ed5 over e995766d448: nostd 0, pdef -304, api -224 bytes of flash, RAM 0
+- frames of the step before this one, in the one-thread profile: the open of session 2 3,464 bytes for 3,640, the open of a watch 3,288 for 3,240
+- not run yet: bundle_tests with every feature, clippy of the two crates, the full set of features of wz-capi-coop, a test of the merged tip; not read: this step's own images, frames and instructions
+'''
+carry = '''
+- The frames of the declaration's chain and of the open are the measuring lane's to read. put_on_faces holds its decision twice, 240 bytes, which the next step takes off; what a get's row written once left in the images, pdef 560 and api 736 bytes, is owed.
+'''
