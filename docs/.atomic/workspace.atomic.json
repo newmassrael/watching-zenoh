@@ -8349,6 +8349,88 @@
       "carry_forward_bullets": [
         "FaceRouter::deregister retracts no queryable of a face that left, as it retracts no subscriber. The fix turns TP-CLOSE-6 and TP-CLOSE-7 to a pass on wz-zenoh and wz-zenoh-c, with new records of the latter, in the same item."
       ]
+    },
+    "Round 8179": {
+      "decision_summary": "A node that receives nothing on a link for the lease its peer stated closes it (B-LEASE-1). The suite asked that of one corner alone: a link the implementation dialled, whose peer stated a lease shorter than its own. An implementation that holds a link for its own lease, or for the shorter of the two, passed. Four cases ask the rest. TP-LEASE-3 states three times the lease of an implementation that dialled, TP-LEASE-4 and TP-LEASE-5 state a short one and a long one to an implementation that listens, and in each the link must end when the stated lease has passed, X-TIMER-TOLERANCE-MS beside it. Three times and not two, as a listening zenoh-pico asks once in each of its own leases whether something came and lets go of a silent peer after two of them (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `return !peer->common._received;`), which a lease of two would show as right. TP-LEASE-6 sends one KeepAlive at half of the lease and falls silent: the link may not end before a lease has passed since that message. When it must have ended no text of the protocol says, so it may last two leases, and that bound stands in one place. zenoh-pico fails three of the four, as it takes the shorter of the two leases where it dials (`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `param->_lease = (oam._body._open._lease < Z_TRANSPORT_LEASE) ? oam._body._open._lease : Z_TRANSPORT_LEASE;`) and its own where it listens. wz's library did the same, and holds each peer for the lease that peer stated since. The records of these runs showed a fault of the test system: on a clock that stands still while messages cross, an answer had the instant of the send it answers, and a record holds the two apart with nothing but their instants, so a replay handed the run the answer first and judged otherwise. The live adapter now gives an input taken after a send an instant past that send's.",
+      "changes_bullets": [
+        "TP-LEASE-3 to TP-LEASE-6, with their documents, their expected verdicts on the six libraries and their made faults, and two records each",
+        "the template of an OpenSyn whose lease a case waits for the end of",
+        "the made implementation holds a link it took by the lease of its peer's OpenSyn too, and has three faults more: it ends by the shorter lease, it asks once in each of its own leases, and it counts from the opening of the session",
+        "a case that states three of the implementation's leases is judged in no way where its lease is no longer than the tolerance, or where three of it are longer than the case watches a link",
+        "wz-conformance-lt's live adapter: an input taken after a send is later than the send, on any clock",
+        "the test of the kept records prints the log of a record that replays to another verdict"
+      ],
+      "verification_bullets": [
+        "wz-conformance-run: interpreted and catalog 73 passed, kept records 4 passed; wz-conformance-suite: 51 passed; wz-conformance-lt: adapter 20 passed",
+        "live on the clock of the tests: zenoh-pico and wz's library for it 1 passed; zenoh, zenoh-c and wz's libraries for them 1 passed",
+        "clippy with warnings denied on wz-conformance-run, wz-conformance-suite and wz-conformance-lt: clean"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "TP-LEASE-6 lets a link last two leases since the last message; the bound becomes one lease once wz's library ends a link a lease after it, and zenoh-pico's verdict is then a fail with its cause"
+      ]
+    },
+    "Round 8180": {
+      "decision_summary": "A send's stage is one word, and a wait is made where a link can wait\n\nA send was told its pass by an enumeration of up to ten cases and a flag, which its body matched again\nfor each of nine questions. The stage is now one word with a bit for each question. The deadline of a\nmessage is made out of line, and only where a frame opens on a link that may be waited for; a lender is\ntold how long to wait and answers what it waited, so the wait is spent in one place. What a send does\nis unchanged.",
+      "changes_bullets": [
+        "DispatchStage is a word of marks; HeldRoom and DispatchPass are deleted",
+        "deadline_at makes a message's deadline, out of the dispatch's body",
+        "PlaceWire::waits_for_room says whether a link is waited for; one that is not is asked with no deadline",
+        "BatchLend::reserve takes a RoomWait and answers the time waited, which claim_up_to alone spends"
+      ],
+      "verification_bullets": [
+        "On main 7e1c2fe27f7 merged into the step, exit 0: 157 tests of the session core in its storage form, 1107 of the engine with several threads",
+        "On main da6751c7b49 merged into the step, exit 0: 529 tests of the session core in its selection form, 685 of the one-thread engine, clippy of the selection form",
+        "The 18 static gates and the landing preflight on the tip, exit 0",
+        "The storage form's clippy, and the sizes of the four images, are not judged yet"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The sizes of the four images are to be written in row TL-1",
+        "The split of the send into its two halves (TL-2) and S2W-2 are built on this step"
+      ]
+    },
+    "Round 8181": {
+      "decision_summary": "A session's watches are asked by one word, and a call of one is claimed on it\n\nTelling one declaration to the program's own watch took a lock ten times and walked the watches five times, and a session with no watch took the watches' lock four times for each record. One word (Marks) now says whether a watch is declared, whether one is owed anything, whether a call is out and whether its watch went meanwhile. A record of a session with no watch reads the word and takes no lock of the watches.\n\nThe call is claimed where its row is found, under the one lock the hand-out takes for an event, and its end lets the claim go and reads what was owed meanwhile in one step. The sink is called where its row holds it and the event is read where the room holds it, so the row's own lock, the count of its holds, the copy on the hand-out's stack and the three questions asked before a call (tell, goes_on, Telling) are gone.\n\nThe room of the events a dispatch heard lies in the session core (HeardRoom), beside the two rules a call without a lock rests on: a place that is read takes no event, and an event makes way once no row is left for it. The losses and the catch-ups lie in a body of their own, the one that takes the session's lock.",
+      "changes_bullets": [
+        "One word for what the watches are and what is owed them; the row's lock, the count of its holds, tell, goes_on and Telling are gone",
+        "The session core holds the room of the events a dispatch heard; the engine keeps the watches' rows alone, one holder of rows waiting to move where there were three",
+        "While a call is out on one thread, another thread's reads find one place of the room free where they found two: the second message such a reader takes in that time is told as a loss, where it was the third"
+      ],
+      "verification_bullets": [
+        "On 62cf85d2ccae, the step without the two before it and main: cargo test -p wz-capi-coop --lib, the names declar, watch, undeclare, let_go and synced: with remote-declaration-watch and declarations-synced-event, 160 ran; the one-thread form with the two, 181 ran; all features, 360 ran; cargo test -p wz-session-core --lib decl_watch, 7 ran; none failed",
+        "On 62cf85d2ccae: clippy --all-targets with warnings denied, exit 0: wz-capi-coop in its default form and with all features, wz-capi-pico in its default form",
+        "On 14cf352dceb, the same with the retraction written in place and main 37cc1cd5715 merged: the default form's names, 165 ran, none failed; clippy of wz-capi-coop in its default form, exit 0",
+        "On 3ba691953f2, the same with main b735396b24e merged: the static gates and the landing preflight, exit 0, the count of rows held for another layer judged against main's",
+        "Not run on 3ba691953f2 as this is written: any test; wz-session-core with tx-lend-only and with all features (queued on 62cf85d2ccae). Not run at all: the image size; the instructions of the step; the whole suites"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The step's instructions and cache misses are not measured; the estimate leaves the narrowed watch's declaration 11 lines over the reference library's",
+        "No model checks the order of the word and the lock: it is argued in the source and held by tests"
+      ]
+    },
+    "Round 8182": {
+      "decision_summary": "A doc link's re-export hop is followed through a use broken over lines\n\nLayer C0d's reader of which crates a crate's docs link into takes `use` statements line by line, so an import or a re-export rustfmt broke over lines gave no edge. The leg's witness of the hop moved to a crate whose import is broken so, and the leg said the walk does not follow the hop. The reader now takes the statement over the file's text.",
+      "changes_bullets": [
+        "tools/wz-verify gates/doclink_dependents.rs: the imports and the re-exports are read over the text of a file; a test holds both broken over lines."
+      ],
+      "verification_bullets": [
+        "wz-verify, filter gates::doclink_dependents: 8 passed, 0 failed; clippy -D warnings --all-targets rc 0.",
+        "NOT RUN: Layer C0d itself."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
