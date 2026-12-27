@@ -385,8 +385,7 @@ fn under_link_a_put_is_kept_until_what_its_faces_declared_moves() {
 #[test]
 fn a_put_of_a_publisher_for_one_node_is_kept_for_that_nodes_face() {
     use wz_session_core::link_restriction::EntityLinks;
-    use wz_session_core::session_tables::own_key::{Asking, RowAsk};
-    use wz_session_core::session_tables::Plane;
+    use wz_session_core::session_tables::own_key::RowAsk;
     use wz_session_core::session_zid::SessionZid;
     each_seed(|seed| {
         for scope in [WriteFilterScope::Session, WriteFilterScope::Link] {
@@ -395,16 +394,10 @@ fn a_put_of_a_publisher_for_one_node_is_kept_for_that_nodes_face() {
             let (nodes, engine, every) = on_two_nodes(&sim, peers, scope, true);
             nodes[1].send(Command::DeclareSubscriber(3, KEY));
             sim.rest(&engine);
-            let ask = RowAsk::WriteFilter {
-                plane: Plane::Subscribers,
-                word: super::levels_to(Locality::Remote).to_bits(),
-                timeout_ms: 0,
-                node: Some(SessionZid::new(&[SECOND_ROUTER_ZID; 4]).expect("a zid")),
-                aggregate: false,
-                asks: Asking::Always,
-                schema: None,
-                plain: true,
-            };
+            let mut ask = super::publisher_ask(super::levels_to(Locality::Remote), true);
+            ask.node = Some(SessionZid::new(&[SECOND_ROUTER_ZID; 4]).expect("a zid"));
+            ask.aggregate = false;
+            let ask = RowAsk::WriteFilter(&mut ask);
             let one = engine
                 .declare_row(KEY, super::filter_key(None), EntityLinks::ANY, ask)
                 .expect("a session with ids left declares")

@@ -285,6 +285,8 @@ faults! {
     LeavesTimeout,
     /// It takes back no liveliness token of a face that ended.
     LeavesToken,
+    /// It drops what came in one write behind the OpenAck.
+    LosesBehindOpen,
     /// It does not hold what its peer declared.
     LosesDeclared,
     /// It closes with the last put it was given not sent.
@@ -589,6 +591,8 @@ struct Implementation {
     told_qos: Option<u8>,
     /// The octets the first write of the next batch holds, where it leaves as two.
     first_write: Option<usize>,
+    /// How many of the next batches come in one write.
+    joined: u16,
     /// Whether it took a Close of its session, or ended it for a reason of its own.
     closed: bool,
     /// What it holds of the time on the link of its session, while the session is open.
@@ -2932,6 +2936,7 @@ impl SystemAdapter for Implementation {
                     Asked::Split(split) => {
                         self.first_write = Some(usize::from(split.first_octets));
                     }
+                    Asked::Join(more) => self.joined = u16::from(more) + 1,
                     Asked::Hold(held) => self.held(held, now),
                     Asked::Close => panic!("no case ends the one link of an implementation"),
                 }
@@ -2940,7 +2945,16 @@ impl SystemAdapter for Implementation {
         };
         match system_port {
             "ut" => self.told(octets, now),
-            "link" => self.receives_batch(&octets[2..], now),
+            "link" => {
+                const OPEN: u8 = 0x02;
+                let joined = self.joined > 0;
+                self.joined = self.joined.saturating_sub(1);
+                let batch = &octets[2..];
+                if joined && self.fault == Fault::LosesBehindOpen && batch[0] & 0x1f != OPEN {
+                    return;
+                }
+                self.receives_batch(batch, now);
+            }
             other => panic!("{other} is no port of the case"),
         }
     }
@@ -3034,6 +3048,7 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
         owed: None,
         told_qos: None,
         first_write: None,
+        joined: 0,
         closed: false,
         idle: None,
     };

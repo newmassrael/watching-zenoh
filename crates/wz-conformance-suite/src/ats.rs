@@ -1050,6 +1050,7 @@ guard = "60s"
         assert_eq!(
             asked.collect::<Vec<_>>(),
             [
+                ("TP-OPEN-3", "join-next-write".to_string()),
                 ("TP-BATCH-1", "split-next-write".to_string()),
                 ("TP-CLOSE-9", "close-link".to_string()),
                 ("TP-FRAG-18", "hold-reads".to_string()),

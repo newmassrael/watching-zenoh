@@ -74,8 +74,7 @@ pub struct zext_e2e_verdict_t {
     pub failed: zext_e2e_failed_t,
     /// The `ZEXT_E2E_HAS_*` bits.
     pub has: zext_e2e_has_t,
-    /// Whether the silence before the frame exceeded the profile's timeout; never under a profile
-    /// whose `timeout_ms` is 0, which states no timeout.
+    /// See [`wz_session_core::frame_verdict::Verdict::timeout`].
     pub timeout: bool,
     /// For `ZEXT_E2E_UNSLOTTED`, why: `ZEXT_E2E_NOT_LISTED` or `_SLOTS_FULL`.
     pub unslotted: zext_e2e_unslotted_t,
