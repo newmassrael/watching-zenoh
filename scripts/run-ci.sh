@@ -9886,8 +9886,8 @@ layer_c1ae_cargo_test_compression() {
 #      standalone), and builds the wz facade under the forwarded feature;
 #   5. covers the reconnect declaration-replay egress seam (the
 #      session-reconnect + declare-* clippy combo compiles `replay_namespace_*`,
-#      and `namespace_reconnect_e2e` proves a replayed declare ships namespaced —
-#      the R311y106 implementation-panel finding).
+#      and wz-session-core's `files::handshake::namespace_replay_and_alias`, run by
+#      Layer C1bnl, proves a replayed declare and an alias ship namespaced).
 #   6. (R311y107) the MULTICAST facet: the egress decorator at the single
 #      outbound chokepoint (apply_egress_multicast_item) + the PER-PEER ingress
 #      strip on the dispatcher (the `namespace_ingress_is_per_peer` proof — wz
@@ -9912,12 +9912,6 @@ layer_c1ax_cargo_test_routing_namespace() {
     _runci_legs_open C1ax || return 1
     _runci_leg namespace -- _runci_guarded_test "C1AX namespace" \
         cargo test -p wz-session-core --features routing-namespace,session-unicast,codec-push,codec-request,codec-response,codec-response-final,codec-declare,reassembly --lib namespace --quiet
-    wz_test_args wz-runtime-tokio namespace_alias_e2e
-    _runci_leg namespace-alias-e2e -- _runci_guarded_test "C1AX namespace_alias_e2e" \
-        cargo test -p wz-runtime-tokio --features routing-namespace "${WZ_TEST_ARGS[@]}" --quiet
-    wz_test_args wz-runtime-tokio namespace_reconnect_e2e
-    _runci_leg namespace-reconnect-e2e -- _runci_guarded_test "C1AX namespace_reconnect_e2e" \
-        cargo test -p wz-runtime-tokio --features routing-namespace,session-reconnect "${WZ_TEST_ARGS[@]}" --quiet
     _runci_leg session-multicast -- _runci_guarded_test "C1AX session-multicast" \
         cargo test -p wz-session-core --no-default-features --features routing-namespace,session-multicast,codec-join,codec-frame,codec-close,codec-push,codec-declare,codec-response,codec-response-final,liveliness-token,query-queryable,reassembly,pubsub-put --lib namespace --quiet
     # So the prescription is restated as a MECHANICAL one rather than an
@@ -13366,7 +13360,7 @@ layer_c1ca_cargo_test_derived_initial_sn() {
 # (`crates/wz-session-core/tests/it/files/handshake/mod.rs`).
 layer_c1cb_cargo_test_init_ack_admission() {
     _runci_guarded_test C1cb \
-        cargo test -p wz-session-core --features accept-cookie,codec-close,codec-declare,codec-frame,codec-init-body,codec-keep-alive,codec-open-body,codec-push,codec-request,codec-response,codec-response-final,session-extcompression,session-extqos,session-extshm,session-unicast,session-unicast-accept,session-unicast-open,south-subregions,transport-batching,transport-fragmentation,transport-keepalive,transport-lowlatency,transport-multilink,transport-qos --test wz_session_core_it files::handshake::session_fsm_driver_loop:: --quiet || return 1
+        cargo test -p wz-session-core --features accept-cookie,carries-zenoh-session-rules,codec-close,codec-declare,codec-frame,codec-init-body,codec-keep-alive,codec-open-body,codec-push,codec-request,codec-response,codec-response-final,declare-keyexpr,declare-subscriber,reassembly,routing-namespace,secure-channel,session-close-ingress,session-extcompression,session-extqos,session-extshm,session-reconnect,session-unicast,session-unicast-accept,session-unicast-open,south-subregions,switchboard,transport-batching,transport-fragmentation,transport-keepalive,transport-lowlatency,transport-multilink,transport-qos --test wz_session_core_it files::handshake::session_fsm_driver_loop:: --quiet || return 1
 }
 
 # ─── Layer C1cg — subsystem runtime partitioning (R311y825) ──
@@ -14764,9 +14758,8 @@ layer_c1o_keyexpr_gating_behavior() {
 #
 # A fragment lost, doubled or overtaken on the link, and the messages after it, are
 # judged over the simulated world by wz-capi-coop's `tests::face_rejoin::`.
-# The clippy line below clippy-gates the transport-fragmentation test targets
-# (layer3_reassembly_rx); the C2 workspace
-# clippy resolves DEFAULT features only, so these transport-fragmentation-gated
+# The clippy line below clippy-gates the transport-fragmentation test targets;
+# the C2 workspace clippy resolves DEFAULT features only, so these transport-fragmentation-gated
 # files were rustc-checked by the test build above but never clippy-linted
 # (gate-skew, same shape the C1u/C1v lanes close for tls/ws).
 #
@@ -14779,11 +14772,7 @@ layer_c1l_reassembly() {
     }
     _runci_legs_open C1l || return 1
     _runci_leg reassembly-reassembly -- _runci_guarded_test "C1l reassembly +reassembly" cargo test -p wz-session-core --features reassembly --lib reassembly --quiet
-    wz_test_args wz-runtime-tokio layer3_reassembly_rx
-    _runci_leg layer3-reassembly-rx-reassembly -- _runci_guarded_test "C1l layer3_reassembly_rx +reassembly" cargo test -p wz-runtime-tokio --features reassembly "${WZ_TEST_ARGS[@]}" --quiet
     _runci_leg reassembly-transport-fragmentation -- _runci_guarded_test "C1l reassembly +transport-fragmentation" cargo test -p wz-session-core --features transport-fragmentation --lib reassembly --quiet
-    wz_test_args wz-runtime-tokio layer3_reassembly_rx
-    _runci_leg layer3-reassembly-rx-transport-fragmentation -- _runci_guarded_test "C1l layer3_reassembly_rx +transport-fragmentation" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
     # R311y474 — the udp leg of the adminspace {src,dst} pairing proof. Only ONE
     # test selects here: the file's other four legs are gated on link features this
     # set does not arm, and each is guarded in ITS OWN transport lane (C1t serial,
