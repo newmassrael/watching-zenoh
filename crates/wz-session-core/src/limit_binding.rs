@@ -49,7 +49,6 @@ use core::marker::PhantomData;
 use core::ptr;
 
 use crate::bounded::Storage;
-use crate::id_order::{halve, IdOrder};
 use crate::policy_binding::{Driven, LimitKind};
 
 /// The quota of a bound: the most the running code admits, or no bound at all.
@@ -1198,40 +1197,6 @@ impl<S: LimitIds> LimitEntry<S> {
             Some((id, _)) => id,
             None => &[],
         }
-    }
-
-    /// The places of `table`'s rows in the order of their ids.
-    pub(crate) const fn order_by_id<const N: usize>(table: &[Self; N]) -> IdOrder<N> {
-        let mut ids: [&[u8]; N] = [&[]; N];
-        let mut room: &mut [&[u8]] = &mut ids;
-        let mut rest: &[Self] = table;
-        while let ([slot, after @ ..], [entry, tail @ ..]) = (room, rest) {
-            *slot = entry.id_bytes();
-            room = after;
-            rest = tail;
-        }
-        IdOrder::of(&ids)
-    }
-
-    /// The place in `table` of the limit whose id is `id`, among `alike`, the places of the rows
-    /// whose id is as long ([`IdOrder::of_length`]).
-    // One body for every reader, rather than the walk copied into each.
-    #[inline(never)]
-    pub(crate) fn place_by(alike: &[u8], table: &[Self], id: &str) -> Option<usize> {
-        halve(alike, |place| {
-            Some(table.get(place)?.id_bytes().cmp(id.as_bytes()))
-        })
-    }
-
-    /// The place in `table` of the limit whose id is `id`, for a table of few rows, which no order
-    /// is kept of. An id of another length is passed over by the byte of its row that holds it.
-    // One body for every reader of a snapshot's table, rather than the walk copied into each.
-    #[inline(never)]
-    pub fn place_in(table: &[Self], id: &str) -> Option<usize> {
-        let len = u8::try_from(id.len()).ok()?;
-        table
-            .iter()
-            .position(|entry| entry.row.id_len == len && entry.is_named(id))
     }
 
     /// Whether a stage after the build may select `value`, in a constant too: `Ok` where

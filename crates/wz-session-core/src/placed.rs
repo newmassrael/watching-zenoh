@@ -340,9 +340,11 @@ impl<'r, D> ValueWritten<'r, D> {
     }
 
     /// The value moved out of its place, which holds nothing after.
+    // No method: this one derefs to its value, so a method here would be called in place of the
+    // value's own of the same name (`Option::take`).
     #[inline(always)]
-    pub fn take(self) -> D {
-        let this = core::mem::ManuallyDrop::new(self);
+    pub fn into_value(written: Self) -> D {
+        let this = core::mem::ManuallyDrop::new(written);
         // SAFETY: the value was written whole at its place and is owned by this one alone, which
         // is not dropped, so it is read out once.
         unsafe { this.at.as_ptr().read() }
@@ -738,6 +740,19 @@ mod tests {
         assert_eq!(made_around(at, ValuePlace::new(place).write(6)), (7, 7));
     }
 
+    /// A method named on a value where it lies is the value's own: what is taken out of an option
+    /// leaves its place written, and its owner may write it again. Turned red, as a build that does
+    /// not compile, by a method of the owner's under the name.
+    #[test]
+    fn an_option_is_taken_from_and_written_again_where_it_lies() {
+        let mut place = core::mem::MaybeUninit::uninit();
+        let mut written = ValuePlace::new(&mut place).write(Some(6));
+        let held = written.take();
+        assert_eq!((held, *written), (Some(6), None));
+        *written = held.map(|held| held + 1);
+        assert_eq!(ValueWritten::into_value(written), Some(7));
+    }
+
     /// A place made for one value holds a shorter one, where it lies. Turned red by a place of
     /// another address.
     #[test]
@@ -756,7 +771,7 @@ mod tests {
     fn a_value_written_leaves_its_place_whole_or_part_by_part_and_is_dropped_once() {
         let (one, two) = (Cell::new(0), Cell::new(0));
         let mut place = core::mem::MaybeUninit::uninit();
-        let taken = ValuePlace::new(&mut place).write(Counted(&one, 3)).take();
+        let taken = ValueWritten::into_value(ValuePlace::new(&mut place).write(Counted(&one, 3)));
         assert_eq!((taken.1, one.get()), (3, 0));
         drop(taken);
         assert_eq!(one.get(), 1, "by who took it");

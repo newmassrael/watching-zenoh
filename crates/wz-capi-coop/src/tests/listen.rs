@@ -32,6 +32,7 @@ use wz_session_core::qos::CongestionControl;
 use wz_session_core::query_sink::QueryRef;
 #[cfg(feature = "push")]
 use wz_session_core::reply_sink::ReplyRef;
+use wz_session_core::session_init_params::KeepAliveConf;
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
@@ -520,16 +521,6 @@ fn a_place_owing_a_departure_refuses_a_face_until_it_is_told() {
         let _next = world_client(&sim, &endpoint, 5, 0xc3);
         sim.turns_until("the next client's face to be up", || full.faces_up() == 1);
     });
-}
-
-/// The session's policies, with `link-lease` at `peers`: a listener takes the lease each peer's
-/// Open states, as zenoh holds each peer for the lease it advertised.
-fn leasing_peers(config: &CoopConfig) -> wz_session_core::policy::SessionPolicy {
-    let mut policy = crate::engine::resolve_policy(config);
-    policy
-        .select_link_lease(wz_session_core::policy::LinkLease::Peers)
-        .expect("policy-selection keeps every value in the test build's domain");
-    policy
 }
 
 /// The session's policies, with `link-refusal` at `value`.
@@ -1964,6 +1955,49 @@ fn a_read_goes_on_with_the_input_its_step_left_held() {
                 "each batch a unit, both in the one step"
             );
         }
+    });
+}
+
+/// Links that never run dry hold no connection off their session's port: every read finds input
+/// held (`Takes::input_held`, as a stream's does that brings more than each read takes) and waits for
+/// nothing, and a wait alone tells of a connection, so a read looks once the reads before it may
+/// have taken 1,024 units (`UNLOOKED_UNITS`), each as many as a run of a walk takes (`RUN_UNITS`).
+/// The peer that dialled is answered soon after, judged in reads and not in time. The CONTROL is
+/// that every one of those reads found input held. Turned red by a read whose wait held input always
+/// makes none (`Session::seat_wait`), and by one that looks at every read. Run under each seed of
+/// `SEEDS`.
+#[test]
+fn links_that_never_run_dry_hold_no_connection_off_their_port() {
+    // The read that looks, and as many after it as the handshake's first answer waits for at most:
+    // the face's session made, its peer's first message read, and one to spare.
+    const LOOKS: usize = 1024 / 32;
+    const READS: usize = LOOKS + 3;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_reader(&sim, |_| {});
+        let held = || listener.takes.held_input_reads.load(Ordering::SeqCst);
+        listener.takes.input_held.store(true, Ordering::SeqCst);
+        let dialled = raw_dial(&endpoint, 4);
+        assert!(matches!(dialled.write(&init_syn(0xc2)), Ok(9)));
+        let before = held();
+        let mut reads = 0;
+        while waiting(&dialled) == 0 {
+            assert!(
+                reads < READS,
+                "the port was not looked at within {READS} reads (seed {seed:#x})"
+            );
+            let _ = SessionDrive::read(&*listener, false);
+            reads += 1;
+        }
+        assert!(
+            reads >= LOOKS,
+            "a look before its units went by: {reads} reads (seed {seed:#x})"
+        );
+        assert_eq!(
+            held() - before,
+            reads,
+            "CONTROL: a read found no input held (seed {seed:#x})"
+        );
     });
 }
 
@@ -4452,9 +4486,8 @@ fn a_quiet_read_sends_the_keep_alive_on_time() {
 }
 
 /// A face's own deadlines are served by its look and its step, not by the session's bookkeeping:
-/// a listener whose one client holds it to a short lease (its policy `link-lease` at `peers`,
-/// which takes the lease the client's Open states: under `dialler-adopts` the listener keeps its
-/// own) sends that client a keep-alive at each third of the lease, and runs its bookkeeping at none
+/// a listener whose one client holds it to a short lease, which its Open states, sends that client
+/// a keep-alive at each third of the lease, and runs its bookkeeping at none
 /// of the eight KeepAlives counted after the bring-up's. CONTROL: the bookkeeping ran as the
 /// client's face came up, and the client's link is still up after them. Turned red by a ledger due by a face's own deadline
 /// (`Timing::settle_ledger`), which the look reads before its step moves it, or by a keep-alive's
@@ -4473,7 +4506,7 @@ fn a_faces_keep_alive_runs_no_bookkeeping() {
                 config.idle_wait_ms = 10_000;
                 config.lease_ms = 60_000;
             },
-            leasing_peers,
+            crate::engine::resolve_policy,
         );
         let listener = sim.hand(listener);
         let before_up = listener.services();
@@ -4514,6 +4547,81 @@ fn a_faces_keep_alive_runs_no_bookkeeping() {
             0,
             "the bookkeeping ran at a face's keep-alive"
         );
+    });
+}
+
+/// A quiet link between two nodes of different leases stays up, whichever end dialled and however
+/// many KeepAlives each puts in a lease: each end holds the other for the lease the other
+/// advertised, and speaks within the smaller of the two, so an end that lets the link go after the
+/// smaller, as zenoh-pico's dialler does, hears it in time too. The longest silence is measured on
+/// each end's own KeepAlives over twelve of the shorter leases. CONTROL: each end spoke at least
+/// once in every one of its own leases, so the measure read its KeepAlives. Turned red by an end
+/// that holds its peer for its own shorter lease (`SessionLinkActions::adopted_lease_ms`), or by an
+/// accepted link that paces by its own longer one (`admit_open_syn`). Run under each seed of
+/// `SEEDS`, both sessions handed to the world and its clock moved 20 ms a turn.
+#[test]
+fn a_quiet_link_of_two_leases_stays_up_and_is_spoken_on_within_the_smaller() {
+    const SHORT_MS: u64 = 1_000;
+    const LONG_MS: u64 = 10_000;
+    const STEP_MS: u64 = 20;
+    let paces = [KeepAliveConf::PICO, KeepAliveConf::ZENOH];
+    let pairs = [(SHORT_MS, LONG_MS), (LONG_MS, SHORT_MS)];
+    each_seed(|seed| {
+        for (dialler_ms, listener_ms) in pairs {
+            for (dialler_pace, listener_pace) in paces
+                .into_iter()
+                .flat_map(|one| paces.map(|two| (one, two)))
+            {
+                let case = format!(
+                    "dialler {dialler_ms} ms {dialler_pace:?}, listener {listener_ms} ms \
+                     {listener_pace:?}, seed {seed:#x}"
+                );
+                let sim = Sim::new(seed);
+                let (listener, endpoint) = world_listening(&sim, |config| {
+                    config.lease_ms = listener_ms;
+                    config.keep_alive = listener_pace;
+                });
+                let client = sim.open_handed(
+                    host(3),
+                    client_config()
+                        .with(|config| CoopConfig {
+                            zid: config_zid(0xc1),
+                            lease_ms: dialler_ms,
+                            keep_alive: dialler_pace,
+                            ..config
+                        })
+                        .dial(vec![endpoint]),
+                );
+                let up = || (listener.faces_up(), client.faces_up()) == (1, 1);
+                sim.turns_until("the client's face", up);
+                let clock = sim.clock();
+                let sent = || {
+                    [&*listener, &*client]
+                        .map(|session| session.takes.keep_alives.load(Ordering::SeqCst))
+                };
+                let began_ms = clock.now_us() / 1_000;
+                let mut spoke = [(sent()[0], began_ms, 0), (sent()[1], began_ms, 0)];
+                sim.turns_with_time(STEP_MS, "twelve of the shorter leases", || {
+                    let now_ms = clock.now_us() / 1_000;
+                    for ((count, at_ms, longest_ms), now_sent) in spoke.iter_mut().zip(sent()) {
+                        *longest_ms = now_ms.saturating_sub(*at_ms).max(*longest_ms);
+                        if now_sent != *count {
+                            (*count, *at_ms) = (now_sent, now_ms);
+                        }
+                    }
+                    assert!(up(), "a link lost after {} ms: {case}", now_ms - began_ms);
+                    now_ms - began_ms >= 12 * SHORT_MS
+                });
+                for ((_, _, longest_ms), own_ms) in spoke.into_iter().zip([listener_ms, dialler_ms])
+                {
+                    assert!(longest_ms <= own_ms, "CONTROL: {case}");
+                    assert!(
+                        longest_ms < SHORT_MS,
+                        "silent for {longest_ms} ms where the peer may hold it {SHORT_MS} ms: {case}"
+                    );
+                }
+            }
+        }
     });
 }
 

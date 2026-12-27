@@ -245,6 +245,13 @@ impl<T, R: NotedRawMutex> Mutex<T, R> {
         }
     }
 
+    /// Leave `notes` to the lock's holder where one has it, the lock never taken
+    /// ([`NotedRawMutex::leave_held`]): whether one had it.
+    #[inline]
+    pub fn leave_held(&self, notes: u8) -> bool {
+        self.raw.leave_held(notes)
+    }
+
     /// The notes left to the lock now ([`NotedRawMutex::noted`]).
     pub fn noted(&self) -> u8 {
         self.raw.noted()

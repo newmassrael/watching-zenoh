@@ -5686,6 +5686,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
+    // The lanes alone leave in another order than they were handed over: a datagram link's frames are
+    // written as they are handed over, and a ring's in the order lent.
+    #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+    pub(crate) fn tx_fence(&self) {
+        self.tx.hold().ring_moves().fence();
+    }
+
     // A link whose receive buffer is its pipeline's keeps the session's pool, each buffer a frame
     // of the batch; a framing whose frame grows with what it stuffs keeps its one buffer. The end
     // of the unit that runs the session's Established takes it, where this finds the unit held.
@@ -7316,6 +7323,56 @@ mod tests {
         assert_eq!(
             *link.pipe().writes.borrow(),
             [batch(b"data"), batch(&[0x03, 0x00])]
+        );
+    }
+
+    /// A Control message a stream had no room for leaves behind the data its session handed over
+    /// before the fence, whatever the lanes' order, and ahead of what was handed over after it: a
+    /// retraction does not reach the peer before the puts sent on what it retracts, nor a put
+    /// before the declaration it is sent on. Turned red by a link that does not pass the fence on
+    /// to its lanes (`LinkBody::tx_fence`), or by a reader that takes the control lane first all
+    /// the same (`TxLanes::fence`).
+    #[cfg(all(
+        feature = "keeps-rest",
+        feature = "link-pipeline",
+        not(feature = "session-slot")
+    ))]
+    #[test]
+    fn a_piped_links_control_frame_waits_for_the_data_handed_over_before_its_fence() {
+        use crate::link_body::LinkBody;
+        use wz_session_core::link::BoxedLinkDriver;
+
+        let link: LinkBody<Tested> = LinkBody::Flow(
+            StreamFlow::over(
+                Pipe::<true>::default(),
+                RxRegion::kept(1, 256).expect("the heap has room"),
+                TxRegion::lanes(256).expect("the heap has room"),
+            )
+            .expect("the place holds the socket's type"),
+        );
+        let LinkBody::Flow(flow) = &link else {
+            panic!("the test's link is made over a stream");
+        };
+        link.shape_tx_queue(shaped_queue(true));
+        flow.pipe().takes.set(Some(0));
+        let send = |bytes: &[u8], priority: Priority| {
+            assert_eq!(
+                link.send_prioritized(bytes, Reliability::Reliable, priority),
+                LinkSendOutcome::Sent,
+                "the link keeps what its stream does not take"
+            );
+        };
+        send(b"put", Priority::Data);
+        link.tx_fence();
+        send(b"undeclare", Priority::Control);
+        send(b"after", Priority::RealTime);
+        assert!(flow.pipe().writes.borrow().concat().is_empty());
+
+        flow.pipe().takes.set(None);
+        flow.service();
+        assert_eq!(
+            flow.pipe().writes.borrow().concat(),
+            [batch(b"put"), batch(b"undeclare"), batch(b"after")].concat()
         );
     }
 
