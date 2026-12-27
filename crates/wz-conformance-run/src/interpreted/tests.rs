@@ -138,6 +138,8 @@ faults! {
     EndsCutMessage,
     /// It ends a Request that reached several queryables with each query of it that ends.
     EndsEach,
+    /// It ends what it holds of every session with that of one.
+    EndsEverySession,
     /// It ends a Request before it answers it.
     EndsFirst,
     /// It ends the Fragments of a message before the last of it.
@@ -190,6 +192,8 @@ faults! {
     GivesUnmatched,
     /// It does what a marker of a Fragment asks where no patch was agreed.
     HeedsMarkers,
+    /// It holds 16 key expressions of its peer and no more.
+    HoldsFewKeys,
     /// It answers an Interest that asks for aggregated replies with each declaration it matches.
     IgnoresAggregate,
     /// It ends the session over rejoined bytes that are no message, and does nothing a marker of a
@@ -229,6 +233,8 @@ faults! {
     KeepsUndeclared,
     /// It knows an extension by its id alone, whatever its encoding.
     KnowsById,
+    /// It knows a query by the id of its Request alone, whoever asked.
+    KnowsByRequest,
     /// It states its lease in seconds, which the protocol has as well.
     LeaseInSeconds,
     /// It leaves what follows a KeepAlive in its batch.
@@ -334,6 +340,8 @@ faults! {
     ReachesOne,
     /// It takes the first transport message of a batch and leaves the others.
     ReadsFirstMessage,
+    /// After a Fragment went missing it takes none until a Frame has come.
+    RecoversByFrame,
     /// It tells its user that a put it gave up in the middle failed.
     RefusesCutMessage,
     /// It closes every link it accepts, at the InitSyn.
@@ -523,6 +531,8 @@ struct Implementation {
     taken: [[u64; PRIORITIES]; 2],
     /// The bytes of the Fragments of a message that has not ended, as `taken` stands.
     fragments: [[Vec<u8>; PRIORITIES]; 2],
+    /// Whether a Fragment went missing and no Frame has come since.
+    broken: bool,
     /// The key expression and the payload of the last put, not sent yet, of one that closes over it.
     staged: Option<(String, Vec<u8>)>,
     /// What its link still takes while its peer reads nothing, in batches. None while it reads.
@@ -602,6 +612,8 @@ struct Query {
     queryable: u8,
     /// The id of its Request.
     request: u8,
+    /// The test link that one came on.
+    link: &'static str,
     ended: bool,
 }
 
@@ -1158,7 +1170,11 @@ impl Implementation {
         let starts = marker == Some(FIRST);
         let judged = !starts || self.fault == Fault::DropsFirstAfterGap;
         if !follows && !held.is_empty() && judged && self.fault != Fault::JoinsOverGap {
+            self.broken = true;
             return held.clear();
+        }
+        if self.broken && self.fault == Fault::RecoversByFrame {
+            return;
         }
         match marker {
             None if heeds && held.is_empty() => return,
@@ -1886,19 +1902,31 @@ impl Implementation {
         self.indicates(now, "QUERY", &record);
     }
 
-    /// The id of the Request of the query `query`, where it holds that one.
-    fn request_of(&self, query: u8) -> Option<u8> {
+    /// The id of the Request of the query `query`, where it holds that one, whose link it sends on
+    /// from here on.
+    fn request_of(&mut self, query: u8) -> Option<u8> {
         let of = self.queries.iter().find(|of| of.handle == query)?;
-        Some(of.request)
+        let request = of.request;
+        let last = self.queries.iter().rfind(|of| of.request == request);
+        self.link = match self.fault {
+            Fault::KnowsByRequest => last?.link,
+            _ => of.link,
+        };
+        Some(request)
     }
 
     /// Ends the query `query` of the Request `request`, and the Request with the last of its queries.
     fn ends_query(&mut self, now: Instant, query: u8, request: u8) {
         let of = self.queries.iter_mut().find(|of| of.handle == query);
-        if std::mem::replace(&mut of.expect("a query it holds").ended, true) {
+        let of = of.expect("a query it holds");
+        let link = of.link;
+        if std::mem::replace(&mut of.ended, true) {
             return;
         }
-        let of_request = || self.queries.iter().filter(|of| of.request == request);
+        let of_request = || {
+            let of_link = self.queries.iter().filter(|of| of.link == link);
+            of_link.filter(|of| of.request == request)
+        };
         let done = match self.fault {
             Fault::EndsEach => true,
             Fault::EndsAtFirst => of_request().filter(|of| of.ended).count() == 1,
@@ -1931,6 +1959,8 @@ impl Implementation {
         const FUTURE: u8 = 0x40;
         const FINAL: u8 = 0x19;
         const SUBSCRIBERS_ON_A_KEY: u8 = 0x32;
+        // The key expression follows an id, and M says that its sender declared it.
+        const SUBSCRIBERS_UNDER_AN_ID: u8 = 0x72;
         const AGGREGATE: u8 = 0x80;
         const QUERYABLES_ALONE_ON_A_KEY: u8 = 0x34;
         // With the key expressions, whose declarations `names` makes as it needs them.
@@ -1950,12 +1980,21 @@ impl Implementation {
         }
         let (current, future) = (message[0] & CURRENT != 0, message[0] & FUTURE != 0);
         assert_eq!(message[0] & !(CURRENT | FUTURE), FINAL);
-        assert_eq!(message[3..5], [0, 4], "a key expression written whole");
-        let before = std::str::from_utf8(&message[5..]).unwrap();
+        let kind = message[2] & !AGGREGATE;
+        let named = match message[3] {
+            0 => "",
+            // An id it knows nothing under restricts the Interest to nothing.
+            id => self.declared_under(id).unwrap_or("?"),
+        };
+        assert_eq!(message[3] != 0, kind == SUBSCRIBERS_UNDER_AN_ID, "whose id");
+        let (length, suffix) = (usize::from(message[4]), &message[5..]);
+        assert_eq!(suffix.len(), length, "a suffix and nothing after it");
+        let suffix = std::str::from_utf8(suffix).unwrap();
+        let before = &(named.to_string() + suffix);
         let before = before.strip_suffix("**").expect("what ends in **");
         let aggregate = message[2] & AGGREGATE != 0 && self.fault != Fault::IgnoresAggregate;
-        let asked = match message[2] & !AGGREGATE {
-            SUBSCRIBERS_ON_A_KEY => SUBSCRIBER,
+        let asked = match kind {
+            SUBSCRIBERS_ON_A_KEY | SUBSCRIBERS_UNDER_AN_ID => SUBSCRIBER,
             QUERYABLES_ON_A_KEY | QUERYABLES_ALONE_ON_A_KEY => QUERYABLE,
             TOKENS_ON_A_KEY => TOKEN,
             other => panic!("{other} is no kind a case asks for"),
@@ -2117,6 +2156,7 @@ impl Implementation {
         match message[0] & 0x1f {
             DECLARE if self.fault == Fault::LosesDeclared => {}
             DECLARE => match message[1] & 0x1f {
+                0 if self.fault == Fault::HoldsFewKeys && self.declared.len() == 16 => {}
                 0 if self.declared_under(message[2]).is_none() => {
                     self.declared.push((message[2], key(3).0));
                 }
@@ -2165,6 +2205,7 @@ impl Implementation {
                         handle: self.handle,
                         queryable,
                         request: message[1],
+                        link: self.link,
                         ended: false,
                     });
                     self.gives_query(now, queryable, &key, &body);
@@ -2327,10 +2368,12 @@ impl Implementation {
                 } else if of == FRAGMENT {
                     let follows = number == (last + 1) & self.largest;
                     self.takes_fragment(header, carried, (channel, priority), follows, now);
-                } else if self.first_write.is_some() {
-                    self.takes_two(carried, now);
                 } else {
-                    self.takes(carried, now);
+                    self.broken = false;
+                    match self.first_write {
+                        Some(_) => self.takes_two(carried, now),
+                        None => self.takes(carried, now),
+                    }
                 }
                 return;
             }
@@ -2684,7 +2727,11 @@ fn bytes_of(bytes: &[u8]) -> Vec<u8> {
 
 /// A text of fewer than 24 bytes in CBOR.
 fn text(text: &str) -> Vec<u8> {
-    let mut octets = vec![0x60 | u8::try_from(text.len()).unwrap()];
+    let length = u8::try_from(text.len()).unwrap();
+    let mut octets = match length {
+        0..24 => vec![0x60 | length],
+        _ => vec![0x78, length],
+    };
     octets.extend(text.bytes());
     octets
 }
@@ -2796,6 +2843,7 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
         gets: Vec::new(),
         taken: [[0; PRIORITIES]; 2],
         fragments: Default::default(),
+        broken: false,
         staged: None,
         room: None,
         line: Vec::new(),
