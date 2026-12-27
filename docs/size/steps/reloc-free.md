@@ -1519,10 +1519,16 @@ the whole line is gone.
 - **OD-15, an endpoint read in one pass.** Nine bodies walk the text of an endpoint again and again,
   55 lines (M): one pass writes its scheme, its address, its port and where its options lie, about
   20 (E). The old bodies go with their last callers.
-- **OD-16, the pools' layout read where it lies.** `Reserved::lay` copies the build's plan, a
-  constant, into the head of the region, 24 code lines and 18 data lines of a process's first
-  session (M). The head keeps the plan's address, and the C locale is made by the first door that
-  reads a number.
+- **OD-16, the pools' layout read where it lies.** `Reserved::lay` copied the build's plan, a
+  constant, into the head of the region: 24 code lines and 18 data lines of a process's first
+  session (M). A table of chunks now keeps its plan's address, and of each class its first free
+  chunk and how many are held, 8 B where it kept 24 and the class's number. Zero bytes say that
+  every chunk is free, so laying the pools writes where the memory and the plan lie and nothing of a
+  kind, and the counts' zeros are the block's own. A program's own counts have their plan copied
+  into the region once, as nothing else keeps it. A take reads the plan's line of its class (16 B a
+  class) beside the pool's, and a give looks its place up over 8 lines where it was 12; a payload's
+  give reads no plan. The C locale is still made with the region: made by the first door that reads
+  a number, it would be memory taken after the open.
 - **OD-17, an unstated limit is not written.** The numbers of a config's limits are read only under
   the bit that says each was stated, so a config that states none writes the bits alone: 114
   instructions of a prepare, the set zeroed as the config is made and again as its document is read.

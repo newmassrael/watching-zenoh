@@ -8589,6 +8589,64 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8190": {
+      "decision_summary": "Every cell of the functions of keys, encodings and names is judged against zenoh-pico, and the functions name what they were handed.",
+      "changes_bullets": [
+        "a key or an encoding constructor answers a text not UTF-8 as invalid, a NULL as a NULL and a text it has no room for as out of memory",
+        "a text in canon form is canonized without a write, so one in read-only memory is taken",
+        "the cell generator makes a text a call writes in a buffer with its length beside it, an encoding whole, bare and of one byte, and each enumerator of an enum",
+        "501 cells of 107 functions have their rows: 375 compared, 74 stronger, 36 pico-defect, 16 exempt"
+      ],
+      "verification_bullets": [
+        "the five cell tests and the pure function oracle against the real library; wz-capi-pico by name in 3 forms (165, 166 and 179 tests); clippy: 2 crates in their default form; forms not run: the others"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the functions of values and of the system, and 28 enum values, are not compared yet"
+      ]
+    },
+    "Round 8191": {
+      "decision_summary": "A build without shared key ids declares and resolves a key as it did before them",
+      "changes_bullets": [
+        "the mint of a key expression id asks its rule beside the tables at each question, so it writes the session's count where the count lies; the tuple it returned and OwnIds::of are gone",
+        "resolve_rows reads the dictionary beside our own space given apart only in a build with shared-key-ids",
+        "docs/design/tokio-engine-exit.md names the usrpwd table no node changes while it runs, which went with the tokio engine's store and is not built yet"
+      ],
+      "verification_bullets": [
+        "the no_std image: 112 bytes of code less than its merge base, which is what the landing of the one dictionary had added; RAM as before",
+        "28 tests of wz-session-core over the mint and the resolver: ok",
+        "clippy of wz-session-core in its default form and in the heap form with shared-key-ids: exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a node that changes its users while it runs is not built on the cooperative engine"
+      ]
+    },
+    "Round 8192": {
+      "decision_summary": "The pools of a process read their layout from the plan they were laid by. A table of chunks kept a copy of what its plan says of each class; it now keeps the plan's address and, of each class, its first free chunk and how many are held, where zero bytes say that every chunk is free. Laying the pools therefore writes where the memory and the plan lie and nothing of any kind, and a kind no object is taken of costs a process no memory line. Pools of counts a program states keep their plan's table in their own region, once.",
+      "changes_bullets": [
+        "crates/wz-heap/src/chunks.rs: a table reads its plan where it lies and keeps the free lists alone; the doors by a chunk's number and the look-up of a size's class, which only tests asked, are deleted",
+        "crates/wz-capi-pico/src/process_pool.rs: the build's plan is read in the image, a program's own is kept in the region, and the counts' zeros are written only over memory that is not zero",
+        "docs/size/steps/reloc-free.md, deploy/size-steps: the step OD-16 as built and its register row"
+      ],
+      "verification_bullets": [
+        "wz-heap with commit-rows: the tests of the chunk tables, 27 passed on the commit before the span's length was kept in the table",
+        "wz-capi-pico with the profile features: the tests of the pools, 92 passed; with commit-rows added, the tests of the process pools, 68 passed",
+        "clippy of wz-capi-pico in its default form and of wz-heap with commit-rows, all targets: pass on the commit before the last merge",
+        "the static gates and the landing preflight: pass on the tip"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the image sizes and the memory lines of a prepare are not measured yet; the estimate is about 24 code lines and 23 data lines of a process's first prepare",
+        "a take of a pool's slot reads one line of the plan more than before; the cells that take one for each message are to be read for it"
+      ]
     }
   },
   "inventory_entries": {
