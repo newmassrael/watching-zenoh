@@ -416,7 +416,11 @@ typedef struct zext_liveliness_subscriber_options_t {
  * shared by a later declaration of the key on the same set alone. An entity
  * declared on the key names it by the declaration only where the entity's own
  * set lies within this one; a put or a get, which may go to any link, names
- * the key whole. */
+ * the key whole. Whether the set is allowed is the session's
+ * entity-link-restriction policy, as for every set here, whatever its
+ * key-wire-form policy: that one says when a link of the set is told, which
+ * under on-use is before the first message that names the key by the
+ * declaration. */
 typedef struct zext_keyexpr_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu

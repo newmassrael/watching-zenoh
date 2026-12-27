@@ -6580,13 +6580,15 @@
 "wz-capi-pico:link_reads:::381637ad matching-links" = ""
 
 # The link reads on sessions of the simulated world (`matching-links`, `link-set-reads`,
-# `keyexpr-on-links`).
+# `keyexpr-on-links`), a key declared on a set under each key-wire form among them
+# (`keyexpr-declare-on-use`).
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042" = "wz-capi-pico|hook|link_reads::tests::sessions::|"
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 app-transport" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 config-drive" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 config-limits" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 config-policy" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 connectivity" = ""
+"wz-capi-pico:link_reads::tests::sessions:::2f68e042 keyexpr-declare-on-use" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 keyexpr-on-links" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 link-set-reads" = ""
 "wz-capi-pico:link_reads::tests::sessions:::2f68e042 matching-links" = ""

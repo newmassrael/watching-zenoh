@@ -5493,8 +5493,8 @@ def check(notes: pathlib.Path | None) -> int:
     upstream = upstream_disagreement_findings(PICO_TREE)
     for finding in upstream:
         print(f"  pico-package check: {finding}", file=sys.stderr)
-    print(f"  pico-package check: zenoh-pico's {len(UPSTREAM_UNDEFINED) + len(UPSTREAM_UNDECLARED)} doors its "
-          f"headers and its library disagree on, its {len(UPSTREAM_SWITCHED_FAMILIES)} families they disagree on "
+    print(f"  pico-package check: zenoh-pico's {len(UPSTREAM_UNDECLARED)} door its "
+          f"library exports and no header declares, its {len(UPSTREAM_SWITCHED_FAMILIES)} families they disagree on "
           f"with a switch off, and its programs' {len(PROGRAM_HEADERS)} headers past its own, at the pinned tree: "
           f"{'FAIL' if upstream else 'OK'}")
     return 1 if found or other_arm or off_pin or upstream else 0
@@ -8247,30 +8247,23 @@ C_CLOSERS = {"(": ")", "[": "]", "{": "}"}
 PROGRAM_HEADERS = ("zenoh-pico/protocol/codec.h",)
 # Where zenoh-pico's headers and its library disagree at the pinned version. The package's headers
 # are zenoh-pico's installed tree and its library answers zenoh-pico's, so it disagrees where
-# upstream does: a door upstream's headers declare and no build of upstream defines, which a
-# program links with neither, and one upstream defines and exports that no header of it declares,
-# which a program declares itself. Each row is (the file and the text that declares the door, the
-# file and the text that defines its family or the door), held to the pinned tree by `--check`
-# (`upstream_disagreement_findings`), so a row upstream no longer bears out is found.
-UPSTREAM_UNDEFINED = {
-    name: (("include/zenoh-pico/api/liveliness.h", "_Z_OWNED_FUNCTIONS_DEF(liveliness_token)"),
-           ("src/api/liveliness.c", "_Z_OWNED_FUNCTIONS_VALUE_NO_COPY_NO_MOVE_IMPL(_z_liveliness_token_t, liveliness_token"))
-    for name in ("z_liveliness_token_clone", "z_liveliness_token_take_from_loaned")
-} | {
-    "z_cancellation_token_take_from_loaned": (
-        ("include/zenoh-pico/api/primitives.h", "_Z_OWNED_FUNCTIONS_DEF(cancellation_token)"),
-        ("src/api/api.c", "_Z_OWNED_FUNCTIONS_RC_IMPL(cancellation_token)")),
-}
+# upstream exports a door that no header of it declares, which a program declares itself. Each row is
+# the file and the text that defines the door, held to the pinned tree by `--check`
+# (`upstream_disagreement_findings`), so a row upstream no longer bears out is found. The reverse has
+# no row: a door upstream's headers declare and no build of upstream defines (three of its liveliness
+# and cancellation tokens') has a body here.
 UPSTREAM_UNDECLARED = {
     "z_close_options_default": ("src/api/api.c", "void z_close_options_default(z_close_options_t *options)"),
 }
 # The families zenoh-pico's headers declare whatever a switch is and its library defines only with
 # the switch on: a program built against a build with it off names them and links with neither
-# upstream nor this library. Each row is the switches the definition stands under (all of them on,
+# upstream nor this library. The declarations stay because the generic selections of zenoh-pico's
+# `macros.h` (`z_move`, `z_loan`) name the thread families in both arms. Each row is the switches the definition stands under (all of them on,
 # `Z_FEATURE_UNSTABLE_API` by being defined and each other by being 1), the file and the text that
 # declares the family, the file and the text that defines it, which `--check` holds to stand under
-# each of the switches in the pinned tree (`upstream_disagreement_findings`), and the family's doors:
-# its prefix, its name, the doors of its own and those of its `_internal_` pair. A build whose
+# each of the switches in the pinned tree (`upstream_disagreement_findings`), and the family's doors,
+# those upstream defines in no build among them: its prefix, its name, the doors of its own and those
+# of its `_internal_` pair. A build whose
 # `config.h` has one of the switches off agrees with upstream there, and that is no finding
 # (`header_export_findings`); with all on, its DLL exports them.
 UPSTREAM_SWITCHED_FAMILIES = (
@@ -8306,11 +8299,13 @@ UPSTREAM_SWITCHED_FAMILIES = (
     (("Z_FEATURE_LIVELINESS",),
      ("include/zenoh-pico/api/liveliness.h", "_Z_OWNED_FUNCTIONS_DEF(liveliness_token)"),
      ("src/api/liveliness.c", "_Z_OWNED_FUNCTIONS_VALUE_NO_COPY_NO_MOVE_IMPL(_z_liveliness_token_t, liveliness_token"),
-     "z", "liveliness_token", ("drop", "loan", "loan_mut", "move", "take"), ("check", "null")),
+     "z", "liveliness_token", ("clone", "drop", "loan", "loan_mut", "move", "take", "take_from_loaned"),
+     ("check", "null")),
     (("Z_FEATURE_UNSTABLE_API", "Z_FEATURE_QUERY"),
      ("include/zenoh-pico/api/primitives.h", "_Z_OWNED_FUNCTIONS_DEF(cancellation_token)"),
      ("src/api/api.c", "_Z_OWNED_FUNCTIONS_RC_IMPL(cancellation_token)"),
-     "z", "cancellation_token", ("clone", "drop", "loan", "loan_mut", "move", "take"), ("check", "null")),
+     "z", "cancellation_token", ("clone", "drop", "loan", "loan_mut", "move", "take", "take_from_loaned"),
+     ("check", "null")),
     (("Z_FEATURE_ADVANCED_PUBLICATION",),
      ("include/zenoh-pico/api/advanced_publisher.h",
       "_Z_OWNED_FUNCTIONS_NO_COPY_NO_TAKE_FROM_LOANED_DEF_PREFIX(ze, advanced_publisher)"),
@@ -8396,12 +8391,11 @@ def package_own_headers(include: pathlib.Path, ext_header: str) -> tuple[str, ..
 
 
 def upstream_disagreement_findings(tree: pathlib.Path) -> list[str]:
-    """Each row of `UPSTREAM_UNDEFINED`, `UPSTREAM_SWITCHED_FAMILIES` and `UPSTREAM_UNDECLARED` that
-    the zenoh-pico tree `tree` does not bear out, and each header of `PROGRAM_HEADERS` that none of
-    its programs includes: a door upstream declares is still declared by its text and named by no
-    source of its library, a family upstream declares whatever its switches are is still declared by
-    its text under none of them and defined by its text under each (`enclosing_guards`), and a door
-    upstream defines is still defined by its text and named by no header."""
+    """Each row of `UPSTREAM_SWITCHED_FAMILIES` and `UPSTREAM_UNDECLARED` that the zenoh-pico tree
+    `tree` does not bear out, and each header of `PROGRAM_HEADERS` that none of its programs
+    includes: a family upstream declares whatever its switches are is still declared by its text
+    under none of them and defined by its text under each (`enclosing_guards`), and a door upstream
+    defines is still defined by its text and named by no header."""
     def text(rel: str) -> str:
         path = tree / rel
         return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
@@ -8414,13 +8408,6 @@ def upstream_disagreement_findings(tree: pathlib.Path) -> list[str]:
     if not (tree / "include").is_dir():
         return [f"{tree} holds no zenoh-pico tree to hold upstream's disagreements to"]
     findings = []
-    for name, ((header, declares), (source, defines)) in sorted(UPSTREAM_UNDEFINED.items()):
-        if declares not in text(header):
-            findings.append(f"{header} no longer declares {name} by `{declares}`")
-        if defines not in text(source):
-            findings.append(f"{source} no longer defines the family of {name} by `{defines}`")
-        if named_under("src", name):
-            findings.append(f"a source of zenoh-pico names {name}, which upstream defined nowhere")
     for switches, (header, declares), (source, defines), prefix, family, _, _ in UPSTREAM_SWITCHED_FAMILIES:
         if declares not in text(header):
             findings.append(f"{header} no longer declares the {prefix}_{family} family by `{declares}`")
@@ -8588,9 +8575,8 @@ def header_export_findings(declared: set[str], defined: set[str], exports: dict[
     declare that no DLL exports, which a program that calls it fails to link, and a name a DLL
     exports that no header declares or defines, which no program is told of. The DLLs of a build are
     one library, so a door either exports is the build's. Where upstream's own headers and library
-    disagree (`UPSTREAM_UNDEFINED`, `UPSTREAM_UNDECLARED`, and `UPSTREAM_SWITCHED` where the build's
-    `config.h` has one of the switches of the door off, `switches` as `config_switches` reads it)
-    the package agrees with upstream and that is no finding. No declaration at all is a finding: a
+    disagree (`UPSTREAM_UNDECLARED`, and `UPSTREAM_SWITCHED` where the build's `config.h` has one of
+    the switches of the door off, `switches` as `config_switches` reads it) the package agrees with upstream and that is no finding. No declaration at all is a finding: a
     reader that stopped matching reads as headers that ask nothing."""
     if not declared:
         return ["its headers declare no function, so their reader no longer reads them"]
@@ -8601,7 +8587,7 @@ def header_export_findings(declared: set[str], defined: set[str], exports: dict[
     upstream_off = {name for name, under in UPSTREAM_SWITCHED.items()
                     if not all(switches.get(switch, False) for switch in under)}
     findings = [f"its headers declare {name}, which no DLL of it exports: a program that calls it does not link"
-                for name in sorted(declared - defined - exported.keys() - UPSTREAM_UNDEFINED.keys() - upstream_off)
+                for name in sorted(declared - defined - exported.keys() - upstream_off)
                 if name.startswith(HEADER_DOOR_PREFIXES)]
     findings += [f"{dll} exports {name}, which no header of it declares"
                  for name, dll in sorted(exported.items())
@@ -12422,12 +12408,14 @@ def selftest() -> int:
     expect("a package's own headers are included last, by name, in the order given",
            header_probe("checked_ext.h", ("a_layer.h", "b_layer.h")).endswith(
                '#include "zext_spi.h"\n#include "a_layer.h"\n#include "b_layer.h"\n'))
-    expect("a door upstream declares and defines nowhere, and one it exports and declares nowhere, are "
-           "upstream's own and no finding; a door of wz's is",
+    expect("a door upstream exports and declares nowhere is upstream's own and no finding; a door upstream "
+           "declares and defines nowhere, and one of wz's, are",
            header_export_findings(declared | {"z_liveliness_token_clone", "zext_unexported"}, defined, {
                "release/bin/l.dll": [*exports["release/bin/l.dll"], "z_close_options_default", "_z_unheard"],
-               "release/bin/e.dll": ["z_hello_drop"]}, {})
-           == ["its headers declare zext_unexported, which no DLL of it exports: a program that calls it does not link",
+               "release/bin/e.dll": ["z_hello_drop"]}, {"Z_FEATURE_LIVELINESS": True})
+           == ["its headers declare z_liveliness_token_clone, which no DLL of it exports: a program that calls it "
+               "does not link",
+               "its headers declare zext_unexported, which no DLL of it exports: a program that calls it does not link",
                "release/bin/l.dll exports _z_unheard, which no header of it declares"])
     switched = declared | {"z_mutex_init", "z_reply_drop", "z_cancellation_token_drop"}
     unlinked = "which no DLL of it exports: a program that calls it does not link"
@@ -12602,7 +12590,7 @@ def selftest() -> int:
                     pathlib.Path(tmp) / "headers")
             except Refusal as err:
                 expect(f"the all-doors library without scouting resolves and its headers are read: {err}", False)
-        exported = declared - defined - UPSTREAM_UNDEFINED.keys()
+        exported = declared - defined
         found = header_export_findings(declared, defined,
                                        {"bin/l.dll": sorted((exported - set(hello)) | {"z_whatami_to_view_string"})},
                                        switches)
@@ -12615,9 +12603,6 @@ def selftest() -> int:
                header_export_findings(declared, defined, {"bin/l.dll": sorted(exported)}, switches) == [])
     with tempfile.TemporaryDirectory() as tmp:
         tree = pathlib.Path(tmp)
-        rows = {**UPSTREAM_UNDEFINED, **{name: (None, row) for name, row in UPSTREAM_UNDECLARED.items()}}
-        # A switched family's definition first: an upstream-undefined door of the same family names its
-        # text again, unguarded, and the guards read are those of the text's first line.
         for switches, (header, declares), (source, defines), _, _, _, _ in UPSTREAM_SWITCHED_FAMILIES:
             for rel, written in ((header, declares + "\n"),
                                  (source, "".join(f"#if {switch} == 1\n" for switch in switches) + defines + "\n"
@@ -12625,11 +12610,9 @@ def selftest() -> int:
                 (tree / rel).parent.mkdir(parents=True, exist_ok=True)
                 with (tree / rel).open("a", encoding="utf-8") as sink:
                     sink.write(written)
-        for name, (declares, defines) in rows.items():
-            for rel, written in filter(None, (declares, defines)):
-                (tree / rel).parent.mkdir(parents=True, exist_ok=True)
-                with (tree / rel).open("a", encoding="utf-8") as sink:
-                    sink.write(written + "\n")
+        for rel, written in UPSTREAM_UNDECLARED.values():
+            with (tree / rel).open("a", encoding="utf-8") as sink:
+                sink.write(written + "\n")
         (tree / "examples").mkdir()
         (tree / "examples" / "thr.c").write_text('#include "zenoh-pico/protocol/codec.h"\n', encoding="utf-8")
         expect(f"a zenoh-pico tree that bears out every disagreement and program header is no finding "
@@ -12653,11 +12636,9 @@ def selftest() -> int:
         platform_h.write_text(kept_header, encoding="utf-8")
         (tree / "include" / "zenoh-pico" / "api" / "close.h").write_text(
             "void z_close_options_default(z_close_options_t *options);\n", encoding="utf-8")
-        (tree / "src" / "api" / "clone.c").write_text("z_result_t z_liveliness_token_clone(void);\n", encoding="utf-8")
         (tree / "examples" / "thr.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
-        expect("a door upstream came to declare or define, and a program header no program includes, are findings",
+        expect("a door upstream came to declare, and a program header no program includes, are findings",
                upstream_disagreement_findings(tree) == [
-                   "a source of zenoh-pico names z_liveliness_token_clone, which upstream defined nowhere",
                    "a header of zenoh-pico names z_close_options_default, which upstream declared nowhere",
                    "no program of zenoh-pico includes zenoh-pico/protocol/codec.h any more"])
         expect("a directory with no zenoh-pico tree is a finding, not a pass",
