@@ -31,14 +31,13 @@ static ALLOC: CountingAlloc = CountingAlloc;
 
 const KEY: &str = "demo/no-declare";
 
+/// The units a session sent its far end, in order.
+type Units = Rc<RefCell<Vec<Vec<u8>>>>;
+
 /// A session opened on a far end that keeps every unit the session sent it.
-fn opened() -> (
-    fed::Queue,
-    Rc<RefCell<Vec<Vec<u8>>>>,
-    wz_capi_coop::EngineHold<fed::Engine>,
-) {
+fn opened() -> (fed::Queue, Units, wz_capi_coop::EngineHold<fed::Engine>) {
     let queue = fed::Queue::default();
-    let sent: Rc<RefCell<Vec<Vec<u8>>>> = Rc::default();
+    let sent = Units::default();
     let kept = sent.clone();
     let engine = fed::open(
         &queue,
