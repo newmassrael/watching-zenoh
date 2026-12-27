@@ -7120,6 +7120,44 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8120": {
+      "decision_summary": "A row's bytes are divided by a word count whose type is never zero, so clippy's arithmetic_side_effects, which refused the bare division and stopped every crate's clippy that builds the session core, has nothing to refuse.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/row_pool.rs: detach divides by a NonZeroUsize"
+      ],
+      "verification_bullets": [
+        "cargo clippy -p wz-session-core --all-targets -- -D warnings: exit 0",
+        "not run when this was written: the all-features form of clippy, the tests of row_pool"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8121": {
+      "decision_summary": "A session holds the key ids every node shares once, in its tables",
+      "changes_bullets": [
+        "the session's table set holds the dictionary and lends it with its own id space at each read, so an id resolves the same whichever space a message names",
+        "a face's subscriber registry holds no copy: FaceRow::read_shared_key_ids, the three clear_shared_key_ids, SessionParts::KeyIds, SessionState.key_ids and the engine's reads_key_ids are gone",
+        "a key declaration reads the ids it may take off the tables it writes; the rule argument of declare_keyexpr_where, declare_keyexpr_on and own_key's declare is gone, and OwnIds and KeyIdRule are private",
+        "the prepare of an open hands the dictionary to the tables before anything is declared, so the open's own declarations are numbered by it too"
+      ],
+      "verification_bullets": [
+        "a_session_gives_the_dictionary_back_as_it_goes: red on the old code, 125 bytes kept past each session whose link was dialled or accepted, 0 now",
+        "a_member_gives_the_dictionary_back_as_it_goes: red on the old code, 89 bytes kept past each member, 0 now",
+        "the 47 tests of wz-capi-coop over shared key ids: ok; 21 tests of wz-session-core changed or near: ok, both before the last two merges of main",
+        "cargo check of wz-capi-coop and of wz-capi-pico in their default forms: exit 0 on the tip"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a link that names its keys by the dictionary still holds a counted hold of it in its send policy, given back with the link",
+        "RegisterError::IdsExhausted out of a declaration is reached by no test; the mint that spends every id is"
+      ]
     }
   },
   "inventory_entries": {
