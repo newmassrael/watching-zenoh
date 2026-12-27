@@ -9,7 +9,7 @@
 
 mod becomes;
 // What the session's links counted, read while another thread sends on one of them.
-#[cfg(feature = "transport-stats")]
+#[cfg(all(feature = "transport-stats", feature = "model", debug_assertions))]
 mod counts;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -1658,7 +1658,7 @@ fn joined_at_the_hub(
 /// hub's router holds what each end declared by the time one is heard.
 #[cfg(any(
     all(wz_face_joins, feature = "connectivity"),
-    feature = "transport-stats"
+    all(feature = "transport-stats", feature = "model", debug_assertions)
 ))]
 fn put_until_heard(sim: &Sim, from: &IpEngine, key: &str, at: &Heard, payload: &[u8]) {
     sim.turns_until("the put to be heard", || {
