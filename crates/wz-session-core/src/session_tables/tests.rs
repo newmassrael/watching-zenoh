@@ -2540,8 +2540,10 @@ fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
 fn replacing_the_key_gate_moves_the_subscriber_epoch() {
     let mut tables = of_build::<Calls>();
     let epoch = crate::pubsub::LocalSubscribers::epoch(&tables);
+    let declared = tables.declared_epoch();
     tables.set_key_gate(KeyGate::of_build());
     assert_ne!(crate::pubsub::LocalSubscribers::epoch(&tables), epoch);
+    assert_ne!(tables.declared_epoch(), declared);
 }
 
 /// A subscriber declared and one undeclared each move the subscribers' epoch once; a declaration
@@ -3297,14 +3299,17 @@ fn a_plain_put_of_a_filter_addressed_to_one_node_is_plain_whoever_wants_its_key_
     }
 }
 
-/// Every subscriber, queryable and write filter, declared or undeclared, moves the declared epoch
-/// once: a filter that counts the session's own entities reads them anew after any of them. A
-/// token and a liveliness subscriber, which no verdict reads, move neither it nor the epoch a
+/// Every write filter, and while one stands every subscriber and queryable, declared or undeclared,
+/// moves the declared epoch once: a filter that counts the session's own entities reads them anew
+/// after any of them. While none stands a subscriber and a queryable move nothing, as no verdict is
+/// kept of them, and the filter declared next moves the epoch past them. A token and a liveliness subscriber, which no verdict reads, move neither it nor the epoch a
 /// sample's match cache is read under, as they come and as they go. A refusal and an undeclaration
 /// of a row already gone move nothing. The CONTROL of each kind that moves nothing is that its row
 /// stands. Turned red by a kind a verdict reads whose declaration or undeclaration leaves the count
-/// where it was, by a kind none reads that moves it (`ListenerKind::judges_writes`), or by a filter
-/// declared or undeclared without it (`put_filter`, `undeclare_write_filter`).
+/// where it was while a filter stands, or moves it while none does
+/// (`SessionTables::count_declared`), by a kind none reads that moves it
+/// (`ListenerKind::judges_writes`), or by a filter declared or undeclared without it (`put_filter`,
+/// `undeclare_write_filter`).
 #[test]
 fn every_row_a_verdict_reads_moves_the_declared_epoch_once() {
     let mut tables = of_build::<Calls>();
@@ -3318,16 +3323,13 @@ fn every_row_a_verdict_reads_moves_the_declared_epoch_once() {
         assert_eq!(tables.declared_epoch(), at.wrapping_add(by), "{what}");
         at = tables.declared_epoch();
     };
-    let subscriber = subscribe(&mut tables, "a", Locality::Any, 1);
-    moved(&tables, "a subscriber declared", 1);
-    assert!(tables
-        .declare_subscriber("b", Locality::Any, KeyForm::default(), 2)
-        .is_err());
-    moved(&tables, "a refusal moves nothing", 0);
-    let queryable = tables
+    let early = subscribe(&mut tables, "a", Locality::Any, 1);
+    assert!(tables.undeclare_subscriber(early.handle).is_some());
+    let early = tables
         .declare_queryable("q", Locality::Any, false, KeyForm::default(), 3)
         .unwrap();
-    moved(&tables, "a queryable declared", 1);
+    assert!(tables.undeclare_queryable(early.handle).is_some());
+    moved(&tables, "each declared and gone while no filter stands", 0);
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "m", true)
         .unwrap()
@@ -3339,6 +3341,16 @@ fn every_row_a_verdict_reads_moves_the_declared_epoch_once() {
         filters,
         "and moves the filters' count"
     );
+    let subscriber = subscribe(&mut tables, "a", Locality::Any, 1);
+    moved(&tables, "a subscriber declared", 1);
+    assert!(tables
+        .declare_subscriber("b", Locality::Any, KeyForm::default(), 2)
+        .is_err());
+    moved(&tables, "a refusal moves nothing", 0);
+    let queryable = tables
+        .declare_queryable("q", Locality::Any, false, KeyForm::default(), 3)
+        .unwrap();
+    moved(&tables, "a queryable declared", 1);
     assert!(tables.undeclare_subscriber(subscriber.handle).is_some());
     moved(&tables, "a subscriber undeclared", 1);
     assert!(tables.undeclare_queryable(queryable.handle).is_some());

@@ -27,7 +27,7 @@ fn a_let_go_writes_again_where_any_one_part_moved() {
     let _router = sim.stand_in(CatchAll::None);
     let engine = sim.open(sim.config());
     let parts = BetweenLetGoes::parts();
-    assert!(parts >= 5, "the verdicts' five parts at least: {parts}");
+    assert!(parts >= 4, "the verdicts' four parts at least: {parts}");
     for part in 0..parts {
         assert_eq!(
             engine.let_goes_written(BetweenLetGoes::PartMoved(part)),
@@ -69,12 +69,14 @@ fn a_let_go_asked_to_publish_writes_again() {
     assert_eq!(engine.let_goes_written(BetweenLetGoes::Republished), 1);
 }
 
-/// An entity declared before the session's links come up moves what the verdicts are read off and
-/// nothing the session's own due is: the let-go of its declaration writes the verdicts once and
-/// reads no due, and so does that of a write of the faces' tables. The CONTROL is a matching
+/// A subscriber declared before the session's links come up, while no write filter stands, moves
+/// neither what the verdicts are read off nor the session's own due: the let-go of its declaration
+/// writes neither. A filter declared after it moves the verdicts' alone, whose let-go writes them
+/// once and reads no due, and so does a write of the faces' tables. The CONTROL is a matching
 /// listener left owed its telling, which is the session's due and no part of the verdicts. Turned
-/// red by a let-go that writes the due where the verdicts alone moved (`CoreGuard::letting_go`), or
-/// by a due that leaves out what a listener is owed (`Timing::due_unmoved`).
+/// red by a declaration no filter is judged by that writes the verdicts
+/// (`SessionTables::count_declared`), by a let-go that writes the due where the verdicts alone moved
+/// (`CoreGuard::letting_go`), or by a due that leaves out what a listener is owed (`Timing::due_unmoved`).
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_declaration_leaves_the_sessions_due_as_it_was_written() {
@@ -98,7 +100,20 @@ fn a_declaration_leaves_the_sessions_due_as_it_was_written() {
         )
         .expect("a row is free");
     let after = written();
-    assert_eq!((after.0 - before.0, after.1 - before.1), (1, 0));
+    assert_eq!((after.0 - before.0, after.1 - before.1), (0, 0));
+    engine
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            FIRST,
+            &WireKey::literal(),
+            None,
+            Locality::Any,
+            None,
+        )
+        .expect("a row is free");
+    let filtered = written();
+    assert_eq!((filtered.0 - after.0, filtered.1 - after.1), (1, 0));
+    let after = filtered;
     assert_eq!(engine.let_goes_written(BetweenLetGoes::FacesWritten), 1);
     let faces = written();
     assert_eq!((faces.0 - after.0, faces.1 - after.1), (1, 0));
@@ -381,6 +396,82 @@ fn the_last_filters_undeclaration_leaves_no_verdict_of_it() {
     let second = filter();
     assert_eq!(engine.verdict_published(second), (Some(true), true));
     assert_eq!(engine.verdict_published(first), (None, true));
+}
+
+/// A write filter declared before any link of its session came up has no verdict published while the
+/// session refuses a write for want of a link and keeps no entity of its own: no peer said anything it
+/// could be judged by, and it holds nothing back, as its word would say. A subscriber of the
+/// session's own has it judged, and so does the link that comes up, by which it holds back with no
+/// peer that declared a match. The CONTROL is a session that sends a write whether or not a link is
+/// up, whose filter is judged as it is declared. Turned red by a let-go that leaves a filter unjudged
+/// once a link came up or an entity stands (`unspoken_yet`, `Declarations::write_verdicts_at`), or by
+/// one that judges it before.
+#[cfg(feature = "push")]
+#[test]
+fn a_filter_is_judged_by_none_before_a_link_came_up() {
+    use wz_capi_port::{ListenerAsk, SubscriberSink};
+    use wz_session_core::policy::SendWithoutLink;
+    use wz_session_core::sink::SampleRef;
+
+    for (without_link, subscribed) in [
+        (SendWithoutLink::Refuse, false),
+        (SendWithoutLink::Refuse, true),
+        (SendWithoutLink::Accept, false),
+    ] {
+        let at = format!("{without_link:?}, subscribed {subscribed}");
+        let sim = Sim::new(SEED);
+        let _router = sim.stand_in(CatchAll::None);
+        let config = sim.config();
+        let mut policy = crate::engine::resolve_policy(&config);
+        policy
+            .select_send_without_link(without_link)
+            .expect("the test build's domain holds every value");
+        let engine = sim.open_begun_under(config, policy);
+        assert_eq!(engine.faces_up(), 0, "{at}: the open only began its dial");
+        let filter = engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                FIRST,
+                &WireKey::literal(),
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a row is free")
+            .id;
+        let refuses = without_link == SendWithoutLink::Refuse;
+        assert_eq!(
+            engine.verdict_published(filter),
+            ((!refuses).then_some(true), true),
+            "{at}: as it was declared"
+        );
+        assert_eq!(engine.holds_back(filter), !refuses, "{at}");
+        if subscribed {
+            engine
+                .declare_entity_on_wire(
+                    SECOND,
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                    ),
+                )
+                .expect("a row is free");
+            assert_eq!(
+                engine.verdict_published(filter),
+                (Some(false), true),
+                "{at}: an entity of its own stands"
+            );
+        }
+        sim.steps_until(&engine, 0, "the link to come up", || engine.faces_up() == 1);
+        sim.rest(&engine);
+        assert_eq!(
+            engine.verdict_published(filter),
+            (Some(true), true),
+            "{at}: the link came up, and no peer declared a match"
+        );
+    }
 }
 
 /// The session's own subscriber that came while no write filter stood is counted by the filter

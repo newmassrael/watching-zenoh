@@ -362,6 +362,22 @@ pub unsafe extern "C" fn z_cancellation_token_take(
     );
 }
 
+/// Take the token a loan names into `dst`, leaving the loaned block null (pico
+/// `z_cancellation_token_take_from_loaned`, which zenoh-pico declares and documents and defines in no
+/// build).
+///
+/// # Safety
+/// Each pointer is null or names a token's block, `dst`'s written whatever it held.
+#[no_mangle]
+pub unsafe extern "C" fn z_cancellation_token_take_from_loaned(
+    dst: *mut z_owned_cancellation_token_t,
+    src: *mut z_loaned_cancellation_token_t,
+) -> ZResult {
+    let size = usize::from(<z_owned_cancellation_token_t>::facts().size);
+    // SAFETY: the caller's: the loaned form is the owned one's block.
+    unsafe { crate::abi::take_loaned(dst.cast(), src.cast(), size) }
+}
+
 /// Zero an owned token (pico `z_internal_cancellation_token_null`).
 ///
 /// # Safety
@@ -451,6 +467,48 @@ mod tests {
             z_cancellation_token_drop(z_cancellation_token_move(&mut token));
         }
         assert!(token.handle.is_null() && copy.handle.is_null());
+    }
+
+    /// A token taken from its loan is the new owner's, a cancel through it seen by the clone made
+    /// before, and the loaned block is null, so its own drop lets nothing go; a null source is
+    /// refused with `dst` null. Turned red by a take that keeps the source's handle
+    /// (`crate::abi::take_loaned`), which the two drops then let go of twice.
+    #[test]
+    fn a_token_taken_from_its_loan_moves_its_count() {
+        #[cfg(feature = "object-pool")]
+        let _held = pool_of_tokens_held();
+        let mut token = z_owned_cancellation_token_t::null_value();
+        let mut copy = z_owned_cancellation_token_t::null_value();
+        let mut taken = z_owned_cancellation_token_t::null_value();
+        // SAFETY: every handle is this frame's, each live one let go of once.
+        unsafe {
+            assert_eq!(z_cancellation_token_new(&mut token), Z_OK);
+            assert_eq!(
+                z_cancellation_token_clone(&mut copy, z_cancellation_token_loan(&token)),
+                Z_OK
+            );
+            let code = z_cancellation_token_take_from_loaned(
+                &mut taken,
+                z_cancellation_token_loan_mut(&mut token),
+            );
+            assert_eq!(code, Z_OK);
+            assert!(!z_internal_cancellation_token_check(&token));
+            assert_eq!(
+                z_cancellation_token_cancel(z_cancellation_token_loan_mut(&mut taken)),
+                Z_OK
+            );
+            assert!(z_cancellation_token_is_cancelled(
+                z_cancellation_token_loan(&copy)
+            ));
+            z_cancellation_token_drop(z_cancellation_token_move(&mut token));
+            z_cancellation_token_drop(z_cancellation_token_move(&mut taken));
+            assert_eq!(
+                z_cancellation_token_take_from_loaned(&mut taken, core::ptr::null_mut()),
+                Z_ERR_NULL
+            );
+            assert!(!z_internal_cancellation_token_check(&taken));
+            z_cancellation_token_drop(z_cancellation_token_move(&mut copy));
+        }
     }
 
     /// A token made with the heap refusing every allocation is made, cloned, cancelled and let go
