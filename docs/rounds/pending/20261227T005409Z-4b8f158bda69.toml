@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The adapter of the lane reader (gate_ledger.LaneDigest) stopped holding that module as a value when the reader's check became a module of its own. One provider built on it, the one that names the DLL's lanes, still read the module from that place: its reading of a tree's lanes and of the digests this machine keeps ended in an AttributeError. The selftest of dll_lanes was red for it on main, and so was every command that asks that provider.
+
+The provider reads the module by its name now, as the adapter does. A new case asks the lanes of a tree through the provider's own method, which every case before replaced with one of its own.
+'''
+changes = '''
+- scripts/lib/dll_lanes.py: the provider's lanes and kept digests read lane_digest by name; one case of a tree with no dispatch script
+'''
+verification = '''
+- Selftest of dll_lanes, exit 0, 98 cases
+- The landing preflight's --tip: exit 0. The fourteen static gates and the four gates of wz-verify a lane runs by hand: exit 0, but tokio_exit_ratchet, exit 1: it says the lockfile is behind its manifests, in a worktree whose submodule vendor/sce stands at the pin before the last. Not judged at the right pin
+- Not run: the commands of dll_lanes over a real commit
+'''
+carry = '''
+- None.
+'''
