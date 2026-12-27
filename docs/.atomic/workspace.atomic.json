@@ -11219,6 +11219,27 @@
         "The states and depths of the two holding runs in docs/formal/transport/models.json are to be read again from TLC.",
         "A generated module that gains a constant is told in Layer C0 after its landing, not by the landing that writes it."
       ]
+    },
+    "Round 8316": {
+      "decision_summary": "A member of a multicast group can be asked whether it keeps to the batch size its group states",
+      "changes_bullets": [
+        "TP-BATCH-4 asks B-BATCH-5 on a group: once the implementation took the lower tester as a member, its user puts 4096 bytes with an attachment of as many. No batch may be larger than the batch size the Joins state. Where that is 8192 bytes or less, the put must come in Fragments.",
+        "Fragments that lack a part, or that do not come, give no verdict: a group may lose a datagram.",
+        "The lower tester's codec reads an extension of up to 4096 bytes, as it does a payload. It read 1024, so it refused a Frame that held the attachment, and the run ended as an error of the test system where the implementation had failed.",
+        "The row that listed this requirement as asked by no case is gone, and TP-PUT-1 no longer holds a second attachment of another bound."
+      ],
+      "verification_bullets": [
+        "The live run over the six libraries passed on 02ab0e0dc28, main merged in: TP-BATCH-4 passes on zenoh-pico, wz-pico, wz-zenoh and wz-zenoh-c, and fails on zenoh and zenoh-c, as its expected file says. After it only the two records were added.",
+        "The made member that ignores the batch size, and the one whose Fragments are one byte too wide, fail the case; at a batch size of 9000 bytes the put in one Frame passes.",
+        "On the same commit wz-conformance-run passed 91 unit tests and wz-conformance-suite 171. With the records in, the 8 file tests of wz-conformance-run passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "zenoh 1.10.2 states at most 8192 bytes in its Join (`io/zenoh-transport/src/multicast/transport.rs` @ `.min(batch_size::MULTICAST)`) and fills its batches on a group up to the link's largest datagram (`io/zenoh-transport/src/multicast/establishment.rs` @ `mtu: link.get_mtu()`). wz keeps to the size it states, so nothing is to be changed in wz.",
+        "What a sender may send to a peer whose Join or Init states no batch size is still asked by no case."
+      ]
     }
   },
   "inventory_entries": {
