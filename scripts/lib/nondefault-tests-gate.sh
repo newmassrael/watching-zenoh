@@ -3,8 +3,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
 # R2153 (no register item) — RUN the tests a non-default feature is the only way
-# to reach. `nondefault-features-gate.sh` beside this one COMPILES them; nothing
-# ran them before a push.
+# to reach. Layer C1bf COMPILES them; nothing ran them before a push.
 #
 # The citation reads `no register item` for the reason `debt_plane_census.py`
 # gives for its own: the item this closes -- unregistered open-debt item 542 --
@@ -89,7 +88,7 @@
 #   * FEATURE COMBINATIONS. Each leg is ONE build. A defect that needs feature A
 #     on and B off is invisible -- open-debt item 374, still without an
 #     instrument;
-#   * the `wz` facade crate, which `nondefault-features-gate.sh` excludes from
+#   * the `wz` facade crate, which `nondefault-members.sh` excludes from
 #     all-features entirely (a vendored `compile_error!`); `--list-members`
 #     reports it as `excluded` and the census prints it as SKIPPED rather than
 #     counting it silently;

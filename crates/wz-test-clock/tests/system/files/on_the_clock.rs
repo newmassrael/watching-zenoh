@@ -173,6 +173,25 @@ fn a_process_off_the_clock_ends_the_run() {
     assert!(why.contains("/probe is not on the clock"), "{why}");
 }
 
+/// Turned red by a process off the clock whose first thread has ended, and has no memory to look the
+/// clock's library up in, taken for one that is on it: another of its threads still waits.
+#[test]
+fn a_process_off_the_clock_ends_the_run_by_any_thread_that_lives() {
+    let why = unmeasured("off-the-clock-by-another-thread");
+    assert!(why.contains("/probe is not on the clock"), "{why}");
+}
+
+/// Turned red by a process that lives and hides itself taken for one that is ending, which the clock
+/// would wait for without end.
+#[test]
+fn a_process_that_hides_itself_ends_the_run() {
+    let why = unmeasured("hides");
+    assert!(
+        why.contains(", of a process that lives: Permission denied"),
+        "{why}"
+    );
+}
+
 /// Turned red by a run that ends with another status than its program.
 #[test]
 fn a_run_ends_with_its_programs_status() {

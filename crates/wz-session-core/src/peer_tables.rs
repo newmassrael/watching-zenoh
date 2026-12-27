@@ -45,7 +45,8 @@
 //! bounded already ([`crate::caps::MAX_PENDING_QUERIES`]).
 
 use crate::bounded::{
-    Arena, At, Laid, LendRefused, Lent, Profile, Region, RegionLines, Static, Storage, ZeroEmpty,
+    Arena, At, KeyMaker, Laid, LendRefused, Lent, Profile, Region, RegionLines, Static, Storage,
+    ZeroEmpty,
 };
 use crate::declare::remote::{
     kinds, DeclKind, RemoteDeclPeer, RemoteQueryables, RemoteSubscribers, RemoteTokens,
@@ -1196,8 +1197,12 @@ impl<P: Storage> PeerTables<P> {
     }
 
     /// Give every row the tables reach through the set's keys back through them; rows a table
-    /// keeps itself are kept.
+    /// keeps itself are kept. Nothing where the keys name no space, as in a set that was handed
+    /// none yet: no row was lent through them.
     fn release_rows(&mut self) {
+        if !self.keys.lends_rows() {
+            return;
+        }
         self.subscribers.release(&self.keys);
         self.remote.release_all(&self.keys);
     }
@@ -3681,6 +3686,34 @@ mod lent_tests {
             ),
             (0, 1)
         );
+    }
+
+    /// Tables handed another key arena give what they keep back to the one they had, whose rows the
+    /// new handle does not reach, and a handle that names no space says it lent none. Turned red by
+    /// a handle of a space that says it lends nothing, or by a change of the handle that gives
+    /// nothing back.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "declare-subscriber"
+    ))]
+    #[test]
+    fn tables_handed_another_key_arena_give_their_rows_back_to_the_first() {
+        assert!(!LentKeys::default().lends_rows(), "no space, no row");
+        let (first, second) = (keys(256), keys(256));
+        pools(4, first);
+        pools(4, second);
+        let mut tables = PeerTables::<Lent>::default();
+        tables.keep_keys_in(LentKeys::from(first));
+        let mut table = RemoteSubscribers::default();
+        declare_alias(&mut tables, 3, "demo/alias");
+        declare_subscriber(&mut table, &mut tables, 1, "demo/sub/x");
+        assert!(first.counts().used > 0, "CONTROL: the first keeps the keys");
+        tables.keep_keys_in(LentKeys::from(second));
+        assert_eq!(first.counts().used, 0, "every key given back");
+        assert_eq!(tables.remote_subscribers().declared_count(), 0);
+        declare_subscriber(&mut table, &mut tables, 2, "demo/sub/y");
+        assert!(second.counts().used > 0, "the second keeps what comes next");
     }
 
     /// A set's tables keep their keys through the set's one handle: the description names one

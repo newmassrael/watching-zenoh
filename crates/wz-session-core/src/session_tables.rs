@@ -114,7 +114,7 @@ use crate::session_zid::SessionZid;
 use crate::sink::{RowAccess, RowPlace};
 use crate::slot_map::{
     Entry, Handle, Removal, RowLayout, SlotMap, SlotRows, Slots, SlotsLend, SlotsMut, SlotsRef,
-    Vacant,
+    Vacant, MAX_SLOTS,
 };
 use crate::wire_id::{EntityId, ExprId, RequestId};
 use crate::wire_key::MappedId;
@@ -3542,7 +3542,7 @@ impl<F: RowCallbacks, P: Storage> OwnTokens<F, P> {
             .filter(|row| row.callback.kind() == ListenerKind::Token)
     }
 
-    /// The tokens standing, read with no walk of the table's rows ([`SessionTables::count_token`]).
+    /// The tokens standing, read with no walk of the table's rows ([`SessionTables::count_kind`]).
     #[inline(always)]
     pub fn len(&self) -> usize {
         #[cfg(any(test, feature = "liveliness-token"))]
@@ -4003,10 +4003,10 @@ impl TableRows {
 // bytes are bound by the build's and an open whose limits are the build's writes none of them.
 #[derive(Clone, Copy, Debug)]
 struct PlaneBounds {
-    under_publishers: usize,
-    under_queriers: usize,
+    under_publishers: u16,
+    under_queriers: u16,
     #[cfg(feature = "key-matching-listener")]
-    under_listeners: usize,
+    under_listeners: u16,
 }
 
 impl PlaneBounds {
@@ -4030,18 +4030,18 @@ impl PlaneBounds {
         match (owner, plane) {
             #[cfg(feature = "key-matching-listener")]
             (FilterOwner::KeyListener { .. }, _) => {
-                under(build.key_listeners, self.under_listeners)
+                rows_under(build.key_listeners, self.under_listeners)
             }
             (FilterOwner::Entity, Plane::Subscribers) => {
-                under(build.publishers, self.under_publishers)
+                rows_under(build.publishers, self.under_publishers)
             }
             (FilterOwner::Entity, Plane::Queryables { .. }) => {
-                under(build.queriers, self.under_queriers)
+                rows_under(build.queriers, self.under_queriers)
             }
             // An aggregate stands for one publisher at least, so its filters are no more than the
             // publishers' and are held to their bound.
             #[cfg(feature = "declaration-aggregation")]
-            (FilterOwner::Aggregate, _) => under(build.publishers, self.under_publishers),
+            (FilterOwner::Aggregate, _) => rows_under(build.publishers, self.under_publishers),
         }
     }
 }
@@ -4055,13 +4055,13 @@ impl PlaneBounds {
 // one bound, under the build's by the limit's domain.
 #[derive(Clone, Copy, Debug)]
 struct SubscriberBounds {
-    under_samples: usize,
-    under_tokens: usize,
-    under_own: usize,
-    under_queries: usize,
-    under_history: usize,
-    under_share: usize,
-    under_matching: usize,
+    under_samples: u16,
+    under_tokens: u16,
+    under_own: u16,
+    under_queries: u16,
+    under_history: u16,
+    under_share: u16,
+    under_matching: u16,
 }
 
 impl SubscriberBounds {
@@ -4092,8 +4092,8 @@ impl SubscriberBounds {
         }
         let build = TableRows::BUILD.history_queryables;
         (
-            under(build, self.under_history),
-            under(build, self.under_share),
+            rows_under(build, self.under_history),
+            rows_under(build, self.under_share),
         )
     }
 
@@ -4106,24 +4106,40 @@ impl SubscriberBounds {
     fn of_kind(self, kind: ListenerKind) -> usize {
         let build = TableRows::BUILD;
         match kind {
-            ListenerKind::Samples => under(build.subscribers, self.under_samples),
-            ListenerKind::Tokens => under(build.liveliness_subscribers, self.under_tokens),
-            ListenerKind::Token => under(build.tokens, self.under_own),
-            ListenerKind::Queries => under(build.queryables, self.under_queries),
-            ListenerKind::Matching => under(build.matching_listeners, self.under_matching),
+            ListenerKind::Samples => rows_under(build.subscribers, self.under_samples),
+            ListenerKind::Tokens => rows_under(build.liveliness_subscribers, self.under_tokens),
+            ListenerKind::Token => rows_under(build.tokens, self.under_own),
+            ListenerKind::Queries => rows_under(build.queryables, self.under_queries),
+            ListenerKind::Matching => rows_under(build.matching_listeners, self.under_matching),
             // An aggregate stands for one subscriber at least, so its rows are no more than the
             // subscribers' and are held to their bound.
             #[cfg(feature = "declaration-aggregation")]
-            ListenerKind::Aggregate => under(build.subscribers, self.under_samples),
+            ListenerKind::Aggregate => rows_under(build.subscribers, self.under_samples),
         }
     }
 }
 
-/// What `rows` is under `build`, and the rows of a bound that is so far under it: each undoes the
-/// other, past the build's as under it, so a bound of no rows past a table's own
-/// ([`TableRows::UNBOUND`]) is kept as one under it is.
-const fn under(build: usize, rows: usize) -> usize {
-    build.wrapping_sub(rows)
+/// What `rows` is under `build`, each read as no more than a table's most rows
+/// ([`table_most`]): what a bound is kept as, which [`rows_under`] undoes, past the build's as
+/// under it, so a bound of no rows past a table's own ([`TableRows::UNBOUND`]) is kept as one
+/// under it is.
+const fn under(build: usize, rows: usize) -> u16 {
+    table_most(build).wrapping_sub(table_most(rows))
+}
+
+/// The rows of a bound that is `under` below `build` ([`under`]).
+const fn rows_under(build: usize, under: u16) -> usize {
+    table_most(build).wrapping_sub(under) as usize
+}
+
+/// `rows`, or a table's most rows where it is past them: no table holds more, so a bound past them
+/// bounds as they do.
+const fn table_most(rows: usize) -> u16 {
+    if rows > MAX_SLOTS {
+        u16::MAX
+    } else {
+        rows as u16
+    }
 }
 
 /// The entity ids a session's tables handed out, counted, so tables of all zero bytes have handed
@@ -4869,21 +4885,26 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
 
     /// The get begun, `callback` written into its row where the row stays, its replies handed with
     /// their timestamps when `expose`, asked for `owner`, which an end of that owner's gets picks
-    /// it by ([`GetsPicked::Owner`]), its replies' stacks completed by `arrival` as each is
-    /// admitted, and the gets' due time lowered to its deadline: what was begun, and the row as it
-    /// lies. Every column the reservation did not judge is written here, once, so the slot is never
+    /// it by ([`GetsPicked::Owner`]), owing a Final of each face whose bit `links` sets, where its
+    /// caller knows them by now, its replies' stacks completed by `arrival` as each is admitted,
+    /// and the gets' due time lowered to its deadline: what was begun, and the row as it lies.
+    /// Every column the reservation did not judge is written here, once, so the slot is never
     /// moved to be told one.
     pub fn fill(
         self,
         callback: F::Reply,
         expose: bool,
         owner: Option<GetsOwner>,
+        links: &[u64],
         #[cfg(feature = "pubsub-ts-stack")] arrival: Option<crate::reply_sink::ReplyArrival>,
     ) -> (GetBegun, &'a PendingGet<F, P>) {
+        use crate::get_legs::LegColumn;
+        let mut owed: F::GetLegs = Default::default();
+        owed.owe_links(links);
         let (_, row) = self.vacant.insert(GetRow {
             gate: self.gate,
             mode: self.ask.mode,
-            owed: Default::default(),
+            owed,
             until: self.ask.deadline,
             fate: get_row::FateCell::standing(),
             told: self.ask.told,
@@ -5040,9 +5061,13 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// queryables and the matching listeners, one table of rows of any of those kinds.
     subscribers: Subscribers<F, P>,
     /// The tokens standing in the table of entities, so a session that holds none reads no row to
-    /// find it so ([`Self::count_token`]). No wider than the count of the table's rows is.
+    /// find it so ([`Self::count_kind`]). No wider than the count of the table's rows is.
     #[cfg(any(test, feature = "liveliness-token"))]
     own_tokens: u16,
+    /// The liveliness subscribers standing there, so a peer's token none can hear costs no walk of
+    /// the table's rows ([`Self::hears_tokens`]).
+    #[cfg(any(test, feature = "liveliness-subscriber"))]
+    token_hearers: u16,
     /// What holds each kind of row of the table of entities to its own bound.
     subscriber_bounds: SubscriberBounds,
     write_filters: WriteFiltersKept<F, P>,
@@ -5548,6 +5573,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             subscribers: SlotMap::new(),
             #[cfg(any(test, feature = "liveliness-token"))]
             own_tokens: 0,
+            #[cfg(any(test, feature = "liveliness-subscriber"))]
+            token_hearers: 0,
             subscriber_bounds: SubscriberBounds::UNBOUND,
             write_filters: <F::FilterPresence as Presence>::empty::<WriteFilters<P>>(),
             plane_bounds: PlaneBounds::UNBOUND,
@@ -6724,7 +6751,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     }
                 }
                 self.count_declared(kind.judges_writes());
-                self.count_token(kind, 1);
+                self.count_kind(kind, 1);
                 Ok(Declared { handle, id, loan }.retag())
             }
             RowWrite::Filter(ask, number, owner, links) => {
@@ -7391,7 +7418,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .subscriber_epoch
             .wrapping_add(u64::from(kind == ListenerKind::Samples));
         self.count_declared(kind.judges_writes());
-        self.count_token(kind, -1);
+        self.count_kind(kind, -1);
         move_plans::<P>(&mut self.plan_epoch);
         // A listener is counted on its filter's row.
         if let Some(row) = listens.and_then(|(filter, _)| self.kept_write_filter_mut(filter)) {
@@ -7404,16 +7431,32 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Some(())
     }
 
-    /// Count a row of `kind` written (`by` 1) or gone (-1) among the session's own tokens, where it
-    /// is one ([`OwnTokens::len`]): the one write of a row and the one end of it alone do.
+    /// Count a row of `kind` written (`by` 1) or gone (-1) among the session's own tokens
+    /// ([`OwnTokens::len`]) or its liveliness subscribers ([`Self::hears_tokens`]), where it is one:
+    /// the one write of a row and the one end of it alone do.
     #[inline(always)]
-    fn count_token(&mut self, kind: ListenerKind, by: i16) {
+    fn count_kind(&mut self, kind: ListenerKind, by: i16) {
         #[cfg(any(test, feature = "liveliness-token"))]
         if Self::TOKEN_ROWS && kind == ListenerKind::Token {
             self.own_tokens = self.own_tokens.wrapping_add_signed(by);
         }
-        #[cfg(not(any(test, feature = "liveliness-token")))]
+        #[cfg(any(test, feature = "liveliness-subscriber"))]
+        if Self::LIVELINESS_ROWS && kind == ListenerKind::Tokens {
+            self.token_hearers = self.token_hearers.wrapping_add_signed(by);
+        }
+        #[cfg(not(any(test, feature = "liveliness-token", feature = "liveliness-subscriber")))]
         let _ = (kind, by);
+    }
+
+    /// Whether a liveliness subscriber stands, read with no walk of the table's rows: a peer's token
+    /// taken while none does is told to nobody.
+    #[inline(always)]
+    pub fn hears_tokens(&self) -> bool {
+        #[cfg(any(test, feature = "liveliness-subscriber"))]
+        let hears = self.token_hearers != 0;
+        #[cfg(not(any(test, feature = "liveliness-subscriber")))]
+        let hears = false;
+        hears
     }
 
     /// Settle what [`Self::undeclare`] answered of a row, once the caller told the
@@ -8309,6 +8352,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     callback,
                     false,
                     None,
+                    &[],
                     #[cfg(feature = "pubsub-ts-stack")]
                     None,
                 )

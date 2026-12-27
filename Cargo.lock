@@ -6025,6 +6025,7 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "libc",
+ "wz-host-test-support",
  "wz-test-panics",
 ]
 
