@@ -307,7 +307,7 @@ fn a_cancel_from_another_thread_ends_a_run_that_waits_and_closes_its_channel() {
     }
 }
 
-/// The run waits for the answer of the upper tester, which comes only after the line was read.
+/// The run is cancelled only after the line was read, and a run that had ended would be judged.
 #[test]
 fn a_line_of_the_log_is_handed_while_the_run_goes_on() {
     let (upper, at_upper) = listening();
@@ -329,7 +329,6 @@ fn a_line_of_the_log_is_handed_while_the_run_goes_on() {
         let sent = told.try_iter().any(|line| line.contains("message-sent"));
         sent.then_some(())
     });
-    assert!(!run.0.is_finished(), "nothing answered the greeting");
     cancel.cancel();
     assert!(matches!(run.ended().0, Outcome::Cancelled { .. }));
 }
