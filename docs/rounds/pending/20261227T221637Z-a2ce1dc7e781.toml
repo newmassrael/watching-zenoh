@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The digest a baseline of the pico C ABI records of the program it was read from (read_from) held the absolute path of the checkout: an assert() in a zenoh-pico header leaves __FILE__ in the preprocessed text, and that text is what the digest is of. A baseline kept outside this tree is compared byte for byte, so the same headers read from another directory were refused though every declaration was the same. The preprocessing now names such a file from the include directory it was found under. The digest also holds this gate's own bytes, so any edit of the gate refused such a baseline too; the comparison now leaves the digest out, which says what a writing may take again and is no fact of the surface, and holds every other byte.
+'''
+changes = '''
+- scripts/lib/capi_abi_baseline_gate.py: unit_of maps each include directory to "." in the names a macro gives; kept_findings compares a baseline kept outside this tree with its own read_from
+- the selftest reads one header from two directories on two targets, and holds a kept baseline of another digest accepted and one of another byte refused
+'''
+verification = '''
+- capi_abi_baseline_gate.py --selftest: rc 0; with either change taken out it is red at that change's case
+- the static gates and land_preflight --tip on the tip: rc 0
+- not run: capi_abi_baseline_gate.py --check
+'''
+carry = '''
+- None.
+'''
