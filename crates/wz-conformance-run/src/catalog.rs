@@ -574,6 +574,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_case_is_listed_with_what_it_asks_of_the_adapter() {
+        let listed = cases(&pics("pico")).unwrap();
+        let asked = |id: &str| {
+            let case = listed.iter().find(|case| case.id == id).unwrap();
+            case.asks_adapter.join(" ")
+        };
+        assert_eq!(asked("TP-CLOSE-9"), "close-link");
+        // It hears of the end of its link, and asks for nothing.
+        assert_eq!(asked("TP-CLOSE-8"), "");
+    }
+
+    #[test]
     fn every_case_is_listed_with_what_it_needs() {
         let listed = cases(&pics("pico")).unwrap();
         let expected = expected::read(&data_dir("conformance/suite/ats/expected")).unwrap();
