@@ -42,10 +42,7 @@ fn entry_of(bytes: &[u8], kept: Kept) -> Result<Block, NoRoom> {
         Kept::Copy => bytes.len(),
         Kept::Alias => 0,
     };
-    let room = view
-        .checked_add(copied)
-        .and_then(|room| room.checked_add(1))
-        .ok_or(NoRoom)?;
+    let room = copied.checked_add(view.wrapping_add(1)).ok_or(NoRoom)?;
     let block = Block::with_room(room, 0).ok_or(NoRoom)?;
     let at = block.contents();
     // SAFETY: a new block of `room` bytes, of one holder and apart from `bytes`, its contents

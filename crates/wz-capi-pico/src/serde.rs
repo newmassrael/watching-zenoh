@@ -516,8 +516,10 @@ pub unsafe extern "C" fn ze_serializer_serialize_slice(
     serializer: *mut ze_loaned_serializer_t,
     val: *const crate::abi::z_loaned_slice_t,
 ) -> ZResult {
-    let (data, len) = view_run(val);
-    ze_serializer_serialize_buf(serializer, data, len)
+    let Some(view) = val.as_ref() else {
+        return Z_ERR_NULL;
+    };
+    ze_serializer_serialize_buf(serializer, view._start, view._len)
 }
 
 /// Write a length-prefixed substring (pico `ze_serializer_serialize_substr`).
@@ -554,16 +556,6 @@ unsafe fn str_run(val: *const c_char) -> (*const u8, usize) {
         val.cast::<u8>(),
         len.wrapping_add(usize::from(val.is_null())),
     )
-}
-
-/// The run a loaned slice is written as, and a loaned string, which lies as one: its view, and for a
-/// null pointer what `str_run` makes of one.
-///
-/// # Safety
-/// `val` must be null or a live loaned slice or string.
-unsafe fn view_run(val: *const crate::abi::z_loaned_slice_t) -> (*const u8, usize) {
-    val.as_ref()
-        .map_or((core::ptr::null(), 1), |view| (view._start, view._len))
 }
 
 /// Write a length-prefixed owned string (pico `ze_serializer_serialize_string`).
@@ -1030,7 +1022,11 @@ pub unsafe extern "C" fn ze_serialize_slice(
     bytes: *mut z_owned_bytes_t,
     slice: *const crate::abi::z_loaned_slice_t,
 ) -> ZResult {
-    let (data, len) = view_run(slice);
+    // A null slice is a byte counted at no start, as `str_run`'s null string is, so the refusal is
+    // `one_shot`'s, which leaves the payload null.
+    let (data, len) = slice
+        .as_ref()
+        .map_or((core::ptr::null(), 1), |view| (view._start, view._len));
     one_shot(bytes, data, len)
 }
 
@@ -2327,7 +2323,7 @@ mod tests {
     }
 
     /// A serializer handed a null value refuses it and is left as it was. Turned red by a null value
-    /// written as an empty run (`str_run`, `view_run`).
+    /// written as an empty run (`str_run`).
     #[test]
     fn a_serializer_refuses_a_null_value_and_writes_nothing() {
         // SAFETY: the serializer is this frame's own, finished once.
