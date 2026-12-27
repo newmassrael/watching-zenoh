@@ -1073,7 +1073,7 @@ mod searches {
             let owed = AtomicBool::new(!lined);
             let ahead = lined.then(|| waiting_on(&rooms, &only(0)));
             let waiting = waiting_on(&rooms, &only(0));
-            waiting.again().expect("it stood").pass_over(0);
+            waiting.again().expect("it stood").tried_a_face(true);
             let began = now_ns();
             scope(|threads| {
                 threads.spawn(|| gone(&rooms, &owed, ahead));
@@ -1129,6 +1129,33 @@ mod searches {
                 rooms.close();
                 core::mem::forget(ahead);
             });
+        }
+    }
+
+    /// A pass that asked one face's link and passed over the others leaves something to look at: the
+    /// send does not sleep, whichever face came last. CONTROL: a pass that passed over each. Turned
+    /// red by a pass read by the last face it tried.
+    #[test]
+    fn a_send_whose_pass_asked_a_link_does_not_sleep_as_passed_over() {
+        let answers = Answers::default();
+        let rooms = rooms(&answers);
+        rooms.hold(0, answers.face(10, false));
+        let waiting = waiting_on(&rooms, &only(0));
+        for (tried, sleeps) in [
+            (&[true, true][..], true),
+            (&[false, true], false),
+            (&[true, false], false),
+            (&[], false),
+        ] {
+            for &behind in tried {
+                waiting.again().expect("it stood").tried_a_face(behind);
+            }
+            // Bounded at nothing, a sleep ends at once.
+            assert_eq!(
+                waiting.slept_passed_over(0, &|_| false),
+                sleeps,
+                "{tried:?}"
+            );
         }
     }
 

@@ -5730,9 +5730,21 @@ pub(crate) struct Again {
     alone: bool,
     #[cfg(wz_behind_waiters)]
     line: Line,
-    /// The faces the pass handed this passed over (`Session::passes_over`).
+    /// What the pass handed this came to on the faces it tried (`Session::passes_over`).
     #[cfg(wz_behind_waiters)]
-    passed: core::cell::Cell<DroppedOn>,
+    tried: core::cell::Cell<Tried>,
+}
+
+/// What a pass of a send that waits for room came to on the faces it tried.
+#[cfg(wz_behind_waiters)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tried {
+    /// It tried none.
+    None,
+    /// It passed over each, for what goes before the send there.
+    Behind,
+    /// It asked the link of one, which may have no room for a reason of its own.
+    Asked,
 }
 
 #[cfg(all(wz_send_waits, not(wz_one_link)))]
@@ -5754,16 +5766,19 @@ impl Again {
                 ..Line::NEW
             },
             #[cfg(wz_behind_waiters)]
-            passed: core::cell::Cell::new(DroppedOn::none(0)),
+            tried: core::cell::Cell::new(Tried::None),
         }
     }
 
-    /// The pass handed this passed over the face at place `at`.
+    /// The pass handed this tried a face, and passed it over where `behind`.
     #[cfg(wz_behind_waiters)]
-    pub(crate) fn pass_over(&self, at: usize) {
-        let mut passed = self.passed.get();
-        passed.insert(at);
-        self.passed.set(passed);
+    pub(crate) fn tried_a_face(&self, behind: bool) {
+        self.tried
+            .set(if behind && self.tried.get() != Tried::Asked {
+                Tried::Behind
+            } else {
+                Tried::Asked
+            });
     }
 
     /// Whether a pass made for some faces alone leaves the leg on the face at place `at` to the
@@ -5821,37 +5836,28 @@ impl<W: LinkWaits> WaitingOnSet<'_, W> {
             #[cfg(all(feature = "link-times", wz_plans))]
             alone: false,
             line: Line::NEW,
-            passed: core::cell::Cell::new(DroppedOn::none(0)),
+            tried: core::cell::Cell::new(Tried::None),
         });
         again.faces = *no_room;
         self.rooms.stand(&mut again.line, no_room)
     }
 
-    /// Where the last pass passed over every face the send waits on, sleep until one of them may
-    /// hold it back no more, `bound_us` at most (`LinkRooms::sleep_until_rung`): whether it was
-    /// so passed over. `owes` answers whether the link of the face at a place is owed what goes
-    /// before the send. A pass that found no room on a face it did not pass over leaves something
-    /// to look at there, a chain the link keeps for the send among it.
+    /// Where the last pass passed over every face it tried, sleep until one of those the send waits
+    /// on may hold it back no more, `bound_us` at most (`LinkRooms::sleep_until_rung`): whether it
+    /// was so passed over. `owes` answers whether the link of the face at a place is owed what goes
+    /// before the send. A pass that asked a link leaves something to look at there, a chain the link
+    /// keeps for the send among it.
     pub(crate) fn slept_passed_over(&self, bound_us: u64, owes: &dyn Fn(usize) -> bool) -> bool {
         let Some(again) = &self.again else {
             return false;
         };
-        let passed = again.passed.replace(DroppedOn::none(0));
-        let mut from = 0;
-        let mut any = false;
-        while let Some(at) = again.faces.next_from(from) {
-            if !passed.contains(at) {
-                return false;
-            }
-            any = true;
-            from = at.saturating_add(1);
-        }
-        if any {
+        let passed_over = again.tried.replace(Tried::None) == Tried::Behind;
+        if passed_over {
             self.rooms.sleep_until_rung(bound_us, &|rooms| {
                 rooms.holds_back(&again.line, &again.faces, owes)
             });
         }
-        any
+        passed_over
     }
 
     /// Its wait spent or ended: counted out of the line of every face it waits on at once, so the

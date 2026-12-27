@@ -917,9 +917,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.takes
                     .passed_behind
                     .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-                if let Some(again) = again {
-                    again.pass_over(at);
-                }
+            }
+            if let Some(again) = again {
+                again.tried_a_face(behind);
             }
             behind
         }
