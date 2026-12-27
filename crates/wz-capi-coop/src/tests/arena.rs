@@ -1190,7 +1190,7 @@ fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
 /// added is no byte of the group's row and is read here, in no line below.
 #[cfg(all(wz_group_bytes, target_os = "linux", target_pointer_width = "64"))]
 const JOIN_PARAMETERS: usize =
-    (799 + size_of::<wz_session_core::policy::SessionPolicy>()).next_multiple_of(8);
+    (791 + size_of::<wz_session_core::policy::SessionPolicy>()).next_multiple_of(8);
 
 /// The rows of a session's arena that hold its group, and their bytes, in the one form
 /// `--no-default-features --features std,group-host,connectivity` (`wz_group_bytes`): one thread
@@ -2023,7 +2023,8 @@ fn the_pools_hold_the_fewer_of_the_sessions_limit_and_what_its_faces_could() {
 ))]
 #[test]
 fn a_session_of_a_few_faces_lays_its_pools_slots_together() {
-    if !crate::arena::POOLS_MEET_LINKS
+    if !crate::arena::ROWS_BESIDE
+        || !wz_session_core::peer_tables::SHARES_ROWS
         || caps::MAX_REMOTE_DECLS > 256
         || caps::MAX_PEER_KEYEXPR_ALIASES > 16
     {
