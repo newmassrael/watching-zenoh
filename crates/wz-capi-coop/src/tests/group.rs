@@ -1575,10 +1575,12 @@ fn a_bare_put_on_a_group_session_takes_the_session_where_the_build_keeps_none() 
 }
 
 /// A put kept for the groups is forgotten by each write it stands on as the hold that wrote lets
-/// go, and the next bare put takes the session: a declaration of the session's own, and a
+/// go, and the next bare put takes the session: a subscriber of the session's own, and a
 /// member's declaration or retraction that moves a filter's verdict, its own filter's or
 /// another's, as every verdict published forgets every kept put. A member that joins or leaves
-/// leaves it kept: its key, its way and the groups it goes to are the session's alone. Each
+/// leaves it kept: its key, its way and the groups it goes to are the session's alone. So does
+/// another write filter declared
+/// (`a_put_kept_for_the_groups_stands_through_another_filters_declaration`). Each
 /// member is stepped by its read task. Turned red by a write that moves none of the inputs the
 /// let-go compares (`VerdictInputs`), by a let-go that leaves the put kept after one
 /// (`Declarations::write_verdicts_at`), or by a member's join or leave that forgets it; and by a
@@ -1673,9 +1675,6 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
         ("a subscriber of the session declared", &|| {
             let _ = subscriber(&first, "other/own/**");
         }),
-        ("a write filter of the session declared", &|| {
-            let _ = write_filter("other/own/x");
-        }),
         (
             "a member's declaration moved another filter's verdict",
             &|| {
@@ -1756,6 +1755,86 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
 
     SessionDrive::close(&*second);
     SessionDrive::close(&*first);
+}
+
+/// A put kept for the groups stands where the session declares another write filter: each filter
+/// judges the puts of its own publisher alone, so what the kept put was judged by did not move. The
+/// publisher's next bare put is sent as kept and heard, and the new filter, judged for its own
+/// publisher's first put, lets it go: the filters do not ask a group told of entities alone.
+/// zenoh-pico sends the kept put too, since each publisher reads a filter of its own
+/// (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`). Run under each
+/// seed of `SEEDS`, every member stepped by the test's turns. Turned red by a filter's declaration that moves a count the kept
+/// put is compared by (`VerdictInputs`).
+#[cfg(all(wz_prepared_puts, feature = "prepared-group-puts", feature = "std"))]
+#[test]
+fn a_put_kept_for_the_groups_stands_through_another_filters_declaration() {
+    use wz_capi_port::{FilteredPut, FilteredWrite};
+    use wz_session_core::publish_options::{QosLevels, WriteOwn};
+
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let (first, second) =
+            two_world_members(&turns, &network, |number| member_config(number, GROUP));
+        members_know_each_other(&turns, &first, &second);
+        let heard = subscribe(&second, "demo/group/**");
+        let write_filter = |key: &str| {
+            first
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    key,
+                    &WireKey::literal(),
+                    None,
+                    Locality::Remote,
+                    None,
+                )
+                .expect("a session with ids left declares")
+                .id
+        };
+        let filter = write_filter("demo/group/x");
+        turns.until("the announcement to open the first's filter", || {
+            !first.write_filter_active(filter)
+        });
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        let levels = QosLevels::of_plain(&params);
+        let bare = || FilteredWrite::Bare(crate::tests::facts_of(levels), WriteOwn::NONE);
+        let put = |filter, body: &[u8]| first.put_as_door(filter, body, bare());
+        first.keep_write_filter_plain(filter, Some((levels, WireKey::literal().declared())));
+        assert_eq!(put(filter, b"kept"), FilteredPut::Sent(Ok(0)));
+        assert!(
+            first.prepared_stands(filter),
+            "CONTROL: a put is kept before the declaration"
+        );
+
+        let other = write_filter("other/own/x");
+        assert!(
+            first.prepared_stands(filter),
+            "another filter's declaration leaves the put kept"
+        );
+        let ready = first.takes.prepared.load(Ordering::SeqCst);
+        assert_eq!(put(filter, b"after"), FilteredPut::Sent(Ok(0)));
+        assert_eq!(
+            first.takes.prepared.load(Ordering::SeqCst) - ready,
+            1,
+            "the put after it is sent as kept"
+        );
+        turns.until("the second to hear both puts", || {
+            heard.lock().unwrap().len() == 2
+        });
+        assert_eq!(
+            heard.lock().unwrap()[..],
+            [b"kept".to_vec(), b"after".to_vec()]
+        );
+        assert_eq!(
+            first.put_plain_filtered(other, b"unheard", &params),
+            FilteredPut::Sent(Ok(0)),
+            "the new filter lets its own publisher's put go"
+        );
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    });
 }
 
 /// A put to the groups that states levels of its own is sent as the publisher's bare put was kept,

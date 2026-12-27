@@ -7290,6 +7290,25 @@ struct OpenRoom {
     #[cfg(all(feature = "concurrent-reads", feature = "config-drive"))]
     read_by_steps: core::mem::MaybeUninit<SessionPolicy>,
     stated: core::mem::MaybeUninit<OpenStated<'static, 'static, 'static>>,
+    #[cfg(feature = "open-declared")]
+    prepared: core::mem::MaybeUninit<PreparedSession>,
+}
+
+/// A session of this build whose engine is still to be made.
+#[cfg(feature = "open-declared")]
+type PreparedSession = wz_capi_coop::Prepared<PicoLinks, SessionClockOf, Callbacks>;
+
+/// What the assembly of a session ([`assemble_stated`]) leaves for the steps after it.
+struct AssembledOpen<'a> {
+    opening: Opening,
+    /// The session, its engine not made: what is declared before its links goes into its tables
+    /// first.
+    #[cfg(feature = "open-declared")]
+    prepared: ValueWritten<'a, PreparedSession>,
+    /// Its handle, in its place, which stands while the session does.
+    #[cfg(feature = "open-declared")]
+    handle: core::ptr::NonNull<PicoSessionHandle>,
+    _room: core::marker::PhantomData<&'a mut ()>,
 }
 
 /// The first step of the open ([`place_in`]), its config read into the session's block where the
@@ -7318,18 +7337,40 @@ unsafe fn place_session(
     wz_capi_coop::open_ahead::read_into(&mut ahead, |places| {
         #[cfg(all(test, wz_open_ahead))]
         open_ahead_tests::READS.with_borrow_mut(|reads| reads.push(places.ahead.is_some()));
-        place_in(
+        let assembled = place_in(
             zs,
             &placed,
             &open,
             options,
             #[cfg(feature = "open-declared")]
             start_later,
-            #[cfg(feature = "open-declared")]
-            before,
             places,
-        )
+        )?;
+        #[cfg(feature = "open-declared")]
+        let opening = assembled.built(before);
+        #[cfg(not(feature = "open-declared"))]
+        let opening = assembled.opening;
+        Ok(opening)
     })
+}
+
+#[cfg(feature = "open-declared")]
+impl AssembledOpen<'_> {
+    /// Make the engine of the session, once what `before` declares is in its tables, which the
+    /// engine takes as they stand. The declarations stand on the frame of the open's first step
+    /// alone, those the session was assembled in having returned.
+    ///
+    /// # Safety
+    /// Called once, and nothing else reaches the session.
+    #[inline(always)]
+    unsafe fn built(mut self, before: &mut Option<&mut dyn BeforeLinks>) -> Opening {
+        let handle = self.handle.as_ref();
+        if let Some(before) = before.as_mut() {
+            self.opening.declared = before.declare(handle);
+        }
+        build_assembled(self.prepared, handle);
+        self.opening
+    }
 }
 
 #[cfg(all(test, wz_open_ahead))]
@@ -7492,23 +7533,23 @@ pub(crate) mod open_ahead_tests {
 /// ([`read_open`]). The limits are written at `places`, where the session keeps them or in its
 /// caller's frame, and what the reading and the statement answer in the room beside them
 /// ([`OpenRoom`]). So this frame holds little more than their addresses, and each of the three has
-/// returned before the next is made: the step is as deep as the deepest of them, not as all.
-/// What the steps after it read of the open is the [`Opening`] it answers.
+/// returned before the next is made: the step is as deep as the deepest of them, not as all. What
+/// the steps after it read of the open is the [`AssembledOpen`] it answers, the session's engine made
+/// after it has returned.
 ///
 /// # Safety
 /// As [`z_open`]'s for `zs` and `options`; the config `placed` lends is live and unchanged for
 /// the call.
 #[cfg_attr(wz_open_ahead, inline(never))]
 #[cfg_attr(not(wz_open_ahead), inline(always))]
-unsafe fn place_in(
+unsafe fn place_in<'a>(
     zs: *mut z_owned_session_t,
     placed: &OpenOf,
     open: &Result<OpenConfig<'_>, ZResult>,
     options: *const z_open_options_t,
     #[cfg(feature = "open-declared")] start_later: bool,
-    #[cfg(feature = "open-declared")] before: &mut Option<&mut dyn BeforeLinks>,
-    places: wz_capi_coop::open_ahead::ReadPlaces<'_, OpenRoom>,
-) -> Result<Opening, ZResult> {
+    places: wz_capi_coop::open_ahead::ReadPlaces<'a, OpenRoom>,
+) -> Result<AssembledOpen<'a>, ZResult> {
     let wz_capi_coop::open_ahead::ReadPlaces {
         limits: limits_at,
         config,
@@ -7576,8 +7617,20 @@ unsafe fn place_in(
         #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
         e2e,
         #[cfg(feature = "open-declared")]
-        before,
+        ValuePlace::new(place_within(&mut room.prepared)),
     )
+}
+
+/// The engine of the `prepared` session of `handle`, made of its tables as they stand. Never
+/// inlined: what the rows are read from again stands in this frame, and not under the declarations
+/// made before it.
+///
+/// # Safety
+/// `handle` holds the first holder of `prepared`, and nothing else reaches the session.
+#[cfg(feature = "open-declared")]
+#[inline(never)]
+unsafe fn build_assembled(prepared: ValueWritten<'_, PreparedSession>, handle: &PicoSessionHandle) {
+    prepared.take().build_held(engine_held(handle));
 }
 
 /// What the reading of a config leaves to the statement of its open ([`state_open`]), each value
@@ -7962,14 +8015,14 @@ unsafe fn state_open<'a, 't: 'a, 'r: 't, 'cfg: 't>(
 /// # Safety
 /// As [`z_open`]'s for `zs`; the config `stated` reads is live and unchanged for the call.
 #[inline(never)]
-unsafe fn assemble_stated(
+unsafe fn assemble_stated<'a>(
     zs: *mut z_owned_session_t,
     stated: ValueWritten<'_, OpenStated<'_, '_, '_>>,
     #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))] e2e: Option<
         alloc::sync::Arc<crate::config_e2e::SessionE2e>,
     >,
-    #[cfg(feature = "open-declared")] before: &mut Option<&mut dyn BeforeLinks>,
-) -> Result<Opening, ZResult> {
+    #[cfg(feature = "open-declared")] prepared_at: ValuePlace<'a, PreparedSession>,
+) -> Result<AssembledOpen<'a>, ZResult> {
     let OpenStated {
         #[cfg(any(feature = "key-set-closed", feature = "entity-link-table"))]
         cfg,
@@ -7993,8 +8046,6 @@ unsafe fn assemble_stated(
         #[cfg(feature = "object-pool-region")]
             region_claim: _region_claim,
     } = stated.take();
-    #[cfg(feature = "open-declared")]
-    let mut opening = opening;
     let policy = snapshots.policy();
     let mut prepared =
         match Engine::prepare_timed(clocked, entropy, input, policy, key_ids, storage) {
@@ -8040,11 +8091,14 @@ unsafe fn assemble_stated(
     // it among them, on each turn.
     #[cfg(not(feature = "open-declared"))]
     let engine = prepared.build().engine;
-    // SAFETY: the holder goes into the handle, whose place says it holds nothing until the engine is
-    // made below; until then its address and its reach alone are read, and weak holders taken.
+    // SAFETY: the holder goes into the handle, whose engine is made before the open's next step
+    // ([`build_assembled`]); until then its address and its reach alone are read, and weak holders
+    // taken.
     #[cfg(feature = "open-declared")]
     let engine = unsafe { prepared.first_holder() };
     let drive = wz_capi_coop::Session::into_drive(engine);
+    #[cfg(feature = "open-declared")]
+    let mut handle = core::ptr::NonNull::dangling();
     // The handle is made where it lies, in the place of it the session's memory holds: never a
     // value in this frame.
     // SAFETY: the session handed the place, of `SessionPlace::LAYOUT` and aligned as a span starts,
@@ -8087,15 +8141,9 @@ unsafe fn assemble_stated(
                 },
                 reading.passed_over,
             );
-            // What `before` declares goes into the session's tables before its engine is made,
-            // which takes them as they stand.
             #[cfg(feature = "open-declared")]
             {
-                let handle = at.as_ref();
-                if let Some(before) = before.as_mut() {
-                    opening.declared = before.declare(handle);
-                }
-                prepared.build_held(engine_held(handle));
+                handle = at;
             }
         })
     };
@@ -8103,7 +8151,14 @@ unsafe fn assemble_stated(
         _val: place as *mut c_void,
         _cnt: core::ptr::null_mut(),
     };
-    Ok(opening)
+    Ok(AssembledOpen {
+        opening,
+        #[cfg(feature = "open-declared")]
+        prepared: prepared_at.write(prepared),
+        #[cfg(feature = "open-declared")]
+        handle,
+        _room: core::marker::PhantomData,
+    })
 }
 
 /// The steps of an open past its session's place (`place_session`), each a frame of its own that

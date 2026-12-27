@@ -7055,9 +7055,9 @@ fn key_step<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
     step: impl FnOnce(&mut CoopTables<Abi>, TakeSide<'_, C, L, Abi>) -> R,
 ) -> R {
     let side = TakeSide {
-        faces: &core.faces,
+        faces: Some(&core.faces),
         #[cfg(feature = "open-plan")]
-        aggregation: &core.engine.aggregation,
+        aggregation: Some(&core.engine.aggregation),
         #[cfg(feature = "open-plan")]
         stood: None,
     };
@@ -7067,11 +7067,12 @@ fn key_step<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
 /// What the tables' one declaration reads of the session beside them under its take
 /// ([`DeclareSide`]): whether some peer is a router, off the session's faces, and the aggregate an
 /// entity stands on, which it keeps for the take to declare with the entity
-/// (`Declarations::stand_on_aggregate`).
+/// (`Declarations::stand_on_aggregate`). A session whose engine is still to be made has neither
+/// yet, and is read by this same type, so the tables' declaration is one body for both.
 struct TakeSide<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> {
-    faces: &'a FaceTable<FaceRec<C, L, Abi>>,
+    faces: Option<&'a FaceTable<FaceRec<C, L, Abi>>>,
     #[cfg(feature = "open-plan")]
-    aggregation: &'a aggregation::Aggregation,
+    aggregation: Option<&'a aggregation::Aggregation>,
     /// The aggregate the entity stands on, by the side it stands for.
     #[cfg(feature = "open-plan")]
     stood: Option<(aggregation::Side, String)>,
@@ -7081,22 +7082,23 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Dec
     for TakeSide<'_, C, L, Abi>
 {
     fn router_peer(&self) -> bool {
-        router_among(self.faces)
+        self.faces.is_some_and(router_among)
     }
 
     fn peer_reaches(&self, key: &str) -> bool {
-        peer_reaches(self.faces, key)
+        self.faces.is_some_and(|faces| peer_reaches(faces, key))
     }
 
     #[cfg(feature = "open-plan")]
     fn stands_on(&mut self, key: &str, origin: Option<Locality>) -> bool {
+        let Some(aggregation) = self.aggregation else {
+            return false;
+        };
         self.stood = match origin {
-            Some(origin) => self
-                .aggregation
+            Some(origin) => aggregation
                 .subscriber_aggregate(origin, key)
                 .map(|aggregate| (aggregation::Side::Subscribers, String::from(aggregate))),
-            None => self
-                .aggregation
+            None => aggregation
                 .publisher_aggregate(key)
                 .map(|aggregate| (aggregation::Side::Publishers, String::from(aggregate))),
         };
@@ -7164,15 +7166,16 @@ fn filter_admitted<C>(
     Ok(())
 }
 
-/// A row's callback of the program's, by its kind. A declaration states no choice about the
+/// What makes a row's callback of the program's, by its kind: one closure for every caller of the
+/// tables' declaration, which is then one body. A declaration states no choice about the
 /// timestamp, so a subscriber takes the session's `entity-timestamp-opt-in` (`exposed`), as the
 /// policy the session was opened under resolves it.
 #[inline(always)]
-fn row_callback<Abi: EngineCallbacks>(
-    callback: BuiltCallback<Abi>,
+fn row_maker<Abi: EngineCallbacks>(
     exposed: bool,
-) -> wz_session_core::session_tables::ListenerCallback<CoopRows<Abi>> {
-    match callback {
+) -> impl FnOnce(BuiltCallback<Abi>) -> wz_session_core::session_tables::ListenerCallback<CoopRows<Abi>>
+{
+    move |callback| match callback {
         EntityCallback::Samples(sink) => {
             Listener::Samples(SubscriberRow::<Abi>::new(sink, exposed))
         }
@@ -8356,11 +8359,13 @@ pub struct BlockedOwner {
 /// What the write filters' verdicts are read off, as one hold leaves it (`Declarations::publish_verdicts`):
 /// the count of the links' changes, which moves as a link comes up or goes and as one names a key its
 /// own way; the count of the faces' writes, which moves at every change of what a peer declared; the
-/// count of the session's own declarations a verdict reads, which moves at every filter declared or
-/// undeclared, and while one stands at every subscriber and queryable; whether the session holds a
+/// count of the session's own declarations a verdict reads, which moves at every filter undeclared, and
+/// while one stands at every subscriber and queryable; whether the session holds a
 /// group the filters do not ask; and whether the session speaks for itself on its faces, where a
 /// router may come to speak for it. The policy that scopes them is fixed at the open. Equal at two
-/// holds, the verdicts published at the first are the verdicts at the second.
+/// holds, the verdicts published at the first are the verdicts at the second. A filter declared
+/// since moves none of them: it has no verdict until one is asked for
+/// ([`Declarations::judge_first`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct VerdictInputs {
     links: u64,
@@ -13574,6 +13579,16 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// session that keeps no write filter judges none, and leaves no word of one that went.
     fn write_verdicts_at(&self, published: Published<'_>);
 
+    /// Judge the write filter `filter` where no verdict of it was written yet: a filter's
+    /// declaration leaves it unjudged, and the first that asks for its verdict has it judged, with
+    /// every other, as a hold that moved what they are read off would. Nothing for a filter the
+    /// session does not hold.
+    fn judge_first(&self, published: Published<'_>, filter: WriteFilterHandle);
+
+    /// [`Self::judge_first`] of every filter with no verdict yet: what a hold does before it
+    /// takes away what the filters would have been judged by.
+    fn judge_unasked(&self, published: Published<'_>);
+
     /// Whether a key held back for a peer's match has one now, which the verdicts' writer finds
     /// ([`Self::write_verdicts_at`]) and the hold's thread tells with the session free
     /// (`Session::tell_matching`). Always `false` where the session holds back none so.
@@ -13770,6 +13785,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         let unmoved = unmoved && speaks == self.engine.speaks_on_faces();
         // Last: with groups it walks them, where every other part is one load.
         unmoved && unasked == self.filters_left_unasked()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn judge_first(&self, published: Published<'_>, filter: WriteFilterHandle) {
+        if tables(&self.app).kept_write_filter(filter).is_some()
+            && published.verdicts.holds_back(filter).is_none()
+        {
+            self.write_verdicts_at(published);
+        }
+    }
+
+    #[inline(always)]
+    fn judge_unasked(&self, published: Published<'_>) {
+        let tables = tables(&self.app);
+        if !tables.keeps_no_write_filter() {
+            for (filter, _) in tables.kept_write_filter_rows() {
+                self.judge_first(published, filter);
+            }
+        }
     }
 
     // Out of line: every hold's let-go that moves the verdicts' inputs comes here.
@@ -21560,7 +21595,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Some(core.engine.entity_links(links))
                 }
             };
-            let make = |callback| row_callback::<Abi>(callback, exposed);
             // The key step and the row in one take of the tables, every kind written by the
             // tables' one declaration. Refused at either, what the step took is given back
             // there and what the door handed is let go of after the lock. A full table, a
@@ -21577,7 +21611,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     set,
                     longest,
                     &mut entity,
-                    make,
+                    row_maker::<Abi>(exposed),
                     &mut side,
                     &mut evicted,
                     &mut refused,
@@ -21930,9 +21964,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             set,
             longest,
             &mut entity,
-            |callback| row_callback::<Abi>(callback, exposed),
+            row_maker::<Abi>(exposed),
             // No face is up and no aggregate is made before the session's links are opened.
-            &mut || false,
+            &mut TakeSide::<C, L, Abi> {
+                faces: None,
+                #[cfg(feature = "open-plan")]
+                aggregation: None,
+                #[cfg(feature = "open-plan")]
+                stood: None,
+            },
             &mut evicted,
             &mut refused,
         );
@@ -24520,7 +24560,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// answer, which a matching status reports, is the same under every scope.
     ///
     /// Read as the filter's verdict was published (`Declarations::publish_verdicts`), published first
-    /// when what it is read off moved under this take: the one answer a put reads with nothing
+    /// when what it is read off moved under this take and where none was asked for before
+    /// (`Declarations::judge_first`): the one answer a put reads with nothing
     /// taken (`Self::way_of`), nothing held back once a router speaks for the session. A filter
     /// the session does not hold holds nothing back.
     fn holds_back_in(
@@ -24529,9 +24570,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         id: FilterId,
     ) -> bool {
         core.publish_verdicts(published);
-        row_of(id)
-            .and_then(|filter| published.verdicts.holds_back(filter))
-            .unwrap_or(false)
+        let Some(filter) = row_of(id) else {
+            return false;
+        };
+        published.verdicts.holds_back(filter).unwrap_or_else(|| {
+            core.judge_first(published, filter);
+            published.verdicts.holds_back(filter).unwrap_or(false)
+        })
     }
 
     /// How often what the peers declared was searched since the open: what a test of the cost of
