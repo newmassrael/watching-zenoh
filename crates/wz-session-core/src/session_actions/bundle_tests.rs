@@ -16431,6 +16431,7 @@ mod room_ask {
     use crate::reliability::Reliability;
     use crate::send_wire_error::SendWireError;
     use crate::session_actions::{RoomAsk, SessionLinkActions};
+    use crate::session_init_params::HeldDrop;
 
     /// A link that has room while `room` is set or it took fewer than `free_frames` frames, and
     /// none otherwise but for an ask that may wait where `frees_on_wait` is set, which finds the
@@ -16715,21 +16716,12 @@ mod room_ask {
     }
 
     /// A session whose sends end in their call, expiring as `keeps` says
-    /// (`tx-expiry-keeps-session`), under pico's queue, which tells a drop and sends an answer as a
-    /// message that may not be dropped, over a link whose stream takes nothing.
+    /// (`tx-expiry-keeps-session`), whose queue answers a drop as `held_drop` says (`WaitThenTell` is
+    /// pico's) and sends an answer as a message that may not be dropped, over a link whose stream
+    /// takes nothing.
     fn untaken(
         keeps: bool,
-    ) -> (
-        Arc<RoomLink>,
-        Arc<SessionLinkActions<PlainRuntime<true>, StillClock>>,
-    ) {
-        untaken_under(keeps, crate::session_init_params::HeldDrop::WaitThenTell)
-    }
-
-    /// [`untaken`] whose queue answers a drop as `held_drop` says.
-    fn untaken_under(
-        keeps: bool,
-        held_drop: crate::session_init_params::HeldDrop,
+        held_drop: HeldDrop,
     ) -> (
         Arc<RoomLink>,
         Arc<SessionLinkActions<PlainRuntime<true>, StillClock>>,
@@ -16757,13 +16749,12 @@ mod room_ask {
     /// `Expired`.
     #[test]
     fn a_droppable_put_its_stream_took_nothing_of_is_dropped_and_closes_nothing() {
-        use crate::session_init_params::HeldDrop;
         for keeps in [true, false] {
             for (held_drop, dropped) in [
                 (HeldDrop::WaitForRoom, Ok(())),
                 (HeldDrop::WaitThenTell, Err(SendWireError::HeldConduit)),
             ] {
-                let (link, actions) = untaken_under(keeps, held_drop);
+                let (link, actions) = untaken(keeps, held_drop);
                 let put = || actions.send_plain_put_qos(key(), &[0x5a; 8], None, SEND);
                 assert_eq!(put(), Some(dropped), "keeps: {keeps}, {held_drop:?}");
                 assert_eq!(link.let_go.load(Ordering::SeqCst), 1, "CONTROL");
@@ -16796,7 +16787,7 @@ mod room_ask {
             false,
         );
         for keeps in [true, false] {
-            let (link, actions) = untaken(keeps);
+            let (link, actions) = untaken(keeps, HeldDrop::WaitThenTell);
             let put = || actions.send_plain_put_qos(key(), &[0x5a; 8], Some(block), SEND);
             let answer = put();
             assert_eq!(link.let_go.load(Ordering::SeqCst), 1, "CONTROL");
@@ -16826,7 +16817,7 @@ mod room_ask {
     #[test]
     fn a_reply_its_stream_took_nothing_of_is_named_as_gone_nowhere() {
         use crate::session_actions::SentReply;
-        let (link, actions) = untaken(true);
+        let (link, actions) = untaken(true, HeldDrop::WaitThenTell);
         let reply =
             || actions.send_reply_or_err(&super::staged_replies::staged("demo/asked", None));
         assert_eq!(reply(), Err(crate::query_sink::ReplyError::NoRoom));
@@ -16844,7 +16835,7 @@ mod room_ask {
     #[cfg(feature = "transport-fragmentation")]
     #[test]
     fn a_chain_ends_at_the_fragment_its_stream_took_nothing_of() {
-        let (link, actions) = untaken(true);
+        let (link, actions) = untaken(true, HeldDrop::WaitThenTell);
         let put = || actions.send_plain_put_qos(key(), &[0x5a; 3000], None, SEND);
         assert_eq!(put(), Some(Err(SendWireError::HeldConduit)));
         assert_eq!(link.let_go.load(Ordering::SeqCst), 1);
@@ -16892,7 +16883,7 @@ mod room_ask {
         );
         for keeps in [true, false] {
             for at_once in [false, true] {
-                let (link, actions) = untaken(keeps);
+                let (link, actions) = untaken(keeps, HeldDrop::WaitThenTell);
                 assert_eq!(
                     actions.send_message(&message, at_once),
                     PushOutcome::Congested,
@@ -16999,7 +16990,6 @@ mod room_ask {
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_put_dropped_for_want_of_room_is_told_where_its_queue_tells() {
-        use crate::session_init_params::HeldDrop;
         let told = Err(SendWireError::HeldConduit);
         for (held_drop, answer) in [
             (HeldDrop::WaitForRoom, Ok(())),
@@ -21419,7 +21409,7 @@ mod retraction_naming {
 
     /// One message a test makes on a session's actions, with a key expression's beside it.
     #[cfg(wz_key_beside)]
-    type SendBeside<'a> = dyn Fn(&Actions, Option<KeyBeside<'_>>) + 'a;
+    type SendBeside<'a> = dyn Fn(&Actions, Option<&KeyBeside<'_>>) + 'a;
 
     /// The message of a key expression goes in the frame of the one made on it, the bytes of each
     /// as they are where the two are sent apart: its declaration ahead of an entity's and of an
@@ -21440,7 +21430,7 @@ mod retraction_naming {
             let session = || session(RetractionNaming::Declared).expect("in the build's domain");
             let (paired, one) = session();
             let from = taken(&one);
-            send(&paired, Some(key));
+            send(&paired, Some(&key));
             let one = one.frames.lock().expect("the frames")[from..].to_vec();
             let (apart, two) = session();
             let from = taken(&two);
@@ -21538,14 +21528,15 @@ mod retraction_naming {
                     named,
                     true,
                     widest,
-                    beside,
+                    beside.as_ref(),
                 );
                 assert_eq!(sent, Ok(()), "{kind:?}");
             });
             heads("a retraction", rest.len(), &|| {
                 let beside = KeyBeside::retracted(id);
+                let names = Some((id, rest));
                 let sent =
-                    actions.send_undeclare_entity_beside(kind, u64::MAX, Some((id, rest)), beside);
+                    actions.send_undeclare_entity_beside(kind, u64::MAX, names, beside.as_ref());
                 assert_eq!(sent, Ok(()), "{kind:?}");
             });
         }
@@ -21553,7 +21544,7 @@ mod retraction_naming {
         heads("an interest", most, &|| {
             let ask = InterestAsk::tokens(true, true);
             let beside = KeyBeside::declared(id, &key, widest);
-            let sent = actions.send_interest(u64::MAX, ask, id, Some(rest), beside);
+            let sent = actions.send_interest(u64::MAX, ask, id, Some(rest), beside.as_ref());
             assert_eq!(sent, Ok(()));
         });
     }
@@ -21598,7 +21589,7 @@ mod retraction_naming {
             }
             let kind = DeclaredKind::Token;
             // Answered as the link's loss is told its sender, which is not what is judged here.
-            let _ = actions.send_declare_entity_in(kind, 7, named, true, None, beside);
+            let _ = actions.send_declare_entity_in(kind, 7, named, true, None, beside.as_ref());
             if window {
                 let _ = actions.batch_flush();
             }
@@ -21635,7 +21626,7 @@ mod retraction_naming {
             let from = taken(&link);
             actions.hold_sends(true);
             let kind = DeclaredKind::Token;
-            let sent = actions.send_declare_entity_in(kind, 7, named, true, None, beside);
+            let sent = actions.send_declare_entity_in(kind, 7, named, true, None, beside.as_ref());
             assert_eq!(sent, Ok(()), "answered as sent");
             assert_eq!(taken(&link), from, "and on no wire");
             let now = actions.link_messages_lost_at(0).expect("one link");
@@ -21658,7 +21649,8 @@ mod retraction_naming {
         assert_eq!(actions.send_interest(7, ask, 6, Some("/x"), None), Ok(()));
         assert_eq!(taken(&link), from, "CONTROL: the interest is not carried");
         let beside = KeyBeside::declared(6, "lab/six", None);
-        assert_eq!(actions.send_interest(7, ask, 6, Some("/x"), beside), Ok(()));
+        let sent = actions.send_interest(7, ask, 6, Some("/x"), beside.as_ref());
+        assert_eq!(sent, Ok(()));
         assert_eq!(actions.send_declare_keyexpr(6, "lab/six"), Ok(()));
         let frames = link.frames.lock().expect("the frames")[from..].to_vec();
         assert_eq!(frames.len(), 2);

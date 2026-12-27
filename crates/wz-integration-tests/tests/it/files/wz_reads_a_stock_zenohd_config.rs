@@ -4430,7 +4430,7 @@ fn a_wz_node_configured_only_by_a_stock_zenoh_config_reaches_a_real_zenohd() {
     // leg's role forbids, and it is excepted for the same kind of reason as
     // `listen/endpoints` rather than a new kind. In the usrpwd handshake the
     // client is the INITIATOR and the RESPONDER is what reads the dictionary
-    // (wz feeds it to `responder_with_source`), so a node that only dials
+    // (wz feeds it to `UsrPwdMethod::responder`), so a node that only dials
     // carries no such store — the mirror of a client that binds nothing.
     // ⚠ Naming a staged file here instead would make this assertion PASS while
     // making the sentence it asserts FALSE, since that sentence is "every

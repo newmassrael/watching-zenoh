@@ -69,7 +69,6 @@ wz-runtime-coop	crates/wz-runtime-coop/src/session_drive.rs	1	error: redundant e
 wz-runtime-coop	crates/wz-runtime-coop/src/session_drive.rs	1	error: unresolved link to `PoolStorage::owned`: no item named `PoolStorage` in scope
 wz-runtime-coop	crates/wz-runtime-coop/src/session_drive.rs	2	error: unresolved link to `Self::with_reassembly_arena`: the struct `SessionPump` has no field or associated item named `with_reassembly_arena`
 wz-runtime-coop	crates/wz-runtime-coop/src/session_drive.rs	1	error: unresolved link to `SessionDatagramLink::try_recv`: the trait `SessionDatagramLink` has no associated item named `try_recv`
-wz-runtime-tokio	-	1	error: unresolved link to `crate::extauth_usrpwd_store`
 wz-runtime-tokio	-	1	error: unresolved link to `crate::udp_pipeline`
 wz-runtime-tokio	-	1	error: unresolved link to `crate::zenoh_config`
 wz-runtime-tokio	-	1	error: unresolved link to `query::QueryableRegistry`

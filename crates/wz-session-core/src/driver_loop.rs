@@ -687,8 +687,7 @@ pub const RX_LENT_ONLY: bool = cfg!(feature = "rx-lent-only");
 /// Frame) has no record to hand, so a test of a table that is handed frames needs one.
 // Its callers are the tests of the tables, each under the features of its own table: the limits'
 // (a queryable), the observer's (a Push it routes, a subscriber's interest, a liveliness get), and
-// the group reply sink's, and the faces' tokens over one shared half. The table tests of `pubsub`
-// and `slot_observer` need a Push and a `pubsub-put`, which the observer's clause holds.
+// the group reply sink's. The table tests of `pubsub` and `slot_observer` need a Push and a `pubsub-put`, which the observer's clause holds.
 #[cfg(all(
     test,
     feature = "alloc",
@@ -715,11 +714,6 @@ pub const RX_LENT_ONLY: bool = cfg!(feature = "rx-lent-only");
             feature = "declare-final",
             feature = "storage-profile",
             any(feature = "liveliness-token", feature = "declare-subscriber")
-        ),
-        all(
-            feature = "shared-application-half",
-            feature = "liveliness-subscriber",
-            feature = "liveliness-token"
         )
     )
 ))]
@@ -760,11 +754,6 @@ pub(crate) fn deliver_frame(
             feature = "declare-final",
             feature = "storage-profile",
             any(feature = "liveliness-token", feature = "declare-subscriber")
-        ),
-        all(
-            feature = "shared-application-half",
-            feature = "liveliness-subscriber",
-            feature = "liveliness-token"
         )
     )
 ))]
@@ -856,11 +845,6 @@ mod lent_delivery {
                     feature = "declare-final",
                     feature = "storage-profile",
                     any(feature = "liveliness-token", feature = "declare-subscriber")
-                ),
-                all(
-                    feature = "shared-application-half",
-                    feature = "liveliness-subscriber",
-                    feature = "liveliness-token"
                 )
             )
         ),
@@ -1926,17 +1910,17 @@ pub trait EventSink {
     /// where it lies, and the records after it end again. Defaults to nothing.
     fn end_records(&mut self) {}
 
-    /// Whether the read of a face's input hands this sink another unit, in the same take
-    /// (`face_read::FaceRx::take_held`) or by the walk's next one: a sink whose session closed
-    /// reads none past the unit it was handed. Asked between two units. Defaults to `true`.
+    /// Whether the read of a face's input hands this sink another unit
+    /// (`face_read::FaceRx::take`): a sink whose session closed reads none past the unit it was
+    /// handed. Asked between two units. Defaults to `true`.
     fn reads_on(&self) -> bool {
         true
     }
 
-    /// A take of whole units begins (`begun`) or ended: between the two this sink is handed what
-    /// the link already holds, one unit after another while it reads on ([`Self::reads_on`]), and
-    /// the link is neither read nor waited for. A host that keeps something from one unit to the
-    /// next lets go of it as the take ends. A sink around another that does not pass this on leaves
+    /// Takes of whole units begin (`begun`) or ended (`face_read::FaceRx::runs`): between the two
+    /// this sink is handed what the link already holds, one unit after another while it reads on
+    /// ([`Self::reads_on`]), and the link is not waited for. A host that keeps something from one unit
+    /// to the next lets go of it as they end. A sink around another that does not pass this on leaves
     /// its host keeping nothing. No default, for that reason: a sink around another passes it on.
     fn takes_units(&mut self, begun: bool);
 
