@@ -2384,8 +2384,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_initial_final)]
         let push_id = face.replay.push_id();
         let taken_back = matches!(whole, Some(Owed::Declared(_)));
-        // What the link did not take is the reader's to write once the link has room, or to end.
-        if ended != WriteEnd::Done || sends_ended {
+        // What the link did not take is the reader's to write once the link has room, or to end. A
+        // turn that spent its burst left the rest to the face's next one, which the face is armed at.
+        if matches!(ended, WriteEnd::NoRoom | WriteEnd::Refused) || sends_ended {
             self.engine.transport.links.moved();
         }
         match ended {
