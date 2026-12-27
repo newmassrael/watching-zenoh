@@ -2010,7 +2010,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return self.closed_answer(put);
         };
         // Held until the answer is returned, as the take it was decided under.
-        let (_core, goes) = fresh.decide(|state| {
+        let goes = fresh.decide(|state| {
             #[cfg(feature = "router")]
             if to_links && self.router().is_some() {
                 return PutGoes::Unsent(Answer::Again);
@@ -2171,7 +2171,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(fresh) = Fresh::live(self) else {
                 return (self.closed_answer(put), Ok(0));
             };
-            let (core, goes) = fresh.decide(|state| {
+            let goes = fresh.decide(|state| {
                 Self::decide_put(
                     state,
                     put,
@@ -2180,6 +2180,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     self.own_node(),
                 )
             });
+            let core = fresh.taken();
             let decided = match &goes {
                 PutGoes::Unsent(answer) => return (*answer, Ok(0)),
                 PutGoes::Sent(decided) => decided,
@@ -2438,7 +2439,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The first leg alone plans the put's way: a leg after it that found no plan was sent as
         // the first was named, and asks the links nothing again.
         let first = asked.first();
-        let (core, goes) = fresh.decide(|state| {
+        let goes = fresh.decide(|state| {
             // A leg after the first is of a put answered already, which no door makes again.
             #[cfg(any(test, feature = "filter-room"))]
             if first && self.rides_anew(put, droppable) {
@@ -2452,6 +2453,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.own_node(),
             )
         });
+        let core = fresh.taken();
         let decided = match &goes {
             PutGoes::Unsent(answer) => {
                 // The one leg of the dial role's one face is decided anew on each pass, and one whose
@@ -3130,7 +3132,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
             }
         };
-        let (core, goes) = fresh.decide(|state| {
+        let goes = fresh.decide(|state| {
             #[cfg(any(test, feature = "filter-room"))]
             if self.rides_anew(put, droppable) {
                 return PutGoes::Unsent(Answer::NotPlain);
@@ -3151,6 +3153,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.own_node(),
             )
         });
+        let core = fresh.taken();
         let decided = match &goes {
             PutGoes::Unsent(answer) => return (Some(*answer), Ok(0)),
             PutGoes::Sent(decided) => decided,
@@ -3231,7 +3234,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
         }
         // An empty key names nothing a link carries.
-        let Some(leg) = Self::leg_of(&core.0, publication) else {
+        let Some(leg) = Self::leg_of(&core.0, publication, &reach) else {
             return (
                 Some(Answer::Through(keyexpr)),
                 Err(FanoutError::ExceedsCapacity),
@@ -3423,7 +3426,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(fresh) = Fresh::live(self) else {
             return (None, Ok(0));
         };
-        let (core, goes) = fresh.decide(|state| {
+        let goes = fresh.decide(|state| {
             #[cfg(any(test, feature = "filter-room"))]
             if self.rides_anew(put, droppable) {
                 return PutGoes::Unsent(Answer::NotPlain);
@@ -3436,6 +3439,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.own_node(),
             )
         });
+        let core = fresh.taken();
         let decided = match &goes {
             PutGoes::Unsent(answer) => return (Some(*answer), Ok(0)),
             PutGoes::Sent(decided) => decided,
@@ -5195,6 +5199,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         else {
             return;
         };
+        // A key sent whole because a link was not told its declaration yet is planned once every
+        // link the put goes to was: the links name it by no two ids.
+        #[cfg(wz_prepared_puts)]
+        if wz_session_core::session_tables::HOLDS_FOR_MATCH
+            && record.wire.get().declared().id != 0
+            && named.wire().id() == 0
+        {
+            return;
+        }
         #[cfg(all(wz_prepared_puts, feature = "routing-namespace"))]
         if core
             .engine
@@ -5584,13 +5597,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(in crate::engine) fn leg_of<'p>(
         core: &EngineState<L, C, Abi>,
         put: &'p Publication<'p>,
+        #[cfg(wz_face_places)] reach: &Reach<'_>,
     ) -> Option<LinkLeg<'p>> {
+        #[cfg(not(wz_face_places))]
+        let reach = &put.body.reach;
         // The key as the session's tables name it, by the declaration the ABI named it by while
         // that declaration stands, and whole otherwise.
         // One leg goes to every face, so the key goes whole while a face was not told the
-        // declaration (`Replays::names_everywhere`), and the put waits for no replay.
+        // declaration (`Replays::names_everywhere`, `Replays::names_to`), and the put waits for no
+        // replay.
         let declared = put.wire.get().declared();
-        let declared = if core.names_everywhere(declared.id) {
+        let declared = if core.names_everywhere(declared.id)
+            && (!wz_session_core::session_tables::HOLDS_FOR_MATCH || core.names_to(declared, reach))
+        {
             declared
         } else {
             wz_session_core::session_tables::KeyexprRef::by_id(0)

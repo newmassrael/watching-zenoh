@@ -1638,3 +1638,18 @@ under them does not read.
 
 The write of a pair makes the key's declaration under the send place's hold, where the chain is
 not at its deepest.
+
+### 9.30 S2K-5: a put's decision stands once
+
+The frame of `put_on_faces` is 1,296 bytes in the one-thread profile (measured at 29735ed4ed5), and
+the put's decision, `PutGoes` of 240, stands in it twice. `Fresh::decide` answered the take beside
+the decision, so the decision was made in the pair's place and copied to its own. Now it answers the
+decision alone, and the take is had back by `Fresh::taken`, which gives the `Fresh` up. What the
+module holds is unchanged: only a decision reads the state before the take is had, and nothing
+decides by a take that is had. Target: 1,056 (estimated).
+
+What a request's leg came to is noted by one body out of line, `GetSend::note_leg`, which runs where
+a link did not take the request, its gate answered it, or an earlier leg has a note. The sends of a
+leg and the end of a leg with no link each laid it out. It pays part of what 9.24 and 9.25 left in
+the images: pdef 560 and api 736 bytes (measured at cb00ad95f0a over
+eb8f94d282b).

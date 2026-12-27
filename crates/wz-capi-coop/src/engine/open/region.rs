@@ -693,7 +693,6 @@ pub(in crate::engine) unsafe fn lend_session<
         left_empty(addr_of_mut!((*core).departed));
         addr_of_mut!((*core).decl_watches).write(decl_watches);
         addr_of_mut!((*core).delivery).write(delivery);
-        addr_of_mut!((*core).gets).write(GetsStore::default());
         #[cfg(feature = "queryable")]
         addr_of_mut!((*core).plane).write(plane);
         #[cfg(feature = "lookup-walk")]

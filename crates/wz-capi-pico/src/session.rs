@@ -501,11 +501,11 @@ fn pico_reconnect(
 
 /// How often a session of this ABI sends a keepalive on an idle link, on either engine: pico's
 /// `Z_TRANSPORT_LEASE_EXPIRE_FACTOR` as the open's snapshot `limits` holds it
-/// (`PICO_KEEPALIVES_PER_LEASE`), dividing the adopted lease. The limit's domain starts at 1, so
+/// (`PICO_KEEPALIVES_PER_LEASE`). The limit's domain starts at 1, so
 /// no snapshot holds the factor of 0 that would divide by zero in pico's own task, and ends at
 /// `u32::MAX`, so the factor always fits.
 fn pico_keep_alive(limits: &SessionLimits) -> KeepAliveConf {
-    KeepAliveConf::pico(u32::try_from(limits.pico_keepalives_per_lease()).unwrap_or(u32::MAX))
+    KeepAliveConf::new(u32::try_from(limits.pico_keepalives_per_lease()).unwrap_or(u32::MAX))
 }
 
 /// How long one read step of the cooperative engine waits on its links, in milliseconds: pico's
@@ -1208,7 +1208,7 @@ impl Told {
 /// whose closed key set names an entity's set (`entity-link-table`), the set the entity is
 /// declared on: `entity` holds its kind (`None` for one the key set declares no row of) and the
 /// set its door stated, which a door that stated none finds replaced by the set its own row names
-/// ([`crate::link_table::EntitySets::entity_set`]). One body out of line every such door calls
+/// ([`crate::link_table::LinkSets::entity_set`]). One body out of line every such door calls
 /// once, so the reads, their order and their codes are not copied into each door, and an entity's
 /// set is read by this one way whatever door declares it.
 ///
@@ -1242,7 +1242,10 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
     #[cfg(feature = "entity-link-table")]
     {
         let (kind, set) = entity;
-        *set = handle.ext.entity_sets.entity_set(kind, key, *set);
+        *set = handle
+            .ext
+            .link_sets
+            .entity_set(*set, || engine_held(handle).named_link_set(kind?, key));
     }
     Ok((handle, key))
 }
@@ -7627,7 +7630,7 @@ unsafe fn place_in<'a>(
 #[cfg(feature = "open-declared")]
 #[inline(never)]
 unsafe fn build_assembled(prepared: ValueWritten<'_, PreparedSession>, handle: &PicoSessionHandle) {
-    prepared.take().build_held(engine_held(handle));
+    ValueWritten::into_value(prepared).build_held(engine_held(handle));
 }
 
 /// What the reading of a config leaves to the statement of its open ([`state_open`]), each value
@@ -8042,7 +8045,7 @@ unsafe fn assemble_stated<'a>(
         storage,
         #[cfg(feature = "object-pool-region")]
             region_claim: _region_claim,
-    } = stated.take();
+    } = ValueWritten::into_value(stated);
     let policy = snapshots.policy();
     let mut prepared =
         match Engine::prepare_timed(clocked, entropy, input, policy, key_ids, storage) {
@@ -8113,7 +8116,7 @@ unsafe fn assemble_stated<'a>(
                     #[cfg(wz_limits_told)]
                     limits: limits_told,
                     #[cfg(feature = "entity-link-table")]
-                    entity_sets: crate::link_table::EntitySets::of_config(
+                    link_sets: crate::link_table::LinkSets::of_config(
                         cfg,
                         #[cfg(feature = "named-link-sets")]
                         reading.group,
@@ -8420,7 +8423,8 @@ fn session_links(
     place: &mut core::mem::MaybeUninit<PicoLinks>,
 ) {
     // SAFETY: the parts' own fields, each asked once, and the parts are kept below.
-    let stage = unsafe { parts.part(|at| core::ptr::addr_of_mut!((*at).stage)) }.take();
+    let stage = unsafe { parts.part(|at| core::ptr::addr_of_mut!((*at).stage)) };
+    let stage = ValueWritten::into_value(stage);
     #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
     // SAFETY: as above.
     let tls = unsafe { parts.part(|at| core::ptr::addr_of_mut!((*at).tls)) };
@@ -8456,7 +8460,7 @@ fn session_links(
             #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
             tls,
             #[cfg(feature = "link-dtls")]
-            dtls.take(),
+            ValueWritten::into_value(dtls),
             #[cfg(feature = "transport-link-ws")]
             accept_pending,
             #[cfg(feature = "transport-link-quic")]
@@ -9451,13 +9455,14 @@ fn read_task_stop_code(stopped: Result<(), wz_capi_port::ReadTaskStopRefused>) -
 /// answers `_Z_ERR_INVALID` and stops nothing. In a build with
 /// `task-deadlines`, with a stop deadline stated
 /// (`zext_session_task_set_attributes`) it answers `Z_ETIMEDOUT` at the
-/// deadline, and a later stop, or the close, waits for the rest.
+/// deadline, and a later stop, or the close, waits for the rest. A loan that holds no session is
+/// refused as every other door of a session refuses it (`session_of`).
 #[cfg(feature = "multi-thread")]
 #[no_mangle]
 pub unsafe extern "C" fn zp_stop_read_task(zs: *mut z_loaned_session_t) -> ZResult {
-    match session_handle(zs) {
-        Some(handle) => read_task_stop_code(handle.drive.stop_read_task()),
-        None => Z_ERR_NULL,
+    match session_of(zs) {
+        Ok(handle) => read_task_stop_code(handle.drive.stop_read_task()),
+        Err(refused) => refused,
     }
 }
 
@@ -9806,8 +9811,9 @@ pub unsafe extern "C" fn zp_batch_stop(zs: *const z_loaned_session_t) -> ZResult
 }
 
 /// The body the three batch doors share, out of line so that none of them holds a copy of the
-/// session's lookup and the step. pico answers a null session as a closed one for all
-/// three (`if (_Z_RC_IS_NULL(zs)) _Z_ERROR_RETURN(_Z_ERR_SESSION_CLOSED);`), a session with no
+/// session's lookup and the step. pico answers a loan of no session as a closed one for all
+/// three (`if (_Z_RC_IS_NULL(zs)) _Z_ERROR_RETURN(_Z_ERR_SESSION_CLOSED);`), which reads through a
+/// null pointer: that one is refused `Z_ERR_NULL`. It answers a session with no
 /// transport `_Z_ERR_TRANSPORT_NOT_AVAILABLE`, and a flush or a stop whose link did not write, or
 /// failed, what the window held as the failed send (`wz_capi_coop::BatchStepped::written`). A
 /// closed session, or one whose close has begun, is answered closed as at every write's door: its
@@ -9837,26 +9843,38 @@ unsafe fn batch_door(zs: *const z_loaned_session_t, step: BatchStep) -> ZResult 
                 Some(false) => Z_ERR_TRANSPORT_TX_FAILED,
             }
         }
-        None => Z_ERR_SESSION_CLOSED,
+        None => crate::abi::vacant_code(zs, Z_ERR_SESSION_CLOSED),
     })
 }
 
-/// The three batch doors share one body: each answers a null session, and a loan of no session,
-/// as a closed one.
+/// The three batch doors share one body: each refuses a null pointer, and answers a loan of no
+/// session as a closed one.
 #[cfg(test)]
 mod batch_door_tests {
     use super::*;
 
     #[test]
     fn every_batch_door_answers_no_session_as_a_closed_one() {
-        // SAFETY: a null session and a loan holding none are what the doors refuse.
+        // SAFETY: a null pointer and a loan holding no session are what the doors refuse.
         unsafe {
             let empty = z_owned_session_t::null_value();
             let loaned = z_session_loan(&empty);
             for door in [zp_batch_start, zp_batch_flush, zp_batch_stop] {
-                assert_eq!(door(core::ptr::null()), Z_ERR_SESSION_CLOSED);
+                assert_eq!(door(core::ptr::null()), Z_ERR_NULL);
                 assert_eq!(door(loaned), Z_ERR_SESSION_CLOSED);
             }
+        }
+    }
+
+    /// Turned red by a stop that answers a loan of no session as a null pointer.
+    #[cfg(feature = "multi-thread")]
+    #[test]
+    fn a_read_task_stop_tells_a_null_pointer_from_a_loan_of_no_session() {
+        let mut empty = z_owned_session_t::null_value();
+        // SAFETY: a null pointer and a loan holding no session are what the door refuses.
+        unsafe {
+            assert_eq!(zp_stop_read_task(core::ptr::null_mut()), Z_ERR_NULL);
+            assert_eq!(zp_stop_read_task(z_session_loan_mut(&mut empty)), Z_EINVAL);
         }
     }
 }
@@ -10804,10 +10822,9 @@ mod build_numbers {
         stated(
             |limits| limits.select_pico_keepalives_per_lease(value),
             |limits| {
-                let (own, adopted) = (10_000u64, 6_000u64);
                 assert_eq!(
-                    pico_keep_alive(&limits).interval_ms(own, adopted),
-                    adopted / value as u64
+                    pico_keep_alive(&limits).interval_ms(6_000),
+                    6_000 / value as u64
                 );
             },
         );
@@ -10920,27 +10937,6 @@ mod build_numbers {
                 "the policy moves the rules alone"
             );
         }
-    }
-
-    /// The keepalive of this ABI divides the ADOPTED lease by the factor the snapshot states for
-    /// pico's `Z_TRANSPORT_LEASE_EXPIRE_FACTOR`, as pico's task does, and not the session's own
-    /// lease as zenoh does.
-    #[test]
-    fn the_keepalive_divides_the_adopted_lease_by_the_snapshots_factor() {
-        let keep_alive = pico_keep_alive(&SessionLimits::defaults());
-        let factor = u64::from(keep_alive.per_lease);
-        let (own, adopted) = (10_000u64, 6_000u64);
-        assert_eq!(
-            keep_alive.interval_ms(own, adopted),
-            adopted / factor,
-            "pico divides the lease it adopted at the handshake"
-        );
-        // Control: the zenoh interface divides the other lease, so the number above is the
-        // basis this ABI states and not one every interface shares.
-        assert_ne!(
-            KeepAliveConf::zenoh(keep_alive.per_lease).interval_ms(own, adopted),
-            keep_alive.interval_ms(own, adopted)
-        );
     }
 
     /// What an open is given of its links follows the snapshot it is handed and not the build:
@@ -11908,19 +11904,22 @@ mod step_words_tests {
 
     /// The words a call of the program's that finds nothing reads lie in seven lines of 64 bytes at
     /// most, and no two of the lines in one set of a cache of 64 sets, which a page of 4 KiB covers:
-    /// sessions that each start at a page, as each does from the pool, so keep the lines of one
-    /// step apart, however many of them the program steps. The handle's, the session's and the
-    /// dialling face's. Turned red by a field put among those words of the session
-    /// (`Session::step_words`) or of the row, or by a place of the arena that lays the row a whole
-    /// number of pages past the session's words.
+    /// the handle's, the session's and the dialling face's, each counted by how far into the
+    /// session's block it lies, so what the memory answered decides nothing. A block of the host's
+    /// pages starts at a page, so its lines are the cache's own and the sets of one step stay apart
+    /// however many sessions the program steps. Turned red by a field put among those words of the
+    /// session (`Session::step_words`) or of the row, by a place of the arena that lays the row a
+    /// whole number of pages past the session's words, or by a host's block that starts within a
+    /// page.
     #[test]
     fn the_words_of_a_step_that_finds_nothing_share_no_set_of_the_cache() {
         const LINE: usize = 64;
         const SETS: usize = 64;
+        const PAGE: usize = LINE * SETS;
         let world = World::new();
         let listener = world.listening();
         let client = world.driven();
-        let runs = {
+        let (block, runs) = {
             // SAFETY: a session of the world's, whose handle stands while the test holds the node.
             let (place, handle) = unsafe {
                 (
@@ -11929,17 +11928,21 @@ mod step_words_tests {
                         .expect("an open session has its handle"),
                 )
             };
-            let [engine, face] = engine_ref(handle)
+            let (block, [engine, face]) = engine_ref(handle)
                 .step_words()
                 .expect("a dialling session has its face's row");
             let drive = core::ptr::from_ref(&handle.drive).addr() + size_of::<usize>();
-            [
-                ("handle", (place, drive - place)),
+            let runs = [
+                ("handle", (place - block, drive - place)),
                 ("session", engine),
                 ("face", face),
-            ]
+            ];
+            (block, runs)
         };
         world.end([listener, client]);
+        if cfg!(feature = "os-host") {
+            assert_eq!(block % PAGE, 0, "a session's block is the host's pages");
+        }
         let mut lines = std::vec::Vec::new();
         for (name, (at, bytes)) in runs {
             std::eprintln!("step words {name}: {at:#x}, {bytes} bytes");

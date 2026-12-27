@@ -2311,3 +2311,56 @@ fn a_read_of_one_unit_leaves_the_other_links_input_to_the_reads_after() {
         assert_eq!(samples, [0, 1, 2, 3], "single {single}: each sample once");
     }
 }
+
+/// A read asked for one unit comes to each link in turn: a link whose peer sends on and on, a batch
+/// before each read, keeps none of the others' input from the reads for more than one read of each
+/// row. CONTROL: the loud link's batches are read meanwhile, one a read. Turned red by a read that
+/// begins its pass at the first row whatever row the reads before it began at (`Session::pass_past`).
+#[cfg(not(feature = "threads"))]
+#[test]
+fn reads_of_one_unit_come_to_every_link_beside_one_that_never_runs_dry() {
+    use crate::ReadTook;
+    const PEERS: usize = 3;
+    const QUIET: u8 = 100;
+    for loud in 0..PEERS {
+        let world = World::new(
+            PEERS,
+            client_config().limits,
+            SessionPolicy::defaults(),
+            true,
+        );
+        let heard = world.subscribed();
+        for (at, peer) in world.peers.iter().enumerate() {
+            if at != loud {
+                peer.put(&[QUIET + at as u8]);
+            }
+        }
+        // A pass begins at each row once in as many reads as the table has rows: the dial role's and
+        // one for each peer.
+        let most = PEERS + 1;
+        let quiet = |heard: &Mutex<Vec<u8>>| {
+            let heard = heard.lock().unwrap();
+            heard.iter().filter(|&&sample| sample >= QUIET).count()
+        };
+        // The loud link holds a batch past the one each read may take.
+        world.peers[loud].put(&[0]);
+        for read in 1..=2 * most {
+            world.peers[loud].put(&[read as u8]);
+            assert_eq!(
+                world.subject.engine.read_took(true).expect("it reads"),
+                ReadTook::Input,
+                "loud {loud}: read {read}"
+            );
+            assert_eq!(heard.lock().unwrap().len(), read, "loud {loud}: one a read");
+        }
+        assert_eq!(
+            quiet(&heard),
+            PEERS - 1,
+            "loud {loud}: the other links' input is read beside it"
+        );
+        assert!(
+            heard.lock().unwrap().len() > PEERS - 1,
+            "loud {loud}: CONTROL: the loud link is read too"
+        );
+    }
+}
