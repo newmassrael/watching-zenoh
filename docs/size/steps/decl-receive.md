@@ -2299,3 +2299,19 @@ leaves its mark, so a walk that found nothing makes the marks of a small arena a
 
 The estimate is 6 to 7 lines and 110 to 135 instructions for a key no block keeps, and 10 more instructions for one a block
 keeps; it is not measured.
+
+## 54. A table given back unlinks no row: DRX-61
+
+A table was given back by the walk that keeps some of its rows and lets go of the rest, asked to keep none. Each row was
+unlinked from those after it, its run cut in two and its tree mended, for a table that is empty a moment later. In the images
+that hold a peer's declarations that walk had no other user: the bodies `RawRows::retain` (233 bytes), `RawRows::detach` (423)
+and the jump to them (5) stood for it alone.
+
+A table is now of no row from the start, and each row is given back once the next is known; a table whose rows hang in a tree
+gives back the last under each first, so nothing it goes on from was given back. The walk that keeps some rows stays in the
+source for the tables whose owners filter them, and leaves the images whose owners do not.
+
+A walk that finds a text in no near block asks nothing of the far blocks where none was laid.
+
+The estimate is 490 to 530 bytes in the images of a peer's tables and none in the image without them, against the 160 to 352
+bytes the doors and the named finds of sections 48 to 52 added; it is not measured.

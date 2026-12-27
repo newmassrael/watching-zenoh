@@ -1230,7 +1230,7 @@ pub use interned::{KeyRef, TextFound};
 mod interned {
     use super::{
         held_bytes, held_len, mark_of, ArenaBytes, FarArea, KeyFound, KeySpace, KeysExhausted,
-        KeysLocked, FAR, LAID, LEN_SHIFT, LINK, MARKED_BYTES, NIL, SIZE,
+        KeysLocked, LAID, LEN_SHIFT, LINK, MARKED_BYTES, NIL, SIZE,
     };
 
     /// What a held block keeps, written in its length word (`held_word`): bytes no one reads as
@@ -1356,28 +1356,24 @@ mod interned {
                 }
                 at = at.wrapping_add(held_bytes(word));
             }
-            if !FAR {
+            let far = store.far.first()?;
+            if far.marks.get() & LAID == 0 {
+                self.mark_again(far);
                 return None;
             }
-            let Some(at) = store.kept_far(text.as_bytes()) else {
-                self.mark_again();
-                return None;
-            };
+            let at = store.kept_far(text.as_bytes())?;
             // No text is past a block's length word, as none longer is kept.
             Some(self.one_more(at, text.len() as u32))
         }
 
         /// Make the marks again of the texts the near blocks keep now, as a block given back leaves
         /// its mark: where a walk for a text found none, a few blocks are all there are
-        /// ([`MARKED_BYTES`]), and no far block, which this reads none of, may keep a text.
+        /// ([`MARKED_BYTES`]), none of them in `far`, the arena's far area, which is not laid.
         #[cold]
         #[inline(never)]
-        fn mark_again(&self) {
+        fn mark_again(&self, far: &FarArea) {
             let store = self.store();
-            let Some(far) = store.far.first() else {
-                return;
-            };
-            if store.top.get() > MARKED_BYTES || far.marks.get() & LAID != 0 {
+            if store.top.get() > MARKED_BYTES {
                 return;
             }
             let (mut at, mut free, mut marks) = (0, store.free.get(), 0);
