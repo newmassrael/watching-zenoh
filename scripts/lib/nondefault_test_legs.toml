@@ -9068,6 +9068,7 @@
 "wz-session-core:*:991a4e99 ext-pubsub-serde-codec" = ""
 "wz-session-core:*:991a4e99 keyexpr-prefix" = ""
 "wz-session-core:*:991a4e99 lifecycle-contract" = ""
+"wz-session-core:*:991a4e99 link-sets" = ""
 "wz-session-core:*:991a4e99 liveliness-get" = ""
 "wz-session-core:*:991a4e99 liveliness-subscriber" = ""
 "wz-session-core:*:991a4e99 liveliness-token" = ""
