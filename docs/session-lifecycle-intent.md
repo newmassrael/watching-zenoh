@@ -720,8 +720,8 @@ Each step lands with its own done-when; sizes are not estimated here.
        machines (the peer host) answers from its sessions alone, with no
        machine and the peer out of the intent. The capability document lists
        `status`.
-     Witness: the status tests of `lifecycle_query` and of
-     `session_close_query` (a real session's link read open, then closing
+     Witness: the status tests of `lifecycle_query` and of the core's
+     `lifecycle_queries` (a real session's link read open, then closing
      after a close), the planner's board test, the table's state-words test,
      `node_peer_open_e2e`, whose four runs read the board the real loop
      published (held, withdrawn to `idle`, refused with

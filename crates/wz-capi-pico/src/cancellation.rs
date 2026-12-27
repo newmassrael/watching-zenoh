@@ -255,7 +255,8 @@ pub unsafe extern "C" fn z_cancellation_token_is_cancelled(
 }
 
 /// Clone a token so both handles name the SAME cancellation state (pico
-/// `z_cancellation_token_clone`).
+/// `z_cancellation_token_clone`). A loan of no token is refused with `Z_EINVAL`, as
+/// [`z_cancellation_token_cancel`] refuses it, and a null pointer with `Z_ERR_NULL`.
 ///
 /// # Safety
 /// `dst` must be valid and writable; `src` must be null or a live loaned token.
@@ -281,7 +282,7 @@ pub unsafe extern "C" fn z_cancellation_token_clone(
                 };
                 Z_OK
             }
-            None => Z_ERR_NULL,
+            None => crate::abi::vacant_code(src, crate::result::Z_EINVAL),
         }
     })
 }
@@ -439,6 +440,17 @@ mod tests {
             z_cancellation_token_clone(&mut copy, z_cancellation_token_loan(&token))
         });
         assert_eq!(cloned, Z_OK, "a clone asks the heap for nothing");
+        let none = z_owned_cancellation_token_t::null_value();
+        let mut nothing = z_owned_cancellation_token_t::null_value();
+        // SAFETY: a null token of this frame, and a null pointer, which the door refuses.
+        let refused = unsafe {
+            [
+                z_cancellation_token_clone(&mut nothing, z_cancellation_token_loan(&none)),
+                z_cancellation_token_clone(&mut nothing, core::ptr::null()),
+            ]
+        };
+        assert_eq!(refused, [crate::result::Z_EINVAL, Z_ERR_NULL]);
+        assert!(nothing.handle.is_null(), "a refused clone holds no token");
         // SAFETY: the clone is live.
         let cancelled =
             unsafe { z_cancellation_token_cancel(z_cancellation_token_loan_mut(&mut copy)) };

@@ -4181,12 +4181,6 @@ pub mod common {
     /// Parse the bound port from a node's `listening on 127.0.0.1:<port>`
     /// log line — the ephemeral-port read-back that lets the next node
     /// dial this one without a reserved-port allocation.
-    ///
-    /// R311y138 — lifted from four byte-identical per-test copies
-    /// (`wz_peer_data_forward`, `wz_peer_adminspace_config_write`,
-    /// `wz_router_hat_mesh`, `wz_router_hat_pico_interop`), the same
-    /// per-test-duplicate consolidation R216 / R305 / R311q1 applied to
-    /// the port picker, `graceful_terminate`, and `spawn_listen_acceptor`.
     pub fn listen_port(captured: &str) -> u16 {
         let marker = "listening on 127.0.0.1:";
         let rest = captured
@@ -4266,6 +4260,133 @@ pub mod common {
         });
         let port = listen_port(&captured);
         (guard, reader, port)
+    }
+
+    /// The features of the `wz-ap-demo` a [`MeshNode`] is ([`wz_ap_demo_binary_with`]): one form for
+    /// every test of a `--peer` node, so that they share its build.
+    pub const MESH_NODE_FEATURES: &[&str] = &[
+        "transport-multilink",
+        "adminspace-introspection-handlers",
+        "adminspace-metrics",
+        "adminspace-read",
+        "session-close-ingress",
+        "tls",
+        "zenoh-config",
+        "engine-coop",
+    ];
+
+    /// A `--peer` node of the demo on the cooperative engine, listening on an ephemeral loopback
+    /// port, and what it says of itself.
+    pub struct MeshNode {
+        label: String,
+        /// The running program.
+        pub guard: ChildGuard,
+        log: File,
+        /// The port it listens on.
+        pub port: u16,
+    }
+
+    impl MeshNode {
+        /// Start one of `demo` (built with [`MESH_NODE_FEATURES`], which the test resolves and checks)
+        /// given `args` beside its role, its log in `log`, and wait until it listens.
+        pub fn spawn(demo: &std::path::Path, label: &str, args: &[&str], log: File) -> Self {
+            let mut all = vec![COOP_ENGINE, "--peer", "127.0.0.1:0"];
+            all.extend_from_slice(args);
+            let (guard, log, port) =
+                spawn_on_ephemeral_port(demo, &all, "peer: listening on 127.0.0.1:", label, log);
+            MeshNode {
+                label: label.to_owned(),
+                guard,
+                log,
+                port,
+            }
+        }
+
+        /// Where the node is dialled: `127.0.0.1:<port>`.
+        pub fn addr(&self) -> String {
+            format!("127.0.0.1:{}", self.port)
+        }
+
+        /// What the node has said once it said `line`; one that ends or stays silent fails by name.
+        pub fn says(&mut self, line: &str) -> String {
+            wait_for_capture_alive(
+                self.guard.child_mut(),
+                &mut self.log,
+                Duration::from_secs(30),
+                line,
+                |said| said.contains(line).then(|| said.to_owned()),
+            )
+            .unwrap_or_else(|e| panic!("{}: {e}", self.label))
+        }
+
+        /// The key its admin space is answered under, `@/<zid>/peer`, once it said it hosts one.
+        pub fn admin_root(&mut self) -> String {
+            const HOSTED: &str = "adminspace config GET at ";
+            let said = self.says(HOSTED);
+            said.lines()
+                .find_map(|line| line.split_once(HOSTED)?.1.trim().strip_suffix("/config"))
+                .unwrap_or_else(|| panic!("{}: no admin root in\n{said}", self.label))
+                .to_owned()
+        }
+
+        /// Shut the node down and return everything it said, its summary last.
+        pub fn finish(mut self) -> String {
+            graceful_terminate(self.guard.child_mut(), Duration::from_secs(30));
+            let said = read_captured(&mut self.log);
+            eprintln!("--- {} ---\n{said}", self.label);
+            said
+        }
+    }
+
+    /// Run zenoh-pico's `cli` as a client of the node on `port` until it ends by itself, and
+    /// return what it printed. By then it has closed its session.
+    pub fn run_pico_client(cli: &str, port: u16, args: &[&str]) -> String {
+        let out = Command::new(zenoh_pico_cli_binary(cli))
+            .args(["-e", &format!("tcp/127.0.0.1:{port}"), "-m", "client"])
+            .args(args)
+            .output_bounded()
+            .unwrap_or_else(|e| panic!("start {cli}: {e}"));
+        let printed = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            out.status.success(),
+            "{cli} {args:?}: {}\n{printed}{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        printed
+    }
+
+    /// Start zenoh-pico's `cli` as a client of the node on `port` and wait until it printed
+    /// `ready`; it runs until its guard is dropped, printing into `out`.
+    pub fn start_pico_client(
+        cli: &str,
+        port: u16,
+        args: &[&str],
+        ready: &str,
+        out: File,
+    ) -> (ChildGuard, File) {
+        let mut guard = ChildGuard::wrap(
+            format!("{cli} (zenoh-pico)"),
+            Command::new("stdbuf")
+                .args(["-oL", "-eL"])
+                .arg(zenoh_pico_cli_binary(cli))
+                .args(["-e", &format!("tcp/127.0.0.1:{port}"), "-m", "client"])
+                .args(args)
+                .stdout(Stdio::from(out.try_clone().expect("dup the pico log")))
+                .stderr(Stdio::from(out.try_clone().expect("dup the pico log")))
+                .spawn()
+                .unwrap_or_else(|e| panic!("start {cli}: {e}")),
+        );
+        let mut out = out;
+        wait_for_capture_alive(
+            guard.child_mut(),
+            &mut out,
+            Duration::from_secs(30),
+            ready,
+            |said| said.contains(ready).then_some(()),
+        )
+        .unwrap_or_else(|e| panic!("{cli} {args:?}: {e}"));
+        (guard, out)
     }
 
     /// A printable (alphanumeric) payload of `len` bytes for the fragmentation

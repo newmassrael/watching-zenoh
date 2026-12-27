@@ -900,6 +900,10 @@ path = "docs/size/steps/decl-untold.md"
 about = "A session's own declarations that tell no peer anything: whom a row is told to, asked before it is told (replacement DRX)"
 
 [[document]]
+path = "docs/size/steps/declare-chain-stack.md"
+about = "The stack of a declaration told to a link, by the call that makes it and by the look that owes it (steps S2K-11 on)"
+
+[[document]]
 path = "docs/size/steps/session-declares.md"
 about = "What a session's own declarations cost: a history, a subscriber, a publisher's matching (diet steps SD)"
 

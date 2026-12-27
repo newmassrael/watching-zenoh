@@ -303,6 +303,6 @@ a table.
 | `LO-4` | `the_earliest_due_passes_over_a_running_job` | jobs due at 10 and 30 read 10; with the first running, 30; all running, `None`; none, `None`; one put back, its next due | a scan that takes `u64::MAX` as a due |
 
 The existing tests of the lease rule (`policy.rs`, `lost_at`), of the keep-alive's judge
-(`drive.rs`, `session_actions/bundle_tests.rs`) and of the arming (`wz-runtime-tokio`'s
-`session_fsm_coverage`, `session_fsm_lease_deadline`, `session_glue_dispatch`; `wz-router-core`'s `shed_tests`) stay, reading `lease_armed()` and
+(`drive.rs`, `session_actions/bundle_tests.rs`) and of the arming (the core's
+`files::handshake` modules `session_fsm_coverage`, `session_fsm_lease_deadline`, `action_messages`; `wz-router-core`'s `shed_tests`) stay, reading `lease_armed()` and
 `keepalive_armed()` as reads of the phase and of the word, and are run with each step.

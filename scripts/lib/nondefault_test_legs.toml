@@ -1201,6 +1201,13 @@
 "wz-capi-coop:engine::direct::parts_size_tests:::65bc6508 app-transport" = ""
 "wz-capi-coop:engine::direct::parts_size_tests:::65bc6508 group" = ""
 
+# The registry of the session's transports, by the places of its faces and of its groups
+# (`engine::face_stats::`).
+"wz-capi-coop:engine::face_stats:::8bcf74fb" = "wz-capi-coop|hook|engine::face_stats::|"
+"wz-capi-coop:engine::face_stats:::8bcf74fb admin-space" = ""
+"wz-capi-coop:engine::face_stats:::8bcf74fb group" = ""
+"wz-capi-coop:engine::face_stats:::8bcf74fb transport-stats" = ""
+
 # A publish addressed to a set of nodes (`publish-targets`): the reach takes the face of each node.
 "wz-capi-coop:engine::filter_scope::nodes_tests:::a443a241" = "wz-capi-coop|hook|engine::filter_scope::nodes_tests::|"
 "wz-capi-coop:engine::filter_scope::nodes_tests:::a443a241 publish-targets" = ""
@@ -1635,6 +1642,15 @@
 "wz-capi-coop:open_plan::tests::a_documents_timestamping_is_the_clock_ask:093e9153" = "wz-capi-coop|hook|open_plan::tests::a_documents_timestamping_is_the_clock_ask|"
 "wz-capi-coop:open_plan::tests::a_documents_timestamping_is_the_clock_ask:093e9153 open-plan" = ""
 "wz-capi-coop:open_plan::tests::a_documents_timestamping_is_the_clock_ask:093e9153 timestamping" = ""
+
+# A listening peer under rules (`interceptors`) or a namespace (`routing-namespace`) opens as a node
+# (`router`), as one that answers its peers' Interests (`interest-answer`) alone can be one.
+"wz-capi-coop:open_plan::tests::a_listening_peer_whose_links_do_a_nodes_part_opens_as_one:532d0aa4" = "wz-capi-coop|hook|open_plan::tests::a_listening_peer_whose_links_do_a_nodes_part_opens_as_one|"
+"wz-capi-coop:open_plan::tests::a_listening_peer_whose_links_do_a_nodes_part_opens_as_one:532d0aa4 interceptors" = ""
+"wz-capi-coop:open_plan::tests::a_listening_peer_whose_links_do_a_nodes_part_opens_as_one:532d0aa4 interest-answer" = ""
+"wz-capi-coop:open_plan::tests::a_listening_peer_whose_links_do_a_nodes_part_opens_as_one:532d0aa4 open-plan" = ""
+"wz-capi-coop:open_plan::tests::a_listening_peer_whose_links_do_a_nodes_part_opens_as_one:532d0aa4 router" = ""
+"wz-capi-coop:open_plan::tests::a_listening_peer_whose_links_do_a_nodes_part_opens_as_one:532d0aa4 routing-namespace" = ""
 
 # A node that joins one group opens with it, and one that joins a second is refused by name, which
 # only a build with the router, the reader and groups reaches.
@@ -2224,6 +2240,15 @@
 # that face's place. Scope `lane`: its tests ran 16 s (2026-12-26).
 "wz-capi-coop:tests::calls_beside_a_loss:::e3927ecf" = "wz-capi-coop|lane|tests::calls_beside_a_loss::|"
 "wz-capi-coop:tests::calls_beside_a_loss:::e3927ecf model" = ""
+
+# The Close of a session closed beside another call of it, under every schedule of the two
+# (`model`), on a session whose sends take their face's place alone (`listen` beside the default
+# `threads` and `face-send-places`).
+"wz-capi-coop:tests::close_told:::029c0ae0" = "wz-capi-coop|hook|tests::close_told::|"
+"wz-capi-coop:tests::close_told:::029c0ae0 listen" = ""
+"wz-capi-coop:tests::close_told:::029c0ae0 model" = ""
+"wz-capi-coop:tests::close_told:::029c0ae0 query" = ""
+"wz-capi-coop:tests::close_told:::029c0ae0 queryable" = ""
 
 # A start of a read team refused a thread inside a callback, which joins the thread it made: the
 # team leads and follows only in a build that takes no faces, whose threads are the session's own.
@@ -3664,10 +3689,10 @@
 # stay under it. No feature reaches that form, since `std`, which the tests need, is what gives
 # the locks; without these rows no host build compiles the one-lock form or its tests
 # (`tests::one_lock::`). The features are those its tests are written under: a group's
-# buffers, the stacks of several links, tokens, a get's legs and the session's own subscribers,
-# over the defaults, whose `threads` the form is made of (a build without it has no read
-# task): each row compiles every test the one-lock form with `threads` builds. The first row
-# runs the one-lock tests before a push; the second the whole suite in that form, scope
+# buffers, the stacks of several links, tokens, a get's legs and the session's own subscribers
+# and queryables, over the defaults, whose `threads` the form is made of (a build without it has
+# no read task): each row compiles every test the one-lock form with `threads` builds. The first
+# row runs the one-lock tests before a push; the second the whole suite in that form, scope
 # `lane`: its seconds are not measured on a build host yet.
 "wz-capi-coop:tests::one_lock:::d4d9e385" = "wz-capi-coop|hook|tests::one_lock::|"
 "wz-capi-coop:tests::one_lock:::d4d9e385 @env:WZ_COOP_VALUE_LOCKS=off" = ""
@@ -3675,6 +3700,7 @@
 "wz-capi-coop:tests::one_lock:::d4d9e385 group" = ""
 "wz-capi-coop:tests::one_lock:::d4d9e385 listen" = ""
 "wz-capi-coop:tests::one_lock:::d4d9e385 liveliness" = ""
+"wz-capi-coop:tests::one_lock:::d4d9e385 local-queryable" = ""
 "wz-capi-coop:tests::one_lock:::d4d9e385 local-subscriber" = ""
 "wz-capi-coop:tests::one_lock:::d4d9e385 query" = ""
 "wz-capi-coop:tests::one_lock:::d4d9e385 queryable" = ""
@@ -4198,6 +4224,15 @@
 "wz-capi-coop:tests::router_role::becomes::searches:::7a26a3d9 liveliness" = ""
 "wz-capi-coop:tests::router_role::becomes::searches:::7a26a3d9 model" = ""
 "wz-capi-coop:tests::router_role::becomes::searches:::7a26a3d9 router" = ""
+
+# What the links of a routing session counted (`transport-stats`, with the registry `admin-space`
+# reads), read under the model checker beside a thread that takes the session's lock under a face's
+# send place, with the wait each way the search has to find (`tests::router_role::counts::`).
+"wz-capi-coop:tests::router_role::counts:::30f5faea" = "wz-capi-coop|lane|tests::router_role::counts::|"
+"wz-capi-coop:tests::router_role::counts:::30f5faea admin-space" = ""
+"wz-capi-coop:tests::router_role::counts:::30f5faea model" = ""
+"wz-capi-coop:tests::router_role::counts:::30f5faea router" = ""
+"wz-capi-coop:tests::router_role::counts:::30f5faea transport-stats" = ""
 
 # A node's own gossip (`gossip`): the peers its router's link-state names, dialled as its
 # autoconnect admits, and its ports named in the lists it sends.
@@ -8437,6 +8472,13 @@
 "wz-runtime-coop:stream_link::tests:::c4578ed0 session-unicast" = ""
 "wz-runtime-coop:stream_link::tests:::c4578ed0 transport-lowlatency" = ""
 
+# A Close on a ring of several records whose frames fill it, in a build whose sessions tell their
+# end (`close-tells-peers`): kept behind them all. The leg below is the ring of one record.
+"wz-runtime-coop:stream_link::tests::a_close_:9a923a6d" = "wz-runtime-coop|hook|stream_link::tests::a_close_|"
+"wz-runtime-coop:stream_link::tests::a_close_:9a923a6d alloc" = ""
+"wz-runtime-coop:stream_link::tests::a_close_:9a923a6d close-tells-peers" = ""
+"wz-runtime-coop:stream_link::tests::a_close_:9a923a6d session-unicast" = ""
+
 # A Close behind a frame the stream took part of, on a link whose ring holds one record in a build
 # whose sessions tell their end (`close-tells-peers`); the legs above hold the ring of several.
 "wz-runtime-coop:stream_link::tests::a_close_behind_a_frame_taken_in_part_is_written_once_the_frame_is:beed2781" = "wz-runtime-coop|hook|stream_link::tests::a_close_behind_a_frame_taken_in_part_is_written_once_the_frame_is|"
@@ -8843,10 +8885,6 @@
 # one on. Without this row the tests exist, pass when run by hand, and are
 # executed by no lane at all -- a green backed by a population of zero.
 #
-# `switchboard` rides along because the ingress IS a switchboard target:
-# the registry that matches the keyexpr is `alloc` + `switchboard` gated,
-# so the seam cannot be exercised end to end without it.
-#
 # ⛔ THE FILTER SELECTS THE TEST TARGET, NOT A NAME PREFIX (R2714b), and the
 # difference is a coverage gap this row actually had. It used to read
 # `session_close_ingress`, a NAME substring, under a comment claiming "every
@@ -8869,32 +8907,7 @@
 # and wz-session-core refuses the build without one.
 "wz-runtime-tokio:--test=session_close_ingress:5a42cb5b" = "wz-runtime-tokio|hook|--test=session_close_ingress|"
 "wz-runtime-tokio:--test=session_close_ingress:5a42cb5b session-close-ingress" = ""
-"wz-runtime-tokio:--test=session_close_ingress:5a42cb5b switchboard" = ""
 "wz-runtime-tokio:--test=session_close_ingress:5a42cb5b transport-link-tls" = ""
-
-# The close verb as a QUERY: the runtime half of it, in two rows for the reason
-# the row above gives (an integration TARGET and lib unit tests share no
-# build filter). The census reported five of them `unclaimed` on the hosted
-# run of the push that added them, because the local pre-push does not run it
-# and no row named `session-close-ingress` together with the router and
-# linkstate forwarders these tests exercise.
-#
-# The feature list is what the tests and their modules are gated on, copied
-# whole: the forwarders are `routing-peer` and `routing-router-hat`
-# (`lib.rs`), and a leg naming fewer builds a file that is not there and
-# reports a population of zero as green. `--test=session_close_query` covers
-# every test of that target by construction. The unit test in the router
-# forwarder (the linkstate forwarder it once sat beside is retired) is named
-# by its full module path: the gate admits a bare test name as neither (a
-# name prefix covers whatever the next test is called, R2714b), and a leg on
-# the whole forwarder module would run its hundreds of tests in front of
-# every push. A lifecycle test added to the module is then reported
-# `unclaimed` by the census, which is the reminder to add its path here.
-"wz-runtime-tokio:--test=session_close_query:433b7d03" = "wz-runtime-tokio|hook|--test=session_close_query|"
-"wz-runtime-tokio:--test=session_close_query:433b7d03 routing-peer" = ""
-"wz-runtime-tokio:--test=session_close_query:433b7d03 routing-router-hat" = ""
-"wz-runtime-tokio:--test=session_close_query:433b7d03 session-close-ingress" = ""
-"wz-runtime-tokio:--test=session_close_query:433b7d03 transport-link-tls" = ""
 
 # The storage manager driven through its public path (`tests/it/files/storage_manager_public_path.rs`,
 # its other gates default features): the one executing test outside the module that names
@@ -9605,6 +9618,7 @@
 # the policies the tests select.
 "wz-session-core:files::handshake:::7837edb8" = "wz-session-core|hook|files::handshake::|"
 "wz-session-core:files::handshake:::7837edb8 accept-cookie" = ""
+"wz-session-core:files::handshake:::7837edb8 carries-zenoh-session-rules" = ""
 "wz-session-core:files::handshake:::7837edb8 codec-close" = ""
 "wz-session-core:files::handshake:::7837edb8 codec-declare" = ""
 "wz-session-core:files::handshake:::7837edb8 codec-frame" = ""
@@ -9615,13 +9629,21 @@
 "wz-session-core:files::handshake:::7837edb8 codec-request" = ""
 "wz-session-core:files::handshake:::7837edb8 codec-response" = ""
 "wz-session-core:files::handshake:::7837edb8 codec-response-final" = ""
+"wz-session-core:files::handshake:::7837edb8 declare-keyexpr" = ""
+"wz-session-core:files::handshake:::7837edb8 declare-subscriber" = ""
+"wz-session-core:files::handshake:::7837edb8 reassembly" = ""
+"wz-session-core:files::handshake:::7837edb8 routing-namespace" = ""
+"wz-session-core:files::handshake:::7837edb8 secure-channel" = ""
+"wz-session-core:files::handshake:::7837edb8 session-close-ingress" = ""
 "wz-session-core:files::handshake:::7837edb8 session-extcompression" = ""
 "wz-session-core:files::handshake:::7837edb8 session-extqos" = ""
 "wz-session-core:files::handshake:::7837edb8 session-extshm" = ""
+"wz-session-core:files::handshake:::7837edb8 session-reconnect" = ""
 "wz-session-core:files::handshake:::7837edb8 session-unicast" = ""
 "wz-session-core:files::handshake:::7837edb8 session-unicast-accept" = ""
 "wz-session-core:files::handshake:::7837edb8 session-unicast-open" = ""
 "wz-session-core:files::handshake:::7837edb8 south-subregions" = ""
+"wz-session-core:files::handshake:::7837edb8 switchboard" = ""
 "wz-session-core:files::handshake:::7837edb8 transport-batching" = ""
 "wz-session-core:files::handshake:::7837edb8 transport-fragmentation" = ""
 "wz-session-core:files::handshake:::7837edb8 transport-keepalive" = ""
@@ -10791,6 +10813,12 @@
 "wz-session-core:session_actions::bundle_tests::paced_window:::1ebf77c7 codec-push" = ""
 "wz-session-core:session_actions::bundle_tests::paced_window:::1ebf77c7 paced-window" = ""
 
+# A send whose codec the build leaves out is refused by that name, and nothing goes to the link:
+# the form with a handshake codec for the bundle's tests and none of the codecs a send is made of.
+"wz-session-core:session_actions::bundle_tests::recorded_sends::a_send_the_build_has_no_codec_for_is_refused_with_nothing_written:dd89fd4a" = "wz-session-core|hook|session_actions::bundle_tests::recorded_sends::a_send_the_build_has_no_codec_for_is_refused_with_nothing_written|"
+"wz-session-core:session_actions::bundle_tests::recorded_sends::a_send_the_build_has_no_codec_for_is_refused_with_nothing_written:dd89fd4a codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::recorded_sends::a_send_the_build_has_no_codec_for_is_refused_with_nothing_written:dd89fd4a session-unicast" = ""
+
 # `reply-egress-gate`, the egress admission of the replies a session sends: a Response the
 # installed gate denies never reaches the link, one it admits is written, and with the gate
 # taken away it is written unasked. `codec-response` is the reply's codec, `session-unicast`
@@ -11086,6 +11114,16 @@
 # test that states what a wild row meets states it of this build too.
 "wz-session-core:session_tables::tests:::43253f51" = "wz-session-core|hook|session_tables::tests::|"
 "wz-session-core:session_tables::tests:::43253f51 -default" = ""
+
+# What a peer's Declare names its key over in a build that shares key ids (`shared-key-ids` beside
+# `codec-declare` and `rx-control`): the session's rows for an id of ours alone, and the
+# dictionary for any.
+"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:92694bc5" = "wz-session-core|hook|session_tables::tests::a_declare_is_lent_our_rows|"
+"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:92694bc5 codec-declare" = ""
+"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:92694bc5 codec-push" = ""
+"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:92694bc5 pubsub-put" = ""
+"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:92694bc5 rx-control" = ""
+"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:92694bc5 shared-key-ids" = ""
 
 # The matching listeners reserved for a write filter's entity (`filter-listeners`).
 "wz-session-core:session_tables::tests::a_filters_reserved_listeners_are_taken_by_no_other:9b365678" = "wz-session-core|hook|session_tables::tests::a_filters_reserved_listeners|"

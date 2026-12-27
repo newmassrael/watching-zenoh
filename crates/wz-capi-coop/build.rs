@@ -216,6 +216,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_place_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_place_carries)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_lock)");
+    println!("cargo:rustc-check-cfg=cfg(wz_close_waits_place)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_joins)");
     println!("cargo:rustc-check-cfg=cfg(wz_joins_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_places)");
@@ -420,6 +421,12 @@ fn main() {
         && !set("CARGO_FEATURE_FACE_SEND_PLACES");
     if send_lock {
         println!("cargo:rustc-cfg=wz_send_lock");
+    }
+    // A close tells the links their end under the session's send lock where the faces share one, so
+    // it finds no place held. Where each place is taken with no lock of the session's before it, a
+    // send may hold one past the tell, and the close waits for that send before the link goes.
+    if threads && !one_lock && !send_lock {
+        println!("cargo:rustc-cfg=wz_close_waits_place");
     }
     // A face's sends write on the links that joined it under the face's own place, which another
     // thread's send holds as it waits for nothing of the joined row's: such a link goes under that
@@ -713,11 +720,13 @@ fn main() {
     }
     // The session's state taken for a send under its lock (`Session::live_to_send`): a put's where
     // another send may hold the session, each send of a form that sends under that lock
-    // (`Session::live_on_link`), and the transport's counters, read under the same hold.
+    // (`Session::live_on_link`), and what the groups and the registry of the session's transports
+    // counted, read under the same hold.
     if (pushes && !one_link)
         || one_send_place
         || (face_places && !plans)
-        || set("CARGO_FEATURE_TRANSPORT_STATS")
+        || (set("CARGO_FEATURE_TRANSPORT_STATS")
+            && (set("CARGO_FEATURE_GROUP") || set("CARGO_FEATURE_ADMIN_SPACE")))
     {
         println!("cargo:rustc-cfg=wz_live_sends");
     }
@@ -744,8 +753,7 @@ fn main() {
     let walks_up_wires = !(face_places || send_lock)
         || set("CARGO_FEATURE_LEASE_BESIDE_READ")
         || set("CARGO_FEATURE_KEY_WIRE_FORMS")
-        || set("CARGO_FEATURE_STATIC_KEY_IDS")
-        || set("CARGO_FEATURE_TRANSPORT_STATS");
+        || set("CARGO_FEATURE_STATIC_KEY_IDS");
     if walks_up_wires {
         println!("cargo:rustc-cfg=wz_walks_up_wires");
     }
