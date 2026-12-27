@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+One hundred of the 145 payload functions of zenoh-pico's C interface are held cell by cell against the real libzenohpico now, and leave the list of functions nobody compared, 523 lines to 423. Each row says what the two libraries do in one cell and is judged by the differential test, which runs one program against both. Where both answer, the rows are compared; where zenoh-pico reads a null or a length nobody can use, wz refuses it whole; where zenoh-pico says of a value it made itself that it is not one, against the text of its own check macro, the row is a defect of zenoh-pico's and wz keeps the promise. No product code changed: these hundred agreed as they stood. The other 45 differ somewhere wz has to change, and come with their fixes.
+'''
+changes = '''
+- deploy/capi-pico-differential/cells.toml: 645 rows of 100 payload functions; their lines leave not-compared.toml
+- capi_pico_differential.py: makers of the empty, moved-from and lent values of a payload, a slice, a string and their writers, and readers of what a writer or an iterator holds
+- pico_cells_twice_and_diff.rs: the payload functions run against both libraries under one test
+'''
+verification = '''
+- the two cell tests of the differential lane, run by name against the real libzenohpico: 2 passed, 0 failed
+- clippy of wz-integration-tests, all targets: exit 0
+- capi_pico_differential.py --check and --selftest, the static gates and land_preflight --tip: exit 0 each
+'''
+carry = '''
+- 45 payload functions differ from zenoh-pico in a cell wz has to change, and stay in not-compared.toml until their fixes
+'''
