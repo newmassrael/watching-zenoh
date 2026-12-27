@@ -1407,13 +1407,6 @@ impl LaneState {
         }
     }
 
-    /// Each lane's room for entries, for a test to see that queueing up to the
-    /// pool's budget does not grow it.
-    #[cfg(all(test, feature = "runtime-zero-copy"))]
-    fn lane_capacities(&self) -> [usize; Priority::NUM] {
-        std::array::from_fn(|i| self.lanes[i].capacity())
-    }
-
     /// Take the next frame, highest priority first, after releasing the one
     /// the writer held. Returns whether room was freed, so the caller wakes
     /// senders waiting for it.
@@ -2661,17 +2654,6 @@ impl OutboundTx {
         st.pool
             .as_ref()
             .map(|pool| (pool.stats(), pool.free_count()))
-    }
-
-    /// Each lane's room for entries, read under the lock (a test's view of
-    /// `LaneState::reserve_lanes_for_the_pool`).
-    #[cfg(test)]
-    pub(crate) fn lane_capacities(&self) -> [usize; Priority::NUM] {
-        self.shared
-            .state
-            .lock()
-            .expect("outbound lanes poisoned")
-            .lane_capacities()
     }
 
     /// Slots in the pool, over every class. `None` on a heap queue.
