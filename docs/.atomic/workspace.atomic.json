@@ -9857,6 +9857,21 @@
         "a send held back by owed answers that no other thread writes waits out its whole wait, as before",
         "the size of the images was not measured on this tip"
       ]
+    },
+    "Round 8250": {
+      "decision_summary": "Defect fix, of the item before: its new test named a type its module does not import, so the session core's tests did not compile where a build counts the messages a link loses and cuts them into fragments. The test names the type by its path, and stands where the method it calls does.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/send_place.rs: the test's path and condition; no code a library holds."
+      ],
+      "verification_bullets": [
+        "On the tip: the 59 tests of the send place passed, the new one among them, with the detail of a loss and fragmentation on."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Nothing new."
+      ]
     }
   },
   "inventory_entries": {
