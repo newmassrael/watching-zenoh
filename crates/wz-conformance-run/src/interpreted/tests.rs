@@ -64,6 +64,8 @@ faults! {
     AnswersWithInitSyn,
     /// It says of a put to drop that it blocks.
     BlocksDropped,
+    /// It writes a key expression its user gave otherwise in canon form.
+    Canonizes,
     /// It sends its Close before the last put it was given.
     ClosesFirst,
     /// Its Close is of another reason than generic.
@@ -95,6 +97,8 @@ faults! {
     DropsBestEffort,
     /// It drops a Reply that has a consolidation.
     DropsConsolidated,
+    /// It drops a Frame of the priority 0, which is control and which no user can give a message.
+    DropsControl,
     /// It indicates no reply that is an error.
     DropsErrors,
     /// It drops a network message that has an optional extension it does not know.
@@ -111,6 +115,8 @@ faults! {
     DropsUntargeted,
     /// It gives up no message in the middle: one its link has no room for whole, it drops.
     DropsWhole,
+    /// It drops a Push on a key expression that has a character of more than one byte.
+    DropsWideText,
     /// It answers an Interest with the asker's own declarations too.
     EchoesOwn,
     /// It ends the Request of a face once one of those it sent it to has.
@@ -125,6 +131,8 @@ faults! {
     EndsLeaseEarly,
     /// It ends the link with a message it gives up, as one that took a batch in part must end.
     EndsLinkAtCut,
+    /// It ends the link over a Push on what is no key expression.
+    EndsOverIllFormed,
     /// It ends the session over a Request of a target it does not know.
     EndsOverTarget,
     /// It ends the session over rejoined bytes that are no message.
@@ -143,6 +151,8 @@ faults! {
     GivesFirstGet,
     /// Its cookie is the one a test case holds for another.
     GivesHeldCookie,
+    /// It gives a sample on what is no key expression.
+    GivesIllFormed,
     /// It gives the messages of a Frame from the last to the first.
     GivesLastFirst,
     /// It gives a sample of an attachment as one of none.
@@ -198,6 +208,8 @@ faults! {
     KeepsSession,
     /// It goes on with a subscriber that was undeclared.
     KeepsUndeclared,
+    /// It knows an extension by its id alone, whatever its encoding.
+    KnowsById,
     /// It states its lease in seconds, which the protocol has as well.
     LeaseInSeconds,
     /// It leaves what follows a KeepAlive in its batch.
@@ -222,10 +234,14 @@ faults! {
     LeavesParameters,
     /// It numbers what it sends of each priority apart, and does not say the priority.
     LeavesPriorityUnsaid,
+    /// It takes back no queryable of a face that ended.
+    LeavesQueryable,
     /// It sends the encoding of a put with no schema, whatever its user gave.
     LeavesSchema,
     /// It sends a get with no timeout, whatever its user gave.
     LeavesTimeout,
+    /// It takes back no liveliness token of a face that ended.
+    LeavesToken,
     /// It does not hold what its peer declared.
     LosesDeclared,
     /// It closes with the last put it was given not sent.
@@ -257,6 +273,8 @@ faults! {
     NamesUndeclared,
     /// It names a key expression whole, which is as good as after a declared one.
     NamesWhole,
+    /// It names each character of a key expression of more than one byte by one.
+    NarrowsText,
     /// It takes no undeclaration without a key expression.
     NeedsUndeclaredKey,
     /// It takes no Frame of a smaller sequence number than the last.
@@ -429,6 +447,10 @@ faults! {
     WaitsForRoom,
     /// Its Fragments are larger than its peer takes.
     WidensFragments,
+    /// It writes what is no key expression as one its user gave.
+    WritesIllFormed,
+    /// It writes a key expression as its user gave it, in canon form or not.
+    WritesUncanon,
 }
 
 /// A client of a pico-family build that dials when it is told to, or a peer of one that listens,
@@ -795,8 +817,10 @@ impl Implementation {
     /// The flags N and M and the wire expression of `key`, which it first declares a part of.
     fn names(&mut self, now: Instant, key: &str) -> (u8, Vec<u8>) {
         let declares = |id: u8, text: &str| [&[0x1e, 0x20, id][..], &of_text(0, text)].concat();
+        let narrowed = key.replace(|of: char| !of.is_ascii(), "?");
         let key = match self.fault {
             Fault::NamesOther => "a/c",
+            Fault::NarrowsText => &narrowed,
             _ => key,
         };
         let Some((before, _)) = key.split_once('/') else {
@@ -806,18 +830,19 @@ impl Implementation {
             Fault::DeclaresWhole => key,
             _ => before,
         };
-        // One id for one text, whichever key expressions it named before.
-        let id = before.as_bytes()[0] & 0x0f;
-        let after = &key[before.len()..];
-        // Whole, too, where nothing may come between two messages.
+        // Whole, too, where nothing may come between two messages, or where a chunk may be empty.
         let whole = [
             Fault::NamesWhole,
             Fault::JoinsCutMessage,
             Fault::EndsCutMessage,
+            Fault::WritesIllFormed,
         ];
         if whole.contains(&self.fault) {
             return (0x20, of_text(0, key));
         }
+        // One id for one text, whichever key expressions it named before.
+        let id = before.as_bytes()[0] & 0x0f;
+        let after = &key[before.len()..];
         self.frames(now, &declares(id, before));
         self.named.push((id, before.to_owned()));
         if after.is_empty() {
@@ -1176,11 +1201,23 @@ impl Implementation {
             },
         };
         let key = &(before.to_string() + key);
+        if canon_of(key).is_none() {
+            match self.fault {
+                Fault::GivesIllFormed => {}
+                Fault::EndsOverIllFormed => return self.ends_link(now),
+                _ => return,
+            }
+        }
         let payload = match self.fault {
             Fault::CutsFragments | Fault::JoinsOverGap | Fault::TakesGivenUp => payload,
             _ => &payload[..length],
         };
-        if self.fault == Fault::GivesNoSample {
+        let drops = match self.fault {
+            Fault::GivesNoSample => true,
+            Fault::DropsWideText => !key.is_ascii(),
+            _ => false,
+        };
+        if drops {
             return;
         }
         let count = u16::try_from(payload.len()).unwrap().to_be_bytes();
@@ -1492,8 +1529,21 @@ impl Implementation {
         }
     }
 
+    /// What it writes for the key expression its user gave, or none where it refuses it.
+    fn written(&self, given: String) -> Option<String> {
+        match (self.fault, canon_of(&given)) {
+            (Fault::WritesIllFormed, None) | (Fault::WritesUncanon, Some(_)) => Some(given),
+            (Fault::Canonizes, canon) => canon,
+            (_, canon) => canon.filter(|canon| *canon == given),
+        }
+    }
+
     /// Declares an entity on `keyexpr`, which the command `number` asked for.
     fn declares(&mut self, now: Instant, number: u16, declared: Declared, keyexpr: String) {
+        const INVALID_ARGUMENT: u8 = 2;
+        let Some(keyexpr) = self.written(keyexpr) else {
+            return self.confirms(now, number, INVALID_ARGUMENT);
+        };
         let (kind, complete) = declared;
         let made = self.makes(now, number);
         let id = match self.fault {
@@ -1945,7 +1995,7 @@ impl Implementation {
         }
         let target = target_of(message);
         let held = held_beside(message);
-        let qos = qos_of(message);
+        let qos = qos_of(message, self.fault == Fault::KnowsById);
         let message = &plain[..];
         // The key of a Declare or a Request, whose id is of one byte.
         let key = |at: usize| {
@@ -2141,6 +2191,9 @@ impl Implementation {
                     }
                     header = header & !EXTENDED | carried[0] & EXTENDED;
                     carried = &carried[2..];
+                }
+                if priority == 0 && self.fault == Fault::DropsControl {
+                    return;
                 }
                 if of == FRAME && header & EXTENDED != 0 {
                     if self.fault == Fault::RefusesOptional {
@@ -2398,10 +2451,37 @@ fn target_of(message: &[u8]) -> Option<u8> {
     (extensions[0] & !EXTENDED == TARGET).then(|| extensions[1])
 }
 
-/// The value of the QoS extension of the Push `message`, where it begins with one.
-fn qos_of(message: &[u8]) -> Option<u8> {
+/// The canon form of the key expression `text` is, or none where it is no key expression.
+fn canon_of(text: &str) -> Option<String> {
+    let mut chunks: Vec<String> = Vec::new();
+    for chunk in text.split('/') {
+        let of_wildcards = chunk.replace("$*", "");
+        if chunk.is_empty() || of_wildcards.contains(['#', '?', '$']) {
+            return None;
+        }
+        let mut chunk = chunk.to_string();
+        while chunk.contains("$*$*") {
+            chunk = chunk.replace("$*$*", "$*");
+        }
+        if chunk == "$*" {
+            chunk = "*".to_string();
+        }
+        let after_any = chunks.last().is_some_and(|last| last == "**");
+        match &chunk[..] {
+            "**" if after_any => {}
+            "*" if after_any => chunks.insert(chunks.len() - 1, chunk),
+            _ => chunks.push(chunk),
+        }
+    }
+    Some(chunks.join("/"))
+}
+
+/// The value of the QoS extension of the Push `message`, where it begins with one, which `by_id`
+/// takes one of its id alone for.
+fn qos_of(message: &[u8], by_id: bool) -> Option<u8> {
     const PUSH: u8 = 0x1d;
     const QOS: u8 = 0x21;
+    const ID: u8 = 0x0f;
     if message[0] & (EXTENDED | 0x1f) != EXTENDED | PUSH {
         return None;
     }
@@ -2410,7 +2490,8 @@ fn qos_of(message: &[u8]) -> Option<u8> {
         rest: message,
     };
     let extensions = &message[of.past_key(1)..];
-    (extensions[0] & !EXTENDED == QOS).then(|| extensions[1])
+    let known = if by_id { ID } else { !EXTENDED };
+    (extensions[0] & known == QOS & known).then(|| extensions[1])
 }
 
 /// The network message `message` with no extension on it or on what it holds, as what reads one here
@@ -2668,16 +2749,17 @@ fn every_case_passes_what_conforms_and_not_what_does_not() {
     let judged: Vec<&str> = verdicts.iter().map(|(id, _)| id.as_str()).collect();
     let listed: Vec<&str> = listed.iter().map(|case| case.id.as_str()).collect();
     assert_eq!(judged, listed, "every case of the suite is judged here");
+    let mut wrong = Vec::new();
     for (id, faults) in &verdicts {
         for (fault, verdict) in faults {
             let result = run(id, *fault);
-            assert_eq!(
-                result.verdict, *verdict,
-                "{id} {fault:?}: {:#?}",
-                result.log
-            );
+            if result.verdict != *verdict {
+                let (is, log) = (result.verdict, result.log);
+                wrong.push(format!("{id} {fault:?}: {is:?}, not {verdict:?}: {log:#?}"));
+            }
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// The order keeps two test cases that each bring a fault from writing them at one place.

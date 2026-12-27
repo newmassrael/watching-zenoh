@@ -956,11 +956,12 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
 
     /// [`Self::announce`] of `declared`, a row the operation's own declaration made or moved to the
     /// wire, told as `says` says (`own_key::Made::says`), its key the operation's (`Legs::about`),
-    /// with no look at the row; one `says` says nothing of is read as any other.
+    /// with no look at the row; one `says` says nothing of is read as any other, and so is each
+    /// where the operation has none.
     fn announce_made(
         &mut self,
         declared: DeclaredRow,
-        says: &MadeSays,
+        says: Option<&MadeSays>,
         whole: bool,
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool;
@@ -1424,11 +1425,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn announce_made(
         &mut self,
         declared: DeclaredRow,
-        says: &MadeSays,
+        says: Option<&MadeSays>,
         whole: bool,
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool {
-        let Some((on, change)) = says.said::<Delta<'_>>(declared, legs.key) else {
+        let Some((on, change)) = says.and_then(|says| says.said::<Delta<'_>>(declared, legs.key))
+        else {
             return self.announce(declared, whole, legs);
         };
         #[cfg(test)]
@@ -1449,11 +1451,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn announce_made(
         &mut self,
         declared: DeclaredRow,
-        says: &MadeSays,
+        says: Option<&MadeSays>,
         whole: bool,
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool {
-        legs.say(says);
+        if let Some(says) = says {
+            legs.say(says);
+        }
         self.announce(declared, whole, legs)
     }
 
@@ -1707,7 +1711,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 _ => false,
             };
             if !spoken {
-                said = read.owed_as(at, told, told_face, Telling::AsMade);
+                read.say_owed(at, told, told_face, Telling::AsMade, &mut said);
             }
             let Some(change) = &said else {
                 // A row that tells this face nothing is no row it is held as told.
@@ -4351,7 +4355,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     /// The rows the operation declares are told as `says` says from here on, for as long as they
     /// stand ([`Self::unsaid`]). An operation makes one declaration that is spoken for so.
     #[cfg(not(wz_told_at_once))]
-    fn say(&mut self, says: &MadeSays) {
+    pub(super) fn say(&mut self, says: &MadeSays) {
         if let Some(made) = self.made.as_deref_mut() {
             made.says.get_or_insert(*says);
         }

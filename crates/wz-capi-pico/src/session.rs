@@ -501,11 +501,11 @@ fn pico_reconnect(
 
 /// How often a session of this ABI sends a keepalive on an idle link, on either engine: pico's
 /// `Z_TRANSPORT_LEASE_EXPIRE_FACTOR` as the open's snapshot `limits` holds it
-/// (`PICO_KEEPALIVES_PER_LEASE`), dividing the adopted lease. The limit's domain starts at 1, so
+/// (`PICO_KEEPALIVES_PER_LEASE`). The limit's domain starts at 1, so
 /// no snapshot holds the factor of 0 that would divide by zero in pico's own task, and ends at
 /// `u32::MAX`, so the factor always fits.
 fn pico_keep_alive(limits: &SessionLimits) -> KeepAliveConf {
-    KeepAliveConf::pico(u32::try_from(limits.pico_keepalives_per_lease()).unwrap_or(u32::MAX))
+    KeepAliveConf::new(u32::try_from(limits.pico_keepalives_per_lease()).unwrap_or(u32::MAX))
 }
 
 /// How long one read step of the cooperative engine waits on its links, in milliseconds: pico's
@@ -7287,6 +7287,25 @@ struct OpenRoom {
     #[cfg(all(feature = "concurrent-reads", feature = "config-drive"))]
     read_by_steps: core::mem::MaybeUninit<SessionPolicy>,
     stated: core::mem::MaybeUninit<OpenStated<'static, 'static, 'static>>,
+    #[cfg(feature = "open-declared")]
+    prepared: core::mem::MaybeUninit<PreparedSession>,
+}
+
+/// A session of this build whose engine is still to be made.
+#[cfg(feature = "open-declared")]
+type PreparedSession = wz_capi_coop::Prepared<PicoLinks, SessionClockOf, Callbacks>;
+
+/// What the assembly of a session ([`assemble_stated`]) leaves for the steps after it.
+struct AssembledOpen<'a> {
+    opening: Opening,
+    /// The session, its engine not made: what is declared before its links goes into its tables
+    /// first.
+    #[cfg(feature = "open-declared")]
+    prepared: ValueWritten<'a, PreparedSession>,
+    /// Its handle, in its place, which stands while the session does.
+    #[cfg(feature = "open-declared")]
+    handle: core::ptr::NonNull<PicoSessionHandle>,
+    _room: core::marker::PhantomData<&'a mut ()>,
 }
 
 /// The first step of the open ([`place_in`]), its config read into the session's block where the
@@ -7315,18 +7334,40 @@ unsafe fn place_session(
     wz_capi_coop::open_ahead::read_into(&mut ahead, |places| {
         #[cfg(all(test, wz_open_ahead))]
         open_ahead_tests::READS.with_borrow_mut(|reads| reads.push(places.ahead.is_some()));
-        place_in(
+        let assembled = place_in(
             zs,
             &placed,
             &open,
             options,
             #[cfg(feature = "open-declared")]
             start_later,
-            #[cfg(feature = "open-declared")]
-            before,
             places,
-        )
+        )?;
+        #[cfg(feature = "open-declared")]
+        let opening = assembled.built(before);
+        #[cfg(not(feature = "open-declared"))]
+        let opening = assembled.opening;
+        Ok(opening)
     })
+}
+
+#[cfg(feature = "open-declared")]
+impl AssembledOpen<'_> {
+    /// Make the engine of the session, once what `before` declares is in its tables, which the
+    /// engine takes as they stand. The declarations stand on the frame of the open's first step
+    /// alone, those the session was assembled in having returned.
+    ///
+    /// # Safety
+    /// Called once, and nothing else reaches the session.
+    #[inline(always)]
+    unsafe fn built(mut self, before: &mut Option<&mut dyn BeforeLinks>) -> Opening {
+        let handle = self.handle.as_ref();
+        if let Some(before) = before.as_mut() {
+            self.opening.declared = before.declare(handle);
+        }
+        build_assembled(self.prepared, handle);
+        self.opening
+    }
 }
 
 #[cfg(all(test, wz_open_ahead))]
@@ -7489,23 +7530,23 @@ pub(crate) mod open_ahead_tests {
 /// ([`read_open`]). The limits are written at `places`, where the session keeps them or in its
 /// caller's frame, and what the reading and the statement answer in the room beside them
 /// ([`OpenRoom`]). So this frame holds little more than their addresses, and each of the three has
-/// returned before the next is made: the step is as deep as the deepest of them, not as all.
-/// What the steps after it read of the open is the [`Opening`] it answers.
+/// returned before the next is made: the step is as deep as the deepest of them, not as all. What
+/// the steps after it read of the open is the [`AssembledOpen`] it answers, the session's engine made
+/// after it has returned.
 ///
 /// # Safety
 /// As [`z_open`]'s for `zs` and `options`; the config `placed` lends is live and unchanged for
 /// the call.
 #[cfg_attr(wz_open_ahead, inline(never))]
 #[cfg_attr(not(wz_open_ahead), inline(always))]
-unsafe fn place_in(
+unsafe fn place_in<'a>(
     zs: *mut z_owned_session_t,
     placed: &OpenOf,
     open: &Result<OpenConfig<'_>, ZResult>,
     options: *const z_open_options_t,
     #[cfg(feature = "open-declared")] start_later: bool,
-    #[cfg(feature = "open-declared")] before: &mut Option<&mut dyn BeforeLinks>,
-    places: wz_capi_coop::open_ahead::ReadPlaces<'_, OpenRoom>,
-) -> Result<Opening, ZResult> {
+    places: wz_capi_coop::open_ahead::ReadPlaces<'a, OpenRoom>,
+) -> Result<AssembledOpen<'a>, ZResult> {
     let wz_capi_coop::open_ahead::ReadPlaces {
         limits: limits_at,
         config,
@@ -7573,8 +7614,20 @@ unsafe fn place_in(
         #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
         e2e,
         #[cfg(feature = "open-declared")]
-        before,
+        ValuePlace::new(place_within(&mut room.prepared)),
     )
+}
+
+/// The engine of the `prepared` session of `handle`, made of its tables as they stand. Never
+/// inlined: what the rows are read from again stands in this frame, and not under the declarations
+/// made before it.
+///
+/// # Safety
+/// `handle` holds the first holder of `prepared`, and nothing else reaches the session.
+#[cfg(feature = "open-declared")]
+#[inline(never)]
+unsafe fn build_assembled(prepared: ValueWritten<'_, PreparedSession>, handle: &PicoSessionHandle) {
+    ValueWritten::into_value(prepared).build_held(engine_held(handle));
 }
 
 /// What the reading of a config leaves to the statement of its open ([`state_open`]), each value
@@ -7959,14 +8012,14 @@ unsafe fn state_open<'a, 't: 'a, 'r: 't, 'cfg: 't>(
 /// # Safety
 /// As [`z_open`]'s for `zs`; the config `stated` reads is live and unchanged for the call.
 #[inline(never)]
-unsafe fn assemble_stated(
+unsafe fn assemble_stated<'a>(
     zs: *mut z_owned_session_t,
     stated: ValueWritten<'_, OpenStated<'_, '_, '_>>,
     #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))] e2e: Option<
         alloc::sync::Arc<crate::config_e2e::SessionE2e>,
     >,
-    #[cfg(feature = "open-declared")] before: &mut Option<&mut dyn BeforeLinks>,
-) -> Result<Opening, ZResult> {
+    #[cfg(feature = "open-declared")] prepared_at: ValuePlace<'a, PreparedSession>,
+) -> Result<AssembledOpen<'a>, ZResult> {
     let OpenStated {
         #[cfg(any(feature = "key-set-closed", feature = "entity-link-table"))]
         cfg,
@@ -7989,9 +8042,7 @@ unsafe fn assemble_stated(
         storage,
         #[cfg(feature = "object-pool-region")]
             region_claim: _region_claim,
-    } = stated.take();
-    #[cfg(feature = "open-declared")]
-    let mut opening = opening;
+    } = ValueWritten::into_value(stated);
     let policy = snapshots.policy();
     let mut prepared =
         match Engine::prepare_timed(clocked, entropy, input, policy, key_ids, storage) {
@@ -8037,11 +8088,14 @@ unsafe fn assemble_stated(
     // it among them, on each turn.
     #[cfg(not(feature = "open-declared"))]
     let engine = prepared.build().engine;
-    // SAFETY: the holder goes into the handle, whose place says it holds nothing until the engine is
-    // made below; until then its address and its reach alone are read, and weak holders taken.
+    // SAFETY: the holder goes into the handle, whose engine is made before the open's next step
+    // ([`build_assembled`]); until then its address and its reach alone are read, and weak holders
+    // taken.
     #[cfg(feature = "open-declared")]
     let engine = unsafe { prepared.first_holder() };
     let drive = wz_capi_coop::Session::into_drive(engine);
+    #[cfg(feature = "open-declared")]
+    let mut handle = core::ptr::NonNull::dangling();
     // The handle is made where it lies, in the place of it the session's memory holds: never a
     // value in this frame.
     // SAFETY: the session handed the place, of `SessionPlace::LAYOUT` and aligned as a span starts,
@@ -8084,15 +8138,9 @@ unsafe fn assemble_stated(
                 },
                 reading.passed_over,
             );
-            // What `before` declares goes into the session's tables before its engine is made,
-            // which takes them as they stand.
             #[cfg(feature = "open-declared")]
             {
-                let handle = at.as_ref();
-                if let Some(before) = before.as_mut() {
-                    opening.declared = before.declare(handle);
-                }
-                prepared.build_held(engine_held(handle));
+                handle = at;
             }
         })
     };
@@ -8100,7 +8148,14 @@ unsafe fn assemble_stated(
         _val: place as *mut c_void,
         _cnt: core::ptr::null_mut(),
     };
-    Ok(opening)
+    Ok(AssembledOpen {
+        opening,
+        #[cfg(feature = "open-declared")]
+        prepared: prepared_at.write(prepared),
+        #[cfg(feature = "open-declared")]
+        handle,
+        _room: core::marker::PhantomData,
+    })
 }
 
 /// The steps of an open past its session's place (`place_session`), each a frame of its own that
@@ -8365,7 +8420,8 @@ fn session_links(
     place: &mut core::mem::MaybeUninit<PicoLinks>,
 ) {
     // SAFETY: the parts' own fields, each asked once, and the parts are kept below.
-    let stage = unsafe { parts.part(|at| core::ptr::addr_of_mut!((*at).stage)) }.take();
+    let stage = unsafe { parts.part(|at| core::ptr::addr_of_mut!((*at).stage)) };
+    let stage = ValueWritten::into_value(stage);
     #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
     // SAFETY: as above.
     let tls = unsafe { parts.part(|at| core::ptr::addr_of_mut!((*at).tls)) };
@@ -8401,7 +8457,7 @@ fn session_links(
             #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
             tls,
             #[cfg(feature = "link-dtls")]
-            dtls.take(),
+            ValueWritten::into_value(dtls),
             #[cfg(feature = "transport-link-ws")]
             accept_pending,
             #[cfg(feature = "transport-link-quic")]
@@ -9396,13 +9452,14 @@ fn read_task_stop_code(stopped: Result<(), wz_capi_port::ReadTaskStopRefused>) -
 /// answers `_Z_ERR_INVALID` and stops nothing. In a build with
 /// `task-deadlines`, with a stop deadline stated
 /// (`zext_session_task_set_attributes`) it answers `Z_ETIMEDOUT` at the
-/// deadline, and a later stop, or the close, waits for the rest.
+/// deadline, and a later stop, or the close, waits for the rest. A loan that holds no session is
+/// refused as every other door of a session refuses it (`session_of`).
 #[cfg(feature = "multi-thread")]
 #[no_mangle]
 pub unsafe extern "C" fn zp_stop_read_task(zs: *mut z_loaned_session_t) -> ZResult {
-    match session_handle(zs) {
-        Some(handle) => read_task_stop_code(handle.drive.stop_read_task()),
-        None => Z_ERR_NULL,
+    match session_of(zs) {
+        Ok(handle) => read_task_stop_code(handle.drive.stop_read_task()),
+        Err(refused) => refused,
     }
 }
 
@@ -9751,8 +9808,9 @@ pub unsafe extern "C" fn zp_batch_stop(zs: *const z_loaned_session_t) -> ZResult
 }
 
 /// The body the three batch doors share, out of line so that none of them holds a copy of the
-/// session's lookup and the step. pico answers a null session as a closed one for all
-/// three (`if (_Z_RC_IS_NULL(zs)) _Z_ERROR_RETURN(_Z_ERR_SESSION_CLOSED);`), a session with no
+/// session's lookup and the step. pico answers a loan of no session as a closed one for all
+/// three (`if (_Z_RC_IS_NULL(zs)) _Z_ERROR_RETURN(_Z_ERR_SESSION_CLOSED);`), which reads through a
+/// null pointer: that one is refused `Z_ERR_NULL`. It answers a session with no
 /// transport `_Z_ERR_TRANSPORT_NOT_AVAILABLE`, and a flush or a stop whose link did not write, or
 /// failed, what the window held as the failed send (`wz_capi_coop::BatchStepped::written`). A
 /// closed session, or one whose close has begun, is answered closed as at every write's door: its
@@ -9782,26 +9840,38 @@ unsafe fn batch_door(zs: *const z_loaned_session_t, step: BatchStep) -> ZResult 
                 Some(false) => Z_ERR_TRANSPORT_TX_FAILED,
             }
         }
-        None => Z_ERR_SESSION_CLOSED,
+        None => crate::abi::vacant_code(zs, Z_ERR_SESSION_CLOSED),
     })
 }
 
-/// The three batch doors share one body: each answers a null session, and a loan of no session,
-/// as a closed one.
+/// The three batch doors share one body: each refuses a null pointer, and answers a loan of no
+/// session as a closed one.
 #[cfg(test)]
 mod batch_door_tests {
     use super::*;
 
     #[test]
     fn every_batch_door_answers_no_session_as_a_closed_one() {
-        // SAFETY: a null session and a loan holding none are what the doors refuse.
+        // SAFETY: a null pointer and a loan holding no session are what the doors refuse.
         unsafe {
             let empty = z_owned_session_t::null_value();
             let loaned = z_session_loan(&empty);
             for door in [zp_batch_start, zp_batch_flush, zp_batch_stop] {
-                assert_eq!(door(core::ptr::null()), Z_ERR_SESSION_CLOSED);
+                assert_eq!(door(core::ptr::null()), Z_ERR_NULL);
                 assert_eq!(door(loaned), Z_ERR_SESSION_CLOSED);
             }
+        }
+    }
+
+    /// Turned red by a stop that answers a loan of no session as a null pointer.
+    #[cfg(feature = "multi-thread")]
+    #[test]
+    fn a_read_task_stop_tells_a_null_pointer_from_a_loan_of_no_session() {
+        let mut empty = z_owned_session_t::null_value();
+        // SAFETY: a null pointer and a loan holding no session are what the door refuses.
+        unsafe {
+            assert_eq!(zp_stop_read_task(core::ptr::null_mut()), Z_ERR_NULL);
+            assert_eq!(zp_stop_read_task(z_session_loan_mut(&mut empty)), Z_EINVAL);
         }
     }
 }
@@ -10749,10 +10819,9 @@ mod build_numbers {
         stated(
             |limits| limits.select_pico_keepalives_per_lease(value),
             |limits| {
-                let (own, adopted) = (10_000u64, 6_000u64);
                 assert_eq!(
-                    pico_keep_alive(&limits).interval_ms(own, adopted),
-                    adopted / value as u64
+                    pico_keep_alive(&limits).interval_ms(6_000),
+                    6_000 / value as u64
                 );
             },
         );
@@ -10865,27 +10934,6 @@ mod build_numbers {
                 "the policy moves the rules alone"
             );
         }
-    }
-
-    /// The keepalive of this ABI divides the ADOPTED lease by the factor the snapshot states for
-    /// pico's `Z_TRANSPORT_LEASE_EXPIRE_FACTOR`, as pico's task does, and not the session's own
-    /// lease as zenoh does.
-    #[test]
-    fn the_keepalive_divides_the_adopted_lease_by_the_snapshots_factor() {
-        let keep_alive = pico_keep_alive(&SessionLimits::defaults());
-        let factor = u64::from(keep_alive.per_lease);
-        let (own, adopted) = (10_000u64, 6_000u64);
-        assert_eq!(
-            keep_alive.interval_ms(own, adopted),
-            adopted / factor,
-            "pico divides the lease it adopted at the handshake"
-        );
-        // Control: the zenoh interface divides the other lease, so the number above is the
-        // basis this ABI states and not one every interface shares.
-        assert_ne!(
-            KeepAliveConf::zenoh(keep_alive.per_lease).interval_ms(own, adopted),
-            keep_alive.interval_ms(own, adopted)
-        );
     }
 
     /// What an open is given of its links follows the snapshot it is handed and not the build:
