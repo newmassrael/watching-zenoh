@@ -1937,17 +1937,16 @@ where
         if peer.is_some_and(|peer| peer != out.as_str()) {
             return Ok(None);
         }
-    } else if let Some(base) = peer.or_else(|| pair.half.shared_literal(id)) {
+    } else {
         // The peer's literal alone, or the dictionary's: lent as it is when nothing follows it
         // and the caller lets it lie where its table keeps it.
-        if suffix_opt.is_none() && home == KeyHome::Lent {
-            return Ok(Some(base));
+        let lent = peer.or_else(|| pair.half.shared_literal(id));
+        if lent.is_some() && suffix_opt.is_none() && home == KeyHome::Lent {
+            return Ok(lent);
         }
-        out.push_str(base).map_err(|_| KeyexprPastBound)?;
-    } else {
-        // The dictionary beside our own space given apart, which is lent for no longer than that
-        // space: copied out of it, as a literal of the space is.
-        let Some(base) = apart.and_then(|apart| apart.shared_literal(id)) else {
+        // The dictionary beside our own space given apart is lent for no longer than that space:
+        // copied out of it, as a literal of the space is.
+        let Some(base) = lent.or_else(|| apart.and_then(|apart| apart.shared_literal(id))) else {
             return Ok(None);
         };
         out.push_str(base).map_err(|_| KeyexprPastBound)?;

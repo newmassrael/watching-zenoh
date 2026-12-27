@@ -1550,24 +1550,6 @@ fn a_key_of_the_dictionary_is_declared_under_its_id_and_no_other_is() {
     assert_eq!(none.map(|declared| declared.id), Ok(1), "CONTROL");
 }
 
-/// The id the session's mint names `key` by under `usable`, which stands where the session's own rule
-/// does (`SessionTables::mint_expr`).
-fn mint_under<P: Storage>(
-    tables: &mut SessionTables<Calls, P>,
-    key: &str,
-    usable: impl KeyIdRule,
-) -> Option<ExprId> {
-    let (lend, keyexprs) = (tables.keyexprs_lend(), &tables.keyexprs);
-    let minted = mint_by(
-        key,
-        usable,
-        &mut tables.next_expr,
-        &mut tables.exprs_reused,
-        |id| keyexpr_row_by_id(keyexprs.lend_ref(lend), id).is_some(),
-    );
-    minted.map(|minted| minted.id)
-}
-
 /// A rule that refuses the ids up to `held` and those from `end` on, and counts how often it is
 /// asked.
 struct HeldIds<'a> {
@@ -1576,8 +1558,8 @@ struct HeldIds<'a> {
     asked: &'a core::cell::Cell<usize>,
 }
 
-impl KeyIdRule for HeldIds<'_> {
-    fn next_from(&self, from: ExprId) -> Option<ExprId> {
+impl<F: RowCallbacks, P: Storage> KeyIdRule<F, P> for HeldIds<'_> {
+    fn next_from(&self, _tables: &SessionTables<F, P>, from: ExprId) -> Option<ExprId> {
         self.asked.set(self.asked.get() + 1);
         Some(from.max(self.held + 1)).filter(|id| *id < self.end)
     }
@@ -1587,7 +1569,7 @@ impl KeyIdRule for HeldIds<'_> {
 /// up to the last sends the count round as the last id does: from there on the rows are searched,
 /// so an id still declared is not minted twice. Turned red by a mint that asks for each id, or one
 /// that searches no row where the rule and not the count passed the last id
-/// (`mint_by`).
+/// (`SessionTables::mint_expr`).
 #[test]
 fn ids_refused_in_a_row_are_passed_at_once_and_past_the_last_the_rows_are_searched() {
     let asked = core::cell::Cell::new(0);
@@ -1598,7 +1580,7 @@ fn ids_refused_in_a_row_are_passed_at_once_and_past_the_last_the_rows_are_search
             end: 60_000,
             asked: &asked,
         };
-        let id = mint_under(tables, "minted", rule);
+        let id = tables.mint_expr("minted", rule).map(|minted| minted.id);
         (asked.get(), id, tables.next_expr, tables.exprs_reused)
     };
     let first = minted(&mut of_build::<Calls>());
@@ -7481,7 +7463,7 @@ fn a_declaration_apart_takes_an_id_of_its_own_and_skips_the_unusable_ones() {
     let apart = tables.declare_keyexpr_where("k", true).unwrap();
     assert!(apart.new);
     assert_ne!(apart.id, shared.id);
-    let mut minted = |usable: fn(ExprId) -> bool| mint_under(&mut tables, "j", usable);
+    let mut minted = |usable: fn(ExprId) -> bool| tables.mint_expr("j", usable).map(|made| made.id);
     assert_eq!(minted(|id| id != 3), Some(4));
     assert_eq!(minted(|_| false), None, "every id is refused");
 }
