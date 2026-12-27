@@ -35,9 +35,9 @@ fn each_groups_count_is_kept_by_its_place() {
 }
 
 /// The counts that still owe stay found when a group before them ends, by its last Final, its loss or
-/// its legs taken back. CONTROL: each count is read before anything ends. Turned red by an end that
-/// leaves its entry empty where it lay (`end_group` writing it alone), past which the walk reads
-/// nothing.
+/// its legs taken back. CONTROL: each count is read before anything ends. Turned red by a walk of the
+/// counts that stops at an entry that ended, past which it reads nothing, or by a column read as asked
+/// of no group once its first group ended (`asks_group` of the count and not of the place).
 #[test]
 fn a_groups_count_is_found_after_a_group_before_it_ended() {
     let ends: [fn(&mut OwedLegs<1, 3>); 3] = [
