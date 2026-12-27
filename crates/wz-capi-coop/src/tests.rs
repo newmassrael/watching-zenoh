@@ -4659,8 +4659,12 @@ fn the_last_write_filters_word_goes_with_it() {
             .id
     };
     let filter = declare();
+    let _ = engine.write_filter_holds_back(filter);
     let (word, stands) = engine.verdict_published(filter);
-    assert!(word.is_some(), "CONTROL: a filter declared has its word");
+    assert!(
+        word.is_some(),
+        "CONTROL: a filter asked for its word has it"
+    );
     assert!(stands, "the verdicts stand at the session's inputs");
     engine.undeclare_write_filter(filter);
     assert_eq!(
@@ -4685,6 +4689,7 @@ fn the_last_write_filters_word_goes_with_it() {
         "a let-go with no filter keeps what the verdicts stand at"
     );
     let again = declare();
+    let _ = engine.write_filter_holds_back(again);
     assert!(
         engine.verdict_published(again).0.is_some(),
         "a filter declared after has its word"
@@ -8664,6 +8669,9 @@ mod plain_put;
 // A key told the peers as one first declares what it reaches (`at-first-match`).
 #[cfg(feature = "push")]
 mod key_at_first_match;
+// The same told to the links whose peer declared it alone (`write-filter-scope = link`).
+#[cfg(all(feature = "push", feature = "listen", not(wz_told_at_once)))]
+mod key_told_by_link;
 mod program_clock;
 // The Pushes of one publisher a link's read hands as a run.
 #[cfg(wz_push_runs)]

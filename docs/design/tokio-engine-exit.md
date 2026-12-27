@@ -543,6 +543,7 @@ The router's swap is in: `wz-capi-c` has one engine, `os-host`, its default name
 - `BoxedLinkDriver::tx_slot_send`: renamed into the send place's words, beside `tx_offer`.
 - `BoxedLinkDriver::tx_slot_abort`: renamed, as a lent slot given back unsent.
 - `BoxedLinkDriver::tx_slot_spare` and `tx_slot_claimable`: renamed, as answers of the link's slots.
+- `BoxedLinkDriver::tx_staged` and `set_idle_flush`, with `IdleFlush`: deleted with the engine's crate; the tokio links alone implement them. `tx_fence` stays, for the lanes of `link-pipeline`.
 
 No gate counts these: `tokio_exit_ratchet.py` reads the manifests, not the trait. A cooperative driver or test that asks `tx_slot_acquire` or `tx_slot_storage` again is a review finding against this list.
 

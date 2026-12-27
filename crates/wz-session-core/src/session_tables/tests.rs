@@ -1550,6 +1550,83 @@ fn a_key_of_the_dictionary_is_declared_under_its_id_and_no_other_is() {
     assert_eq!(none.map(|declared| declared.id), Ok(1), "CONTROL");
 }
 
+/// Under `at-first-match` a key the dictionary names is made as `at-declare` makes it, in as many
+/// looks for a row, where every peer that stands holds the dictionary, and held back where one does
+/// not; a key outside it is held back either way. A peer's declaration, read against the keys that
+/// wait, looks for the row of none. One told by match is lacked by some link where a peer does not
+/// hold the dictionary, and by none where each does. Turned red by a row whose stage is read off the
+/// policy alone, a walk that looks for the row it stands on (`SessionTables::held_back_for`), or a
+/// dictionary's key said to be lacked where each peer holds it (`KeyDeclarationRow::told_in_part`).
+#[cfg(feature = "shared-key-ids")]
+#[test]
+fn a_key_every_peer_holds_waits_for_no_match() {
+    use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, WriteFilterScope};
+    let ids = || crate::shared_key_ids::KeyIds::new([(7, "lab/a"), (9, "lab/b")]).expect("valid");
+    let lacked = |tables: &Tables, key, held| {
+        tables
+            .keyexpr(key)
+            .expect("a declaration that stands")
+            .told_in_part(held)
+    };
+    for scope in [WriteFilterScope::Session, WriteFilterScope::Link] {
+        let mut policy = keys_policy(
+            DeclaredKeyAnnounce::AtFirstMatch,
+            DeclaredKeyRetire::AtUndeclare,
+            crate::policy::RedeclaredKeyAnnounce::Once,
+        );
+        policy
+            .select_write_filter_scope(scope)
+            .expect("every value");
+        let mut tables = of_build::<Calls>();
+        tables.rule(&policy);
+        tables.hold_shared_key_ids(Some(ids()));
+        for (key, held, stage) in [
+            ("lab/a", true, KeyexprStage::OnWire),
+            ("lab/b", false, KeyexprStage::Local),
+            ("lab/x", true, KeyexprStage::Local),
+        ] {
+            tables.peers_hold_shared_key_ids(held);
+            let made = tables.declare_keyexpr(key).expect("room");
+            assert_eq!(stage_of(&tables, &made), stage, "{scope:?}, {key}");
+            assert_eq!(made.told, stage != KeyexprStage::Local, "{scope:?}, {key}");
+            assert!(!lacked(&tables, made.handle, held), "{scope:?}, {key}");
+        }
+        // Matched for a peer that does not hold the dictionary, then held again.
+        let b = tables.declare_keyexpr("lab/b").expect("a hold").handle;
+        assert_eq!(tables.tell_matched_keyexpr(b), Some(b));
+        for held in [false, true] {
+            tables.peers_hold_shared_key_ids(held);
+            let again = tables.declare_keyexpr("lab/b").expect("a hold");
+            let some_lacks = !held && tables.tells_by_match();
+            assert_eq!(
+                lacked(&tables, again.handle, held),
+                some_lacks,
+                "{scope:?}, {held}"
+            );
+        }
+        use crate::slot_map::finds;
+        let walked = finds::of(|| tables.held_back_for(&mut 0, |_, key| key == "lab/none"));
+        assert_eq!(walked, (0, None), "{scope:?}");
+
+        policy
+            .select_declared_key_announce(DeclaredKeyAnnounce::AtDeclare)
+            .expect("every value");
+        let mut plain = of_build::<Calls>();
+        plain.rule(&policy);
+        let mut fresh = of_build::<Calls>();
+        policy
+            .select_declared_key_announce(DeclaredKeyAnnounce::AtFirstMatch)
+            .expect("every value");
+        fresh.rule(&policy);
+        let made = |tables: &mut Tables| {
+            tables.hold_shared_key_ids(Some(ids()));
+            tables.peers_hold_shared_key_ids(true);
+            finds::of(|| tables.declare_keyexpr("lab/a").map(|made| made.id))
+        };
+        assert_eq!(made(&mut fresh), made(&mut plain), "{scope:?}");
+    }
+}
+
 /// A rule that refuses the ids up to `held` and those from `end` on, and counts how often it is
 /// asked.
 struct HeldIds<'a> {
@@ -3302,17 +3379,18 @@ fn a_plain_put_of_a_filter_addressed_to_one_node_is_plain_whoever_wants_its_key_
     }
 }
 
-/// Every write filter, and while one stands every subscriber and queryable, declared or undeclared,
-/// moves the declared epoch once: a filter that counts the session's own entities reads them anew
-/// after any of them. While none stands a subscriber and a queryable move nothing, as no verdict is
-/// kept of them, and the filter declared next moves the epoch past them. A token and a liveliness subscriber, which no verdict reads, move neither it nor the epoch a
-/// sample's match cache is read under, as they come and as they go. A refusal and an undeclaration
+/// Every write filter undeclared, and while one stands every subscriber and queryable declared or
+/// undeclared, moves the declared epoch once: a filter that counts the session's own entities reads
+/// them anew after any of them. While none stands a subscriber and a queryable move nothing, as no
+/// verdict is kept of them, and the filter declared next moves nothing either: it is judged for the
+/// first that asks. A token and a liveliness subscriber, which no verdict reads, move neither it nor
+/// the epoch a sample's match cache is read under, as they come and as they go. A refusal and an undeclaration
 /// of a row already gone move nothing. The CONTROL of each kind that moves nothing is that its row
 /// stands. Turned red by a kind a verdict reads whose declaration or undeclaration leaves the count
 /// where it was while a filter stands, or moves it while none does
 /// (`SessionTables::count_declared`), by a kind none reads that moves it
-/// (`ListenerKind::judges_writes`), or by a filter declared or undeclared without it (`put_filter`,
-/// `undeclare_write_filter`).
+/// (`ListenerKind::judges_writes`), by a filter whose declaration moves it
+/// (`SessionTables::write_row`), or by one undeclared without it (`undeclare_write_filter`).
 #[test]
 fn every_row_a_verdict_reads_moves_the_declared_epoch_once() {
     let mut tables = of_build::<Calls>();
@@ -3337,7 +3415,7 @@ fn every_row_a_verdict_reads_moves_the_declared_epoch_once() {
         .declare_write_filter(Plane::Subscribers, "m", true)
         .unwrap()
         .handle;
-    moved(&tables, "a write filter declared", 1);
+    moved(&tables, "a write filter declared: none judged it yet", 0);
     filters.moved();
     assert_eq!(
         tables.filter_moves(),
@@ -5078,7 +5156,7 @@ fn a_get_is_cancelled_by_its_handle_and_a_stale_one_reaches_no_later_get() {
 fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest() {
     use crate::reply_sink::{ReplyKind, ReplyRef};
     let reply = |keyexpr, payload| ReplyRef::new(0, keyexpr, ReplyKind::Put, payload);
-    let mut tables = of_build::<Calls>();
+    let mut tables = keys_open(of_build::<Calls>());
     let latest = ConsolidationMode::Latest;
     let first = tables
         .begin_get(
@@ -5107,22 +5185,12 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
         .unwrap();
     assert!(tables.owe_leg(second.handle, ASKED_AT, crate::get_legs::LegOwes::Final,));
     assert!(matches!(
-        tables.admit_reply(
-            first.handle,
-            Answering::Reply(&mut open_keys()),
-            ASKED_AT,
-            &reply("a", b"one")
-        ),
+        tables.admit_reply(first.handle, GetKind::Query, ASKED_AT, &reply("a", b"one")),
         ReplyAdmitted::Held
     ));
     // Two unstamped replies tie: the tables' `consolidation-tie` names the one held.
     let first_kept = tables.consolidation_tie.get() == crate::policy::ConsolidationTie::First;
-    let again = tables.admit_reply(
-        first.handle,
-        Answering::Reply(&mut open_keys()),
-        ASKED_AT,
-        &reply("a", b"two"),
-    );
+    let again = tables.admit_reply(first.handle, GetKind::Query, ASKED_AT, &reply("a", b"two"));
     if first_kept {
         assert!(
             matches!(again, ReplyAdmitted::Dropped),
@@ -5137,7 +5205,7 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
     assert!(matches!(
         tables.admit_reply(
             second.handle,
-            Answering::Reply(&mut open_keys()),
+            GetKind::Query,
             ASKED_AT,
             &reply("b", b"other")
         ),
@@ -5179,7 +5247,7 @@ fn a_get_keeps_of_a_tie_the_reply_its_sessions_policy_names() {
             in_domain,
             "{value:?}"
         );
-        let mut tables = of_build::<Calls>();
+        let mut tables = keys_open(of_build::<Calls>());
         tables.rule(&policy);
         let get = tables
             .begin_get(
@@ -5195,12 +5263,7 @@ fn a_get_keeps_of_a_tie_the_reply_its_sessions_policy_names() {
             .unwrap();
         assert!(tables.owe_leg(get.handle, ASKED_AT, crate::get_legs::LegOwes::Final));
         let admit = |tables: &mut Tables, payload: &'static [u8]| {
-            tables.admit_reply(
-                get.handle,
-                Answering::Reply(&mut open_keys()),
-                ASKED_AT,
-                &reply(payload),
-            )
+            tables.admit_reply(get.handle, GetKind::Query, ASKED_AT, &reply(payload))
         };
         assert!(matches!(admit(&mut tables, b"one"), ReplyAdmitted::Held));
         let first = policy.consolidation_tie() == ConsolidationTie::First;
@@ -5232,7 +5295,7 @@ fn a_retired_get_hands_back_every_row_it_held() {
     let keys: Vec<std::string::String> = (0..caps::MAX_PENDING_REPLIES)
         .map(|n| std::format!("k/{n}"))
         .collect();
-    let mut tables = of_build::<Calls>();
+    let mut tables = keys_open(of_build::<Calls>());
     let begin = |tables: &mut Tables, callback| {
         let get = tables
             .begin_get(
@@ -5254,7 +5317,7 @@ fn a_retired_get_hands_back_every_row_it_held() {
     for key in &keys {
         let reply = ReplyRef::new(0, key, ReplyKind::Put, b"1");
         assert!(matches!(
-            tables.admit_reply(first, Answering::Reply(&mut open_keys()), ASKED_AT, &reply),
+            tables.admit_reply(first, GetKind::Query, ASKED_AT, &reply),
             ReplyAdmitted::Held
         ));
     }
@@ -5267,7 +5330,7 @@ fn a_retired_get_hands_back_every_row_it_held() {
         let reply = ReplyRef::new(0, key, ReplyKind::Put, b"2");
         assert!(
             matches!(
-                tables.admit_reply(second, Answering::Reply(&mut open_keys()), ASKED_AT, &reply),
+                tables.admit_reply(second, GetKind::Query, ASKED_AT, &reply),
                 ReplyAdmitted::Held
             ),
             "the rows the retired get held are held again: {key}"
@@ -5297,7 +5360,7 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
         let lend = tables.held_lend();
         tables.held.lend(lend).len()
     }
-    let mut tables = latched_tables();
+    let mut tables = keys_open(latched_tables());
     let mut begin = |told, n| {
         let get = tables
             .begin_get(
@@ -5320,12 +5383,7 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
     for key in ["k/0", "k/1"] {
         let reply = ReplyRef::new(0, key, ReplyKind::Put, b"1");
         assert!(matches!(
-            tables.admit_reply(
-                replied,
-                Answering::Reply(&mut open_keys()),
-                ASKED_AT,
-                &reply
-            ),
+            tables.admit_reply(replied, GetKind::Query, ASKED_AT, &reply),
             ReplyAdmitted::Held
         ));
     }
@@ -5423,13 +5481,13 @@ fn a_claims_take_hands_through_a_call_of_its_own_where_one_runs() {
         for key in ["k/0", "k/1"] {
             let reply = ReplyRef::new(0, key, ReplyKind::Put, b"1");
             assert!(matches!(
-                tables.admit_reply(get, Answering::Reply(&mut open_keys()), ASKED_AT, &reply),
+                tables.admit_reply(get, GetKind::Query, ASKED_AT, &reply),
                 ReplyAdmitted::Held
             ));
         }
         get
     }
-    let mut tables = latched_tables();
+    let mut tables = keys_open(latched_tables());
     let get = begin(&mut tables, 1);
     assert_eq!(held(&mut tables), 2, "CONTROL: a row a key held");
     assert!(tables.time_out_get(get));
@@ -5486,7 +5544,7 @@ fn a_claims_take_hands_through_a_call_of_its_own_where_one_runs() {
 fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
     use crate::reply_sink::{ReplyKind, ReplyRef};
     let reply = |keyexpr, kind| ReplyRef::new(0, keyexpr, kind, &[]);
-    let mut tables = latched_tables();
+    let mut tables = keys_open(latched_tables());
     let plain = tables
         .begin_get(
             PendingGetAsk {
@@ -5515,7 +5573,7 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
     assert!(tables.owe_leg(latest.handle, ASKED_AT, crate::get_legs::LegOwes::Final,));
     match tables.admit_reply(
         plain.handle,
-        Answering::Reply(&mut open_keys()),
+        GetKind::Query,
         ASKED_AT,
         &reply("a/b", ReplyKind::Put),
     ) {
@@ -5529,7 +5587,7 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
         matches!(
             tables.admit_reply(
                 plain.handle,
-                Answering::Reply(&mut open_keys()),
+                GetKind::Query,
                 ASKED_AT,
                 &reply("c/d", ReplyKind::Put)
             ),
@@ -5539,7 +5597,7 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
     );
     match tables.admit_reply(
         latest.handle,
-        Answering::Reply(&mut open_keys()),
+        GetKind::Query,
         ASKED_AT,
         &reply("x", ReplyKind::Err),
     ) {
@@ -5552,7 +5610,7 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
     assert!(matches!(
         tables.admit_reply(
             latest.handle,
-            Answering::Reply(&mut open_keys()),
+            GetKind::Query,
             ASKED_AT,
             &reply("x", ReplyKind::Put)
         ),
@@ -5563,7 +5621,7 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
         matches!(
             tables.admit_reply(
                 latest.handle,
-                Answering::Reply(&mut open_keys()),
+                GetKind::Query,
                 ASKED_AT,
                 &reply("x", ReplyKind::Err)
             ),
@@ -5647,7 +5705,7 @@ fn a_responses_id_never_names_a_snapshot() {
 fn a_reply_is_admitted_by_one_look_at_the_row_its_id_names() {
     use crate::reply_sink::{ReplyKind, ReplyRef};
     let reply = ReplyRef::new(0, "a/b", ReplyKind::Put, &[]);
-    let mut tables = latched_tables();
+    let mut tables = keys_open(latched_tables());
     let query = tables
         .begin_get(
             PendingGetAsk {
@@ -5676,12 +5734,7 @@ fn a_reply_is_admitted_by_one_look_at_the_row_its_id_names() {
     assert!(tables.owe_leg(snapshot.handle, ASKED_AT, crate::get_legs::LegOwes::Final,));
     assert_eq!(get_of_request(query.request()), Some(query.handle));
     assert_eq!(get_of_request(0), None, "no handle makes the id zero");
-    match tables.admit_reply(
-        query.handle,
-        Answering::Reply(&mut open_keys()),
-        ASKED_AT,
-        &reply,
-    ) {
+    match tables.admit_reply(query.handle, GetKind::Query, ASKED_AT, &reply) {
         ReplyAdmitted::Passed(Some(call)) => {
             assert_eq!(call.call(), 4);
             assert!(!ended(call), "the get still stands");
@@ -5690,24 +5743,19 @@ fn a_reply_is_admitted_by_one_look_at_the_row_its_id_names() {
     }
     assert!(
         matches!(
-            tables.admit_reply(
-                snapshot.handle,
-                Answering::Reply(&mut open_keys()),
-                ASKED_AT,
-                &reply
-            ),
+            tables.admit_reply(snapshot.handle, GetKind::Query, ASKED_AT, &reply),
             ReplyAdmitted::Dropped
         ),
         "a snapshot takes no Response"
     );
     assert!(
         matches!(
-            tables.admit_reply(query.handle, Answering::Token, ASKED_AT, &reply),
+            tables.admit_reply(query.handle, GetKind::Snapshot, ASKED_AT, &reply),
             ReplyAdmitted::Dropped
         ),
         "a query takes no token"
     );
-    match tables.admit_reply(snapshot.handle, Answering::Token, ASKED_AT, &reply) {
+    match tables.admit_reply(snapshot.handle, GetKind::Snapshot, ASKED_AT, &reply) {
         ReplyAdmitted::Passed(Some(call)) => {
             assert_eq!(call.call(), 5);
             assert!(!ended(call), "the snapshot still stands");
@@ -5717,7 +5765,7 @@ fn a_reply_is_admitted_by_one_look_at_the_row_its_id_names() {
     let stale = query.request() ^ (1 << 16);
     assert!(
         get_of_request(stale).is_none_or(|handle| matches!(
-            tables.admit_reply(handle, Answering::Reply(&mut open_keys()), ASKED_AT, &reply),
+            tables.admit_reply(handle, GetKind::Query, ASKED_AT, &reply),
             ReplyAdmitted::Dropped
         )),
         "another generation of the row is no get"
@@ -5770,7 +5818,7 @@ fn a_reply_from_a_face_whose_leg_ended_is_refused() {
     use crate::get_legs::LegOwes;
     use crate::reply_sink::{ReplyKind, ReplyRef};
     let reply = ReplyRef::new(0, "a/b", ReplyKind::Put, &[]);
-    let mut tables = latched_tables();
+    let mut tables = keys_open(latched_tables());
     let get = tables
         .begin_get(
             PendingGetAsk {
@@ -5791,19 +5839,19 @@ fn a_reply_from_a_face_whose_leg_ended_is_refused() {
     );
     assert!(
         matches!(
-            tables.admit_reply(get.handle, Answering::Reply(&mut open_keys()), 0, &reply),
+            tables.admit_reply(get.handle, GetKind::Query, 0, &reply),
             ReplyAdmitted::Dropped
         ),
         "a reply after its face's Final is refused"
     );
     assert!(
         matches!(
-            tables.admit_reply(get.handle, Answering::Reply(&mut open_keys()), 2, &reply),
+            tables.admit_reply(get.handle, GetKind::Query, 2, &reply),
             ReplyAdmitted::Dropped
         ),
         "a face the get never asked answers nothing"
     );
-    match tables.admit_reply(get.handle, Answering::Reply(&mut open_keys()), 1, &reply) {
+    match tables.admit_reply(get.handle, GetKind::Query, 1, &reply) {
         ReplyAdmitted::Passed(Some(call)) => {
             assert_eq!(call.call(), 4);
             assert!(!ended(call), "the get still stands");
@@ -5816,93 +5864,80 @@ fn a_reply_from_a_face_whose_leg_ended_is_refused() {
 /// standing query's answer is awaited by its leg whether or not the session tier is compiled.
 const ASKED_AT: usize = 0;
 
-/// A key gate that takes every key: what the admission tests read a Response through, so a build
-/// whose key set is closed admits their keys all the same.
-#[cfg(any(feature = "storage-profile", feature = "key-set-closed"))]
-fn open_keys() -> crate::reply::ReplyReceive {
-    let mut keys = crate::reply::ReplyReceive::default();
-    keys.set_key_gate(crate::key_gate::KeyGate::open());
-    keys
+/// `tables` under a gate that takes every key: what the admission tests read a Response through, so
+/// a build whose key set is closed admits their keys all the same.
+#[cfg(feature = "storage-profile")]
+fn keys_open<F: RowCallbacks, P: Storage>(mut tables: SessionTables<F, P>) -> SessionTables<F, P> {
+    tables.set_key_gate(KeyGate::open());
+    tables
 }
 
-/// A Response is read through the key gate it came through by the one admission, before the get's
-/// row: one on a key outside a closed set is refused, and counted by that gate, though its get
-/// stands and its face owes it a Final; one on a key of the set, and an error, are admitted. The
-/// CONTROL is the reply outside the set admitted through an open gate. Turned red by an admission
-/// that hands a Response to its row without its gate (`Answering::Reply` in
-/// `SessionTables::admit_reply`).
-#[cfg(feature = "key-set-closed")]
+/// A Response is read through the tables' key gate by the one admission, before the get's row: one
+/// on a key outside a closed set is refused, and counted by that gate, though its get stands and its
+/// face owes it a Final; one on a key of the set, and an error, are admitted. A token on a key
+/// outside the set, answering a snapshot, is asked of no gate. The CONTROL is the reply outside the
+/// set admitted once the gate is open. Turned red by an admission that hands a Response to its row
+/// without the gate, or that asks it of a token (`SessionTables::admit_reply`).
+#[cfg(all(feature = "key-set-closed", feature = "storage-profile"))]
 #[test]
-fn a_reply_is_admitted_through_the_key_gate_it_came_through() {
+fn a_reply_is_admitted_through_the_tables_one_key_gate() {
     use crate::get_legs::LegOwes;
     use crate::reply_sink::{ReplyKind, ReplyRef};
     let mut tables = latched_tables();
-    let get = tables
-        .begin_get(
-            PendingGetAsk {
-                kind: GetKind::Query,
-                accept: ReplyAcceptance::Any,
-                mode: ConsolidationMode::None,
-                deadline: 10,
-                told: DeadlineTold::Reply,
-            },
-            latched(4),
-        )
-        .unwrap();
-    assert!(tables.owe_leg(get.handle, ASKED_AT, LegOwes::Final));
-    let mut closed = crate::reply::ReplyReceive::default();
-    closed.set_key_gate(crate::key_gate::KeyGate::closed(
-        &crate::key_catalogue::tests::TABLE,
-    ));
-    let outside = ReplyRef::new(0, "a/c", ReplyKind::Put, &[]);
-    assert!(
-        matches!(
-            tables.admit_reply(
-                get.handle,
-                Answering::Reply(&mut closed),
-                ASKED_AT,
-                &outside
-            ),
-            ReplyAdmitted::Dropped
-        ),
-        "a reply outside the closed set is refused"
-    );
-    assert_eq!(
-        closed.key_gate_refused().outside_set,
-        1,
-        "counted by the gate it came through"
-    );
-    match tables.admit_reply(
-        get.handle,
-        Answering::Reply(&mut open_keys()),
-        ASKED_AT,
-        &outside,
-    ) {
+    tables.set_key_gate(KeyGate::closed(&crate::key_catalogue::tests::TABLE));
+    let begin = |tables: &mut LatchedTables, kind, n| {
+        let get = tables
+            .begin_get(
+                PendingGetAsk {
+                    kind,
+                    accept: ReplyAcceptance::Any,
+                    mode: ConsolidationMode::None,
+                    deadline: 10,
+                    told: DeadlineTold::Reply,
+                },
+                latched(n),
+            )
+            .unwrap()
+            .handle;
+        assert!(tables.owe_leg(get, ASKED_AT, LegOwes::Final));
+        get
+    };
+    let query = begin(&mut tables, GetKind::Query, 4);
+    let passes = |tables: &mut LatchedTables, get, kind, reply: &ReplyRef<'_>| match tables
+        .admit_reply(get, kind, ASKED_AT, reply)
+    {
         ReplyAdmitted::Passed(Some(call)) => {
             assert!(!ended(call), "the get still stands");
+            true
         }
-        _ => panic!("CONTROL: an open gate admits the same reply"),
-    }
+        _ => false,
+    };
+    let outside = ReplyRef::new(0, "a/c", ReplyKind::Put, &[]);
+    assert!(
+        !passes(&mut tables, query, GetKind::Query, &outside),
+        "a reply outside the closed set is refused"
+    );
+    assert_eq!(tables.key_gate_refused().outside_set, 1);
     for admitted in [
         ReplyRef::new(0, "a/b", ReplyKind::Put, &[]),
         ReplyRef::new(0, "", ReplyKind::Err, &[]),
     ] {
-        match tables.admit_reply(
-            get.handle,
-            Answering::Reply(&mut closed),
-            ASKED_AT,
-            &admitted,
-        ) {
-            ReplyAdmitted::Passed(Some(call)) => {
-                assert!(!ended(call), "the get still stands");
-            }
-            _ => panic!("a key of the set, and an error, are admitted"),
-        }
+        assert!(passes(&mut tables, query, GetKind::Query, &admitted));
+    }
+    #[cfg(feature = "liveliness-get")]
+    {
+        let snapshot = begin(&mut tables, GetKind::Snapshot, 5);
+        assert!(passes(&mut tables, snapshot, GetKind::Snapshot, &outside));
     }
     assert_eq!(
-        closed.key_gate_refused().outside_set,
+        tables.key_gate_refused().outside_set,
         1,
         "and counted nothing more"
+    );
+    tables.set_key_gate(KeyGate::open());
+    assert!(
+        passes(&mut tables, query, GetKind::Query, &outside),
+        "CONTROL: an open gate admits the same reply"
     );
 }
 
@@ -16304,6 +16339,52 @@ fn a_filter_that_asked_for_an_aggregated_answer_reads_the_peers_answer_for_one()
     );
 }
 
+/// A write filter's key is met where a peer's declaration opens the filter, asked once, and where
+/// one meets the key of a filter that asked for an aggregated answer and does not open it, which
+/// stays shut. A filter that asked for answers one by one, one whose key nothing meets and one that
+/// counts no peer are met by none. Turned red by a key met only where its filter opens, or by a
+/// second question where the first answered (`SessionTables::peers_meet`).
+#[test]
+fn a_filters_key_is_met_by_a_declaration_that_does_not_open_it() {
+    let mut tables = of_build::<Calls>();
+    let mut filter = |ask, counts_own| {
+        tables
+            .declare_write_filter_as(Plane::Subscribers, "demo/agg/a", counts_own, ask, None)
+            .unwrap()
+            .handle
+    };
+    let (aggregated, one_by_one) = (filter(Some(true), false), filter(Some(false), false));
+    let met = |tables: &SessionTables<Calls, _>, filter, declares, opens, asks| {
+        let peers = Peers::default();
+        peers.declares.set(declares);
+        peers.aggregated.set(Some(opens));
+        peers
+            .written
+            .set(peers.written.get() + 1 + u64::from(declares) + 2 * u64::from(opens));
+        let met = tables.peers_meet(DeclaredRow::of(filter), &peers);
+        assert_eq!(
+            peers.asked.get(),
+            asks,
+            "declares {declares}, opens {opens}"
+        );
+        (met, tables.write_filter_open(filter, &peers))
+    };
+    assert_eq!(met(&tables, aggregated, true, true, 1), (true, Some(true)));
+    assert_eq!(
+        met(&tables, aggregated, true, false, 2),
+        (true, Some(false))
+    );
+    assert_eq!(
+        met(&tables, aggregated, false, false, 2),
+        (false, Some(false))
+    );
+    assert_eq!(met(&tables, one_by_one, true, false, 1), (true, Some(true)));
+    assert_eq!(
+        met(&tables, one_by_one, false, true, 1),
+        (false, Some(false))
+    );
+}
+
 /// The bounds the tables are sized by, read off their rows' types, are the build's bounds of the
 /// kinds each table lays out: a write filter for each publisher, querier and matching listener, an
 /// entity row for each kind a test build lays out, a pending get for each query (and snapshot where
@@ -16420,7 +16501,7 @@ fn a_listener_ask_states_its_kind_and_makes_its_callback_by_it() {
 fn a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone() {
     use crate::reply_sink::{ReplyKind, ReplyRef};
     use crate::session_zid::SessionZid;
-    let mut tables = of_build::<Calls>();
+    let mut tables = keys_open(of_build::<Calls>());
     let get = tables
         .begin_get(
             PendingGetAsk {
@@ -16440,13 +16521,7 @@ fn a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone() {
     let other: &[u8] = &[0xb0];
     let admitted = |tables: &mut SessionTables<Calls, Built>, member: Option<&[u8]>| {
         matches!(
-            tables.admit_reply_from(
-                get,
-                Answering::Reply(&mut open_keys()),
-                ASKED_AT,
-                member,
-                &reply
-            ),
+            tables.admit_reply_from(get, GetKind::Query, ASKED_AT, member, &reply),
             ReplyAdmitted::Passed(_)
         )
     };
@@ -16631,21 +16706,12 @@ fn a_declaration_no_peer_was_told_goes_with_nothing_to_retract() {
 /// Under `at-first-match` a write filter tells its key only where a peer already declared what the
 /// key names, its own declaration and its caller's alike, and answers a held-back one neither told
 /// nor to tell again; a listener's key is told with it as under `at-first-entity`, and so is a
-/// write filter's there. Turned red by a filter that tells its key whatever its side answers or a
-/// listener that waits for a peer (`SessionTables::declare`'s `held_back`), or a held-back key
-/// answered to be told again.
+/// write filter's there. Turned red by a filter that tells its key whatever the peers answer
+/// (`SessionTables::tell_waiting`) or a listener that waits for a peer (`SessionTables::declare`'s
+/// `waits`), or a held-back key answered to be told again.
 #[test]
 fn a_write_filters_key_waits_for_a_peers_match_where_the_policy_says() {
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
-    struct Peers(bool);
-    impl own_key::DeclareSide for Peers {
-        fn router_peer(&self) -> bool {
-            false
-        }
-        fn peer_reaches(&self, _key: &str) -> bool {
-            self.0
-        }
-    }
     let first_match = DeclaredKeyAnnounce::AtFirstMatch;
     for (announce, declares, stage) in [
         (first_match, false, KeyexprStage::Local),
@@ -16682,14 +16748,16 @@ fn a_write_filters_key_waits_for_a_peers_match_where_the_policy_says() {
                 stated,
                 links: None,
             };
-            let made = declare_routed(
-                &mut tables,
-                ask,
-                numbered(),
-                &mut Peers(declares),
-                &mut None,
-            )
-            .expect("a filter with room");
+            let mut made = declare_routed(&mut tables, ask, numbered(), &mut || false, &mut None)
+                .expect("a filter with room");
+            assert_eq!(
+                made.waits.get(),
+                announce == first_match,
+                "{announce:?}: {key}"
+            );
+            if made.waits.get() {
+                tables.tell_waiting(&mut made, declares);
+            }
             let filter: WriteFilterHandle = made.entity.row.handle().unwrap();
             let named = tables.write_filters().get(filter).unwrap().own();
             let named = named.expect("its key's declaration");
@@ -16709,14 +16777,12 @@ fn a_write_filters_key_waits_for_a_peers_match_where_the_policy_says() {
                 stated: own_stated(own_key::OwnPrefix::Whole, None, false),
                 links: None,
             };
-            let again = declare_routed(
-                &mut tables,
-                ask,
-                numbered(),
-                &mut Peers(declares),
-                &mut None,
-            )
-            .expect("a second filter with room");
+            let mut again = declare_routed(&mut tables, ask, numbered(), &mut || false, &mut None)
+                .expect("a second filter with room");
+            assert_eq!(again.waits.get(), told.is_none(), "{key} again");
+            if again.waits.get() {
+                tables.tell_waiting(&mut again, declares);
+            }
             assert_eq!((again.told, again.again), ([None; 2], told), "{key} again");
         }
         let ask = Asked {
@@ -16725,14 +16791,9 @@ fn a_write_filters_key_waits_for_a_peers_match_where_the_policy_says() {
             links: None,
         };
         let subscriber = Entity::Listener(ListenerAsk::subscriber(Locality::Any, 5));
-        let made = declare_routed(
-            &mut tables,
-            ask,
-            subscriber,
-            &mut Peers(declares),
-            &mut None,
-        )
-        .expect("a row with room");
+        let made = declare_routed(&mut tables, ask, subscriber, &mut || false, &mut None)
+            .expect("a row with room");
+        assert!(!made.waits.get(), "{announce:?}: a listener's key");
         assert!(made.told[0].is_some(), "{announce:?}: a listener's key");
     }
 }
@@ -16773,16 +16834,25 @@ fn a_held_back_key_is_found_for_the_peers_declaration_it_waits_for() {
         assert_eq!(watched(&tables, kind, key), reached, "{kind:?} on {key}");
     }
     assert!(!tables.held_back_reached(DeclKind::Token, "demo/k"));
-    assert_eq!(tables.held_back_for(|_| true), Some(declared.handle));
-    assert_eq!(tables.held_back_for(|key| key != "demo/k"), None);
+    let found = |tables: &SessionTables<Calls, _>| tables.held_back_for(&mut 0, |_, _| true);
+    assert_eq!(found(&tables), Some(declared.handle));
+    assert_eq!(tables.held_back_for(&mut 0, |_, key| key != "demo/k"), None);
+    let mut from = 0;
+    let walked = |from: &mut usize| tables.held_back_for(from, |_, _| true);
+    assert_eq!(walked(&mut from), Some(declared.handle));
+    assert_eq!(
+        walked(&mut from),
+        None,
+        "a walk goes on past the one it found"
+    );
 
     assert_eq!(tables.tell_keyexpr(declared.handle), Some(declared.handle));
-    assert_eq!(tables.held_back_for(|_| true), None, "told already");
+    assert_eq!(found(&tables), None, "told already");
     assert!(!watched(&tables, DeclKind::Subscriber, "demo/k"));
     tables.untell_keyexprs(&[Some(declared.handle)]);
     moves.moved();
     assert_eq!(tables.filter_moves(), moves, "held back again");
-    assert_eq!(tables.held_back_for(|_| true), Some(declared.handle));
+    assert_eq!(found(&tables), Some(declared.handle));
 
     let mut other = ruled(
         DeclaredKeyAnnounce::AtFirstEntity,
@@ -16791,7 +16861,7 @@ fn a_held_back_key_is_found_for_the_peers_declaration_it_waits_for() {
     let before = other.filter_moves();
     other.declare_keyexpr("demo/k").unwrap();
     assert_eq!(other.filter_moves(), before, "CONTROL: no peer is read");
-    assert_eq!(other.held_back_for(|_| true), None);
+    assert_eq!(found(&other), None);
     assert!(!watched(&other, DeclKind::Subscriber, "demo/k"));
 }
 

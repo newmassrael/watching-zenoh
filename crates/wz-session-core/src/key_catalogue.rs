@@ -344,6 +344,12 @@ impl<'a> KeyCatalogue<'a> {
         Some(EntityId::new(u16::try_from(row).ok()?))
     }
 
+    /// The row of the entity of `kind` declared on the key spelled exactly `text`, if the image
+    /// declares one: [`Self::find_exact`], then [`Self::find_entity`].
+    pub fn declared(&self, kind: EntityKind, text: &str) -> Option<EntityRow> {
+        self.entity(self.find_entity(kind, self.find_exact(text)?)?)
+    }
+
     /// The entities of `kind` whose pattern intersects `key`, in entity order: two reads of the
     /// offsets and one slice. Empty for an id that is not in the table.
     pub fn selection(&self, key: KeyId, kind: EntityKind) -> Selection<'a> {
@@ -771,6 +777,12 @@ pub(crate) mod tests {
             TABLE.find_entity(EntityKind::Queryable, key("a")),
             Some(EntityId::new(2))
         );
+        let row = TABLE
+            .declared(EntityKind::Subscriber, "a/*")
+            .expect("a row");
+        assert_eq!((row.kind, row.key), (EntityKind::Subscriber, key("a/*")));
+        assert!(TABLE.declared(EntityKind::Subscriber, "a/b").is_none());
+        assert!(TABLE.declared(EntityKind::Subscriber, "a/c").is_none());
         // The key is in the set, and this role is not declared on it.
         assert_eq!(TABLE.find_entity(EntityKind::Subscriber, key("a/b")), None);
         assert_eq!(TABLE.find_entity(EntityKind::Publisher, key("a")), None);

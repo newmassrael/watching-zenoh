@@ -253,7 +253,8 @@ pub enum Refusal {
     },
     /// As many transfers are under way as can be; the sender asks again.
     Busy,
-    /// No message of the target offered is taken here.
+    /// No message of the target offered is taken here: the program's word, or an endpoint's own
+    /// that has no place to receive one in.
     Unsupported,
     /// A message of the size offered can never be taken here.
     InvalidSize,
