@@ -61,7 +61,8 @@ purpose quotes nor a row of that file has is refused.
    answer for each item of `conformance/suite/pics.toml`.
 2. **The list.** `cases(&pics)` gives every test case in the suite's order: its id (`TP-OPEN-1`), its
    configuration, its time limit, its links with the end the lower tester takes, the environment's
-   items it reads (`needs`), whether the PICS selects it or which answers keep it out, and what a
+   items it reads (`needs`), what it asks of the lower tester's adapter beside carrying its messages
+   (`asks_adapter`, by the messages of `conformance/suite/ac.toml`), whether the PICS selects it or which answers keep it out, and what a
    `fail` of it says (`fail_says`).
 3. **The environment (PIXIT).** A map from an item of `conformance/suite/pixit.toml` to its answer as
    text. A test case reads the ones in its `needs`, and an item it does not read may be left out:

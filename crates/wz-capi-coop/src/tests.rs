@@ -4547,6 +4547,9 @@ fn an_open_whose_clock_bound_is_refused_opens_nothing() {
 /// Each operation lets the session go as it ends, its lock let go in the drop of its hold: the same
 /// operation on another thread right after takes the session at once. Turned red by a hold whose
 /// drop leaves the lock held, where the other thread waits past the bound.
+///
+/// The other thread is joined before the session is let go of: a thread that outlived the test's
+/// own hold would close the session itself, beside whichever test runs by then.
 #[test]
 fn an_operation_lets_the_session_go_for_the_next_one_on_another_thread() {
     let router = Router::start(CatchAll::None);
@@ -4554,14 +4557,16 @@ fn an_operation_lets_the_session_go_for_the_next_one_on_another_thread() {
     let _ = engine.declarations_synced();
     let other = engine.clone();
     let (done, finished) = channel();
-    std::thread::spawn(move || {
+    let asker = std::thread::spawn(move || {
         let _ = other.declarations_synced();
         let _ = done.send(());
     });
+    // The bound comes before the join, which has none: a lock left held fails the test here.
     assert!(
         finished.recv_timeout(Duration::from_secs(10)).is_ok(),
         "the hold before let the session go"
     );
+    asker.join().expect("the other thread ends");
     let _ = engine.declarations_synced();
 }
 

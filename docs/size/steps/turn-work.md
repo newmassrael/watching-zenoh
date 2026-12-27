@@ -925,3 +925,24 @@ Read by the measuring lane at 910381078ca, a subscriber declared to a session wi
 on 2. Estimated now: about 65 instructions and 6 lines less. Only the cells whose program tells the word are moved.
 
 The step itself is not measured.
+
+## 12. A question answered no is asked where it stands (EO-1)
+
+A message received passes five bodies whose whole work, where nothing is owed, is one comparison: each costs its call, its
+entry and the line it lies on. The table of the lines a declared token runs has them at one or two lines each.
+
+| the question | asked now | the answer yes |
+|---|---|---|
+| does a table method leave a close, a drain or a wake due (`AppTransport::perform`) | in the caller | `perform_due`, cold |
+| did this hold end a get (`SessionTables::take_ended_gets`) | in the caller | `claim_ended_gets` |
+| is a matching listener owed its verdict (`tell_matching`) | in the caller | `tell_owed_matching`, cold |
+| is the reader's seat free (`ReaderSeat::sit`), one thread | in the caller: a word read and written | the same |
+| the session's hold taken again (`DirectSink::take_session`), one thread | in the caller | the same |
+
+With threads the last two keep their one body: there a sit is an exchange, and a take one of two.
+
+The watch over what the peers declared, and the question whether a face may owe an answer it put off, were read for the
+same and left: the first has more than a comparison to it, the second is in its caller already.
+
+Estimated at 8 L1 lines less for a message received in the build of one thread. The images may move by a call's bytes at
+each caller, either way. The step itself is not measured.

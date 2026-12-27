@@ -1913,6 +1913,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."stale_base_gate.py"]
+mem_mb = 512
+where = "local"
+
+[tool."stale_base_gate.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."stalled_run_watch.py"]
 mem_mb = 512
 where = "local"

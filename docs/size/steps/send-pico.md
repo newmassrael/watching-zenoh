@@ -434,7 +434,28 @@ What a send does is unchanged.
 The sizes and the frames are not measured yet; they go in row TL-2. The change lowers the frames that
 stand under a send's write, and is judged by the second session's stack as well as by the bytes.
 
-## 13. TL-3: a put's decision is gone before its legs
+## 13. TL-3, taken back (TL-3b): a put's decision is gone before its legs
+
+Taken back: it deepened what it was to lower. Read on the machine at 7e78ed868962, one thread, default
+settings (the deepest call of a session, bytes):
+
+| scene, session | before | with the step |
+|---|--:|--:|
+| fan, 1 | 3,320 | 5,176 |
+| main, 1 | 3,272 | 4,520 |
+| second, 1 | 3,096 | 4,520 |
+| pair, 2 | 3,720 | 4,520 |
+
+`put_on_faces` stood at 1,120 bytes and came to 2,192, with `take_for_faces` 1,344 below it while a put
+is decided or its plan kept. The take handed its record and the faces it reached back by value: the
+answer's place and the places they were moved to both lie on the frame of the body that sends the
+legs, and the take's own copy under them. The interval of a put of 8 bytes whose plan
+stands reads 1,016 with the step as without it. The frame of 600 bytes it was built
+on was a sum of slots on paper and was read on no image. A step that parts these bodies writes what
+the take leaves into one place its caller lends, and is judged by frames read off the built images
+before it is handed in.
+
+What the step said follows.
 
 The deepest put of a session with one thread goes to its faces through `Session::put_on_faces`,
 which took the session, decided the put and sent its legs in one frame of 1,120 bytes. What lay in it
@@ -455,7 +476,7 @@ The take is a body of its own, `take_for_faces`, whose frame is gone before the 
 | body | what lies on its frame |
 |---|---|
 | `take_for_faces` | the decision, the reach, the answer of `decide_put`, what a plan is kept by |
-| `put_on_faces` | what the take left (`TakenPut`: the record and the key's name; the faces beside it), the leg, the wait |
+| `put_on_faces` | what the take left (`TakenPut`: the record, the key's name, the faces), the leg, the wait |
 | `put_on_faces_told` | the places of a report, for a put that states one |
 
 | deleted | what stands for it |
