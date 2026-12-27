@@ -15,8 +15,10 @@ owner = "rx-session-1223"
 # It holds what one-read-5g asked: the receive loop of a get below the 1,430 instructions of the bodies it replaced.
 # Measured at 1a444016368, before the row's turn took the hand over: a message with threads 20 instructions fewer, with
 # one thread 27; the frame under a Query's callback 272 B deeper, which this step takes back.
-# Judged at ff25077e4fb. By body, pdef: walk_read +2,447, step_group +1,060, row_step +462, InputTurn's +407,
-# seat_wait +333, the bodies of RowRx 3,193 gone. Owed until one-read is complete.
+# Judged at ff25077e4fb. By body, pdef: a link's walk +71 (walk_read +2,447, InputTurn::lose 407 and RowRx's serve 410 for
+# the 3,193 of the one body they stood in), row_step +462, seat_wait +333, a group's walk +221 (step_group +1,060,
+# StepReads -839), CellRef's +138. seat_wait's is Session::looks_beside, which has a session whose links never run dry
+# look at its ports: a repair, and no body for this replacement to delete. Owed until one-read is complete.
 measured = ["nostd=+640", "pdef=+1232", "api=+1232", "ship=+736"]
 deletes = ["FaceRead::walk_beside_through", "LinkSession::take_input_now's loop", "FaceRx::take_held", "FaceRx::leaves_record", "FaceRx::holds_input", "TakeRest::holds_input", "LinkSession::end_unit", "LinkSession::let_go", "LinkRecord::let_go"]
 adds = ["WalkBeside", "TakeEnd", "FaceRx::take", "FaceRx::runs", "FaceRx::over", "LinkSession::over", "LinkRecord::over"]

@@ -9,11 +9,13 @@ cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "rx-session-1223"
 # A step of the replacement one-read, judged where that is complete (note 6.1).
 # Asked by the frame of the pump under the chain that answers a query, and by the lines of a declaration received.
-# Judged with one-read-5i3 at 78b1d755120, before two later commits: nostd -400, pdef +1,024, api +1,024. By body, pdef:
+# Judged with one-read-5i3 at 78b1d755120, before the commits that ask a link for the unit behind a handed record's own,
+# with which hand_left is 117 bytes longer. By body, pdef:
 # walk_read 4,203 gone and row_step +4,697, hand_left +415, pump +59, step_group +45. Pump to walk stands 992 B deep
 # before and after. With one-read-5i the replacement owes pdef 2,256 bytes, and is complete where that is 0 or less.
 # Not paid by turn_input: receive_placed, hold_input and let_go_input stand in none of nostd, pdef and api. Nor by one
 # walk for a group and a link: the group's body of 4,625 bytes and row_step have some 230 bytes of code alike.
+measured = ["nostd=-400", "pdef=+1024", "api=+1024", "ship=+1004"]
 deletes = ["the call from row_step to walk_read", "row_step inside a one-thread pump", "the Requests kept handed inside the step"]
 adds = ["StepFront", "StepStop", "Session::step_front"]
 after = ["one-read-5i3"]
