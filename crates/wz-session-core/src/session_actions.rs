@@ -4112,7 +4112,31 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// The writer of `reply`, its key named as the link's key ids mirror its request's, or
+    /// `NotWritten` for a reply the wire cannot carry.
+    #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+    #[inline(always)]
+    fn reply_writer<'p>(
+        &self,
+        reply: crate::reply_stage::WireReply<'p>,
+    ) -> Result<crate::lent_response::ResponseWriter<'p>, NotWritten> {
+        #[cfg(feature = "shared-key-ids")]
+        let writer = crate::lent_response::ResponseWriter::on_wire_by(reply, || {
+            self.with_facts(|facts| {
+                facts
+                    .link_keys
+                    .reply_key(reply.parts.rid, reply.parts.keyexpr)
+            })
+        });
+        #[cfg(not(feature = "shared-key-ids"))]
+        let writer = crate::lent_response::ResponseWriter::on_wire(reply);
+        writer.map_err(|_| NotWritten)
+    }
+
     /// One reply the session could not write, of the request `rid`: counted, and told.
+    // Out of line: what the message is made of would stand under every reply's send.
+    #[cold]
+    #[inline(never)]
     fn note_unwritable_reply(&self, rid: crate::wire_id::RequestId) {
         self.unwritable_replies.fetch_add(1, Ordering::Relaxed);
         crate::diag_warn!("a reply to request {} could not be written", rid);
@@ -4161,14 +4185,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 .map_err(|_| NotWritten)?;
             return self.reply_went(self.try_send_response(response));
         }
-        let Ok(writer) = crate::lent_response::ResponseWriter::on_wire(reply) else {
-            return Err(NotWritten);
-        };
-        #[cfg(feature = "shared-key-ids")]
-        let writer = writer.naming(self.with_facts(|facts| {
-            let keys = &mut facts.link_keys;
-            keys.reply_key(parts.rid, parts.keyexpr)
-        }));
+        let writer = self.reply_writer(reply)?;
         #[cfg(feature = "transport-stats")]
         let class = self.stats_keys_of(
             crate::network_message::reply_parts_stats_class(parts.keyexpr, reply.kind),
@@ -10085,7 +10102,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         parts: &crate::reply_stage::ReplyParts<'_>,
     ) -> Option<Result<(), SendWireError>> {
         let crate::reply_stage::PartsKind::Reply {
-            body: crate::reply_stage::PartsBody::Shared(handle),
+            answer:
+                crate::reply_stage::AnswerParts {
+                    body: crate::reply_stage::PartsBody::Shared(handle),
+                    ..
+                },
             ..
         } = &parts.kind
         else {
@@ -15103,24 +15124,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "routing-namespace")]
         let written =
             written.under_namespace(self.egress_namespace().map(OwnedNonWildKeyExpr::as_str));
+        let hint = crate::transport_tx::size_hint(|| written.encoded_len());
         self.dispatch_beside(
-            crate::transport_tx::OutboundMessage::declaration(
-                written.qos(),
-                true,
-                crate::transport_tx::size_hint(|| written.encoded_len()),
-                crate::tx_buf::WireWriter::of(
-                    &written,
-                    crate::lent_control::WrittenDeclaration::write_wire,
-                ),
+            crate::tx_buf::WireWriter::of(
+                &written,
+                crate::lent_control::WrittenDeclaration::write_wire,
             ),
+            |body| {
+                crate::transport_tx::OutboundMessage::declaration(written.qos(), true, hint, body)
+            },
             beside,
         )
     }
 
-    /// Send `message`, a declaration, a retraction or an interest of the session's own, with
-    /// `beside` in its frame where there is one, both or neither: one message to the send, whose
-    /// body lays out the two. The caller asked whether a frame holds them
-    /// ([`Self::keeps_together`]): a chain of fragments carries one message.
+    /// Send the message `make` makes of the writer it is handed, a declaration, a retraction or an
+    /// interest of the session's own that `alone` writes, with `beside` in its frame where there is
+    /// one, both or neither: one message to the send, whose body lays out the two. The caller asked
+    /// whether a frame holds them ([`Self::keeps_together`]): a chain of fragments carries one
+    /// message. The message is made once, where the send reads it.
     #[cfg(any(
         feature = "declare-keyexpr",
         feature = "declare-subscriber",
@@ -15136,15 +15157,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[inline(always)]
     fn dispatch_beside(
         &self,
-        message: crate::transport_tx::OutboundMessage<'_>,
+        alone: crate::tx_buf::WireWriter<'_>,
+        make: impl for<'m> FnOnce(
+            crate::tx_buf::WireWriter<'m>,
+        ) -> crate::transport_tx::OutboundMessage<'m>,
         beside: Option<&KeyBeside<'_>>,
     ) -> Result<(), SendWireError> {
         #[cfg(wz_key_beside)]
-        let (beside, form, alone) = (
-            Self::handed_beside(beside),
-            self.declare_form(),
-            message.body,
-        );
+        let beside = Self::handed_beside(beside);
         // The key's message is made as it is written: made here, it would stand in this frame
         // under every wait and write of the send.
         #[cfg(wz_key_beside)]
@@ -15153,7 +15173,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 return alone.call(out);
             };
             let (what, interest) = key.declaration();
-            let written = what.written_as(form).in_interest(interest);
+            let written = what.written_as(self.declare_form()).in_interest(interest);
             if key.goes_ahead() {
                 written.write_wire(out)?;
                 alone.call(out)
@@ -15162,20 +15182,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 written.write_wire(out)
             }
         };
-        // One message for the pair and for `message` alone, the caller's with its body changed where
-        // it is a pair: a message made of the other's fields is a copy of each of them.
         #[cfg(wz_key_beside)]
-        let mut message = message;
-        #[cfg(wz_key_beside)]
+        #[cfg_attr(not(feature = "link-loss-count"), allow(unused_mut))]
+        let mut message = make(match beside {
+            Some(_) => crate::tx_buf::WireWriter::new(&both),
+            None => alone,
+        });
+        #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
         if beside.is_some() {
-            #[cfg(feature = "link-loss-count")]
-            {
-                message.outbound.conduit.rides = crate::send_place::Rides::Pair;
-            }
-            message.body = crate::tx_buf::WireWriter::new(&both);
+            message.outbound.conduit.rides = crate::send_place::Rides::Pair;
         }
         #[cfg(not(wz_key_beside))]
         let _ = beside;
+        #[cfg(not(wz_key_beside))]
+        let message = make(alone);
         let sent = self.dispatch_network_message_of(DispatchStage::FRESH, &message);
         // A retraction's id is the session's to forget whatever the send came to, as the
         // retraction's own send (`Self::send_undeclare_kexpr`) forgets it.
@@ -15514,13 +15534,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             &interest_of,
             crate::lent_control::InterestOf::write_wire,
         );
+        let hint = crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(encode));
         self.dispatch_beside(
-            crate::transport_tx::OutboundMessage::interest(
-                qos,
-                true,
-                crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(encode)),
-                encode,
-            ),
+            encode,
+            |body| crate::transport_tx::OutboundMessage::interest(qos, true, hint, body),
             beside,
         )
     }
@@ -17811,30 +17828,27 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         })
     }
 
-    /// Keep the key form of each query of `event` that arrived by an id of the dictionary, so a
-    /// reply on its key mirrors it (`try_send_response`): a Request the receive lends
-    /// (`IterationEvent::InPlace`), read where its frame lies.
+    /// Keep the key form of the query `record` lends where it arrived by an id of the dictionary, so
+    /// a reply on its key mirrors it (`try_send_response`), read where its frame lies.
     ///
     /// Out of line, as `mirror_reply_key` is: each read that hands a Request on calls it. The
     /// peer's role is read in the hold that keeps the query, as `Self::key_wire_on_link` reads
-    /// it, and an event that lends no Request takes no hold.
+    /// it, and a record that lends no Request takes no hold.
     #[cfg(all(feature = "shared-key-ids", feature = "codec-request"))]
     #[inline(never)]
-    pub fn note_requests(&self, event: &crate::driver_loop::IterationEvent<'_, '_>) {
-        if let crate::driver_loop::IterationEvent::InPlace(record) = event {
-            if let Some((rid, key)) = record.request_key() {
-                self.with_facts(|facts| {
-                    let from_router = facts.handshake.peer_whatami == Some(0);
-                    facts
-                        .link_keys
-                        .note_request(rid, key.id, key.suffix, key.senders, from_router)
-                });
-            }
+    pub fn note_request(&self, record: &crate::driver_loop::InPlaceRecord<'_, '_>) {
+        if let Some((rid, key)) = record.request_key() {
+            self.with_facts(|facts| {
+                let from_router = facts.handshake.peer_whatami == Some(0);
+                facts
+                    .link_keys
+                    .note_request(rid, key.id, key.suffix, key.senders, from_router)
+            });
         }
     }
 
     /// `response` with its key as the link's key ids say a reply names it: the request's id and
-    /// rest with the mapping bit turned, when it answers a query kept by `note_requests`
+    /// rest with the mapping bit turned, when it answers a query kept by `note_request`
     /// on the key that query named; unchanged otherwise.
     ///
     /// Out of line: each reply's send path calls it, so the mirror is held once.
@@ -19345,13 +19359,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<Option<WrittenReply>, NotWritten> {
         let reply = self.reply_on_wire(parts, sent)?;
         let qos = reply.qos;
-        let writer =
-            crate::lent_response::ResponseWriter::on_wire(reply).map_err(|_| NotWritten)?;
-        #[cfg(feature = "shared-key-ids")]
-        let writer = writer.naming(self.with_facts(|facts| {
-            let keys = &mut facts.link_keys;
-            keys.reply_key(parts.rid, parts.keyexpr)
-        }));
+        let writer = self.reply_writer(reply)?;
         // A length the writer counts is of bytes it can write: past that, only `out`'s room refuses.
         writer.encoded_len().map_err(|_| NotWritten)?;
         #[cfg(feature = "transport-stats")]
