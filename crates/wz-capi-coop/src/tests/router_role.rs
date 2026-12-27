@@ -8,6 +8,9 @@
 //! subscriber hears it.
 
 mod becomes;
+// What the session's links counted, read while another thread sends on one of them.
+#[cfg(feature = "transport-stats")]
+mod counts;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};

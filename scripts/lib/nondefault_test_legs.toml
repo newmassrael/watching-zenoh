@@ -4159,6 +4159,16 @@
 "wz-capi-coop:tests::router_role::becomes::searches:::7a26a3d9 model" = ""
 "wz-capi-coop:tests::router_role::becomes::searches:::7a26a3d9 router" = ""
 
+# What the links of a routing session counted, read while another thread holds a face's send place
+# (`transport-stats`, with the registry `admin-space` reads), and under the model checker beside a
+# thread that takes the session's lock under that place, with the wait each way the search has to
+# find (`tests::router_role::counts::`).
+"wz-capi-coop:tests::router_role::counts:::ff4096f7" = "wz-capi-coop|lane|tests::router_role::counts::|"
+"wz-capi-coop:tests::router_role::counts:::ff4096f7 admin-space" = ""
+"wz-capi-coop:tests::router_role::counts:::ff4096f7 model" = ""
+"wz-capi-coop:tests::router_role::counts:::ff4096f7 router" = ""
+"wz-capi-coop:tests::router_role::counts:::ff4096f7 transport-stats" = ""
+
 # A node's own gossip (`gossip`): the peers its router's link-state names, dialled as its
 # autoconnect admits, and its ports named in the lists it sends.
 "wz-capi-coop:tests::router_role::node_autoconnect:::aed8566f" = "wz-capi-coop|hook|tests::router_role::node_autoconnect::|"
