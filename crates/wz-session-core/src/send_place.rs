@@ -54,7 +54,7 @@ use crate::transport_tx::Outbound;
 #[cfg(wz_data_send)]
 use crate::tx_buf::{Layout, WireWriter};
 #[cfg(wz_data_send)]
-use crate::tx_deadline::{FrameAsk, PushDeadline, PushOutcome, SenderDeadline};
+use crate::tx_deadline::{PushDeadline, PushOutcome, SenderDeadline};
 use crate::tx_ring::{Reservation, TxRing};
 
 /// How many batches a send place holds at once, the one open or the one kept: one, as
@@ -275,8 +275,9 @@ pub trait BatchLend<W: PlaceWire + ?Sized>: BatchBytes {
     fn claim(&mut self, wire: &W, want: usize, what: BatchFor) -> bool;
 
     /// [`Self::claim`] made with the ask of `wire`'s link for the room of the batch's frame,
-    /// waited for as `room` says, or not asked at all where it is `None`: the
-    /// bytes are claimed only where the link has the room. A lender whose link lends its bytes
+    /// waited for as `wait` says, or not asked at all where it is `None`: the
+    /// bytes are claimed only where the link has the room. What it answered, and how much of the
+    /// wait it spent. A lender whose link lends its bytes
     /// with its room takes both in one ask; every other asks the wire ([`PlaceWire::frame_room`])
     /// and then claims.
     #[cfg(wz_data_send)]
@@ -285,20 +286,22 @@ pub trait BatchLend<W: PlaceWire + ?Sized>: BatchBytes {
         wire: &W,
         want: usize,
         what: BatchFor,
-        room: Option<FrameAsk<'_>>,
-    ) -> Reserved {
-        if let Some(room) = room {
-            let answer = wire.frame_room(what.priority, what.reliable, room.wait());
-            room.spend(answer.waited_us);
+        wait: Option<RoomWait>,
+    ) -> (Reserved, u64) {
+        let mut waited_us = 0;
+        if let Some(wait) = wait {
+            let answer = wire.frame_room(what.priority, what.reliable, wait);
+            waited_us = answer.waited_us;
             if answer.room != LinkRoom::Free {
-                return Reserved::NoRoom(answer.room);
+                return (Reserved::NoRoom(answer.room), waited_us);
             }
         }
-        if self.claim(wire, want, what) {
+        let claimed = if self.claim(wire, want, what) {
             Reserved::Claimed
         } else {
             Reserved::Unlent
-        }
+        };
+        (claimed, waited_us)
     }
 
     /// Whether an offer may answer [`PlaceOffer::Full`]: a build whose one lender's never does keeps
@@ -389,8 +392,14 @@ pub struct BatchFor {
 /// How a claim asks its link for the room of the frame it opens.
 #[cfg(wz_data_send)]
 enum RoomAsk<'d> {
-    /// With the bytes, waited for as the ask says (`BatchLend::reserve`).
-    With(FrameAsk<'d>),
+    /// With the bytes, waited for within the message's deadline, which the wait spends
+    /// (`BatchLend::reserve`).
+    Within(&'d mut PushDeadline),
+    /// With the bytes, of a link that answers at once, for which no deadline is made.
+    AtOnce {
+        /// Whether the message may be dropped where the link has no room.
+        droppable: bool,
+    },
     /// Not with the bytes: the room was asked before, or the frame's is not the link's to give.
     Asked,
     /// Not at all: the sender holds a promise of the room, which the bytes are lent under.
@@ -1920,11 +1929,11 @@ impl PlaceState {
         let ask = if reserved || room_asked {
             RoomAsk::not_with_bytes(reserved)
         } else if io.wire.waits_for_room() {
-            RoomAsk::With(FrameAsk::Within(deadline.made()))
+            RoomAsk::Within(deadline.made())
         } else {
-            RoomAsk::With(FrameAsk::AtOnce {
+            RoomAsk::AtOnce {
                 droppable: deadline.droppable(),
-            })
+            }
         };
         if let Err(answer) = claim_answer(self.claim(io, lane, kind, ask), io) {
             return answer;
@@ -2142,11 +2151,17 @@ impl PlaceState {
             #[cfg(feature = "room-promises")]
             promised: matches!(room, RoomAsk::Promised),
         };
-        let within = match room {
-            RoomAsk::With(ask) => Some(ask),
-            _ => None,
+        let (wait, within) = match room {
+            RoomAsk::Within(deadline) => (Some(deadline.ask()), Some(deadline)),
+            RoomAsk::AtOnce { droppable: true } => (Some(RoomWait::Drop { wait_us: 0 }), None),
+            RoomAsk::AtOnce { droppable: false } => (Some(RoomWait::Block { wait_us: 0 }), None),
+            _ => (None, None),
         };
-        let answer = io.lend.reserve(io.wire, want, what, within);
+        let (answer, waited_us) = io.lend.reserve(io.wire, want, what, wait);
+        // A send that ends in its call has its whole wait at each write (`PlaceState::chain_from`).
+        if let Some(deadline) = within.filter(|_| W::KEEPS_CHAINS) {
+            deadline.spend(waited_us);
+        }
         self.claimed = answer == Reserved::Claimed;
         answer
     }
@@ -2192,7 +2207,7 @@ impl PlaceState {
         let ask = if reserved {
             RoomAsk::not_with_bytes(true)
         } else {
-            RoomAsk::With(FrameAsk::Within(&mut *deadline))
+            RoomAsk::Within(&mut *deadline)
         };
         if let Err(answer) = claim_answer(self.claim(io, lane, BatchKind::Frame, ask), io) {
             return answer;
@@ -2490,7 +2505,7 @@ impl PlaceState {
             } else {
                 BatchKind::Frame
             };
-            let claimed = self.claim(io, lane, kind, RoomAsk::With(FrameAsk::Within(deadline)));
+            let claimed = self.claim(io, lane, kind, RoomAsk::Within(deadline));
             if let Err(answer) = claim_answer(claimed, io) {
                 return Some(answer);
             }
@@ -2551,7 +2566,7 @@ impl PlaceState {
                 let ask = if covered {
                     RoomAsk::not_with_bytes(true)
                 } else {
-                    RoomAsk::With(FrameAsk::Within(&mut deadline))
+                    RoomAsk::Within(&mut deadline)
                 };
                 self.claim_fragment(io, lane, &span, ask)
             };

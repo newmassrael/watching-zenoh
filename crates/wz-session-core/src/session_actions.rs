@@ -2566,7 +2566,7 @@ pub struct BlockFirstJob {
 enum Written {
     /// The message's answer: nothing is left of its send.
     Answered(Result<Dispatched, SendWireError>),
-    /// What its push came to, for the sender to answer ([`SessionLinkActions::finish_dispatch`]).
+    /// What its push came to, for the sender to answer ([`SessionLinkActions::dispatch_behind`]).
     Pushed(crate::transport_tx::Pushed),
 }
 
@@ -12030,7 +12030,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// scheduled again; a lend-only build schedules none.
     ///
     /// Its push is its caller's to answer where [`Self::SENDS_BEHIND`], which
-    /// [`Self::dispatch_whole`] does.
+    /// [`Self::dispatch_behind`] does.
     #[cfg(wz_data_send)]
     #[inline(never)]
     // The encoder is handed over by reference, as a trait object: a
@@ -12461,13 +12461,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Whether a push is answered, and the batch it filled sent, once the body that wrote it returned
-    /// ([`Self::finish_dispatch`]): one hold covers both, and the frame leaves by the session's own
+    /// ([`Self::dispatch_behind`]): one hold covers both, and the frame leaves by the session's own
     /// link. An aggregated session's leaves by the link chosen where the message is written.
     #[cfg(wz_data_send)]
     const SENDS_BEHIND: bool = R::SENDS_UNDER_ONE_HOLD && !cfg!(feature = "transport-multilink");
 
-    /// Send `message` at `stage`, whole: written by [`Self::dispatch_network_message_in`], and its
-    /// batch, where that left it filled, handed to the link over this caller's frame.
+    /// Send `message` at `stage`, whole.
     #[cfg(wz_data_send)]
     #[inline(always)]
     fn dispatch_whole(
@@ -12475,11 +12474,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         stage: DispatchStage,
         message: &crate::transport_tx::OutboundMessage<'_>,
     ) -> Result<Dispatched, SendWireError> {
-        let written = self.dispatch_network_message_in(stage, message);
         if Self::SENDS_BEHIND {
-            return self.finish_dispatch(stage, message, written);
+            return self.dispatch_behind(stage, message);
         }
-        match written {
+        match self.dispatch_network_message_in(stage, message) {
             Written::Answered(answer) => answer,
             // Handed to the kinds that send behind the write alone.
             Written::Pushed(_) => {
@@ -12489,19 +12487,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// Answer `message`, which its dispatch at `stage` left `written`, its batch sent first where the
-    /// write filled one.
-    // Out of line: every sender's call of the dispatch makes it from a place of its own.
+    /// Send `message` at `stage` where [`Self::SENDS_BEHIND`]: written by
+    /// [`Self::dispatch_network_message_in`], and its batch, where that left it filled, handed to the
+    /// link over this frame, with the frame that wrote it gone.
+    // Out of line: every sender sends by this one body.
     #[cfg(wz_data_send)]
     #[inline(never)]
-    fn finish_dispatch(
+    fn dispatch_behind(
         &self,
         stage: DispatchStage,
         message: &crate::transport_tx::OutboundMessage<'_>,
-        written: Written,
     ) -> Result<Dispatched, SendWireError> {
         use crate::transport_tx::Pushed;
-        let pushed = match written {
+        let pushed = match self.dispatch_network_message_in(stage, message) {
             Written::Answered(answer) => return answer,
             Written::Pushed(pushed) => pushed,
         };
@@ -12722,7 +12720,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // not counted as a message sent and not a congestion drop, the message is the caller's.
             #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
             Pushed::ChainPutDown => Ok(Dispatched::Chain),
-            // Sent before it is answered ([`Self::finish_dispatch`]).
+            // Sent before it is answered ([`Self::dispatch_behind`]).
             Pushed::Filled => Ok(Dispatched::Sent),
             // Fixed-memory step S4 — a send the link lent no slot for was never
             // pushed: it is not an `n_msgs` message, as a congestion drop is not,

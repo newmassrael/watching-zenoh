@@ -495,38 +495,6 @@ impl PushDeadline {
     }
 }
 
-/// How the room of a frame is asked of its link.
-#[derive(Debug)]
-pub enum FrameAsk<'d> {
-    /// Waited for within the message's deadline, which the wait spends.
-    Within(&'d mut PushDeadline),
-    /// Of a link that answers at once, for which no deadline is made.
-    AtOnce {
-        /// Whether the message may be dropped where the link has no room.
-        droppable: bool,
-    },
-}
-
-impl FrameAsk<'_> {
-    /// The ask for room made now.
-    #[inline(always)]
-    pub fn wait(&self) -> RoomWait {
-        match self {
-            Self::Within(deadline) => deadline.ask(),
-            Self::AtOnce { droppable: true } => RoomWait::Drop { wait_us: 0 },
-            Self::AtOnce { droppable: false } => RoomWait::Block { wait_us: 0 },
-        }
-    }
-
-    /// Spend what the ask waited: nothing where it was answered at once.
-    #[inline(always)]
-    pub fn spend(self, waited_us: u64) {
-        if let Self::Within(deadline) = self {
-            deadline.spend(waited_us);
-        }
-    }
-}
-
 /// The deadline a push is handed: made already, or made where it is first asked. A message that
 /// joins the frame open for it waits for nothing, so a push that ends there asks for none.
 pub trait SenderDeadline {
@@ -611,26 +579,6 @@ mod tests {
         late.made().spend(1);
         assert_eq!(late.made().left_us(), whole - 1);
         assert_eq!(makes.get(), 1);
-    }
-
-    /// A frame's ask within a deadline is the deadline's, and spends what it waited; one of a link
-    /// that answers at once waits for nothing and says whether its message may be dropped. Turned red
-    /// by an ask at once that waits or takes the other kind, or by a spend that is lost.
-    #[test]
-    fn a_frames_ask_waits_within_its_deadline_or_not_at_all() {
-        let mut deadline = PushDeadline::new(false, &blocking_conf(None));
-        let whole = deadline.left_us();
-        assert!(whole > 1, "CONTROL: a wait to spend");
-        let ask = FrameAsk::Within(&mut deadline);
-        assert_eq!(ask.wait(), RoomWait::Block { wait_us: whole });
-        ask.spend(1);
-        assert_eq!(deadline.left_us(), whole - 1);
-        for (droppable, wait) in [
-            (true, RoomWait::Drop { wait_us: 0 }),
-            (false, RoomWait::Block { wait_us: 0 }),
-        ] {
-            assert_eq!(FrameAsk::AtOnce { droppable }.wait(), wait);
-        }
     }
 
     /// A chain is kept for a probe that names its sender, blocking or droppable, and stays one
