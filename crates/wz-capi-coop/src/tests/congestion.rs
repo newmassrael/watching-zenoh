@@ -19,7 +19,7 @@
 #[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use core::ptr::NonNull;
 #[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 #[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
@@ -47,13 +47,13 @@ struct Face {
 /// The waits of a test stack: its faces' handles.
 #[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 #[derive(Clone, Default)]
-struct Answers(Arc<Mutex<Vec<Face>>>);
+struct Answers(Arc<wz_host_sync::Mutex<Vec<Face>>>);
 
 #[cfg(any(feature = "group", feature = "listen", wz_held_waits))]
 impl Answers {
     /// A face's handle, `handle`, whose room answers `room`.
     fn face(&self, handle: usize, room: bool) -> WaitOn {
-        self.0.lock().unwrap().push(Face {
+        self.0.lock().push(Face {
             handle,
             room,
             asked: Vec::new(),
@@ -65,7 +65,6 @@ impl Answers {
     fn asked(&self, handle: usize) -> Vec<u64> {
         self.0
             .lock()
-            .unwrap()
             .iter()
             .find(|face| face.handle == handle)
             .map(|face| face.asked.clone())
@@ -83,7 +82,7 @@ impl LinkWaits for Answers {
         let WaitOn::Socket(handle) = on else {
             return true;
         };
-        let mut faces = self.0.lock().unwrap();
+        let mut faces = self.0.lock();
         match faces.iter_mut().find(|face| face.handle == handle) {
             Some(face) => {
                 face.asked.push(timeout_us);
@@ -1042,6 +1041,130 @@ fn a_send_past_a_full_generation_waits_outside_every_line() {
     drop(next);
     drop(served);
     assert_eq!(counted(&rooms, 1), (0, 0));
+}
+
+/// A send passed over on every face it waits on sleeps until what holds it back is gone, and no
+/// longer: the model's clock moves only where every thread of a run sleeps, so a wake lost in any
+/// schedule is a sleep to its bound, an hour here.
+#[cfg(all(
+    wz_behind_waiters,
+    any(feature = "listen", feature = "group"),
+    feature = "model"
+))]
+mod searches {
+    use super::*;
+    use crate::engine::WaitingOnSet;
+    use wz_host_sync::atomic::{AtomicBool, Ordering};
+    use wz_host_sync::model::{check, now_ns, scope};
+
+    const HOUR_US: u64 = 3_600_000_000;
+
+    /// A send stands behind another's wait where `lined`, or behind answers its face's link is owed,
+    /// passed over by its last pass, and sleeps beside `gone`, which is handed what stands ahead.
+    fn sleeps_beside(
+        lined: bool,
+        gone: fn(&LinkRooms<Answers>, &AtomicBool, Option<WaitingOnSet<'_, Answers>>),
+    ) {
+        check(move || {
+            let answers = Answers::default();
+            let rooms = rooms(&answers);
+            rooms.hold(0, answers.face(10, false));
+            let owed = AtomicBool::new(!lined);
+            let ahead = lined.then(|| waiting_on(&rooms, &only(0)));
+            let waiting = waiting_on(&rooms, &only(0));
+            waiting.again().expect("it stood").tried_a_face(true);
+            let began = now_ns();
+            scope(|threads| {
+                threads.spawn(|| gone(&rooms, &owed, ahead));
+                let slept = waiting.slept_passed_over(HOUR_US, &|_| owed.load(Ordering::Acquire));
+                assert!(slept, "passed over on its one face");
+            });
+            assert_eq!(now_ns() - began, 0, "asleep past what held it back");
+        });
+    }
+
+    /// The send ahead of it leaves the line. Turned red by a leave that rings no one.
+    #[test]
+    fn a_send_behind_a_line_wakes_as_the_send_ahead_leaves() {
+        sleeps_beside(true, |_, _, ahead| drop(ahead));
+    }
+
+    /// The answers its face's link is owed leave; that the write of the last of them rings is
+    /// `a_reply_past_the_replies_held_for_a_link_with_no_room_is_refused_and_counted`. Turned red by
+    /// a sleep that reads what holds it back before it takes the table's lock.
+    #[test]
+    fn a_send_behind_owed_answers_wakes_as_they_leave() {
+        sleeps_beside(false, |rooms, owed, _| {
+            owed.store(false, Ordering::Release);
+            rooms.ring();
+        });
+    }
+
+    /// CONTROL of the test above: answers that leave and ring no one leave the send asleep.
+    #[test]
+    #[should_panic(expected = "asleep past what held it back")]
+    fn a_send_behind_owed_answers_no_one_rings_for_sleeps_to_its_bound() {
+        sleeps_beside(false, |_, owed, _| owed.store(false, Ordering::Release));
+    }
+
+    /// The face goes, the send ahead still in the line and the answers still owed. Turned red by
+    /// a face that goes and rings no one.
+    #[test]
+    fn a_send_passed_over_wakes_as_its_face_goes() {
+        for lined in [true, false] {
+            sleeps_beside(lined, |rooms, _, ahead| {
+                rooms.forget(0);
+                core::mem::forget(ahead);
+            });
+        }
+    }
+
+    /// The session closes, whatever holds the send back still there. Turned red by a close that
+    /// says it to no sleeper, or a sleep that begins after it.
+    #[test]
+    fn a_send_passed_over_wakes_as_its_session_closes() {
+        for lined in [true, false] {
+            sleeps_beside(lined, |rooms, _, ahead| {
+                rooms.close();
+                core::mem::forget(ahead);
+            });
+        }
+    }
+
+    /// A pass that asked one face's link and passed over the others leaves something to look at: the
+    /// send does not sleep, whichever face came last. CONTROL: a pass that passed over each. Turned
+    /// red by a pass read by the last face it tried.
+    #[test]
+    fn a_send_whose_pass_asked_a_link_does_not_sleep_as_passed_over() {
+        let answers = Answers::default();
+        let rooms = rooms(&answers);
+        rooms.hold(0, answers.face(10, false));
+        let waiting = waiting_on(&rooms, &only(0));
+        for (tried, sleeps) in [
+            (&[true, true][..], true),
+            (&[false, true], false),
+            (&[true, false], false),
+            (&[], false),
+        ] {
+            for &behind in tried {
+                waiting.again().expect("it stood").tried_a_face(behind);
+            }
+            // Bounded at nothing, a sleep ends at once.
+            assert_eq!(
+                waiting.slept_passed_over(0, &|_| false),
+                sleeps,
+                "{tried:?}"
+            );
+        }
+    }
+
+    /// What does not go holds the send back for its whole wait, in one sleep. CONTROL of every
+    /// test here: the clock these read moves by the sleep's bound and nothing less.
+    #[test]
+    #[should_panic(expected = "left: 3600000000000")]
+    fn a_send_held_back_sleeps_its_whole_wait_at_once() {
+        sleeps_beside(true, |_, _, ahead| core::mem::forget(ahead));
+    }
 }
 
 /// The session's counters are its links': the handshake's messages and bytes both ways, and each put
@@ -3601,6 +3724,34 @@ mod stalled_link {
         });
     }
 
+    /// A send that waits for a slot, no link owing its stack, passes the time of each look with input
+    /// unread on the face it waits on: the read of that input names nothing the send waits for, and
+    /// may stand behind the send's own thread. CONTROL: the input lay unread throughout. Turned red
+    /// by a look that waits on the face's input (`Session::look_for_room`), which ends at once.
+    #[cfg(wz_behind_waiters)]
+    #[test]
+    fn a_look_for_a_slot_is_not_ended_by_input_unread() {
+        const LOOKS: u64 = 16;
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            sim.spend_idle_waits();
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let sender = sim.open_ip(client_config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
+            sim.rest(&sender);
+            peer.send(Command::PushBatch("demo/unread", 1));
+            let looks = || {
+                let from = sim.clock().now_us();
+                for _ in 0..LOOKS {
+                    sender.looks_for_a_slot(0, 1_000_000);
+                }
+                sim.clock().now_us() - from
+            };
+            // The input comes within these.
+            looks();
+            assert!(looks() > 0, "no time passed in a send's looks for a slot");
+        });
+    }
+
     /// A blocking publish of `publisher` on its stalled link's key.
     fn blocking_on_stall(
         publisher: &EngineHold<IpEngine>,
@@ -3637,12 +3788,11 @@ mod stalled_link {
     /// A blocking publish behind a line that does not move, the send ahead of it one whose thread
     /// never goes on, stands back until its wait is spent and then, its link full, returns as an
     /// expiry within a tick of the session's clock of its deadline, counted out of the line: the
-    /// line ahead of a send holds it no longer than its own wait. The clock moves a tick for each
-    /// pass it makes from a tick short of its deadline, as a clock of the world moves while it
-    /// sleeps. CONTROL: the link is full (a blocking publish expired on it), and the publish stood
-    /// back. Turned red by a send whose wait is spent waiting on for the line ahead of it to move
-    /// (`Session::until_room`: it returns only once the line ahead is let go of, ticks past its
-    /// deadline), or one left counted in the line.
+    /// line ahead of a send holds it no longer than its own wait. The publish is made on the test's own
+    /// thread, whose sleeps spend the world's clock. CONTROL: the link is full (a blocking publish
+    /// expired on it), and the publish stood back behind the line. Turned red by a send whose wait is
+    /// spent waiting on for the line ahead of it to move (`Session::until_room`: the world says that
+    /// it waits on nothing that moves), or one left counted in the line.
     #[test]
     fn a_blocking_publish_behind_a_line_that_does_not_move_expires_at_its_deadline() {
         let tick_us = crate::engine::ROOM_LOOK_MS * 1_000;
@@ -3677,52 +3827,15 @@ mod stalled_link {
             };
             let before = passes();
             let clock = sim.clock();
-            let send = {
-                let behind = EngineHold::clone(&publisher);
-                let clock = clock.clone();
-                std::thread::spawn(move || {
-                    let started = clock.now_us();
-                    let answer = blocking_on_stall(&behind, b"later");
-                    (answer, clock.now_us() - started)
-                })
-            };
-            let bound = std::time::Instant::now() + std::time::Duration::from_secs(30);
-            // Its second pass follows the start of its wait: its deadline is set.
-            next_pass_or_end(&publisher, &send, before, bound);
-            next_pass_or_end(&publisher, &send, before + 1, bound);
+            let started = clock.now_us();
+            let answer = blocking_on_stall(&publisher, b"later");
+            let took_us = clock.now_us() - started;
             assert!(
-                !send.is_finished() && passes() >= before + 2,
+                passes() >= before + 2,
                 "CONTROL: the publish stood back behind the line"
             );
-            clock.0.fetch_add(
-                wait_us.saturating_sub(tick_us),
-                std::sync::atomic::Ordering::SeqCst,
-            );
-            for _ in 0..4 {
-                let from = passes();
-                next_pass_or_end(&publisher, &send, from, bound);
-                if send.is_finished() {
-                    break;
-                }
-                clock
-                    .0
-                    .fetch_add(tick_us, std::sync::atomic::Ordering::SeqCst);
-            }
-            let ended_behind_the_line = send.is_finished();
             let line_left = publisher.line_of(0);
             drop(ahead);
-            while !send.is_finished() && std::time::Instant::now() < bound {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            assert!(
-                send.is_finished(),
-                "the publish returned once the line moved"
-            );
-            let (answer, took_us) = send.join().expect("the publish's thread ends");
-            assert!(
-                ended_behind_the_line,
-                "the publish waited past its deadline for the line ahead of it"
-            );
             assert_eq!(
                 answer,
                 Err(FanoutError::Expired),
