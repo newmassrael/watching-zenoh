@@ -87,11 +87,11 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   about 90 minutes. Historical warm timings are not a current runtime budget.
 
   **What a landing changes compiles before it** (owner, 2026-12-26; gate 1p):
-  the library that ships, with the features it ships with, where what it is built
-  by moved, the packages that changed, each `cargo check` in its default form, and
-  the session core's library with every feature on, in the fleet
-  (`scripts/lib/land_compiles.py`). An item judged alone, whose pass by itself
-  lands nothing, is asked for its default builds alone. The integrator starts it beside the derive
+  the library that ships, with the features of each release profile, where what it
+  is built by moved, the packages that changed, each `cargo check` in its default
+  form, and the session core's library with every feature on and with all but what
+  raises a bound, in the fleet (`scripts/lib/land_compiles.py`). An item judged
+  alone, whose pass by itself lands nothing, is asked for no build. The integrator starts it beside the derive
   and the hook (`[land.ahead]` of `bx.toml`), and the hook waits for what is
   left and says for how many seconds. A build that fails returns the item. No
   test, lint or other form is asked before a landing.
