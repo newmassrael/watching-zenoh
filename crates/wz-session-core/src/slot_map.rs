@@ -1124,9 +1124,12 @@ impl ChainSlots {
     #[inline(never)]
     pub fn take(self, shared: bool) -> Option<u16> {
         self.with(|head| {
+            // A table's slots are each added once and served off the free list from then on.
             let taken = if shared && head.shared == 0 {
+                core::hint::cold_path();
                 None
             } else if head.core.free == NIL {
+                core::hint::cold_path();
                 // SAFETY: the head's columns and their first slot (the invariant), reached by
                 // nothing else during the call.
                 unsafe { add_slot(&mut head.core, &mut head.cols, head.column) }.map(|(at, _)| at)
@@ -1142,6 +1145,7 @@ impl ChainSlots {
                     Some(at as u16)
                 }
                 None => {
+                    core::hint::cold_path();
                     head.refused = head.refused.saturating_add(1);
                     None
                 }
