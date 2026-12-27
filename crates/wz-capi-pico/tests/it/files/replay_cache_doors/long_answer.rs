@@ -14,8 +14,7 @@ use wz_capi_pico::{
     z_bytes_to_slice, z_closure_reply, z_closure_reply_move, z_get, z_get_options_default,
     z_get_options_t, z_loaned_reply_t, z_owned_slice_t, z_query_consolidation_none, z_reply_is_ok,
     z_reply_ok, z_sample_payload, z_session_loan, z_slice_data, z_slice_drop, z_slice_len,
-    z_slice_loan, z_slice_move, z_view_keyexpr_loan, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
-    Z_CONFIG_MODE_KEY, Z_OK,
+    z_slice_loan, z_slice_move, z_view_keyexpr_loan, Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
 use wz_session_core::policy::{ReplayReplyShape, SessionPolicy};
 
@@ -157,21 +156,19 @@ impl Pair {
     unsafe fn new() -> Self {
         let world = World::new();
         let streams = Streams::new();
-        let asker = streams.open_listening(&world, &mut config());
-        let at = Streams::at(7448);
-        let listens = [(Z_CONFIG_LISTEN_KEY, at.as_c_str())];
-        let other = streams.open_with(&world, &mut config(), &listens);
-        let other = other.expect("the second asker opens");
         let answers = streams.next_session();
+        let serving = streams.open_listening(&world, &mut config());
+        // A client dials its node again once the link to it is lost.
         let dials = [
-            (Z_CONFIG_MODE_KEY, c"peer"),
+            (Z_CONFIG_MODE_KEY, c"client"),
             (Z_CONFIG_CONNECT_KEY, Streams::LOCATOR),
-            (Z_CONFIG_CONNECT_KEY, at.as_c_str()),
         ];
-        let dialler = streams.open_with(&world, &mut config(), &dials);
-        let dialler = dialler.expect("the peer opens");
-        world.until("both links to come up", || world.faces_up(&dialler) == 2);
-        let peer = Peer::shaped(dialler, DEPTH, INSTANCES, FRAME_BYTES);
+        let [asker, other] = [(); 2].map(|()| {
+            let asker = streams.open_with(&world, &mut config(), &dials);
+            asker.expect("an asker opens")
+        });
+        world.until("both links to come up", || world.faces_up(&serving) == 2);
+        let peer = Peer::shaped(serving, DEPTH, INSTANCES, FRAME_BYTES);
         let pair = Self {
             world,
             streams,
