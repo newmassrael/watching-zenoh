@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A query's calls are made in the frame that holds the query: the loop of a query's queryables stands where its parts lie, and no walk of its own stands under a queryable's callback.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine/pinned.rs: make_calls is the one loop of a hand-out's calls, laid in its caller; pin_query, pin_reach and call_queryables hand a query over it, and Walk::Query is gone
+- crates/wz-capi-coop/src/engine/queries.rs: run_peer_queryable makes a peer's query's calls itself
+- crates/wz-capi-coop/build.rs: a build with queryables alone has no walk of records
+- crates/wz-capi-pico/src/query.rs: a call's route is written in the frame that lays the C query, which is given back before the callback
+- docs/size/steps/session2-stack.md: section 9.32; deploy/size-steps/register: S2K-7
+'''
+verification = '''
+- wz-capi-coop tests:: with the full set of features at the tip 4700bbfc7fd: 1,884 passed, 0 failed, 10 ignored
+- wz-capi-coop tests:: in the one-thread form with a send place for each face at the tip: 1,061 passed, 0 failed, 6 ignored
+- wz-capi-coop checks with std and queryable alone, its tests too, at the tip
+- wz-capi-pico query::tests:: at the tip: 21 passed, 0 failed
+- land_preflight rc 0 at the tip against main 5c176641b57
+- no test was added: the ones above hold the order of a query's calls and what each is handed, and none was turned red by a changed line
+- not run yet: clippy with every feature of wz-capi-coop, wz-capi-pico and wz-session-core; not read: this step's images and frames
+'''
+carry = '''
+- The loop of calls stands twice in a build with subscribers and queryables: its bytes are read over main after this lands, with what the deleted arm of the hand-out gives back, and what remains is written in the step's register row with the step that pays it. The three frames of a query's hand-out, 848 bytes in the one-thread profile at 93ca8c4dc79, are expected at about 580 and are the measuring lane's to read. The chain is judged when it is under 3,096.
+'''
