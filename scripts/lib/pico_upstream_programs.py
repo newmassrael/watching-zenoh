@@ -1912,11 +1912,10 @@ LAT_RACE_SITES = {
 }
 
 # The tests that hold the library to its own part of that start-up, each with the order forced and none left to when
-# a thread runs: what a peer declared and the link took off its stack with the answer the open waited for is the
-# session's when the open returns, and a peer that joins is told what the session declared before it came.
+# a thread runs: what a peer sent and the link took off its stack behind the answer the open waited for is handed out,
+# all of it, by the reads after the open, and a peer that joins is told what the session declared before it came.
 LAT_RACE_TESTS = {
-    "an_open_reads_what_its_peer_declared_behind_its_answer": "crates/wz-capi-coop/src/tests/open_answer.rs",
-    "an_open_reads_all_its_peer_declared_behind_its_answer": "crates/wz-capi-coop/src/tests/open_answer.rs",
+    "an_open_leaves_what_its_peer_sent_behind_its_answer_to_the_reads_after_it": "crates/wz-capi-coop/src/tests/open_answer.rs",
     "a_queryable_declared_before_its_peers_join_is_told_to_each_as_it_joins": "crates/wz-capi-coop/src/tests/queryable.rs",
     "declare_before_peer_is_replayed_when_a_peer_connects": "crates/wz-capi-pico/tests/it/files/listener_multipeer.rs",
 }
