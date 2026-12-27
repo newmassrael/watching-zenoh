@@ -2075,6 +2075,67 @@ fn the_declarations_pool_shares_what_no_face_was_kept() {
     );
 }
 
+/// Whatever faces a session may take besides the dial's, its peer declares more liveliness tokens
+/// than were kept for a face, up to a peer's bound, and a liveliness subscriber hears each: a
+/// session of twenty-two faces and one of the build's own count. The CONTROL is that no
+/// declaration was refused. Turned red by the rows kept for each face taken out of those the faces
+/// share, which leaves a session of many faces none.
+#[cfg(all(feature = "liveliness", feature = "query"))]
+#[test]
+fn a_peer_declares_past_its_kept_rows_in_a_session_of_many_faces() {
+    use std::sync::{Arc, Mutex};
+    use wz_capi_port::{LivelinessSink, WireKey};
+    use wz_session_core::declare::liveliness_sample::LivelinessSample;
+
+    const TOKENS: usize = OWN_ROWS + 1;
+    if caps::MAX_REMOTE_DECLS < TOKENS {
+        // A peer's own bound refuses the token past the kept rows.
+        return;
+    }
+    let keys: Vec<&'static str> = (0..TOKENS)
+        .map(|at| &*Box::leak(format!("demo/t/{at:02}").into_boxed_str()))
+        .collect();
+    for max_faces in [21, caps::MAX_FACES] {
+        super::warnings::keep();
+        let sim = Sim::new(0x5eed_dec1);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
+            max_faces,
+            ..config
+        }));
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let heard = told.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/t/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::liveliness_subscriber(
+                    false,
+                    LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                        heard.lock().unwrap().push(sample.keyexpr.to_owned());
+                    }),
+                ),
+            )
+            .expect("the engine has liveliness in this build");
+        sim.reads_until(&engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests) >= 1
+        });
+        for (id, key) in (1..).zip(&keys) {
+            router.send(Command::DeclareToken(id, key));
+        }
+        sim.reads_until(&engine, "every token to be told", || {
+            told.lock().unwrap().len() >= TOKENS
+        });
+        assert_eq!(*told.lock().unwrap(), keys, "{max_faces} faces");
+        assert_eq!(
+            super::warnings::take(),
+            [""; 0],
+            "CONTROL: none was refused"
+        );
+    }
+}
+
 /// A pool names its rows by `u16`: a count past `MAX_POOL_ROWS` refuses the open by the limit
 /// that set it, the session's for a pool of many faces and the face's for a pool of one, and a
 /// count at it is lent.
