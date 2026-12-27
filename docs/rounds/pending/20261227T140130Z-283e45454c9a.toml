@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The 26 platform functions of zenoh-pico's C interface and the last 28 values of its options' enums are held against the real libzenohpico, so the list of what nobody compared loses 54 lines: 138 functions stay on it and no enum value does. Nothing in wz moved. The platform functions run as a cell each on both libraries; where the answers part it is zenoh-pico's that breaks, and the row says so: a null clock or time crashes it, a fill of no bytes or of no buffer never returns, a clock moved by the greatest numbers of seconds goes back, and a time that does not fit its buffer is answered as a text with no end. A value of an option has the one cell of a scene that plays it, and the scene holds what the value is for, not that two answers are one: a put's priority, congestion control and reliability are read from the bytes of its Push and its Frame, its locality from who hears it and what goes out, a scout's kinds from the bytes it sends, and an advanced publisher's heartbeat mode from what a peer's program hears. Each option's values are also held to tell apart on zenoh-pico, so a library that dropped one would not pass as equal.
+'''
+changes = '''
+- capi_pico_differential.py: draws a probe for the functions of the platform, 26 of them, with their arms in its selftest
+- pico_cells_twice_and_diff.rs: cells_of_the_system_functions_hold_their_rows_against_real_libzenohpico
+- pico_option_values_twice_and_diff.rs: four scenes that play the values of the options' enums on both libraries
+- pico_reply_consolidation_twice_and_diff.rs: the automatic mode beside the three named ones
+- deploy/capi-pico-differential: 98 rows of the platform's cells and 28 of the values; their 54 lines leave not-compared.toml
+- docs/capi-pico-differential.md: what the platform's cells hold and what stays apart
+- deploy/test-sets/E.txt, docs/crossimpl/links.toml: the new tests
+'''
+verification = '''
+- cells_of_the_system_functions_hold_their_rows_against_real_libzenohpico, with --ignored: 1 passed; the platform's 98 cells are 70 equal, 20 apart as their rows say, 8 left out by a row
+- pico_option_values_twice_and_diff, with --ignored: 4 passed
+- reply_consolidation_delivers_identically_on_wz_and_libzenohpico: 1 passed
+- clippy of wz-integration-tests, default: exit 0
+- capi_pico_differential.py --selftest and --check, the static gates and land_preflight --tip: exit 0 each
+- no crate of the library changed, so no image was measured
+'''
+carry = '''
+- 138 functions are still compared with nothing
+- a zenoh-pico client's publisher with a wildcard subscriber behind a zenoh-pico peer never opens its write filter, so the heartbeat scene publishes from a peer; read in zenoh-pico's source, not asked of wz
+'''
