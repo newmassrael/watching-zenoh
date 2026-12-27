@@ -325,7 +325,6 @@ tasks. Read by `grep -c` at the base (lines, lines naming `tokio::`, lines with 
 | `interceptor/` | 5,221 | 0 | 0 |
 | `zenoh_config.rs` | 16,130 | 2 | 1 |
 | `route_cache.rs`, `future_interest.rs`, `linkstate_interest.rs`, `linkstate_routes.rs`, `interest_broker.rs` | | 0 | 0 |
-| `gossip_plane.rs` (an `mpsc` of dials, `:858`) | | 2 | 0 |
 | `storage_service.rs` | | 1 | 0 |
 | `accept_loop.rs` (async glue) | 9,593 | 153 | 178 |
 | `multicast_glue.rs` (async glue) | 7,141 | 98 | 102 |
@@ -544,6 +543,7 @@ The router's swap is in: `wz-capi-c` has one engine, `os-host`, its default name
 - `BoxedLinkDriver::tx_slot_send`: renamed into the send place's words, beside `tx_offer`.
 - `BoxedLinkDriver::tx_slot_abort`: renamed, as a lent slot given back unsent.
 - `BoxedLinkDriver::tx_slot_spare` and `tx_slot_claimable`: renamed, as answers of the link's slots.
+- `BoxedLinkDriver::tx_staged` and `set_idle_flush`, with `IdleFlush`: deleted with the engine's crate; the tokio links alone implement them. `tx_fence` stays, for the lanes of `link-pipeline`.
 
 No gate counts these: `tokio_exit_ratchet.py` reads the manifests, not the trait. A cooperative driver or test that asks `tx_slot_acquire` or `tx_slot_storage` again is a review finding against this list.
 
@@ -1306,9 +1306,8 @@ the reason to make the door. The cooperative engine holds its table by value, wh
 T7 took both out of `crates/wz-runtime-tokio/src/extauth_usrpwd_store.rs`, with the lock they
 changed the table under and the dictionary loader only a test called; a dictionary is read by
 `wz_open_plan::usrpwd_file::read_dictionary`. What is left there, the table one node's sessions
-share, has no reader left and goes with the crate, and with it
-`UsrPwdMethod::responder_with_source` where nothing else calls it, row 31 of
-`docs/zenoh-logic-as-sce-kinds/S5.md`, the row of `files.md`, and row 11 of 1.2 of this note.
+share, went with it once nothing called it, and with it the seam it was read through
+(`UsrPwdMethod::responder_with_source` and its `CredentialSource`): a method holds its table.
 
 Two atoms speak of it in their reasons: `access-extauth-usrpwd` names it as what is left to do, and
 `session-extauth` says no crate defines the two functions, which is not so today. If the census counts
@@ -1621,6 +1620,12 @@ open-debt register until then.
 | the bound on a router's load: sessions admitted by the CPU share it was told, and closed when its keepalives are late | `--cpu-share`, `--max-data-wait` | `debt-coop-engine-does-not-bound-its-load` |
 | the report of a loop that stands in one step | `crates/wz-runtime-tokio/src/liveness.rs` | `debt-coop-engine-reports-no-stalled-loop` |
 | a change of the access rules and the downsampling while a router runs | `config-mutate-runtime`, a write under the node's `config/` space | `debt-coop-engine-changes-no-rule-while-it-runs` |
+
+A sixth went with no run that asked for it, and the answer above does not name it: a change of the users
+a node admits by name and password while it runs. The tokio engine kept one table for all of a node's
+sessions, and a handshake read it as it stood then (`extauth_usrpwd_store.rs`, deleted); no
+configuration key and no command reached it. The cooperative engine holds its table by value from the
+open on, so a node there takes a changed table by opening again. Not built yet.
 
 ## 4. Interlocks: rows of other lanes that close by deletion
 

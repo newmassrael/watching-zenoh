@@ -156,7 +156,6 @@ use wz_session_core::byte_cells::HeapByteCells;
 use wz_session_core::byte_cells::LentByteCells;
 use wz_session_core::sn::PEER_CHANNELS;
 
-#[cfg(feature = "commit-rows")]
 use wz_heap::late_commit::CommitDoor;
 use wz_runtime_coop::kept::KeptHold;
 #[cfg(feature = "app-transport")]
@@ -5598,12 +5597,11 @@ pub trait ArenaMemory: Sync {
     }
 
     /// [`Self::reserve`] for an owner that commits a part of the block only as it uses it
-    /// (`commit-rows`): the block and the door its pages are committed by, none of them committed
-    /// yet, or no door where the memory gives its blocks whole, as every memory does that says
+    /// (`build.rs`, `wz_rows_late`): the block and the door its pages are committed by, none of them
+    /// committed yet, or no door where the memory gives its blocks whole, as every memory does that says
     /// nothing here. A memory that hands a door out says its blocks zero
     /// ([`Self::reserves_zeroed`]), as its pages are once they are committed. Given back by
     /// [`Self::release`], whatever was committed.
-    #[cfg(feature = "commit-rows")]
     fn reserve_late(&self, layout: Layout) -> Option<(NonNull<u8>, Option<CommitDoor>)> {
         self.reserve(layout).map(|block| (block, None))
     }
@@ -5670,7 +5668,7 @@ type Answer = unsafe fn(NonNull<()>, *mut (), usize, usize) -> Option<NonNull<u8
 /// Set in the alignment of a block to reserve with the pages of its rows left to its owner
 /// ([`ArenaMemory::reserve_late`]), whose door is written at the ask's place, an
 /// `Option<CommitDoor>`. No alignment of a layout holds it: a block is no larger than an `isize`.
-#[cfg(feature = "commit-rows")]
+#[cfg(wz_rows_late)]
 const RESERVED_LATE: usize = 1 << (usize::BITS - 1);
 
 // SAFETY: the value is a shared reference to the memory (`Self::of`), which is `Sync`, and the
@@ -5739,7 +5737,7 @@ impl AnyMemory {
             }
             return memory.reserves_zeroed().then_some(NonNull::dangling());
         }
-        #[cfg(feature = "commit-rows")]
+        #[cfg(wz_rows_late)]
         if align & RESERVED_LATE != 0 {
             // SAFETY: the caller's: past the mark, the size and the alignment are a layout's.
             let layout = unsafe { Layout::from_size_align_unchecked(size, align & !RESERVED_LATE) };
@@ -5793,7 +5791,7 @@ impl AnyMemory {
     }
 
     /// See [`ArenaMemory::reserve_late`].
-    #[cfg(feature = "commit-rows")]
+    #[cfg(wz_rows_late)]
     pub fn reserve_late(self, layout: Layout) -> Option<(NonNull<u8>, Option<CommitDoor>)> {
         let mut door: Option<CommitDoor> = None;
         let place = core::ptr::from_mut(&mut door).cast();
@@ -5899,7 +5897,6 @@ impl ArenaMemory for HostPages {
     }
 
     /// Addresses alone, their pages committed through the host's own call.
-    #[cfg(feature = "commit-rows")]
     fn reserve_late(&self, layout: Layout) -> Option<(NonNull<u8>, Option<CommitDoor>)> {
         if layout.align() > wz_host_sync::pages::ALIGN {
             return None;
@@ -6049,7 +6046,6 @@ mod any_memory_tests {
             true
         }
 
-        #[cfg(feature = "commit-rows")]
         fn reserve_late(&self, layout: Layout) -> Option<(NonNull<u8>, Option<super::CommitDoor>)> {
             Some((self.blocks.reserve(layout)?, Some(door)))
         }
@@ -6075,7 +6071,6 @@ mod any_memory_tests {
         }
     }
 
-    #[cfg(feature = "commit-rows")]
     unsafe fn door(_: NonNull<u8>, bytes: usize) -> bool {
         bytes == 7
     }
@@ -6134,7 +6129,7 @@ mod any_memory_tests {
             // SAFETY: the block was given for the layout, and is given back once.
             unsafe { memory.release(block, layout) };
             assert_eq!(memory.reserves_zeroed(), says);
-            #[cfg(feature = "commit-rows")]
+            #[cfg(wz_rows_late)]
             {
                 let (late, commits) = memory.reserve_late(layout).expect("it was given back");
                 assert_eq!(late, block);
@@ -6414,6 +6409,12 @@ impl SessionArena {
     /// The bytes reserved: the plan's.
     pub(crate) fn bytes(&self) -> usize {
         self.arena.bytes()
+    }
+
+    /// The address the block the arena is the tail of starts at, its count its first bytes.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    pub(crate) fn block_at(&self) -> usize {
+        self.hold.kept().addr().get()
     }
 
     /// The arena's tables, each made where the plan it was reserved by laid it out ([`Laid`]),

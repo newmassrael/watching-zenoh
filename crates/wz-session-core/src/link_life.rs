@@ -28,7 +28,7 @@
 //! | `Backoff` | its end | dial the first endpoint |
 //! | `Idle` | `Taken` | a link accepted on a port: its handshake runs, given up `accept_timeout_ms` from now |
 //! | `Handshaking` | `HeldElsewhere` | end the handshake; stand by (`Held`) |
-//! | `Held` | `NodeFree` | dial the first endpoint |
+//! | `Held` | `NodeFree` | dial the first endpoint, as after a link lost |
 //! | `Held` | `NodeUnreached` | dial the next endpoint; none left: back off or end |
 //! | any but `Closed` | `Close` | let go of the dial or the link; `Closed` |
 //!
@@ -51,7 +51,9 @@
 //! its link: where the dial role's face would dial on, back off, stand by or end the session, its
 //! link is closed and the owner takes the face out ([`Effects::removes`]).
 //! A face added beside it to one of the session's own endpoints ([`LinkRole::Added`]) goes so
-//! too, once its open's retry is over.
+//! too, once its open's retry is over; where the session dials a lost endpoint again it stays
+//! from the time its node was first reached, and does over its one endpoint what the dial role's
+//! face does over them all ([`UnicastLink::stays_beside`]).
 //!
 //! A handshake that completed is established even when its link ended after: a look at the link
 //! asks its establishment before its end ([`UnicastLink::read_link`]), so it reads `Established`
@@ -68,6 +70,7 @@
 //! [`RetryPace`]: crate::link_life::RetryPace
 //! [`PaceRule`]: crate::link_life::PaceRule
 //! [`UnicastLink::rest_when_unreached`]: crate::link_life::UnicastLink::rest_when_unreached
+//! [`UnicastLink::stays_beside`]: crate::link_life::UnicastLink::stays_beside
 
 use core::mem::MaybeUninit;
 use core::num::NonZeroU64;
@@ -82,6 +85,7 @@ use crate::link_settings::LifeTimes;
 #[cfg(feature = "link-times")]
 use crate::link_settings::{LinkSettings, RetryStated};
 use crate::session_state::{SessionParts, SessionState};
+use crate::session_zid::SessionZid;
 use crate::transport_refusal::{EndpointAt, Refusal, TransportRefusal};
 use crate::unicast_link::{
     UnicastLinkActions, UnicastLinkEvent, UnicastLinkMachine, UnicastLinkPolicy, UnicastLinkState,
@@ -788,16 +792,26 @@ pub enum LinkRole {
     /// (an endpoint attached, a node its gossip names), once.
     Attached,
     /// A face the session dials beside the dial role's to its own endpoint in `row`, dialled
-    /// again while its open's retry lasts ([`LinkTimes::open_retry`]).
+    /// again while its open's retry lasts ([`LinkTimes::open_retry`]), and after a loss where the
+    /// session dials a lost endpoint again ([`LinkTimes::redial_ms`]).
     Added {
         /// The endpoint's row of the session's endpoints.
         row: u16,
     },
 }
 
+/// Whether this build may carry a session that dials the endpoints of its added faces again: one
+/// that paces its redials past its mode's (as-mode has a client alone dial again, which adds no
+/// face) and takes a face beside its dial role's.
+const ADDED_DIALS_AGAIN: bool = cfg!(all(
+    feature = "carries-reconnect-pace",
+    feature = "session-unicast-accept"
+));
+
 impl LinkRole {
-    /// Whether the face goes with its link rather than dialling on.
-    const fn goes_with_link(self) -> bool {
+    /// Whether the face is one beside the dial role's, which the owner takes out where the dial
+    /// role's would rest.
+    const fn is_beside(self) -> bool {
         !matches!(self, Self::Dial)
     }
 
@@ -1174,6 +1188,10 @@ struct LinkData {
     /// Whether the session was told to hold the link no more ([`UnicastLink::withdraw`]).
     #[cfg(feature = "session-close-ingress")]
     withdrawn: bool,
+    /// The node an added face stands by for, and whether a link reached it
+    /// ([`UnicastLink::stand_by`]).
+    #[cfg(all(feature = "carries-reconnect-pace", feature = "session-unicast-accept"))]
+    stood_by: Option<(SessionZid, bool)>,
 }
 
 /// What the endpoints dialled in a round state of the wait before the next
@@ -1301,6 +1319,30 @@ impl LinkData {
     /// Whether the session dials its endpoints again once they all failed.
     fn redials(&self) -> bool {
         self.has_been_up && self.times.redial_us.is_some()
+    }
+
+    /// Whether the face is one added to an endpoint of a session that dials a lost endpoint
+    /// again.
+    fn stays_beside(&self) -> bool {
+        ADDED_DIALS_AGAIN
+            && matches!(self.role, LinkRole::Added { .. })
+            && self.times.redial_us.is_some()
+    }
+
+    /// Whether the face stays for the next link to its node once it reached it, rather than go
+    /// with its link.
+    fn stays(&self) -> bool {
+        !self.role.is_beside() || self.stays_beside()
+    }
+
+    /// The endpoint a face that stays dials once its link was lost, or the node it stood by for is
+    /// free.
+    fn row_again(&self) -> usize {
+        if ADDED_DIALS_AGAIN {
+            self.role.first_row()
+        } else {
+            0
+        }
     }
 
     /// The dial under way is given up whole at `deadline_us`: keep that, and give the address it
@@ -1481,6 +1523,11 @@ impl UnicastLink {
                 reached: None,
                 #[cfg(feature = "session-close-ingress")]
                 withdrawn: false,
+                #[cfg(all(
+                    feature = "carries-reconnect-pace",
+                    feature = "session-unicast-accept"
+                ))]
+                stood_by: None,
             });
             let engine = &mut *addr_of_mut!((*at).engine)
                 .cast::<MaybeUninit<UnicastLinkMachine<LinkBinding>>>();
@@ -1588,6 +1635,44 @@ impl UnicastLink {
     #[cfg(feature = "session-close-ingress")]
     pub fn last_node(&self) -> Option<&crate::locator_directory::DirectoryZid> {
         self.data.reached.as_ref()
+    }
+
+    /// Whether the link is of a face added to one of the session's endpoints
+    /// ([`LinkRole::Added`]) that stays once its node was reached, as the session dials a lost
+    /// endpoint again: it stands by while another face holds its node and dials its endpoint once
+    /// none does, as zenoh dials again each configured endpoint of a session that closed, and that
+    /// one alone (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `peers.retain(|p| endpoints.contains(p));`). Never in a build that paces no redial past its
+    /// mode's: zenoh-pico's peer dials no lost peer again
+    /// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+    /// `// Peer will be dropped thanks to the error`).
+    #[inline(always)]
+    pub fn stays_beside(&self) -> bool {
+        self.data.stays_beside()
+    }
+
+    /// The face stands by for `node`, which another face holds, a link having reached it where
+    /// `reached`: what the owner reads its stand-by from ([`Self::stood_by`]). Nothing for a face
+    /// that does not stay ([`Self::stays_beside`]), and the dial role's is its owner's to keep.
+    pub fn stand_by(&mut self, node: SessionZid, reached: bool) {
+        #[cfg(all(feature = "carries-reconnect-pace", feature = "session-unicast-accept"))]
+        if self.data.stays_beside() {
+            self.data.stood_by = Some((node, reached));
+        }
+        #[cfg(not(all(feature = "carries-reconnect-pace", feature = "session-unicast-accept")))]
+        let _ = (node, reached);
+    }
+
+    /// The node the face last stood by for, and whether a link reached it ([`Self::stand_by`]).
+    pub fn stood_by(&self) -> Option<(SessionZid, bool)> {
+        #[cfg(all(feature = "carries-reconnect-pace", feature = "session-unicast-accept"))]
+        {
+            self.data.stood_by
+        }
+        #[cfg(not(all(feature = "carries-reconnect-pace", feature = "session-unicast-accept")))]
+        {
+            None
+        }
     }
 
     /// Hold the link no more, as a lifecycle `close` takes its node out of what the session holds
@@ -2031,10 +2116,10 @@ impl UnicastLink {
                         Some(UnicastLinkEvent::HandshakeDone)
                     }
                     LinkInput::Ended => Some(self.walk_on(now_us, &FROM_HANDSHAKING)),
-                    LinkInput::HeldElsewhere => Some(if self.data.role.goes_with_link() {
-                        UnicastLinkEvent::HandshakeGone
-                    } else {
+                    LinkInput::HeldElsewhere => Some(if self.data.stays() {
                         UnicastLinkEvent::HandshakeHeld
+                    } else {
+                        UnicastLinkEvent::HandshakeGone
                     }),
                     _ if now_us >= self.data.deadline_us => {
                         Some(self.walk_on(now_us, &FROM_HANDSHAKING))
@@ -2087,7 +2172,14 @@ impl UnicastLink {
                 }
                 UnicastLinkState::Held => match input {
                     LinkInput::NodeFree => {
-                        self.dial_row(0);
+                        // The session the link was dialled for stood and ended, on whichever
+                        // link: its endpoint is dialled as a lost one is, past the open's retry.
+                        #[cfg(feature = "carries-reconnect-pace")]
+                        if self.data.times.redial_us.is_some() {
+                            self.data.has_been_up = true;
+                            self.data.bounded = false;
+                        }
+                        self.dial_row(self.data.row_again());
                         Some(UnicastLinkEvent::HeldOver)
                     }
                     // Dialled from the first endpoint at once, a node that cuts each handshake
@@ -2113,7 +2205,7 @@ impl UnicastLink {
                         Some(UnicastLinkEvent::DepartureWaits)
                     }
                     LinkInput::DepartureTold => {
-                        self.dial_row(0);
+                        self.dial_row(self.data.row_again());
                         Some(UnicastLinkEvent::DepartureTold)
                     }
                     _ => None,
@@ -2191,7 +2283,8 @@ impl UnicastLink {
     /// that endpoint dialled while there is one and the open's retry has time; past the last,
     /// before the link was ever up, a wait of the open's retry while it lasts; then a wait counted
     /// from `now_us` when the session dials again, and its end otherwise, or the life's rest where
-    /// the session goes on without it. A taken face walks nowhere: it goes; an added one goes once its retry is over.
+    /// the session goes on without it. A taken face walks nowhere: it goes; an added one goes once
+    /// its retry is over, and waits as the session's own does where it stays.
     // Out of line: `Self::walk_on` and a dial refused for its task each inlined the walk whole.
     #[inline(never)]
     fn walk(&mut self, row: usize, now_us: u64, from: &WalkEvents) -> UnicastLinkEvent {
@@ -2234,11 +2327,11 @@ impl UnicastLink {
                 self.data.until_us = now_us.saturating_add(wait_us);
                 return from.exhausted;
             }
-            if self.data.rests_unreached && !role.goes_with_link() {
+            if self.data.rests_unreached && !role.is_beside() {
                 return from.gone;
             }
         }
-        if role.goes_with_link() {
+        if role.is_beside() && !(self.data.has_been_up && self.data.stays_beside()) {
             return from.gone;
         }
         match self.data.times.redial_us {
@@ -2302,13 +2395,14 @@ impl UnicastLink {
     /// first endpoint once its departure is told, or at once in a build that holds no departure,
     /// or, where the session waits before its first dial after a loss, a wait of it, counted from
     /// the departure where one is held; the session's end where it dials none again, or none
-    /// again after its peer's Close; for a taken face, the face gone.
+    /// again after its peer's Close; for a face beside the dial role's, the face gone where it
+    /// does not stay or its session would have ended.
     fn lost(
         &mut self,
         #[cfg(all(feature = "carries-reconnect-pace", not(feature = "face-departures")))]
         now_us: u64,
     ) -> UnicastLinkEvent {
-        if self.data.is_withdrawn() || self.data.role.goes_with_link() {
+        if self.data.is_withdrawn() || !self.data.stays() {
             return UnicastLinkEvent::LinkGone;
         }
         #[cfg(feature = "link-times")]
@@ -2318,8 +2412,9 @@ impl UnicastLink {
         #[cfg(not(feature = "carries-peer-close-final"))]
         let final_close = false;
         if final_close || !(self.data.redials() && self.data.endpoints > 0) {
-            // The rest of a face that stays: its link let go of, no session ended.
-            if self.data.rests_lost {
+            // The rest of the dial role's face, its link let go of, or an added face gone: no
+            // session ended.
+            if self.data.rests_lost || (ADDED_DIALS_AGAIN && self.data.role.is_beside()) {
                 return UnicastLinkEvent::LinkGone;
             }
             return UnicastLinkEvent::LinkEnded;
@@ -2341,17 +2436,17 @@ impl UnicastLink {
         }
         // Without held departures `link.lost` enters `Dialing`, which dials the row readied here.
         #[cfg(not(feature = "face-departures"))]
-        self.dial_row(0);
+        self.dial_row(self.data.row_again());
         UnicastLinkEvent::LinkLost
     }
 
-    /// The event the dial role's established link, cut at `now_us` while another face holds its
-    /// node, comes to: a stand-by for the node (`Held`), once the link's departure is told where
+    /// The event the established link of a face that stays, cut at `now_us` while another face holds
+    /// its node, comes to: a stand-by for the node (`Held`), once the link's departure is told where
     /// departures are held, as for a handshake that reached it. The session with the node stands,
-    /// and the dial role dials for that session, so it dials the node again only once no face
+    /// and the face dials for that session, so it dials the node again only once no face
     /// holds it, as zenoh's runtime dials only the endpoints of a session that closed
     /// (`zenoh/src/net/runtime/orchestrator.rs` @ `pub(super) fn closed_session(`). Any other
-    /// face's link, and the dial role's of a session that dials nothing again, is lost as any link
+    /// face's link, and one of a session that dials nothing again, is lost as any link
     /// that ends (`Self::lost`). A build that takes no face beside the dial role's
     /// (`session-unicast-accept` off) is never told it: no other face holds a node there, and
     /// the machine has no `link.held`.
@@ -2361,7 +2456,7 @@ impl UnicastLink {
         #[cfg(all(feature = "carries-reconnect-pace", not(feature = "face-departures")))]
         now_us: u64,
     ) -> UnicastLinkEvent {
-        if self.data.role == LinkRole::Dial
+        if self.data.stays()
             && !self.data.is_withdrawn()
             && self.data.redials()
             && self.data.endpoints > 0
@@ -2407,7 +2502,7 @@ impl UnicastLink {
                 | UnicastLinkEvent::HandshakeGone
                 | UnicastLinkEvent::LinkGone
         );
-        let goes = self.data.role.goes_with_link();
+        let goes = self.data.role.is_beside();
         // A link up held elsewhere departs as a lost one does, where the machine holds the hold.
         #[cfg(all(
             feature = "face-departures",
@@ -2546,6 +2641,11 @@ impl FaceLife {
     #[cfg(feature = "session-close-ingress")]
     pub fn reached_node(&mut self, node: crate::locator_directory::DirectoryZid) {
         self.0.reached_node(node);
+    }
+
+    /// [`UnicastLink::stand_by`].
+    pub fn stand_by(&mut self, node: SessionZid, reached: bool) {
+        self.0.stand_by(node, reached);
     }
 
     /// [`UnicastLink::withdraw`].
@@ -2937,7 +3037,6 @@ mod state_look_tests {
         type Delivery = ();
         type Entities = ();
         type Queryables = ();
-        type Gets = ();
         type LocalRequests = LocalRequests;
         type Holds = ();
 
@@ -2988,7 +3087,6 @@ mod state_look_tests {
             matching: MatchingRead::default(),
             replay_pacing: None,
             plane: (),
-            gets: (),
             holds: (),
         }
     }
@@ -5480,14 +5578,15 @@ mod tests {
         );
     }
 
-    /// A face added beside the dial role's dials its one endpoint of the session's, again while
-    /// its retry lasts and from that endpoint, and goes once it is over; its lost link and a node
-    /// held elsewhere take it out as well. Turned red by an added face that walks the session's
+    /// A face added beside the dial role's of a session that dials no lost endpoint again dials its
+    /// one endpoint of the session's, again while its retry lasts and from that endpoint, and goes
+    /// once it is over; its lost link and a node held elsewhere take it out as well. Turned red by an added face that walks the session's
     /// other endpoints, dials again from the first, or ends the session.
     #[test]
     fn an_added_face_dials_its_endpoint_while_its_retry_lasts_then_goes() {
         let times = LinkTimes {
             open_retry: OpenRetry::For { ms: 150 },
+            redial_ms: None,
             ..TIMES
         };
         let mut slot = MaybeUninit::uninit();
@@ -5529,6 +5628,125 @@ mod tests {
         held.input(LinkInput::DialMade, 0);
         held.input(LinkInput::HandshakeBegun, 0);
         assert!(held.input(LinkInput::HeldElsewhere, 1).removes());
+    }
+
+    /// The added face of a session that dials a lost endpoint again stays once its node was reached:
+    /// its lost link, and one cut at a node another face holds, are dialled again at its own
+    /// endpoint, at the session's wait and past the open's retry. One whose node was never
+    /// reached goes once that retry is over, and one told to hold the link no more, or whose
+    /// peer's Close is final, goes with its link and ends no session. Turned red by an added face
+    /// that goes at a loss or at a held node (`LinkData::stays`), that dials the session's first
+    /// endpoint again (`LinkData::row_again`), or that rests or ends the session where it goes.
+    #[cfg(all(feature = "carries-reconnect-pace", feature = "session-unicast-accept"))]
+    #[test]
+    fn an_added_face_of_a_session_that_redials_dials_its_own_endpoint_again() {
+        let times = LinkTimes {
+            open_retry: OpenRetry::For { ms: 150 },
+            ..TIMES
+        };
+        let handshaking = |link: &mut UnicastLink| {
+            assert_eq!(link.input(LinkInput::Open, 0).dial(), Some(1));
+            link.input(LinkInput::DialMade, 0);
+            link.input(LinkInput::HandshakeBegun, 0);
+        };
+        let added = |slot| UnicastLink::init_in(slot, times, LinkRole::Added { row: 1 }, 3);
+
+        let mut slot = MaybeUninit::uninit();
+        let up = added(&mut slot);
+        handshaking(up);
+        assert!(up.input(LinkInput::Established, 1).bring_up());
+        let lost = up.input(LinkInput::Ended, 200 * MS);
+        assert!(lost.lose());
+        assert!(!lost.removes() && !lost.rests() && !lost.ends_session());
+        #[cfg(feature = "face-departures")]
+        let lost = up.input(LinkInput::DepartureTold, 200 * MS);
+        assert_eq!(lost.dial(), Some(1), "its own endpoint, at once");
+        let off = up.input(LinkInput::DialRefused, 201 * MS);
+        assert!(off.backs_off() && !off.removes());
+        let until_us = 5201 * MS;
+        assert_eq!(up.phase(), LinkPhase::Backoff { until_us });
+        assert_eq!(up.input(LinkInput::Tick, until_us).dial(), Some(1));
+
+        let mut slot = MaybeUninit::uninit();
+        let cut_up = added(&mut slot);
+        handshaking(cut_up);
+        cut_up.input(LinkInput::Established, 1);
+        assert!(!cut_up.input(LinkInput::HeldElsewhere, 2).removes());
+        #[cfg(feature = "face-departures")]
+        cut_up.input(LinkInput::DepartureTold, 3);
+        assert_eq!(cut_up.phase(), LinkPhase::Held);
+
+        let node = SessionZid::new(&[7]).expect("a zid");
+        let mut slot = MaybeUninit::uninit();
+        let held = added(&mut slot);
+        handshaking(held);
+        assert!(!held.input(LinkInput::HeldElsewhere, 1).removes());
+        assert_eq!(held.phase(), LinkPhase::Held);
+        assert_eq!(held.stood_by(), None);
+        held.stand_by(node, true);
+        assert_eq!(held.stood_by(), Some((node, true)));
+        assert_eq!(
+            held.input(LinkInput::NodeFree, 200 * MS).dial(),
+            Some(1),
+            "the session it stood by for ended"
+        );
+        assert!(
+            held.input(LinkInput::DialRefused, 201 * MS).backs_off(),
+            "past the open's retry, as after a loss"
+        );
+
+        let mut slot = MaybeUninit::uninit();
+        let unreached = added(&mut slot);
+        handshaking(unreached);
+        unreached.input(LinkInput::HeldElsewhere, 1);
+        assert!(unreached.input(LinkInput::NodeUnreached, 2).backs_off());
+        assert_eq!(unreached.input(LinkInput::Tick, 102 * MS).dial(), Some(1));
+        let gone = unreached.input(LinkInput::DialRefused, 150 * MS);
+        assert!(gone.removes(), "its node was never reached");
+        assert!(!gone.rests() && !gone.ends_session());
+
+        #[cfg(feature = "session-close-ingress")]
+        {
+            let mut slot = MaybeUninit::uninit();
+            let withdrawn = added(&mut slot);
+            handshaking(withdrawn);
+            withdrawn.input(LinkInput::Established, 1);
+            withdrawn.withdraw();
+            let gone = withdrawn.input(LinkInput::Ended, 2);
+            assert!(gone.lose() && gone.removes() && !gone.rests());
+        }
+        #[cfg(feature = "carries-peer-close-final")]
+        {
+            let mut final_close = times;
+            final_close.reconnect.after_peer_close = false;
+            let mut slot = MaybeUninit::uninit();
+            let closed =
+                UnicastLink::init_in(&mut slot, final_close, LinkRole::Added { row: 1 }, 3);
+            handshaking(closed);
+            closed.input(LinkInput::Established, 1);
+            closed.closed_by_peer();
+            let gone = closed.input(LinkInput::Ended, 2);
+            assert!(gone.lose() && gone.removes() && !gone.ends_session());
+        }
+    }
+
+    /// The dial role's face dials the endpoint of a node it stood by for past its open's retry once
+    /// that node is free: the session the endpoint was dialled for stood and ended, and a
+    /// session that dials a lost endpoint again waits for it as after any loss. CONTROL: one that
+    /// dials none again ends once that dial is refused. Turned red by a freed node dialled within
+    /// the open's retry alone (`LinkInput::NodeFree` of `UnicastLink::input`).
+    #[cfg(feature = "carries-reconnect-pace")]
+    #[test]
+    fn the_endpoint_of_a_freed_node_is_dialled_again_past_the_opens_retry() {
+        for redial_ms in [TIMES.redial_ms, None] {
+            let mut slot = MaybeUninit::uninit();
+            let link = made(&mut slot, LinkTimes { redial_ms, ..TIMES }, 1);
+            stand_by(link, false, 0);
+            assert_eq!(link.input(LinkInput::NodeFree, 7).dial(), Some(0));
+            let refused = link.input(LinkInput::DialRefused, 8);
+            assert_eq!(refused.backs_off(), redial_ms.is_some());
+            assert_eq!(refused.ends_session(), redial_ms.is_none());
+        }
     }
 
     /// A link withdrawn while it is up stands until it is ended and is dialled no more after: its

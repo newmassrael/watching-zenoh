@@ -103,6 +103,10 @@
 //! goes (its headers and keys, and its declarations whole), which the ceiling
 //! holds since then too: before, those bytes were held and in no figure.
 //!
+//! Since retention revision 11 it counts the keys that messages no longer held
+//! declared too, which are kept for the messages after them and which the ceiling
+//! holds to a quarter of itself.
+//!
 //! # Not in it
 //!
 //! `scout_askers`: the set that ceiling bounds is private to the scouting
@@ -331,7 +335,7 @@ mod tests {
         let doc = retention_json(&Dissection::new());
         assert_eq!(
             doc,
-            "{\"document\":{\"name\":\"retention\",\"revision\":10},\
+            "{\"document\":{\"name\":\"retention\",\"revision\":11},\
              \"held\":{\"frames\":0,\"scouting\":0,\"serial_frames\":0,\"skipped\":0,\
              \"stream_bytes\":0,\"body_bytes\":0,\"stream_flows\":0,\"datagram_flows\":0,\
              \"fullest_window\":{\"messages\":0,\"stream_bytes\":0},\"oldest_ts_ns\":null},\

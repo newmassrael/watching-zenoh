@@ -1,0 +1,17 @@
+title = "a put's decision stands once"
+design = "docs/size/steps/session2-stack.md"
+section = "9.30"
+status = "branch"
+branch = "s2k5-1227"
+change = "I748b694610b816cab44900786333bd11bb88b33e"
+families = ["publish-tx", "query"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Judged by the frame of put_on_faces in the one-thread profile, 1,296 bytes at 29735ed4ed5. The
+# images pay part of S2W-8's and S2W-9's: pdef 560 and api 736 bytes over their base.
+deletes = [
+    "the copy of a put's decision made beside its take",
+    "the notes of a leg laid out in each send of one and in each end of one with no link",
+]
+adds = ["Fresh::taken", "GetSend::note_leg"]
+after = ["S2K-4"]

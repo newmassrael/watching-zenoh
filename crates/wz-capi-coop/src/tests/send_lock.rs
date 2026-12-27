@@ -789,7 +789,6 @@ mod read_beside_a_put {
         use wz_capi_port::WireKey;
         use wz_session_core::locality::Locality;
         use wz_session_core::publish_options::PublishOptions;
-        use wz_session_core::session_init_params::WAIT_BEFORE_CLOSE_US;
         /// The peer beside the one at [`STAND_IN_AT`], which reads all along.
         const BESIDE_AT: std::net::SocketAddr = std::net::SocketAddr::new(
             std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
@@ -799,7 +798,17 @@ mod read_beside_a_put {
         const STEP_MS: u32 = 100;
         /// How long a read that waits for no send is given to return in, of the host's time.
         const STALL: Duration = Duration::from_secs(2);
-        let lease_us = super::super::client_config().lease_ms * 1_000;
+        let config = super::super::client_config();
+        let lease_us = config.lease_ms * 1_000;
+        // The wait the put has on a link held for the session's lease
+        // (`SessionLinkActions::blocking_wait_us`).
+        let wait_us = config
+            .tx_queue
+            .wait_before_close_us
+            .min(config.keep_alive.lease_left_us(
+                config.lease_ms,
+                crate::engine::resolve_policy(&config).keep_alive_pace(),
+            ));
         each_seed(|seed| {
             let sim = Sim::new(seed);
             sim.record_writes_from(SESSION_HOST);
@@ -864,7 +873,7 @@ mod read_beside_a_put {
             );
             assert_eq!(
                 sim.clock().now_us() - from,
-                WAIT_BEFORE_CLOSE_US,
+                wait_us,
                 "CONTROL: the put waited its whole bound"
             );
             SessionDrive::step_once(&*session, 0).expect("the session stands");

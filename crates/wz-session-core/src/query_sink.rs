@@ -323,8 +323,9 @@ pub enum ReplyError {
     StagingFull,
     /// The query's link did not take the reply: asked for room by a send that may not wait for it (a
     /// reply made by the thread that reads the session's links, which a wait would keep from reading
-    /// the very peer whose reads make room), or, where every send ends in its call, still with none
-    /// once the reply's wait was spent, or lost. Nothing was sent and the query's Final still leaves.
+    /// the very peer whose reads make room), still with none once the reply's wait was spent, or
+    /// lost, its session closed among them. Nothing was sent, and the query's Final still leaves
+    /// where the link stands.
     NoRoom,
     /// The query the reply names has no route to answer on: no callback of it runs on the calling
     /// thread and no program keeps it, or its row was let go of already.

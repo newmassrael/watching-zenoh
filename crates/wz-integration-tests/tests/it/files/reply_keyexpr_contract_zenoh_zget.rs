@@ -46,10 +46,11 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, read_captured, run_query_until_answered,
-    spawn_zenohd_on_ephemeral_tcp, wait_for_substring, wz_ap_demo_binary,
-    zenoh_core_example_binary, ChildGuard, QueryAttempts,
+    ask_once, assert_demo_binary_newer_than_sources, read_captured, spawn_zenohd_on_ephemeral_tcp,
+    wait_for_substring, wz_ap_demo_binary, zenoh_core_example_binary, ChildGuard,
 };
+
+use super::router_events::until_queryable;
 
 const QABL_PATTERN: &str = "demo/rq/**";
 const KEY_INSIDE: &str = "demo/rq/inside";
@@ -61,9 +62,6 @@ const ZENOH_DROP: &str = "didn't match query";
 
 const GET_TIMEOUT_MS: &str = "3000";
 const GET_WALL_CLOCK: Duration = Duration::from_secs(15);
-/// The declaration-propagation window: an attempt that missed the route is
-/// finalized at once and costs milliseconds.
-const GET_ATTEMPTS: usize = 6;
 
 fn tempfile() -> File {
     tempfile::tempfile().expect("tempfile")
@@ -143,19 +141,19 @@ fn spawn_zget(zenohd_port: u16, selector: &str) -> (ChildGuard, File) {
 
 /// The whole of one querier's output, read after it EXITED: a reply that
 /// arrives after the first one is only in the capture once the query is over,
-/// and so is zenoh's warning about a dropped one.
-fn run_get(zenohd_port: u16, selector: &str) -> String {
-    let answered = run_query_until_answered(
-        "stock z_get through zenohd",
-        QueryAttempts::UpTo(GET_ATTEMPTS),
+/// and so is zenoh's warning about a dropped one. `of` are zenohd and the queryable's process.
+fn run_get(zenohd_port: u16, selector: &str, of: &mut [&mut ChildGuard]) -> String {
+    until_queryable(&format!("tcp/127.0.0.1:{zenohd_port}"), KEY_INSIDE, of);
+    let answered = ask_once(
+        "zenohd routes queries to the queryable",
         &received(KEY_INSIDE),
         GET_WALL_CLOCK,
         || spawn_zget(zenohd_port, selector),
     );
     let (mut child, mut reader, _) = answered.unwrap_or_else(|captured| {
         panic!(
-            "`{selector}`: the in-query reply never arrived in {GET_ATTEMPTS} attempts, so the \
-             query did not reach the wz queryable and nothing below would be measured\n\
+            "`{selector}`: the in-query reply never arrived, so the query did not reach the wz \
+             queryable and nothing below would be measured\n\
              --- z_get ---\n{captured}"
         )
     });
@@ -180,10 +178,10 @@ fn run_get(zenohd_port: u16, selector: &str) -> String {
 #[test]
 #[ignore = "binary-dep e2e (zenohd + zenoh z_get + wz-ap-demo); Layer Z runs via --ignored"]
 fn a_default_zenoh_zget_never_sees_a_wz_reply_outside_its_query() {
-    let (_zenohd, port) = spawn_zenohd_on_ephemeral_tcp(tempfile);
-    let (_wz, mut wz_out) = spawn_wz_queryable(port);
+    let (mut zenohd, port) = spawn_zenohd_on_ephemeral_tcp(tempfile);
+    let (mut wz, mut wz_out) = spawn_wz_queryable(port);
 
-    let get_out = run_get(port, QABL_PATTERN);
+    let get_out = run_get(port, QABL_PATTERN, &mut [&mut zenohd, &mut wz]);
     let wz_log = read_captured(&mut wz_out);
     let ctx = format!("--- z_get ---\n{get_out}\n--- wz ---\n{wz_log}");
 
@@ -212,10 +210,14 @@ fn a_default_zenoh_zget_never_sees_a_wz_reply_outside_its_query() {
 #[test]
 #[ignore = "binary-dep e2e (zenohd + zenoh z_get + wz-ap-demo); Layer Z runs via --ignored"]
 fn an_anyke_zenoh_zget_receives_a_wz_reply_outside_its_query() {
-    let (_zenohd, port) = spawn_zenohd_on_ephemeral_tcp(tempfile);
-    let (_wz, mut wz_out) = spawn_wz_queryable(port);
+    let (mut zenohd, port) = spawn_zenohd_on_ephemeral_tcp(tempfile);
+    let (mut wz, mut wz_out) = spawn_wz_queryable(port);
 
-    let get_out = run_get(port, &format!("{QABL_PATTERN}?_anyke"));
+    let get_out = run_get(
+        port,
+        &format!("{QABL_PATTERN}?_anyke"),
+        &mut [&mut zenohd, &mut wz],
+    );
     let wz_log = read_captured(&mut wz_out);
     let ctx = format!("--- z_get ---\n{get_out}\n--- wz ---\n{wz_log}");
 

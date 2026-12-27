@@ -200,3 +200,61 @@ fn a_close_inside_a_callback_waits_for_no_path_task() {
             .expect("the task is armed still and not begun");
     });
 }
+
+/// A start refused for a thread the system did not give leaves the session's path tasks as it found
+/// them: the one the program armed is armed still, and the one the library made a thread for has
+/// none, which the program arms after. The start waits for neither a run of the program's nor a
+/// turn of its own thread. CONTROL: the start asked a second thread for its team. Turned red, as a
+/// deadlock of the one thread, by a refused start that stops the paths' tasks as a stop does, which
+/// waits for the program's; and by one that leaves its thread to the path
+/// (`Session::join_refused_paths`).
+#[cfg(all(feature = "model", wz_leaders, not(wz_owners)))]
+#[test]
+fn a_start_refused_a_thread_leaves_the_path_tasks_as_it_found_them() {
+    use wz_capi_port::ReadTaskStartRefused;
+    use wz_session_core::policy::ConcurrentReads;
+
+    super::sim::every_schedule(|sim| {
+        let _router = sim.stand_in(CatchAll::None);
+        let dialled = format!("udp/{STAND_IN_AT}");
+        let lease = PathTasks {
+            lease_apart: true,
+            ..PathTasks::default()
+        };
+        let mut statements = LinkStatements::new();
+        for (name, endpoint) in [("near", dialled.as_str()), ("far", UNDIALLED)] {
+            statements
+                .state_path(name, &[endpoint], LinkSettings::default(), lease)
+                .expect("a path of one endpoint");
+        }
+        let config = sim
+            .config()
+            .dial(vec![dialled.clone(), UNDIALLED.to_owned()]);
+        let mut policy = crate::engine::resolve_policy(&config);
+        policy
+            .select_concurrent_reads(ConcurrentReads::On)
+            .expect("a build with a team admits it on");
+        let engine = sim.open_stating_under(config, statements, policy);
+        engine.arm_path_task(0).expect("no task of the path runs");
+        let mut asked = 0;
+        let refused = engine.start_reader(|body| {
+            asked += 1;
+            if asked > 1 {
+                return Err(ReadTaskStartRefused::NoThread);
+            }
+            wz_platform::os::spawn(move || body.run()).map_err(|_| ReadTaskStartRefused::NoThread)
+        });
+        assert_eq!(refused, Err(ReadTaskStartRefused::NoThread));
+        assert_eq!(asked, 2, "CONTROL: the start asked a second thread");
+        assert!(!SessionDrive::read_task_is_running(&*engine));
+        engine
+            .arm_path_task(1)
+            .expect("the start left it no thread");
+        for door in [0, 1] {
+            engine
+                .cancel_path_task(door)
+                .expect("the task is armed and not begun");
+        }
+        SessionDrive::close(&*engine);
+    });
+}

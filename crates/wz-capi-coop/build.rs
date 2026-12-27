@@ -347,10 +347,12 @@ fn main() {
     if set("CARGO_FEATURE_MEMORY_ROWS") {
         println!("cargo:rustc-cfg=wz_rows_held");
     }
-    // Whether a session commits the rows past its tables' guaranteed counts as they are first used
-    // (`commit-rows`).
+    // Whether a session commits its block in parts: the far blocks of its keys as a key first lies
+    // there, on Windows, which charges a page to the system's commit limit as it is committed and not
+    // as it is written; and with `commit-rows`, on every host, the rows past its tables' guaranteed
+    // counts too, as they are first used.
     println!("cargo:rustc-check-cfg=cfg(wz_rows_late)");
-    if set("CARGO_FEATURE_COMMIT_ROWS") {
+    if set("CARGO_FEATURE_COMMIT_ROWS") || set("CARGO_CFG_WINDOWS") {
         println!("cargo:rustc-cfg=wz_rows_late");
     }
     // Whether the queue of a program's link may lie apart from its row: on a target whose system
@@ -680,9 +682,10 @@ fn main() {
     if set("CARGO_FEATURE_TX_HELD_WAIT") && !one_link {
         println!("cargo:rustc-cfg=wz_held_waits");
     }
-    // A try of the session's lock that waits for nothing (`Session::try_lock`): a put's take
-    // where another send may hold the session and no send lock is tried before it.
-    if pushes && !send_lock && !one_link {
+    // A try of the session's lock that waits for nothing (`Session::try_lock`): a droppable put's
+    // take where another send may hold the session and no send lock is tried before it, and in
+    // every build the one its filter is judged under (`Session::way_judged_first`).
+    if pushes {
         println!("cargo:rustc-cfg=wz_session_tries");
     }
     // The program's own writes, a put and a get: each names a key of the program's (`sent_wire`)

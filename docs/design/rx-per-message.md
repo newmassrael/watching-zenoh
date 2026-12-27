@@ -218,7 +218,7 @@ of what `DirectSink::walk_lent` spends on one repeat besides the callback itself
 | the call begun and ended on the row, once a frame | about 60 | `begin_repeat` 53, `Counter::finish` (row_callback.rs:162) |
 | the sample written from the one kept | 40 | repeated_push.rs:134 |
 | the mark of the thread inside a callback, which nothing reads without `supervision` | 33 | `InCallback::run_thin`, ffi.rs |
-| the delivery's own mark (`Deliveries::hand`): the let-go a callback defers waits on it | about 20 | deliveries.rs:465, :855 |
+| the delivery's own mark (`Deliveries::within`): the let-go a callback defers waits on it | about 20 | deliveries.rs:465, :855 |
 
 Steps, the deletable first:
 

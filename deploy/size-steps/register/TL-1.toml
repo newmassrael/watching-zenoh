@@ -1,0 +1,14 @@
+title = "a send's stage is one word and a wait is made where a link can wait"
+design = "docs/size/steps/send-pico.md"
+section = "11"
+status = "branch"
+branch = "stage-word-1227"
+change = "I148c025d17939922bbbfe94e8d6f7f431af2c262"
+families = ["transport", "publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1220"
+# A step TL-2 and S2W-2 are built on; the bytes are judged with them.
+estimate = [-300, 300]
+deletes = ["HeldRoom", "DispatchPass", "the deadline's closure in the dispatch"]
+adds = ["deadline_at", "PlaceWire::waits_for_room", "RoomAsk::AtOnce"]
+after = ["SND-2c"]

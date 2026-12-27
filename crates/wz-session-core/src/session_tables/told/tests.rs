@@ -119,6 +119,15 @@ fn sub_row(declared: &Declared<kind::Subscriber>) -> DeclaredRow {
     }
 }
 
+/// What `owed` tells `face`, the face at `at`, as an operation's telling reads it
+/// ([`SessionTables::say_owed`]).
+#[cfg(any(feature = "declare-subscriber", feature = "shared-key-ids"))]
+fn said_on(tables: &Tables, at: usize, owed: Owed, face: ToldFace) -> Option<Said<'_>> {
+    let mut said = None;
+    tables.say_owed(at, owed, face, Telling::AsMade, &mut said);
+    said
+}
+
 /// What a face is told, as these tests read it: the parts of the kinds the rows are told as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Said<'t> {
@@ -349,10 +358,7 @@ fn a_face_that_names_keys_by_the_shared_ids_is_told_none_of_them() {
         assert!(!on.held_by_all() && by_ids.hears(on));
     }
     assert!(!tables.tells(row, by_ids) && !tables.owes_row(0, by_ids, row));
-    assert_eq!(
-        tables.told_as::<Said<'_>>(row, by_ids, Telling::AsMade),
-        None
-    );
+    assert_eq!(said_on(&tables, 0, Owed::Declared(row), by_ids), None);
     assert!(
         tables.tells(row, FACE) && tables.owes_row(1, FACE, row),
         "CONTROL"
@@ -422,7 +428,7 @@ fn an_entity_of_the_sessions_own_traffic_is_told_to_no_face() {
 /// one its link did not take is, it is owed to those faces alone, and once each took it nothing is
 /// left of it. The CONTROL is that the row owed nothing while it stood. Turned red by a going that
 /// marks its faces (`ToldState::went`), by a retraction told to a face never told the row
-/// (`SessionTables::owed_as`, `key_gone`), or by one marked that marks a declaration.
+/// (`SessionTables::say_owed`, `key_gone`), or by one marked that marks a declaration.
 #[cfg(feature = "declare-subscriber")]
 #[test]
 fn a_row_that_goes_is_its_undeclarations_to_tell() {
@@ -449,7 +455,7 @@ fn a_row_that_goes_is_its_undeclarations_to_tell() {
     let gone = retract(&mut tables, &sub);
     assert!(tables.owes_no_face(), "no face is marked");
     assert!(rows.iter().all(|row| tables.owes_retraction(*row)));
-    let said = |at| tables.owed_as::<Said<'_>>(at, gone, FACE, Telling::AsMade);
+    let said = |at| said_on(&tables, at, gone, FACE);
     assert!(said(0).is_some() && said(1).is_some());
     assert_eq!(said(2), None, "never told it");
     assert_eq!(tables.key_gone(0, rows[1]), Some(key.id));
@@ -1292,7 +1298,7 @@ fn what_a_face_is_told_is_read_off_the_rows() {
 /// is read off the row by the reader the walk of what a face is owed reads it by: for each row the
 /// walk hands, `declared_as` answers what the walk handed with it; an entity of the session's own
 /// traffic, which the walk passes over, and a row that went answer nothing. A face told a row as it
-/// is made (`told_as`) is told what the walk hands of it, and nothing of a row the walk passes
+/// is made (`say_owed`) is told what the walk hands of it, and nothing of a row the walk passes
 /// over, a filter that asks the groups alone among them. The CONTROL is the walk itself. Turned red
 /// by a row told in place that the walk passes over (`SessionTables::told_links`), by `declared_as` reading a row otherwise than `next_declared` reads it, or
 /// answering an entity told to no peer.
@@ -1374,7 +1380,7 @@ fn a_declaration_is_read_alike_by_the_walk_and_off_its_row() {
         for row in rows.iter().copied().chain([sub_row(&own), quiet]) {
             let handed = walked.iter().find(|(walked, _)| *walked == row);
             assert_eq!(
-                tables.told_as::<Said<'_>>(row, FACE, Telling::AsMade),
+                said_on(&tables, 0, Owed::Declared(row), FACE),
                 handed.and_then(|(_, said)| *said),
                 "{row:?} told as it is made and by the walk"
             );
@@ -2329,6 +2335,108 @@ fn a_key_held_back_is_moved_by_the_next_that_names_it_under_either_rule() {
         Some(key),
         "the first entity's to tell"
     );
+}
+
+/// A declaration told by match names keys to the faces that were told it alone: an entity's key named
+/// by it goes whole, a filter's Interest is stated by it for the faces that hold it, a peer's match
+/// finds it until an entity's own declaration tells it to every link, and its going back holds it by
+/// match again while a face was told it, and back altogether where none was. Under `at-close` it is
+/// kept and held again as it was told. CONTROL: with the filters' answer the session's own it is told
+/// as any other. Turned red by a key told by match that names an entity's
+/// (`wire_form`), one an entity finds told (`SessionTables::tell_keyexpr`), one that counts as told to
+/// a face it was not told to (`SessionTables::names_filter_on`), or one held back altogether though a
+/// face holds it (`SessionTables::untell_keyexprs`).
+#[cfg(feature = "declare-subscriber")]
+#[test]
+fn a_key_told_by_match_names_keys_to_the_faces_that_hold_it() {
+    use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, SessionPolicy, WriteFilterScope};
+    use crate::session_tables::{KeyexprRef, Retraction};
+    let every = "the test build's domain holds every value";
+    let ruled = |scope, retire| {
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_declared_key_announce(DeclaredKeyAnnounce::AtFirstMatch)
+            .expect(every);
+        policy.select_write_filter_scope(scope).expect(every);
+        policy.select_declared_key_retire(retire).expect(every);
+        let mut tables = faces_up();
+        tables.rule(&policy);
+        tables
+    };
+    let stage = |tables: &Tables, key| tables.keyexpr(key).expect("the key's row").stage();
+    let any = |tables: &Tables| tables.held_back_for(&mut 0, |_, _| true);
+
+    let mut tables = ruled(WriteFilterScope::Link, DeclaredKeyRetire::AtUndeclare);
+    assert!(tables.tells_by_match());
+    let declared = tables.declare_keyexpr("demo/k").expect("a key");
+    let (key, row) = (declared.handle, DeclaredRow::of(declared.handle));
+    let at = KeyexprRef {
+        id: declared.id,
+        row: Some(key),
+    };
+    assert_eq!(stage(&tables, key), KeyexprStage::Local);
+    assert_eq!(
+        tables.matched_at(at),
+        None,
+        "told no face, so it names none"
+    );
+    let form = tables.key_form(declared.id, Retraction::AsAnnounced);
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "demo/k", false)
+        .expect("a filter");
+    let filter = DeclaredRow::of(filter.handle);
+    assert!(tables.names_filter_on(filter, 0), "of no declaration");
+    assert_eq!(tables.tell_matched_keyexpr(key), Some(key));
+    assert_eq!(tables.tell_matched_keyexpr(key), None, "once");
+    assert_eq!(stage(&tables, key), KeyexprStage::Matched);
+    assert_eq!(
+        (tables.matched_at(at), any(&tables)),
+        (Some(key), Some(key))
+    );
+    assert!(tables.told_by_match(key));
+    let sub = tables
+        .declare_subscriber("demo/k/a", Locality::Any, form, 0)
+        .expect("a row");
+    assert_eq!(
+        tables.key_told_by(sub_row(&sub), Telling::AsMade),
+        None,
+        "its key goes whole"
+    );
+
+    tables.untell_keyexprs(&[Some(key)]);
+    assert_eq!(stage(&tables, key), KeyexprStage::Local, "no face holds it");
+    assert_eq!(tables.tell_matched_keyexpr(key), Some(key));
+    let mut one = FaceBits::<1>::NONE;
+    assert!(one.set(1));
+    tables.tell_faces(row, one);
+    assert_eq!(tables.tell_keyexpr(key), Some(key), "an entity's to tell");
+    assert_eq!(stage(&tables, key), KeyexprStage::OnWire);
+    assert_eq!((tables.matched_at(at), any(&tables)), (None, None));
+    assert_eq!(
+        tables.key_told_by(sub_row(&sub), Telling::AsMade),
+        Some(row)
+    );
+    tables.untell_keyexprs(&[Some(key)]);
+    assert_eq!(
+        stage(&tables, key),
+        KeyexprStage::Matched,
+        "a face holds it"
+    );
+
+    let mut kept = ruled(WriteFilterScope::Link, DeclaredKeyRetire::AtClose);
+    let key = kept.declare_keyexpr("demo/k").expect("a key").handle;
+    assert_eq!(kept.tell_matched_keyexpr(key), Some(key));
+    assert_eq!(kept.let_go_of_keyexpr(key, KeyGoes::AsRuled), None);
+    assert_eq!(stage(&kept, key), KeyexprStage::Retired);
+    assert!(kept.told_by_match(key), "told as it was");
+    assert!(!kept.declare_keyexpr("demo/k").expect("a hold").new);
+    assert_eq!(stage(&kept, key), KeyexprStage::Matched);
+
+    let mut session = ruled(WriteFilterScope::Session, DeclaredKeyRetire::AtUndeclare);
+    assert!(!session.tells_by_match());
+    let key = session.declare_keyexpr("demo/k").expect("a key").handle;
+    assert_eq!(session.tell_matched_keyexpr(key), Some(key));
+    assert_eq!(stage(&session, key), KeyexprStage::OnWire, "CONTROL");
 }
 
 /// A token's word finds, in one look, its id, the links it is limited to and the faces it is told to,
