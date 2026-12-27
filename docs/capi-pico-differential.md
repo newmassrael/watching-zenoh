@@ -249,8 +249,11 @@ being wrong.
 ### 4.4 Cells that cannot be equal
 
 zenoh-pico's platform API (clocks, sleeps, random numbers, tasks, mutexes) answers what the machine
-answers. Its rows name a property instead of equality (a clock does not go back, a sleep of 0
-returns, a mutex locked twice by a non-recursive lock is a refusal on both), and say so.
+answers. What a cell of it records is a property a program leans on instead of the answer (a clock
+stands between two readings of the system's own, a sleep lasts at least what it was asked, a random
+number varies, a fill reaches the bytes it was given and none past them, a block that grew keeps what
+it held, a mutex locked twice by a non-recursive lock is a refusal on both), so two such records are
+held equal like any others. A sleep of the greatest durations ends in no run and is an exemption.
 
 ### 4.5 When zenoh-pico is the defective side
 
