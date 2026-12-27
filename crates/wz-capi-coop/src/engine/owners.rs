@@ -2291,14 +2291,16 @@ impl OwnerPool {
     /// `None`) back from the pool, with `owners` its rows' owners: the owners holding them woken,
     /// each letting go of them after the turn it is in, and the calling thread's own let go of here
     /// where it is an owner, since its loop is below on this stack. Returns once none is owned, the
-    /// rows the calling thread let go of returned to be given back. With `task-deadlines` it
-    /// returns once `by` passed too, with whether none is owned: a later reclaim of the run waits
-    /// for the rest.
+    /// rows the calling thread let go of returned to be given back; where not `waits` (a close from
+    /// inside a call of the session's) it returns once the other owners are told. With
+    /// `task-deadlines` it returns once `by` passed too, with whether none is owned: a later reclaim
+    /// of the run waits for the rest.
     pub(crate) fn reclaim(
         &'static self,
         session: usize,
         run: Option<usize>,
         owners: &Owners,
+        waits: bool,
         #[cfg(feature = "task-deadlines")] by: Option<os::Deadline>,
     ) -> Reclaimed {
         let of = |of: usize, held: usize| {
@@ -2363,6 +2365,13 @@ impl OwnerPool {
             }
             for (member, _) in holding.iter().enumerate().filter(|(_, &holds)| holds) {
                 self.tell(member);
+            }
+            if !waits {
+                #[cfg(feature = "task-deadlines")]
+                {
+                    ended = false;
+                }
+                break;
             }
             #[cfg(not(feature = "task-deadlines"))]
             {
@@ -3106,11 +3115,11 @@ mod tests {
     ) -> LentSet {
         #[cfg(not(feature = "task-deadlines"))]
         {
-            pool.reclaim(session, run, owners)
+            pool.reclaim(session, run, owners, true)
         }
         #[cfg(feature = "task-deadlines")]
         {
-            pool.reclaim(session, run, owners, None).0
+            pool.reclaim(session, run, owners, true, None).0
         }
     }
 

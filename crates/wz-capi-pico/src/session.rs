@@ -7590,7 +7590,7 @@ unsafe fn assemble_stated(
         };
     // Nothing of the open refuses from here: what follows states on the session what its tables are
     // made with.
-    // The config's closed key set, held by the engine before its open installs the session's gate.
+    // The config's closed key set, which every declaration from here on is asked of.
     #[cfg(feature = "key-set-closed")]
     if let Some(catalogue) = cfg.key_set {
         prepared.hold_key_set(catalogue);

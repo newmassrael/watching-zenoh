@@ -128,7 +128,7 @@ const GROUP_BATCH: &str = "2048";
 
 /// The access rules that deny `acl_deny` on every message plane, in both flows, for every subject,
 /// as `--acl-deny` does (`crate::sessions_access::deny_policy`).
-fn denying(acl_deny: &str) -> String {
+pub(crate) fn denying(acl_deny: &str) -> String {
     format!(
         r#"{{ enabled: true, default_permission: "allow",
               rules: [{{ id: "denied", permission: "deny", flows: ["ingress", "egress"],

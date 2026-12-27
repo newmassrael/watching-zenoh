@@ -33,7 +33,9 @@ use super::{under, DocumentRows, PolicyStatements, BYTE_ORDER_MARK};
 use crate::config::ConfigState;
 
 /// What a document states beside its dictionary, but for the numbers of its limits, which lie after
-/// it, each a `usize`, in the order of the build's table.
+/// it, each a `usize`, in the order of the build's table. `Copy`, as whatever is kept beside a
+/// dictionary must be, so it holds none: the document goes with the last config or session that
+/// holds the dictionary.
 #[derive(Clone, Copy)]
 struct KeptDocument {
     profile: Option<&'static Profile>,
@@ -125,6 +127,8 @@ fn states_a_table(tables: &DocumentTables) -> bool {
 /// it states, which is named for the next reading either way, or with the config's place. One that
 /// states a key of a config's (`states_keys`) is not kept: what a config's keys take of a document
 /// is the config's alone.
+// A frame of its own: what is kept is composed after the reading, and none of it lies beside that.
+#[inline(never)]
 pub(super) fn keep(state: &mut ConfigState, document: &[u8], states_keys: bool) {
     let kept = if states_keys {
         None
@@ -141,7 +145,7 @@ pub(super) fn keep(state: &mut ConfigState, document: &[u8], states_keys: bool) 
     #[cfg(feature = "shared-key-ids")]
     if let Some(held) = tables.as_mut().map(|tables| &mut tables.key_ids.ids) {
         if let Some(ids) = held.take() {
-            *held = Some(ids.named(kept.map(|kept| (kept, limits.numbers()))));
+            *held = Some(ids.named(kept.as_ref().map(|kept| (kept, limits.numbers()))));
             return;
         }
     }
@@ -153,7 +157,15 @@ pub(super) fn keep(state: &mut ConfigState, document: &[u8], states_keys: bool) 
 /// Whether `document` is the one kept with the place of the config `state`, which holds none and
 /// then states what it does, as if it were read. What a reader judges with the rest of the config is
 /// judged by the caller as after a reading.
+#[inline(always)]
 pub(super) fn in_place(state: &mut ConfigState, document: &[u8]) -> bool {
+    state.entries.keeps_a_document() && stated_in_place(state, document)
+}
+
+/// [`in_place`] of a place that keeps a document. A frame of its own, which the reading of a
+/// document that is not that one does not lie over.
+#[inline(never)]
+fn stated_in_place(state: &mut ConfigState, document: &[u8]) -> bool {
     let ConfigState {
         policies, entries, ..
     } = state;
@@ -166,13 +178,26 @@ pub(super) fn in_place(state: &mut ConfigState, document: &[u8]) -> bool {
 /// document, then state what it does, as [`in_place`] has them. The dictionary, for a reading to
 /// know its list by, where it is not.
 #[cfg(feature = "shared-key-ids")]
+#[inline(always)]
 pub(super) fn again(
     statements: &mut PolicyStatements,
     document: &[u8],
 ) -> Result<(), Option<KeyIds>> {
-    let Some(ids) = KeyIds::live() else {
-        return Err(None);
-    };
+    match KeyIds::live() {
+        Some(ids) => stated_with(ids, statements, document).map_err(Some),
+        None => Err(None),
+    }
+}
+
+/// [`again`] of the live dictionary `ids`, handed back where it is kept with another document. A
+/// frame of its own, as [`stated_in_place`]'s.
+#[cfg(feature = "shared-key-ids")]
+#[inline(never)]
+fn stated_with(
+    ids: KeyIds,
+    statements: &mut PolicyStatements,
+    document: &[u8],
+) -> Result<(), KeyIds> {
     let kept = ids
         .is_of(unmarked(document))
         .then(|| ids.beside())
@@ -181,7 +206,7 @@ pub(super) fn again(
         .and_then(|(kept, numbers)| state(statements, kept, numbers))
         .is_none()
     {
-        return Err(Some(ids));
+        return Err(ids);
     }
     statements.document.tables_mut().key_ids.ids = Some(ids);
     Ok(())

@@ -47,19 +47,20 @@
 //! real body, which is why this file names its examples explicitly instead of
 //! sweeping a glob: a glob would have counted six vacuous passes.
 //!
-//! **Census at R311y534: 32 of 32 upstream examples LINK, and 32 of 32 are
-//! DRIVEN.** The stub set is EMPTY — the six that were stubs were not short of
-//! wz exports, they were short of the CMake flags their `#if` demanded, and each
-//! flag was turned on once someone re-read the exclusion instead of the count:
+//! **All 32 upstream examples LINK, and all but the latency pair are DRIVEN**: a
+//! play of that pair is decided by a race of its own (legs 12 and 27). The stub set
+//! is EMPTY — the six that were stubs were not short of wz exports, they were short
+//! of the CMake flags their `#if` demanded, and each flag was turned on once someone
+//! re-read the exclusion instead of the count:
 //! `Z_FEATURE_ADVANCED_{PUBLICATION,SUBSCRIPTION}` for the advanced pair, a
 //! second `Z_FEATURE_MULTI_THREAD=0` header arm for the `_st` pair, and
 //! `Z_FEATURE_LINK_TLS` plus a pinned Mbed TLS for the `_tls` pair. The
 //! configuration gate at the end of this file is what keeps that set empty: it
 //! runs each program and reds if any of them takes its stub branch again.
 //!
-//! Not every DRIVEN program is a leg SUBJECT. `z_ping`, `z_get_lat`,
-//! `z_pub_thr`, `z_get_attachment` and the foreign `z_sub_tls` / `z_pub_tls`
-//! appear as this file's own counterparties as well, which is a different role:
+//! Not every DRIVEN program is a leg SUBJECT. `z_ping`, `z_pub_thr`,
+//! `z_get_attachment` and the foreign `z_sub_tls` / `z_pub_tls` appear as this
+//! file's own counterparties as well, which is a different role:
 //! a subject is compiled against wz's cdylib, a counterparty is upstream's own
 //! binary.
 //!
@@ -199,10 +200,9 @@ fn dropin_binary_single_threaded(example: &str, dir: &std::path::Path) -> std::p
 
 /// How long a bounded foreign / drop-in invocation gets to EXIT.
 ///
-/// The legs below drive programs that wait on their counterparty — `z_ping` and
-/// `z_get_lat` block until their round-trip count completes, `z_get_liveliness`
-/// until its snapshot terminates — so a plain `Command::status()` on any of
-/// them is an UNBOUNDED wait. Measured the hard way: one suite run sat on a
+/// The legs below drive programs that wait on their counterparty — `z_ping` blocks
+/// until its round-trip count completes, `z_get_liveliness` until its snapshot
+/// terminates — so a plain `Command::status()` on either is an UNBOUNDED wait. Measured the hard way: one suite run sat on a
 /// hung snapshot for 25 minutes with no output, because a `status()` that never
 /// returns produces neither a failure nor a diagnostic. Every such call is now
 /// spawned and bounded.
@@ -2061,197 +2061,33 @@ fn pico_zpubthr_source_on_wz_capi_batches_to_a_real_pico_zsub() {
     graceful_terminate(publisher.child_mut(), Duration::from_secs(5));
 }
 
-/// Run upstream's `z_get_lat.c` until a start of it exits, restarting a start that
-/// never gets going.
+/// LEGS 12 and 27 — upstream's latency pair, `z_get_lat.c` and `z_queryable_lat.c`, links against
+/// wz, and no play of it is judged.
 ///
-/// THE PROGRAM LOSES A START-UP RACE BY CONSTRUCTION, on zenoh-pico and on wz
-/// alike (wz reproduces pico's write filter on purpose). It declares its querier
-/// one millisecond after `z_open` and calls `z_querier_get` in a loop that spins,
-/// in user space and for ever, on the reply it counts. A querier whose write
-/// filter is still closed sends nothing and says success (pico `z_querier_get` @
-/// `src/api/api.c`; wz `z_querier_get` @ `wz-capi-pico/src/querier.rs`), and the
-/// filter opens only once the peer's queryable declaration has been processed by
-/// the session's READ side. Under load that declaration is processed after the
-/// first query, the one query the program counts is never sent, and nothing the
-/// peer does afterwards helps. A restart is the only thing that does, so a start
-/// that has not exited within `attempt_timeout` is killed and made again, and only
-/// `attempts` starts in a row stalling is a failure. A start that EXITS is final,
-/// whatever its status: a program that ran and failed is not the race.
+/// A play is decided by a race of the querier's own program and by no library: it sends its one
+/// counted get a millisecond after its open, waits for no declaration of the queryable's, and spins
+/// for ever on that get's reply. The race is read line by line, and the same verdict given, in
+/// `PROGRAM_RACES` of `scripts/lib/pico_upstream_programs.py`. What a play that went well showed is
+/// held by tests that no thread's turn decides:
 ///
-/// `spawn` makes one start and returns it with the capture it writes to. The
-/// result is the exit status, the capture and the number of the start that
-/// exited; `Err` carries the last start's capture.
-fn run_get_lat_with_restarts(
-    attempts: usize,
-    attempt_timeout: Duration,
-    mut spawn: impl FnMut() -> (std::process::Child, std::fs::File),
-) -> Result<(std::process::ExitStatus, String, usize), String> {
-    assert!(attempts >= 1, "a budget of zero starts runs nothing");
-    for attempt in 1..=attempts {
-        let (mut child, mut capture) = spawn();
-        match wait_for_exit(&mut child, attempt_timeout) {
-            Ok(status) => return Ok((status, read_captured(&mut capture), attempt)),
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait_bounded();
-                if attempt == attempts {
-                    return Err(read_captured(&mut capture));
-                }
-                eprintln!(
-                    "z_get_lat start {attempt}/{attempts} did not exit within \
-                     {attempt_timeout:?} (the start-up race above); restarting"
-                );
-            }
-        }
-    }
-    unreachable!("a budget of zero starts is refused by the callers' constants")
-}
-
-/// LEG 12 (`wz->pico`, QUERIER) — upstream's `z_get_lat.c`, running on wz,
-/// round-trips through a REAL zenoh-pico queryable.
-///
-/// ## Why this program and not a hand-written querier exercise
-///
-/// `z_get_lat.c` is the canonical querier client, and it uses the family the way
-/// a real program does rather than the way a test author would: it declares ONCE
-/// and gets many times, passes `NULL` options and `NULL` parameters (so the
-/// defaults are the thing under test), and — decisively — it BLOCKS on each
-/// reply before issuing the next. Its `load_loop` spins until the reply counter
-/// increments, so a querier that issued nothing, issued to the wrong keyexpr, or
-/// dropped the reply does not fail an assertion; it hangs, and the leg times out.
-///
-/// That makes the program's own EXIT the witness. Its keyexpr is hard-coded
-/// `"lat"`, so the foreign counterparty is a real pico `z_queryable` on that
-/// key, and the leg additionally reads that queryable's own log — a program that
-/// somehow satisfied its reply counter without the foreign process seeing a
-/// query would fail the cross-check.
-///
-/// The printed body is `ping_nb` microsecond figures, one per round trip, so the
-/// line count is the round-trip count: five requested, five printed, five
-/// answered by a process wz does not own.
-// wz-proves: api-compat-pico wz->pico partial
+/// - a querier's gets are answered across the two libraries by
+///   `pico_zquerier_source_on_wz_capi_gets_a_reply_from_real_pico_zqueryable` and
+///   `pico_zqueryable_source_on_wz_capi_answers_real_pico_zget`;
+/// - gets asked one after another are each answered, by `a_queryable_answers_past_the_last_name_of_a_row`;
+/// - an open holds what its peer declared behind its answer, by
+///   `an_open_reads_what_its_peer_declared_behind_its_answer`;
+/// - a queryable declared before its peer came is told to it with nothing asked, by
+///   `a_queryable_declared_before_its_peers_join_is_told_to_each_as_it_joins`, the last three of
+///   `wz-capi-coop`.
+// wz-proves: none -- both programs link against wz's cdylib; neither is run
 #[test]
-#[ignore = "spawns the real zenoh-pico z_queryable CLI and a cc-compiled \
-            binary; run by run-ci Layer E"]
-fn pico_zgetlat_source_on_wz_capi_round_trips_through_real_pico_zqueryable() {
-    let dir = tempfile::tempdir().expect("tempdir for the compiled drop-in");
-    let dropin = dropin_binary("z_get_lat", dir.path());
-    let z_queryable = zenoh_pico_cli_binary("z_queryable");
-
-    let reservation = PortReservation::pick();
-    let port = reservation.port();
-    let endpoint = format!("tcp/127.0.0.1:{port}");
-    // Hard-coded in the upstream program; the foreign queryable must match it.
-    let key = "lat";
-    let rounds = 5usize;
-
-    let mut qable_out = tempfile::tempfile().expect("queryable stdout capture");
-    let qable_writer = qable_out.try_clone().expect("dup queryable stdout handle");
-    let mut qable = ChildGuard::wrap(
-        "real zenoh-pico z_queryable (listening peer)",
-        Command::new("stdbuf")
-            .args(["-oL", "-eL"])
-            .arg(&z_queryable)
-            .args(["-l", &endpoint, "-m", "peer", "-k", key])
-            .stdout(Stdio::from(qable_writer))
-            .stderr(Stdio::from(
-                qable_out.try_clone().expect("dup stderr handle"),
-            ))
-            .spawn()
-            .expect("spawn the real zenoh-pico z_queryable as a listener"),
-    );
-    if let Err(why) = wait_for_tcp_accept_alive(qable.child_mut(), port, LISTEN_TIMEOUT) {
-        panic!(
-            "the real pico z_queryable never accepted on {endpoint} — {why}; \
-             capture so far:\n{}",
-            read_captured(&mut qable_out)
-        );
+#[ignore = "compiles two of zenoh-pico's C programs against wz's cdylib; run by run-ci Layer E"]
+fn pico_latency_pair_sources_link_against_wz_capi_and_no_play_of_them_is_judged() {
+    let dir = tempfile::tempdir().expect("tempdir for the compiled drop-ins");
+    for example in ["z_get_lat", "z_queryable_lat"] {
+        let dropin = dropin_binary(example, dir.path());
+        assert!(dropin.is_file(), "{example}.c left no program");
     }
-    drop(reservation);
-
-    // The program can lose its own start-up race (see
-    // `run_get_lat_with_restarts`), which on wz's side leaves it spinning on a
-    // reply to a query its closed write filter never sent. The restart budget
-    // is generous because the counterparty here, `z_queryable`, does not expire.
-    let (lat, printed, start) = run_get_lat_with_restarts(5, Duration::from_secs(8), || {
-        let lat_out = tempfile::tempfile().expect("z_get_lat stdout capture");
-        let lat_writer = lat_out.try_clone().expect("dup z_get_lat stdout handle");
-        let child = Command::new("stdbuf")
-            .args(["-oL", "-eL"])
-            .arg(&dropin)
-            .args([
-                "-e",
-                &endpoint,
-                "-m",
-                "client",
-                "-n",
-                &rounds.to_string(),
-                "-w",
-                "200",
-            ])
-            .stdout(Stdio::from(lat_writer))
-            .stderr(Stdio::from(lat_out.try_clone().expect("dup stderr handle")))
-            .spawn()
-            .expect("spawn the compiled z_get_lat drop-in");
-        (child, lat_out)
-    })
-    .unwrap_or_else(|last| {
-        panic!(
-            "z_get_lat.c on wz did not exit in any of 5 starts of 8s — a querier \
-             that never delivered a reply BLOCKS in its load_loop.\n\
-             --- the last start's stdout+stderr ---\n{last}\n\
-             --- REAL pico z_queryable stdout ---\n{}",
-            read_captured(&mut qable_out)
-        )
-    });
-    assert!(
-        lat.success(),
-        "z_get_lat.c on wz exited {lat:?} (start {start} of 5) — a non-zero exit \
-         means the querier plane did not round-trip.\n--- its stdout+stderr ---\n\
-         {printed}\n--- REAL pico z_queryable stdout ---\n{}",
-        read_captured(&mut qable_out)
-    );
-
-    // The body is one microsecond figure per completed round trip.
-    let measurements: Vec<&str> = printed
-        .lines()
-        .filter(|line| !line.trim().is_empty() && line.trim().parse::<u64>().is_ok())
-        .collect();
-    assert_eq!(
-        measurements.len(),
-        rounds,
-        "z_get_lat printed {} measurements, expected {rounds} — each line is \
-         one COMPLETED round trip through the foreign queryable.\n\
-         --- z_get_lat (on wz) stdout ---\n{printed}",
-        measurements.len()
-    );
-    assert!(
-        !printed.contains("Tx failed"),
-        "z_querier_get reported a transmit failure.\n--- stdout+stderr ---\n{printed}"
-    );
-
-    // Cross-check against the counterparty: the foreign process must have SEEN
-    // the queries. Without this, a build whose reply counter advanced for some
-    // other reason would satisfy every assertion above.
-    let foreign = wait_for_substring(
-        &mut qable_out,
-        "[Queryable handler] Received Query",
-        EXCHANGE_TIMEOUT,
-    )
-    .unwrap_or_else(|captured| {
-        panic!(
-            "z_get_lat completed its round trips but the REAL pico queryable \
-             never logged a query, so the replies did not come from it.\n\
-             --- REAL pico z_queryable stdout ---\n{captured}"
-        )
-    });
-    assert!(
-        foreign.contains(key),
-        "the foreign queryable logged queries but not on {key}.\n\
-         --- REAL pico z_queryable stdout ---\n{foreign}"
-    );
-
-    graceful_terminate(qable.child_mut(), Duration::from_secs(5));
 }
 
 /// LEG 13 (`wz->pico`, ATTACHMENT PLANE) — upstream's `z_pub_attachment.c`,
@@ -4234,143 +4070,6 @@ fn pico_zqueryableattachment_source_on_wz_capi_is_read_by_real_pico_zgetattachme
     graceful_terminate(qbl.child_mut(), Duration::from_secs(5));
 }
 
-/// LEG 27 (`wz->pico`) — upstream's `z_queryable_lat.c`, running on wz, answers
-/// the REAL zenoh-pico `z_get_lat`, and the FOREIGN process prints the
-/// round-trip times.
-///
-/// The latency pair is the only place a REPLY travels the full request/response
-/// path under back-to-back load rather than once: `z_get_lat` issues its
-/// queries through a QUERIER and waits for each reply before sending the next,
-/// so a single dropped or mis-correlated response stalls it to a timeout
-/// instead of merely skewing a number.
-// wz-proves: api-compat-pico wz->pico partial
-#[test]
-#[ignore = "spawns the real zenoh-pico z_get_lat CLI and a cc-compiled binary; \
-            run by run-ci Layer E"]
-fn pico_zqueryablelat_source_on_wz_capi_answers_real_pico_zgetlat() {
-    let dir = tempfile::tempdir().expect("tempdir for the compiled drop-in");
-    let dropin = dropin_binary("z_queryable_lat", dir.path());
-    let z_get_lat = zenoh_pico_cli_binary("z_get_lat");
-
-    let reservation = PortReservation::pick();
-    let port = reservation.port();
-    let endpoint = format!("tcp/127.0.0.1:{port}");
-
-    // Both sides default to the `lat` keyexpr, so neither is passed one.
-    let mut qbl_out = tempfile::tempfile().expect("queryable_lat drop-in capture");
-    let writer = qbl_out.try_clone().expect("dup queryable_lat handle");
-    let err = qbl_out
-        .try_clone()
-        .expect("dup queryable_lat stderr handle");
-    let mut qbl = ChildGuard::wrap(
-        "z_queryable_lat.c on wz-capi-pico",
-        Command::new("stdbuf")
-            .args(["-oL", "-eL"])
-            .arg(&dropin)
-            .args(["-l", &endpoint, "-m", "peer"])
-            .stdout(Stdio::from(writer))
-            .stderr(Stdio::from(err))
-            .spawn()
-            .expect("spawn the compiled z_queryable_lat drop-in"),
-    );
-
-    if let Err(why) = wait_for_tcp_accept_alive(qbl.child_mut(), port, LISTEN_TIMEOUT) {
-        panic!(
-            "the z_queryable_lat.c drop-in never accepted on {endpoint} — {why}; \
-             capture so far:\n{}",
-            read_captured(&mut qbl_out)
-        );
-    }
-    drop(reservation);
-
-    // `-n 5` round trips after a short warmup; each prints one line.
-    //
-    // THE FOREIGN PROGRAM CAN START BADLY, so it is given a few starts. upstream's
-    // `z_get_lat.c` declares its querier one millisecond after `z_open` and then
-    // calls `z_querier_get` in a loop that spins, in user space and for ever, on
-    // the reply it counts. zenoh-pico drops a querier's query LOCALLY, and
-    // returns success, while its write filter is closed (`z_querier_get` @
-    // `src/api/api.c`), and the filter opens only once the library has processed
-    // the peer's queryable declaration, which its READ THREAD does. The program
-    // calls `z_querier_get` about a millisecond after it declared the querier, so
-    // the peer's declaration has to be processed inside that millisecond, either
-    // sent unsolicited right after the handshake (then the filter opens the
-    // moment it is created) or in answer to the querier's own Interest. A peer on
-    // a machine that is not starved does that; one that is does not (measured on
-    // a machine limited to two CPUs running thirty of these at once, strace of
-    // five starts in a row that all stalled: the handshake ended, the program sent
-    // its Interest 1.3 ms later, and the peer's declarations, both the unsolicited
-    // one and the answer to that Interest, arrived five to six milliseconds
-    // after it, by which time the first query had been dropped), and then the one
-    // query that is counted is never sent and the program waits for it for ever.
-    // Nothing the peer does afterwards helps, and a zenoh-pico peer would be
-    // dropped the same way: the program is racy by construction.
-    //
-    // What this test pins is that wz answers a querier's latency loop, and the
-    // peer's side of that start-up is answered (the queryable's declaration
-    // stamped with the querier's interest id, see
-    // `queryable_interest_reply_tests` in wz-session-core): a start that never
-    // gets going is killed after `LAT_ATTEMPT_TIMEOUT`, and only
-    // `LAT_ATTEMPTS` of them in a row failing is a failure. A program that ran
-    // and exited non-zero, or printed fewer round trips, fails at once.
-    //
-    // THE STARTS HAVE TO FIT IN THE LISTENER'S LIFE. upstream's
-    // `z_queryable_lat.c` stops by itself `TEST_RUN_TIME_S` (20) seconds after it
-    // starts, so a start made after that finds no listener and says "Unable to
-    // open session!". A healthy run takes well under a second with the short
-    // warmup used here, so ten starts of a second and a half (fifteen in all)
-    // leave the listener alive for the last of them, and a start that stalls costs
-    // little before the next one.
-    const LAT_ATTEMPTS: usize = 10;
-    const LAT_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(1500);
-    let (lat, foreign, attempts) =
-        run_get_lat_with_restarts(LAT_ATTEMPTS, LAT_ATTEMPT_TIMEOUT, || {
-            let lat_out = tempfile::tempfile().expect("foreign z_get_lat capture");
-            let lat_writer = lat_out.try_clone().expect("dup foreign get_lat handle");
-            let child = Command::new("stdbuf")
-                .args(["-oL", "-eL"])
-                .arg(&z_get_lat)
-                .args(["-e", &endpoint, "-m", "client", "-n", "5", "-w", "100"])
-                .stdout(Stdio::from(lat_writer))
-                .stderr(Stdio::from(lat_out.try_clone().expect("dup stderr handle")))
-                .spawn()
-                .expect("spawn the real zenoh-pico z_get_lat");
-            (child, lat_out)
-        })
-        .unwrap_or_else(|last| {
-            panic!(
-                "real pico z_get_lat did not exit in any of {LAT_ATTEMPTS} starts of \
-                 {LAT_ATTEMPT_TIMEOUT:?} — a queryable that never replied stalls it, \
-                 and so does a start that loses the race above {LAT_ATTEMPTS} times \
-                 running.\n--- the last start's output ---\n{last}\n\
-                 --- z_queryable_lat.c (on wz) stdout+stderr ---\n{}",
-                read_captured(&mut qbl_out)
-            )
-        });
-    let responder = read_captured(&mut qbl_out);
-    assert!(
-        lat.success(),
-        "real zenoh-pico z_get_lat exited {lat:?} (start {attempts} of {LAT_ATTEMPTS}) — a \
-         queryable that never replied stalls it.\n--- its stdout+stderr ---\n{foreign}\n\
-         --- z_queryable_lat.c (on wz) stdout+stderr ---\n{responder}"
-    );
-    // One line per completed round trip. Fewer than the five asked for means a
-    // reply was lost or mis-correlated.
-    let round_trips = foreign
-        .lines()
-        .filter(|line| line.trim().parse::<u64>().is_ok())
-        .count();
-    assert_eq!(
-        round_trips, 5,
-        "the REAL zenoh-pico z_get_lat completed {round_trips} of 5 round trips \
-         against upstream's z_queryable_lat.c running ON wz.\n\
-         --- REAL pico z_get_lat stdout ---\n{foreign}\n\
-         --- z_queryable_lat.c (on wz) stdout+stderr ---\n{responder}"
-    );
-
-    graceful_terminate(qbl.child_mut(), Duration::from_secs(5));
-}
-
 /// LEG 28 (`pico->wz`) — upstream's `z_sub_attachment.c`, running on wz, reads
 /// the attachment, encoding and timestamp the REAL zenoh-pico
 /// `z_pub_attachment` sent.
@@ -5542,14 +5241,14 @@ fn pico_zpong_source_on_wz_capi_echoes_for_the_real_pico_zping() {
 /// foreign implementation: it parses the CMake-generated `config.h` and runs
 /// upstream's examples linked against WZ's cdylib. Every answer comes from wz.
 /// The claim survived because A4 asked what the FILE reaches, and this file
-/// spawns a real pico CLI in its other 36 legs — so a self-witnessing test sat
+/// spawns a real pico CLI in its driven legs — so a self-witnessing test sat
 /// inside a foreign-classed file and counted as foreign proof. A4-8 is the
 /// invariant that now asks per TEST.
 ///
-/// What it actually is: the POSITIVE CONTROL for those 36 legs. If the header
+/// What it actually is: the POSITIVE CONTROL for those legs. If the header
 /// arms were mis-configured every one of them would run a stub `main` and pass
 /// on a `printf`. That is worth gating and is not a parity claim.
-// wz-proves: none -- positive control for this file's 36 drop-in legs (asserts the header arms and that no program took a feature-gated stub branch); reaches no foreign implementation
+// wz-proves: none -- positive control for this file's driven drop-in legs (asserts the header arms and that no program took a feature-gated stub branch); reaches no foreign implementation
 #[test]
 #[ignore = "reads the CMake-generated pico config and runs the drop-in binaries; \
             run by run-ci Layer E"]
