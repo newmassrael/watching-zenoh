@@ -385,7 +385,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             let lent = tx.region().lend_for(usize::MAX, self.headroom(), lane);
             (lent.is_some(), lent)
         } else {
-            (tx.region().has_room_for(lane) || !self.owes_held(&tx), None)
+            (tx.region().has_room_for(lane) || !self.owes_held(tx), None)
         };
         if room {
             (free, lent)
