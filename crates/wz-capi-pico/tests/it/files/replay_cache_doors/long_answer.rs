@@ -179,10 +179,19 @@ impl Pair {
         self.streams.give_room(self.answers, Some(sends));
         let refused = self.streams.refused_for_room();
         let asked = ask(&self.asker);
-        self.world.until("the answer to fill its link", || {
-            self.phase() == ZEXT_REPLAY_SERVING_ANSWERING
-                && self.streams.refused_for_room() > refused
-        });
+        self.world.for_ms(100);
+        let refused = self.streams.refused_for_room() - refused;
+        let told = asked.lock().unwrap();
+        assert!(
+            self.phase() == ZEXT_REPLAY_SERVING_ANSWERING && refused > 0 && !told.done,
+            "CONTROL: the answer filled its link: phase {}, {refused} sends refused, {} bytes and {} \
+             errors told, over {}",
+            self.phase(),
+            told.bytes.len(),
+            told.errors,
+            told.done
+        );
+        drop(told);
         asked
     }
 
