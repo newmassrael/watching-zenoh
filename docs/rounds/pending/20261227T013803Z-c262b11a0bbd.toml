@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A wait for withheld room in the simulated world passes the world's clock
+
+A key declared again over a link with no room was tested in every form that keeps answers for its
+links. In the form of one thread whose reader never waits the session asks for room again between
+sleeps until its wait ends by the clock, and nothing in that test moved the world's clock, so the
+test never ended. The world now passes the time of those sleeps, as a host's sleep passes its own.
+'''
+changes = '''
+- The test of a key declared again lets the world's idle waits spend its clock where a session is told each change as it is made
+'''
+verification = '''
+- 36 tests of the engine's entity tables in the one-thread form whose reader never waits, one of them the test that did not end, exit 0
+'''
+carry = '''
+- None.
+'''
