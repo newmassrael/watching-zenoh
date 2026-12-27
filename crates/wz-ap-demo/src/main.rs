@@ -652,6 +652,32 @@ fn demo_main() -> ExitCode {
                 return ExitCode::from(2);
             }
         };
+        let app = match crate::coop_mesh::MeshAppAsks::from_args(rest) {
+            Ok(app) => app,
+            Err(message) => {
+                eprintln!("wz-ap-demo: {message}");
+                return ExitCode::from(2);
+            }
+        };
+        let asked = match crate::coop_mesh::asked_members(
+            rest,
+            &crate::coop_mesh::NodeAsks {
+                aggregation: &aggregation,
+                #[cfg(feature = "zenoh-config")]
+                south: &south_partition,
+                metadata: metadata.as_ref(),
+                connect_exit,
+                listen_timeout,
+                listen_exit,
+                listen_retry,
+            },
+        ) {
+            Ok(asked) => asked,
+            Err(message) => {
+                eprintln!("wz-ap-demo: {message}");
+                return ExitCode::from(2);
+            }
+        };
         return run_coop_mesh_mode(crate::coop_mesh::CoopMesh {
             listen: crate::args::split_endpoint_list(listen),
             connect: parse_pair(rest, "--connect")
@@ -660,9 +686,7 @@ fn demo_main() -> ExitCode {
             as_client: *as_client,
             zid,
             linkstate,
-            publish: parse_pair(rest, "--publish"),
-            subscribe: parse_pair(rest, "--subscribe"),
-            unsubscribe_after_data: rest.iter().any(|a| a == "--unsubscribe-after-data"),
+            app,
             tuning,
             timestamping,
             connect_phase: crate::coop_demo::ConnectPhase {
@@ -671,7 +695,7 @@ fn demo_main() -> ExitCode {
             },
             material,
             lifecycle,
-            uncarried: crate::coop_mesh::uncarried_flags(rest),
+            asked,
         });
     }
     if let Some((peer_listen, as_client)) = mesh_arm {

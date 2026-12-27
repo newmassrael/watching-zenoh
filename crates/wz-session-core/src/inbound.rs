@@ -516,6 +516,9 @@ impl InboundFrame {
     /// [`Self::kind_code`] of a `Join`.
     pub const KIND_JOIN: u8 = 7;
 
+    /// [`Self::kind_code`] of an `Oam`.
+    pub const KIND_OAM: u8 = 8;
+
     /// [`Self::kind_code`] of a `Network`.
     pub const KIND_NETWORK: u8 = 9;
 
@@ -567,7 +570,7 @@ impl InboundFrame {
             #[cfg(all(feature = "alloc", feature = "codec-join"))]
             InboundFrame::Join { .. } => Self::KIND_JOIN,
             #[cfg(feature = "alloc")]
-            InboundFrame::Oam { .. } => 8,
+            InboundFrame::Oam { .. } => Self::KIND_OAM,
             // 255 and not 9, for the reason the doc above states: an unknown
             // MID is not the ninth kind, it is the absence of a kind, and
             // leaving the low numbers contiguous is what lets a tenth arm be
@@ -581,7 +584,7 @@ impl InboundFrame {
                 if *mid == wire_const::T_MID_JOIN {
                     Self::KIND_JOIN
                 } else {
-                    8
+                    Self::KIND_OAM
                 }
             }
             // 10 and 11 are TAKEN, by the scouting namespace's

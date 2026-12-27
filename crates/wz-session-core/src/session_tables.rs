@@ -5076,8 +5076,8 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// ([`crate::pubsub::LocalSubscribers::epoch`]): what a side's answer kept for a key was read
     /// at.
     subscriber_epoch: u64,
-    /// Moves after every write filter declared or undeclared, and after every subscriber or
-    /// queryable while a write filter stands ([`Self::declared_epoch`]).
+    /// Moves after every write filter undeclared, and after every subscriber or queryable while a
+    /// write filter stands ([`Self::declared_epoch`]).
     declared_epoch: u64,
     /// Moves after every write filter declared or undeclared, and every key expression held back for
     /// a peer's match ([`Self::filter_moves`]).
@@ -5652,7 +5652,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// A row of a kind a verdict reads, as `judged` says, came, went or changed: the declared epoch
     /// moves where a write filter stands to be judged by it. Where none does there is no verdict to
-    /// take again, and the filter declared next moves the epoch itself.
+    /// take again, and the filter declared next has none either until one is asked for.
     #[inline(always)]
     fn count_declared(&mut self, judged: bool) {
         let moved = judged && !self.keeps_no_write_filter();
@@ -6893,7 +6893,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 // here, so no loan of it was handed out; its key stays where the row keeps it, and
                 // the row holds the declaration, for as long as the row stands.
                 unsafe { loan.cast::<KeyLoan>().as_ref().lend(row.key.as_str(), lent) };
-                self.declared_epoch = self.declared_epoch.wrapping_add(1);
                 self.filter_moves.moved();
                 Ok(Declared { handle, id, loan }.retag())
             }
@@ -7898,9 +7897,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// A count that moves after every change of a row a write filter's verdict is read off: its
-    /// write filters declared or undeclared, and while one stands the session's subscribers and
+    /// write filters undeclared, and while one stands the session's subscribers and
     /// queryables ([`ListenerKind::judges_writes`]). A verdict holds for as long as this reads what it read when the verdict
-    /// was taken, as one read off the peers holds for [`PeerDeclarations::written`].
+    /// was taken, as one read off the peers holds for [`PeerDeclarations::written`]. A filter
+    /// declared moves nothing: no verdict was taken by it, and its own is the first that asks for.
     pub fn declared_epoch(&self) -> u64 {
         self.declared_epoch
     }
@@ -9635,6 +9635,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The word an object outside the session names the declaration `row` by: its table's code,
     /// the whole generation its row was taken at and its place ([`ENTITY_WORD_TABLE_SHIFT`]).
     /// Never zero. `None` for a row that no longer stands.
+    // In line: a declaration of a running session reads it of the row it just wrote.
+    #[inline(always)]
     pub fn entity_word(&self, row: DeclaredRow) -> Option<u64> {
         let handle = Handle::<()>::from_bits(row.row)?;
         let place = handle.place();
@@ -10350,11 +10352,6 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     fn keeps_interests(&self) -> bool {
         !self.drops_interests
-    }
-
-    #[cfg(feature = "shared-application-half")]
-    fn has_local_matching_any_origin(&self, key: &str) -> bool {
-        crate::pubsub::any_local_match_any_origin(&self.subscribers(), key)
     }
 
     fn fire_matching<D: FnMut(Self::RowId, RowAccess<'_, Self::Sink>)>(
@@ -11115,11 +11112,6 @@ impl<F: RowCallbacks, P: Storage> crate::query::LocalQueryables for OwnQueryable
         any_local_queryable(self, query_keyexpr, require_complete)
     }
 
-    #[cfg(all(feature = "storage-profile", feature = "shared-application-half"))]
-    fn has_local_queryable_any_origin(&self, query_keyexpr: &str, require_complete: bool) -> bool {
-        crate::query::any_local_queryable_any_origin(self, query_keyexpr, require_complete)
-    }
-
     #[cfg(all(
         feature = "alloc",
         feature = "declare-queryable",
@@ -11156,11 +11148,6 @@ impl<F: RowCallbacks, P: Storage> crate::query::LocalQueryables for OwnQueriesMu
     #[cfg(feature = "storage-profile")]
     fn has_local_queryable(&self, query_keyexpr: &str, require_complete: bool) -> bool {
         any_local_queryable(self, query_keyexpr, require_complete)
-    }
-
-    #[cfg(all(feature = "storage-profile", feature = "shared-application-half"))]
-    fn has_local_queryable_any_origin(&self, query_keyexpr: &str, require_complete: bool) -> bool {
-        crate::query::any_local_queryable_any_origin(self, query_keyexpr, require_complete)
     }
 
     #[cfg(all(

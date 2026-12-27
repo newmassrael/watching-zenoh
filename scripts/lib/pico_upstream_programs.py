@@ -1917,6 +1917,7 @@ LAT_RACE_SITES = {
 LAT_RACE_TESTS = {
     "an_open_reads_what_its_peer_declared_behind_its_answer": "crates/wz-capi-coop/src/tests/open_answer.rs",
     "an_open_reads_all_its_peer_declared_behind_its_answer": "crates/wz-capi-coop/src/tests/open_answer.rs",
+    "a_queryable_declared_before_its_peers_join_is_told_to_each_as_it_joins": "crates/wz-capi-coop/src/tests/queryable.rs",
     "declare_before_peer_is_replayed_when_a_peer_connects": "crates/wz-capi-pico/tests/it/files/listener_multipeer.rs",
 }
 

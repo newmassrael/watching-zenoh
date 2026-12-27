@@ -9357,6 +9357,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         if self.is_group() {
             if !state.engine.released {
+                // As before a link's loss below.
+                state.judge_unasked(self.engine.published());
                 self.end_join(state, at);
             }
             return;
@@ -9489,6 +9491,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .losses_noted
                     .fetch_add(1, Ordering::Relaxed);
                 state.note_link_lost(at, cause);
+                // A filter nothing asked for its verdict yet is judged by what the link's peer
+                // declared before that goes: the session's writes are let on or held back by it as
+                // long as the session holds no other link (`Declarations::write_verdicts_at`).
+                state.judge_unasked(self.engine.published());
             }
             // The face's facts go with its link: what its queries left owed is sent on no link
             // the row holds from here (`DirectWords::generation`).
@@ -14320,10 +14326,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session's lock is let go of: the engine's router the link of the join it opened, before the
     /// join's first step reads what a member sends, and the group's members, where the look found
     /// it `up`, what a new link is asked (`Groups::ask_group`), under the row's send place and the
-    /// session's lock, as a send on the row takes them. Out of line where the engine's threads
-    /// read, as `Self::look_life` is: a link's look, which tells no group, holds none of its frame.
+    /// session's lock, as a send on the row takes them. Out of line: a link's look, which tells no
+    /// group, holds none of its frame under what it calls.
     #[cfg(feature = "group")]
-    #[cfg_attr(feature = "threads", inline(never))]
+    #[inline(never)]
     fn tell_group(&self, face: &DirectFace<L, C, Abi>, slot: &RowRead<L, C, Abi>, up: bool) {
         #[cfg(all(feature = "router", feature = "access-acl-multicast"))]
         if slot.rx().group().is_some_and(|pump| pump.opened()) {
@@ -17326,6 +17332,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 declare,
                 #[cfg(feature = "liveliness")]
                 token,
+                #[cfg(all(feature = "group", feature = "liveliness-get"))]
+                &self.zid,
             )
         });
         #[cfg(feature = "gossip")]
@@ -21598,6 +21606,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_in_place))]
         drop(send);
         legs.get()
+    }
+
+    /// Let go of the parts of the link the face at row `at` holds, its record left as it stands: what
+    /// a test of a send whose take found a link the face's place no longer lends runs before it.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "queryable",
+        not(all(wz_send_lock, wz_in_place))
+    ))]
+    pub(crate) fn let_go_of_the_parts_at(&self, at: usize) {
+        if let (Some(core), Some(face)) = (self.live(), self.direct.get(at)) {
+            face.site.empty_parts_under(PlaceKey::under(&core.0));
+        }
     }
 
     /// Whether a reader sits in the session's seat with the session's lock free, read by a try of
