@@ -1252,6 +1252,11 @@ HELD = frozenset({("z_mutex_unlock", 1), ("z_condvar_wait", 2), ("z_condvar_wait
 DEADLINE = frozenset({("z_condvar_wait_until", 3)})
 #: The calls a second thread of the cell ends: it locks the mutex the wait lets go of, and signals.
 WOKEN = frozenset({"z_condvar_wait", "z_condvar_wait_until"})
+#: A condvar of zeroed bytes reads its deadline on the wall clock, where one of the monotonic clock is
+#: long past: the wait ends by it at once, and beside a waker by whichever came first.
+_ENDS_PAST_ITS_DEADLINE = ("z_condvar_wait_until", 1, "loan-of-gravestone")
+#: The calls handed a context and no drop of it: the context stays the program's, so none is owed.
+_KEEPS_ITS_CONTEXT = frozenset({"z_task_init"})
 UNHELD = "the call is undefined on a mutex its thread does not hold"
 RELOCKED = "a thread that locks a mutex it holds waits for ever"
 #: The stems of the values of the system, which have no check: whether one holds anything is read off
@@ -1908,7 +1913,8 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
     out = [d for i in range(1, len(params) + 1) for d in made[i].decls]
     if used:
         out.append(f'{_P}_say({key}, "with", "{" ".join(used)}");')
-    if fn in WOKEN and made[1].base and made[2].base and (varied != 3 or cls == "typical"):
+    if (fn in WOKEN and made[1].base and made[2].base and (varied != 3 or cls == "typical")
+            and (fn, varied, cls) != _ENDS_PAST_ITS_DEADLINE):
         out.append(f"{_P}_wakes({made[1].arg}, {made[2].arg});")
     bases = [(i, made[i].base) for i in range(1, len(params) + 1) if made[i].base]
     if ret == "void":
@@ -1968,7 +1974,7 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
     # The closures are read twice: what the call itself made of each, and what is left once every
     # value of the cell and its session are gone.
     if ends or counted:
-        out += [line.replace("_counted(", "_counted_now(") for line in counted]
+        out += [line.replace("_counted(", "_counted_now(") for line in counted if fn not in _KEEPS_ITS_CONTEXT]
         out += [*ends, f"{_P}_over();", *counted]
     return out
 
@@ -3313,7 +3319,7 @@ _RUNNER_FUNCTIONS = ("z_keyexpr_is_canon", "z_reply_err_loan", "z_bytes_get_cont
                      "z_reply_err_take_from_loaned", "z_string_data", "zp_config_insert", "zp_config_get",
                      "z_put_options_default", "z_config_drop", "z_config_loan_mut", "z_config_move",
                      "z_open", "z_close", "z_declare_subscriber", "z_liveliness_declare_subscriber",
-                     "z_condvar_loan", "z_condvar_wait", "z_mutex_lock", "_z_sync_group_notifier_drop", "_z_ring_mt_push",
+                     "z_condvar_loan", "z_condvar_wait", "z_condvar_wait_until", "z_task_init", "z_mutex_lock", "_z_sync_group_notifier_drop", "_z_ring_mt_push",
                      "_z_rc_decrease_strong", "z_closure_zid", "z_closure_zid_call", "z_closure_zid_move",
                      "z_bytes_from_buf", "z_closure_reply_call", "z_query_consolidation_none", "z_link_src",
                      "z_sample_timestamp", "z_sample_kind", "z_publisher_id", "z_hello_locators",
@@ -3486,6 +3492,8 @@ def _runner_selftest() -> list[str]:
         ('"_z_sync_group_notifier_drop 1 live", "unmade", "zenoh-pico\'s own library alone makes one', "a value no call makes is unmade, and says why"),
         ("z_condvar_init(&o1);", "a condvar is made by the call that makes one"),
         (_P + "_wakes(z_condvar_loan_mut(&o1), z_mutex_loan_mut(&o2));", "a wait has a thread that ends it"),
+        (_P + '_say("z_condvar_wait_until 1 loan-of-gravestone", "with", "2:typical 3:typical");\n    z_result_t ' + _P + "_r = ",
+         "a wait whose deadline is past ends by it alone, with no thread to race"),
         ('"z_condvar_wait 2 live-empty", "unmade", "' + UNHELD, "a wait on a mutex nobody holds is not run"),
         ('"z_mutex_lock 1 live-empty", "unmade", "' + RELOCKED, "a lock that never returns is not run"),
         ("_z_ring_mt_push(&" + _P + "_elements[0], &a2, " + _P + "_frees)", "a queue is handed as the context of its calls"),
@@ -3575,6 +3583,7 @@ def _runner_selftest() -> list[str]:
         ('"z_bytes_from_buf 3 max", "a1.data"', "the bytes of a length past its buffer are read"),
         ('"z_keyexpr_canonize 2 null", "a1.text"', "a text is read by a length the call was not told"),
         ('"z_liveliness_declare_subscriber 2 gravestone", "a2.key"', "a key zenoh-pico does not find is read"),
+        (_P + '_counted_now("z_task_init 1 null", "a4", 4);', "a drop is owed of a context the call keeps none of"),
     ):
         if needle in text:
             failures.append(f"--program: {what}: {needle!r} is in the program")
