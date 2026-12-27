@@ -11062,11 +11062,11 @@
 
 # What a peer's Declare names its key over in a build that shares key ids (`shared-key-ids` beside
 # `codec-declare`): the session's rows for an id of ours alone, and the dictionary for any.
-"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:de15542c" = "wz-session-core|hook|session_tables::tests::a_declare_is_lent_our_rows|"
-"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:de15542c codec-declare" = ""
-"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:de15542c codec-push" = ""
-"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:de15542c pubsub-put" = ""
-"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:de15542c shared-key-ids" = ""
+"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:5ac0d68b" = "wz-session-core|hook|session_tables::tests::a_declare_is_lent_our_rows|"
+"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:5ac0d68b codec-declare" = ""
+"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:5ac0d68b codec-push" = ""
+"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:5ac0d68b pubsub-put" = ""
+"wz-session-core:session_tables::tests::a_declare_is_lent_our_rows:5ac0d68b shared-key-ids" = ""
 
 # The matching listeners reserved for a write filter's entity (`filter-listeners`).
 "wz-session-core:session_tables::tests::a_filters_reserved_listeners_are_taken_by_no_other:9b365678" = "wz-session-core|hook|session_tables::tests::a_filters_reserved_listeners|"
