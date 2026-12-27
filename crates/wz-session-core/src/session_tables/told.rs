@@ -1545,6 +1545,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// The id the key expression `row` was declared by, which went, where the face at `at` was told
     /// it: what goes in one frame behind the retraction of the entity that let go of it.
+    // Out of line, as `Self::say_owed` is.
+    #[inline(never)]
     pub fn key_gone(&self, at: usize, row: DeclaredRow) -> Option<ExprId> {
         self.owed_retraction(row)
             .filter(|gone| gone.table == DeclaredTable::Keyexprs && self.is_told(row, at))
@@ -1638,6 +1640,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// that row, as the walk of what a face is owed says each ([`Self::next_owed`]). `said` is left as the
     /// caller hands it, empty, where it tells the face nothing. A face is held as told no row this
     /// says nothing of, since such a row owes no retraction as it goes.
+    // Out of line: what a row is read through has left the stack before its change is sent.
+    #[inline(never)]
     pub fn say_owed<'t, X: OwedAs<'t>>(
         &'t self,
         at: usize,

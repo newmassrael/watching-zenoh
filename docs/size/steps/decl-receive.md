@@ -2066,3 +2066,19 @@ The key held beside the entity is three words, written where they lie before and
 instructions that line gained, and nothing is done for it here.
 
 The estimate is up to 140 instructions for each retraction told. The step itself is not measured.
+
+### The two frames above a client's telling
+
+A client tells a declaration while it decides, as its one link's refusal is the declaration's answer, so everything the
+declaration and the walk keep on the stack stands under the send. In the single-thread profile the walk (`tell_made`) was
+720 bytes and the declaration (`declare_row`) 688, read off an image built before this section's changes. Neither held them
+for the send itself: the walk held what the tables read a row through, and the declaration held each thing its decision
+leaves behind twice over, once for itself and once as an address the decision was handed.
+
+* What a row is read through leaves the stack before its change is sent: `say_owed` and `key_gone` are calls that return.
+* What the decision leaves the call is one place (`DeclareLeft`), handed by one address.
+* What the rows are told as was kept again for a liveliness subscriber that asks behind its history. The rows an
+  operation tells hold it already (`Made`), so the call lends that place to its decision (`planned_in`) and reads it there.
+
+The frames after the change are not measured: the images the size steps are built for tell each change as it is made and
+hold no `tell_made`.

@@ -7385,6 +7385,64 @@ fn join_latch(latch: Option<NonNull<wz_session_core::row_callback::CallLatch>>) 
 /// runs, which ends it.
 type TakenEntity<Abi> = Option<wz_session_core::session_tables::TakenRow<CoopRows<Abi>>>;
 
+/// What the decision of a declaration ([`Session::declare_row`]) leaves the call past the
+/// session's lock, in the call's own place.
+struct DeclareLeft<Abi: EngineCallbacks> {
+    /// What the tables refused or a declaration that failed whole once made took back, the
+    /// program's callback with it: let go of as the call ends.
+    refused: TakenEntity<Abi>,
+    /// Whether the declaration moved a matching listener's verdict, told once the lock is let go.
+    matched: bool,
+    /// Whether the session's own token this declares is counted with the router's, which tell of
+    /// it: never where the build has no router.
+    #[cfg(feature = "liveliness-to-self")]
+    counted: bool,
+    /// What holds the key of that token beside it, in a session told of keys.
+    #[cfg(feature = "liveliness-by-key")]
+    holders: wz_session_core::link_restriction::KeyHolders,
+    /// The keys alive that a liveliness subscriber with history is declared among, where the
+    /// session is told of keys (`Session::tell_history`).
+    #[cfg(feature = "liveliness-by-key")]
+    known: Option<pinned::KnownKeys>,
+    /// The liveliness subscriber handed tokens before the peers are asked for the rest.
+    #[cfg(feature = "liveliness")]
+    owes_history: Option<LivelinessSubscriberHandle>,
+    /// What it and its key are told as: kept with the rows an operation tells once it has decided,
+    /// in a build that does (`replay::Made`).
+    #[cfg(all(feature = "liveliness", wz_told_at_once))]
+    says: Option<MadeSays>,
+    /// Whether the entity is a subscriber standing on an aggregate, which the router does not
+    /// host: never where the build makes no aggregate.
+    #[cfg(feature = "router")]
+    untold_holder: bool,
+    /// The aggregate's row made with it, which the router does host.
+    #[cfg(all(feature = "router", feature = "open-plan"))]
+    host_aggregate: Option<((DeclaredRow, EntityId), String)>,
+}
+
+impl<Abi: EngineCallbacks> Default for DeclareLeft<Abi> {
+    fn default() -> Self {
+        Self {
+            refused: None,
+            matched: false,
+            #[cfg(feature = "liveliness-to-self")]
+            counted: false,
+            #[cfg(feature = "liveliness-by-key")]
+            holders: Default::default(),
+            #[cfg(feature = "liveliness-by-key")]
+            known: None,
+            #[cfg(feature = "liveliness")]
+            owes_history: None,
+            #[cfg(all(feature = "liveliness", wz_told_at_once))]
+            says: None,
+            #[cfg(feature = "router")]
+            untold_holder: false,
+            #[cfg(all(feature = "router", feature = "open-plan"))]
+            host_aggregate: None,
+        }
+    }
+}
+
 /// The end a get a walk ends is told, by the fate the walk found it in or stopped it with
 /// (`EndsGets::stops`). A refused get's callback was told its refusal already, which no later end
 /// replaces (`PortReply::refuse`), so it is told the end its answer gave it.
@@ -13677,7 +13735,7 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
         &mut self,
         handle: LivelinessSubscriberHandle,
         held_back: HeldBack,
-        says: &MadeSays,
+        says: Option<&MadeSays>,
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool
     where
@@ -14085,7 +14143,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         &mut self,
         handle: LivelinessSubscriberHandle,
         held_back: HeldBack,
-        says: &MadeSays,
+        says: Option<&MadeSays>,
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool
     where
@@ -19804,20 +19862,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// plan is written, as each refusal is found under the hold as the face is sent to.
     #[cfg(not(wz_plans))]
     #[inline(always)]
+    fn planned_in<U>(
+        &self,
+        key: &str,
+        #[cfg(not(wz_told_at_once))] made: &mut replay::Made,
+        decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
+    ) -> Option<(U, bool)> {
+        #[cfg(all(any(wz_one_lock, wz_send_lock), wz_behind_waiters))]
+        self.behind_waiting_sends();
+        self.planned_told(
+            key,
+            None,
+            #[cfg(not(wz_told_at_once))]
+            Some(made),
+            decide,
+        )
+    }
+
+    /// [`Self::planned_in`] of an operation that reads the rows it declared no more.
+    #[inline(always)]
     fn planned_whole<U>(
         &self,
         key: &str,
         decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
     ) -> Option<(U, bool)> {
-        #[cfg(all(any(wz_one_lock, wz_send_lock), wz_behind_waiters))]
-        self.behind_waiting_sends();
         #[cfg(not(wz_told_at_once))]
         let mut made = replay::Made::NONE;
-        self.planned_told(
+        self.planned_in(
             key,
-            None,
             #[cfg(not(wz_told_at_once))]
-            Some(&mut made),
+            &mut made,
             decide,
         )
     }
@@ -21458,39 +21532,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             cold_path();
             return Err(not_taken(Unnamed::SetNotHonoured));
         }
-        // What the tables refused or a declaration that failed whole once made took back, the
-        // program's callback with it: let go of as this call ends, past the lock, where the take
-        // wrote it.
-        let mut refused = None;
-        // Whether the declaration moved a matching listener's verdict, told once the lock is let go.
-        let mut matched = false;
-        // Whether the session's own token this declares is counted with the router's, which tell of it.
-        #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
-        let mut counted = false;
-        #[cfg(all(feature = "liveliness-to-self", not(feature = "router")))]
-        let counted = false;
-        // What holds the key of that token beside it, in a session told of keys.
-        #[cfg(feature = "liveliness-by-key")]
-        let mut holders = wz_session_core::link_restriction::KeyHolders::default();
-        // The keys alive that a liveliness subscriber with history is declared among, where the
-        // session is told of keys (`Self::tell_history`).
-        #[cfg(feature = "liveliness-by-key")]
-        let mut known = None;
-        // Whether a liveliness subscriber is handed tokens before the peers are asked for the rest,
-        // and the declarations of its key the peers are told with that ask.
+        // The decision reaches each of these by one word, as it does what it is handed: the faces
+        // are told on the frame that lends them.
+        let mut kept = DeclareLeft::<Abi>::default();
+        // The declarations of a liveliness subscriber's key the peers are told with its ask, where
+        // it asks behind its history.
         #[cfg(feature = "liveliness")]
-        let (mut owes_history, mut held_back) = (None, HeldBack::default());
-        // Whether the entity is a subscriber standing on an aggregate, which the router does not
-        // host, and the aggregate's row made with it, which it does.
-        #[cfg(all(feature = "router", feature = "open-plan"))]
-        let mut untold_holder = false;
-        #[cfg(all(feature = "router", not(feature = "open-plan")))]
-        let untold_holder = false;
-        #[cfg(all(feature = "router", feature = "open-plan"))]
-        let mut host_aggregate: Option<((DeclaredRow, EntityId), String)> = None;
-        let take = |core: &mut EngineState<L, C, Abi>,
-                    legs: &mut Legs<'_, C, L, Abi>|
-         -> Result<(DeclaredEntity, bool, EntityRow), DeclareRefusal> {
+        let mut held_back = HeldBack::default();
+        #[cfg(feature = "liveliness")]
+        let held = &mut held_back;
+        let (into, stated, asked) = (&mut kept, &stated, &mut entity);
+        let take = move |core: &mut EngineState<L, C, Abi>,
+                         legs: &mut Legs<'_, C, L, Abi>|
+              -> Result<(DeclaredEntity, bool, EntityRow), DeclareRefusal> {
             if stated.needs_link && links_lost(core) {
                 cold_path();
                 return Err(DeclareRefusal::Unlinked);
@@ -21521,14 +21575,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut made = key_step(core, |tables, mut side| {
                 let made = tables.declare(
                     key,
-                    &stated,
+                    stated,
                     set,
                     longest,
-                    &mut entity,
+                    asked,
                     make,
                     &mut side,
                     &mut evicted,
-                    &mut refused,
+                    &mut into.refused,
                 );
                 #[cfg(feature = "open-plan")]
                 {
@@ -21576,21 +21630,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(feature = "liveliness-by-key")]
             if interest && history {
-                known = core.known_keys(u64::from(declared.id));
+                into.known = core.known_keys(u64::from(declared.id));
             }
             #[cfg(feature = "liveliness")]
             if let Some(handle) = row.handle().filter(|_| interest && history) {
                 #[cfg(not(feature = "liveliness-by-key"))]
                 let knows = || core.walks_history(handle);
                 #[cfg(feature = "liveliness-by-key")]
-                let knows = || match &known {
+                let knows = || match &into.known {
                     Some(known) => known.len() > 0,
                     None => core.walks_history(handle),
                 };
                 // A build that tells each change as it is made sends the key and the ask apart either
                 // way, and looks for no token.
                 let owes = !CoopTables::<Abi>::TOLD_KEPT || knows();
-                owes_history = owes.then_some((handle, made.says));
+                into.owes_history = owes.then_some(handle);
+                #[cfg(wz_told_at_once)]
+                {
+                    into.says = Some(made.says);
+                }
+                #[cfg(not(wz_told_at_once))]
+                legs.say(&made.says);
                 // The key goes with the ask that names it, once the history is handed: an entity the
                 // history's callback declares on it tells it first. A client tells it now, as its one
                 // link's refusal of it fails the declaration whole.
@@ -21599,7 +21659,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     && !replay::fails_whole(true, core.engine.config.whatami)
                 {
                     tables_mut(&mut core.app).untell_keyexprs(&made.told);
-                    held_back = core::mem::take(&mut made.told);
+                    *held = core::mem::take(&mut made.told);
                 }
             }
             let (rows, says) = (&made.told, &made.says);
@@ -21610,7 +21670,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .filter(|_| heard)
                     .position(|key| {
                         key.is_some_and(|key| {
-                            core.announce_made(DeclaredRow::of(key), says, true, legs)
+                            core.announce_made(DeclaredRow::of(key), Some(says), true, legs)
                         })
                     })
                     .unwrap_or(rows.len())
@@ -21618,11 +21678,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // One that hands its history first asks behind it
             // (`Self::liveliness_subscriber_declared`).
             #[cfg(feature = "liveliness")]
-            let asks_later = owes_history.is_some();
+            let asks_later = into.owes_history.is_some();
             #[cfg(not(feature = "liveliness"))]
             let asks_later = false;
             let failed = if told < rows.len()
-                || (heard && !asks_later && core.announce_made(row, says, true, legs))
+                || (heard && !asks_later && core.announce_made(row, Some(says), true, legs))
             {
                 // A client's one link refused one: the declaration fails whole, as zenoh-pico's
                 // client takes back a subscription its one transport refused and answers the
@@ -21655,8 +21715,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         // A node's router hosts the aggregate's row and not the subscriber on it.
                         #[cfg(feature = "router")]
                         Ok(made_now) if side == aggregation::Side::Subscribers => {
-                            untold_holder = true;
-                            host_aggregate = made_now.map(|made_now| (made_now, aggregate));
+                            into.untold_holder = true;
+                            into.host_aggregate = made_now.map(|made_now| (made_now, aggregate));
                             None
                         }
                         Ok(_) => None,
@@ -21676,7 +21736,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     None,
                     Going::Untold(rows.get(told..).unwrap_or(&[])),
                     false,
-                    &mut refused,
+                    &mut into.refused,
                     legs,
                 );
                 return Err(why);
@@ -21689,12 +21749,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let id = u64::from(declared.id);
                 #[cfg(feature = "router")]
                 {
-                    counted = core.engine.config.liveliness_to_self.is_some()
+                    into.counted = core.engine.config.liveliness_to_self.is_some()
                         && self.counts_own_token(id, Some(key));
                 }
                 #[cfg(feature = "liveliness-by-key")]
-                if self.hears_own() && !counted {
-                    holders = core.key_holders(key, Some(registry::TokenAt::Own(id)));
+                if self.hears_own() && !into.counted {
+                    into.holders = core.key_holders(key, Some(registry::TokenAt::Own(id)));
                 }
             }
             #[cfg(all(feature = "liveliness", feature = "router"))]
@@ -21711,15 +21771,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A matching listener that counts the session's own entities of its kind may now
             // match: it is told, outside the lock.
             if self.counted_locally(row.table) {
-                matched = self.matching_moved(core);
+                into.matched = self.matching_moved(core);
             }
             Ok((declared, key_first, entity_row(&core.app, row)))
         };
+        // The rows the faces are told, and what they are told as, which a liveliness subscriber's ask
+        // behind its history reads again.
+        #[cfg(not(wz_told_at_once))]
+        let mut made = replay::Made::NONE;
         let declared = if closing {
             cold_path();
             None
         } else {
-            self.planned_whole(key, |core, legs| decided_apart(take, core, legs))
+            self.planned_in(
+                key,
+                #[cfg(not(wz_told_at_once))]
+                &mut made,
+                |core, legs| decided_apart(take, core, legs),
+            )
         };
         // The row it was made in and its id, and the word the port names it by.
         let ((entity, key_first, word), refused_at_write) = match declared {
@@ -21738,10 +21807,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the decision told it, a group among them, its retraction, and lets its callback go. The
         // key the declaration declared, or told again, went first, and goes with the row that holds
         // it where no other does.
-        let made = (entity.row, entity.id);
+        let row = entity.row;
         if refused_at_write {
             cold_path();
-            self.undeclare_row(made.0);
+            self.undeclare_row(row);
             return Err(if key_first {
                 DeclareRefusal::Key(Declined::ExceedsCapacity)
             } else {
@@ -21749,18 +21818,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             });
         }
         #[cfg(feature = "router")]
-        if let (Some((origin, kind)), false) = (hosted, untold_holder) {
-            let (row, id) = made;
-            self.host_in_router(row, id, key, origin, kind);
+        if let (Some((origin, kind)), false) = (hosted, kept.untold_holder) {
+            self.host_in_router(row, entity.id, key, origin, kind);
         }
         #[cfg(feature = "router")]
-        if let Some(filter) = made.0.handle() {
+        if let Some(filter) = row.handle() {
             self.ask_in_router(filter);
         }
         // Hosted for every subscriber on it, each of which hears what its key reaches of what the
         // router hands it (`Self::hand_routed_sample`).
         #[cfg(all(feature = "router", feature = "open-plan"))]
-        if let Some(((row, id), aggregate)) = host_aggregate {
+        if let Some(((row, id), aggregate)) = kept.host_aggregate.take() {
             self.host_in_router(
                 row,
                 id,
@@ -21770,32 +21838,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
         }
         #[cfg(all(feature = "liveliness-to-self", feature = "router"))]
-        if made.0.table == DeclaredTable::Tokens {
+        if row.table == DeclaredTable::Tokens {
             self.hand_own_token_counted();
         }
         // The session's own token is told to its own liveliness subscribers now that it stands.
         #[cfg(feature = "liveliness-to-self")]
-        if made.0.table == DeclaredTable::Tokens && self.hears_own() && !counted {
+        if row.table == DeclaredTable::Tokens && self.hears_own() && !kept.counted {
             let token = pinned::OwnToken {
-                id: u64::from(made.1),
+                id: u64::from(entity.id),
                 #[cfg(feature = "liveliness-by-key")]
-                holders,
+                holders: kept.holders,
             };
             self.hand_own_token(LivelinessSampleKind::Put, key, token);
         }
-        if matched {
-            self.tell_matching(matched);
+        if kept.matched {
+            self.tell_matching(true);
         }
         // A liveliness subscriber is handed its history now, past the lock.
         #[cfg(feature = "liveliness")]
-        if let Some((handle, says)) = &owes_history {
+        if let Some(handle) = kept.owes_history {
+            #[cfg(wz_told_at_once)]
+            let says = kept.says.as_ref();
+            #[cfg(not(wz_told_at_once))]
+            let says = made.says.as_ref();
             self.liveliness_subscriber_declared(
-                *handle,
+                handle,
                 key,
                 held_back,
                 says,
                 #[cfg(feature = "liveliness-by-key")]
-                known,
+                kept.known.take(),
             )?;
         }
         Ok((word, entity.loan))
@@ -25171,7 +25243,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         handle: LivelinessSubscriberHandle,
         key: &str,
         held_back: HeldBack,
-        says: &MadeSays,
+        says: Option<&MadeSays>,
         #[cfg(feature = "liveliness-by-key")] known: Option<pinned::KnownKeys>,
     ) -> Result<(), DeclareRefusal> {
         // The subscriber is handed the tokens the session already knows before
@@ -26859,7 +26931,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if declared.new {
                 let told = declared.told || core.tells_matched(&declared, keyexpr);
                 let says = MadeSays::of_keyexpr(&declared, keyexpr.len(), set);
-                if told && core.announce_made(row, &says, true, legs) {
+                if told && core.announce_made(row, Some(&says), true, legs) {
                     tables_mut(&mut core.app).let_go_of_keyexpr(declared.handle, KeyGoes::WithRow);
                     #[cfg(not(wz_told_at_once))]
                     core.hand_gone(row, legs);
