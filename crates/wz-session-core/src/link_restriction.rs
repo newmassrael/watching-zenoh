@@ -269,13 +269,11 @@ impl LinkRestriction {
     }
 }
 
-/// The link a message came in on, as a row of an application half that several faces share
+/// The link a message came in on, as a row of a table several faces share
 /// judges it: the slot of the face that dispatches the message, and the slot a table of peers
 /// gives the node at its far end ([`RowLinks::admits`], `FaceLink::with_peer`). Kept with
-/// `link-sets`, which an engine whose faces share one application half and which honours a set
-/// builds (the half of `shared-application-half`, the cooperative engine's tables); without it
-/// every face has a half of its own, a restricted entity is simply not registered on a face its
-/// set does not name, and this holds no byte.
+/// `link-sets`, which an engine whose faces share one table and which honours a set builds (the
+/// cooperative engine's); without it no row keeps a set, and this holds no byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FaceLink {
     /// `0` for a link with no slot, else the slot's number and one. A byte whose zero is the
@@ -434,8 +432,8 @@ impl KeyHolders {
     }
 }
 
-/// The links a row of the application half may be reached through and told to: its entity's
-/// [`LinkRestriction`], kept in the row where several faces share the half (`link-sets`), so the
+/// The links a row of the application's tables may be reached through and told to: its entity's
+/// [`LinkRestriction`], kept in the row where several faces share the table (`link-sets`), so the
 /// selection of a delivery and of an answer to a peer reads it beside the row's locality. Without
 /// that feature the row holds no byte and admits every face. The set is kept as its mask and a
 /// byte of how the row reads it, so a rule (`entity-link-rules`) costs a row no byte: a row is

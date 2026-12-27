@@ -1107,19 +1107,13 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// Whether another holder has the place now, a tell then left with it
     /// ([`Self::tell_reader_or_next`]): what a read asks once it knows it leaves something owed,
     /// so it waits for that holder ([`ReadFacts::waits_for_place`]) and not for room its link may
-    /// have. A place found free is let go of with nothing told: what is owed waits for room, and
-    /// a wait that finds some brings the read back to a free place.
+    /// have. A place found free is left so with nothing told, never held for an instant: a send that
+    /// tries it beside the read would find it held and be lost, with no holder to wait for. What is
+    /// owed then waits for room, and a wait that finds some brings the read back to a free place.
     #[must_use = "a read that owes waits for the holder only where its facts say so"]
     pub fn tell_reader_if_held(&self) -> bool {
         const { assert!(Self::TELLS) };
-        Self::check_order();
-        match self.place.leave(NEXT_TELL) {
-            Some(free) => {
-                self.let_go(free);
-                false
-            }
-            None => true,
-        }
+        self.place.leave_held(NEXT_TELL)
     }
 
     /// Tell the facts what the read's step of `link`, begun at `mark`, left owed on it
@@ -1129,8 +1123,10 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// ([`Self::tell_reader_or_next`]), and the read waits on the link's input alone meanwhile
     /// ([`ReadFacts::waits_for_place`]). A wait for the room the facts still owe would end at
     /// once on a link with room, and the read would turn again without sleeping while the holder
-    /// waits for a turn to finish its write. A kind no other thread holds, or parts whose holders
-    /// wake no reader, leave `told` as it is.
+    /// waits for a turn to finish its write. A place found free meanwhile has no holder to wait for,
+    /// and is not held for the tell ([`Self::tell_reader_if_held`]): the one that wrote told what it
+    /// left before it let go. A kind no other thread holds, or parts whose holders wake no reader,
+    /// leave `told` as it is.
     #[cfg(wz_link_owes)]
     pub fn read_wrote<L: ?Sized + SessionDatagramLink>(
         &self,
@@ -1142,8 +1138,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
             return;
         }
         core::hint::cold_path();
-        told.waits_for_place = true;
-        self.leave(NEXT_TELL);
+        told.waits_for_place = self.place.leave_held(NEXT_TELL);
     }
 
     /// Let go of the parts the place holds, as the face's link goes, where the caller holds a lock
@@ -17148,6 +17143,47 @@ mod tests {
                     });
                 });
             }
+        }
+
+        /// A read that meets a send on its link holds the face's place for no instant, in every order
+        /// of its tell and the send's let go: a send that tries the place after, as an operation
+        /// under the send lock tries it, finds it free. Turned red by a tell that takes a free place
+        /// to wake its reader (`FaceSite::read_wrote` through `FaceSite::leave`): the try finds it
+        /// held, and what it had to write is lost.
+        #[cfg(wz_link_owes)]
+        #[test]
+        fn a_read_that_tells_a_send_never_holds_the_place_itself() {
+            check(|| {
+                let reader = alloc::sync::Arc::new(ParkedReader(Parker::new()));
+                let site = FaceSite::<crate::sync::Shared, ReadParts>::empty();
+                let parts = ReadParts(
+                    ApartWire {
+                        holds: false,
+                        owes: false,
+                        finished: false,
+                        aborted: Rc::new(Cell::new(0)),
+                        ended: Ended::default(),
+                    },
+                    core::task::Waker::from(reader),
+                    Ended::default(),
+                );
+                assert!(site.hold(parts).is_none());
+                scope(|threads| {
+                    threads.spawn(|| {
+                        let link = Sending {
+                            sending: Rc::new(Cell::new(true)),
+                        };
+                        let mark = site.facts().write_mark();
+                        site.read_wrote(mark, &link, &mut ReadFacts::default());
+                    });
+                    drop(site.hold_send().expect("the place holds parts"));
+                    let tried = site.try_hold_send();
+                    assert!(
+                        matches!(tried, Lend::Lent(_)),
+                        "a send that tries the place finds the read there"
+                    );
+                });
+            });
         }
 
         /// A placing that finds the face's place held while it holds no parts, by a send that

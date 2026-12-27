@@ -1414,7 +1414,8 @@ fn a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone() {
 
 /// What a client's bundle under `send-without-link = value`, or that of a session of role
 /// `whatami`, answers each write its link failed, in turn: a put outside a window, a flush and a
-/// stop of a window that holds one, an interest asked once and one that stands.
+/// stop of a window that holds one, an interest asked once and one that stands. And the ids of the
+/// interests its replay then holds for the next link, none in a build that keeps no replay.
 #[cfg(all(
     feature = "codec-push",
     feature = "transport-batching",
@@ -1424,7 +1425,10 @@ fn a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone() {
 fn failed_writes(
     whatami: WhatAmI,
     value: crate::policy::SendWithoutLink,
-) -> [Result<(), crate::send_wire_error::SendWireError>; 5] {
+) -> (
+    [Result<(), crate::send_wire_error::SendWireError>; 5],
+    vec::Vec<u64>,
+) {
     let link = Arc::new(CountingLink::default());
     let mut params = params();
     params.whatami = whatami;
@@ -1453,15 +1457,25 @@ fn failed_writes(
     let asked = actions.send_interest_liveliness_get(1, 0, Some("a/b"));
     let stood = actions.send_interest_liveliness_subscriber(2, false, 0, Some("a/b"));
     let put = actions.send_push_literal("a/b", b"x", true);
-    [put, flushed, stopped, asked, stood]
+    let replayed = actions
+        .declaration_cache_snapshot()
+        .iter()
+        .filter_map(crate::reconnect::CachedDeclaration::interest_id)
+        .collect();
+    ([put, flushed, stopped, asked, stood], replayed)
 }
 
 /// A client under `refuse` answers each write its link failed whose caller waits for the answer,
-/// the link left open by the failure: a put, a flush, the end of a window and an interest asked
-/// once. An interest that stands is kept for the link that comes next, and answers as sent. The
-/// CONTROLS are the same writes of a client under `accept` and of a peer, which answer as sent.
-/// Turned red by a failure read off the link's gate, which stays open here, by one that is
-/// swallowed, or by one answered outside a client under `refuse`.
+/// the link left open by the failure: a put, a flush, the end of a window, an interest asked once
+/// and one that stands. Neither interest is kept for the link that comes next, so the peer of that
+/// one is asked nothing the caller was told failed: zenoh-pico answers a liveliness subscriber's
+/// failed Interest so and lets go of the subscriber (`vendor/zenoh-pico/src/net/liveliness.c` @
+/// `res = _Z_ERR_TRANSPORT_TX_FAILED;`), and keeps for its reconnect what was sent alone
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_cache_declaration(zn, n_msg);`). The
+/// CONTROLS are the same writes of a client under `accept` and of a peer, which answer as sent
+/// and keep both interests. Turned red by a failure read off the link's gate, which stays open
+/// here, by one that is swallowed, by one answered outside a client under `refuse`, or by a
+/// refused interest its replay keeps (`SessionLinkActions::record_and_send`).
 #[cfg(all(
     feature = "codec-push",
     feature = "transport-batching",
@@ -1475,15 +1489,20 @@ fn a_client_answers_each_write_its_link_failed() {
     let failed = Err(SendWireError::TransportUnavailable);
     assert_eq!(
         failed_writes(WhatAmI::Client, SendWithoutLink::Refuse),
-        [failed, failed, failed, failed, Ok(())]
+        ([failed; 5], vec![])
     );
+    let kept = if cfg!(feature = "session-reconnect") {
+        vec![1, 2]
+    } else {
+        vec![]
+    };
     for (whatami, value) in [
         (WhatAmI::Client, SendWithoutLink::Accept),
         (WhatAmI::Peer, SendWithoutLink::Refuse),
     ] {
         assert_eq!(
             failed_writes(whatami, value),
-            [Ok(()); 5],
+            ([Ok(()); 5], kept.clone()),
             "CONTROL: {whatami:?} under {value:?}"
         );
     }
@@ -21400,7 +21419,7 @@ mod retraction_naming {
 
     /// One message a test makes on a session's actions, with a key expression's beside it.
     #[cfg(wz_key_beside)]
-    type SendBeside<'a> = dyn Fn(&Actions, Option<KeyBeside<'_>>) + 'a;
+    type SendBeside<'a> = dyn Fn(&Actions, Option<&KeyBeside<'_>>) + 'a;
 
     /// The message of a key expression goes in the frame of the one made on it, the bytes of each
     /// as they are where the two are sent apart: its declaration ahead of an entity's and of an
@@ -21421,7 +21440,7 @@ mod retraction_naming {
             let session = || session(RetractionNaming::Declared).expect("in the build's domain");
             let (paired, one) = session();
             let from = taken(&one);
-            send(&paired, Some(key));
+            send(&paired, Some(&key));
             let one = one.frames.lock().expect("the frames")[from..].to_vec();
             let (apart, two) = session();
             let from = taken(&two);
@@ -21519,14 +21538,15 @@ mod retraction_naming {
                     named,
                     true,
                     widest,
-                    beside,
+                    beside.as_ref(),
                 );
                 assert_eq!(sent, Ok(()), "{kind:?}");
             });
             heads("a retraction", rest.len(), &|| {
                 let beside = KeyBeside::retracted(id);
+                let names = Some((id, rest));
                 let sent =
-                    actions.send_undeclare_entity_beside(kind, u64::MAX, Some((id, rest)), beside);
+                    actions.send_undeclare_entity_beside(kind, u64::MAX, names, beside.as_ref());
                 assert_eq!(sent, Ok(()), "{kind:?}");
             });
         }
@@ -21534,7 +21554,7 @@ mod retraction_naming {
         heads("an interest", most, &|| {
             let ask = InterestAsk::tokens(true, true);
             let beside = KeyBeside::declared(id, &key, widest);
-            let sent = actions.send_interest(u64::MAX, ask, id, Some(rest), beside);
+            let sent = actions.send_interest(u64::MAX, ask, id, Some(rest), beside.as_ref());
             assert_eq!(sent, Ok(()));
         });
     }
@@ -21579,7 +21599,7 @@ mod retraction_naming {
             }
             let kind = DeclaredKind::Token;
             // Answered as the link's loss is told its sender, which is not what is judged here.
-            let _ = actions.send_declare_entity_in(kind, 7, named, true, None, beside);
+            let _ = actions.send_declare_entity_in(kind, 7, named, true, None, beside.as_ref());
             if window {
                 let _ = actions.batch_flush();
             }
@@ -21616,7 +21636,7 @@ mod retraction_naming {
             let from = taken(&link);
             actions.hold_sends(true);
             let kind = DeclaredKind::Token;
-            let sent = actions.send_declare_entity_in(kind, 7, named, true, None, beside);
+            let sent = actions.send_declare_entity_in(kind, 7, named, true, None, beside.as_ref());
             assert_eq!(sent, Ok(()), "answered as sent");
             assert_eq!(taken(&link), from, "and on no wire");
             let now = actions.link_messages_lost_at(0).expect("one link");
@@ -21639,7 +21659,8 @@ mod retraction_naming {
         assert_eq!(actions.send_interest(7, ask, 6, Some("/x"), None), Ok(()));
         assert_eq!(taken(&link), from, "CONTROL: the interest is not carried");
         let beside = KeyBeside::declared(6, "lab/six", None);
-        assert_eq!(actions.send_interest(7, ask, 6, Some("/x"), beside), Ok(()));
+        let sent = actions.send_interest(7, ask, 6, Some("/x"), beside.as_ref());
+        assert_eq!(sent, Ok(()));
         assert_eq!(actions.send_declare_keyexpr(6, "lab/six"), Ok(()));
         let frames = link.frames.lock().expect("the frames")[from..].to_vec();
         assert_eq!(frames.len(), 2);
