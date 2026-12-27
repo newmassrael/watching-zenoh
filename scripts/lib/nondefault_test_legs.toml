@@ -4491,6 +4491,15 @@
 "wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:9848331d tx-lend-only" = ""
 "wz-capi-coop:tests::short_writes::a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame:9848331d wz-session-core/rx-lent-only" = ""
 
+# Snapshots asked of a link beside a group whose members ask one another for their tokens.
+"wz-capi-coop:tests::snapshot::a_links_snapshots_stand_through_the_answer_to_a_group_members_interest:24c6325f" = "wz-capi-coop|hook|tests::snapshot::a_links_snapshots_stand_through_the_answer_to_a_group_members_interest|"
+"wz-capi-coop:tests::snapshot::a_links_snapshots_stand_through_the_answer_to_a_group_members_interest:24c6325f group" = ""
+"wz-capi-coop:tests::snapshot::a_links_snapshots_stand_through_the_answer_to_a_group_members_interest:24c6325f listen" = ""
+"wz-capi-coop:tests::snapshot::a_links_snapshots_stand_through_the_answer_to_a_group_members_interest:24c6325f liveliness-get" = ""
+"wz-capi-coop:tests::snapshot::a_links_snapshots_stand_through_the_answer_to_a_group_members_interest:24c6325f multicast-beside-unicast" = ""
+"wz-capi-coop:tests::snapshot::a_links_snapshots_stand_through_the_answer_to_a_group_members_interest:24c6325f query" = ""
+"wz-capi-coop:tests::snapshot::a_links_snapshots_stand_through_the_answer_to_a_group_members_interest:24c6325f queryable" = ""
+
 # A snapshot of a session opened from zenoh's document (`open-plan`), which the document's wait
 # for a current interest ends where no peer has.
 "wz-capi-coop:tests::snapshot::under_a_document:::51c766f8" = "wz-capi-coop|hook|tests::snapshot::under_a_document::|"

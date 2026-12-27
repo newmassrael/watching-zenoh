@@ -720,6 +720,7 @@ fn a_snapshot_ends_with_its_link() {
 /// (`registry::own_interest`).
 #[cfg(all(
     feature = "liveliness",
+    feature = "group",
     feature = "multicast-beside-unicast",
     feature = "listen",
     feature = "query",
