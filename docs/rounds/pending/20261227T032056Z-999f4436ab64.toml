@@ -1,0 +1,28 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A get a member asks of its group is answered by its own members' answers alone, whatever the other members ask at the same time. Every session drew the ids of its gets alike, so the first get of each member of a group carried the same id, and a group hands every member the answers to every other's gets, which name nothing but that id: a member took another's replies for its own get's, and another's Finals ended its get. Where they came between the take that began the get and the write that asks the group, a build that counts a get's Finals ended the get before the group was asked, and its caller was told of no refusal and handed no reply. That is the lost query zenoh-pico's multicast peer test read on one hosted Windows play in twenty. On a group the session now names its gets by ids of its own.
+'''
+changes = '''
+- crates/wz-session-core: wire_id::RequestNames turns a request id by a word of the session's zid on a group and leaves it as drawn on a link; the turn is its own inverse
+- crates/wz-capi-coop: a get's Request on a group carries the turned id, and a Response or ResponseFinal heard on a group is read back before any look at the gets' rows; a link's Requests are written as before
+- a group's Request, and each Response and ResponseFinal that answers it, is up to four bytes longer, as an id is written in as many bytes as its value takes
+- zenoh-pico has the same confusion among its own members, each session counting from one (vendor/zenoh-pico/src/session/utils.c @ `zn->_query_id = 1;`), and is not followed in it
+- crates/wz-capi-coop tests: three members of a group ask at once and each is answered by the others alone, a get is asked though another member's ends before its write, and a session asks, answers and declares past the 65,536 names a row's handle has
+'''
+verification = '''
+- On 999f4436ab6: cargo test -p wz-session-core --lib wire_id in the default form and with tx-lend-only, ran 11 in each; none failed
+- On 999f4436ab6: cargo test -p wz-capi-coop --lib with every feature, the group, get, dropped and direct_receive tests, ran 649, 14 ignored; none failed
+- On 999f4436ab6: the group and get tests of wz-capi-coop in a build of one thread with listen, group, liveliness-get and reader-never-waits, ran 56; none failed
+- On 999f4436ab6: the group and get tests of wz-capi-coop in a build of threads with group-port-kept, multicast-send-hold and app-transport, ran 246; none failed
+- On b6619432852, whose wz-capi-coop is the same: the changed tests in the default form, ran 1; clippy --all-targets of wz-capi-coop in the default form, with every feature and in a build of one thread, warnings denied, exit 0
+- On 999f4436ab6: clippy --all-targets of wz-session-core in the default form and with every feature, warnings denied, exit 0
+- On 999f4436ab6: the static gates and the landing preflight against main c0b3a187942, exit 0
+- Not run: the size of the images and the instruction count of a get on a group
+'''
+carry = '''
+- Two members of a group can still meet on one id: zids drawn at random turn a pair of ids alike about once in 2^32, and zids that differ in their last byte alone never do below 2^24 gets.
+- The space of the ids is divided rather than the responder of an answer read: a ResponseFinal carries no responder and no asker, and a responder names who answered, not who asked.
+- The turn is on Requests alone: the ids of Interests heard on a group are left as each session draws them.
+- The runtime over tokio is left as it was: it is being retired.
+- A liveliness get asked of a group is ended by a DeclFinal that names its Interest alone, so it may be ended by another member's; it was read in the source and not tested
+'''
