@@ -3004,7 +3004,7 @@ mod tests {
     #[test]
     fn a_taken_tokens_key_is_composed_in_the_callers_room() {
         use wz_codecs::lent::{DeclToken, Declare, DeclareVariant as LentVariant};
-        let mut peers = crate::peer_tables::PeerTables::<crate::bounded::Static>::new_static();
+        let mut peers = crate::peer_tables::PeerTables::<crate::bounded::Static>::boxed_static();
         let mut aliases: HashMap<u64, String> = HashMap::new();
         aliases.insert(3, "liveliness/base".to_string());
         let mut room = KeyexprRow::new_static();
@@ -3067,7 +3067,8 @@ mod tests {
             return;
         }
         for heard in [true, false] {
-            let mut peers = crate::peer_tables::PeerTables::<crate::bounded::Static>::new_static();
+            let mut peers =
+                crate::peer_tables::PeerTables::<crate::bounded::Static>::boxed_static();
             let aliases: HashMap<u64, String> = HashMap::new();
             let mut room = KeyexprRow::new_static();
             peers

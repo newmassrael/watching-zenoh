@@ -2180,7 +2180,8 @@ pub(crate) fn group_policy_notice(
 
 /// The layer an endpoint's statement is judged against at the open: the group the config joins
 /// by `endpoint`, or else the session's links, which a node's statement is judged against too
-/// (`None`).
+/// (`None`). A member table that does not grow holds its rows and no more, so they are the cap of a
+/// group that states none or a larger one.
 #[cfg(feature = "link-settings")]
 fn outer_layer_of(
     config: &CoopConfig,
@@ -2188,12 +2189,17 @@ fn outer_layer_of(
     endpoint: Option<&str>,
 ) -> wz_session_core::link_settings::OuterLayer {
     use wz_session_core::link_settings::OuterLayer;
+    use wz_session_core::table_growth::TableGrowth;
+    let rows = (!<crate::PeerGrowth as TableGrowth>::GROWS).then_some(caps::MAX_GROUP_MEMBERS);
     match endpoint.and_then(|endpoint| groups.iter().find(|group| group.endpoint == endpoint)) {
         Some(group) => OuterLayer {
             sn_resolution: group.profile.seq_num_res,
             batch_size: group.profile.batch_size,
             group: true,
-            max_members: group.profile.max_sessions,
+            max_members: match (group.profile.max_sessions, rows) {
+                (Some(stated), Some(rows)) => Some(stated.min(rows)),
+                (stated, rows) => stated.or(rows),
+            },
         },
         None => OuterLayer {
             sn_resolution: config.sn_resolution,
@@ -22046,13 +22052,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether an undeclaration made on this thread now waits for the calls of its row that run
     /// (C3): only where calls run on other threads, and only on a thread no call of the session
     /// runs on, as a call that runs there is below the undeclaration on its own stack and would be
-    /// waited on for good (C3a). Read before the session's lock is taken. With one thread every
-    /// call in flight is this thread's own, so none is waited for.
+    /// waited on for good (C3a), nor a body the ABI runs as a callback of the program's
+    /// ([`EngineDeliveries::delivers_here`]). Read before the session's lock is taken. With one
+    /// thread every call in flight is this thread's own, so none is waited for.
     #[inline(always)]
     fn joins(&self) -> bool {
         #[cfg(feature = "threads")]
         {
-            !self.deliveries.delivers_here()
+            !self.delivers_here()
         }
         #[cfg(not(feature = "threads"))]
         {
@@ -25021,12 +25028,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-// Whether this thread is inside a callback of the session: the one mark its deliveries keep.
+// Whether this thread is inside a callback of the session, by the one mark its deliveries keep, or
+// inside a body the ABI runs as one: what every wait on the session's calls asks. What the session
+// reads or defers by its own deliveries asks them alone, as such a body is no delivery of its.
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     EngineDeliveries for Session<L, C, Abi>
 {
+    #[inline(always)]
     fn delivers_here(&self) -> bool {
-        self.deliveries.delivers_here()
+        self.deliveries.delivers_here() || Abi::runs_callback_here()
     }
 }
 

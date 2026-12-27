@@ -495,7 +495,8 @@ fn a_closed_transport_ends_the_transfer_at_either_end() {
 }
 
 /// A binding is refused what it cannot carry, nothing declared: a null endpoint or session, a
-/// count of keys that is not the protocol's channels, a key with a wildcard, a reserved byte,
+/// count of keys that is not the protocol's channels, a key with a wildcard, options short of
+/// their struct, a reserved byte,
 /// a protocol that puts to one node on a session whose `targeted-publication` is off, and an
 /// endpoint bound already. An unbound endpoint is not driven, and a bound one is not handed
 /// samples, puts or the time, while what is left to the program still answers. The drop undoes
@@ -534,6 +535,13 @@ fn a_binding_is_refused_what_it_cannot_carry() {
             said,
             "the key of channel 1 holds a wildcard, which no put names"
         );
+        let short = zext_transfer_binding_options_t {
+            struct_size: core::mem::size_of::<usize>(),
+            ..defaults
+        };
+        let (code, said) = bind(&this, zs, &keys, &short);
+        assert_eq!(code, Z_EINVAL);
+        assert_eq!(said, "struct_size is short of the options");
         let reserved = zext_transfer_binding_options_t {
             reserved_tail: [1; 8 - core::mem::size_of::<usize>()],
             reserved_size: [1; 8 - core::mem::size_of::<usize>()],
