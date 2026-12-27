@@ -983,19 +983,20 @@ impl<'a> LocalReplyView<'a> {
         #[cfg(feature = "transport-shm")]
         let shared = match &parts.kind {
             crate::reply_stage::PartsKind::Reply {
-                body: crate::reply_stage::PartsBody::Shared(handle),
+                answer:
+                    crate::reply_stage::AnswerParts {
+                        body: crate::reply_stage::PartsBody::Shared(handle),
+                        ..
+                    },
                 ..
             } => handle.receiver_view(),
             _ => None,
         };
         #[cfg(feature = "pubsub-timestamp")]
-        let timestamp = match &parts.kind {
-            crate::reply_stage::PartsKind::Reply { timestamp, .. } => {
-                timestamp.and_then(|stamp| crate::sample::TimestampHint::new(stamp.time, stamp.zid))
-            }
-            #[cfg(feature = "query-reply-err")]
-            crate::reply_stage::PartsKind::Err { .. } => None,
-        };
+        let timestamp = parts
+            .kind
+            .timestamp()
+            .and_then(|stamp| crate::sample::TimestampHint::new(stamp.time, stamp.zid));
         Self {
             parts,
             #[cfg(feature = "transport-shm")]
@@ -1013,9 +1014,14 @@ impl LocalReplyView<'_> {
     /// The reply as the record a get's sink is handed, every field borrowed from the parts.
     pub fn record(&self) -> ReplyRef<'_> {
         use crate::byte_run::ReplyRun;
-        use crate::reply_stage::{PartsBody, PartsKind};
+        #[cfg(feature = "query-reply-err")]
+        use crate::reply_stage::ErrParts;
+        use crate::reply_stage::{AnswerParts, PartsBody, PartsKind};
         let (kind, payload): (ReplyKind, ReplyRun<'_>) = match &self.parts.kind {
-            PartsKind::Reply { body, .. } => match body {
+            PartsKind::Reply {
+                answer: AnswerParts { body, .. },
+                ..
+            } => match body {
                 // A payload its responder walks is handed on as walked: a get of this session
                 // reads a cached sample out of the cache's chunks, as a peer is sent it.
                 PartsBody::Put(payload) => (ReplyKind::Put, *payload),
@@ -1030,28 +1036,38 @@ impl LocalReplyView<'_> {
                 ),
             },
             #[cfg(feature = "query-reply-err")]
-            PartsKind::Err { payload, .. } => (ReplyKind::Err, ReplyRun::of(payload)),
+            PartsKind::Err {
+                error: ErrParts { payload, .. },
+            } => (ReplyKind::Err, ReplyRun::of(payload)),
         };
         let encoding = match &self.parts.kind {
             // The responder names the id and the schema apart; a reply read off the wire says
             // them as the codec does, the id shifted over the bit that tells whether a schema
             // follows.
             #[cfg(feature = "query-reply-err")]
-            PartsKind::Err { encoding, .. } => encoding.map(|(id, schema)| {
+            PartsKind::Err {
+                error: ErrParts { encoding, .. },
+            } => encoding.map(|(id, schema)| {
                 (
                     (id << 1) | u32::from(schema.is_some()),
                     schema.map(ReplyRun::of),
                 )
             }),
             #[cfg(feature = "pubsub-encoding")]
-            PartsKind::Reply { encoding, .. } if kind == ReplyKind::Put => {
+            PartsKind::Reply {
+                answer: AnswerParts { encoding, .. },
+                ..
+            } if kind == ReplyKind::Put => {
                 encoding.map(|encoding| (encoding.packed_id, encoding.schema))
             }
             PartsKind::Reply { .. } => None,
         };
         #[cfg(feature = "pubsub-attachment")]
         let attachment = match &self.parts.kind {
-            PartsKind::Reply { attachment, .. } => *attachment,
+            PartsKind::Reply {
+                answer: AnswerParts { attachment, .. },
+                ..
+            } => *attachment,
             #[cfg(feature = "query-reply-err")]
             PartsKind::Err { .. } => None,
         };
@@ -1059,9 +1075,10 @@ impl LocalReplyView<'_> {
         let attachment = None;
         #[cfg(feature = "reply-source-info")]
         let source_info = match &self.parts.kind {
-            PartsKind::Reply { source_info, .. } => {
-                source_info.map(crate::sample::SourceInfo::view)
-            }
+            PartsKind::Reply {
+                answer: AnswerParts { source_info, .. },
+                ..
+            } => source_info.map(crate::sample::SourceInfo::view),
             #[cfg(feature = "query-reply-err")]
             PartsKind::Err { .. } => None,
         };
@@ -4950,20 +4967,20 @@ mod tests {
         body: crate::reply_stage::PartsBody<'a>,
         stamp: &'a [u8],
         source: &'a crate::sample::SourceInfo,
-    ) -> crate::reply_stage::PartsKind<'a> {
-        crate::reply_stage::PartsKind::Reply {
+    ) -> crate::reply_stage::AnswerParts<'a> {
+        crate::reply_stage::AnswerParts::stated(
             body,
-            encoding: Some(crate::reply_stage::ReplyEncoding {
+            Some(crate::reply_stage::ReplyEncoding {
                 packed_id: 7,
                 schema: Some(crate::byte_run::ReplyRun::from(b"schema")),
             }),
-            timestamp: Some(crate::reply_stage::TimestampParts {
+            Some(crate::reply_stage::TimestampParts {
                 time: 42,
                 zid: stamp,
             }),
-            attachment: Some(crate::byte_run::ReplyRun::from(b"align")),
-            source_info: Some(source),
-        }
+            Some(crate::byte_run::ReplyRun::from(b"align")),
+            Some(source),
+        )
     }
 
     /// A reply of this session's own queryable reads, and is kept, from the view an engine hands
@@ -4975,7 +4992,9 @@ mod tests {
     #[cfg(feature = "query-queryable")]
     #[test]
     fn a_local_reply_reads_from_its_view_as_from_its_owned_projection() {
-        use crate::reply_stage::{PartsBody, PartsKind, ReplyParts};
+        #[cfg(feature = "query-reply-err")]
+        use crate::reply_stage::ErrParts;
+        use crate::reply_stage::{AnswerParts, PartsBody, PartsKind, ReplyParts};
         let source = crate::sample::SourceInfo::new(&[1, 2, 3], 4, 5);
         let clock = [7u8; 3];
         let unstampable = [7u8; 17];
@@ -4985,39 +5004,42 @@ mod tests {
             crate::qos::CongestionControl::Block,
             false,
         );
-        let kinds = [
-            local_data(
-                PartsBody::Put(crate::byte_run::ReplyRun::of(b"value")),
-                &clock,
-                &source,
-            ),
+        let value = PartsBody::Put(crate::byte_run::ReplyRun::of(b"value"));
+        let answers = [
+            local_data(value, &clock, &source),
             local_data(PartsBody::Del, &clock, &source),
-            local_data(
-                PartsBody::Put(crate::byte_run::ReplyRun::of(b"value")),
-                &unstampable,
-                &source,
-            ),
-            PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::ReplyRun::of(b"bare")),
-                encoding: None,
-                timestamp: None,
-                attachment: None,
-                source_info: None,
+            local_data(value, &unstampable, &source),
+            AnswerParts::put(b"bare"),
+        ];
+        let sample = |answer| PartsKind::Reply {
+            answer,
+            stamp: None,
+        };
+        let kinds = [
+            sample(&answers[0]),
+            sample(&answers[1]),
+            sample(&answers[2]),
+            sample(&answers[3]),
+            #[cfg(feature = "query-reply-err")]
+            PartsKind::Err {
+                error: &ErrParts {
+                    encoding: Some((5, Some(&b"schema"[..]))),
+                    payload: b"failed",
+                },
             },
             #[cfg(feature = "query-reply-err")]
             PartsKind::Err {
-                encoding: Some((5, Some(&b"schema"[..]))),
-                payload: b"failed",
+                error: &ErrParts {
+                    encoding: Some((5, None)),
+                    payload: b"failed",
+                },
             },
             #[cfg(feature = "query-reply-err")]
             PartsKind::Err {
-                encoding: Some((5, None)),
-                payload: b"failed",
-            },
-            #[cfg(feature = "query-reply-err")]
-            PartsKind::Err {
-                encoding: None,
-                payload: b"",
+                error: &ErrParts {
+                    encoding: None,
+                    payload: b"",
+                },
             },
         ];
         let mut compared = 0usize;
@@ -5055,7 +5077,9 @@ mod tests {
 
     /// A Put reply of this session's own queryable, described by its parts.
     #[cfg(feature = "query-queryable")]
-    fn local_put(body: crate::reply_stage::PartsBody<'_>) -> crate::reply_stage::ReplyParts<'_> {
+    fn local_put<'a>(
+        answer: &'a crate::reply_stage::AnswerParts<'a>,
+    ) -> crate::reply_stage::ReplyParts<'a> {
         crate::reply_stage::ReplyParts {
             rid: 11,
             keyexpr: "sensors/a",
@@ -5064,11 +5088,8 @@ mod tests {
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
             kind: crate::reply_stage::PartsKind::Reply {
-                body,
-                encoding: None,
-                timestamp: None,
-                attachment: None,
-                source_info: None,
+                answer,
+                stamp: None,
             },
         }
     }
@@ -5089,8 +5110,8 @@ mod tests {
     #[test]
     fn a_local_reply_is_kept_as_a_copy_of_a_plain_payload() {
         let responders = b"value".to_vec();
-        let kept = kept_local(&local_put(crate::reply_stage::PartsBody::Put(
-            crate::byte_run::ReplyRun::of(&responders),
+        let kept = kept_local(&local_put(&crate::reply_stage::AnswerParts::put(
+            &responders,
         )));
         assert_ne!(kept_payload_address(&kept), responders.as_ptr() as usize);
         drop(responders);
@@ -5119,10 +5140,16 @@ mod tests {
         let (buffer, reservations) = FakeSendBuffer::new(b"hello shm!!");
         let storage_address = buffer.storage.as_ptr() as usize;
         let handle = ShmSendHandle::new(buffer);
-        let kept = kept_local(&local_put(crate::reply_stage::PartsBody::Shared(&handle)));
+        let kept = kept_local(&local_put(&crate::reply_stage::AnswerParts::stated(
+            crate::reply_stage::PartsBody::Shared(&handle),
+            None,
+            None,
+            None,
+            None,
+        )));
         assert_eq!(kept_payload_address(&kept), storage_address);
-        let plain = kept_local(&local_put(crate::reply_stage::PartsBody::Put(
-            crate::byte_run::ReplyRun::of(b"hello shm!!"),
+        let plain = kept_local(&local_put(&crate::reply_stage::AnswerParts::put(
+            b"hello shm!!",
         )));
         assert_ne!(
             kept_payload_address(&plain),

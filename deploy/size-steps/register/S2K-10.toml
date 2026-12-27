@@ -1,0 +1,15 @@
+title = "the seat an answer is written from holds no declaration"
+design = "docs/size/steps/session2-stack.md"
+section = "9.34"
+status = "branch"
+branch = "s2k10-1227"
+change = "Ib9ffad17306da80a5224c37b261767f5ff34a006"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+deletes = [
+    "the legs of a declaration under an answer's write, and Legs::own_group",
+    "the event made of a copy of the Request whose key form is noted",
+]
+adds = ["Session::answer_behind_owed"]
+after = ["S2K-9"]

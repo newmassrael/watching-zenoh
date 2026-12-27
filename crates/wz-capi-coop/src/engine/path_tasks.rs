@@ -520,7 +520,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return Err(ReadTaskStartRefused::NoThread);
             }
             let Some(engine) = self.hold() else {
-                return Ok(());
+                return Err(ReadTaskStartRefused::Closed);
             };
             // The task runs in the tracing span current where the read task is started, as the
             // read task's threads do.

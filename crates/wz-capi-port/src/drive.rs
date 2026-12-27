@@ -28,6 +28,8 @@ pub struct CalledFromReadTask;
 pub enum ReadTaskStartRefused {
     /// The start was made from inside one of the session's own callbacks ([`CalledFromReadTask`]).
     CalledFromReadTask,
+    /// The session is closed ([`SessionClosed`]): there is nothing left for the task to read.
+    Closed,
     /// The system gave no thread for the task. zenoh-pico answers the error its task creation
     /// reported, `_Z_ERR_SYSTEM_GENERIC` where `pthread_create` refuses
     /// (`vendor/zenoh-pico/src/system/unix/system.c` @ `_Z_CHECK_SYS_ERR(pthread_create(task, attr, fun, arg));`),
@@ -50,6 +52,18 @@ pub enum ReadTaskStartRefused {
     /// starts once a stop has seen them end.
     #[cfg(feature = "task-deadlines")]
     Stopping,
+}
+
+impl ReadTaskStartRefused {
+    /// What an open makes of its start of the read task: a session its links ended as it opened is
+    /// handed over closed, as one whose link is lost a moment later is, and any other refusal is
+    /// the open's.
+    pub fn of_an_open(started: Result<(), Self>) -> Result<(), Self> {
+        match started {
+            Err(Self::Closed) => Ok(()),
+            started => started,
+        }
+    }
 }
 
 /// Why a stop of the read task did not end it.
@@ -157,7 +171,7 @@ pub trait SessionDrive: Send + Sync + 'static {
 
     /// Start the read task (zenoh-pico `zp_start_read_task`); idempotent. A system that gives
     /// no thread is an answer, never a panic: the task is not running and a later start tries
-    /// again.
+    /// again. A closed session starts none, and says so.
     fn start_read_task(&self) -> Result<(), ReadTaskStartRefused>;
 
     /// Stop the read task (zenoh-pico `zp_stop_read_task`); idempotent. It returns once no
@@ -450,6 +464,27 @@ pub trait DrivenOwner: Send + 'static {
 mod tests {
     use super::*;
     use core::sync::atomic::{AtomicBool, Ordering};
+
+    /// An open hands over a session its links ended as it opened, closed as it is, and is refused
+    /// by every other refusal of its start. Turned red by an open that answers a closed one as
+    /// refused.
+    #[test]
+    fn an_open_hands_over_a_session_its_links_ended() {
+        for (started, opened) in [
+            (Ok(()), Ok(())),
+            (Err(ReadTaskStartRefused::Closed), Ok(())),
+            (
+                Err(ReadTaskStartRefused::NoThread),
+                Err(ReadTaskStartRefused::NoThread),
+            ),
+            (
+                Err(ReadTaskStartRefused::CalledFromReadTask),
+                Err(ReadTaskStartRefused::CalledFromReadTask),
+            ),
+        ] {
+            assert_eq!(ReadTaskStartRefused::of_an_open(started), opened);
+        }
+    }
 
     /// An engine that runs its session on a thread of its own: it says nothing of a step.
     struct SelfDriven {

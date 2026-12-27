@@ -332,6 +332,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// that is gone; [`ReplyError::NoQuery`] for a row no query of the session holds: one whose Final left, or a
     /// link generation or request id it never answered; [`ReplyError::NoRoom`] for one the program
     /// makes from inside a call into its own transport ([`super::Shut::InCall`]).
+    // In the body of the door that calls it, the one of an image: what the door was handed and what
+    // the reply's send reads of it then lie in one frame, once each, and a value read for the last
+    // time leaves its place to another. Apart, the door's whole frame stood under the send.
+    #[inline(always)]
     pub(crate) fn reply_query(
         &self,
         row: QueryRow,
