@@ -394,6 +394,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/handshake_axes.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/host_dtls.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/key_at_first_match.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/key_told_by_link.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/listen_entries.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/mutual_room.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/path_lease.rs` | excluded: test | Test-only file by its name. |
@@ -1534,6 +1535,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/kept_text.rs` | S12 | |
 | `crates/wz-session-core/src/key_allowance.rs` | S2 | |
 | `crates/wz-session-core/src/key_arena.rs` | S3 | |
+| `crates/wz-session-core/src/key_arena/far.rs` | S3 | |
 | `crates/wz-session-core/src/key_catalogue.rs` | S2 | |
 | `crates/wz-session-core/src/key_gate.rs` | S1 | |
 | `crates/wz-session-core/src/key_gate_open.rs` | S1 | |
@@ -1784,6 +1786,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/table_view.rs` | S1 | |
 | `crates/wz-session-core/src/test_axes.rs` | excluded: test | The values a unit test walks of an axis, fewer of them under Miri; compiled only under `#[cfg(all(test, ...))]` (`lib.rs`). |
 | `crates/wz-session-core/src/test_heap.rs` | excluded: test | The allocator of the unit tests, which refuses every allocation of a thread that asks it to; compiled only under `#[cfg(all(test, feature = "alloc"))]` (`lib.rs`). |
+| `crates/wz-session-core/src/text_hash.rs` | S3, S12 | |
 | `crates/wz-session-core/src/text_out.rs` | S3 | |
 | `crates/wz-session-core/src/thin_call.rs` | S2 | |
 | `crates/wz-session-core/src/time_range.rs` | S10 | |

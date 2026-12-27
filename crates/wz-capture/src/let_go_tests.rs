@@ -460,9 +460,11 @@ fn a_declaration_beside_a_body_let_go_of_still_names_what_follows() {
 /// Declarations have no body, and the ceiling holds them all the same: a capture
 /// of nothing else stays inside it, by letting its oldest messages go. What
 /// follows is read under the key its id was given last, by a reader that saw the
-/// declarations and by one that begins once they are gone.
+/// declarations and by one that begins once they are gone, where a quarter of the
+/// ceiling has room for the key of every id.
 #[test]
 fn a_capture_of_declarations_alone_stays_inside_the_ceiling() {
+    const CEILING: usize = 256 * 1024;
     const IDS: u16 = 200;
     const EACH: u16 = 20;
     const UNITS: usize = 300;

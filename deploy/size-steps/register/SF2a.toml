@@ -1,0 +1,17 @@
+title = "the open's questions answer in one place"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.11"
+status = "branch"
+branch = "open-reading-in-place-1227"
+change = "I775a315fde054e9a2b7241e2f4225d76c616ff96"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# The stack of an open in one thread, about 1,600 B of its deepest chain, estimated; not the images.
+estimate = [-600, 100]
+deletes = [
+  "AskedAtOpen, the answers of the open's reading carried by value",
+  "tables_at_open and the second reading of a config's key ids beside it",
+  "the second judgement of the links' statements as an open copies them",
+]
+after = ["SF1"]

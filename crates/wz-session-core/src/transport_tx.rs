@@ -597,7 +597,7 @@ impl<R: SessionRuntime> TransportTx<R> {
     #[cfg(all(
         feature = "tx-lend-only",
         any(
-            // The handshake's lent sends (`SessionLinkActions::send_control_lent`).
+            // A transport message's lent sends (`TxRoute::send_lent_on`).
             all(
                 feature = "session-unicast",
                 any(feature = "codec-init-body", feature = "codec-open-body"),
@@ -2532,12 +2532,13 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         None
     }
 
-    /// The lend of one handshake message written whole into a slot `link` lends:
-    /// the slot asked for ([`Self::lease_on`]), `write` putting the message into it, and the
-    /// slot sent through `TransportTx::emit_on_link`. A link that lent no slot is `Lend::NoSlot`; a
-    /// message `write` refused, a slot too short for it among the reasons, is `Lend::Refused`,
-    /// and the lease's drop gives the slot back unsent. A record of the link's ring the link let go
-    /// of unwritten is `Lend::Dropped`.
+    /// The lend of one transport message written whole into a slot `link` lends: the slot asked for
+    /// ([`Self::lease_on`]), `write` putting the message into it, and the slot sent through
+    /// `TransportTx::emit_on_link`. A link that lent no slot, and one whose slot `write` refused, a
+    /// slot too short for the message among the reasons, are `Lend::Refused`, counted here
+    /// ([`TransportTx::refuse`]) for every sender, a Close's among them, which hands its caller no
+    /// cause; the lease's drop gives the slot back unsent. A record of the link's ring the link let
+    /// go of unwritten is `Lend::Dropped`.
     ///
     /// Out of line, with the message's writer a trait object: every such send is this one body,
     /// and none carries the lend, the refusal and the emit again.
@@ -2555,7 +2556,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         priority: crate::qos::Priority,
         want: usize,
         write: &dyn LentWrite,
-    ) -> Lend<sce_forge_runtime::codec::CodecError> {
+    ) -> Lend {
         // A link's ring: the record is claimed as a batch's is, with no room asked (the message is
         // the session's own, sent outside the data's room), written where it lies and committed
         // from there.
@@ -2573,11 +2574,10 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 #[cfg(feature = "room-promises")]
                 promised: false,
             };
-            if !crate::send_place::BatchLend::claim(&mut record, &wire, want, what) {
-                return Lend::NoSlot;
-            }
-            match write.write_lent(crate::send_place::BatchBytes::bytes(&mut record)) {
-                Ok(len) => match crate::send_place::BatchLend::offer(
+            let written = crate::send_place::BatchLend::claim(&mut record, &wire, want, what)
+                .then(|| write.write_lent(crate::send_place::BatchBytes::bytes(&mut record)));
+            if let Some(Ok(len)) = written {
+                return match crate::send_place::BatchLend::offer(
                     &mut record,
                     &wire,
                     len,
@@ -2586,12 +2586,10 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 ) {
                     crate::send_place::PlaceOffer::Sent => Lend::Sent,
                     _ => Lend::Dropped,
-                },
-                Err(why) => {
-                    crate::send_place::BatchLend::release(&mut record, &wire);
-                    Lend::Refused(why)
-                }
+                };
             }
+            // Nothing where none was claimed.
+            crate::send_place::BatchLend::release(&mut record, &wire);
         }
         #[cfg(not(wz_ring_place))]
         {
@@ -2605,29 +2603,29 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let mut lent = held
                 .as_deref()
                 .and_then(|driver| self.lease_on(link, driver, want, priority));
-            let Some(slot) = lent.as_mut() else {
-                return Lend::NoSlot;
-            };
-            let written = match write.write_lent(slot.rest_mut()) {
-                Ok(written) => written,
-                Err(why) => return Lend::Refused(why),
-            };
-            slot.advance(written);
-            // Handed to the link to wait behind what it is writing, as a frame of bytes waits.
-            self.emit(
-                link,
-                &[],
-                Some(slot as &mut dyn LentFrame),
-                reliability,
-                priority,
-                Handover::Queued,
-            );
-            #[cfg(feature = "fragment-pacing")]
-            if let Some(driver) = held.as_deref() {
-                self.hold_paced_due(link, driver);
+            let written = lent
+                .as_mut()
+                .and_then(|slot| Some((write.write_lent(slot.rest_mut()).ok()?, slot)));
+            if let Some((written, slot)) = written {
+                slot.advance(written);
+                // Handed to the link to wait behind what it is writing, as a frame of bytes waits.
+                self.emit(
+                    link,
+                    &[],
+                    Some(slot as &mut dyn LentFrame),
+                    reliability,
+                    priority,
+                    Handover::Queued,
+                );
+                #[cfg(feature = "fragment-pacing")]
+                if let Some(driver) = held.as_deref() {
+                    self.hold_paced_due(link, driver);
+                }
+                return Lend::Sent;
             }
-            Lend::Sent
         }
+        let _ = self.tx.refuse(crate::link::LinkDropCause::NoTxSlot);
+        Lend::Refused
     }
 
     /// Commit `record`, `len` bytes of a frame written in it, to the binding's link `driver` is, or
@@ -3216,6 +3214,21 @@ impl TxCount {
     }
 }
 
+/// What the sender of a message is told where its link did not take it: its frame failed with the
+/// link, or its wait for room was spent on a session that expiry closes.
+#[cfg(wz_data_send)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LossAnswer {
+    /// Nothing: no caller waits for an answer of it.
+    Untold,
+    /// The loss of its link, in a session that answers a write its link failed
+    /// ([`crate::policy::SendWithoutLink::fails_unsent`]).
+    ByPolicy,
+    /// Either, whatever the session says of its other writes: a queryable's reply, which a get
+    /// waits for and which its program is told went nowhere.
+    Always,
+}
+
 /// One network message a transport sends, lent for the call: the message before its body
 /// ([`Outbound`]), what the counters take of it once pushed ([`TxCount`]) and the encoder that
 /// writes its body where the frame is built. A message written from borrowed parts is sent as this
@@ -3227,10 +3240,11 @@ pub struct OutboundMessage<'a> {
     pub outbound: Outbound,
     /// What the counters take of it once it is pushed.
     pub count: TxCount,
-    /// Whether its sender is told that its link failed it: a publication's, a query's, a reply's, a
-    /// declaration's or its retraction's, and an interest's, each of which a caller waits for the
-    /// answer of. No other message has one.
-    pub told: bool,
+    /// What its sender is told where its link did not take it: a publication's, a query's, a
+    /// relayed reply's, a declaration's or its retraction's, and an interest's as the session's
+    /// policy says, and always a queryable's own reply's. No other message has a caller that waits
+    /// for the answer.
+    pub told: LossAnswer,
     /// The encoder of the network message the frame carries.
     pub body: crate::tx_buf::WireWriter<'a>,
 }
@@ -3244,16 +3258,16 @@ impl<'a> OutboundMessage<'a> {
         class: crate::stats::NetworkStatsClass,
         body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
-        Self::made(outbound, class, false, body)
+        Self::made(outbound, class, LossAnswer::Untold, body)
     }
 
-    /// [`Self::new`], its sender told that its link failed it where `told` (`Self::told`): made
-    /// whole, so no message is made and then copied to set the flag.
+    /// [`Self::new`], its sender told of its loss as `told` says (`Self::told`): made whole, so no
+    /// message is made and then copied to set it.
     #[inline(always)]
     fn made(
         outbound: Outbound,
         class: crate::stats::NetworkStatsClass,
-        told: bool,
+        told: LossAnswer,
         body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
         Self {
@@ -3276,7 +3290,7 @@ impl<'a> OutboundMessage<'a> {
         Self::made(
             Outbound::publication(priority, reliable, qos, size),
             class,
-            true,
+            LossAnswer::ByPolicy,
             body,
         )
     }
@@ -3289,10 +3303,12 @@ impl<'a> OutboundMessage<'a> {
         class: crate::stats::NetworkStatsClass,
         body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
-        Self::made(Outbound::own_band(qos, reliable, size), class, true, body)
+        let outbound = Outbound::own_band(qos, reliable, size);
+        Self::made(outbound, class, LossAnswer::ByPolicy, body)
     }
 
-    /// A reply to a query, on the band its own QoS names.
+    /// A reply to a query, on the band its own QoS names: one relayed, or held for its link after
+    /// its queryable was answered.
     pub fn reply(
         qos: crate::sample::QosLevel,
         reliable: bool,
@@ -3300,7 +3316,20 @@ impl<'a> OutboundMessage<'a> {
         class: crate::stats::NetworkStatsClass,
         body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
-        Self::made(Outbound::own_band(qos, reliable, size), class, true, body)
+        let outbound = Outbound::own_band(qos, reliable, size);
+        Self::made(outbound, class, LossAnswer::ByPolicy, body)
+    }
+
+    /// [`Self::reply`] a queryable makes now, which is always told where its link did not take it.
+    pub fn own_reply(
+        qos: crate::sample::QosLevel,
+        reliable: bool,
+        size: SizeHint,
+        class: crate::stats::NetworkStatsClass,
+        body: crate::tx_buf::WireWriter<'a>,
+    ) -> Self {
+        let outbound = Outbound::own_band(qos, reliable, size);
+        Self::made(outbound, class, LossAnswer::Always, body)
     }
 
     /// The final of a query's replies, on the band of the query's QoS as its replies ride: a pure
@@ -3329,7 +3358,7 @@ impl<'a> OutboundMessage<'a> {
         Self::made(
             Outbound::control(qos, reliable, size),
             crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Declare),
-            true,
+            LossAnswer::ByPolicy,
             body,
         )
     }
@@ -3344,7 +3373,7 @@ impl<'a> OutboundMessage<'a> {
         Self::made(
             Outbound::control(qos, reliable, size),
             crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Interest),
-            true,
+            LossAnswer::ByPolicy,
             body,
         )
     }
@@ -4076,9 +4105,8 @@ impl FrameLendCounts {
     }
 }
 
-/// What one lend came to (`SessionLinkActions::send_lent_on`): the message left
-/// as the slot, the link lent no slot, or the writer refused the slot it was lent
-/// for a reason of its own.
+/// What one lend came to (`TxRoute::send_lent_on`): the message left as the slot, or was refused
+/// one it could be written in.
 #[cfg(all(
     feature = "tx-lend-only",
     feature = "session-unicast",
@@ -4086,17 +4114,16 @@ impl FrameLendCounts {
     any(feature = "session-unicast-open", feature = "session-unicast-accept")
 ))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Lend<E> {
+pub(crate) enum Lend {
     /// Sent as the slot.
     Sent,
     /// Written in the record its link lent, which the link let go of unwritten: a build whose
     /// lends are its link's ring records alone.
     #[cfg(wz_ring_place)]
     Dropped,
-    /// No slot was lent.
-    NoSlot,
-    /// A slot was lent and given back unsent, for this reason.
-    Refused(E),
+    /// No slot was lent, or the one lent was given back unsent, too short for the message: counted
+    /// as the refusal it is.
+    Refused,
 }
 
 /// What writes one message or frame into the bytes a link lends (`TxRoute::send_lent_on`),
