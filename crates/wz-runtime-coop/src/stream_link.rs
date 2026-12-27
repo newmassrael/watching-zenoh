@@ -5686,6 +5686,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
+    // The lanes alone leave in another order than they were handed over: a datagram link's frames are
+    // written as they are handed over, and a ring's in the order lent.
+    #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+    pub(crate) fn tx_fence(&self) {
+        self.tx.hold().ring_moves().fence();
+    }
+
     // A link whose receive buffer is its pipeline's keeps the session's pool, each buffer a frame
     // of the batch; a framing whose frame grows with what it stuffs keeps its one buffer. The end
     // of the unit that runs the session's Established takes it, where this finds the unit held.
@@ -7322,9 +7329,9 @@ mod tests {
     /// A Control message a stream had no room for leaves behind the data its session handed over
     /// before the fence, whatever the lanes' order, and ahead of what was handed over after it: a
     /// retraction does not reach the peer before the puts sent on what it retracts, nor a put
-    /// before the declaration it is sent on, and a JOIN does not pass the frames it counts. Turned
-    /// red by a link that does not pass the fence on to its lanes (`LinkBody::tx_fence`), or by a
-    /// reader that takes the control lane first all the same (`TxLanes::fence`).
+    /// before the declaration it is sent on. Turned red by a link that does not pass the fence on
+    /// to its lanes (`LinkBody::tx_fence`), or by a reader that takes the control lane first all
+    /// the same (`TxLanes::fence`).
     #[cfg(all(
         feature = "keeps-rest",
         feature = "link-pipeline",
