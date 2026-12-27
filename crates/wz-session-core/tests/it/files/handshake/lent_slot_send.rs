@@ -1,37 +1,36 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-#![cfg(feature = "codec-push")]
 
-//! ARCHITECTURE section 9.1 on the session's own send path: a link that lends a
-//! slot is handed the frame IN that slot, and a link that does not (or cannot)
-//! is handed the same frame on the heap.
+//! What an established session writes over a link that lends it a slot (ARCHITECTURE 9.1). The link
+//! is a fake that records which of its two doors a frame came through, `tx_slot_send` for a slot it
+//! lent and `send_prioritized` for bytes, and counts each slot lent against each that came back:
 //!
-//! The session is the production `SessionLinkActions`; the link is a fake that
-//! records which of its two doors a frame came through (`tx_slot_send` for a
-//! lent slot, `send_prioritized` for bytes) and keeps count of every slot it
-//! lent against every slot that came back. What is pinned:
-//!
-//! * the lent frame is byte-for-byte the frame the heap path writes, so a link
-//!   that opts in changes where the codec writes and nothing on the wire;
-//! * the lend is the DEFAULT-OFF seam it claims to be: a link that lends
-//!   nothing, or has no free slot, or whose slot is too small, gets the heap
-//!   frame, never an error and never a lost frame;
-//! * a frame past the MTU leaves as a chain whose fragments are each written
-//!   straight into a slot of their own, the heap chain byte for byte, the stop
-//!   fragment of an abandoned chain included; a fragment the link has no
-//!   usable slot for is written on the heap, counted, with the same bytes;
+//! * the lent frame is byte for byte the frame the heap path writes, so a link that lends changes
+//!   where the codec writes and nothing on the wire;
+//! * a link that lends nothing, has no free slot, or lends one too small gets the heap frame: no
+//!   error and no frame lost;
+//! * a message past the batch leaves as a chain whose fragments are each written into a slot of
+//!   their own, the stop fragment of an abandoned chain included, and one with no usable slot is
+//!   written on the heap, counted, with the same bytes;
 //! * no path leaks a slot.
 
 use std::cell::UnsafeCell;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session_glue::new_session_actions;
-use wz_runtime_tokio_test_support::fixture_session_init_params;
-use wz_session_core::link::{BoxedLinkDriver, LinkDropCause, LinkSendOutcome, TxSlot, TxSlotGrant};
+use wz_session_core::link::{
+    BoxedLinkDriver, CloseWait, LinkDropCause, LinkSendOutcome, TxSlot, TxSlotGrant,
+};
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
+use wz_session_core::tx_lease::TxLease;
+
+use super::world::{
+    fixture_session_init_params, new_session_actions, SessionLinkActions, SetClock,
+};
+
+/// A link as a session is made over it or a reconnect places it.
+type Sink = Arc<dyn BoxedLinkDriver + Send + Sync>;
 
 /// One slot's memory. Shared between the fake link and the session's lease, one
 /// party at a time: the link lends it and does not touch it until the slot is
@@ -61,7 +60,6 @@ struct LendingLink {
     grants: AtomicUsize,
     aborts: AtomicUsize,
     /// Times the session asked where a slot's memory is (`tx_slot_storage`).
-    #[cfg(feature = "transport-batching")]
     storage_asks: AtomicUsize,
     /// Grants left before the link stops lending (a pool that runs dry part
     /// way through a send); `usize::MAX` for a link that never does.
@@ -69,10 +67,10 @@ struct LendingLink {
     /// What the link answers when asked whether a slot it lent may stay open
     /// past the call (`tx_slot_spare`): `false` for a link of a pool with none
     /// free besides.
-    spare: core::sync::atomic::AtomicBool,
+    spare: AtomicBool,
     /// Whether a frame handed over as bytes is copied into a free slot of the link's, as the
     /// cooperative runtime's links send one, so that it is refused while every slot is out.
-    copies: core::sync::atomic::AtomicBool,
+    copies: AtomicBool,
 }
 
 impl LendingLink {
@@ -80,8 +78,8 @@ impl LendingLink {
         Arc::new(Self {
             lends,
             grants_left: AtomicUsize::new(usize::MAX),
-            spare: core::sync::atomic::AtomicBool::new(true),
-            copies: core::sync::atomic::AtomicBool::new(false),
+            spare: AtomicBool::new(true),
+            copies: AtomicBool::new(false),
             headroom,
             slots: (0..n_slots)
                 .map(|_| SlotMem(UnsafeCell::new(vec![0u8; slot_len].into_boxed_slice())))
@@ -92,7 +90,6 @@ impl LendingLink {
             doors: Mutex::new(Vec::new()),
             grants: AtomicUsize::new(0),
             aborts: AtomicUsize::new(0),
-            #[cfg(feature = "transport-batching")]
             storage_asks: AtomicUsize::new(0),
         })
     }
@@ -114,7 +111,6 @@ impl LendingLink {
     fn aborts(&self) -> usize {
         self.aborts.load(Ordering::SeqCst)
     }
-    #[cfg(any(feature = "transport-batching", feature = "transport-fragmentation"))]
     fn doors(&self) -> Vec<(bool, Vec<u8>)> {
         self.doors.lock().expect("doors").clone()
     }
@@ -147,7 +143,7 @@ impl BoxedLinkDriver for LendingLink {
         LinkSendOutcome::Sent
     }
     fn open_blocking(&self) {}
-    fn close(&self, _: wz_session_core::link::CloseWait) {}
+    fn close(&self, _: CloseWait) {}
 
     fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
         // `want` is a hint (the codec's worst case, far past any ordinary frame):
@@ -178,7 +174,6 @@ impl BoxedLinkDriver for LendingLink {
     }
 
     fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-        #[cfg(feature = "transport-batching")]
         self.storage_asks.fetch_add(1, Ordering::SeqCst);
         let mem = &self.slots[slot.0 as usize];
         // SAFETY: the slot was granted and neither sent nor aborted, so no one
@@ -223,8 +218,7 @@ const HEADROOM: usize = 4;
 /// is compared with.
 fn heap_frame(payload: &[u8]) -> Vec<u8> {
     let link = LendingLink::new(false, 0, 0, 0);
-    let actions = new_session_actions(link.clone(), params_with_sn_7(None), TokioTime::new())
-        .expect("the heap has room");
+    let actions = session(link.clone(), None);
     actions.enter_established();
     actions
         .send_push_literal("home/lent", payload, true)
@@ -234,20 +228,21 @@ fn heap_frame(payload: &[u8]) -> Vec<u8> {
     frames.remove(0)
 }
 
-fn params_with_sn_7(batch: Option<u16>) -> wz_session_core::session_init_params::SessionInitParams {
+/// A session's actions over `link`, whose first frame carries SN 7, in batches of `batch` bytes,
+/// or of the stated parameters' where it names none.
+fn session(link: Sink, batch: Option<u16>) -> Arc<SessionLinkActions> {
     let mut params = fixture_session_init_params();
     params.initial_sn = 7;
     if let Some(batch) = batch {
         params.batch_size = batch;
     }
-    params
+    new_session_actions(link, params, SetClock::new()).expect("the heap has room")
 }
 
 #[test]
 fn a_push_over_a_lending_link_is_written_into_its_slot_and_not_copied() {
     let link = LendingLink::new(true, 2, SLOT_LEN, HEADROOM);
-    let actions = new_session_actions(link.clone(), params_with_sn_7(None), TokioTime::new())
-        .expect("the heap has room");
+    let actions = session(link.clone(), None);
     actions.enter_established();
     actions
         .send_push_literal("home/lent", b"payload", true)
@@ -265,8 +260,7 @@ fn a_push_over_a_lending_link_is_written_into_its_slot_and_not_copied() {
 fn the_lent_frame_is_byte_for_byte_the_frame_the_heap_path_writes() {
     for payload in [&b"x"[..], &b"payload"[..], &[0xA5u8; 100][..]] {
         let link = LendingLink::new(true, 1, SLOT_LEN, HEADROOM);
-        let actions = new_session_actions(link.clone(), params_with_sn_7(None), TokioTime::new())
-            .expect("the heap has room");
+        let actions = session(link.clone(), None);
         actions.enter_established();
         actions
             .send_push_literal("home/lent", payload, true)
@@ -283,8 +277,7 @@ fn the_lent_frame_is_byte_for_byte_the_frame_the_heap_path_writes() {
 #[test]
 fn a_link_that_lends_nothing_is_handed_the_same_frame_on_the_heap() {
     let link = LendingLink::new(false, 1, SLOT_LEN, HEADROOM);
-    let actions = new_session_actions(link.clone(), params_with_sn_7(None), TokioTime::new())
-        .expect("the heap has room");
+    let actions = session(link.clone(), None);
     actions.enter_established();
     actions
         .send_push_literal("home/lent", b"payload", true)
@@ -297,8 +290,7 @@ fn a_link_that_lends_nothing_is_handed_the_same_frame_on_the_heap() {
 #[test]
 fn a_link_with_no_free_slot_gets_the_frame_on_the_heap_and_loses_nothing() {
     let link = LendingLink::new(true, 0, SLOT_LEN, HEADROOM);
-    let actions = new_session_actions(link.clone(), params_with_sn_7(None), TokioTime::new())
-        .expect("the heap has room");
+    let actions = session(link.clone(), None);
     actions.enter_established();
     actions
         .send_push_literal("home/lent", b"payload", true)
@@ -312,8 +304,7 @@ fn a_frame_that_overflows_its_slot_goes_on_the_heap_and_the_slot_comes_back() {
     // The link grants a 24-byte slot whatever it is asked: the push's frame does
     // not fit what is left after the headroom, and the encode finds that out.
     let link = LendingLink::new(true, 1, 24, HEADROOM);
-    let actions = new_session_actions(link.clone(), params_with_sn_7(None), TokioTime::new())
-        .expect("the heap has room");
+    let actions = session(link.clone(), None);
     actions.enter_established();
     let payload = [0x3Cu8; 80];
     actions
@@ -332,8 +323,7 @@ fn a_frame_that_overflows_its_slot_goes_on_the_heap_and_the_slot_comes_back() {
 #[test]
 fn the_fallback_keeps_the_sequence_numbers_gapless() {
     let link = LendingLink::new(true, 1, SLOT_LEN, HEADROOM);
-    let actions = new_session_actions(link.clone(), params_with_sn_7(None), TokioTime::new())
-        .expect("the heap has room");
+    let actions = session(link.clone(), None);
     actions.enter_established();
     actions
         .send_push_literal("home/lent", b"one", true)
@@ -363,8 +353,7 @@ fn the_fallback_keeps_the_sequence_numbers_gapless() {
 #[test]
 fn a_single_frame_its_encoder_refuses_is_refused_and_spends_no_sn() {
     let link = LendingLink::new(true, 2, SLOT_LEN, HEADROOM);
-    let actions = new_session_actions(link.clone(), params_with_sn_7(None), TokioTime::new())
-        .expect("the heap has room");
+    let actions = session(link.clone(), None);
     actions.enter_established();
     let long_key = "k".repeat(usize::from(u16::MAX) + 1);
     let refused = actions.send_plain_put_qos(
@@ -402,17 +391,8 @@ fn a_single_frame_its_encoder_refuses_is_refused_and_spends_no_sn() {
 // but the link's own framing.
 
 /// A session that has negotiated lowlatency with its peer, over `link`.
-#[cfg(feature = "transport-lowlatency")]
-fn lowlatency_session(
-    link: Arc<LendingLink>,
-) -> Arc<
-    wz_session_core::session_actions::SessionLinkActions<
-        wz_runtime_tokio::runtime_impl::TokioRuntime,
-        TokioTime,
-    >,
-> {
-    let actions = new_session_actions(link, params_with_sn_7(None), TokioTime::new())
-        .expect("the heap has room");
+fn lowlatency_session(link: Arc<LendingLink>) -> Arc<SessionLinkActions> {
+    let actions = session(link, None);
     assert!(
         actions.set_lowlatency_offer(true),
         "lowlatency offer applies"
@@ -425,7 +405,6 @@ fn lowlatency_session(
 }
 
 /// The bare message the heap path writes for `payload` under lowlatency.
-#[cfg(feature = "transport-lowlatency")]
 fn heap_bare_message(payload: &[u8]) -> Vec<u8> {
     let link = LendingLink::new(false, 0, 0, 0);
     let actions = lowlatency_session(link.clone());
@@ -437,7 +416,6 @@ fn heap_bare_message(payload: &[u8]) -> Vec<u8> {
     frames.remove(0)
 }
 
-#[cfg(feature = "transport-lowlatency")]
 #[test]
 fn a_lowlatency_push_is_written_into_the_lent_slot_as_the_bare_message() {
     for payload in [&b"x"[..], &b"payload"[..], &[0xA5u8; 100][..]] {
@@ -458,7 +436,6 @@ fn a_lowlatency_push_is_written_into_the_lent_slot_as_the_bare_message() {
     }
 }
 
-#[cfg(feature = "transport-lowlatency")]
 #[test]
 fn a_lowlatency_message_that_overflows_its_slot_goes_on_the_heap_and_the_slot_returns() {
     let link = LendingLink::new(true, 1, 12, HEADROOM);
@@ -473,7 +450,6 @@ fn a_lowlatency_message_that_overflows_its_slot_goes_on_the_heap_and_the_slot_re
     assert_eq!(link.free(), 1);
 }
 
-#[cfg(feature = "transport-lowlatency")]
 #[test]
 fn a_lowlatency_link_that_lends_nothing_gets_the_heap_message() {
     let link = LendingLink::new(false, 1, SLOT_LEN, HEADROOM);
@@ -491,17 +467,17 @@ fn a_lowlatency_link_that_lends_nothing_gets_the_heap_message() {
 // the link before it holds that link until it is settled, and a frame open in a
 // slot the link before it lent leaves the slot before the link goes.
 
-use wz_runtime_tokio::runtime_impl::TokioRuntime;
-use wz_runtime_tokio::session_glue::place_next_link;
-use wz_session_core::tx_lease::TxLease;
-
-type Sink = Arc<dyn BoxedLinkDriver + Send + Sync>;
-
-/// A session's actions as this file's placements take them.
-type Placed = Arc<wz_session_core::session_actions::SessionLinkActions<TokioRuntime, TokioTime>>;
+/// Vacate the row of `actions`' link and place `next` in it, or hand `next` back where a send
+/// holds the link placed before.
+fn place_next_link(actions: &SessionLinkActions, next: Sink) -> Result<(), Sink> {
+    actions.vacate_link();
+    actions.link.tx.place().try_replace(next)?;
+    actions.link_placed();
+    Ok(())
+}
 
 /// Place `next` under `actions` as a reconnect places it, and establish the session over it.
-fn place_and_establish(actions: &Placed, next: Sink) {
+fn place_and_establish(actions: &SessionLinkActions, next: Sink) {
     assert!(
         place_next_link(actions, next).is_ok(),
         "no send holds the link placed before"
@@ -513,8 +489,7 @@ fn place_and_establish(actions: &Placed, next: Sink) {
 fn a_lender_placed_by_a_reconnect_lends() {
     let plain = LendingLink::new(false, 0, 0, 0);
     let link = LendingLink::new(true, 1, SLOT_LEN, HEADROOM);
-    let actions = new_session_actions(plain.clone(), params_with_sn_7(None), TokioTime::new())
-        .expect("the heap has room");
+    let actions = session(plain.clone(), None);
     place_and_establish(&actions, link.clone());
     actions
         .send_push_literal("home/lent", b"payload", true)
@@ -536,8 +511,7 @@ fn a_lender_placed_by_a_reconnect_lends() {
 fn a_placement_waits_for_a_lease_in_flight_and_its_frame_leaves_on_its_lender() {
     let old = LendingLink::new(true, 1, SLOT_LEN, HEADROOM);
     let new = LendingLink::new(true, 1, SLOT_LEN, HEADROOM);
-    let actions = new_session_actions(old.clone(), params_with_sn_7(None), TokioTime::new())
-        .expect("the heap has room");
+    let actions = session(old.clone(), None);
     let held = actions.link.tx.hold().expect("the placed link resolves");
     let mut lease = TxLease::acquire(&*held, 64, Priority::DEFAULT).expect("old link lends");
     lease.frame_mut().append(b"in flight").expect("fits");
@@ -560,8 +534,7 @@ fn a_placement_waits_for_a_lease_in_flight_and_its_frame_leaves_on_its_lender() 
 fn a_lease_given_back_across_a_placement_is_aborted_on_its_lender() {
     let old = LendingLink::new(true, 1, SLOT_LEN, HEADROOM);
     let new = LendingLink::new(true, 1, SLOT_LEN, HEADROOM);
-    let actions = new_session_actions(old.clone(), params_with_sn_7(None), TokioTime::new())
-        .expect("the heap has room");
+    let actions = session(old.clone(), None);
     let held = actions.link.tx.hold().expect("the placed link resolves");
     let lease = TxLease::acquire(&*held, 64, Priority::DEFAULT).expect("old link lends");
     let next: Sink = new.clone();
@@ -577,8 +550,7 @@ fn a_lease_given_back_across_a_placement_is_aborted_on_its_lender() {
 fn a_placement_of_a_link_that_lends_nothing_takes_the_heap_afterwards() {
     let old = LendingLink::new(true, 1, SLOT_LEN, HEADROOM);
     let plain = LendingLink::new(false, 0, 0, 0);
-    let actions = new_session_actions(old.clone(), params_with_sn_7(None), TokioTime::new())
-        .expect("the heap has room");
+    let actions = session(old.clone(), None);
     actions.enter_established();
     actions
         .send_push_literal("home/lent", b"one", true)
@@ -597,14 +569,12 @@ fn a_placement_of_a_link_that_lends_nothing_takes_the_heap_afterwards() {
 // wire frame by frame.
 
 /// The batch budget the chains below are cut at.
-#[cfg(feature = "transport-fragmentation")]
 const FRAG_BUDGET: u16 = 64;
 
 /// What a push of `payload` puts on the wire over `link`, frame by frame and in
 /// order whichever door each frame came through, with the session's answer.
 /// `fragment_budget` is the session's fragment TX budget (`usize::MAX` for
 /// none).
-#[cfg(feature = "transport-fragmentation")]
 fn chain_over(
     link: Arc<LendingLink>,
     payload: &[u8],
@@ -614,12 +584,7 @@ fn chain_over(
     Result<(), wz_session_core::send_wire_error::SendWireError>,
     wz_session_core::transport_tx::FragmentLendCounts,
 ) {
-    let actions = new_session_actions(
-        link.clone(),
-        params_with_sn_7(Some(FRAG_BUDGET)),
-        TokioTime::new(),
-    )
-    .expect("the heap has room");
+    let actions = session(link.clone(), Some(FRAG_BUDGET));
     actions.fact_negotiated_patch(|level| *level = Some(wz_session_core::extpatch::CURRENT_PATCH));
     actions.enter_established();
     actions.set_fragment_tx_budget(fragment_budget);
@@ -633,7 +598,6 @@ fn chain_over(
 /// every payload length across the budget, so the frame that exactly fits, the
 /// first that does not, a last fragment that is full and one that is a single
 /// byte are all among the cases.
-#[cfg(feature = "transport-fragmentation")]
 #[test]
 fn a_frame_past_the_mtu_leaves_as_a_chain_of_lent_slots_the_heap_chain_byte_for_byte() {
     let mut chains = 0;
@@ -677,7 +641,6 @@ fn a_frame_past_the_mtu_leaves_as_a_chain_of_lent_slots_the_heap_chain_byte_for_
 /// A pool that runs dry part way through a chain: the fragments it lent for
 /// leave as slots, the rest leave through the byte door, the wire is the heap
 /// chain's in order, and each heap fragment is counted with its reason.
-#[cfg(feature = "transport-fragmentation")]
 #[test]
 fn a_pool_that_runs_dry_mid_chain_sends_the_rest_from_the_heap_and_counts_it() {
     let payload = [0x5Au8; 300];
@@ -708,7 +671,6 @@ fn a_pool_that_runs_dry_mid_chain_sends_the_rest_from_the_heap_and_counts_it() {
 
 /// A slot too short for a fragment is given back and the fragment written on
 /// the heap: the same bytes, every slot home, each refusal counted.
-#[cfg(feature = "transport-fragmentation")]
 #[test]
 fn a_slot_too_short_for_a_fragment_is_given_back_and_the_fragment_sent_from_the_heap() {
     let payload = [0xC3u8; 300];
@@ -732,7 +694,6 @@ fn a_slot_too_short_for_a_fragment_is_given_back_and_the_fragment_sent_from_the_
 /// The abandoned chain: a fragment budget spent mid-chain stops it with the
 /// `0x3 Drop` stop fragment, which is lent like any other fragment and is the
 /// heap path's stop fragment byte for byte, and the send is refused alike.
-#[cfg(feature = "transport-fragmentation")]
 #[test]
 fn an_abandoned_chain_ends_in_the_heap_paths_stop_fragment_written_into_a_slot() {
     let payload = [0x7Eu8; 300];
@@ -764,26 +725,18 @@ fn an_abandoned_chain_ends_in_the_heap_paths_stop_fragment_written_into_a_slot()
 
 /// The batch budget the windows below negotiate (the session's own batch size;
 /// no peer has answered, so it is the whole budget).
-#[cfg(feature = "transport-batching")]
 const BUDGET: u16 = 200;
 /// A slot that holds a whole batch after the headroom.
-#[cfg(feature = "transport-batching")]
 const BATCH_SLOT: usize = BUDGET as usize + HEADROOM;
 
-#[cfg(feature = "transport-batching")]
-type Actions = Arc<wz_session_core::session_actions::SessionLinkActions<TokioRuntime, TokioTime>>;
-
-#[cfg(feature = "transport-batching")]
-fn batching_session(link: Sink) -> Actions {
-    let actions = new_session_actions(link, params_with_sn_7(Some(BUDGET)), TokioTime::new())
-        .expect("the heap has room");
+fn batching_session(link: Sink) -> Arc<SessionLinkActions> {
+    let actions = session(link, Some(BUDGET));
     actions.enter_established();
     actions
 }
 
 /// Open a window, push each payload, and close it.
-#[cfg(feature = "transport-batching")]
-fn run_window(actions: &Actions, payloads: &[&[u8]]) {
+fn run_window(actions: &SessionLinkActions, payloads: &[&[u8]]) {
     actions.batch_start().expect("batch_start");
     for payload in payloads {
         actions
@@ -794,7 +747,6 @@ fn run_window(actions: &Actions, payloads: &[&[u8]]) {
 }
 
 /// The frames the heap stage puts on the wire for the same window.
-#[cfg(feature = "transport-batching")]
 fn heap_window(payloads: &[&[u8]]) -> Vec<Vec<u8>> {
     let link = LendingLink::new(false, 0, 0, 0);
     run_window(&batching_session(link.clone()), payloads);
@@ -806,7 +758,6 @@ fn heap_window(payloads: &[&[u8]]) -> Vec<Vec<u8>> {
 /// flush are what crosses the byte door, `send_prioritized`, which copies a
 /// frame out of the session's buffer into the link's: the batch size for the
 /// heap stage, zero here.
-#[cfg(feature = "transport-batching")]
 #[test]
 fn a_window_leaves_as_one_lent_slot_and_its_flush_copies_nothing() {
     let payloads: [&[u8]; 5] = [b"one", b"two", b"three", b"four", b"five"];
@@ -844,7 +795,6 @@ fn a_window_leaves_as_one_lent_slot_and_its_flush_copies_nothing() {
 /// says it cannot keep it (`tx_slot_spare`): each message of the window leaves at once in a slot
 /// of its own, every slot is back when the window closes, and nothing crosses the byte door. The
 /// CONTROL is the same window on a link that may keep its slot, which leaves as one frame.
-#[cfg(all(feature = "transport-batching", feature = "session-unicast-accept"))]
 #[test]
 fn a_window_on_a_link_with_no_slot_to_spare_sends_each_message_at_once() {
     let payloads: [&[u8]; 3] = [b"one", b"two", b"three"];
@@ -867,7 +817,6 @@ fn a_window_on_a_link_with_no_slot_to_spare_sends_each_message_at_once() {
 /// each message after the first is appended to the slot the conduit keeps, with no lock of the
 /// link's taken. CONTROL: a window of one message asks once too, so the count is one a frame and
 /// not one a message.
-#[cfg(feature = "transport-batching")]
 #[test]
 fn a_window_asks_its_link_where_the_slot_is_once_whatever_its_messages() {
     let link = LendingLink::new(true, 2, BATCH_SLOT, HEADROOM);
@@ -902,7 +851,6 @@ fn a_window_asks_its_link_where_the_slot_is_once_whatever_its_messages() {
 /// `static z_result_t _z_transport_tx_send_n_msg_inner(`). So the idle flush sends nothing
 /// while the caller's window is open, and the window leaves as one frame when the caller
 /// stops it. CONTROL: with only the link's window open the same idle flush sends the frame.
-#[cfg(feature = "transport-batching")]
 #[test]
 fn the_writer_at_idle_leaves_a_callers_window_alone() {
     let control_link = LendingLink::new(false, 0, 0, 0);
@@ -949,7 +897,6 @@ fn the_writer_at_idle_leaves_a_callers_window_alone() {
 /// slot leaves as the frame and the message opens the next one. Nothing is lost
 /// or reordered, and the boundaries are the heap stage's, because a slot is
 /// only used when it holds the whole budget.
-#[cfg(feature = "transport-batching")]
 #[test]
 fn a_message_past_the_slot_closes_the_batch_and_opens_the_next() {
     let payloads: Vec<Vec<u8>> = (0..12u8).map(|i| vec![i; 30]).collect();
@@ -976,7 +923,6 @@ fn a_message_past_the_slot_closes_the_batch_and_opens_the_next() {
 
 /// Messages appended to a frame keep their sequence: the frame is a slot, the
 /// next frame is the next SN, with the window's messages in between.
-#[cfg(feature = "transport-batching")]
 #[test]
 fn consecutive_windows_number_their_frames_without_a_gap() {
     let link = LendingLink::new(true, 1, BATCH_SLOT, HEADROOM);
@@ -996,7 +942,6 @@ fn consecutive_windows_number_their_frames_without_a_gap() {
 /// chain whose first fragment is written in the slot lent for the message, and
 /// without it a refusal as a message no batch holds, that slot given back. The wire,
 /// across both doors, is the heap stage's.
-#[cfg(feature = "transport-batching")]
 #[test]
 fn a_message_past_the_budget_mid_window_leaves_no_frame_half_built() {
     let big = [0x77u8; 300];
@@ -1031,37 +976,19 @@ fn a_message_past_the_budget_mid_window_leaves_no_frame_half_built() {
     );
     // ARCHITECTURE section 9.1 -- and so did the oversize message's chain: it is
     // never staged whole on the heap, each fragment is written into a slot.
-    #[cfg(feature = "transport-fragmentation")]
-    {
-        assert!(
-            link.heap().is_empty(),
-            "every frame of the window, the chain included, left as a slot"
-        );
-        assert!(
-            actions.fragment_lend_counts().slot_fragments >= 2,
-            "the 300-byte message left as a lent chain over a 200-byte budget"
-        );
-        assert_eq!(
-            link.aborts(),
-            0,
-            "the slot lent for the oversize message carried its first fragment"
-        );
-    }
-    #[cfg(not(feature = "transport-fragmentation"))]
-    {
-        let _ = &actions;
-        assert_eq!(
-            answers[1],
-            Err(wz_session_core::send_wire_error::SendWireError::Codec(
-                sce_forge_runtime::codec::CodecError::BufferOverflow
-            )),
-            "no frame past the batch is sent"
-        );
-        assert!(
-            link.aborts() >= 1,
-            "the slot lent for the oversize message came back"
-        );
-    }
+    assert!(
+        link.heap().is_empty(),
+        "every frame of the window, the chain included, left as a slot"
+    );
+    assert!(
+        actions.fragment_lend_counts().slot_fragments >= 2,
+        "the 300-byte message left as a lent chain over a 200-byte budget"
+    );
+    assert_eq!(
+        link.aborts(),
+        0,
+        "the slot lent for the oversize message carried its first fragment"
+    );
     link.assert_every_slot_home();
 }
 
@@ -1070,7 +997,6 @@ fn a_message_past_the_budget_mid_window_leaves_no_frame_half_built() {
 /// budget, which takes the fragment path. The send is refused typed, the slot comes back, and the
 /// SN minted for it is given back: the next message's frame is the one a window holding only that
 /// message writes. CONTROL: that window, alone, on a fresh session.
-#[cfg(all(feature = "transport-batching", feature = "transport-fragmentation"))]
 #[test]
 fn a_message_its_encoder_refuses_mid_window_is_refused_and_spends_no_sn() {
     let control_link = LendingLink::new(true, 2, BATCH_SLOT, HEADROOM);
@@ -1116,7 +1042,6 @@ fn a_message_its_encoder_refuses_mid_window_is_refused_and_spends_no_sn() {
 
 /// A link with no slot free: the window is staged on the heap as it always was,
 /// with the same bytes, and the fallback is counted, not silent.
-#[cfg(feature = "transport-batching")]
 #[test]
 fn a_dry_pool_stages_the_window_on_the_heap_and_counts_it() {
     let payloads: [&[u8]; 3] = [b"x", b"y", b"z"];
@@ -1149,7 +1074,6 @@ fn a_dry_pool_stages_the_window_on_the_heap_and_counts_it() {
 /// slot held by another conduit's open batch sends that batch first and takes the slot. Turned red
 /// by a lend that gives up on a held slot (`lease_on` without `send_open_lent_batches`): the
 /// second conduit's frame is staged on the heap and refused at the byte door.
-#[cfg(all(feature = "transport-batching", feature = "transport-qos"))]
 #[test]
 fn two_conduits_alternating_over_one_slot_lose_no_message() {
     let link = LendingLink::new(true, 1, BATCH_SLOT, HEADROOM);
@@ -1200,7 +1124,6 @@ fn two_conduits_alternating_over_one_slot_lose_no_message() {
 
 /// A slot that cannot hold the whole budget is refused: a frame built in it
 /// would close earlier than the heap frame and change the wire. Counted.
-#[cfg(feature = "transport-batching")]
 #[test]
 fn a_slot_short_of_the_budget_is_given_back_and_the_window_staged_on_the_heap() {
     let payloads: [&[u8]; 2] = [b"short", b"slot"];
@@ -1221,7 +1144,6 @@ fn a_slot_short_of_the_budget_is_given_back_and_the_window_staged_on_the_heap() 
 /// lender, and the frame leaves on the link placed when the window closes, the heap stage's frame
 /// byte for byte. Turned red by a placement that leaves the record of the old link's slot for the
 /// next link to send by.
-#[cfg(feature = "transport-batching")]
 #[test]
 fn a_placement_mid_window_moves_the_open_frame_off_the_slot_its_link_lent() {
     let payloads: [&[u8]; 2] = [b"in", b"flight"];
@@ -1250,7 +1172,6 @@ fn a_placement_mid_window_moves_the_open_frame_off_the_slot_its_link_lent() {
 /// A reopen in the middle of a window discards the open frame, as it discards a
 /// heap frame (the sequence numbers start over): the slot goes back to the link
 /// that lent it, and nothing half built reaches the wire.
-#[cfg(all(feature = "transport-batching", feature = "session-reconnect"))]
 #[test]
 fn a_reopen_mid_window_gives_the_open_frames_slot_back() {
     let old = LendingLink::new(true, 1, BATCH_SLOT, HEADROOM);
@@ -1277,7 +1198,6 @@ fn a_reopen_mid_window_gives_the_open_frames_slot_back() {
 /// A close in the middle of a window drains the open frame first, as its slot,
 /// and only then sends the close: data batched before the close is not lost
 /// behind it.
-#[cfg(all(feature = "transport-batching", feature = "codec-close"))]
 #[test]
 fn a_close_mid_window_sends_the_open_slot_before_the_close() {
     let link = LendingLink::new(true, 1, BATCH_SLOT, HEADROOM);
@@ -1298,7 +1218,6 @@ fn a_close_mid_window_sends_the_open_slot_before_the_close() {
 
 /// A session dropped with a window open gives the slot back: the link holding
 /// the record returns it as it goes, and nothing is sent.
-#[cfg(feature = "transport-batching")]
 #[test]
 fn a_session_dropped_mid_window_gives_the_slot_back() {
     let link = LendingLink::new(true, 1, BATCH_SLOT, HEADROOM);
@@ -1317,7 +1236,6 @@ fn a_session_dropped_mid_window_gives_the_slot_back() {
 /// THE CLAIM of a burst (`ResponseSink::begin_burst`): what a drain sends, the replies and the
 /// `Final` that ends them, leaves as ONE frame in ONE slot, the frame a window of the same
 /// messages makes, where without it each message is a frame of its own.
-#[cfg(feature = "transport-batching")]
 #[test]
 fn a_burst_gathers_what_a_drain_sends_into_one_frame() {
     use wz_session_core::response_sink::ResponseSink;
@@ -1365,7 +1283,6 @@ fn a_burst_gathers_what_a_drain_sends_into_one_frame() {
 
 /// A window somebody else opened is not the burst's to close: the burst reports that it opened
 /// nothing, and ending it sends nothing and leaves the window as it was.
-#[cfg(feature = "transport-batching")]
 #[test]
 fn a_burst_inside_a_window_of_the_applications_leaves_that_window_open() {
     use wz_session_core::response_sink::ResponseSink;
@@ -1399,7 +1316,6 @@ fn a_burst_inside_a_window_of_the_applications_leaves_that_window_open() {
 /// THE CLAIM of a reply hold (`SessionLinkActions::hold_replies`): the replies sent while it is
 /// raised wait in one open frame and leave in one send at its release, the frame a window of the
 /// same messages makes, where without the hold each is a send of its own.
-#[cfg(all(feature = "transport-batching", feature = "codec-response-final"))]
 #[test]
 fn held_replies_leave_in_one_send_at_the_release() {
     use wz_session_core::sample::QosLevel;
@@ -1450,7 +1366,6 @@ fn held_replies_leave_in_one_send_at_the_release() {
 /// A message that is not a reply is not held: sent during a hold it leaves at once, and the frame
 /// the held reply left open leaves before it, so the wire is the one the two make with no hold,
 /// SN for SN.
-#[cfg(all(feature = "transport-batching", feature = "codec-response-final"))]
 #[test]
 fn a_put_during_a_reply_hold_leaves_at_once_after_the_held_frame() {
     use wz_session_core::sample::QosLevel;
@@ -1488,7 +1403,6 @@ fn a_put_during_a_reply_hold_leaves_at_once_after_the_held_frame() {
 
 /// A hold already raised is its raiser's: a second hold reports that it raised nothing, and its
 /// release sends nothing and leaves the replies held.
-#[cfg(all(feature = "transport-batching", feature = "codec-response-final"))]
 #[test]
 fn a_hold_inside_a_hold_leaves_the_replies_held() {
     use wz_session_core::sample::QosLevel;
@@ -1512,7 +1426,6 @@ fn a_hold_inside_a_hold_leaves_the_replies_held() {
 
 /// A window the application opened is its own to drain: the replies held inside it join its
 /// frame, and the hold's release leaves that window open and gathering.
-#[cfg(all(feature = "transport-batching", feature = "codec-response-final"))]
 #[test]
 fn a_reply_hold_inside_a_window_of_the_applications_leaves_that_window_open() {
     use wz_session_core::sample::QosLevel;

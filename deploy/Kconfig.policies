@@ -3436,7 +3436,11 @@ config WZ_POLICY_LINK_ADMISSION
 	  link to a node the session holds is refused as link-refusal says, a Close with
 	  MAX_LINKS or the link's end alone: of two links that went the same way the
 	  first up is kept, and of two nodes that dialled each other
-	  the link the link-tie-order policy names is kept at both ends. A build without
+	  the link the link-tie-order policy names is kept at both ends. A node whose own
+	  dial that rule gives up answers the other link only once the dial ended: a peer
+	  that asks no such rule, as zenoh's, may have taken the dial already, and closes
+	  the whole session with a link closed after its OpenAck. The dial it took is
+	  kept, and the other link refused before its own. A build without
 	  the link-admission capability has only off. A session that gossips runs it on
 	  whatever is selected here, since its gossip dials the nodes it is told of
 	  whether or not a link to them is under way.

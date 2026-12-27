@@ -3103,12 +3103,13 @@ pub struct PlainWay {
 
 #[cfg(feature = "alloc")]
 impl PlainWay {
-    /// The way a write of an entity is sent the plain way with `levels`: the one making of a way,
-    /// whether the entity's declaration keeps it as its row is put ([`SessionTables::declare`]) or
-    /// its entity states it again ([`SessionTables::keep_write_filter_plain`]). `None` in a build
-    /// that sends no plain Put ([`QosLevels::plain_params`]).
-    fn of(levels: QosLevels, bodied: bool) -> Option<Self> {
-        levels.plain_params().map(|_| Self { bodied })
+    /// The way a write of an entity is sent the plain way: the one making of a way, whether the
+    /// entity's declaration keeps it as its row is put ([`SessionTables::declare`]) or its entity
+    /// states it again ([`SessionTables::keep_write_filter_plain`]). `None` in a build that sends no
+    /// plain Put; one that sends them sends one of any levels ([`QosLevels::plain_params`]), so no
+    /// level is read here.
+    fn of(bodied: bool) -> Option<Self> {
+        cfg!(feature = "codec-push").then_some(Self { bodied })
     }
 }
 
@@ -6999,10 +7000,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 #[cfg(feature = "alloc")]
                 let plain = ask
                     .plain
-                    .then(|| {
-                        let bodied = FilterFacts::encoding_in(ask.word).is_some();
-                        PlainWay::of(QosLevels::of_bits(ask.word), bodied)
-                    })
+                    .then(|| PlainWay::of(FilterFacts::encoding_in(ask.word).is_some()))
                     .flatten();
                 let (handle, row) = vacant.insert(WriteFilterRow {
                     plane: ask.plane,
@@ -8445,8 +8443,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if let Some(levels) = plain {
             row.words.facts.keep_levels(levels);
         }
-        row.plain
-            .set(plain.and_then(|levels| PlainWay::of(levels, bodied)));
+        row.plain.set(plain.and_then(|_| PlainWay::of(bodied)));
     }
 
     /// Keep the plain way of write filter `filter`'s entity again as its declaration kept it, from

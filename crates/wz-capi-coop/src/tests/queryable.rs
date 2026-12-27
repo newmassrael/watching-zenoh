@@ -2689,7 +2689,9 @@ fn two_sessions_that_stop_each_others_read_are_ended_by_their_spent_wait_for_roo
 /// session holds for that link are refused to it, the first of them counted, and the replies held
 /// reach the router once the link takes bytes again, the query's Final after them. The CONTROL is
 /// every reply before the first refused, each answered `Ok`. Turned red by a reply past the
-/// replies held answered `Ok` and dropped, by a refusal not counted, or by a held reply lost.
+/// replies held answered `Ok` and dropped, by a refusal not counted, by a held reply lost, or, where
+/// a send waits behind what a link is owed, by the last of it leaving with no ring
+/// (`Session::write_owed`).
 #[cfg(feature = "queryable")]
 #[cfg(wz_owes_answers)]
 #[test]
@@ -2737,8 +2739,15 @@ fn a_reply_past_the_replies_held_for_a_link_with_no_room_is_refused_and_counted(
             "CONTROL: each reply before it is taken or held"
         );
         assert_eq!(engine.replies_unheld(), 1, "the refused reply is counted");
+        #[cfg(wz_behind_waiters)]
+        let rung = engine.rings_of_answers_owed();
         sim.give_room(STAND_IN_AT);
         sim.rest(&engine);
+        #[cfg(wz_behind_waiters)]
+        assert!(
+            engine.rings_of_answers_owed() > rung,
+            "the last of what the link was owed rings the sends it held back"
+        );
         let mut heard = vec!["reply"; sent.len()];
         heard.push("final");
         assert_eq!(
