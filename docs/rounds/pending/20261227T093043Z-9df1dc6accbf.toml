@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A release build of the C library can be told the record of its runs it is compiled by, and refuses one that is of another library. This is the first step of compiling releases by a recorded profile (docs/design/release-profile.md): the record's form, its key and the refusal. The record is kept with the sources, and its key names what the compiler read by content and by no commit, so a landing that touches no file of the library leaves it standing. No release, measured build, image or budget is compiled by one yet.
+'''
+changes = '''
+- scripts/lib/library_profile.py: the key of a record (the files of each crate of the library's graph, the lock's checksum of every other package, the compiler, the target, the features and limits, the configurations, the list of scenes, the record itself), written, read and held; a refusal names each field and each crate that moved, came or went, and how the record is made again
+- scripts/lib/capi_library_build.py --profile-record: with --release-form, holds the record to the library before anything is compiled and names it to the compiler by a copy of its content's name; the first link a plan is traced on is compiled by it too
+- a record is refused for a Windows library until a reading on Windows shows its gain, and for a device always
+- docs/design/release-profile.md: what is decided, the key, the scenes, Windows, and which step holds each of the four conditions
+- scripts/run-ci.sh runs the new selftest; bx.toml names the new module to the two actions that import it
+'''
+verification = '''
+- library_profile.py --selftest: 19 of 19; capi_library_build.py --selftest: 72 of 72, four of them the record's; --check: exit 0
+- the packages of the library's own graph were read by cargo tree and looked up in cargo metadata: 70, none missing, 34 of them crates of this tree
+- land_preflight.py --tip: rc 0 on 9df1dc6accb onto b735396b24e1; the fourteen static gates: exit 0
+'''
+carry = '''
+- No record exists and none was made: the recorder and the scenes are the second step. The command with a record was not run on the real library; its key was made and held on synthetic crates.
+- A crate's own unit tests under src are in its key, so a change of one alone asks for a new record.
+- A C source outside every crate's directory is not in the key: a record weighs no C.
+- Images, budgets, the instruction ratchet and the performance matrix are unchanged: no build passes the option.
+'''
