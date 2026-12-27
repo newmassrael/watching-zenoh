@@ -22,7 +22,7 @@ use wz_capi_port::EngineCallbacks;
 
 #[cfg(wz_rows_late)]
 use wz_heap::late_commit::{LateRef, OpenCommit};
-#[cfg(wz_rows_late)]
+#[cfg(feature = "commit-rows")]
 use wz_session_core::bounded::{commit_laid_out, late_room};
 use wz_session_core::bounded::{
     first_rows_meet, laid_out_bytes, write_laid_out, FirstRowsMeet, LaidLine, LaidLines,
@@ -100,13 +100,13 @@ impl<Abi: EngineCallbacks> AfterArena<Abi> {
     };
 
     /// How far into its page the rows end and the keys start: the page parted as the rows and the
-    /// build's keys part their bytes, so the declarations that fill the one fill the other, and the
+    /// build's near keys part their bytes, so the declarations that fill the one fill the other, and the
     /// keys left [`Self::FIRST_KEY`] of it at least; less of it for the rows where a get's first row
     /// and the first of the replies held for it would not lie in one page otherwise
     /// ([`first_rows_meet`]), as a session's first get writes both.
     const MEET: usize = {
         let rows = app_row_bytes::<Abi>() as u64;
-        let keys = SessionLimits::BUILD.key_arena_bytes() as u64;
+        let keys = KeySpace::near_bytes(SessionLimits::BUILD.key_arena_bytes()) as u64;
         let at = match (Self::PAGE as u64)
             .saturating_mul(rows)
             .checked_div(rows.saturating_add(keys))
@@ -257,40 +257,50 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> RegistryRe
 
     /// The most rows of a table of the half that waits for its pages (`commit-rows`): an open that
     /// guarantees so many leaves none of them waiting.
-    #[cfg(wz_rows_late)]
+    #[cfg(feature = "commit-rows")]
     pub(in crate::engine) const LATE_ROOM: usize = late_room(Self::APP_LAID);
 
     /// Commit the rows the open lent the half of the placed registry region at `at`
-    /// ([`Self::open`]): of each table its first `kept`, and what lies beside the tables' rows and
-    /// past them in the block's `bytes`, the rest of each a chunk at a time as the table first adds
-    /// a row there. `false` when the memory has no page to give, and then the open is refused.
+    /// ([`Self::open`]): of each table every row, or with `commit-rows` its first `kept`, and what
+    /// lies beside the tables' rows and past them in the block's `bytes`, the rest of each a chunk at
+    /// a time as the table first adds a row there, and the far blocks of `keys` as a key first lies
+    /// there. `false` when the memory has no page to give, and then the open is refused.
     ///
     /// # Safety
     /// `at` points at a `RegistryRegion` [`Self::open`] lent the rows [`AfterArena::rows_in`] finds
     /// in `span`, the bytes past the arena in the block at `block`, of `bytes`, whose pages
-    /// `account` commits and which is committed up to `span`, before any table adds a row; the block
-    /// and its account stand while the half does.
+    /// `account` commits and which is committed up to `span`, before any table adds a row; `keys` are
+    /// the region's, whose blocks lie right past the rows; the block and its account stand while the
+    /// half does.
     #[cfg(wz_rows_late)]
     pub(in crate::engine) unsafe fn commit_rows(
         at: NonNull<Self>,
         (block, account): (NonNull<u8>, LateRef),
         (span, bytes): (NonNull<u8>, usize),
-        kept: usize,
+        keys: KeySpace,
+        #[cfg(feature = "commit-rows")] kept: usize,
     ) -> bool {
         let into = |at: NonNull<u8>| (at.as_ptr() as usize).wrapping_sub(block.as_ptr() as usize);
         // SAFETY: the caller's contract: a field of a region at a pointer that is not null, lent
         // its rows by these very writes, and the block is the account's. The walk starts where the
         // block is committed to, so the bytes left before the rows are committed too.
         unsafe {
-            let half = addr_of_mut!((*at.as_ptr()).app).cast::<u8>();
             let mut walk = OpenCommit::new(block, into(span), account);
-            commit_laid_out(
-                NonNull::new_unchecked(half),
+            let rows = into(AfterArena::<Abi>::rows_in(span));
+            #[cfg(feature = "commit-rows")]
+            if !commit_laid_out(
+                NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).app).cast::<u8>()),
                 Self::APP_LAID,
-                into(AfterArena::<Abi>::rows_in(span)),
+                rows,
                 kept,
                 &mut walk,
-            ) && walk.finish(bytes)
+            ) {
+                return false;
+            }
+            #[cfg(not(feature = "commit-rows"))]
+            let _ = at;
+            keys.leave_far(&mut walk, rows.wrapping_add(app_row_bytes::<Abi>()))
+                && walk.finish(bytes)
         }
     }
 
@@ -514,12 +524,16 @@ mod tests {
             into + first.over <= After::PAGE,
             "the reply's row ends past it"
         );
-        assert!(After::MEET >= first.beside, "and the first declaration's");
+        // A difference: in a build whose tables lie apart the place is 0, which every length is at
+        // or past.
+        let left = After::MEET.checked_sub(first.beside);
+        assert!(left.is_some(), "and the first declaration's");
     }
 
     /// The open's walk commits or leaves waiting every byte the reserve did not commit, wherever in a
     /// page the arena ends: with the rows right past it, and with the most a page leaves before them.
-    /// Turned red by a walk that starts at the rows, whose sums miss the bytes before them.
+    /// Turned red by a walk that starts at the rows, whose sums miss the bytes before them, or by
+    /// one that commits the keys' far blocks.
     #[cfg(wz_rows_late)]
     #[test]
     fn the_walk_counts_the_bytes_left_before_the_rows() {
@@ -553,11 +567,13 @@ mod tests {
                 let span = base.add(off);
                 let rows = After::rows_in(span);
                 let blocks = rows.add(app_row_bytes::<Abi>());
-                let _ = StateRegion::place(region.region, &limits, rows, blocks);
+                let keys = StateRegion::place(region.region, &limits, rows, blocks);
                 let whole = RegistryRegion::commit_rows(
                     Region::registry_at(region.region),
                     (base, LateRef::new(NonNull::from(&account))),
                     (span, off + past),
+                    keys,
+                    #[cfg(feature = "commit-rows")]
                     1,
                 );
                 (rows.as_ptr() as usize - span.as_ptr() as usize, whole)
@@ -568,6 +584,13 @@ mod tests {
             assert!(
                 waiting > 0,
                 "CONTROL: off {off}: a table has rows past its first page"
+            );
+            // The far keys wait but for the pages they share with what lies beside them.
+            let bytes = limits.key_arena_bytes();
+            let far = bytes - KeySpace::near_bytes(bytes);
+            assert!(
+                waiting + 2 * PAGE > far,
+                "off {off}: {waiting} waiting of {far} bytes of far keys"
             );
             assert!(
                 committed + waiting >= off + past,
@@ -903,7 +926,7 @@ mod tests {
         );
     }
 
-    #[cfg(not(wz_face_spans))]
+    #[cfg(all(not(wz_face_spans), feature = "declare"))]
     /// The region's placed registry with its application's half bound, the sets of its places,
     /// the key arena they keep their keys in and the dial role's row, which an engine keeps beside
     /// the region: what a test makes a face's set from.
@@ -918,7 +941,7 @@ mod tests {
         _block: Block,
     }
 
-    #[cfg(not(wz_face_spans))]
+    #[cfg(all(not(wz_face_spans), feature = "declare"))]
     impl Placed {
         fn new(limits: SessionLimits) -> Self {
             let mut block = Block::zeroed();
@@ -964,7 +987,7 @@ mod tests {
         }
     }
 
-    #[cfg(not(wz_face_spans))]
+    #[cfg(all(not(wz_face_spans), feature = "declare"))]
     /// The dial role's set, made by the region's source as its face is, holds its peer's tables to
     /// the session's limits and keeps what its peer declares in the rows the region keeps for the
     /// place, its key in the region's key arena. Turned red by a set whose tables are not placed
@@ -1007,7 +1030,7 @@ mod tests {
         unsafe { core::ptr::drop_in_place(row) };
     }
 
-    #[cfg(not(wz_face_spans))]
+    #[cfg(all(not(wz_face_spans), feature = "declare"))]
     /// A face that goes leaves its place's set to the next face's: the set made again at the place
     /// holds nothing the face before declared, and keeps a declaration of its own. Turned red by a
     /// build that writes the set over what the last face left (its subscriber is still held).
@@ -1034,7 +1057,7 @@ mod tests {
         unsafe { core::ptr::drop_in_place(row) };
     }
 
-    #[cfg(not(wz_face_spans))]
+    #[cfg(all(not(wz_face_spans), feature = "declare"))]
     /// A face's tables keep every key through their set's one handle and give each back through it
     /// as the face goes: the region's key arena holds no key of the face after. Turned red by a
     /// table that keeps a key past its set (a block stays used).

@@ -263,7 +263,7 @@ codec-close = ["wz-runtime-tokio?/codec-close", "wz-runtime-coop?/codec-close"]
 # wz-codecs modules. Consumer module (declare/, pubsub.rs
 # absorb_declare) stays compiled — R311m cascade for the consumer
 # side.
-codec-declare = ["wz-runtime-tokio?/codec-declare"]
+codec-declare = ["wz-runtime-tokio?/codec-declare", "wz-capi-coop?/declare"]
 codec-fragment = ["transport-fragmentation", "wz-runtime-tokio?/codec-fragment"]
 # R311g — codec-frame forwards into wz-runtime-tokio gating the Frame
 # envelope inbound decode path (`InboundFrame::Frame` variant +
@@ -330,13 +330,19 @@ codec-scout = ["wz-runtime-tokio?/codec-scout", "wz-capi-coop?/scout-datagram"]
 # session_glue.rs. `declare-keyexpr = ["keyexpr-mapping", …]` keeps
 # the pre-R309 facade-internal implication so the keyexpr aliasing
 # subsystem stays coherent (mapping_id -> suffix table membership).
-declare-final = ["wz-runtime-tokio?/declare-final"]
-declare-interest = ["wz-runtime-tokio?/declare-interest"]
-declare-keyexpr = ["keyexpr-mapping", "wz-runtime-tokio?/declare-keyexpr"]
+# The cooperative engine's one feature of the plane (`wz-capi-coop`'s `declare`) is what each member
+# names there: its table of what it tells a peer is one, whatever kinds a deploy declares.
+declare-final = ["wz-runtime-tokio?/declare-final", "wz-capi-coop?/declare"]
+declare-interest = ["wz-runtime-tokio?/declare-interest", "wz-capi-coop?/declare"]
+declare-keyexpr = [
+    "keyexpr-mapping",
+    "wz-runtime-tokio?/declare-keyexpr",
+    "wz-capi-coop?/declare",
+]
 declare-queryable = ["wz-runtime-tokio?/declare-queryable", "wz-capi-coop?/queryable"]
-declare-subscriber = ["wz-runtime-tokio?/declare-subscriber"]
+declare-subscriber = ["wz-runtime-tokio?/declare-subscriber", "wz-capi-coop?/declare"]
 declare-token = ["wz-runtime-tokio?/declare-token", "wz-capi-coop?/liveliness"]
-declare-undeclare = ["wz-runtime-tokio?/declare-undeclare"]
+declare-undeclare = ["wz-runtime-tokio?/declare-undeclare", "wz-capi-coop?/declare"]
 
 # ----- domain: encoding (7 atomic, 0 active / 7 reserved) -----
 # R311cg — audit-only ratify. Encoding in wz is the wire-level

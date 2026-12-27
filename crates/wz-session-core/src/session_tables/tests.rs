@@ -5970,12 +5970,15 @@ fn a_get_whose_gate_is_too_long_is_refused_and_keeps_no_row() {
     );
 }
 
-/// The most bytes of keys a test's placed tables keep: the build's, and no fewer than a test of
-/// them states.
-pub(crate) const PLACED_KEY_BYTES: usize = if crate::caps::KEY_ARENA_BYTES > 4096 {
-    crate::caps::KEY_ARENA_BYTES
-} else {
-    4096
+/// The most bytes of keys a test's placed tables keep: the build's near ones, as they lie in the
+/// test's own block, and no fewer than a test of them states.
+pub(crate) const PLACED_KEY_BYTES: usize = {
+    let near = crate::key_arena::KeySpace::near_bytes(crate::caps::KEY_ARENA_BYTES);
+    if near > 4096 {
+        near
+    } else {
+        4096
+    }
 };
 
 /// A session's tables of the region policy, their rows and their key arena, in a block of their

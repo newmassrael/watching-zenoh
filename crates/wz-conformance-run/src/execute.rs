@@ -24,7 +24,7 @@ use wz_conformance_lt::tap::{Crossings, Tap};
 use crate::catalog::Prepared;
 use crate::follow::{Followed, RunLog};
 use crate::interpreted::executable;
-use crate::log::{head, LogRecord};
+use crate::log::{head, LogRecord, MOST_LOG_OCTETS};
 use crate::record::Record;
 
 /// How long a live run waits for an input, on the host's clock, before it reads the caller's
@@ -127,10 +127,13 @@ pub enum Outcome {
 pub enum At {
     /// The upper tester was not reached, or its channel ended before the test case did.
     UpperTester,
-    /// The test link of this name could not be opened.
+    /// The test link of this name could not be opened or read, or it brought more than a run is
+    /// handed of a link, which is what a log holds ([`MOST_LOG_OCTETS`]).
     Link(String),
     /// The tap refused octets of the link or channel of this name.
     Tap(String),
+    /// The run was to write more than a log holds ([`MOST_LOG_OCTETS`]).
+    Log,
     /// The test case asked for what the test system does not carry.
     Suite,
     /// The record is none of this test case, or the test case no longer sends what it holds.
@@ -151,6 +154,18 @@ pub fn execute(
     clock: Arc<dyn Clock>,
     log: &mut dyn FnMut(LogRecord<'_>),
     cancel: &Cancel,
+) -> Outcome {
+    execute_within(case, over, clock, log, cancel, MOST_LOG_OCTETS)
+}
+
+/// [`execute`], with a log whose lines hold `most` octets together.
+fn execute_within(
+    case: Executable,
+    over: Over<'_>,
+    clock: Arc<dyn Clock>,
+    log: &mut dyn FnMut(LogRecord<'_>),
+    cancel: &Cancel,
+    most: usize,
 ) -> Outcome {
     let since = clock.elapsed();
     let upper = match &over {
@@ -180,13 +195,26 @@ pub fn execute(
         Ok(ran) => ran,
         Err(failure) => return none(failure, record(&Recorded::default())),
     };
-    let (end, recorded) = drive(&case, adapter, &watch, log, cancel);
+    let Driven {
+        end,
+        recorded,
+        is_over,
+    } = drive(&case, adapter, &watch, log, cancel, most);
     let record = record(&recorded);
+    let failure = |stopped: bool| {
+        let over = || {
+            (
+                At::Log,
+                format!("the run's log was to hold over {most} octets"),
+            )
+        };
+        watch.failure(stopped).or_else(|| is_over.then(over))
+    };
     let result = match end {
         TestCaseEnd::Ended(result) => result,
-        TestCaseEnd::Stopped(_) => return none(watch.failure(true), record),
+        TestCaseEnd::Stopped(_) => return none(failure(true), record),
     };
-    if let Some((at, why)) = watch.failure(false) {
+    if let Some((at, why)) = failure(false) {
         return Outcome::TestSystem { at, why, record };
     }
     if let Some(why) = watch.replays.and_then(|held| held.parted(&recorded)) {
@@ -273,11 +301,17 @@ fn blame(fault: &Fault, upper: Option<&str>, stopped: bool) -> Option<At> {
     match fault {
         Fault::Unopened(unopened) => Some(opening(&unopened.what)),
         Fault::Untapped { port, .. } => Some(At::Tap(port.clone())),
+        // What the channel brought and the run was not handed may be what the test case then waited
+        // for, so its verdict tells nothing, stopped or not.
+        Fault::Ended {
+            port,
+            how: Ended::Overlong { .. } | Ended::Overrun { .. },
+        } if is_upper(port) => Some(At::UpperTester),
         Fault::Ended { port, .. } if is_upper(port) => stopped.then_some(At::UpperTester),
         Fault::Ended { port, how } => match how {
             Ended::Closed(_) => None,
             Ended::Overlong { .. } => Some(At::Suite),
-            Ended::Unread(_) => Some(At::Link(port.clone())),
+            Ended::Overrun { .. } | Ended::Unread(_) => Some(At::Link(port.clone())),
         },
         Fault::Unsent { port, why } => match why {
             // A test case sends on a link the implementation dials once something has arrived on
@@ -331,6 +365,9 @@ fn live<'a>(
         cancel: cancel.clone(),
         tick: TICK,
         dial_within: DIAL_WITHIN,
+        // The log has each message the run takes, so of what is past its bound the run would write
+        // no line.
+        most: MOST_LOG_OCTETS,
     });
     // The links listen before the upper tester can have the implementation dial them.
     for link in &case.links {
@@ -396,8 +433,16 @@ impl Drop for CancelledByPanic<'_> {
     }
 }
 
+/// What is left of a run that was driven to its end.
+struct Driven {
+    end: TestCaseEnd,
+    recorded: Recorded,
+    /// Whether it wrote more than its log holds.
+    is_over: bool,
+}
+
 /// Run `case` over `adapter` on a thread of its own, and hand `log` its records on this one as
-/// the run writes them: `log` is the caller's and need not cross threads, which what the runtime
+/// the run writes them, `most` octets of them: `log` is the caller's and need not cross threads, which what the runtime
 /// calls must.
 fn drive(
     case: &Executable,
@@ -405,14 +450,15 @@ fn drive(
     watch: &Watch<'_>,
     log: &mut dyn FnMut(LogRecord<'_>),
     cancel: &Cancel,
-) -> (TestCaseEnd, Recorded) {
+    most: usize,
+) -> Driven {
     let test_case = &case.test_case;
     let recorder = RecordingAdapter::wrapping(adapter, test_case.codecs);
     let recorded = recorder.record();
     let (faults, upper) = (Arc::clone(&watch.faults), watch.upper.clone());
     let (to, lines) = mpsc::channel();
     let crossings = Arc::clone(&watch.crossings);
-    let written = RunLog::new(test_case.configuration.clone(), crossings, to);
+    let written = RunLog::new(test_case.configuration.clone(), crossings, to, most);
     let stop = Stop::new();
     let cancelled = cancel.clone();
     let followed = Followed {
@@ -432,12 +478,11 @@ fn drive(
     )
     .with_codecs(test_case.codecs)
     .with_record_sink(written.sink());
-    let end = thread::scope(|scope| {
+    let (end, is_over) = thread::scope(|scope| {
         let _cancels = CancelledByPanic(cancel);
         let running = scope.spawn(move || {
             let end = run.run_unless_stopped(&stop);
-            written.end();
-            end
+            (end, written.end())
         });
         // The lines end as the run drops what writes them.
         for line in lines {
@@ -451,7 +496,11 @@ fn drive(
             .join()
             .unwrap_or_else(|panicked| resume_unwind(panicked))
     });
-    (end, held(&recorded))
+    Driven {
+        end,
+        recorded: held(&recorded),
+        is_over,
+    }
 }
 
 fn held<T: Clone>(shared: &Mutex<T>) -> T {
@@ -465,10 +514,143 @@ fn held<T: Clone>(shared: &Mutex<T>) -> T {
 mod tests {
     use std::io;
 
+    use sce_rust_runtime::test::{
+        Codecs, ComponentContext, ComponentMachine, Configuration, TraceRefusal,
+    };
     use wz_conformance_lt::fault::HostError;
     use wz_conformance_lt::stream_link::Closed;
 
     use super::*;
+
+    /// A component that starts its timer again each time it runs out, `left` times, and then
+    /// judges.
+    struct Ticks {
+        context: Option<ComponentContext>,
+        left: u32,
+        ended: bool,
+    }
+
+    impl ComponentMachine for Ticks {
+        fn start(&mut self, context: ComponentContext) {
+            context.start_timer("tick", 1);
+            self.context = Some(context);
+        }
+
+        fn deliver_snapshot(&mut self) {
+            let context = self.context.as_ref().expect("a started machine");
+            if !context.timed_out("tick") {
+                return;
+            }
+            context.timeout("tick");
+            if self.left == 0 {
+                context.setverdict(Verdict::Pass, "it ticked");
+                self.ended = true;
+            } else {
+                self.left -= 1;
+                context.start_timer("tick", 1);
+            }
+        }
+
+        fn terminated(&self) -> bool {
+            self.ended
+        }
+    }
+
+    /// How long the case ticks, each a microsecond after the last, before its guard ends it.
+    const TICKS_FOR: Duration = Duration::from_millis(10);
+
+    /// A clock a replay does not wait on.
+    struct Still;
+
+    impl Clock for Still {
+        fn elapsed(&self) -> Duration {
+            Duration::ZERO
+        }
+    }
+
+    /// The replay of a case that ticks `times`, whose log holds `most` octets: its end, and the
+    /// lines after the first.
+    fn ticked(times: u32, most: usize) -> (Outcome, Vec<String>) {
+        let machine = move |_: &str| {
+            let ticks = Ticks {
+                context: None,
+                left: times,
+                ended: false,
+            };
+            Some(Box::new(ticks) as Box<dyn ComponentMachine>)
+        };
+        let timers = [("Ticks".to_string(), vec!["tick".to_string()])];
+        let case = Executable {
+            suite: "suite".to_string(),
+            test_case: TestCase {
+                name: "case".to_string(),
+                configuration: Configuration {
+                    mtc_type: "Ticks".to_string(),
+                    timers_of_type: timers.into(),
+                    ..Configuration::default()
+                },
+                machines: Arc::new(machine),
+                module_parameters: Vec::new(),
+                inputs: |port, of, _| Err(TraceRefusal::not_an_input(port, of, &[])),
+                codecs: Codecs {
+                    decode: |_, _| None,
+                    encode: |_| None,
+                },
+            },
+            guard: TICKS_FOR,
+            module_parameters: ModuleParameters::default(),
+            upper_tester: None,
+            links: Vec::new(),
+        };
+        let record = Record::of("suite", "case", &Recorded::default());
+        let (over, clock) = (Over::Recorded(&record), Arc::new(Still));
+        let mut lines = Vec::new();
+        let mut log = |record: LogRecord<'_>| lines.push(record.json.to_string());
+        let outcome = execute_within(case, over, clock, &mut log, &Cancel::default(), most);
+        lines.remove(0);
+        (outcome, lines)
+    }
+
+    fn octets_of(lines: &[String]) -> usize {
+        lines.iter().map(String::len).sum()
+    }
+
+    /// The last line of the log is written once the case has ended, so a run that is over by that
+    /// line alone was not stopped. It has no verdict either: its log does not say it.
+    #[test]
+    fn a_run_is_judged_when_its_log_holds_what_it_wrote_and_not_with_an_octet_less() {
+        let (outcome, whole) = ticked(3, usize::MAX);
+        assert!(matches!(outcome, Outcome::Judged { .. }), "{outcome:?}");
+        assert!(whole.len() > 3, "{whole:?}");
+        let most = octets_of(&whole);
+        let (outcome, lines) = ticked(3, most);
+        let Outcome::Judged { verdict, .. } = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(verdict, Verdict::Pass);
+        assert_eq!(lines, whole);
+        let (outcome, lines) = ticked(3, most - 1);
+        let Outcome::TestSystem { at, why, .. } = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(at, At::Log);
+        assert!(why.contains(&(most - 1).to_string()), "{why}");
+        assert_eq!(lines, whole[..whole.len() - 1]);
+    }
+
+    /// Without the bound the case ticks until its guard, which its verdict `error` says.
+    #[test]
+    fn a_run_that_writes_without_end_ends_at_what_its_log_holds() {
+        let (_, few) = ticked(3, usize::MAX);
+        let most = 2 * octets_of(&few);
+        let (outcome, lines) = ticked(u32::MAX, most);
+        assert!(
+            matches!(&outcome, Outcome::TestSystem { at: At::Log, .. }),
+            "{outcome:?}"
+        );
+        assert!(octets_of(&lines) <= most);
+        assert!(lines.len() > few.len());
+    }
 
     #[test]
     fn what_the_implementation_does_to_the_test_link_is_no_failure_of_the_test_system() {
@@ -501,6 +683,27 @@ mod tests {
                 true,
                 Some(At::Link("link".into())),
             ),
+            (
+                ended("link", Ended::Overrun { most: 1 }),
+                true,
+                Some(At::Link("link".into())),
+            ),
+            (
+                ended("ut", Ended::Overrun { most: 1 }),
+                false,
+                Some(At::UpperTester),
+            ),
+            (
+                ended("link", Ended::Overrun { most: 1 }),
+                false,
+                Some(At::Link("link".into())),
+            ),
+            (
+                ended("ut", Ended::Overlong { length: 1 }),
+                false,
+                Some(At::UpperTester),
+            ),
+            (ended("ut", Ended::Unread(host())), false, None),
             (
                 on("link", Unsent::Refused(WriteRefused::Ungrouped(host()))),
                 true,

@@ -2288,7 +2288,7 @@ pub fn subtree_keyexpr_reference<'f>(
                 // R2457's rule, read off the OWNER rather than off the tables:
                 // see `KeyexprSpaces::cause`.
                 Err((space, _)) => Err(UnresolvedRef {
-                    cause: at.spaces.cause(space),
+                    cause: at.spaces.cause(at.place, space, id),
                     id,
                     suffix: suffix.filter(|s| !s.is_empty()).map(Box::from),
                     bound: at.spaces.fixed_binding(id, suffix).map(Box::from),

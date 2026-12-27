@@ -31,6 +31,7 @@ mod pico_missing_fragment_twice_and_diff;
 mod pico_node_lists_twice_and_diff;
 mod pico_open_answers_twice_and_diff;
 mod pico_option_defaults_twice_and_diff;
+mod pico_option_values_twice_and_diff;
 mod pico_owned_gravestone_twice_and_diff;
 mod pico_peer_full_link_twice_and_diff;
 mod pico_query_target_twice_and_diff;
