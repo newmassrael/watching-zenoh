@@ -2569,6 +2569,12 @@ pub struct BlockFirstJob {
 /// dropped.
 pub const KEEPS_FIRSTS: bool = cfg!(wz_first_waits);
 
+/// A place's name (`DispatchStage::first_name`) is of every message that waits in it, one after
+/// another, so a chain kept under it is told by its bytes.
+#[cfg(wz_first_waits)]
+const _: () =
+    assert!(!(DispatchStage::FIRST_PLACE as u64) & crate::tx_deadline::MANY_MESSAGES != 0);
+
 /// Which pass through [`SessionLinkActions::dispatch_network_message_at`] a message is on: what
 /// holds of its send, a bit for each answer the chokepoint asks. A stage is one of the values named
 /// below, so the chokepoint reads the word and never which stage it was.
