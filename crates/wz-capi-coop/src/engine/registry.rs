@@ -94,7 +94,7 @@ use crate::arena::FacePeers;
 use wz_session_core::session_state::{MatchingRead, SessionState};
 #[cfg(feature = "query")]
 use wz_session_core::session_tables::{GetKind, PendingGetHandle};
-#[cfg(wz_group_senders)]
+#[cfg(any(wz_group_senders, all(feature = "group", feature = "liveliness-get")))]
 use wz_session_core::session_zid::SessionZid;
 
 use wz_session_core::declare::matching::MatchingSink;
@@ -212,17 +212,39 @@ fn routed_get_of<Abi: EngineCallbacks>(
     row.owed().owes(ROUTER_PLACE).then_some(get)
 }
 
+/// The Interest id of the session's own that `id`, which a declaration of `sender`
+/// (`LentDeclare::sender`) names, answers: as the session drew it on a link, and in the own names of
+/// the session of `zid` on a group (`RequestNames`), whose members hear the answers to each other's
+/// Interests too, so what one says to another's names no snapshot of this session's.
+#[cfg(feature = "liveliness-get")]
+#[inline(always)]
+fn own_interest(
+    sender: u64,
+    id: u64,
+    #[cfg(feature = "group")] zid: &SessionZid,
+) -> wz_session_core::wire_id::InterestId {
+    let id = wz_session_core::wire_id::interest_id_as_read(id);
+    #[cfg(feature = "group")]
+    if sender != 0 {
+        core::hint::cold_path();
+        return wz_session_core::wire_id::RequestNames::on_group(zid.as_slice()).turned(id);
+    }
+    #[cfg(not(feature = "group"))]
+    let _ = sender;
+    id
+}
+
 /// The pending snapshot the Interest id `interest_id` names, while the face at place `at` owes it
 /// a Final: what a token or a DeclFinal of that face answers. `None` for an id that names no
 /// pending snapshot, or one that face was not asked.
 #[cfg(feature = "liveliness-get")]
 fn snapshot_asked_of<Abi: EngineCallbacks>(
     tables: &super::CoopTables<Abi>,
-    interest_id: u64,
+    interest_id: wz_session_core::wire_id::InterestId,
     at: usize,
 ) -> Option<PendingGetHandle> {
     use wz_session_core::get_legs::LegColumn;
-    let get = tables.snapshot_get(wz_session_core::wire_id::interest_id_as_read(interest_id))?;
+    let get = tables.snapshot_get(interest_id)?;
     let row = tables.kept_pending_get(get)?;
     row.owed().owes(at).then_some(get)
 }
@@ -1758,6 +1780,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         face: HeldFace,
         declare: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
         #[cfg(feature = "liveliness")] token: Option<&mut TokenRoom>,
+        #[cfg(all(feature = "group", feature = "liveliness-get"))] zid: &SessionZid,
     ) -> bool {
         use wz_session_core::declare::remote::DeclareCame;
         #[cfg(feature = "declarations-synced-event")]
@@ -1789,6 +1812,8 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
                     (face.at(), &mut *asks),
                     declare,
                     token,
+                    #[cfg(all(feature = "group", feature = "liveliness-get"))]
+                    zid,
                 );
                 // A token a pending liveliness get claims is that get's alone: no plane reads it.
                 #[cfg(feature = "liveliness-get")]
@@ -1806,11 +1831,17 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         if came.moved() {
             self.matching.wrote();
         }
-        // A declaration's Final ends a snapshot's leg, which every member of a group owes.
+        // A declaration's Final ends a snapshot's leg.
         #[cfg(feature = "liveliness-get")]
         if let Some(interest_id) =
             wz_session_core::declare::liveliness_get::snapshot_final_view(declare.view())
         {
+            let interest_id = own_interest(
+                declare.sender(),
+                interest_id,
+                #[cfg(feature = "group")]
+                zid,
+            );
             self.end_snapshot_leg(face, interest_id);
         }
         self.tell_watches_after(
@@ -1875,12 +1906,14 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
     /// as a query's leg ends at its Final ([`Self::end_get_leg`]). An id of the snapshots' range
     /// whose snapshot is no longer pending is a late answer: dropped.
     #[cfg(feature = "liveliness-get")]
-    fn end_snapshot_leg(&mut self, face: HeldFace, interest_id: u64) {
+    fn end_snapshot_leg(
+        &mut self,
+        face: HeldFace,
+        interest_id: wz_session_core::wire_id::InterestId,
+    ) {
         let tables = &mut self.app.tables;
         // An Interest of another kind (a subscriber's, a filter's) is no snapshot's.
-        if let Some(get) =
-            tables.snapshot_get(wz_session_core::wire_id::interest_id_as_read(interest_id))
-        {
+        if let Some(get) = tables.snapshot_get(interest_id) {
             // A Final of a face the snapshot was not asked of is stray: nothing to say.
             let _ = tables.answer_leg(get, face.at());
         }
@@ -1945,6 +1978,7 @@ fn lend_token<Abi: EngineCallbacks>(
     #[cfg(feature = "liveliness-get")] (at, asks): (usize, &mut SnapshotAsks),
     record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
     room: &mut TokenRoom,
+    #[cfg(all(feature = "group", feature = "liveliness-get"))] zid: &SessionZid,
 ) -> bool {
     use wz_session_core::wireexpr_resolve::ComposeRoom;
     let declare = record.view();
@@ -1969,11 +2003,15 @@ fn lend_token<Abi: EngineCallbacks>(
     // interest a pending get names is left to the get's legs. The get is looked up once, a snapshot
     // being the face's while its column holds the face's place.
     #[cfg(feature = "liveliness-get")]
-    if let Some((interest_id, get)) = declare
-        .interest_id
-        .as_option()
-        .and_then(|&id| Some((id, snapshot_asked_of(&app.tables, id, at)?)))
-    {
+    if let Some((interest_id, get)) = declare.interest_id.as_option().and_then(|&id| {
+        let own = own_interest(
+            record.sender(),
+            id,
+            #[cfg(feature = "group")]
+            zid,
+        );
+        Some((own, snapshot_asked_of(&app.tables, own, at)?))
+    }) {
         // The engine reads no count of keys past the room; the claim needs one to write to.
         let mut oversize = 0;
         let claimed = wz_session_core::declare::liveliness_get::claim_answering_token_view(
@@ -1985,13 +2023,10 @@ fn lend_token<Abi: EngineCallbacks>(
             &mut oversize,
         );
         if claimed.is_some() {
-            room.lent = TokenLent::Token {
-                interest_id: wz_session_core::wire_id::interest_id_as_read(interest_id),
-                get,
-            };
+            room.lent = TokenLent::Token { interest_id, get };
             return false;
         }
-        asks.claimed = Some(interest_id);
+        asks.claimed = declare.interest_id.as_option().copied();
         return false;
     }
     // A peer's declarations of the initial interest are news to every row, as a live one is.

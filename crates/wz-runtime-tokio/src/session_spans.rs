@@ -36,27 +36,3 @@ pub(crate) fn queryable_sink(zid_hex: &str) -> wz_session_core::decl_sink::Boxed
         wz_router_core::routing_spans::session_registered(&zid_hex, true, decl.keyexpr())
     })
 }
-
-/// Install on `half` the sinks that open the spans of what the links of a node `zid_hex` declare.
-/// A table whose observer list refuses one (`MAX_DECL_OBSERVERS`) leaves the half without that
-/// plane's spans, and says so.
-pub(crate) fn open_on(half: &mut wz_session_core::slot_observer::SlotObserver, zid_hex: &str) {
-    #[cfg(feature = "declare-subscriber")]
-    {
-        let installed = half
-            .remote_subscribers
-            .on_subscriber_declared_sink(subscriber_sink(zid_hex));
-        if let Err(refusal) = installed {
-            log::warn!("the subscriber routing spans are not opened: {refusal}");
-        }
-    }
-    #[cfg(feature = "declare-queryable")]
-    {
-        let installed = half
-            .remote_queryables
-            .on_queryable_declared_sink(queryable_sink(zid_hex));
-        if let Err(refusal) = installed {
-            log::warn!("the queryable routing spans are not opened: {refusal}");
-        }
-    }
-}
