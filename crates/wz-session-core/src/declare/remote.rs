@@ -1637,10 +1637,16 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         let met = watches.meets(resolved);
         let said = RowSaid::entity(complete, watches.kept(met));
         let Some(bound) = peer.bind(keys, kind, id, resolved, said) else {
+            if met.met() {
+                watches.unread();
+            }
             return self.missed(kind, peer, keys, local_matching, DeclareCame::REFUSED);
         };
         // An id held already let go of the key it named before, whose filters counted it.
-        let moved = met | bound.held;
+        if bound.held & met.met() {
+            watches.unread();
+        }
+        let moved = met.met() | bound.held;
         // An entity the peer already declared with this completeness is not news: the row is
         // kept for a withdrawal by either id and the application hears of it once.
         #[cfg(feature = "declaration-repeats-once")]
@@ -1797,6 +1803,9 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         // (`KeyRule::for_peer`), whatever key the record names.
         let interest_id = declare.interest_id.as_option().copied();
         let learnt = peer.interest_named(interest_id);
+        if learnt {
+            reads.watches.unread();
+        }
         let came = self.dispatch_declare_view_with_local(
             kind,
             peer,
@@ -1856,36 +1865,59 @@ impl<'r> Watches<'r> {
         Self::new(KeyMeets::new(&met_by_every_key), FilterMoves::UNCOUNTED)
     }
 
-    /// Whether `key`, which a peer declares now, meets a filter.
-    fn meets(&self, key: &str) -> bool {
-        self.meets.call(key, true)
+    /// Which filters `key`, which a peer declares now, meets.
+    fn meets(&self, key: &str) -> Meeting {
+        self.meets.call(key, RowMove::Declared)
     }
 
     /// What a row declared now keeps of `met`, its key's answer.
-    fn kept(&self, met: bool) -> Met {
+    fn kept(&self, met: Meeting) -> Met {
         Met::read(self.at, met)
     }
 
-    /// Whether the key `key` of a row that kept `met` meets a filter.
+    /// Whether the key `key` of a row that went, which kept `met`, meets a filter.
     fn of_row(&self, met: Met, key: &str) -> bool {
-        met.under(self.at)
-            .unwrap_or_else(|| self.meets.call(key, false))
+        let row = match met.under(self.at) {
+            Some(Meeting::NONE) => return false,
+            Some(met) => RowMove::GoneAsRead(met),
+            None => RowMove::Gone,
+        };
+        self.meets.call(key, row).met()
     }
+
+    /// The peer's rows are read by another rule than the one the filters' answers were kept under,
+    /// or miss a declaration the filters were told of: each asks the peers again.
+    fn unread(&self) {
+        self.meets.call("", RowMove::Unread);
+    }
+}
+
+/// What became of the row a dispatch asks the session's write filters about ([`KeyMeets`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowMove {
+    /// The peer declares it now, which opens each filter it meets.
+    Declared,
+    /// It went, and kept no answer of the filters that stand now: its key is read.
+    Gone,
+    /// It went, and met the filters that stand now as told: its key is read against none.
+    GoneAsRead(Meeting),
+    /// No row's: what the filters keep of the peers' answers is let go of.
+    Unread,
 }
 
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 crate::thin_fn! {
-    /// Whether a key meets one of the session's write filters, as a dispatch reads each row it
-    /// moves, and whether that row is one the peer declares now (`declared`), which opens each filter
-    /// it meets: a thin callback, so the closure a caller hands is one body in the image
-    /// and not a second copy behind a vtable's `call_once`.
-    pub struct KeyMeets: Fn(key: &str, declared: bool) -> bool;
+    /// Which of the session's write filters a key meets, as a dispatch reads each row it moves, and
+    /// what became of that row (`row`), by which the filters keep their answers: a thin callback, so
+    /// the closure a caller hands is one body in the image and not a second copy behind a vtable's
+    /// `call_once`.
+    pub struct KeyMeets: Fn(key: &str, row: RowMove) -> Meeting;
 }
 
 /// Every key read as met (`Reads::every`).
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-fn met_by_every_key(_: &str, _: bool) -> bool {
-    true
+fn met_by_every_key(_: &str, _: RowMove) -> Meeting {
+    Meeting::SOME
 }
 
 #[cfg(all(feature = "codec-declare", feature = "alloc"))]
@@ -1917,28 +1949,59 @@ impl FilterMoves {
     }
 }
 
-/// Whether the key of a peer's declaration met one of the session's write filters, as its
-/// declaration read it, with the moves of the filters it was read after ([`FilterMoves`]): the
-/// answer in the low bit and the count, from one, above it.
+/// Which of the session's write filters the key of a peer's declaration met: none, one alone, told
+/// by how many filters stand before it in their table's order, or some that are not told apart.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Met(u16);
+pub struct Meeting(u16);
+
+impl Meeting {
+    /// It met no filter.
+    pub const NONE: Self = Self(0);
+    /// It met a filter, and which one is not told.
+    pub const SOME: Self = Self(1);
+
+    /// It met the filter that `nth` others stand before, and no other: [`Self::SOME`] past the room
+    /// a row keeps it in.
+    pub fn alone(nth: usize) -> Self {
+        match u16::try_from(nth) {
+            Ok(nth) if nth < (u16::MAX >> 1) - 1 => Self(nth.saturating_add(2)),
+            _ => Self::SOME,
+        }
+    }
+
+    /// Whether it met a filter.
+    pub const fn met(self) -> bool {
+        self.0 != 0
+    }
+
+    /// How many filters stand before the one it met alone.
+    pub fn nth(self) -> Option<usize> {
+        self.0.checked_sub(2).map(usize::from)
+    }
+}
+
+/// Which of the session's write filters the key of a peer's declaration met, as its declaration read
+/// it ([`Meeting`], above a low bit left to the row), with the moves of the filters it was read after
+/// ([`FilterMoves`]), from one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Met([u16; 2]);
 
 impl Met {
     /// No answer kept: the row's key was read against no filter, or after uncounted moves.
-    pub const UNREAD: Self = Self(0);
+    pub const UNREAD: Self = Self([0, 0]);
 
     /// `met`, read after `at` moves.
-    pub fn read(at: FilterMoves, met: bool) -> Self {
+    pub fn read(at: FilterMoves, met: Meeting) -> Self {
         if at == FilterMoves::UNCOUNTED {
             return Self::UNREAD;
         }
-        Self(at.0.saturating_add(1).wrapping_shl(1) | u16::from(met))
+        Self([met.0 << 1, at.0.saturating_add(1)])
     }
 
     /// The answer kept, where it was read after `at` moves and is still the one.
-    pub fn under(self, at: FilterMoves) -> Option<bool> {
-        let met = self.0 & 1 != 0;
-        (self != Self::UNREAD && self == Self::read(at, met)).then_some(met)
+    pub fn under(self, at: FilterMoves) -> Option<Meeting> {
+        let [met, read_at] = self.0;
+        (read_at == at.0.saturating_add(1)).then_some(Meeting(met >> 1))
     }
 }
 
@@ -1952,7 +2015,8 @@ pub struct RowSaid([u16; 2]);
 impl RowSaid {
     /// Of a subscriber or a queryable.
     pub fn entity(complete: bool, met: Met) -> Self {
-        Self([u16::from(complete), met.0])
+        let Met([which, read_at]) = met;
+        Self([which | u16::from(complete), read_at])
     }
 
     /// Of a token bound after `given`, the last entity id handed out: a liveliness subscriber of a
@@ -1964,12 +2028,12 @@ impl RowSaid {
 
     /// Whether the peer declared the subscriber or the queryable `complete`.
     pub fn complete(self) -> bool {
-        self.0[0] != 0
+        self.0[0] & 1 != 0
     }
 
     /// How the key of the subscriber or the queryable met the session's write filters.
     pub fn met(self) -> Met {
-        Met(self.0[1])
+        Met([self.0[0] & !1, self.0[1]])
     }
 
     /// The last entity id handed out as the token was bound.
@@ -2253,7 +2317,14 @@ mod tests {
                 MappingSpaces::with_own(&theirs, &own),
                 Reads {
                     local: LocalMatch::new(&|_| false),
-                    watches: Watches::new(KeyMeets::new(&|key: &str, _: bool| meets(key)), at),
+                    watches: Watches::new(
+                        KeyMeets::new(&|key: &str, row| match row {
+                            RowMove::Declared | RowMove::Gone if meets(key) => Meeting::alone(0),
+                            RowMove::Declared | RowMove::Gone | RowMove::Unread => Meeting::NONE,
+                            RowMove::GoneAsRead(met) => met,
+                        }),
+                        at,
+                    ),
                 },
                 (&mut KeyexprBuf::new()).into(),
             )
@@ -2418,15 +2489,35 @@ mod tests {
         for given in ids {
             assert_eq!(RowSaid::token(given).given(), given);
         }
-        let met = Met::read(FilterMoves::default(), true);
-        assert_ne!(met, Met::UNREAD, "CONTROL: an answer to keep");
+        let mets = [Meeting::SOME, Meeting::alone(0), Meeting::alone(usize::MAX)]
+            .map(|met| Met::read(FilterMoves::default(), met));
+        assert_ne!(mets[0], Met::UNREAD, "CONTROL: an answer to keep");
         for complete in [true, false] {
-            for met in [met, Met::UNREAD] {
+            for met in mets.into_iter().chain([Met::UNREAD]) {
                 let said = RowSaid::entity(complete, met);
                 assert_eq!((said.complete(), said.met()), (complete, met));
             }
         }
-        assert_eq!(size_of::<RowSaid>(), 2 * size_of::<Met>());
+        assert_eq!(size_of::<RowSaid>(), size_of::<crate::wire_id::EntityId>());
+    }
+
+    /// A row keeps which filter its key met alone by how many stand before it, up to the last its
+    /// room tells, past which it keeps that one was met. Turned red by a count read back one off, or
+    /// by one past the room kept as another's.
+    #[test]
+    fn a_row_keeps_which_filter_its_key_met_alone() {
+        let at = FilterMoves::default();
+        let kept = |met| Met::read(at, met).under(at).expect("read under this count");
+        let last = usize::from(u16::MAX >> 1) - 2;
+        for nth in [0, 1, 2, last] {
+            let met = kept(Meeting::alone(nth));
+            assert_eq!((met.met(), met.nth()), (true, Some(nth)));
+        }
+        for met in [Meeting::SOME, Meeting::alone(last + 1)] {
+            assert_eq!((kept(met).met(), kept(met).nth()), (true, None));
+        }
+        let none = kept(Meeting::NONE);
+        assert_eq!((none.met(), none.nth()), (false, None), "CONTROL");
     }
 
     /// The count of the filters' moves stops at its ceiling, where no answer is kept, and an
@@ -2435,15 +2526,16 @@ mod tests {
     #[test]
     fn the_filters_moves_stop_where_no_answer_is_kept() {
         let mut at = FilterMoves::default();
-        assert_eq!(Met::read(at, false).under(at), Some(false));
+        let one = Meeting::alone(0);
+        assert_eq!(Met::read(at, Meeting::NONE).under(at), Some(Meeting::NONE));
         assert_eq!(Met::UNREAD.under(at), None, "no row of zero bytes answers");
         for _ in 0..u16::MAX {
             let before = at;
             at.moved();
-            assert_eq!(Met::read(before, true).under(at), None);
+            assert_eq!(Met::read(before, one).under(at), None);
             if before == FilterMoves::UNCOUNTED {
                 assert_eq!(at, before, "stopped");
-                assert_eq!(Met::read(at, true), Met::UNREAD);
+                assert_eq!(Met::read(at, one), Met::UNREAD);
             }
         }
         assert_eq!(
@@ -2503,7 +2595,7 @@ mod tests {
             MappingSpaces::with_own(&theirs, own),
             Reads {
                 local: LocalMatch::new(&|_| false),
-                watches: Watches::new(KeyMeets::new(&|_, _| false), FilterMoves::UNCOUNTED),
+                watches: Watches::new(KeyMeets::new(&|_, _| Meeting::NONE), FilterMoves::UNCOUNTED),
             },
             (&mut KeyexprBuf::new()).into(),
         )

@@ -30,13 +30,14 @@ pub enum PushOutcome {
     /// owes part of it: those still leave, and the message is [`Self::Pushed`]. Never through a
     /// wire that tells no loss (`send_place::PlaceWire::TELLS_LOSS`).
     Lost,
-    /// No room was found within the message's deadline.
+    /// No room was found within the message's deadline: answered as sent, or told its sender, as
+    /// the queue profile says ([`HeldDrop::tells`](crate::session_init_params::HeldDrop::tells)).
     Congested,
     /// The message may be dropped and another sender held its conduit, so the queue profile
     /// dropped it at once with nothing asked of the link
     /// ([`HeldDrop::DropAtOnce`](crate::session_init_params::HeldDrop::DropAtOnce)): a
     /// congestion drop the sender is told of, as pico's put fails when its held transmit lock
-    /// drops the message, where a [`Self::Congested`] one is answered as sent.
+    /// drops the message.
     Held,
     /// The message's body refused it (a key or a payload past its protocol bound), so nothing was
     /// framed or queued: the sender is told, as a session's own send refuses it.
@@ -444,11 +445,17 @@ impl PushDeadline {
     /// [`Self::left_us`] on a link that states its own waits: `total`, the whole wait in place of
     /// the session's with what of it went by, and `window`, the window with no progress in place
     /// of the session's with what went by since something of the message last went out. Either
-    /// `None` is the session's. A droppable message has no window, whatever its link states.
+    /// `None` is the session's. A droppable message waits no longer than `total`, and no longer
+    /// than its own wait where the link's is the longer; it has no window, whatever its link states.
     pub fn left_on_link(&self, total: Option<(u64, u64)>, window: Option<(u64, u64)>) -> u64 {
         let mut on = *self;
         if let Some((total_us, spent_us)) = total {
-            on.left_us = total_us.saturating_sub(spent_us);
+            let left_us = total_us.saturating_sub(spent_us);
+            on.left_us = if self.droppable() {
+                self.left_us.min(left_us)
+            } else {
+                left_us
+            };
         }
         if let Some((window_us, still_us)) = window.filter(|_| !self.droppable()) {
             on.step_us = window_us;
@@ -984,6 +991,20 @@ mod tests {
         );
         let drop = PushDeadline::new(true, &blocking_conf(Some(100)));
         assert_eq!(drop.left_on_link(None, Some((10, 0))), drop.left_us());
+    }
+
+    /// A droppable message on a link that states its own total waits no longer than that total,
+    /// what went by taken off, and none longer than its own wait: the link's bounds it and does not
+    /// replace it. Turned red by a link's total read of a blocking message alone, or one that gives
+    /// a droppable message a wait its queue does not.
+    #[test]
+    fn a_links_own_total_bounds_a_droppable_message() {
+        let drop = PushDeadline::new(true, &blocking_conf(None));
+        let own = drop.left_us();
+        assert!(own > 2, "CONTROL: a wait to bound");
+        assert_eq!(drop.left_on_link(Some((own - 1, 1)), None), own - 2);
+        assert_eq!(drop.left_on_link(Some((own - 1, own)), None), 0, "spent");
+        assert_eq!(drop.left_on_link(Some((own * 3, 0)), None), own);
     }
 
     /// With no progress the window runs out first and the message is given up on, with most of
