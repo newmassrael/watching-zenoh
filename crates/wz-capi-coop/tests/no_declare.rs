@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A build that only puts (`declare` off): what its session answers a program that declares, and
-//! what it does with a peer that does. The crate's unit tests declare entities, so none of them is
-//! compiled in this form; this file is the form's own.
+//! what it does with a peer that does. The crate's unit tests compile in this form and are not run in
+//! it: most of them declare entities. This file is the form's own.
 #![cfg(all(feature = "push", feature = "runtime-plan", not(feature = "declare")))]
 
 use wz_test_panics as _;

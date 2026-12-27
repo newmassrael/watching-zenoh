@@ -2816,7 +2816,7 @@ fn a_peer_that_answers_no_interest_opens_an_aggregated_filter_by_a_wider_key_und
 /// on the wider key, which stays open. Compiled as the test above is, so the stand-in answered none
 /// before. Turned red by a peer learnt to answer Interests that leaves the filters the key does not
 /// meet their answers (`Watches::unread` where `RemoteDeclPeer::interest_named`).
-#[cfg(not(wz_interest_answer))]
+#[cfg(all(feature = "declare", not(wz_interest_answer)))]
 #[test]
 fn a_peers_first_answer_has_an_aggregated_filter_read_again() {
     each_seed(|seed| {
