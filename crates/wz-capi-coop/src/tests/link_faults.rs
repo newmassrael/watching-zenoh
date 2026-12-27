@@ -260,6 +260,42 @@ fn a_dialled_link_that_reads_a_framing_error_closes_once_and_is_dialled_again() 
     });
 }
 
+/// A client whose established link reads a length past any batch it takes ends the link at once, the
+/// clock standing, with one Close as its last batch, and dials it again, whether the length comes
+/// alone or in one read behind a whole batch; a put after it is heard. Turned red by a link that
+/// says it holds no input where such a length lies behind a batch (`Behind::after`), whose end then
+/// waits for the next thing that turns the session, and by one that takes no Close once it ended
+/// on what it could not read (`StreamFlow::unwritable`).
+#[test]
+fn a_length_past_a_batch_ends_a_dialled_link_at_once_with_its_close() {
+    const ALONE: &[u8] = &[0xff, 0xff];
+    const BEHIND: &[u8] = &[1, 0, wz_codecs::wire_const::T_MID_KEEP_ALIVE, 0xff, 0xff];
+    each_seed(|seed| {
+        for bytes in [ALONE, BEHIND] {
+            let (sim, (listener, heard), (client, _), at) = linked(seed);
+            let since = sim.clock().now_us();
+            sim.write_into(at, bytes);
+            sim.turns_until("the client to dial its link again", || {
+                sim.dialled(DIALLER_HOST, LISTENER_AT).made == 2 && both_up(&listener, &client)
+            });
+            assert_eq!(
+                sim.clock().now_us(),
+                since,
+                "seed {seed:#x}, {bytes:?}: the clock stood"
+            );
+            assert_eq!(
+                closes_in(&sim.recorded_writes()[0]),
+                (1, true),
+                "seed {seed:#x}, {bytes:?}: the link ends with its one Close"
+            );
+            assert_eq!(put(&client, b"after"), Ok(()));
+            sim.turns_until("the listener to hear the put after the length", || {
+                heard_of(&heard) == [b"after"]
+            });
+        }
+    });
+}
+
 /// A client in Closing whose peer read its Close and let the link go loses the link at once: the
 /// end of its stream is the link's loss, which ends Closing beside its own wait, and the clock
 /// does not move for it. A framing error leaves the established session for Closing, its Close
