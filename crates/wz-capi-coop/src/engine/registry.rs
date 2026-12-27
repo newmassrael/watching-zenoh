@@ -4310,6 +4310,7 @@ mod tests {
 
     /// Declare a subscriber `sub` on `key` in `set`, a face's set, as its peer's declaration is
     /// dispatched against the application's half `app`.
+    #[cfg(feature = "declare")]
     fn declare_on(
         app: &mut App<wz_capi_port::PortCallbacks>,
         set: &mut FaceRow,
@@ -4388,6 +4389,7 @@ mod tests {
     /// A face's set takes the keys of what its peer declares in the session's key arena, and gives
     /// them back with the face's record. The CONTROL is the key the subscriber holds before the
     /// faces go. Turned red by a record whose set is not released as it goes (`let_go_set`).
+    #[cfg(feature = "declare")]
     #[test]
     fn a_faces_record_gives_back_the_keys_its_set_held() {
         let mut held = held(1);
@@ -4458,7 +4460,7 @@ mod tests {
     /// faces declare it, so a text another face's peer declared takes no block of its own.
     /// Turned red by a set whose key arena names no pool of the session's, by a face
     /// whose rows stay in the pool after it went, or by a key text kept twice in the arena.
-    #[cfg(any(feature = "listen", feature = "group"))]
+    #[cfg(wz_counts_others)]
     #[test]
     fn every_face_keeps_what_its_peer_declares_and_gives_back_its_rows_as_it_goes() {
         use wz_session_core::key_arena::block_bytes;
