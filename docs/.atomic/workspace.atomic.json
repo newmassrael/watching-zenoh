@@ -6677,6 +6677,33 @@
       "carry_forward_bullets": [
         "The frames of the open's deepest call are the measuring lane's to read, against 3,576 bytes before and 3,096 of the reference; the images are to be written in the register row of S2K-2."
       ]
+    },
+    "Round 8099": {
+      "decision_summary": "The demo's run on the cooperative engine carries what only its tokio run could: the partition of a node's south, the two aggregates, the group of the ecosystem crate, and a sessions document's group entry with the access rules it states for its group. No body was written for them. The partition and the aggregates are keys of the document the run already writes, the group is played over the one session port both engines implement, and a group entry is the endpoint a zenoh session listens on. A group is held to a node's access rules by a feature of the zenoh crate of its own, off by default, since upstream puts no rule on a multicast transport. The legs that proved these on the tokio run stand on both. One of them found a defect of the cooperative run: it closed each session off the thread its sessions share and then let go of its own handle on that thread, where the second close it makes may not block, so the run ended in a panic. The last handle now goes with the close.",
+      "changes_bullets": [
+        "crates/wz-ap-demo: sessions_coop.rs gives a group entry its link (Link::Joins), its words for a member that arrives or leaves, and its access rules; coop_demo.rs carries the partition and the aggregates as keys; group_join.rs is the group of either engine over the session port, and the two tokio bodies of the group roles are gone.",
+        "crates/wz-zenoh: the feature govern-multicast, off by default, which holds a session's groups to its access rules.",
+        "crates/wz-integration-tests: the group legs, the re-join legs and the leg of two sessions run on either engine; what they waited for by time they wait for by the event.",
+        "scripts/lib/pico_upstream_programs.py and pico_windows_package.py: a host library of a profile that fills the package's slot is built with the slot's patch, on Linux and under the Windows sanitizer.",
+        "docs/design/tokio-engine-exit.md: the rows of the partition and of the group are done, and no row waits on them."
+      ],
+      "verification_bullets": [
+        "the legs that take a zenohd client and a group in one document, the re-join and the two members on one address, each on either engine: 6 passed (072374c33a4)",
+        "the group membership legs against upstream's zenoh-ext member on either engine: 12 passed (cd055292066)",
+        "the demo's own tests of the group, the sessions document and the engine run, with engine-coop, group, transport-multicast and access-acl-multicast: 30 passed (072374c33a4)",
+        "clippy of wz-integration-tests, of wz (zenoh-engine-coop, zenoh-govern-multicast, zenoh-transport-udp), of zenoh (govern-multicast) and of wz-ap-demo by default and with engine-coop, advanced, group, zenoh-config, transport-multicast and access-acl-multicast: no warning; the two library forms on 21bbf9c27c5",
+        "pico_upstream_programs selftest 500 of 500, and red when either host's patches are dropped",
+        "the landing door on cd055292066: accepted",
+        "not run: mutants of the group entry's link, and the size of the three images beside the no_std one, whose text did not change"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the type check and the library check of the Windows package build a registered profile without its slot's patches, as the host library did before this change",
+        "the cooperative run prints one line when a member is gone; the tokio run told a lost link from a lost member",
+        "a group entry's link is not yet proved by a mutant"
+      ]
     }
   },
   "inventory_entries": {
