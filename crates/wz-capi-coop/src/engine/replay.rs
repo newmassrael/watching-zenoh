@@ -2576,10 +2576,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // only ones asked (`Self::owing_changes`).
     #[cfg(all(any(feature = "push", feature = "query"), not(wz_told_at_once)))]
     fn names_everywhere(&self, id: ExprId) -> bool {
-        if id == 0 {
+        let tables = super::tables(&self.app);
+        // One word answers for a session none of whose faces is owed anything.
+        if id == 0 || tables.owes_no_face() {
             return true;
         }
-        let tables = super::tables(&self.app);
         let mut from = 0;
         while let Some(at) = tables.next_owing_face(from) {
             if at >= self.faces.places() {
