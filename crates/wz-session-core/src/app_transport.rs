@@ -657,14 +657,17 @@ impl AppTransport {
     ///
     /// On a thread that may not call the program ([`Self::may_call`]) only the wakes are
     /// performed: the closes and drained stay due for the drive thread ([`Self::settle`]).
-    #[inline]
+    #[inline(always)]
     pub fn perform(&self, link: LinkHandle, effects: Effects) {
         if !effects.is_empty() {
             self.perform_due(link);
         }
     }
 
-    // Out of line: a send's frame holds none of what is due.
+    /// [`Self::perform`] of a table method that left something due.
+    // Out of line: a send's frame holds none of what is due. Behind the call that leaves nothing,
+    // as in `Self::held_then_performed`.
+    #[cold]
     #[inline(never)]
     fn perform_due(&self, link: LinkHandle) {
         let caller = self.caller();

@@ -698,12 +698,12 @@ fn fill_each_other(sim: &Sim, opts: &wz_session_core::query_options::QueryOption
 
 /// Two sessions that fill each other's stream ([`fill_each_other`]): the cycle ends once a wait
 /// is spent, by the expiry policy that closes the link. No get is left waiting: each ends with its
-/// link, as a build that names the faces each get's Finals are owed by ends a face's legs with it
-/// (`get-legs-by-face`). CONTROL: each callback answers, and the clock stood until a wait was
-/// spent. Turned red by a wait with no bound, or by a get whose link went unsaid.
-/// `reader-never-waits` is the build in which both finish
+/// link, which takes the legs of its face. CONTROL: each callback answers, and the clock stood until
+/// a wait was spent. Turned red by a wait with no bound, or by a get whose link went unsaid. A link
+/// that keeps no rest ends at a reply its stream took in part, which its session finds at its next
+/// keep-alive's tick where nothing wakes it. `reader-never-waits` is the build in which both finish
 /// (`two_sessions_that_fill_each_others_stream_with_answers_both_finish`).
-#[cfg(all(feature = "listen", feature = "query", feature = "get-legs-by-face"))]
+#[cfg(all(feature = "listen", feature = "query"))]
 #[test]
 fn two_sessions_that_fill_each_others_stream_are_ended_by_the_bound() {
     use super::get::remote_get;
@@ -713,9 +713,15 @@ fn two_sessions_that_fill_each_others_stream_are_ended_by_the_bound() {
         let opts = remote_get().with_consolidation(ConsolidationMode::None);
         let Filling { a, b, legs, made } = fill_each_other(&sim, &opts);
         let before = sim.clock().now_us();
-        sim.turns_until("every get to end", || {
-            legs.iter().all(|leg| leg.lock().unwrap().ended)
-        });
+        let ended = || legs.iter().all(|leg| leg.lock().unwrap().ended);
+        let mut unseen_us = 0;
+        if cfg!(wz_runtime_link_owes) {
+            sim.turns_until("every get to end", ended);
+        } else {
+            // A keep-alive's interval, which the drain's bound is as well.
+            unseen_us = drain_us();
+            sim.turns_with_time(10, "every get to end", ended);
+        }
         let spent = sim.clock().now_us() - before;
         assert_eq!((a.faces_up(), b.faces_up()), (0, 0), "the link is closed");
         assert!(
@@ -723,73 +729,9 @@ fn two_sessions_that_fill_each_others_stream_are_ended_by_the_bound() {
             "CONTROL: a callback answers"
         );
         assert!(
-            (WAIT_US..=2 * WAIT_US + drain_us()).contains(&spent),
-            "one wait of each session at most ends it, and the close's drain: {spent} us (seed \
-             {seed:#x})"
-        );
-    });
-}
-
-/// Two sessions that fill each other's stream ([`fill_each_other`]) in a build that counts each
-/// get's Finals, as zenoh-pico's pending query counts them: the bound ends the cycle and closes the
-/// link as it does where a get's legs name their faces, and a get the link left unanswered, whose
-/// count names no face, stands past the loss until its deadline ends it. CONTROL: each callback
-/// answers, the link closes within one wait of each session and the close's drain, and a get
-/// stands once it closed. Turned red by a wait with no bound, by a loss that ends a counted get,
-/// or by a get that outlives its deadline. A link that keeps no rest ends at a reply its stream
-/// took in part, which its session finds at its next keep-alive's tick where nothing wakes it.
-#[cfg(all(
-    feature = "listen",
-    feature = "query",
-    not(feature = "get-legs-by-face")
-))]
-#[test]
-fn two_sessions_that_fill_each_others_stream_are_ended_by_the_bound_and_their_gets_by_the_deadline()
-{
-    use super::get::remote_get;
-    use wz_session_core::query_mode::ConsolidationMode;
-    /// Each get's deadline, past the bound and the close's drain.
-    const DEADLINE_MS: u32 = 10_000;
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let mut opts = remote_get().with_consolidation(ConsolidationMode::None);
-        opts.timeout_ms = DEADLINE_MS;
-        assert!(
-            2 * WAIT_US + drain_us() < u64::from(DEADLINE_MS) * 1_000,
-            "CONTROL: the deadline lies past the bound"
-        );
-        let asked = sim.clock().now_us();
-        let Filling { a, b, legs, made } = fill_each_other(&sim, &opts);
-        let closed = || a.faces_up() == 0 && b.faces_up() == 0;
-        let mut unseen_us = 0;
-        if cfg!(wz_runtime_link_owes) {
-            sim.turns_until("the link to close", closed);
-        } else {
-            // A keep-alive's interval, which the drain's bound is as well.
-            unseen_us = drain_us();
-            sim.turns_with_time(10, "the link to close", closed);
-        }
-        let spent = sim.clock().now_us() - asked;
-        assert!(
             (WAIT_US..=2 * WAIT_US + drain_us() + unseen_us).contains(&spent),
             "one wait of each session at most ends it, and the close's drain: {spent} us (seed \
              {seed:#x})"
-        );
-        assert!(
-            made.iter().any(|made| *made.lock().unwrap() > 0),
-            "CONTROL: a callback answers"
-        );
-        assert!(
-            legs.iter().any(|leg| !leg.lock().unwrap().ended),
-            "CONTROL: a get stands once the link closed (seed {seed:#x})"
-        );
-        sim.turns_with_time(10, "every get to end", || {
-            legs.iter().all(|leg| leg.lock().unwrap().ended)
-        });
-        let lived = sim.clock().now_us() - asked;
-        assert!(
-            lived >= u64::from(DEADLINE_MS) * 1_000,
-            "a get ended by its deadline, not by the loss: {lived} us (seed {seed:#x})"
         );
     });
 }

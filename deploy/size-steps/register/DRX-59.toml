@@ -11,3 +11,5 @@ after = ["DRX-58"]
 # A step for instructions and lines: one body more, for the kind that reads least.
 estimate = [-128, 448]
 deletes = ["the key's arm of SlotObserverOf::dispatch_declare_record"]
+# Of DRX-55 to DRX-59 as they landed, at 400fc1c579b against c9f8848a74: owed at the replacement's finish.
+measured = ["nostd=+96", "pdef=+608", "api=+704", "ship=+672"]
