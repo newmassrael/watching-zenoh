@@ -35,6 +35,18 @@ use crate::session_init_params::{
     cookie_bytes, KeepAliveConf, LinkRxConf, SessionInitParams, TxQueueConf,
 };
 
+// Its link lends no slot, and a session of `tx-lend-only` writes in lent slots alone.
+#[cfg(all(
+    not(feature = "tx-lend-only"),
+    feature = "codec-init-body",
+    feature = "codec-push",
+    feature = "transport-batching",
+    feature = "transport-fragmentation"
+))]
+mod recorded_batches;
+#[cfg(not(feature = "tx-lend-only"))]
+mod recorded_sends;
+
 /// The locks of the test runtime: std's, whose value a test that panicked under one leaves as the
 /// panic left it, as the runtimes' own locks do.
 #[cfg(not(feature = "model"))]
