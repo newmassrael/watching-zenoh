@@ -2727,9 +2727,9 @@
 # configured, and the cost is one dial an interval.
 "z_open 0 scene-redial-refused" = "pico-defect `vendor/zenoh-pico/src/net/session.c` @ `_Z_ERROR(\"Reopen failed, will not retry\");` against `zenoh/src/net/runtime/orchestrator.rs` @ `Unable to connect to configured peer {}! {}. Retry in {:?}.` by crates/wz-integration-tests/tests/system/files/pico_lost_link_redial_twice_and_diff.rs::a_lost_link_is_dialled_again_by_a_client_alone_and_past_a_refusal_on_wz_alone"
 
-# An InitAck of a wider resolution than offered, and a message that is no InitAck: both libraries
-# answer z_open the same code, and wz tells the listener INVALID in a Close, where zenoh-pico writes
-# nothing. A listener over datagrams then holds its place until its own deadline.
+# An InitAck of a wider resolution or a newer patch than offered, and a message that is no InitAck:
+# both libraries answer z_open the same code, and wz tells the listener why in a Close, GENERIC for
+# the patch and INVALID for the rest, where zenoh-pico writes nothing. A listener over datagrams then holds its place until its own deadline.
 "z_open 0 scene-refused-answer" = "pico-defect `vendor/zenoh-pico/src/transport/manager.c` @ `ret = _z_unicast_open_client(&tp_param, zl, local_zid);` against `vendor/zenoh-pico/include/zenoh-pico/protocol/definitions/transport.h` @ `1) in response to an OPEN message which is not accepted;` by crates/wz-integration-tests/tests/system/files/pico_open_answers_twice_and_diff.rs::a_refused_answer_names_its_cause_and_tells_the_peer"
 
 # The first locator takes the connection and answers nothing, and the second answers. With a connect
