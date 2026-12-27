@@ -595,7 +595,7 @@ fn named_after(
 /// A key written after an id that the session's other link declared, or declared
 /// again, once the row that wrote it is gone: it is the key that id named there, by
 /// what every link said up to there, and never the word the alias's own link had for
-/// that id, the other side's, or one that came after.
+/// that id, or one that came after.
 #[test]
 fn an_alias_of_a_gone_row_is_read_off_every_link_where_it_stood() {
     const OTHER: bool = true;
@@ -623,7 +623,11 @@ fn an_alias_of_a_gone_row_is_read_off_every_link_where_it_stood() {
         // A flow's own list has the one of its QUIC datagrams after it.
         assert_eq!(grouping.owners(0), grouping.owners(2), "one session");
         let packets = 4 + all.len();
-        [5, 9].map(|id| named_after(&d, &grouping, packets, id))
+        let kept = [5, 9].map(|id| named_after(&d, &grouping, packets, id));
+        // What no row went from says the same.
+        let of_all = [5, 9].map(|id| named_after(&whole, &grouping, packets, id));
+        assert_eq!(kept, of_all);
+        kept
     };
     let known = |name: &str| Ok(String::from(name));
     const BOTH: &[bool] = &[false, OTHER];
@@ -638,7 +642,9 @@ fn an_alias_of_a_gone_row_is_read_off_every_link_where_it_stood() {
         (OTHER, true, key(5, "demo/own")),
         (false, true, alias()),
     ];
-    assert_eq!(read(&peers, BOTH), [known("demo/own"), known("demo/own/x")]);
+    // The two sides name two keys by it, and a declaration does not say whose it means.
+    let undeclared = || Err(UnresolvedCause::NoDeclaration);
+    assert_eq!(read(&peers, BOTH), [known("demo/own"), undeclared()]);
     // The row that says what it is written after is held still, or gone too.
     let elsewhere = [(OTHER, true, key(5, "demo/own")), (false, true, alias())];
     for more in [&[false], BOTH] {
@@ -648,7 +654,6 @@ fn an_alias_of_a_gone_row_is_read_off_every_link_where_it_stood() {
         );
     }
     let none = [(OTHER, true, undeclare_kexpr(5)), (false, true, alias())];
-    let undeclared = || Err(UnresolvedCause::NoDeclaration);
     assert_eq!(read(&none, BOTH), [undeclared(), undeclared()]);
     // Declared again and again since, past where what no row reads is given up.
     let mut since = elsewhere.to_vec();
