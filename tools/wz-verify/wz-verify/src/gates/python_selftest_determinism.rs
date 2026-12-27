@@ -881,7 +881,7 @@ fn host_run(
     }
     let mut child = command
         .spawn()
-        .map_err(|e| format!("{python} cannot be started: {e}"))?;
+        .map_err(|e| format!("{PYTHON} cannot be started: {e}"))?;
     let out = drain(child.stdout.take());
     let err = drain(child.stderr.take());
     let mut own = OwnTime::of(child.id(), Some(child.id()));
