@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An endpoint that a program makes with no place to receive a message in answered every offer busy, the word for one that has room again later, so the sender asked again without end. It now answers unsupported, the word the protocol already has for a node that takes no such message, and the sender ends its transfer with that cause.
+'''
+changes = '''
+- transfer_endpoint/receiving.rs: an offer to an endpoint of no places is refused as unsupported before any place is looked for
+- transfer_endpoint.rs, zext/transfer_endpoint.h: the refusal's words and the shape's places say that an endpoint of none only sends
+'''
+verification = '''
+- cargo test -p wz-app-schema --features transfer-endpoint --lib -- transfer_endpoint::, 89 tests; an_endpoint_that_only_sends_refuses_what_it_is_offered_for_good was red before the change
+- cargo clippy -p wz-app-schema with transfer-endpoint and with every feature, cargo clippy -p wz-capi-port with every feature
+'''
+carry = '''
+- a protocol whose document names no word for unsupported gives its sender no answer, as for every refusal it names none for; the sender's own count of asks ends the transfer
+'''
