@@ -3331,6 +3331,18 @@
 "wz-capi-coop:tests::listen::searches:::ce660b0f read-team" = ""
 "wz-capi-coop:tests::listen::searches:::ce660b0f reader-never-waits" = ""
 
+# A close made in a callback of a session whose faces a read team owns: it waits for no owner, and
+# an owner lets go of the closed session's link itself. The callback is one the session's own put
+# runs (`local-subscriber`), which the build of the searches above has none of.
+"wz-capi-coop:tests::listen::searches::a_close_inside_a_callback:54c16d19" = "wz-capi-coop|hook|tests::listen::searches::a_close_inside_a_callback|"
+"wz-capi-coop:tests::listen::searches::a_close_inside_a_callback:54c16d19 driven-reader" = ""
+"wz-capi-coop:tests::listen::searches::a_close_inside_a_callback:54c16d19 listen" = ""
+"wz-capi-coop:tests::listen::searches::a_close_inside_a_callback:54c16d19 local-subscriber" = ""
+"wz-capi-coop:tests::listen::searches::a_close_inside_a_callback:54c16d19 model" = ""
+"wz-capi-coop:tests::listen::searches::a_close_inside_a_callback:54c16d19 query" = ""
+"wz-capi-coop:tests::listen::searches::a_close_inside_a_callback:54c16d19 queryable" = ""
+"wz-capi-coop:tests::listen::searches::a_close_inside_a_callback:54c16d19 read-team" = ""
+
 # The handshakes of a listener entry counted against its own budget or the session's, its
 # ports held apart while it is full or, under `accept-pending-close`, a link past it closed
 # (`listen-set`, `tests::listen_entries`).
@@ -6265,6 +6277,18 @@
 "wz-capi-pico:files::open_declared_sessions:::416211b0 session-state" = ""
 "wz-capi-pico:files::open_declared_sessions:::416211b0 session-step" = ""
 "wz-capi-pico:files::open_declared_sessions:::416211b0 time-base" = ""
+
+# The same over a closed key set (`key-set-closed`), stated by a policy of the config, which each way
+# to declare asks.
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c" = "wz-capi-pico|hook|files::open_declared_sessions::|"
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c app-transport" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c config-drive" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c config-policy" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c key-set-closed" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c object-pool" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c open-declared" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c session-step" = ""
+"wz-capi-pico:files::open_declared_sessions:::4d57d83c time-base" = ""
 
 # A session opened and closed with its declarations through the C doors
 # (`files::open_declared_sessions::`), its sessions in the simulated world.

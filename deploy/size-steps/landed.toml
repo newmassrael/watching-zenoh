@@ -3222,3 +3222,11 @@ change = "Ie05346092acf8307947b1baf3c7c8b1f16656ded"
 [[landed]]
 step = "SF5"
 change = "I687223b643cfe7ceafabd2e5c40c01002ccf5db6"
+
+[[landed]]
+step = "S2R-8"
+change = "I55f84c9da2c2d40b0f12692d22a27290c940bab0"
+
+[[landed]]
+step = "CLK-1"
+change = "I3e9e0e5c3c6745bfe5f726bbba8cee791cf1b62d"
