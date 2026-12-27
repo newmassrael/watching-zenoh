@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The demo on the cooperative engine says where it listens after what it declares
+'''
+changes = '''
+- the demo's cooperative run and its peer run declare what their flags ask before they say the listening line, through one function; each said the line first, so a client that asked on reading it met a node with no queryable yet
+- the storage host reads its locators through the same function as the other two
+'''
+verification = '''
+- a client that asks on reading the line is answered: red on the old order, where the get was given nothing
+- 51 tests of the demo's cooperative run and peer run: ok
+- clippy of wz-ap-demo with the cooperative engine and zenoh-config, and the same with session-close-ingress and tls: exit 0
+'''
+carry = '''
+- None.
+'''
