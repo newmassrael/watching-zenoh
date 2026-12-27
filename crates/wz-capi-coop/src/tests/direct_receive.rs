@@ -657,9 +657,9 @@ fn the_queries_of_one_frame_are_read_from_the_datagram_the_session_holds() {
 /// One hand-out makes the calls of every kind one pin of the one table of entities began: a
 /// peer's query pinned between two subscribers on its key is handed to the queryable alone, and a
 /// Push on that key to the subscribers alone, each kind's record to its own kind's callback. The
-/// CONTROL is every count before the records. Turned red by the hand-out's queryable arm making
-/// no call for a query's walk (`Walk::Query` in `Session::call_pinned`), a query's pin that
-/// begins a call on a subscriber's row, or a Push's that begins one on a queryable's.
+/// CONTROL is every count before the records. Turned red by a query's calls that ask no queryable
+/// (`Session::call_queryables`), a query's pin that begins a call on a subscriber's row, or a
+/// Push's that begins one on a queryable's.
 #[cfg(all(feature = "push", feature = "queryable"))]
 #[test]
 fn one_hand_out_hands_a_query_and_a_sample_each_to_its_own_kind() {
