@@ -1,0 +1,18 @@
+title = "one reader of a document's row, which lies in one place"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.11"
+status = "branch"
+branch = "st-rx-document-reader-1227"
+change = "I687223b643cfe7ceafabd2e5c40c01002ccf5db6"
+families = ["open-close"]
+cases = ["*"]
+owner = "st-rx"
+# Judged on the stack of a first session's open under a document: about 740 B less, estimated. The instructions of a list whose
+# rows are written alike are to stay, and a row that differs in its last text is no longer read twice.
+estimate = [-600, 100]
+deletes = [
+  "Written::again, the row read by the bytes of the last beside the one read by its tokens",
+  "the copies of a row between its reader and its taker",
+  "the room of a name in the frame of each object the walk is in",
+]
+after = ["OD-22"]

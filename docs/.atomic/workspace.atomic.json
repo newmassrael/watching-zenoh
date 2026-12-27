@@ -7120,6 +7120,117 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8120": {
+      "decision_summary": "A row's bytes are divided by a word count whose type is never zero, so clippy's arithmetic_side_effects, which refused the bare division and stopped every crate's clippy that builds the session core, has nothing to refuse.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/row_pool.rs: detach divides by a NonZeroUsize"
+      ],
+      "verification_bullets": [
+        "cargo clippy -p wz-session-core --all-targets -- -D warnings: exit 0",
+        "not run when this was written: the all-features form of clippy, the tests of row_pool"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8121": {
+      "decision_summary": "A session holds the key ids every node shares once, in its tables",
+      "changes_bullets": [
+        "the session's table set holds the dictionary and lends it with its own id space at each read, so an id resolves the same whichever space a message names",
+        "a face's subscriber registry holds no copy: FaceRow::read_shared_key_ids, the three clear_shared_key_ids, SessionParts::KeyIds, SessionState.key_ids and the engine's reads_key_ids are gone",
+        "a key declaration reads the ids it may take off the tables it writes; the rule argument of declare_keyexpr_where, declare_keyexpr_on and own_key's declare is gone, and OwnIds and KeyIdRule are private",
+        "the prepare of an open hands the dictionary to the tables before anything is declared, so the open's own declarations are numbered by it too"
+      ],
+      "verification_bullets": [
+        "a_session_gives_the_dictionary_back_as_it_goes: red on the old code, 125 bytes kept past each session whose link was dialled or accepted, 0 now",
+        "a_member_gives_the_dictionary_back_as_it_goes: red on the old code, 89 bytes kept past each member, 0 now",
+        "the 47 tests of wz-capi-coop over shared key ids: ok; 21 tests of wz-session-core changed or near: ok, both before the last two merges of main",
+        "cargo check of wz-capi-coop and of wz-capi-pico in their default forms: exit 0 on the tip"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a link that names its keys by the dictionary still holds a counted hold of it in its send policy, given back with the link",
+        "RegisterError::IdsExhausted out of a declaration is reached by no test; the mint that spends every id is"
+      ]
+    },
+    "Round 8122": {
+      "decision_summary": "A document's row is read by one body, and lies in one place",
+      "changes_bullets": [
+        "A row is read by the last one's bytes up to the text that differs",
+        "The second reader of a row and the copies to its taker are gone",
+        "The room a name is unescaped into leaves the frames of the walk"
+      ],
+      "verification_bullets": [
+        "wz-session-core all features: 543 row, dictionary and table tests",
+        "wz-capi-pico with the document's tables: 112 config tests pass",
+        "wz-capi-coop with queries: 31 liveliness and snapshot tests pass",
+        "Clippy stopped at a line of main's own, so this step is unread by it",
+        "The stack of the open was not measured on this tip"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The stack and the instructions of the open are not measured yet",
+        "The opening's deepest chain is owed below 2,824 bytes, est. 2,600"
+      ]
+    },
+    "Round 8123": {
+      "decision_summary": "A payload's block and a heap table's buffers count their holders, and each let-go took one off the count by a locked step, the last holder's too. A holder that reads the count as one is the only holder there is, and only a holder can make another, so it lets the memory go with a read and takes no lock. A count of more is let go of as before.",
+      "changes_bullets": [
+        "The one holder of a payload's block gives it back by reading its count, with no read-modify-write.",
+        "The count of a heap table's holders is let go of by the same body.",
+        "A receive buffer's count, whose 0 tells its pool it is free, is still counted down."
+      ],
+      "verification_bullets": [
+        "wz-session-core over the model checker's atomics, the tests of the buffers' tables: 25 passed, a search of every order of two holders' shares and let-gos among them.",
+        "wz-capi-port, the tests of a payload and of its reservations: 35 passed.",
+        "The static gates and the landing's preflight: no refusal.",
+        "Queued: clippy of wz-session-core in the model's form and of wz-capi-port in its plain and its full form.",
+        "Not run: the whole suites, the sizes, and the count of instructions."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The instructions and the locked steps this takes off a put, a get and a declaration are to be read by the measuring session.",
+        "The four images' sizes are read on the tip."
+      ]
+    },
+    "Round 8124": {
+      "decision_summary": "A peer's declaration and its retraction leave the write filters they do not meet as they stood. A peer's row already kept whether its key met a filter; it now keeps which one, where it met one alone, in bits of the same word that were not used. A declaration that meets one filter opens it, a retraction shuts the filter its row names where that declaration alone had opened it, and every other filter keeps the answer it had. No filter keeps a count or a list of rows, so nothing can be added or taken twice. The filters read the rows again where a key met several filters, a filter was declared or undeclared since, rows miss a declaration, an id was declared again on another key, or a peer gave its first answer to an Interest. A matching listener's change is found by one walk of the entities' table instead of two. The walk says whether it saw another listener owed, and a change found while the listener's call runs is left in the word its calls are counted in, which the end of that call reads as it counts down. The arms of a declaration that none of the measured scenes runs lie apart from the lines that run: finding a declaration by its name and handing a token to the session's own subscribers are one body each, where each was laid out twice, and a key held back or told again is said cold where it is branched to.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/session_tables.rs: a peer's row keeps the one filter its key met, a filter keeps that one declaration alone opened it, and a verdict's walk says whether another listener is owed",
+        "crates/wz-session-core/src/row_callback.rs: a change found while a call runs is left in the call's word, and the end of the call reads it in the step that counts it down",
+        "crates/wz-capi-coop/src/engine.rs, engine/pinned.rs: the walk after a listener's call runs only where another listener is owed or the call's word says the status moved",
+        "crates/wz-session-core/src/session_tables/own_key.rs: named_row finds the declaration an entity's key is named by, for both names it may have",
+        "docs/size/steps/decl-receive.md, deploy/size-steps: sections 38 to 40, and the rows of DRX-42, DRX-43 and DRX-44"
+      ],
+      "verification_bullets": [
+        "On 5e0a161e1a0: cargo test -p wz-session-core --lib, the tables', filters', listeners' and keys' tests, ran 1333 with every feature and 1290 with tx-lend-only and its forms; none failed",
+        "On 5e0a161e1a0: cargo test -p wz-capi-coop --lib, the declaration, filter, matching, group, liveliness and dispatch tests, ran 276 in the default form, 406 in a build of one thread, 272 under WZ_COOP_VALUE_LOCKS=off and 328 in a build that tells each change at once; none failed",
+        "On 5e0a161e1a0: the same with every feature, ran 1215, one failed: a test of this step counted two searches fewer than a build with a router makes, corrected in 7f0dd6c9224",
+        "On 744085ba613: that test, ran 1 with every feature and 1 in the default form; none failed",
+        "On 5e0a161e1a0: clippy --all-targets of wz-session-core in the default form and with every feature, and of wz-capi-coop in four forms, warnings denied, exit 0",
+        "On 744085ba613, merged with the step before it and main 914d9e2be90: the static gates and the landing preflight, exit 0",
+        "On 744085ba613: clippy of wz-session-core fails on row_pool.rs, a line of main 914d9e2be90 that this step does not touch",
+        "Not run: the whole set again after the merge, the size of the images"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The instructions and the cache misses of the three steps are not measured; the numbers of sections 38 to 40 are estimates over measured bodies",
+        "A publisher declared with a matching listener still misses more lines than the reference library by the estimate: 34 are wanted and three to twelve are looked for",
+        "A build with a router reads the router's tables for every filter and keeps no answer by a row",
+        "The four images of these three steps were not sized when this was written"
+      ]
     }
   },
   "inventory_entries": {
