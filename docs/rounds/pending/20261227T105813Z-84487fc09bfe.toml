@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+What one run of the conformance runner writes in its log is bounded. An implementation that sends without end made a run keep a line for every message it sent, and the runtime's own log and the record grew with them, for as long as the test case's guard let it.
+The bound is of the whole log of a run and not of the lines that wait for the caller. A bound of the waiting lines would leave the runtime's log and the record as they were, and would end a run by how fast its caller takes them, which is the clock's to say and not the implementation's. A run past it is stopped with no verdict, as the test system's failure, At::Log; no run waits longer for it.
+'''
+changes = '''
+- Added: MOST_LOG_OCTETS, 64 MiB of a run's lines together, and At::Log, which a run that was to write more ends with. The line that would pass it is not handed, nor is one after it.
+- Changed: At has one more variant. It is matched whole on purpose, so a caller that does so adds an arm.
+- Changed: the replay of the kept records also says that none of them writes an eighth of the bound.
+- Changed: docs/conformance-suite.md says what the bound is and how a run past it ends.
+'''
+verification = '''
+- wz-conformance-run on the merged tip: its library's tests, 85 passed; its integration tests, 8 passed. Clippy found nothing. Its tests of the host, 13 passed, ran before the merge and the last two edits of tests.
+- With the bound taken out, the three tests of it failed and the others of the same filter passed.
+- The live run of the suite was not made: no test case and no component changed.
+- The eighteen static gates and the preflight of the tip: no finding.
+'''
+carry = '''
+- What a link has read and the run has not taken yet is held without a bound (the channel of a LiveAdapter's arrivals): an implementation that sends faster than the run reads fills it before a line is written. It needs a bound of its own.
+'''
