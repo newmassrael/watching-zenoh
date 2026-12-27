@@ -342,6 +342,104 @@ const FUNCTIONS: [&str; 271] = [
     "zp_hello_locators",
 ];
 
+/// The functions of payloads, texts and slices, and of what serializes into and out of them.
+const PAYLOADS: [&str; 94] = [
+    "z_bytes_clone",
+    "z_bytes_copy_from_buf",
+    "z_bytes_copy_from_slice",
+    "z_bytes_copy_from_str",
+    "z_bytes_copy_from_string",
+    "z_bytes_drop",
+    "z_bytes_empty",
+    "z_bytes_from_slice",
+    "z_bytes_from_static_buf",
+    "z_bytes_from_static_str",
+    "z_bytes_from_string",
+    "z_bytes_is_empty",
+    "z_bytes_len",
+    "z_bytes_loan",
+    "z_bytes_loan_mut",
+    "z_bytes_move",
+    "z_bytes_take",
+    "z_bytes_take_from_loaned",
+    "z_bytes_to_slice",
+    "z_bytes_to_string",
+    "z_internal_bytes_check",
+    "z_internal_bytes_null",
+    "z_internal_slice_check",
+    "z_internal_slice_null",
+    "z_internal_string_array_check",
+    "z_internal_string_array_null",
+    "z_internal_string_check",
+    "z_internal_string_null",
+    "z_slice_clone",
+    "z_slice_data",
+    "z_slice_drop",
+    "z_slice_empty",
+    "z_slice_is_empty",
+    "z_slice_len",
+    "z_slice_loan",
+    "z_slice_loan_mut",
+    "z_slice_move",
+    "z_slice_take",
+    "z_slice_take_from_loaned",
+    "z_string_array_clone",
+    "z_string_array_drop",
+    "z_string_array_get",
+    "z_string_array_is_empty",
+    "z_string_array_len",
+    "z_string_array_loan",
+    "z_string_array_loan_mut",
+    "z_string_array_move",
+    "z_string_array_new",
+    "z_string_array_push_by_alias",
+    "z_string_array_push_by_copy",
+    "z_string_array_take",
+    "z_string_array_take_from_loaned",
+    "z_string_as_slice",
+    "z_string_clone",
+    "z_string_copy_from_substr",
+    "z_string_data",
+    "z_string_drop",
+    "z_string_empty",
+    "z_string_is_empty",
+    "z_string_len",
+    "z_string_loan",
+    "z_string_loan_mut",
+    "z_string_move",
+    "z_string_take",
+    "z_string_take_from_loaned",
+    "z_view_slice_empty",
+    "z_view_slice_from_buf",
+    "z_view_slice_loan_mut",
+    "z_view_string_empty",
+    "z_view_string_from_str",
+    "z_view_string_from_substr",
+    "z_view_string_loan_mut",
+    "ze_deserialize_double",
+    "ze_deserialize_float",
+    "ze_deserialize_int16",
+    "ze_deserialize_int32",
+    "ze_deserialize_int64",
+    "ze_deserialize_int8",
+    "ze_deserialize_slice",
+    "ze_deserialize_string",
+    "ze_deserialize_uint16",
+    "ze_deserialize_uint32",
+    "ze_deserialize_uint64",
+    "ze_deserialize_uint8",
+    "ze_serialize_buf",
+    "ze_serialize_int64",
+    "ze_serialize_slice",
+    "ze_serialize_str",
+    "ze_serialize_string",
+    "ze_serialize_substr",
+    "ze_serialize_uint16",
+    "ze_serialize_uint32",
+    "ze_serialize_uint64",
+    "ze_serialize_uint8",
+];
+
 /// A function whose cells run in every program: a canon key is canon on the reference, so a run that
 /// does not say so is of no cell.
 const CONTROL: &str = "z_keyexpr_is_canon";
@@ -466,4 +564,12 @@ fn functions_hold_their_rows(functions: &[&str]) {
 #[ignore = "reads the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
 fn cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico() {
     functions_hold_their_rows(&FUNCTIONS);
+}
+
+/// The gate of the cells of `PAYLOADS`, judged as [`functions_hold_their_rows`] says.
+// wz-proves: api-compat-pico wz->pico partial
+#[test]
+#[ignore = "reads the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
+fn cells_of_the_payloads_functions_hold_their_rows_against_real_libzenohpico() {
+    functions_hold_their_rows(&PAYLOADS);
 }
