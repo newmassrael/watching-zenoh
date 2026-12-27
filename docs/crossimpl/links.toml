@@ -4,6 +4,7 @@
 # so a commit that retires a witness takes its rows out. No commit adds one: the landing writes the
 # row of each new witness (bx.toml, [actions.crossimpl-links]; scripts/lib/crossimpl_links.py).
 
+"access-acl wz-integration-tests/tests/it/files/wz_peer_acl_liveliness_pico_interop.rs::wz_peer_acl_denies_pico_liveliness_token" = ""
 "access-acl wz-integration-tests/tests/it/files/wz_peer_acl_pico_interop.rs::wz_peer_acl_denies_pico_zput_to_denied_keyexpr" = ""
 "access-downsampling wz-integration-tests/tests/it/files/wz_peer_downsampling_pico_interop.rs::wz_peer_downsamples_a_pico_put_burst_to_the_rule_interval" = ""
 "access-downsampling wz-integration-tests/tests/it/files/wz_peer_subject_scoping_pico_interop.rs::wz_peer_interface_scoped_rule_governs_only_the_nic_the_link_resolved_to" = ""
