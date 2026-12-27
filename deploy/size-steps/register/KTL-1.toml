@@ -10,5 +10,6 @@ owner = "router-2bc-1224"
 # A value of a policy, off by default: judged by what it does, and an image that leaves it out is to
 # stay at 0. It does not yet: KTL-2 holds what is left.
 estimate = [0, 0]
-measured = ["nostd=+48", "pdef=+64", "api=-160"]
+# api is of the step before its last merges of main, the other two of the step as merged.
+measured = ["nostd=-80", "pdef=+80", "api=-160"]
 deletes = ["own_key::DeclareSide::peer_reaches"]
