@@ -1489,6 +1489,70 @@ fn a_client_answers_each_write_its_link_failed() {
     }
 }
 
+/// A reply whose link failed what was written is refused to its queryable whatever the session
+/// answers of a put, the link left open by the failure: one in a frame of its own, and an express
+/// one that joined an open window and left with its drain. CONTROL: the same reply on the same
+/// link before it failed is sent. Turned red by a reply's loss answered as the session's
+/// `send-without-link` policy says, which tells its program a reply was sent that no get hears.
+#[cfg(all(
+    feature = "codec-response",
+    feature = "storage-profile",
+    feature = "transport-batching",
+    not(feature = "tx-lend-only")
+))]
+#[test]
+fn a_reply_its_link_failed_is_told_whatever_the_session_answers_of_a_put() {
+    use crate::policy::SendWithoutLink;
+    use crate::query_sink::ReplyError;
+    use crate::sample::QosLevel;
+    use crate::session_actions::SentReply;
+    for (whatami, value) in [
+        (WhatAmI::Client, SendWithoutLink::Refuse),
+        (WhatAmI::Client, SendWithoutLink::Accept),
+        (WhatAmI::Peer, SendWithoutLink::Refuse),
+    ] {
+        for express in [false, true] {
+            let link = Arc::new(CountingLink::default());
+            let mut params = params();
+            params.whatami = whatami;
+            params
+                .policy
+                .select_send_without_link(value)
+                .expect("a test build's domain holds both values");
+            let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+                sink_of(&link),
+                params,
+                StillClock,
+            )
+            .expect("the heap has room");
+            actions.open_without_handshake();
+            if express {
+                actions.batch_start().expect("a window opens");
+            }
+            let parts = crate::reply_stage::ReplyParts {
+                qos: QosLevel::from_parts(
+                    crate::qos::Priority::Data,
+                    crate::qos::CongestionControl::Block,
+                    express,
+                ),
+                ..staged_replies::staged("demo/asked", None)
+            };
+            let case = (whatami, value, express);
+            assert_eq!(
+                actions.send_reply_or_err(&parts),
+                Ok(SentReply::Own),
+                "CONTROL: {case:?}"
+            );
+            link.oversize.store(true, Ordering::SeqCst);
+            assert_eq!(
+                actions.send_reply_or_err(&parts),
+                Err(ReplyError::NoRoom),
+                "{case:?}"
+            );
+        }
+    }
+}
+
 /// A message the session answered as sent and its link did not carry is counted lost on the link
 /// for the link's life: one in a frame the driver dropped, and one dropped for want of room before
 /// it entered a frame. A reconnect's placement starts the count again, and leaves the frames the
@@ -16794,6 +16858,37 @@ mod room_ask {
         assert_eq!(reply(), Ok(SentReply::Own));
         assert!(actions.take_room_refused(), "the owner's to send again");
         assert_eq!(link.sent().len(), 1);
+    }
+
+    /// A reply dropped once its wait for room was spent is refused to its queryable where the
+    /// session answers a put dropped so as sent: a blocking one whose expiry closes the session, and
+    /// one that may be dropped. CONTROL: a put dropped on the same link is answered as sent. Turned
+    /// red by a drop of a reply answered as sent.
+    #[cfg(all(
+        feature = "codec-response",
+        feature = "storage-profile",
+        feature = "transport-fragmentation",
+        feature = "pubsub-qos",
+        not(feature = "tx-lend-only")
+    ))]
+    #[test]
+    fn a_reply_dropped_past_its_wait_is_refused_whatever_the_expiry_costs() {
+        use crate::qos::CongestionControl;
+        for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+            let link = RoomLink::new(false);
+            let actions = session_expiring(&link, false);
+            assert_eq!(put(&actions, 8), Some(Ok(())), "CONTROL: a put dropped");
+            let parts = crate::reply_stage::ReplyParts {
+                qos: crate::sample::QosLevel::from_parts(Priority::Data, congestion, false),
+                ..super::staged_replies::staged("demo/asked", None)
+            };
+            assert_eq!(
+                actions.send_reply_or_err(&parts),
+                Err(crate::query_sink::ReplyError::NoRoom),
+                "{congestion:?}"
+            );
+            assert!(link.sent().is_empty(), "nothing was written");
+        }
     }
 
     /// A chain of fragments ends at the first its stream took nothing of: none behind it is handed

@@ -2725,15 +2725,16 @@ pub enum UnsentShared {
 /// What a message its link had no room for, and which is not its sender's again, is answered on the
 /// conduit `($reliability, $priority)` of `$route`: a congestion drop, refused as another sender's
 /// lane where that is what it met (`$lane_held`), told as no room where a group's
-/// (`$of_group`), and settled as the expiry of its wait where it is a blocking one. One answered as
-/// sent is `$messages` lost. The body of the send's own arm, written once for it and for a send held
+/// (`$of_group`), and settled as the expiry of its wait where it is a blocking one. One whose sender
+/// is always told of its loss (`$told`) is refused as that expiry, and one answered as sent is
+/// `$messages` lost. The body of the send's own arm, written once for it and for a send held
 /// back, and not a function: one inlined there grows the send of every build that holds none back.
 #[cfg(wz_data_send)]
 macro_rules! answer_no_room {
     (
         $actions:ident, $route:expr, $reliability:expr, $priority:expr, $count:expr,
         lane_held: $lane_held:expr, of_group: $of_group:expr, droppable: $droppable:expr,
-        messages: $messages:expr $(,)?
+        told: $told:expr, messages: $messages:expr $(,)?
     ) => {{
         #[cfg(feature = "transport-stats")]
         Self::count_congestion_drop($actions, &$route, $reliability, $priority, $count.class());
@@ -2747,6 +2748,9 @@ macro_rules! answer_no_room {
         }
         if !$droppable && $actions.settle_blocking_expiry() == TxExpiry::Kept {
             return Err($actions.kept_expiry());
+        }
+        if $told == crate::transport_tx::LossAnswer::Always {
+            return Err(SendWireError::Expired);
         }
         // Answered as sent and on no wire: lost on the link it was for. A sender told of its drop
         // above holds no message the session accepted.
@@ -4088,7 +4092,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let size = crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0));
         let sent = self.dispatch_answer(
             DispatchStage::Fresh,
-            crate::transport_tx::OutboundMessage::reply(
+            crate::transport_tx::OutboundMessage::own_reply(
                 qos,
                 true,
                 size,
@@ -4102,7 +4106,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let sent = sent.map(|_| ());
         #[cfg(feature = "transport-batching")]
         let sent = if qos.is_express() {
-            sent.and(self.flush_express(qos.priority()))
+            let lost = self.drain_express(qos.priority());
+            sent.and(self.answer_loss_as(crate::transport_tx::LossAnswer::Always, lost))
         } else {
             sent
         };
@@ -6037,7 +6042,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     size: body.len(),
                 },
                 count,
-                told: false,
+                told: crate::transport_tx::LossAnswer::Untold,
                 body: crate::tx_buf::WireWriter::new(&crate::tx_buf::kept_body(&body)),
             },
         );
@@ -6174,7 +6179,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     size: body.len(),
                 },
                 count,
-                told: false,
+                told: crate::transport_tx::LossAnswer::Untold,
                 body: crate::tx_buf::WireWriter::new(&crate::tx_buf::kept_body(&body)),
             },
         );
@@ -12593,6 +12598,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     lane_held: held_dropped,
                     of_group: of_group,
                     droppable: droppable,
+                    told: told,
                     messages: u64::from(conduit.rides.messages()),
                 )
             }
@@ -12611,6 +12617,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 }
                 if self.settle_blocking_expiry() == TxExpiry::Kept {
                     return Err(self.kept_expiry());
+                }
+                if told == crate::transport_tx::LossAnswer::Always {
+                    return Err(SendWireError::Expired);
                 }
                 #[cfg(feature = "link-loss-count")]
                 self.count_lost(
@@ -12643,7 +12652,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // failure, to a sender that waits for the answer.
             Pushed::Written(Ok(PushOutcome::Lost)) => {
                 count_pushed();
-                self.answer_loss(told)?;
+                self.answer_loss_as(told, true)?;
                 Ok(Dispatched::Sent)
             }
             // A typed refusal past the room check (the message's body)
@@ -12724,16 +12733,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg_attr(feature = "transport-qos", inline(never))]
     #[cfg_attr(not(feature = "transport-qos"), inline(always))]
     fn flush_express(&self, priority: Priority) -> Result<(), SendWireError> {
+        self.answer_loss(self.drain_express(priority))
+    }
+
+    /// The drain of [`Self::flush_express`]: whether the link failed what left.
+    #[cfg(wz_express_drain)]
+    #[inline(always)]
+    fn drain_express(&self, priority: Priority) -> bool {
         // One conduit: the place sent the message's frame as it wrote it (`TxRoute::push`).
         #[cfg(not(feature = "transport-qos"))]
         {
             let _ = priority;
-            Ok(())
+            false
         }
         #[cfg(feature = "transport-qos")]
         {
             if !self.tx.conduits.may_hold_open() {
-                return Ok(());
+                return false;
             }
             let band = crate::transport_tx::TxConduits::<R>::conduit_index(
                 self.conduit_priority(priority),
@@ -12747,7 +12763,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 let before = route.send_batches_before(self.conduit_priority(priority), true);
                 let _ = self.settle_drained(before.lost);
             }
-            self.answer_loss(self.settle_drained(drained.lost))
+            self.settle_drained(drained.lost)
         }
     }
 
@@ -12964,6 +12980,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(not(wz_data_send))]
         let _ = lost;
         Ok(())
+    }
+
+    /// [`Self::answer_loss`], to a sender told of it as `told` says.
+    #[cfg(wz_data_send)]
+    fn answer_loss_as(
+        &self,
+        told: crate::transport_tx::LossAnswer,
+        lost: bool,
+    ) -> Result<(), SendWireError> {
+        use crate::transport_tx::LossAnswer;
+        match told {
+            LossAnswer::Untold => Ok(()),
+            LossAnswer::ByPolicy => self.answer_loss(lost),
+            LossAnswer::Always if lost => Err(SendWireError::TransportUnavailable),
+            LossAnswer::Always => Ok(()),
+        }
     }
 
     /// End the burst [`ResponseSink::begin_burst`] opened, where `opened`, and send what it
@@ -13851,7 +13883,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if let crate::network_message::NetworkMessage::Response(response) = msg {
             #[cfg(feature = "session-extshm")]
             let transaction = self.open_shm_tx(msg, reliable, priority);
-            let ended = self.dispatch_response_at(DispatchStage::Probe, response, reliable);
+            let told = crate::transport_tx::LossAnswer::ByPolicy;
+            let ended = self.dispatch_response_at(DispatchStage::Probe, response, reliable, told);
             #[cfg(feature = "session-extshm")]
             if let (Ok(Dispatched::Sent), Some(transaction)) = (&ended, transaction) {
                 transaction.commit();
@@ -14755,7 +14788,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             #[cfg(feature = "codec-response")]
             crate::network_message::NetworkMessage::Response(response) => {
                 let _ = express;
-                self.dispatch_response(*response, reliable)
+                let told = crate::transport_tx::LossAnswer::ByPolicy;
+                self.dispatch_response(*response, reliable, told)
             }
             #[cfg(feature = "codec-response-final")]
             crate::network_message::NetworkMessage::ResponseFinal(response_final) => {
@@ -15153,15 +15187,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         response: crate::wire::ResponseOwned,
         reliable: bool,
+        told: crate::transport_tx::LossAnswer,
     ) -> Result<(), SendWireError> {
-        self.dispatch_response_at(DispatchStage::Fresh, &response, reliable)
+        self.dispatch_response_at(DispatchStage::Fresh, &response, reliable, told)
             // Only a probe can end in `NoRoom`, and this is not one.
             .map(|_| ())
     }
 
     /// [`Self::dispatch_response`] at a stage, borrowing the message so that a probe that finds
     /// no room leaves it whole with the caller (see `Self::try_send_network_message_qos`). The
-    /// express flush follows only a response that left.
+    /// express flush follows only a response that left. Its sender is told of its loss as `told`
+    /// says.
     #[cfg(feature = "codec-response")]
     #[cfg(feature = "alloc")]
     fn dispatch_response_at(
@@ -15169,6 +15205,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         stage: DispatchStage,
         response: &crate::wire::ResponseOwned,
         reliable: bool,
+        told: crate::transport_tx::LossAnswer,
     ) -> Result<Dispatched, SendWireError> {
         let class = self.outbound_response_class(response);
         // R2594 — the band and the express bit come off the Response ITSELF,
@@ -15184,13 +15221,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "transport-batching")]
         let qos = crate::declare_ext_qos::read_response_qos(response);
         let ended = crate::owned_send::response(response, reliable, class, |message| {
-            self.dispatch_answer(stage, message)
+            self.dispatch_answer(
+                stage,
+                crate::transport_tx::OutboundMessage { told, ..message },
+            )
         })?;
         // Express drains the open batch window, as the Push arm does for an
         // express publish; only after a response that left.
         #[cfg(feature = "transport-batching")]
         if qos.is_express() && ended == Dispatched::Sent {
-            self.flush_express(qos.priority())?;
+            self.answer_loss_as(told, self.drain_express(qos.priority()))?;
         }
         Ok(ended)
     }
@@ -17778,6 +17818,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             lane_held: false,
             of_group: of_group,
             droppable: droppable,
+            told: message.told,
             messages: messages,
         )
     }
@@ -19618,7 +19659,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // leaves, as every message that names one is, and given back when it did not leave.
         #[cfg(feature = "session-extshm")]
         let transaction = self.open_shm_tx_response(&response, /*reliable=*/ true);
-        let sent = self.dispatch_response(response, /*reliable=*/ true);
+        let told = crate::transport_tx::LossAnswer::Always;
+        let sent = self.dispatch_response(response, /*reliable=*/ true, told);
         #[cfg(feature = "session-extshm")]
         if let (Ok(()), Some(transaction)) = (&sent, transaction) {
             transaction.commit();
