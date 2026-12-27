@@ -95,6 +95,8 @@ faults! {
     DropsBestEffort,
     /// It drops a Reply that has a consolidation.
     DropsConsolidated,
+    /// It drops a Frame of the priority 0, which is control and which no user can give a message.
+    DropsControl,
     /// It indicates no reply that is an error.
     DropsErrors,
     /// It drops a network message that has an optional extension it does not know.
@@ -111,6 +113,8 @@ faults! {
     DropsUntargeted,
     /// It gives up no message in the middle: one its link has no room for whole, it drops.
     DropsWhole,
+    /// It drops a Push on a key expression that has a character of more than one byte.
+    DropsWideText,
     /// It answers an Interest with the asker's own declarations too.
     EchoesOwn,
     /// It ends the Request of a face once one of those it sent it to has.
@@ -257,6 +261,8 @@ faults! {
     NamesUndeclared,
     /// It names a key expression whole, which is as good as after a declared one.
     NamesWhole,
+    /// It names each character of a key expression of more than one byte by one.
+    NarrowsText,
     /// It takes no undeclaration without a key expression.
     NeedsUndeclaredKey,
     /// It takes no Frame of a smaller sequence number than the last.
@@ -795,8 +801,10 @@ impl Implementation {
     /// The flags N and M and the wire expression of `key`, which it first declares a part of.
     fn names(&mut self, now: Instant, key: &str) -> (u8, Vec<u8>) {
         let declares = |id: u8, text: &str| [&[0x1e, 0x20, id][..], &of_text(0, text)].concat();
+        let narrowed = key.replace(|of: char| !of.is_ascii(), "?");
         let key = match self.fault {
             Fault::NamesOther => "a/c",
+            Fault::NarrowsText => &narrowed,
             _ => key,
         };
         let Some((before, _)) = key.split_once('/') else {
@@ -1180,7 +1188,12 @@ impl Implementation {
             Fault::CutsFragments | Fault::JoinsOverGap | Fault::TakesGivenUp => payload,
             _ => &payload[..length],
         };
-        if self.fault == Fault::GivesNoSample {
+        let drops = match self.fault {
+            Fault::GivesNoSample => true,
+            Fault::DropsWideText => !key.is_ascii(),
+            _ => false,
+        };
+        if drops {
             return;
         }
         let count = u16::try_from(payload.len()).unwrap().to_be_bytes();
@@ -2141,6 +2154,9 @@ impl Implementation {
                     }
                     header = header & !EXTENDED | carried[0] & EXTENDED;
                     carried = &carried[2..];
+                }
+                if priority == 0 && self.fault == Fault::DropsControl {
+                    return;
                 }
                 if of == FRAME && header & EXTENDED != 0 {
                     if self.fault == Fault::RefusesOptional {
