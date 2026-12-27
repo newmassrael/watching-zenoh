@@ -841,13 +841,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         waiting
     }
 
-    /// Have each send that sleeps passed over look again, as a test that moves the session's clock
-    /// does: the sleep is bounded on the host's.
-    #[cfg(all(test, feature = "std", wz_behind_waiters, wz_held_waits))]
-    pub(crate) fn rings_the_sleepers(&self) {
-        self.rooms.ring();
-    }
-
     /// The bound of the last sleep of a send its faces' lines or answers owed there held back.
     #[cfg(all(test, feature = "std", wz_behind_waiters))]
     pub(crate) fn last_sleep_us(&self) -> u64 {

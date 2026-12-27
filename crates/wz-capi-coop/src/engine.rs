@@ -5372,7 +5372,7 @@ pub(crate) struct LinkRooms<W> {
     #[cfg(all(test, feature = "std", wz_behind_waiters))]
     sleep_us: core::sync::atomic::AtomicU64,
     /// How many times what a link was owed left it and rang (`Self::ring`), as a test reads it.
-    #[cfg(all(test, feature = "std", wz_behind_waiters))]
+    #[cfg(all(test, feature = "std", wz_behind_waiters, feature = "queryable"))]
     rings: core::sync::atomic::AtomicUsize,
     /// Whether a send stands in the line of any face (`RoomTable::lined`), written under the
     /// table's lock by every change of the lines and read without it: a send that asks the lines
@@ -6074,7 +6074,7 @@ impl<W: LinkWaits> LinkRooms<W> {
                 .write(core::sync::atomic::AtomicUsize::new(0));
             #[cfg(all(test, feature = "std", wz_behind_waiters))]
             core::ptr::addr_of_mut!((*at).sleep_us).write(core::sync::atomic::AtomicU64::new(0));
-            #[cfg(all(test, feature = "std", wz_behind_waiters))]
+            #[cfg(all(test, feature = "std", wz_behind_waiters, feature = "queryable"))]
             core::ptr::addr_of_mut!((*at).rings).write(core::sync::atomic::AtomicUsize::new(0));
             #[cfg(wz_behind_waiters)]
             core::ptr::addr_of_mut!((*at).lined).write(AtomicBool::new(false));
@@ -6144,9 +6144,15 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// What may have held a send back on a face it is passed over on went: the sends that sleep
     /// for it look again. Called once the change is made, so a send that reads it under the table's
     /// lock before it sleeps (`Self::sleep_until_rung`) misses none.
-    #[cfg(all(wz_behind_waiters, any(feature = "queryable", test)))]
+    #[cfg(all(
+        wz_behind_waiters,
+        any(
+            feature = "queryable",
+            all(test, feature = "model", any(feature = "listen", feature = "group"))
+        )
+    ))]
     pub(crate) fn ring(&self) {
-        #[cfg(all(test, feature = "std"))]
+        #[cfg(all(test, feature = "std", feature = "queryable"))]
         self.rings.fetch_add(1, Ordering::Relaxed);
         self.ring_held(lock(&self.rooms));
     }
