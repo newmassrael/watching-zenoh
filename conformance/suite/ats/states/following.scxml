@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The sample that follows is that of the message after, and the case passes.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0">
+  <state id="following">
+    <onentry>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="SampleOf" sce:template-args="subscriber keyexpr next"
+                target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="pass"/>
+    </transition>
+    <transition sce:receive="ut" sce:test-template="ObservationsLost" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the upper tester lost observations'"/>
+    </transition>
+    <transition sce:receive="ut" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="fail"
+                      reason="'the sample after that of the Fragments is not that of the Frame'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="resetting">
+      <sce:setverdict value="fail" reason="'no sample of the Frame after the Fragments'"/>
+    </transition>
+  </state>
+</scxml>

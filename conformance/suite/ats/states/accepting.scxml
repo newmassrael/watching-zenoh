@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The OpenAck ends the open in a session, on which a declaration follows.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0">
+  <state id="accepting">
+    <onentry>
+      <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendOpenAck"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="ConfirmMadeOf" sce:template-args="seq session"
+                target="declaring">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="ut" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the open made no session'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="closing">
+      <sce:setverdict value="inconclusive" reason="'the open did not end after the OpenAck'"/>
+    </transition>
+  </state>
+</scxml>

@@ -1135,6 +1135,12 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
                     sn: head.sn,
                 },
             ));
+            // The gates stand where the Open seeded them, but the peer's first frame has been.
+            if crate::sn::GAPS_ARE_REACTED_TO {
+                read_for
+                    .actions
+                    .with_facts(|facts| facts.handshake.peer_initial_sn = None);
+            }
             return HeadAdmission::Dropped;
         }
         // One judgement of the gate whatever the mode: a gap passes unless the mode reacts to it on
@@ -1570,7 +1576,10 @@ pub fn dispatch_datagram_in<
         keep_batch(reader, batch);
         return DatagramPath::Inflated;
     }
-    path
+    match path {
+        Some(path) => path,
+        None => no_unit(unit, read_for, engine, on_event),
+    }
 }
 
 /// The bytes of a datagram, counted once as they came off the wire, the copying path's parity
@@ -1658,9 +1667,9 @@ fn inflate_datagram<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Eve
 
 /// The dispatch of a datagram: its transport messages one after the other where the datagram
 /// lies, `units` reading each (its unit, where the next record of a `Frame` stopped in
-/// starts), and the path of the first. A datagram that holds more than one message is read on a
-/// message at a time, as upstream's batch walk does: nothing of it is copied to wait for a later
-/// turn.
+/// starts), and the path of the first, `None` for a datagram that holds no message. A datagram that
+/// holds more than one message is read on a message at a time, as upstream's batch walk does:
+/// nothing of it is copied to wait for a later turn.
 ///
 /// A datagram its link keeps (`kept`, [`LentDatagram::kept`]) is
 /// read from where the last step stopped (`resume`, taken), and before each message after the
@@ -1681,7 +1690,7 @@ fn dispatch_units<F: crate::driver_loop::EventSink + ?Sized>(
     kept: bool,
     on_event: &mut F,
     units: impl FnMut(&[u8], Option<usize>, &mut F) -> UnitRead,
-) -> DatagramPath {
+) -> Option<DatagramPath> {
     // Only a kept datagram has a step to go on from, and only a build with an allocator keeps one.
     #[cfg(feature = "alloc")]
     let from = if kept { resume.at.take() } else { None };
@@ -1700,7 +1709,33 @@ fn dispatch_units<F: crate::driver_loop::EventSink + ?Sized>(
     }
     #[cfg(not(feature = "alloc"))]
     let _ = (stop, resume);
-    path.unwrap_or(DatagramPath::InPlace)
+    path
+}
+
+/// The path of a datagram that holds no message: an open session passes it over, as both upstreams
+/// read a batch until nothing of it is left, and a link whose establishment awaits a message has
+/// got another in its place ([`step_verdict`]), as both upstreams read one message of a batch there
+/// and end the attempt on a batch that holds none
+/// (`io/zenoh-transport/src/unicast/link.rs` @
+/// `.map_err(|_| zerror!("Decode error on link: {}", self))?;`,
+/// `vendor/zenoh-pico/src/transport/common/rx.c` @
+/// `ret = _z_transport_message_decode(&l_t_msg, &zbf);`).
+#[cfg(feature = "codec-frame")]
+#[cold]
+#[inline(never)]
+fn no_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
+    datagram: &[u8],
+    read_for: ReadFor<'_, R, T>,
+    engine: &mut SessionEngine<R, T>,
+    on_event: &mut F,
+) -> DatagramPath {
+    let at = crate::link_step::LinkStep::of(engine.get_current_state());
+    // A kept datagram read on from its own end holds none more, which is no message missing.
+    if datagram.is_empty() && matches!(at, crate::link_step::LinkStep::Awaits(_)) {
+        control_unit(datagram, ControlRead::Step(at), read_for, engine, on_event);
+        return DatagramPath::Control;
+    }
+    DatagramPath::InPlace
 }
 
 /// The one dispatch of the unit at the front of `unit`, whichever receive reads the datagram
@@ -1708,8 +1743,9 @@ fn dispatch_units<F: crate::driver_loop::EventSink + ?Sized>(
 /// ([`read_unit`]) and the unit handed to the arm that reads it, `stage` being what the receive
 /// does with a `Fragment` ([`RxReassembly`]), which a build that rejoins none leaves unread. Answered with the path the unit took, how many bytes of `unit` it was, and
 /// whether it stopped part-way. A `Fragment`, a lean batch and a refused unit consume what is left
-/// of the datagram; a `Frame` consumes its records, and a control message its own length, the
-/// datagram being read on from where it ended. For a datagram the link keeps, a `Frame` may stop
+/// of the datagram, as does a message of the establishment; a `Frame` consumes its records, and a
+/// control message of an open session its own length, the datagram being read on from where it
+/// ended. For a datagram the link keeps, a `Frame` may stop
 /// before a record, the bytes it consumed then being where that record starts, and `step` says
 /// where its records go on from on a later step ([`frame_in_place`]).
 // The arm of a `Frame`, its head's read and its gates are one body with the walk of the datagram:
@@ -2095,7 +2131,8 @@ enum ControlRead {
 /// transport message at its front that carries no data (a handshake message, a KeepAlive, a
 /// Close, and any message this build reads no data from), read where the link holds it and
 /// judged as the session's machine judges it ([`read_control_in_place`]); the reader of the
-/// datagram goes on from where the message ended, as upstream's batch walk does. A refused unit
+/// datagram goes on from where the message ended, as upstream's batch walk does, past a message of
+/// an open session, and is done with it past one of the establishment. A refused unit
 /// is not decoded a second time: the session takes `framing.error`, and `on_event` is told the
 /// error the head's decode gave, or, for a refused extension chain, the step: one transport message
 /// read, as a control message counts one. Either way the engine takes the event the read decided,
@@ -2234,6 +2271,13 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
             crate::diag::PeerId(read_for.actions.peer_session_zid().as_deref())
         );
     }
+    // A step of the establishment is one message, and upstream reads one of a batch there: what
+    // follows the message in its batch goes with it.
+    let used = if at == crate::link_step::LinkStep::Open {
+        used
+    } else {
+        unit.len()
+    };
     let got = crate::link_step::Message::of_header(unit.first().copied());
     let policy = read_for.actions.params.policy.handshake_stray_message();
     // Off an open session the step's verdict took the message before it was read

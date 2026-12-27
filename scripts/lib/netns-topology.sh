@@ -45,7 +45,7 @@
 #
 # ## Verdict policy belongs to the CALLER
 #
-# Same split as `uring-memlock.sh`: this file reports FACTS through exit codes
+# This file reports FACTS through exit codes
 # and `NETNS_TOPOLOGY_WHY`, and the lane decides whether an absence is a SKIP
 # or a FAIL. The codes keep "this host cannot" apart from "this host can and it
 # broke", because only the first is ever a legitimate skip:
@@ -60,10 +60,8 @@
 #       skip, anywhere, because something that used to work has stopped.
 #
 # The probe is a REAL construction, not a capability guess -- it builds a
-# throwaway namespace and deletes it. `uring-memlock.sh`'s own comment makes
-# that argument for io_uring ("a real io_uring_setup rather than a kernel
-# version compare"), and a sysctl read would be exactly the guess it warns
-# about: this host permits userns by kernel knob
+# throwaway namespace and deletes it. A sysctl read would be exactly such a
+# guess: this host permits userns by kernel knob
 # (`kernel.unprivileged_userns_clone=1`) while AppArmor refuses it anyway
 # (`apparmor_restrict_unprivileged_userns=1`), so the knob and the truth
 # disagree here TODAY.

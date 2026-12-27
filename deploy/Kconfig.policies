@@ -1589,23 +1589,24 @@ config WZ_POLICY_CROSSING_LINKS_ALLOWS_KEEP_EACH
 
 choice WZ_POLICY_QUERY_UNANSWERABLE_FINAL
 	prompt "query-unanswerable-final"
-	default WZ_POLICY_QUERY_UNANSWERABLE_FINAL_NONE
+	default WZ_POLICY_QUERY_UNANSWERABLE_FINAL_EMPTY_FINAL
 	help
 	  How a node answers a query from a peer that it cannot run at all because the
-	  query's key names an id the peer never declared to this node. `none` sends
-	  nothing, as upstream does, and the asker's query ends only at its own timeout.
-	  `empty-final` answers it at once with a RESPONSE_FINAL and no reply, the answer
-	  a query that matched no queryable gets, so the asker learns now that nothing
-	  will come. A query whose parameters or attachment are longer than the build
+	  query's key names an id the peer never declared to this node. `empty-final`,
+	  as zenoh does, answers it at once with a RESPONSE_FINAL and no reply, the
+	  answer a query that matched no queryable gets, so the asker learns now that
+	  nothing will come. `none` sends nothing, as zenoh-pico does, and the asker's
+	  query ends only at its own timeout. A query whose parameters or attachment are longer than the build
 	  allows is answered with that final under either value, and a query that
 	  arrives while the node has no room left to hold another final is refused and
 	  counted under either value, since the final it would owe has nowhere to wait.
 	  A node that has refused an id a peer declared, for want of room, answers that
 	  peer's queries whose key it cannot resolve with that final under either value
 	  too, since the key may be one the peer did declare.
-	  Upstream: Drops a query from a peer whose key it cannot resolve (an id the
-	  peer never declared to it) before the query reaches any queryable, and sends
-	  nothing back, so the asker waits out its own timeout.
+	  Upstream: Answers a query from a peer whose key it cannot resolve (an id the
+	  peer never declared to it) at once with a RESPONSE_FINAL and no reply.
+	  zenoh-pico drops the query before it reaches any queryable and sends nothing
+	  back, `none`, so the asker waits out its own timeout.
 
 config WZ_POLICY_QUERY_UNANSWERABLE_FINAL_NONE
 	bool "none"
@@ -3116,8 +3117,10 @@ config WZ_POLICY_LISTEN_IN_BACKGROUND
 	  behind the open at the pace of its retry, and a locator it could not listen on
 	  fails no open, as zenoh's and zenoh-c's opens add such a listener on a task of
 	  their own; a peer or a router left with nothing to open starts alone, as theirs
-	  do. A locator the open requires is waited for either way. A build without
-	  the listen-in-background capability has only off.
+	  do. A locator the open requires is waited for either way. In zenoh-pico's API a
+	  peer or a router whose config states neither listen key requires no listen
+	  locator under it and tries each again without end, as it does its connect
+	  locators. A build without the listen-in-background capability has only off.
 	  Upstream: zenoh-pico's open retries a listen locator in the call and fails
 	  when it is left with nothing to open (`vendor/zenoh-pico/src/net/session.c` @
 	  `_Z_ERROR("Failed to establish primary transport via listen or connect locators");`).
@@ -4616,7 +4619,8 @@ choice WZ_POLICY_LINK_ACTIVATION
 	  took the session's memory: the first step made of the session begins them and
 	  the steps after it complete them, on the thread that makes each, the library's
 	  read task, a task the program runs or a step or a read of the program's. Links
-	  that do not come up then close the session, and the time the config gives its
+	  that do not come up then close the session, a step, a read or a run of the
+	  program's answering what the open would have, and the time the config gives its
 	  connection counts from the first step. A session never stepped, as one whose
 	  task is withdrawn before it runs, has no link, and its close has none to end.
 	  What the program declared meanwhile goes out in each link's first replay.

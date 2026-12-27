@@ -372,9 +372,8 @@ pub unsafe extern "C" fn z_task_join(task: *mut z_moved_task_t) -> ZResult {
         if task.is_null() {
             return Z_ERR_NULL;
         }
-        // A null handle is an already-joined / never-started task, which is
-        // SUCCESS rather than an error: the export is idempotent in upstream
-        // too, and joining a null handle is undefined behaviour.
+        // A null handle is an already-joined / never-started task: nothing is left to wait for
+        // (cell `z_task_join 1 gravestone`).
         if *task == os::TASK_NULL {
             return Z_OK;
         }

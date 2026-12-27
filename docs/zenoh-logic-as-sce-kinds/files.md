@@ -791,7 +791,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-port/src/payload/tests.rs` | excluded: test | The tests of the payload's body, compiled only under `#[cfg(test)]` (`payload.rs`). |
 | `crates/wz-capi-port/src/peers.rs` | S7 | |
 | `crates/wz-capi-port/src/query.rs` | S7 | |
-| `crates/wz-capi-port/src/refusal.rs` | S7 | |
 | `crates/wz-capi-port/src/result_kind.rs` | S7 | |
 | `crates/wz-capi-port/src/scout_ask.rs` | S7 | |
 | `crates/wz-capi-port/src/test_groups.rs` | excluded: test | The in-memory groups the tests of a session in several groups run over, compiled only under `test-groups`, which no build but the cooperative engine's tests turns on (`wz-capi-coop`'s dev-dependency). |
@@ -1255,11 +1254,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/link_collision.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/link_interfaces.rs` | S10 | |
 | `crates/wz-runtime-tokio/src/link_pipeline.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/link_ring_fd.rs` | S10 | |
 | `crates/wz-runtime-tokio/src/link_rx_arena.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/link_rx_datagram.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/link_rx_pool.rs` | S10 | |
-| `crates/wz-runtime-tokio/src/link_rx_window.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/link_socket.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/link_tx_pool.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/linkstate_routes.rs` | S4 | |
@@ -1345,8 +1342,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/udp_reliable_pipeline.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/unixpipe_pipeline.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/unixsock_pipeline.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/uring.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/uring_reactor.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/vsock_pipeline.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/writer_queue.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/ws_pipeline.rs` | S5 | |
@@ -1427,6 +1422,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/declare_ext_keyexpr.rs` | S2 | |
 | `crates/wz-session-core/src/declare_ext_qos.rs` | S2 | |
 | `crates/wz-session-core/src/declare_form.rs` | S2 | |
+| `crates/wz-session-core/src/declare_refusal.rs` | S7 | |
 | `crates/wz-session-core/src/declare_reply_sink.rs` | S2 | |
 | `crates/wz-session-core/src/declare_routing_context.rs` | S2 | |
 | `crates/wz-session-core/src/declared_keyexprs.rs` | S1 | |
@@ -1738,6 +1734,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/session_actions/bundle_tests/recorded_batches.rs` | excluded: test | Test-only file by the module that declares it. |
 | `crates/wz-session-core/src/session_actions/bundle_tests/recorded_rooms.rs` | excluded: test | Test-only file by the module that declares it. |
 | `crates/wz-session-core/src/session_actions/bundle_tests/recorded_sends.rs` | excluded: test | Test-only file by the module that declares it. |
+| `crates/wz-session-core/src/session_actions/first_waits.rs` | S1 | |
 | `crates/wz-session-core/src/session_actions/send_deferral.rs` | S1 | |
 | `crates/wz-session-core/src/session_init_params.rs` | S1 | |
 | `crates/wz-session-core/src/session_memory.rs` | S10 | |
