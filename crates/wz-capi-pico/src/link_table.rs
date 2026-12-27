@@ -30,8 +30,7 @@ use alloc::vec::Vec;
 #[cfg(feature = "named-link-sets")]
 use wz_session_core::link_restriction::LinkName;
 
-use wz_session_core::key_catalogue::{EntityId, KeyCatalogue};
-use wz_session_core::key_gate::EntityKind;
+use wz_session_core::key_catalogue::EntityId;
 use wz_session_core::link_restriction::LinkRestriction;
 
 use crate::abi::z_loaned_config_t;
@@ -180,58 +179,23 @@ impl LinkSets {
         let row = usize::from(number).checked_sub(1)?;
         restriction_of(self.rows().get(row)?).ok()
     }
-}
 
-/// What a session reads an entity's set off when the entity is declared: the config's sets and
-/// the entity rows of its closed key set, which name them by number.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct EntitySets {
-    sets: LinkSets,
-    entities: Option<KeyCatalogue<'static>>,
-}
-
-impl EntitySets {
-    /// What a session opened from `cfg` reads: its sets ([`LinkSets::of_config`], the group
-    /// its listen key names being `listened`) and its closed key set's entities.
-    pub(crate) fn of_config(
-        cfg: &ConfigState,
-        #[cfg(feature = "named-link-sets")] listened: Option<&str>,
-    ) -> Self {
-        Self {
-            sets: LinkSets::of_config(
-                cfg,
-                #[cfg(feature = "named-link-sets")]
-                listened,
-            ),
-            entities: cfg.key_set,
-        }
-    }
-
-    /// The set the entity of `kind` on `key` is declared on: the one its door stated, and for a
-    /// door that stated none the set its row of the closed key set names, or none. An entity of no
-    /// kind the key set declares (`None`, a liveliness subscriber's), and one the key set does
-    /// not declare, keeps what its door stated. Read by every door that declares an entity through
+    /// The set an entity is declared on: the one its door stated, and for a door that stated none
+    /// the set numbered as `named` answers, what the entity's row of the session's closed key set
+    /// names (`wz_capi_coop::Session::named_link_set`), or none. `named` is asked only where a
+    /// table stands and the door stated no set. Read by every door that declares an entity through
     /// its prologue (`crate::session::declaration_prologue`), the one way an entity's set is read.
     pub(crate) fn entity_set(
         &self,
-        kind: Option<EntityKind>,
-        key: &str,
         stated: LinkRestriction,
+        named: impl FnOnce() -> Option<u8>,
     ) -> LinkRestriction {
-        if stated.is_restricted() || self.sets.is_empty() {
+        if stated.is_restricted() || self.is_empty() {
             return stated;
         }
-        kind.and_then(|kind| self.number_of(kind, key))
-            .and_then(|number| self.sets.set(number))
+        named()
+            .and_then(|number| self.set(number))
             .unwrap_or(stated)
-    }
-
-    /// The number of the set the key set's entity of `kind` on exactly `key` names: its row,
-    /// found as the key set's gate finds the entity a declaration is of.
-    fn number_of(&self, kind: EntityKind, key: &str) -> Option<u8> {
-        let entities = self.entities?;
-        let id = entities.find_entity(kind, entities.find_exact(key)?)?;
-        entities.entity(id).map(|row| row.link_set)
     }
 }
 
@@ -442,8 +406,8 @@ pub(crate) mod tests {
     /// `demo/k/x` the pattern includes on no set, and a subscriber on `demo/k/x` on set 2. The
     /// keys sorted by their bytes, and each key's selection of each kind the rows whose key
     /// intersects it.
-    fn overlapping_entities() -> KeyCatalogue<'static> {
-        use wz_session_core::key_catalogue::{EntityKind as Kind, EntityRow, KeyId};
+    fn overlapping_entities() -> wz_session_core::key_catalogue::KeyCatalogue<'static> {
+        use wz_session_core::key_catalogue::{EntityKind as Kind, EntityRow, KeyCatalogue, KeyId};
         static ENTITIES: [EntityRow; 3] = [
             EntityRow::new(Kind::Publisher, KeyId::new(0)).on_link_set(1),
             EntityRow::new(Kind::Publisher, KeyId::new(1)),
@@ -478,41 +442,40 @@ pub(crate) mod tests {
     fn each_entity_takes_the_set_its_own_row_names() {
         use wz_session_core::key_gate::EntityKind as Kind;
         let lent = [slots(1 << 1), slots(0b101)];
-        let sets = EntitySets {
-            sets: LinkSets::Lent {
-                sets: lent.as_ptr(),
-                count: lent.len(),
-            },
-            entities: Some(overlapping_entities()),
+        let table = LinkSets::Lent {
+            sets: lent.as_ptr(),
+            count: lent.len(),
+        };
+        let entities = overlapping_entities();
+        let set_of = |table: &LinkSets, kind: Option<Kind>, key: &str, stated| {
+            table.entity_set(stated, || {
+                entities.declared(kind?, key).map(|row| row.link_set)
+            })
         };
         let any = LinkRestriction::Any;
         let publisher = Some(Kind::Publisher);
-        assert_eq!(sets.entity_set(publisher, "demo/k/*", any), only(&[1]));
+        assert_eq!(set_of(&table, publisher, "demo/k/*", any), only(&[1]));
         assert_eq!(
-            sets.entity_set(publisher, "demo/k/x", any),
+            set_of(&table, publisher, "demo/k/x", any),
             any,
             "the concrete key's publisher names no set"
         );
         assert_eq!(
-            sets.entity_set(Some(Kind::Subscriber), "demo/k/x", any),
+            set_of(&table, Some(Kind::Subscriber), "demo/k/x", any),
             only(&[0, 2])
         );
         assert_eq!(
-            sets.entity_set(publisher, "demo/k/*", only(&[3])),
+            set_of(&table, publisher, "demo/k/*", only(&[3])),
             only(&[3]),
             "a stated set wins"
         );
-        assert_eq!(sets.entity_set(None, "demo/k/*", any), any);
-        assert_eq!(sets.entity_set(Some(Kind::Querier), "demo/k/*", any), any);
-        assert_eq!(sets.entity_set(publisher, "demo/k/y", any), any);
-        let no_table = EntitySets {
-            sets: LinkSets::EMPTY,
-            entities: Some(overlapping_entities()),
-        };
-        assert_eq!(no_table.entity_set(publisher, "demo/k/*", any), any);
+        assert_eq!(set_of(&table, None, "demo/k/*", any), any);
+        assert_eq!(set_of(&table, Some(Kind::Querier), "demo/k/*", any), any);
+        assert_eq!(set_of(&table, publisher, "demo/k/y", any), any);
         assert_eq!(
-            EntitySets::default().entity_set(publisher, "demo/k/*", any),
-            any
+            set_of(&LinkSets::EMPTY, publisher, "demo/k/*", any),
+            any,
+            "no table"
         );
     }
 
@@ -692,9 +655,14 @@ pub(crate) mod tests {
         static ENTITIES: [EntityRow; 1] =
             [EntityRow::new(Kind::Publisher, KeyId::new(0)).on_link_set(1)];
         static MEMBERS: [EntityId; 1] = [EntityId::new(0)];
-        let entities =
-            KeyCatalogue::try_new("demo/k", &[6], &[0, 1, 1, 1, 1, 1], &MEMBERS, &ENTITIES)
-                .expect("a key set");
+        let entities = wz_session_core::key_catalogue::KeyCatalogue::try_new(
+            "demo/k",
+            &[6],
+            &[0, 1, 1, 1, 1, 1],
+            &MEMBERS,
+            &ENTITIES,
+        )
+        .expect("a key set");
         for (id, refused) in [("cell", false), ("gone", true)] {
             let mut config = Owned::new();
             for (policy, value) in [(c"entity-link-restriction", c"on"), (c"key-set", c"closed")] {
@@ -901,23 +869,123 @@ pub(crate) mod tests {
                 // SAFETY: the config of the world's next open, loaned mutably; the key set leaked
                 // and the sets the caller lends.
                 unsafe {
-                    state(config, value);
-                    if let Some(key_set) = key_set {
-                        assert_eq!(
-                            zext_config_set_policy(config, c"key-set".as_ptr(), c"closed".as_ptr()),
-                            Z_OK,
-                            "the test build's domain of key-set holds closed"
-                        );
-                        let key_set = key_set as *const zext_key_set_t;
-                        assert_eq!(zext_config_set_key_set(config, key_set), Z_OK);
-                    }
-                    assert_eq!(
-                        zext_config_set_link_sets(config, at as *const zext_link_set_t, len),
-                        Z_OK
+                    state_sets(
+                        config,
+                        value,
+                        key_set.map(|at| at as *const zext_key_set_t),
+                        (at as *const zext_link_set_t, len),
                     );
                 }
                 more(config);
             });
+        }
+
+        /// State in `config` the session tests' config, its `entity-link-restriction` `value`, the
+        /// closed key set `key_set` where there is one, and the sets at the address and of the
+        /// count `sets` names.
+        ///
+        /// # Safety
+        /// `config` is a loaned config of this library, held mutably; `key_set` and `sets` outlive
+        /// every session opened from it.
+        unsafe fn state_sets(
+            config: *mut z_loaned_config_t,
+            value: &CStr,
+            key_set: Option<*const zext_key_set_t>,
+            (sets, len): (*const zext_link_set_t, usize),
+        ) {
+            state(config, value);
+            if let Some(key_set) = key_set {
+                assert_eq!(
+                    zext_config_set_policy(config, c"key-set".as_ptr(), c"closed".as_ptr()),
+                    Z_OK,
+                    "the test build's domain of key-set holds closed"
+                );
+                assert_eq!(zext_config_set_key_set(config, key_set), Z_OK);
+            }
+            assert_eq!(zext_config_set_link_sets(config, sets, len), Z_OK);
+        }
+
+        /// An entity declared as its session is opened takes the set its own row of the closed key
+        /// set names, as one declared into the open session does: of two publishers of one open, the
+        /// one whose row names set 1 is limited to it and the one whose row names none to nothing.
+        /// The session is left prepared, so no link is asked for. The CONTROL is the pair declared
+        /// after the open. Turned red by an open whose declarations read no row
+        /// (`crate::door::declare_prepared`).
+        #[cfg(feature = "open-declared")]
+        #[test]
+        fn an_entity_declared_with_the_open_takes_the_set_its_row_names() {
+            use crate::abi::z_owned_config_t;
+            use crate::open_declared::tests::publisher;
+            use crate::open_declared::{zext_open, zext_open_options_t, ZEXT_OPEN_START_LATER};
+            use crate::{
+                z_close, z_config_default, z_config_loan_mut, z_config_move, z_owned_session_t,
+                z_session_drop, z_session_loan_mut, z_session_move, zp_config_insert,
+                Z_CONFIG_CONNECT_KEY,
+            };
+            static SETS: [zext_link_set_t; 1] = [zext_link_set_t { slots: 1 << 1 }];
+            let entities = [
+                (ZEXT_ENTITY_PUBLISHER, 1, "demo/opened/a"),
+                (ZEXT_ENTITY_PUBLISHER, 0, "demo/opened/b"),
+            ];
+            let keys = [key("demo/opened/a"), key("demo/opened/b")];
+            let read = |held: &z_owned_publisher_t| {
+                // SAFETY: a publisher this test declared and did not drop.
+                read_set(|at| unsafe { zext_publisher_get_link_set(z_publisher_loan(held), at) })
+            };
+            // SAFETY: every pointer is to a live value of this frame, the key set leaked and the sets
+            // static; each owned block starts null and is dropped once below.
+            unsafe {
+                let mut config: z_owned_config_t = core::mem::zeroed();
+                assert_eq!(z_config_default(&mut config), Z_OK);
+                let stated = z_config_loan_mut(&mut config);
+                assert_eq!(
+                    zp_config_insert(stated, Z_CONFIG_CONNECT_KEY, c"tcp/127.0.0.1:7447".as_ptr()),
+                    Z_OK
+                );
+                let sets = (SETS.as_ptr(), SETS.len());
+                state_sets(stated, c"on", Some(key_set_of(&entities)), sets);
+
+                let mut with_open: [z_owned_publisher_t; 2] = core::mem::zeroed();
+                let [first, second] = &mut with_open;
+                let mut declarations = [publisher(&keys[0], first), publisher(&keys[1], second)];
+                let ext = zext_open_options_t {
+                    struct_size: core::mem::size_of::<zext_open_options_t>(),
+                    declarations: declarations.as_mut_ptr(),
+                    count: declarations.len(),
+                    start: ZEXT_OPEN_START_LATER,
+                    reserved_start: 0,
+                };
+                let mut session: z_owned_session_t = core::mem::zeroed();
+                assert_eq!(
+                    zext_open(
+                        &mut session,
+                        z_config_move(&mut config),
+                        core::ptr::null(),
+                        &ext,
+                    ),
+                    Z_OK
+                );
+                let mut after: [z_owned_publisher_t; 2] = core::mem::zeroed();
+                for (made, on) in after.iter_mut().zip(&keys) {
+                    let zs = z_session_loan(&session);
+                    assert_eq!(z_declare_publisher(zs, made, on, core::ptr::null()), Z_OK);
+                }
+                let expected = [(true, SETS[0].slots), (false, 0)];
+                assert_eq!(
+                    after.each_ref().map(read),
+                    expected,
+                    "CONTROL: after the open"
+                );
+                assert_eq!(with_open.each_ref().map(read), expected, "with the open");
+                for made in with_open.iter_mut().chain(&mut after) {
+                    z_publisher_drop(z_publisher_move(made));
+                }
+                assert_eq!(
+                    z_close(z_session_loan_mut(&mut session), core::ptr::null()),
+                    Z_OK
+                );
+                z_session_drop(z_session_move(&mut session));
+            }
         }
 
         /// Two publishers whose keys overlap are two entities: the key set puts the one on the
@@ -925,7 +993,7 @@ pub(crate) mod tests {
         /// the pattern includes on none, so that one's puts go on every link and reach the
         /// listener. The CONTROL is the set the pattern's publisher reads back. Turned red by a set
         /// chosen by key, which hands the concrete key's publisher the pattern's set and sends its
-        /// puts on no link, or by a declaration that reads no row (`EntitySets::entity_set`).
+        /// puts on no link, or by a declaration that reads no row (`LinkSets::entity_set`).
         #[test]
         fn a_publisher_on_a_key_a_patterns_row_includes_keeps_every_link() {
             static SETS: [zext_link_set_t; 1] = [zext_link_set_t {

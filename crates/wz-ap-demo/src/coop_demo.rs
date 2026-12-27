@@ -278,17 +278,19 @@ pub(crate) struct ConnectPhase {
     pub(crate) timeout: Option<wz::runtime_tokio::startup_phase::PhaseBudget>,
 }
 
+/// The value of a `retry` key that states the schedule `retry`.
+pub(crate) fn retry_json(retry: wz::runtime_tokio::retry_period::RetryPolicy) -> String {
+    format!(
+        "{{ period_init_ms: {}, period_max_ms: {}, period_increase_factor: {:?} }}",
+        retry.period_init_ms, retry.period_max_ms, retry.period_increase_factor
+    )
+}
+
 impl ConnectPhase {
     pub(crate) fn members(&self) -> Vec<(&'static str, String)> {
         let mut members = Vec::new();
         if let Some(retry) = self.retry {
-            members.push((
-                "connect/retry",
-                format!(
-                    "{{ period_init_ms: {}, period_max_ms: {}, period_increase_factor: {:?} }}",
-                    retry.period_init_ms, retry.period_max_ms, retry.period_increase_factor
-                ),
-            ));
+            members.push(("connect/retry", retry_json(retry)));
         }
         if let Some(timeout) = self.timeout {
             members.push(("connect/timeout_ms", timeout.as_ms().to_string()));
@@ -344,14 +346,25 @@ impl<'a> DialTransport<'a> {
         if let Some(namespace) = self.namespace {
             members.push(("namespace", json_text(namespace)));
         }
-        members.push(("transport/unicast/qos/enabled", self.qos.to_string()));
-        members.push(("transport/unicast/lowlatency", self.lowlatency.to_string()));
-        members.push((
-            "transport/unicast/compression/enabled",
-            self.compression.to_string(),
-        ));
+        members.extend(mode_members(self.qos, self.lowlatency, self.compression));
         members
     }
+}
+
+/// The members that state the transport modes and the compression a handshake offers.
+pub(crate) fn mode_members(
+    qos: bool,
+    lowlatency: bool,
+    compression: bool,
+) -> [(&'static str, String); 3] {
+    [
+        ("transport/unicast/qos/enabled", qos.to_string()),
+        ("transport/unicast/lowlatency", lowlatency.to_string()),
+        (
+            "transport/unicast/compression/enabled",
+            compression.to_string(),
+        ),
+    ]
 }
 
 /// The certificate material the arguments name, as upstream's one `transport/link/tls` block
@@ -588,16 +601,21 @@ impl<'a> RoleAsks<'a> {
         members.extend(scouting_members(self.answers, self.lookup));
         #[cfg(feature = "zenoh-config")]
         if let Some(south) = self.south {
-            // Stated as the `gateway` block, which upstream's configuration reads whole: it has no
-            // key below it.
-            let south = wz::runtime_tokio::zenoh_config::gateway_south_json(south);
-            members.push(("gateway", format!("{{ south: {south} }}")));
+            members.push(south_member(south));
         }
         if let Some(aggregation) = self.aggregation {
             members.extend(aggregation_members(aggregation));
         }
         members
     }
+}
+
+/// The member that states `south`: the `gateway` block, which upstream's configuration reads
+/// whole, having no key below it.
+#[cfg(feature = "zenoh-config")]
+pub(crate) fn south_member(south: &SouthPartition) -> (&'static str, String) {
+    let south = wz::runtime_tokio::zenoh_config::gateway_south_json(south);
+    ("gateway", format!("{{ south: {south} }}"))
 }
 
 /// The partition of a dialler that states one; the preset `auto`, the key's default, is stated by
@@ -614,7 +632,9 @@ fn south_of(role: &Role) -> Option<&SouthPartition> {
 
 /// The members of the configuration that state `aggregation`: the list of each side that names a
 /// key.
-fn aggregation_members(aggregation: &DeclarationAggregation) -> Vec<(&'static str, String)> {
+pub(crate) fn aggregation_members(
+    aggregation: &DeclarationAggregation,
+) -> Vec<(&'static str, String)> {
     [
         ("aggregation/subscribers", aggregation.subscribers()),
         ("aggregation/publishers", aggregation.publishers()),
@@ -651,6 +671,13 @@ fn scouting_members(
             members.push(("zext/policies/lookup-after-loss", json_text("on")));
         }
     }
+    members.extend(scout_socket_members(socket));
+    members
+}
+
+/// The members that state the group, the interface and the hop limit `socket` names.
+pub(crate) fn scout_socket_members(socket: &ScoutSocketArgs) -> Vec<(&'static str, String)> {
+    let mut members = Vec::new();
     if let Some(address) = socket.address {
         members.push((
             "scouting/multicast/address",
@@ -3092,62 +3119,66 @@ mod tests {
             });
         }
 
-        /// The lines of the replies the dialler's get of `demo/test` is given, asked with
-        /// `query_timeout_ms` of a listener whose queryable answers it, or of one that has none.
-        fn replies(world: &Arc<World>, query_timeout_ms: u32, answered: bool) -> Vec<String> {
-            use std::sync::Mutex;
-
-            let [listener, dialler] = listener_and_dialler(world);
-            let _queryable = answered.then(|| {
-                let spec = QueryableSpec {
-                    keyexpr: "demo/**".to_owned(),
-                    reply: QueryableReply::Ok {
-                        text: "hi".to_owned(),
-                        keyexprs: Vec::new(),
-                    },
-                    complete: false,
-                };
-                declare_queryable(&listener, spec).expect("declares")
-            });
-            world.turns_to_rest();
-            let heard = Arc::new(Mutex::new(Vec::new()));
-            let hears = Arc::clone(&heard);
-            let asked = QueryEmitSpec {
-                keyexpr: "demo/test".to_owned(),
-                parameters: None,
-                attachment: None,
-                after_ms: None,
-            };
-            let answers = ReplyConsumerSpec {
-                on_query_reply: true,
-                on_query_final: false,
-                query_timeout_ms,
-                sweep_cadence_ms: 100,
-            };
-            emit_query(&dialler, asked, &answers, move |line| {
-                hears
-                    .lock()
-                    .expect("no line was half said")
-                    .push(line.to_owned());
-            });
-            world.turns_to_rest();
-            let heard = heard.lock().expect("no line was half said").clone();
-            heard
-        }
-
-        /// A get asked without `--query-timeout-ms` waits the session's own timeout, so its
-        /// answer reaches it, as it does a get with a timeout stated. Turned red by the absent
-        /// flag's 0 handed to the session as the get's timeout.
+        /// A get asked without `--query-timeout-ms` waits the session's own timeout: its queryable
+        /// holds the query while the world rests, which is longer than a get of 500 ms waits, and
+        /// the answer given then still reaches the get. Turned red by the absent flag's 0 handed to
+        /// the session as the get's timeout. The CONTROL is the get of 500 ms, which ends unanswered.
         #[test]
         fn a_get_without_a_stated_timeout_waits_for_its_answer() {
-            let put = "wz-ap-demo: REPLY RECEIVED keyexpr='demo/test' body=Put payload=\"hi\"";
-            each_seed(|seed| {
-                for query_timeout_ms in [0, 2_000] {
+            use std::sync::Mutex;
+
+            let answer = "wz-ap-demo: REPLY RECEIVED keyexpr='demo/test' body=Put payload=\"hi\"";
+            let ended = "wz-ap-demo: REPLY RECEIVED body=Err payload=\"Timeout\"";
+            for (query_timeout_ms, told) in [(0, answer), (2_000, answer), (500, ended)] {
+                each_seed(|seed| {
                     let world = World::seeded(seed);
-                    assert_eq!(replies(&world, query_timeout_ms, true), [put]);
-                    assert!(replies(&World::seeded(seed), query_timeout_ms, false).is_empty());
-                }
-            });
+                    let [listener, dialler] = listener_and_dialler(&world);
+                    let held = Arc::new(Mutex::new(None));
+                    let holds = Arc::clone(&held);
+                    let _queryable = listener
+                        .declare_queryable("demo/**")
+                        .callback(move |query| {
+                            *holds.lock().expect("one query") = Some(query);
+                        })
+                        .wait()
+                        .expect("declares");
+                    world.turns_to_rest();
+                    let heard = Arc::new(Mutex::new(Vec::new()));
+                    let hears = Arc::clone(&heard);
+                    let asked = QueryEmitSpec {
+                        keyexpr: "demo/test".to_owned(),
+                        parameters: None,
+                        attachment: None,
+                        after_ms: None,
+                    };
+                    let answers = ReplyConsumerSpec {
+                        on_query_reply: true,
+                        on_query_final: false,
+                        query_timeout_ms,
+                        sweep_cadence_ms: 100,
+                    };
+                    emit_query(&dialler, asked, &answers, move |line| {
+                        hears
+                            .lock()
+                            .expect("no line was half said")
+                            .push(line.to_owned());
+                    });
+                    world.turns_to_rest();
+                    let query: zenoh::query::Query = held
+                        .lock()
+                        .expect("one query")
+                        .take()
+                        .expect("the query reached its queryable");
+                    query
+                        .reply(query.key_expr().clone(), "hi")
+                        .wait()
+                        .expect("replies");
+                    drop(query);
+                    world.turns_to_rest();
+                    let heard = heard.lock().expect("no line was half said");
+                    assert_eq!(*heard, [told], "{query_timeout_ms} ms");
+                });
+            }
         }
 
         /// A token the dialler declares reaches the listener's liveliness subscriber as a Put,

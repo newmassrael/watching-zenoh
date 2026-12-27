@@ -38,6 +38,43 @@ def read_part(path: pathlib.Path, pattern: str) -> str:
     return part_of_text(path.read_text(encoding="utf-8"), pattern)
 
 
+#: The platform of bx.toml this tree's runs are (bx RFC 0002, section 7): every lane is a Linux run.
+BX_PLATFORM = "linux"
+
+
+def bx_tools(doc: dict) -> dict:
+    """The tool tables of a read bx.toml, by name: the Linux platform's (`[platform.linux.tools.<name>]`) in the
+    form of platform tables, the top level's (`[tools.<name>]`) in the shorthand, which is that one platform."""
+    if "platform" in doc:
+        return ((doc.get("platform") or {}).get(BX_PLATFORM) or {}).get("tools") or {}
+    return doc.get("tools") or {}
+
+
+def tool_table_text(text: str, name: str) -> str | None:
+    """The lines of bx.toml's text that are the tool `name`'s table, its header to the next one (`bx_tools`'s
+    place in either form), or None when the file declares no such tool."""
+    lines = text.splitlines()
+    for header in (f"[platform.{BX_PLATFORM}.tools.{name}]", f"[tools.{name}]"):
+        if header in lines:
+            start = lines.index(header)
+            end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("[")), len(lines))
+            return "\n".join(lines[start:end])
+    return None
+
+
+def tool_table_part(name: str) -> str:
+    """The pattern of the part of bx.toml `tool_table_text` reads for the tool `name` (`read_part`)."""
+    return rf"^\[(?:platform\.{BX_PLATFORM}\.)?tools\.{re.escape(name)}\](?:\n(?!\[).*)*"
+
+
+def tool_entry(text: str, name: str) -> dict | None:
+    """The tool `name`'s table of bx.toml's text (`tool_table_text`), read with `read_decl_toml`, or None when
+    the file declares no such tool. Only the table's own lines are read: the rest of the file has shapes this
+    reader refuses, and no other table bears on the tool."""
+    table = tool_table_text(text, name)
+    return None if table is None else bx_tools(read_decl_toml(table))[name]
+
+
 # A key of a table header as the reader takes it: bare, or quoted with no escape in it.
 TOML_HEADER_KEY = r"[A-Za-z0-9_-]+|'[^'\n]*'|\"[^\"\\\n]*\""
 

@@ -367,8 +367,7 @@ import formal_units  # noqa: E402
 import row_table  # noqa: E402
 import jobs as wz_jobs  # noqa: E402  (the one count of every pool's workers)
 import tool_memory  # noqa: E402
-from decl_toml import read_decl_toml  # noqa: E402
-from wz_config import bx_tools  # noqa: E402
+from decl_toml import bx_tools, read_decl_toml  # noqa: E402
 import git_tree  # noqa: E402
 from git_tree import (Fixture, GitError, GitTree, MemoryTree, git, glob_regex, in_scratch, repo_env,  # noqa: E402
                       scratch_objects)
@@ -8566,7 +8565,7 @@ _TOOL_TABLES: dict[str, dict[str, ToolTable] | None] = {}
 
 
 def _tool_tables(tree: GitTree) -> dict[str, ToolTable] | None:
-    """Each tool table of the tree's bx.toml (`wz_config.bx_tools`), by name; None when bx.toml is a TOML the
+    """Each tool table of the tree's bx.toml (`decl_toml.bx_tools`), by name; None when bx.toml is a TOML the
     floor's reader refuses, and every lane is then keyed by every table's text (`_lane_tools`)."""
     if tree.commit not in _TOOL_TABLES:
         try:

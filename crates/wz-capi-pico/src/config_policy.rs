@@ -212,6 +212,14 @@ impl PolicyStatements {
         None
     }
 
+    /// Whether the document states what the open has a question about: a config handed no document
+    /// states nothing.
+    #[cfg(feature = "app-transport")]
+    #[inline(always)]
+    pub(crate) fn document_asks_at_open(&self, _program_transport: bool) -> bool {
+        false
+    }
+
     /// No transport: a config handed no document states none.
     #[cfg(feature = "app-transport")]
     pub(crate) fn document_transport(
@@ -504,6 +512,49 @@ impl PolicyStatements {
         false
     }
 
+    /// Whether the document `zext_config_apply_document` was handed states what the open has a
+    /// question about (`crate::session::read_asked`), the config handed a transport of the program's
+    /// or not (`program_transport`). Its profile and its limits are composed with no question of
+    /// their own, its address answers a policy's, and what it states of gossip is a peer's.
+    #[cfg(feature = "app-transport")]
+    #[inline(always)]
+    pub(crate) fn document_asks_at_open(&self, program_transport: bool) -> bool {
+        #[cfg(feature = "config-document")]
+        {
+            // Every row is named, so one added is judged here.
+            let DocumentRows {
+                profile: _,
+                limits: _,
+                transport,
+                owned_address: _,
+                #[cfg(feature = "gossip")]
+                    gossip: _,
+                #[cfg(any(
+                    feature = "key-wire-forms",
+                    feature = "entity-link-table",
+                    feature = "session-groups",
+                    feature = "config-e2e"
+                ))]
+                tables,
+            } = &self.document;
+            let asks =
+                transport.is_some_and(|transport| transport.refusal(program_transport).is_some());
+            #[cfg(any(
+                feature = "key-wire-forms",
+                feature = "entity-link-table",
+                feature = "session-groups",
+                feature = "config-e2e"
+            ))]
+            let asks = asks || tables.as_ref().is_some_and(DocumentTables::asks_at_open);
+            asks
+        }
+        #[cfg(not(feature = "config-document"))]
+        {
+            let _ = program_transport;
+            false
+        }
+    }
+
     /// What the `zext/transport` of the document `zext_config_apply_document` was handed states the
     /// links of the session open on, which the open holds to the transport the config is handed
     /// (`crate::session::transport_refused`); none when the config was handed no document.
@@ -633,6 +684,43 @@ struct DocumentTables {
     /// clones share.
     #[cfg(feature = "config-e2e")]
     e2e: Option<alloc::sync::Arc<crate::config_e2e::E2eStatement>>,
+}
+
+#[cfg(all(
+    feature = "app-transport",
+    feature = "config-document",
+    any(
+        feature = "key-wire-forms",
+        feature = "entity-link-table",
+        feature = "session-groups",
+        feature = "config-e2e"
+    )
+))]
+impl DocumentTables {
+    /// Whether a row of them is one the open has a question about: a set or a group. The key ids are
+    /// admitted whether or not the open asks, and `zext/e2e` was judged as the document was read.
+    #[inline(always)]
+    fn asks_at_open(&self) -> bool {
+        // Every table is named, so one added is judged here.
+        let Self {
+            #[cfg(feature = "key-wire-forms")]
+                key_ids: _,
+            #[cfg(feature = "entity-link-table")]
+            link_sets,
+            #[cfg(feature = "session-groups")]
+            groups,
+            #[cfg(feature = "session-groups")]
+            listened_groups,
+            #[cfg(feature = "config-e2e")]
+                e2e: _,
+        } = self;
+        let asks = false;
+        #[cfg(feature = "entity-link-table")]
+        let asks = asks | !link_sets.is_empty();
+        #[cfg(feature = "session-groups")]
+        let asks = asks | !groups.rows().is_empty() | !listened_groups.rows().is_empty();
+        asks
+    }
 }
 
 /// The limits of a runtime the `zext/limits` of a runtime's document states, each once, in the
@@ -2810,11 +2898,33 @@ mod tests {
         assert_eq!(policy, OpenPolicy::Held(&OPENING_POLICY));
     }
 
+    /// zenoh's value of a rule of a session is one a program may state only in a build with
+    /// `zenoh-session-rules`, which the pico ABI has off: without it the door refuses the value as it
+    /// does any other the build left out. CONTROL: a policy of another kind is taken in either
+    /// build. Turned red by a feature that brings no domain its second value.
+    #[test]
+    fn zenohs_value_of_a_session_rule_is_taken_only_where_the_build_carries_the_rules() {
+        let (entry, value) = one_allowed();
+        let mut config = Config::new();
+        assert_eq!(config.policy(entry.id(), value), Z_OK, "CONTROL");
+        let answer = if cfg!(feature = "zenoh-session-rules") {
+            Z_OK
+        } else {
+            Z_ERR_CONFIG_INVALID_VALUE
+        };
+        for (policy, zenohs) in [
+            ("open-initial-sn", "zid-hash"),
+            ("droppable", "best-effort-or-drop"),
+        ] {
+            assert_eq!(config.policy(policy, zenohs), answer, "{policy}");
+        }
+    }
+
     /// The retired `outbound-key-canon`, `congestion-control-check`, `dial-in-flight`,
-    /// `reply-ext-chain`, `stale-sn-chain`, `consolidation-numbering` and
-    /// `held-replies-at-deadline` are names no policy has: the policy door refuses each with the
-    /// code it gives any unknown policy and records nothing. The CONTROL is the same of a name no
-    /// policy ever had. Turned red by a policy brought back under one of the names.
+    /// `reply-ext-chain`, `stale-sn-chain`, `consolidation-numbering`,
+    /// `held-replies-at-deadline` and `link-lease` are names no policy has: the policy door refuses
+    /// each with the code it gives any unknown policy and records nothing. The CONTROL is the same
+    /// of a name no policy ever had. Turned red by a policy brought back under one of the names.
     #[test]
     fn a_retired_policy_is_refused_as_an_unknown_one() {
         let retired = [
@@ -2825,6 +2935,7 @@ mod tests {
             "stale-sn-chain",
             "consolidation-numbering",
             "held-replies-at-deadline",
+            "link-lease",
         ];
         assert!(POLICIES.iter().all(|entry| !retired.contains(&entry.id())));
         for name in [
@@ -2835,6 +2946,7 @@ mod tests {
             "stale-sn-chain",
             "consolidation-numbering",
             "held-replies-at-deadline",
+            "link-lease",
             "no-such-policy",
         ] {
             for value in [
@@ -2847,6 +2959,8 @@ mod tests {
                 "none-at-zero",
                 "deliver",
                 "discard",
+                "dialler-adopts",
+                "peers",
             ] {
                 let mut config = Config::new();
                 assert_eq!(

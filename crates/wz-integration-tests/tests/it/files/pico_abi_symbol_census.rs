@@ -52,8 +52,9 @@ use std::path::Path;
 
 use wz_integration_tests::common::{
     wz_capi_pico_cdylib_of, zenoh_pico_default_library_dir, zenoh_pico_shared_library,
-    PicoLibraryForm,
+    PicoHeaderArm, PicoLibraryForm,
 };
+use wz_integration_tests::owned_probe;
 
 /// `SHT_DYNSYM`.
 const SHT_DYNSYM: u32 = 11;
@@ -229,64 +230,38 @@ fn wz_defines_every_public_symbol_the_real_pico_defines() {
     );
 }
 
-/// Every `z_*` / `zp_* `/ `ze_*` name the PINNED upstream headers use as a
-/// FUNCTION, whether they declare it or call it from a `static inline` body.
+/// Every `z_*` / `zp_* `/ `ze_*` function the PINNED upstream headers declare in some build of
+/// upstream's: the prototypes the C preprocessor leaves of `zenoh-pico.h`, in every arm the tree
+/// configures. A prototype a macro of the headers writes (`_Z_OWNED_FUNCTIONS_DEF`) is one there as
+/// any other, and one a `Z_FEATURE_*` switch leaves out of an arm is in the arm that has it on.
 ///
-/// The vendored header tree is in-repo, so this side of the comparison is the
-/// same fact on every machine — which is the whole reason the adjudication
+/// The vendored header tree is in-repo and each arm states its own switches, so this side of the
+/// comparison is the same fact on every machine — which is the whole reason the adjudication
 /// below hangs on it rather than on the oracle's build configuration.
 fn upstream_declared_functions() -> BTreeSet<String> {
-    let root = wz_codegen_build::data_dir("vendor/zenoh-pico/include");
+    let dir = tempfile::tempdir().expect("tempdir for the header programs");
     let mut names = BTreeSet::new();
-    let mut headers = 0usize;
-    let mut stack = vec![root.clone()];
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
-            let path = entry.expect("dir entry").path();
-            if path.is_dir() {
-                stack.push(path);
-                continue;
-            }
-            if path.extension().and_then(|e| e.to_str()) != Some("h") {
-                continue;
-            }
-            headers += 1;
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
-            let bytes = text.as_bytes();
-            // `<name>` immediately followed by `(`, modulo whitespace. Scanned by
-            // hand rather than with a regex dependency this crate does not carry.
-            let mut i = 0usize;
-            while i < bytes.len() {
-                let c = bytes[i];
-                if !(c.is_ascii_alphanumeric() || c == b'_') {
-                    i += 1;
-                    continue;
-                }
-                let start = i;
-                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                    i += 1;
-                }
-                let word = &text[start..i];
-                if !(word.starts_with("z_") || word.starts_with("zp_") || word.starts_with("ze_")) {
-                    continue;
-                }
-                let mut j = i;
-                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                    j += 1;
-                }
-                if bytes.get(j) == Some(&b'(') {
-                    names.insert(word.to_owned());
-                }
-            }
-        }
+    for arm in PicoHeaderArm::ALL {
+        let mut args = vec!["-DZENOH_LINUX".to_owned()];
+        args.extend(
+            arm.include_dirs()
+                .iter()
+                .map(|inc| format!("-I{}", inc.display())),
+        );
+        let header = owned_probe::preprocessed(dir.path(), "zenoh-pico.h", &args);
+        let declared: BTreeSet<String> = owned_probe::declarations(&header)
+            .into_keys()
+            .filter(|name| is_public_api(name))
+            .collect();
+        assert!(
+            declared.len() > 300,
+            "the headers of the {arm:?} arm declare {} function(s) — too few to be the real \
+             zenoh-pico API, and a read that found nothing would call every wz export an \
+             invention",
+            declared.len()
+        );
+        names.extend(declared);
     }
-    assert!(
-        headers > 20 && names.len() > 300,
-        "the header scan read {headers} header(s) and found {} function name(s) — \
-         too few to be the real zenoh-pico API, and a scan that found nothing would \
-         call every wz export an invention",
-        names.len()
-    );
     names
 }
 
@@ -385,7 +360,7 @@ const BUILD_GATED_EXTRAS: &[(&str, &str)] = &[
 /// `primitives.h`, and the oracle's configuration leaves out the body.
 ///
 /// So the gate splits the set by a MACHINE-INDEPENDENT question: does the
-/// pinned, in-repo header tree use this name as a function? If not, wz invented
+/// pinned, in-repo header tree declare this name as a function? If not, wz invented
 /// a `z_`-prefixed name and that is a hard failure. If so, it is a build-arm
 /// difference, and it must be one of the ADJUDICATED entries above — a new one
 /// fails, so the set cannot grow silently. A recorded entry that stops
@@ -406,7 +381,7 @@ fn wz_exports_nothing_upstream_does_not_declare() {
     assert!(
         invented.is_empty(),
         "wz's zenoh-pico drop-in exports {} public symbol(s) that the PINNED \
-         upstream headers do not use as a function anywhere. Each is a name wz \
+         upstream headers declare as a function in no build. Each is a name wz \
          invented wearing an upstream prefix, which makes wz's surface differ \
          from the ABI it claims to be:\n{}",
         invented.len(),
@@ -435,8 +410,10 @@ fn wz_exports_nothing_upstream_does_not_declare() {
 ///
 /// Both halves of the gate above are "a set is empty", and both are satisfied
 /// by a header scan that matched everything. This pins the scan's discrimination
-/// directly: a name upstream really uses is found, and a name in the same
-/// namespace that upstream never wrote is NOT.
+/// directly: a name upstream really declares is found, whichever way it is
+/// declared — plainly, in one arm alone, by a macro of the headers, or with a
+/// first parameter of a C type — and a name in the same namespace that upstream
+/// never wrote is NOT.
 ///
 /// It witnesses no atom of its own.
 // wz-proves: none -- positive control for the reverse census gate
@@ -444,7 +421,15 @@ fn wz_exports_nothing_upstream_does_not_declare() {
 #[ignore = "binary-dep e2e (wz-ap-demo + zenoh-pico CLI); Layer E runs via --ignored"]
 fn the_header_scan_discriminates_a_real_name_from_an_invented_one() {
     let declared = upstream_declared_functions();
-    for real in ["z_open", "z_put", "zp_spin_once", "z_scout_options_default"] {
+    for real in [
+        "z_open",
+        "z_put",
+        "zp_spin_once",
+        "zp_start_admin_space",
+        "z_scout_options_default",
+        "z_liveliness_token_clone",
+        "z_keyexpr_is_canon",
+    ] {
         assert!(
             declared.contains(real),
             "the header scan missed `{real}`, which upstream really declares — so \

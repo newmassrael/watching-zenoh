@@ -130,7 +130,7 @@ on its own; the defect of section 1 was in the most carefully written of them.
 | `RowKind` | `wz-session-core/src/row_pool.rs` | a row's slot holds that kind | 2 |
 | `PlaceStore` | `wz-session-core/src/face_table.rs` | a face's place is stored where read | 2 |
 | `RowsPublished`, `ToldState` | `wz-session-core/src/session_tables.rs`, `session_tables/told.rs` | a row is published before it is read | 4, 2 |
-| `HalfLock`, `AtomicFlag` | `wz-session-core/src/observer.rs`, `runtime_cell.rs` | the type is the lock or flag it says | 6, 2 |
+| `AtomicFlag` | `wz-session-core/src/runtime_cell.rs` | the type is the flag it says | 2 |
 | `FaceParts` | `wz-runtime-coop/src/link_cells.rs` | a face's parts lie where lent | 7 |
 | `ConfinedOwner` | `wz-runtime-coop/src/sync.rs` | the owner is reached by one context | 13 |
 | `HeldPast` | `wz-capi-coop/src/engine.rs` | a value outlives the turn that holds it | 2 |

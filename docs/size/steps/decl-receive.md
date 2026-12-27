@@ -2029,10 +2029,130 @@ place, not from the machine code.
 
 A row that is declared, in an operation whose declaration answered, now has its change written by one body out of the walk
 (`MadeSays::say_to`), where the walk holds it. A retraction, and a declaration of an operation that holds no answer, go to the
-tables' reader (`owed_as`) as they did before section 33.
+tables' reader (`say_owed`) as they did before section 33.
 
 What is looked for is the 329 instructions back for a retraction. A declaration pays one call for each row it tells and lays the
 answer's code outside the walk's lines; what it keeps of section 33 is not known until it is measured. No value is kept and no
 memory changes.
 
-The step itself is not measured.
+Measured since, the profile build with threads (95905b76d56, then this step), instructions:
+
+| scene | change |
+|---|---:|
+| a token on a declared key undeclared, one session | -123 |
+| a liveliness subscriber on a declared key undeclared, one session | -99 |
+| two sessions closed | -85 |
+| a subscriber declared, two sessions | -22 |
+| a token declared, two sessions | -20 |
+| a liveliness subscriber on a declared key declared, one session | -16 |
+| a subscriber declared, one session | 0 |
+| a token on a declared key declared, one session | +10 |
+
+`tell_made` fell from 1,468 to 1,369 for the liveliness subscriber that goes, where it had been 1,143 before section 33. So the
+facts read ahead of the walk were a part of the growth and not all of it.
+
+## 42. A write filter is judged for the first that asks: DRX-46
+
+A publisher's declaration moved the count the write filters' verdicts are kept by, so its let-go judged the new filter and wrote
+its word, though nothing had asked for it yet. The reference library reads its filter at the put.
+
+| lines of a publisher's declaration that judge its filter (6217813ccf0, threads, profile build, one declaration, measured) | lines |
+|---|---:|
+| `write_verdicts_at` | 30 |
+| `own_reach` | 7 |
+| `keep_words` | 4 |
+| what is asked of the peers: `reaches`, `relate`, `write_filter_row_open`, `any_declares` | 19 |
+
+`write_verdicts_at` runs 531 instructions there.
+
+A declaration now writes no word and moves no count, and a filter with no word is one nobody asked about. No state is added: a
+word already says whose it is. Four things have it judged:
+
+- its first put, or the question a door asks before it makes a body. A put that may be dropped does not wait for the session to be
+  judged in: it finds it free, or goes the general way;
+- a program that asks whether the filter holds back;
+- any hold that moves what the verdicts are read off, as before: a peer's declaration, an own subscriber, a link;
+- the loss of a link, before what the link's peer declared goes. A session that refuses a write no link takes keeps the answer
+  of its last link, so the answer has to be there when the link goes.
+
+A matching listener reads the peers itself as it is registered and never read the word.
+
+| scene | what goes | where it goes |
+|---|---:|---|
+| a publisher declared, nothing else | 60 lines | the first put |
+| a publisher and its listener declared | 41 lines | the first put; the listener asks the peers in the same scene, so those 19 lines stay |
+| a publisher declared and undeclared, never put | 60 lines, and the clearing of a word | nowhere |
+| a peer declares between the declaration and the put | one judging of two | the peer's declaration |
+| every put after the first | nothing | the word is read as before |
+
+The first put pays the 531 instructions once, so a declaration and its first put together cost what they did. The step itself is
+not measured.
+
+## 43. A retraction is written where the walk holds it: DRX-47
+
+What was left is in two places of the walk, by the same measurement: 140 instructions on the line that takes the answer of the
+tables' reader, which were not among its sixteen heaviest lines before, and 136 where the key held beside an entity is
+declared, which had been 96.
+
+The change the walk says of a row is a place of its own now, which `MadeSays::say_to` writes. The tables' reader still answered
+with a value, so what a retraction says was made in the reader and moved into that place. The reader now writes the place itself
+(`say_owed`), from the row to the words of the retraction (`say_gone`), as the walk of what a face is owed had its declarations
+written already. `owed_as`, `told_as` and `gone_as` are gone.
+
+The key held beside the entity is three words, written where they lie before and after this step. No cause is known for the 40
+instructions that line gained, and nothing is done for it here.
+
+The estimate is up to 140 instructions for each retraction told. The step itself is not measured.
+
+### The two frames above a client's telling
+
+A client tells a declaration while it decides, as its one link's refusal is the declaration's answer, so everything the
+declaration and the walk keep on the stack stands under the send. In the single-thread profile the walk (`tell_made`) was
+720 bytes and the declaration (`declare_row`) 688, read off an image built before this section's changes. Neither held them
+for the send itself: the walk held what the tables read a row through, and the declaration held each thing its decision
+leaves behind twice over, once for itself and once as an address the decision was handed.
+
+* What a row is read through leaves the stack before its change is sent: `say_owed` and `key_gone` are calls that return.
+* What the decision leaves the call is one place (`DeclareLeft`), handed by one address.
+* What the rows are told as was kept again for a liveliness subscriber that asks behind its history. The rows an
+  operation tells hold it already (`Made`), so the call lends that place to its decision (`planned_in`) and reads it there.
+
+Measured after the change, in the single-thread profile (c5310788f09, beside 48d2d6edd08 without this section): `tell_made`
+448 bytes where it was 768, `declare_row` 688 where it was 736. The scene of a second watch no longer reaches its deepest
+stack there. The images the size steps are built for tell each change as it is made and hold no `tell_made`.
+
+## 44. The watches ask one word: DRX-49
+
+Telling a declaration to the program's own watch costs 88 lines beside the reference library's 19 (744085ba613, threads, the
+profile build, one session, measured). Read in the source, one event took a lock ten times and walked the watches five times,
+and a session with no watch took the watches' lock four times for each record:
+
+| asked by | what for | lock |
+|---|---|---|
+| `hear_link`, `heard_all` | is a watch declared; whose link is dispatched | the watches', twice |
+| `heard` | which rows the event reaches | the watches' |
+| `owes`, `tell`, `goes_on` | is anything owed; may this caller hand it out | the watches', three times |
+| `live` | the faces a catch-up reads, taken for every event | the session's |
+| `next_call` | the first row reached | the watches' |
+| `hand` | the sink out of its row, and back | the row's, twice |
+
+What is kept is one body for each. A word (`Marks`) says whether a watch is declared, whether one is owed anything, whether a call
+is out, and whether its watch went meanwhile. It is written under the watches' lock, but for the end of a call, which is one
+step on it. So:
+
+- a record of a session with no watch reads the word and takes no lock of the watches';
+- the call is claimed where its row is found, under the one lock the hand-out takes for an event, and its end lets the claim go
+  and reads what was owed meanwhile. `tell`, `goes_on`, `Telling` and the flag they kept are gone;
+- the sink is called where its row holds it, so the row's own lock, its two marks and the count of its holds are gone;
+- the event is handed where the room holds it, so the copy on the hand-out's stack is gone. The place a call reads takes no
+  event until it ended, and the room keeps its two places: a message makes one event at most, which finds the other;
+- the losses and the catch-ups lie in a body of their own, the one that takes the session's lock.
+
+While a call is out on one thread, another thread's reads find one place of the room free where they found two: the second
+message such a reader takes in that time is told as a loss, where it was the third.
+
+The room and what it is owed lie in the crate that owns the watches' facts (`HeardRoom`, `wz-session-core`), which holds the two
+rules a call without a lock rests on: a place that is read takes no event, and an event makes way once no row is left for it. The
+engine keeps the watches' rows alone.
+
+A row is smaller by its lock and its count. The step itself is not measured.

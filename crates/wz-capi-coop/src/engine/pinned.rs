@@ -528,7 +528,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             _ => None,
         };
         // A read a callback makes reads nothing, so no record is handed out inside another's call.
-        self.deliveries.hand(|| {
+        self.deliveries.within(|| {
             let mut left = CallsLeft {
                 session: self,
                 calls,
@@ -649,7 +649,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let made = match hand {
             GetHand::Reply(reply, call) => {
                 let left = GetLeft::new(self, Some(call));
-                self.deliveries.hand(|| {
+                self.deliveries.within(|| {
                     if let Some(call) = &left.call {
                         call.hand(reply);
                     }
@@ -660,7 +660,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let left = GetLeft::new(self, taken.call.take().map(GetCall::<Abi>::new));
                 if get::hands_ended::<Abi>(taken, left.call.as_ref()) {
                     self.deliveries
-                        .hand(|| get::hand_ended::<Abi>(taken, left.call.as_ref()));
+                        .within(|| get::hand_ended::<Abi>(taken, left.call.as_ref()));
                 }
                 // The callback its row left is dropped here, with no lock held.
                 drop(taken.callback.take());
