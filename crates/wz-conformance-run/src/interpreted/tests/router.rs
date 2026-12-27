@@ -10,6 +10,8 @@ const LINKS: [&str; 4] = ["lt1", "lt2", "lt3", "lt4"];
 const COOKIE_GIVEN: [u8; COOKIE] = [7; COOKIE];
 /// The id of the Requests it sends on, which is not the requester's.
 const OWN_REQUEST: u8 = 9;
+/// The target of a Request that says none.
+const BEST_MATCHING: u8 = 0;
 /// A quarter of the ten seconds its lease has.
 const KEEPS_EVERY: Instant = 2_500_000;
 
@@ -180,7 +182,8 @@ impl Router {
         const DECLARE: u8 = 0x1e;
         const INTEREST: u8 = 0x79;
         const PUSH: u8 = 0x3d;
-        const REQUEST: u8 = 0xbc;
+        const REQUEST: u8 = 0x3c;
+        const REQUEST_TO: u8 = REQUEST | EXTENDED;
         const RESPONSE: u8 = 0x3b;
         const RESPONSE_FINAL: u8 = 0x1a;
         let fault = self.writer.fault;
@@ -235,10 +238,12 @@ impl Router {
                     self.sends(to, now, &[0x1d], &key, &body);
                 }
             }
-            REQUEST => {
+            REQUEST | REQUEST_TO => {
                 let (key, rest) = whole(&message[2..]);
-                let [0x34, target @ (1 | 2), 0x03] = rest else {
-                    panic!("{rest:?} is no Query to all, or to all complete");
+                let target = match rest {
+                    [0x34, target @ (1 | 2), 0x03] => *target,
+                    [0x03] => BEST_MATCHING,
+                    _ => panic!("{rest:?} is no Query of a target a case says"),
                 };
                 self.asker = (from, message[1]);
                 let matches = |to: &usize| {
@@ -246,7 +251,8 @@ impl Router {
                     queryables.any(|(of, complete)| match target {
                         2 if fault == Fault::TakesPartial => *complete && intersect(of, &key),
                         2 if fault == Fault::TakesIncomplete => includes(of, &key),
-                        2 => *complete && includes(of, &key),
+                        // No case has it take a queryable that is not complete for the best.
+                        2 | BEST_MATCHING => *complete && includes(of, &key),
                         _ => intersect(of, &key),
                     })
                 };
@@ -254,6 +260,8 @@ impl Router {
                 match fault {
                     Fault::SendsNothing => to.clear(),
                     Fault::RoutesToOne => to.truncate(1),
+                    Fault::SendsBestToAll => {}
+                    _ if target == BEST_MATCHING => to.truncate(1),
                     _ => {}
                 }
                 self.owing = to.len();

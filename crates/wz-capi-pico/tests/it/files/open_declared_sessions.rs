@@ -35,11 +35,13 @@ use wz_capi_pico::open_declared::{
 use wz_capi_pico::result::{ZEXT_ERR_SESSION_NOT_STARTED, Z_ERR_SESSION_CLOSED};
 use wz_capi_pico::{
     z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move, z_config_default,
-    z_declare_publisher, z_delete, z_internal_publisher_check, z_internal_subscriber_check,
-    z_loaned_keyexpr_t, z_owned_bytes_t, z_owned_closure_sample_t, z_owned_config_t,
-    z_owned_publisher_t, z_owned_subscriber_t, z_publisher_delete, z_publisher_loan,
-    z_publisher_move, z_publisher_put, z_put, z_session_is_closed, z_session_loan,
-    z_undeclare_publisher, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, Z_OK,
+    z_declare_publisher, z_delete, z_internal_bytes_check, z_internal_publisher_check,
+    z_internal_subscriber_check, z_loaned_keyexpr_t, z_owned_bytes_t, z_owned_closure_sample_t,
+    z_owned_config_t, z_owned_publisher_t, z_owned_subscriber_t, z_publisher_delete,
+    z_publisher_loan, z_publisher_move, z_publisher_put, z_publisher_put_options_default,
+    z_publisher_put_options_t, z_put, z_put_options_default, z_put_options_t, z_session_is_closed,
+    z_session_loan, z_undeclare_publisher, z_view_keyexpr_from_str, z_view_keyexpr_loan,
+    z_view_keyexpr_t, Z_OK,
 };
 
 use crate::streams::{Handed, Streams};
@@ -187,9 +189,9 @@ fn prepared(world: &World, streams: &Arc<Streams>) -> Node {
 }
 
 /// What each write of a program answers on `node`: a put, a delete, and the same two through
-/// `publisher`.
+/// `publisher`. Whatever each answers, the payload and the attachment it was moved are consumed.
 fn writes(node: &Node, key: &CStr, publisher: &z_owned_publisher_t) -> [i8; 4] {
-    let payload = || {
+    let made = || {
         // SAFETY: a live value of this frame.
         unsafe {
             let mut payload: z_owned_bytes_t = std::mem::zeroed();
@@ -198,18 +200,35 @@ fn writes(node: &Node, key: &CStr, publisher: &z_owned_publisher_t) -> [i8; 4] {
         }
     };
     let key = view(key);
-    // SAFETY: a live session, key and publisher, and payloads moved once.
-    unsafe {
+    let mut moved: [z_owned_bytes_t; 4] = std::array::from_fn(|_| made());
+    let [payload, attachment, published, published_attachment] = &mut moved;
+    // SAFETY: a live session, key and publisher, and payloads and attachments moved once.
+    let answers = unsafe {
         let session = z_session_loan(&**node);
         let key = z_view_keyexpr_loan(&key);
         let publisher = z_publisher_loan(publisher);
+        let mut put: z_put_options_t = std::mem::zeroed();
+        z_put_options_default(&mut put);
+        put.attachment = z_bytes_move(attachment);
+        let mut publisher_put: z_publisher_put_options_t = std::mem::zeroed();
+        z_publisher_put_options_default(&mut publisher_put);
+        publisher_put.attachment = z_bytes_move(published_attachment);
         [
-            z_put(session, key, z_bytes_move(&mut payload()), std::ptr::null()),
+            z_put(session, key, z_bytes_move(payload), &put),
             z_delete(session, key, std::ptr::null()),
-            z_publisher_put(publisher, z_bytes_move(&mut payload()), std::ptr::null()),
+            z_publisher_put(publisher, z_bytes_move(published), &publisher_put),
             z_publisher_delete(publisher, std::ptr::null()),
         ]
+    };
+    for (at, left) in moved.iter().enumerate() {
+        // SAFETY: a live value of this frame.
+        let held = unsafe { z_internal_bytes_check(left) };
+        assert!(
+            !held,
+            "moved argument {at} is left to the program: {answers:?}"
+        );
     }
+    answers
 }
 
 /// What each get of a program answers on `node`, each of whose closures adds its drop to
@@ -542,10 +561,11 @@ fn a_session_opens_and_closes_with_its_declarations() {
 }
 
 /// A session left prepared takes a declaration and a key and refuses every write and every get
-/// `ZEXT_ERR_SESSION_NOT_STARTED`, sending nothing and dropping each get's closure once; started,
-/// it takes the same writes; and closed before its start it answers as a closed session does.
-/// The CONTROL is the started session. Turned red by a write or a get of a prepared session
-/// answered `Z_OK`, which nothing sends then or later.
+/// `ZEXT_ERR_SESSION_NOT_STARTED`, sending nothing, consuming each write's payload and attachment
+/// and dropping each get's closure once; started, it takes the same writes; and closed before its
+/// start it answers as a closed session does. The CONTROL is the started session. Turned red by a
+/// write or a get of a prepared session answered `Z_OK`, which nothing sends then or later, or by
+/// a refusal that leaves what it was moved to the program, which gave it away.
 #[test]
 fn a_session_not_started_refuses_every_write_and_get() {
     let _program = crate::programs::admit();

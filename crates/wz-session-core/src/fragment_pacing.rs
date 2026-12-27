@@ -178,20 +178,13 @@ impl FragmentPacer {
     }
 }
 
-/// The session's clock as it tells a link that paces its fragments the time
-/// (`BoxedLinkDriver::pace_to`): its monotonic microseconds. The link reads no clock of its own;
-/// the session reads this one where it hands the link a batch or asks it for room.
 #[cfg(feature = "fragment-pacing")]
-pub trait PaceClock {
-    /// The time now, in microseconds on the session's monotonic clock.
-    fn now_us(&self) -> u64;
-}
-
-#[cfg(feature = "fragment-pacing")]
-impl<T: wz_runtime_core::TimeSource> PaceClock for T {
-    fn now_us(&self) -> u64 {
-        self.now_monotonic_us()
-    }
+crate::thin_fn! {
+    /// The session's clock as it tells a link that paces its fragments the time
+    /// (`BoxedLinkDriver::pace_to`): the time now, in its monotonic microseconds. The link reads
+    /// no clock of its own; the session reads this one where it hands the link a batch or asks it
+    /// for room.
+    pub struct PaceClock: Fn() -> u64;
 }
 
 #[cfg(test)]

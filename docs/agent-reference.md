@@ -123,7 +123,8 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   back beside the answer; C1cap, the shard Layer C1 leaves out), each by what it
   reads, in the set
   `[checks.postsubmit-lanes]`, one turn at a time. `[checks.land-compiles]` asks first
-  whether the C interface compiles with every feature a host holds at once and the
+  whether the C interface compiles with every feature a host holds at once, the engine under it
+  with its tests and as one thread steps it, and the
   session core with none, and again what stands red of its builds. `[checks.postsubmit-gates]` judges every
   static gate (Layer C0) in a few units (`scripts/lib/gate_turn.py`), whose last
   line names each red gate; six dear legs are a unit each, asked again only once what they read moved. `[checks.postsubmit-legs]`

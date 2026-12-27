@@ -656,3 +656,15 @@ primitives = ["SESSION-OPEN"]
 with = "The UT has opened a router session; lt2 has declared a subscriber on b/*, and lt1 one on b/x."
 when = "lt1 sends an Interest of mode current and future for the subscribers that match b/**."
 then = "lt1 reads the declaration of a subscriber on b/* with the id of its Interest, and none of one on b/x, before the final declaration of that id."
+
+[[purpose]]
+id = "TP-ROUTE-8"
+asks = [
+    { of = "B-ROUTE-2", words = ["A router sends a Request on to the faces of the queryables whose key expression intersects the Request's, as its target says:", "or the best matching one (best matching)", "It answers the requester ... has ended it."] },
+    { of = "B-REQ-2", words = ["a Request without the target extension is best matching"] },
+]
+configuration = "CF-ROUTER-THREE"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt2 and lt3 have each declared a queryable on q/*, complete, and a subscriber on b/*."
+when = "lt1 sends a Request on q/1 without the target extension, which the one of lt2 and lt3 that reads it answers with one Response and its ResponseFinal; once it has ended, lt1 sends a Push on b/x."
+then = "One of lt2 and lt3 reads the Request, once; lt1 reads the Response, then the ResponseFinal of its request id; and both read the Push on b/x, with no Request before it at the other."

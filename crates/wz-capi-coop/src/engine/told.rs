@@ -992,20 +992,24 @@ fn with_joined_links<
 /// where it lies, since a row is told from whichever thread hands the faces out, and the watcher
 /// the snapshot is handed to at the face's last row.
 pub(super) struct SnapshotsOfRows {
+    /// The number of the first change the watcher is told: one below it was made before the watch.
+    since: u64,
     gathering: Mutex<RowGathering>,
     sink: FaceEventSink,
 }
 
 impl SnapshotsOfRows {
-    /// The watch of rows `sink` is told the snapshots of the faces through, gathered in `place`,
-    /// which its holder lent and gets back with the last copy of the watch.
-    pub(super) fn sink_in(sink: FaceEventSink, place: Lent<Self>) -> FaceRowSink {
+    /// The watch of rows `sink` is told the snapshots of the faces through from the change numbered
+    /// `since` on, gathered in `place`, which its holder lent and gets back with the last copy of
+    /// the watch.
+    pub(super) fn sink_in(sink: FaceEventSink, since: u64, place: Lent<Self>) -> FaceRowSink {
         let make = |at: NonNull<Self>| {
             let at = at.as_ptr();
             // SAFETY: the place is the lent one's, valid for one `Self` and never moved while it is
             // counted; each field is written once through a pointer to it, not null as it is
             // inside the place.
             unsafe {
+                addr_of_mut!((*at).since).write(since);
                 addr_of_mut!((*at).sink).write(sink);
                 wz_platform::os::mutex_in(
                     NonNull::new_unchecked(addr_of_mut!((*at).gathering)),
@@ -1013,7 +1017,7 @@ impl SnapshotsOfRows {
                 );
             }
         };
-        // SAFETY: `make` writes both fields of the value in the place it is handed.
+        // SAFETY: `make` writes every field of the value in the place it is handed.
         let count = unsafe { Strong::lodge_at(place, make) };
         // SAFETY: `into_raw` gives up a count of a lodging, never null, to the sink; the value is
         // reached from any thread through its lock and its sink, and stands while a count of it is
@@ -1029,6 +1033,9 @@ impl SnapshotsOfRows {
     }
 
     fn row(&self, kind: FaceEventKind, told: &NumberedRow) {
+        if told.at < self.since {
+            return;
+        }
         // A link that joined a face that stands or left it is its row alone: the face's other
         // rows are no part of the change.
         #[cfg(wz_face_joins)]
@@ -1097,7 +1104,7 @@ mod snapshot_tests {
     /// The snapshots of the faces whose rows a watch of rows is told are handed to its watcher,
     /// each once at its last row, with every link: two, or the one a face holds in a build whose
     /// faces aggregate none (`FACE_LINKS`). Turned red by a gathering that hands a face on before
-    /// its last row, or never.
+    /// its last row, or never, and by one that tells a change numbered before the watch began.
     #[test]
     fn a_watch_of_rows_tells_its_watcher_the_faces_the_rows_make() {
         let told: Arc<Mutex<alloc::vec::Vec<(FaceEventKind, u8, usize)>>> =
@@ -1107,6 +1114,7 @@ mod snapshot_tests {
             FaceEventSink::of_arc(Arc::new(move |kind: FaceEventKind, face: &FaceSnapshot| {
                 into.lock().push((kind, face.zid[0], face.links.len()));
             })),
+            4,
             Lent::try_boxed().expect("the test's heap"),
         );
         let links = wz_session_core::face::FACE_LINKS.min(2);
@@ -1119,12 +1127,13 @@ mod snapshot_tests {
                 "room for {links} links"
             );
         }
-        for (kind, face) in [
-            (FaceEventKind::Up, first),
-            (FaceEventKind::Down, one_link_face(4)),
+        for (at, kind, face) in [
+            (3, FaceEventKind::Up, one_link_face(2)),
+            (4, FaceEventKind::Up, first),
+            (5, FaceEventKind::Down, one_link_face(4)),
         ] {
             FaceLinkRow::each_of_snapshot(&face, |row, texts| {
-                by_row.tell(kind, &NumberedRow::new(0, row, texts));
+                by_row.tell(kind, &NumberedRow::new(at, row, texts));
             });
         }
         assert_eq!(
@@ -1144,6 +1153,7 @@ mod snapshot_tests {
             FaceEventSink::of_arc(Arc::new(move |_: FaceEventKind, _: &FaceSnapshot| {
                 let _ = Arc::strong_count(&in_watcher);
             })),
+            0,
             Lent::try_boxed().expect("the test's heap"),
         );
         let copy = by_row.clone();
