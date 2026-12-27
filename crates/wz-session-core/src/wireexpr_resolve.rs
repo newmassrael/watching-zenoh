@@ -838,6 +838,21 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
         })
     }
 
+    /// This pair with `ids` as the dictionary beside it where it holds none
+    /// ([`Self::with_shared`]): the session's tables', beside a peer's side a host told its own.
+    #[cfg(all(
+        feature = "shared-key-ids",
+        feature = "codec-declare",
+        feature = "storage-profile",
+        wz_lent_records
+    ))]
+    pub(crate) fn or_shared(mut self, ids: Option<&'a crate::shared_key_ids::KeyIds>) -> Self {
+        if self.0.half.shared.is_none() {
+            self.0.half.shared = ids;
+        }
+        self
+    }
+
     /// This pair with the build's key table read beside it where `reads`: for a link whose peer
     /// announced the same table (`crate::extkeytable`), an id neither declared space holds is read
     /// in the table. Without, the table is not read, whatever the build holds.
@@ -2145,6 +2160,10 @@ pub fn resolve_declared_keyexpr_view_over<
     out: KeyexprOut<'k>,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     let (id, suffix_opt) = id_and_suffix_view(body);
+    // A key declared under another: most name a key of their own whole.
+    if id != 0 {
+        core::hint::cold_path();
+    }
     resolve_parts(
         Space::Declared,
         id,
@@ -2171,6 +2190,31 @@ pub fn resolve_declared_keyexpr_viewed_over<'k, 'f: 'k, P: Storage, O: Storage, 
         V::WireexprNonlocal(arm) => WireexprVariantIn::WireexprNonlocal(arm.clone()),
     };
     resolve_declared_keyexpr_view_over(&body, spaces, own, out)
+}
+
+/// The key a wireexpr read as its view spells out whole, under the id `0` that names no space: its
+/// suffix, none where it has none, which is no key. `None` for one that names an id, which a space
+/// resolves ([`resolve_declared_keyexpr_viewed_over`]).
+#[cfg(all(
+    feature = "codec-declare",
+    feature = "storage-profile",
+    wz_lent_records
+))]
+pub(crate) fn spelt_out<'f>(
+    body: &wz_codecs::wireexpr::WireexprViewVariant<'f>,
+) -> Option<Option<&'f str>> {
+    use wz_codecs::wireexpr::WireexprViewVariant as V;
+    let (id, suffix) = match body {
+        V::WireexprLocal(arm) => (
+            arm.id,
+            arm.suffix.as_option().map(|suffix| suffix.inner().as_str()),
+        ),
+        V::WireexprNonlocal(arm) => (
+            arm.id,
+            arm.suffix.as_option().map(|suffix| suffix.inner().as_str()),
+        ),
+    };
+    (id == 0).then_some(suffix)
 }
 
 /// Which space an arm names. Local to the resolver — the public surface says
@@ -2222,6 +2266,50 @@ pub fn absorb_keyexpr_into(table: &mut HashMap<u64, String>, declare: &DeclareOw
             table.remove(&crate::wire_id::declared_peer_key(u.id));
         }
         _ => {}
+    }
+}
+
+/// A key declared whole is read off its wireexpr with no space asked.
+#[cfg(all(
+    test,
+    feature = "codec-declare",
+    feature = "storage-profile",
+    wz_lent_records
+))]
+mod spelt_out_tests {
+    use super::spelt_out;
+    use wz_codecs::wireexpr::WireexprViewVariant;
+    use wz_codecs::wireexpr_local::WireexprLocalView;
+    use wz_codecs::wireexpr_nonlocal::WireexprNonlocalView;
+
+    /// Under the id `0` a wireexpr is its suffix, or no key where it has none; under any other id
+    /// it is for a space to resolve, whatever follows the id. Both arms read alike. Turned red by a
+    /// reading that asks the suffix alone, or one arm alone (`spelt_out`).
+    #[test]
+    fn a_key_is_spelt_out_under_the_id_that_names_no_space() {
+        let text = |key: &'static str| {
+            sce_forge_runtime::codec::Text::try_from(key).expect("a key of the wire's bound")
+        };
+        for (id, suffix, whole) in [
+            (0, Some("lab/a"), Some(Some("lab/a"))),
+            (0, None, Some(None)),
+            (7, None, None),
+            (7, Some("/a"), None),
+        ] {
+            let suffix_len = suffix.map(|suffix: &str| suffix.len() as u64);
+            let local = WireexprViewVariant::WireexprLocal(WireexprLocalView {
+                id,
+                suffix_len: suffix_len.into(),
+                suffix: suffix.map(text).into(),
+            });
+            let nonlocal = WireexprViewVariant::WireexprNonlocal(WireexprNonlocalView {
+                id,
+                suffix_len: suffix_len.into(),
+                suffix: suffix.map(text).into(),
+            });
+            assert_eq!(spelt_out(&local), whole, "id {id}, the sender's");
+            assert_eq!(spelt_out(&nonlocal), whole, "id {id}, ours");
+        }
     }
 }
 
