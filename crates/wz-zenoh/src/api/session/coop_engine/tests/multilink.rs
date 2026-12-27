@@ -75,6 +75,31 @@ fn a_second_link_to_a_peer_joins_its_transport_where_both_ends_admit_it() {
     }
 }
 
+/// A peer whose second link to a node was refused there answers a third node's get, over the link
+/// that node dialled after the refusal. The refusing node admits one link to a peer, the refused one
+/// two. Turned red by a peer that stops reading its links once one of them was refused.
+#[test]
+fn a_peer_whose_second_link_was_refused_answers_a_third_node() {
+    let world = World::new();
+    let both = format!(r#""{}", "{}""#, World::locator(0), World::locator(1));
+    let own = format!("{:?}", World::locator(2));
+    let _refusing = world.opened(&peer(&both, "", 1), "the refusing node opens");
+    let refused = world.opened(&peer(&own, &both, 2), "the refused node opens");
+    let _answering = refused
+        .declare_queryable("lab/after/refusal")
+        .callback(|query| query.reply(query.key_expr(), "answered").wait().unwrap())
+        .wait()
+        .expect("declares");
+    world.turns_to_rest();
+    assert_eq!(refused.info().links().wait().count(), 1, "one link stands");
+    let asking = world.opened(&peer("", &own, 1), "the asking node opens");
+    world.turns_to_rest();
+    let replies = asking.get("lab/after/refusal").wait().expect("asks");
+    world.turns_to_rest();
+    let answered = std::iter::from_fn(|| replies.try_recv().ok().flatten()).count();
+    assert_eq!(answered, 1);
+}
+
 /// A link that joins a transport is told to the link listeners, and to no transport listener, as
 /// upstream tells its link listeners each link; a listener that asks for the history is told both
 /// links of the transport that stands, and one transport. Turned red by a watch that passes over a
