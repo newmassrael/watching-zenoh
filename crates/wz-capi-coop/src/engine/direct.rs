@@ -147,7 +147,7 @@ use wz_session_core::driver_loop::LentDeclare;
 use wz_session_core::driver_loop::RepeatSink;
 use wz_session_core::driver_loop::{InPlaceRecord, RecordKind};
 use wz_session_core::face_read::ThroughInput;
-#[cfg(any(feature = "listen", feature = "group"))]
+#[cfg(wz_row_marks)]
 use wz_session_core::face_read::{FaceMarks, RowKind};
 use wz_session_core::face_read::{
     FaceRead, FaceRx, ReadInput, TakeEnd, WalkBeside, Walked, WALKS_OF_A_BUFFER,
@@ -5989,10 +5989,7 @@ fn let_group_go<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     feature = "router",
     wz_plans,
     wz_request_places,
-    all(
-        any(wz_send_waits, wz_in_place),
-        all(wz_send_lock, any(wz_send_legs, feature = "queryable"))
-    ),
+    wz_lends_actions,
     all(wz_owes_answers, wz_send_legs, wz_send_lock),
     all(not(wz_told_at_once), any(feature = "gossip", test))
 ))]
@@ -6017,18 +6014,7 @@ pub(super) trait DirectRow<L: CoopLinks + 'static, C: ClockSource + 'static, Abi
     #[cfg(feature = "group")]
     fn group_place<'h>(&'h self, key: PlaceKey<'h>) -> Option<GroupRowHold<'h, L, C, Abi>>;
 
-    #[cfg(any(
-        feature = "session-close-ingress",
-        feature = "transport-stats",
-        all(
-            any(wz_send_waits, wz_in_place),
-            any(
-                feature = "router",
-                all(wz_send_lock, any(wz_send_legs, feature = "queryable")),
-                wz_plans
-            )
-        )
-    ))]
+    #[cfg(wz_lends_actions)]
     fn lend_actions<U>(&self, f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U) -> Option<U>;
 
     #[cfg(feature = "router")]
@@ -6086,10 +6072,7 @@ pub(super) trait DirectRow<L: CoopLinks + 'static, C: ClockSource + 'static, Abi
     feature = "router",
     wz_plans,
     wz_request_places,
-    all(
-        any(wz_send_waits, wz_in_place),
-        all(wz_send_lock, any(wz_send_legs, feature = "queryable"))
-    ),
+    wz_lends_actions,
     all(wz_owes_answers, wz_send_legs, wz_send_lock),
     all(not(wz_told_at_once), any(feature = "gossip", test))
 ))]
@@ -6162,18 +6145,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     // A router's messages to a face, and a put's legs written after the take that decided them where
     // the faces share the session's send lock (`Session::legs_after_take`), reach the face's link
     // with its place waited for, as is what a plan's decision left a face owed.
-    #[cfg(any(
-        feature = "session-close-ingress",
-        feature = "transport-stats",
-        all(
-            any(wz_send_waits, wz_in_place),
-            any(
-                feature = "router",
-                all(wz_send_lock, any(wz_send_legs, feature = "queryable")),
-                wz_plans
-            )
-        )
-    ))]
+    #[cfg(wz_lends_actions)]
     fn lend_actions<U>(&self, f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U) -> Option<U> {
         let site = &self.site;
         site.lend(|parts| {
@@ -8435,7 +8407,7 @@ impl Drop for WakeWait<'_> {
 #[repr(C)]
 pub(super) struct ReadHalf {
     due: RowTimers<ReadWord>,
-    #[cfg(any(feature = "listen", feature = "group"))]
+    #[cfg(wz_row_marks)]
     marks: FaceMarks<ReadWord>,
 }
 
@@ -13789,6 +13761,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_joins_apart)]
             joined_to: None,
         };
+        #[cfg(wz_row_marks)]
         if face.words.read.marks.kind() != RowKind::Face {
             return Some(places);
         }
