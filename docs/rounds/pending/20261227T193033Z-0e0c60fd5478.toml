@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A router can be asked what it does when the link of a face breaks with no Close
+'''
+changes = '''
+- close-link, a third message of the lower tester's control port: the adapter ends its test link, with no message of the protocol on it. A later send on that link, and the end of a multicast group, are dynamic errors.
+- TP-CLOSE-9 asks B-CLOSE-5, B-ROUTE-3 and B-INT-3 of it: the router takes back the queryable and the token of the face whose link broke, each by the id it was declared under.
+- CaseEntry::asks_adapter names what a case asks of the adapter. A run over an adapter that lacks one ends as a failure of the test system that names the message, with no verdict.
+- ac.toml may no longer have a message without a field: SCE makes no record of one.
+'''
+verification = '''
+- The live run over the six libraries passed: TP-CLOSE-9 passes on zenoh, wz-zenoh, zenoh-c and wz-zenoh-c, and is excluded on zenoh-pico and wz-pico, which are no router. It ran before main was merged in.
+- The made router that ends a face on a Close alone fails TP-CLOSE-9, as its expected file says.
+- After the merge of main: wz-conformance-run 87 unit tests and 8 of its files, wz-conformance-suite 169, and then the one test that was added passed.
+'''
+carry = '''
+- Two adapters are in the library, the live one and the replay. A door for an adapter of a consumer's own does not exist yet.
+'''
