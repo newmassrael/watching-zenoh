@@ -18,18 +18,22 @@ use crate::session_init_params::SessionInitParams;
 
 /// A link that takes every frame and keeps it.
 #[derive(Default)]
-struct RecordingLink {
+pub(super) struct RecordingLink {
     frames: Mutex<Vec<(Vec<u8>, Reliability, Priority)>>,
     /// The number of frames handed over at each raising of the fence.
     fences: Mutex<Vec<usize>>,
+    /// Whether it writes each batch behind its length, as a stream does.
+    pub(super) streamed: bool,
+    /// The bound of the datagrams it carries best-effort frames on beside its stream, if it does.
+    pub(super) companion: Option<usize>,
 }
 
 impl RecordingLink {
-    fn frames(&self) -> Vec<(Vec<u8>, Reliability, Priority)> {
+    pub(super) fn frames(&self) -> Vec<(Vec<u8>, Reliability, Priority)> {
         self.frames.lock().expect("no send panicked").clone()
     }
 
-    fn count(&self) -> usize {
+    pub(super) fn count(&self) -> usize {
         self.frames().len()
     }
 }
@@ -60,16 +64,36 @@ impl BoxedLinkDriver for RecordingLink {
     fn open_blocking(&self) {}
 
     fn close(&self, _: CloseWait) {}
+
+    fn batch_length_prefixed(&self) -> bool {
+        self.streamed
+    }
+
+    fn link_mtu_for(&self, class: Reliability) -> usize {
+        match (class, self.companion) {
+            (Reliability::BestEffort, Some(bound)) => bound,
+            _ => self.link_mtu(),
+        }
+    }
+
+    fn batch_length_prefixed_for(&self, class: Reliability) -> bool {
+        self.streamed && (class == Reliability::Reliable || self.companion.is_none())
+    }
 }
 
-type Recorded = (
+pub(super) type Recorded = (
     Arc<SessionLinkActions<PlainRuntime, StillClock>>,
     Arc<RecordingLink>,
 );
 
 /// A session of `params` mid-handshake over a [`RecordingLink`], and the link.
 fn handshaking(params: SessionInitParams) -> Recorded {
-    let link = Arc::new(RecordingLink::default());
+    handshaking_over(RecordingLink::default(), params)
+}
+
+/// [`handshaking`] over `link`.
+pub(super) fn handshaking_over(link: RecordingLink, params: SessionInitParams) -> Recorded {
+    let link = Arc::new(link);
     let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
         link.clone(),
         params,
@@ -80,7 +104,7 @@ fn handshaking(params: SessionInitParams) -> Recorded {
 }
 
 /// [`handshaking`] established, as a session that sends data stands.
-fn established(params: SessionInitParams) -> Recorded {
+pub(super) fn established(params: SessionInitParams) -> Recorded {
     let (actions, link) = handshaking(params);
     actions.enter_established();
     (actions, link)
@@ -91,7 +115,7 @@ fn established(params: SessionInitParams) -> Recorded {
     feature = "codec-push",
     all(feature = "codec-request", feature = "request-query")
 ))]
-fn holds(frame: &[u8], bytes: &[u8]) -> bool {
+pub(super) fn holds(frame: &[u8], bytes: &[u8]) -> bool {
     frame.windows(bytes.len()).any(|window| window == bytes)
 }
 
@@ -694,6 +718,32 @@ mod declared_keys {
                 "{id} and {rest:?}"
             );
         }
+    }
+
+    /// A key is named on the wire by the declaration it is asked to go by while that declaration
+    /// begins it: the id and what follows, or the id alone for the whole of the declared key. A
+    /// key it does not begin, an id never declared and the id 0 name it whole, and an empty key is
+    /// no key. Turned red by a whole key sent with an empty rest, or a key named by a declaration
+    /// that does not begin it.
+    #[test]
+    fn a_key_goes_by_the_declaration_that_begins_it_and_whole_otherwise() {
+        let (actions, _link) = established(params());
+        actions.send_declare_keyexpr(7, "home").expect("declared");
+        for (key, asked, id, rest) in [
+            ("home/temp", 7, 7, Some("/temp")),
+            ("home", 7, 7, None),
+            ("away/temp", 7, 0, Some("away/temp")),
+            ("home/temp", 99, 0, Some("home/temp")),
+            ("home/temp", 0, 0, Some("home/temp")),
+        ] {
+            let named = actions.named_by(key, asked).expect("a key");
+            assert_eq!(
+                (named.text(), named.wire().id(), named.wire().suffix()),
+                (key, id, rest),
+                "{key} by {asked}"
+            );
+        }
+        assert_eq!(actions.named_by("", 7), None);
     }
 
     /// A subscriber declared on such a key is sent, and one whose key is refused sends nothing.

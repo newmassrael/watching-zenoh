@@ -36,6 +36,14 @@ use crate::session_init_params::{
 };
 
 // Its link lends no slot, and a session of `tx-lend-only` writes in lent slots alone.
+#[cfg(all(
+    not(feature = "tx-lend-only"),
+    feature = "codec-init-body",
+    feature = "codec-push",
+    feature = "transport-batching",
+    feature = "transport-fragmentation"
+))]
+mod recorded_batches;
 #[cfg(not(feature = "tx-lend-only"))]
 mod recorded_sends;
 
