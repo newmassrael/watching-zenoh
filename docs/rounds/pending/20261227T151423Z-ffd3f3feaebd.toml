@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session closed beside another call of it could end without telling its peer: the close let the link go while a send, a step of the read or the thread that opened it held the link's send place with the Close left to it, and what was left went with the link. The close now waits, no longer than the time it gives its links to take what they owe and woken by the holder's let go, for the place to come free before the link goes; a holder that outlasts the wait writes the Close itself as it lets go. Where a link's ring was full of frames its stream had yet to take, a build whose sessions tell their end keeps the Close behind them whatever the ring holds, and no longer only on a ring of one record; a session whose link took no Close says so at debug.
+'''
+changes = '''
+- direct.rs: the walk that lets the rows go takes each row's send place, or that of the face its link joined, within one deadline (HoldersWait, places_to_close), and leaves a row held past it standing for its holder
+- faces.rs, sync.rs, in_place.rs, raw.rs, lib.rs of wz-host-sync: a take of a place within a time that is handed the notes left to it (hold_for_placing_within, hold_place_noted_for, try_lock_noted_for)
+- stream_link.rs: a full ring keeps the Close under close-tells-peers whatever number of records it has
+- session_actions.rs: a Close its link did not take is told at debug
+- build.rs: wz_close_waits_place, on where each place is taken with no lock of the session's before it; a build of one thread, of one lock or of one send lock has no wait
+'''
+verification = '''
+- cargo test -p wz-capi-coop --lib -- tests::close, in two wide threaded forms: every schedule of a close beside a put, a step of the read, a hold of the send place, the end of the open, and a hold that outlasts the close
+- cargo test -p wz-runtime-coop --lib -- stream_link::tests, with close-tells-peers and without
+- cargo test -p wz-host-sync --features model --test model_locks -- a_note_left a_timed_take
+'''
+carry = '''
+- without close-tells-peers a build that keeps a frame's rest (keeps-rest) still ends a session with a full ring by the end of its link alone, now said at debug
+- a second close made beside the first may return while the first still waits for a holder
+'''
