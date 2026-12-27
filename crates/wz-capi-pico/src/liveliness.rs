@@ -223,9 +223,12 @@ crate::abi::impl_type_facts!(z_owned_liveliness_token_t, entity);
 
 crate::abi::retire_doors! {
     /// Retract a liveliness token, notifying subscribers (pico `z_liveliness_undeclare_token`).
-    /// Consumes the moved value.
+    /// Consumes the moved value. A gravestone is answered `Z_OK`, as pico's undeclaration
+    /// answers a token that holds nothing to retract
+    /// (`vendor/zenoh-pico/src/api/liveliness.c` @
+    /// `z_result_t _z_liveliness_token_clear(_z_liveliness_token_t *token) {`).
     z_liveliness_undeclare_token(z_moved_liveliness_token_t => z_owned_liveliness_token_t)
-        -> ZResult;
+        -> ZResult, vacant crate::result::Z_OK;
     /// Drop a liveliness token (pico `z_liveliness_token_drop`): the same path as its
     /// undeclaration. This UNDECLARES (see the module docs): upstream's `z_liveliness.c` never
     /// calls the explicit undeclare, so a drop that only freed memory would leave every

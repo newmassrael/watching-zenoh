@@ -342,6 +342,120 @@ const FUNCTIONS: [&str; 271] = [
     "zp_hello_locators",
 ];
 
+/// The functions of a session and of what it declares: made null, checked, lent, moved, taken, dropped
+/// and undeclared, and its tasks.
+const SESSIONS: [&str; 105] = [
+    "z_info_zid",
+    "z_internal_link_events_listener_check",
+    "z_internal_link_events_listener_null",
+    "z_internal_liveliness_token_check",
+    "z_internal_liveliness_token_null",
+    "z_internal_matching_listener_check",
+    "z_internal_matching_listener_null",
+    "z_internal_publisher_check",
+    "z_internal_publisher_null",
+    "z_internal_querier_check",
+    "z_internal_querier_null",
+    "z_internal_queryable_check",
+    "z_internal_queryable_null",
+    "z_internal_session_check",
+    "z_internal_session_null",
+    "z_internal_subscriber_check",
+    "z_internal_subscriber_null",
+    "z_internal_transport_events_listener_check",
+    "z_internal_transport_events_listener_null",
+    "z_link_events_listener_drop",
+    "z_link_events_listener_loan",
+    "z_link_events_listener_loan_mut",
+    "z_link_events_listener_move",
+    "z_link_events_listener_take",
+    "z_liveliness_token_drop",
+    "z_liveliness_token_loan",
+    "z_liveliness_token_loan_mut",
+    "z_liveliness_token_move",
+    "z_liveliness_token_take",
+    "z_liveliness_undeclare_token",
+    "z_matching_listener_drop",
+    "z_matching_listener_loan",
+    "z_matching_listener_loan_mut",
+    "z_matching_listener_move",
+    "z_matching_listener_take",
+    "z_publisher_drop",
+    "z_publisher_loan",
+    "z_publisher_loan_mut",
+    "z_publisher_move",
+    "z_publisher_take",
+    "z_querier_drop",
+    "z_querier_loan",
+    "z_querier_loan_mut",
+    "z_querier_move",
+    "z_querier_take",
+    "z_queryable_drop",
+    "z_queryable_loan",
+    "z_queryable_loan_mut",
+    "z_queryable_move",
+    "z_queryable_take",
+    "z_session_drop",
+    "z_session_id",
+    "z_session_is_closed",
+    "z_session_loan",
+    "z_session_loan_mut",
+    "z_session_move",
+    "z_session_take",
+    "z_subscriber_drop",
+    "z_subscriber_loan",
+    "z_subscriber_loan_mut",
+    "z_subscriber_move",
+    "z_subscriber_take",
+    "z_transport_events_listener_drop",
+    "z_transport_events_listener_loan",
+    "z_transport_events_listener_loan_mut",
+    "z_transport_events_listener_move",
+    "z_transport_events_listener_take",
+    "z_undeclare_link_events_listener",
+    "z_undeclare_matching_listener",
+    "z_undeclare_publisher",
+    "z_undeclare_querier",
+    "z_undeclare_queryable",
+    "z_undeclare_subscriber",
+    "z_undeclare_transport_events_listener",
+    "ze_advanced_publisher_drop",
+    "ze_advanced_publisher_loan",
+    "ze_advanced_publisher_loan_mut",
+    "ze_advanced_publisher_move",
+    "ze_advanced_publisher_take",
+    "ze_advanced_subscriber_drop",
+    "ze_advanced_subscriber_loan",
+    "ze_advanced_subscriber_loan_mut",
+    "ze_advanced_subscriber_move",
+    "ze_advanced_subscriber_take",
+    "ze_internal_advanced_publisher_check",
+    "ze_internal_advanced_publisher_null",
+    "ze_internal_advanced_subscriber_check",
+    "ze_internal_advanced_subscriber_null",
+    "ze_internal_sample_miss_listener_check",
+    "ze_internal_sample_miss_listener_null",
+    "ze_sample_miss_listener_drop",
+    "ze_sample_miss_listener_loan",
+    "ze_sample_miss_listener_loan_mut",
+    "ze_sample_miss_listener_move",
+    "ze_sample_miss_listener_take",
+    "ze_undeclare_advanced_publisher",
+    "ze_undeclare_advanced_subscriber",
+    "ze_undeclare_sample_miss_listener",
+    "zp_batch_flush",
+    "zp_batch_start",
+    "zp_batch_stop",
+    "zp_lease_task_is_running",
+    "zp_read_task_is_running",
+    "zp_stop_lease_task",
+    "zp_stop_read_task",
+];
+
+/// A function whose cells run in every program: a canon key is canon on the reference, so a run that
+/// does not say so is of no cell.
+const CONTROL: &str = "z_keyexpr_is_canon";
+
 /// `capi_pico_differential.py` with `args`, run to its end.
 fn differential(args: &[&OsStr]) -> Output {
     // What the program and the judgement read of the tree, besides the module itself.
@@ -360,11 +474,13 @@ fn differential(args: &[&OsStr]) -> Output {
         .unwrap_or_else(|e| panic!("python3 could not be started: {e}"))
 }
 
-/// The cell program, compiled once and linked twice, both run: the two stdouts.
-fn run_both_arms(dir: &Path) -> (String, String) {
+/// The cell program of `functions` and [`CONTROL`], compiled once and linked twice, both run: the two
+/// stdouts.
+fn run_both_arms(dir: &Path, functions: &[&str]) -> (String, String) {
     let src = dir.join("pico_cells.c");
     let mut args = vec![OsStr::new("--program"), src.as_os_str()];
-    args.extend(FUNCTIONS.iter().map(OsStr::new));
+    let others = functions.iter().filter(|name| **name != CONTROL);
+    args.extend(std::iter::once(&CONTROL).chain(others).map(OsStr::new));
     let written = differential(&args);
     assert!(
         written.status.success(),
@@ -418,15 +534,12 @@ fn run_both_arms(dir: &Path) -> (String, String) {
     (ref_stdout, wz_stdout)
 }
 
-/// THE GATE of the cells of `FUNCTIONS`: each cell's row holds on wz's pico ABI against the real
-/// library, and the records of the cells no row names yet are told.
-// wz-proves: api-compat-pico wz->pico partial
-#[test]
-#[ignore = "reads the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
-fn cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico() {
+/// Each row of a cell of `functions` holds on wz's pico ABI against the real library, and the records
+/// of the cells no row names yet are told.
+fn functions_hold_their_rows(functions: &[&str]) {
     zenoh_pico_shared_library();
     let dir = tempfile::tempdir().expect("tempdir for the cell program");
-    let (ref_stdout, wz_stdout) = run_both_arms(dir.path());
+    let (ref_stdout, wz_stdout) = run_both_arms(dir.path(), functions);
 
     // Before the judgement: a canon key is canon on the reference, so the cells ran and their
     // records are read. Two empty runs would otherwise agree on every cell.
@@ -454,4 +567,20 @@ fn cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_lib
         "the cells' rows do not hold on wz's pico ABI:\n{said}\n{}",
         String::from_utf8_lossy(&judged.stderr)
     );
+}
+
+/// The gate of the cells of `FUNCTIONS`, judged as [`functions_hold_their_rows`] says.
+// wz-proves: api-compat-pico wz->pico partial
+#[test]
+#[ignore = "reads the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
+fn cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico() {
+    functions_hold_their_rows(&FUNCTIONS);
+}
+
+/// The gate of the cells of `SESSIONS`, judged as [`functions_hold_their_rows`] says.
+// wz-proves: api-compat-pico wz->pico partial
+#[test]
+#[ignore = "reads the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
+fn cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico() {
+    functions_hold_their_rows(&SESSIONS);
 }

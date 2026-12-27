@@ -7757,10 +7757,10 @@ mod tests {
 
     /// An undeclaration after its session's close answers what zenoh-pico's does: a liveliness
     /// token, an entity whose undeclaration asks its session, `Z_ERR_SESSION_CLOSED`; a publisher,
-    /// whose undeclaration asks nothing of it, `Z_OK`; a second undeclaration of either, a
-    /// gravestone, `Z_ERR_ENTITY_UNKNOWN`. Turned red by an entity's release that answers `Z_OK`
-    /// for one the close had ended (`Retraction::Closed` in `retraction_code`), or by a gravestone
-    /// answered `Z_OK` (`return vacant;` in `crate::abi::retire_with`).
+    /// whose undeclaration asks nothing of it, `Z_OK`; a second undeclaration, a gravestone,
+    /// `Z_OK` for the token and `Z_ERR_ENTITY_UNKNOWN` for the publisher. Turned red by an
+    /// entity's release that answers `Z_OK` for one the close had ended (`Retraction::Closed` in
+    /// `retraction_code`), or by a row of the two that names the other's code for a gravestone.
     #[cfg(all(feature = "peer", feature = "liveliness"))]
     #[test]
     #[cfg_attr(
@@ -7813,8 +7813,13 @@ mod tests {
             );
             assert_eq!(
                 z_liveliness_undeclare_token(z_liveliness_token_move(&mut token)),
-                Z_ERR_ENTITY_UNKNOWN,
-                "a gravestone"
+                Z_OK,
+                "a gravestone, which holds nothing to retract"
+            );
+            assert_eq!(
+                z_liveliness_undeclare_token(core::ptr::null_mut()),
+                crate::result::Z_ERR_NULL,
+                "no token is named"
             );
             assert_eq!(
                 z_undeclare_publisher(z_publisher_move(&mut publisher)),
