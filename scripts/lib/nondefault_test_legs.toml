@@ -1885,21 +1885,21 @@
 "wz-capi-coop:tests::an_open_whose_source_gives_nothing_opens_where_no_cookie_key_is_drawn:289c1306 router" = ""
 
 # A client's doors called from inside its own transport's send (`tests::app_dial::`), in the builds
-# with the dial role's one face alone, whose send place each door takes first: on one thread and
-# with several.
-"wz-capi-coop:tests::app_dial:::a1756ae7" = "wz-capi-coop|hook|tests::app_dial::|"
-"wz-capi-coop:tests::app_dial:::a1756ae7 -default" = ""
-"wz-capi-coop:tests::app_dial:::a1756ae7 app-transport" = ""
-"wz-capi-coop:tests::app_dial:::a1756ae7 declare" = ""
-"wz-capi-coop:tests::app_dial:::a1756ae7 push" = ""
-"wz-capi-coop:tests::app_dial:::a1756ae7 std" = ""
-"wz-capi-coop:tests::app_dial:::ccd469ca" = "wz-capi-coop|hook|tests::app_dial::|"
-"wz-capi-coop:tests::app_dial:::ccd469ca -default" = ""
-"wz-capi-coop:tests::app_dial:::ccd469ca app-transport" = ""
-"wz-capi-coop:tests::app_dial:::ccd469ca declare" = ""
-"wz-capi-coop:tests::app_dial:::ccd469ca push" = ""
-"wz-capi-coop:tests::app_dial:::ccd469ca std" = ""
-"wz-capi-coop:tests::app_dial:::ccd469ca threads" = ""
+# with the dial role's one face alone, whose send place each door takes first: with several threads
+# and on one.
+"wz-capi-coop:tests::app_dial:::1a6307ad" = "wz-capi-coop|hook|tests::app_dial::|"
+"wz-capi-coop:tests::app_dial:::1a6307ad -default" = ""
+"wz-capi-coop:tests::app_dial:::1a6307ad app-transport" = ""
+"wz-capi-coop:tests::app_dial:::1a6307ad declare" = ""
+"wz-capi-coop:tests::app_dial:::1a6307ad push" = ""
+"wz-capi-coop:tests::app_dial:::1a6307ad std" = ""
+"wz-capi-coop:tests::app_dial:::1a6307ad threads" = ""
+"wz-capi-coop:tests::app_dial:::d073b47a" = "wz-capi-coop|hook|tests::app_dial::|"
+"wz-capi-coop:tests::app_dial:::d073b47a -default" = ""
+"wz-capi-coop:tests::app_dial:::d073b47a app-transport" = ""
+"wz-capi-coop:tests::app_dial:::d073b47a declare" = ""
+"wz-capi-coop:tests::app_dial:::d073b47a push" = ""
+"wz-capi-coop:tests::app_dial:::d073b47a std" = ""
 
 # A listener over the program's transport opened at the build's limits (`tests::app_listen::`,
 # compiled with `app-transport` and `listen`), and the program's links of the count the

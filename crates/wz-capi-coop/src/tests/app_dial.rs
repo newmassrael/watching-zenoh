@@ -4,15 +4,15 @@
 //! A client over the program's transport in the builds with the dial role's one face alone, whose
 //! doors take that face's send place before the session (`Session::hold_dial`, `Session::on_dial`):
 //! the program carries the client's one datagram link on a socket of its own to the router stand-in.
+//! The socket, the stand-in and the clock are the simulated world's.
 
-use std::net::UdpSocket;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use wz_capi_port::{
     FanoutError, ListenerAsk, Refusal, SessionApi, SessionDrive, SubscriberSink, WireKey,
 };
-use wz_runtime_posix::host;
+use wz_runtime_coop::udp_link::DatagramSocket;
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
 };
@@ -21,18 +21,21 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 
-use super::{app_links, config, AppLinks, CatchAll, Router};
+use super::sim::{SeededEntropy, SetClock, Sim, SimUdpSocket, SESSION_HOST, STAND_IN_AT};
+use super::{app_links, AppLinks, CatchAll};
 use crate::open_source::OpenSource;
 use crate::{EngineHold, Session};
 
-type Engine = Session<AppLinks, host::Clock>;
+type Engine = Session<AppLinks<SeededEntropy>, SetClock>;
 
 /// The key the client puts on.
 const KEY: &str = "demo/dial";
 
-/// How long a wait for an event of the session may take before the test calls the run stalled: a
-/// guard against a hang, never a verdict.
-const STALL: Duration = Duration::from_secs(20);
+/// The seed of the world, which no test here reads.
+const SEED: u64 = 0x5eed_d1a1;
+
+/// The most turns of the world a test takes for what it waits for: past them the run stalled.
+const TURNS: usize = 4_096;
 
 /// What the program calls from inside a write.
 type Inside = Box<dyn FnOnce() + Send>;
@@ -40,7 +43,7 @@ type Inside = Box<dyn FnOnce() + Send>;
 /// The program: the socket that carries the client's link, the link once it is asked for, and what
 /// it calls once from inside the next write.
 struct Wire {
-    socket: UdpSocket,
+    socket: Mutex<SimUdpSocket>,
     link: Mutex<Option<LinkHandle>>,
     inside: Mutex<Option<Inside>>,
 }
@@ -61,8 +64,8 @@ impl AppPort for End {
         if let Some(run) = inside {
             run();
         }
-        match self.0.socket.send(bytes) {
-            Ok(wrote) => ProgramSend::Wrote(wrote),
+        match self.0.socket.lock().unwrap().send_to(STAND_IN_AT, bytes) {
+            Ok(()) => ProgramSend::Wrote(bytes.len()),
             Err(_) => ProgramSend::Closed,
         }
     }
@@ -73,24 +76,19 @@ impl AppPort for End {
 }
 
 /// The client, its program and the transport between them.
-struct Client {
+struct Client<'w> {
+    sim: &'w Sim,
     engine: EngineHold<Engine>,
     transport: TransportHold,
     wire: Arc<Wire>,
 }
 
-impl Client {
-    /// A client of `router`, its link up.
-    fn of(router: &Router) -> Self {
-        let socket = UdpSocket::bind("127.0.0.1:0").expect("a free port");
-        socket
-            .connect(("127.0.0.1", router.port))
-            .expect("the router's port");
-        socket
-            .set_nonblocking(true)
-            .expect("a socket of the host's");
+impl<'w> Client<'w> {
+    /// A client of `sim`'s stand-in, its link up.
+    fn of(sim: &'w Sim) -> Self {
+        let socket = SimUdpSocket::bind(SocketAddr::new(SESSION_HOST, 0)).expect("a port");
         let wire = Arc::new(Wire {
-            socket,
+            socket: Mutex::new(socket),
             link: Mutex::default(),
             inside: Mutex::default(),
         });
@@ -99,7 +97,7 @@ impl Client {
             End(Arc::clone(&wire)),
             Some(crate::calling_thread),
         );
-        let config = config(router);
+        let config = sim.config();
         let policy = crate::engine::resolve_policy(&config);
         let links =
             app_links(SessionTransport::new(transport.clone(), &config.limits)).waited_by_owner();
@@ -111,8 +109,8 @@ impl Client {
             .open_with(|input| {
                 Session::assemble(
                     links,
-                    host::Clock,
-                    host::Entropy,
+                    sim.clock(),
+                    sim.entropy(),
                     input,
                     policy,
                     crate::OpenKeyIds::none(),
@@ -122,6 +120,7 @@ impl Client {
             .and_then(|engine| Session::open_assembled_until(engine, crate::OpenUntil::DialBegun))
             .expect("the session opens over the program's transport");
         let client = Self {
+            sim,
             engine,
             transport,
             wire,
@@ -132,13 +131,15 @@ impl Client {
         client
     }
 
-    /// Hand the session what the router sent and step it, until `done`.
+    /// Turn the world, hand the session what the router sent and step it, until `done`.
     fn until(&self, what: &str, done: impl Fn() -> bool) {
-        let deadline = Instant::now() + STALL;
         let mut datagram = [0; 65_536];
-        while !done() {
-            assert!(Instant::now() < deadline, "STALL: {what} never came about");
-            while let Ok(read) = self.wire.socket.recv(&mut datagram) {
+        for _ in 0..TURNS {
+            if done() {
+                return;
+            }
+            self.sim.turn();
+            while let Some(read) = self.receive(&mut datagram) {
                 let link = *self.wire.link.lock().unwrap();
                 let Some(link) = link else { break };
                 let _ = self.transport.received(link, &datagram[..read], None);
@@ -146,8 +147,14 @@ impl Client {
             self.engine
                 .step_reported(0)
                 .expect("a session the program drives steps");
-            std::thread::yield_now();
         }
+        panic!("STALL: {what} never came about in {TURNS} turns");
+    }
+
+    /// The next datagram the router sent, read into `into`.
+    fn receive(&self, into: &mut [u8]) -> Option<usize> {
+        let read = self.wire.socket.lock().unwrap().try_recv(into);
+        read.expect("a socket of the world").map(|read| read.len)
     }
 
     /// What `calls` answers from inside the next write of the session's, which `write` makes.
@@ -169,7 +176,7 @@ impl Client {
     }
 }
 
-impl Drop for Client {
+impl Drop for Client<'_> {
     fn drop(&mut self) {
         SessionDrive::close(&*self.engine);
     }
@@ -215,8 +222,9 @@ fn says(engine: &Engine) -> Said {
 /// sent (`Session::taken_by_no_session`).
 #[test]
 fn a_client_s_doors_called_inside_its_transports_own_send_wait_for_nothing() {
-    let router = Router::start(CatchAll::Held);
-    let client = Client::of(&router);
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::Held);
+    let client = Client::of(&sim);
     let write = |engine: &Engine| {
         let remote = PublishOptions::put().with_locality(Locality::Remote);
         engine

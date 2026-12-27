@@ -1481,6 +1481,7 @@
 "C1f :: wz-session-core|src/lib.rs|session_tables::tests::a_counted_get_ends_at_its_last_final_whichever_face_sends_it" = "no build counts the Finals; a Final ends the leg of the face that sent it alone"
 "C1f :: wz-session-core|src/lib.rs|session_tables::tests::a_faces_loss_ends_its_legs_and_its_leaving_forgets_them" = "now session_tables::tests::a_faces_loss_ends_its_legs_and_no_others"
 "C1f :: wz-session-core|src/lib.rs|session_tables::tests::a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy" = "no build lets go of what a get held at its deadline: a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout of the same module"
+"C1g :: wz-session-core|src/lib.rs|app_transport::tests::a_call_into_the_program_is_marked_for_its_length" = "the call is counted, not marked: a_call_into_the_program_is_counted_for_its_length holds the same of the count"
 "C1g :: wz-session-core|src/lib.rs|declare::liveliness_subscriber::tests::a_tokens_news_tells_a_retraction_no_table_held_apart_from_one_it_held" = "replaced by a_tokens_news_is_a_put_as_it_comes_and_a_delete_however_it_goes of the same module"
 "C1g :: wz-session-core|src/lib.rs|declare::matching::tests::a_vote_seeded_at_registration_is_the_matching_peers" = "it served an application half several faces share, which is gone"
 "C1g :: wz-session-core|src/lib.rs|declare::matching::tests::a_watch_matches_while_any_peer_votes_for_it" = "it served an application half several faces share, which is gone"

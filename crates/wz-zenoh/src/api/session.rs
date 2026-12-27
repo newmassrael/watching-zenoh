@@ -1494,11 +1494,11 @@ impl SessionInner {
     /// Whether a wait for the session here is a wait for the calling thread: inside a call the
     /// session makes into the program's transport.
     fn waits_on_itself(&self) -> bool {
-        #[cfg(all(feature = "app-transport", not(feature = "engine-tokio")))]
+        #[cfg(feature = "app-transport")]
         {
             self.engine.is_in_program_call()
         }
-        #[cfg(not(all(feature = "app-transport", not(feature = "engine-tokio"))))]
+        #[cfg(not(feature = "app-transport"))]
         {
             false
         }
