@@ -1454,7 +1454,7 @@ three calls are about as deep as each other, the build's 1,056, the prepare's 83
 `state_input`'s 736. The two steps take 607 off the second session's prepare in the plain cell and
 1,746 under the profile (M).
 
-#### 7.3.11 The steps the open's cells still need of the config's side (OD-7 to OD-22, SF1, SF5)
+#### 7.3.11 The steps the open's cells still need of the config's side (OD-7 to OD-22, SF1, SF2a, SF5)
 
 Estimates of the function table of `65c63f53d6f`, a second session's prepare in one thread, the
 plain cell and the profile. A line is a code line of 64 B an open touches, and counts only where
@@ -1556,6 +1556,25 @@ the whole line is gone.
   The two are held to one answer by a test that states each value of each policy in turn. A build
   without the program's transport asks always.
   `read_open_in` runs 45 to 54 lines of a prepare (M), about 33 so (E).
+- **SF2a, the open's questions answer in one place.** The answers of the open's reading lay in three
+  frames at once: the tables as `TablesAtOpen::admitted` answered them, all of them in
+  `read_asked`'s `AskedAtOpen`, and that value again in `read_open_in`, which wrote the reading out
+  of it. The reading is now written in the open's room once the zid and the endpoints are read, as
+  a config that asks nothing has it, and each question writes its answer there; a question that
+  refuses drops it where it lies. The links' statements are judged and copied in a frame of their
+  own, none of them judged a second time as it is copied, and a carrier is read without a
+  statement, some 200 B, carried to it. The deepest chain of every open in one thread is this one:
+  3,320 B of a first and a second session, 3,480 B with a watch or a listed set, 3,464 B of a
+  composed one (M, `b735396b24e`), where 2,840 and 3,096 are owed.
+
+  | Frame of the chain | Before (M) | After (E) |
+  |---|--:|--:|
+  | `open_of`, `place_session`, `place_in` | 832 | 832 |
+  | `read_open_in` | 1,056 | about 300 |
+  | `read_asked` | 656 | about 300 |
+  | `TablesAtOpen::admit` | 880 | about 300 |
+  | the deepest question under it | 56 to 200 | the same |
+
 - **SF5, one reader of a row, which lies in one place.** A row of a list was read by two bodies, one
   by the bytes of the row before (OD-10) and one token by token, and a row that differs in its last
   text was read twice. One loop now asks before each value whether the text is the last row's: it
