@@ -1162,10 +1162,12 @@ mod cookie_nonce_draw_tests {
             [true, true, false, false],
             "each kind answers whether its sends end in their call as it was told"
         );
-        assert!(
-            !<Of<crate::sync::Shared> as SessionRuntime>::LINKS_HEAR_STAGED,
-            "no cooperative link keeps a writer to tell of a frame left open"
-        );
+        const {
+            assert!(
+                !<Of<crate::sync::Shared> as SessionRuntime>::LINKS_HEAR_STAGED,
+                "no cooperative link keeps a writer to tell of a frame left open"
+            );
+        }
         assert_eq!(
             [
                 <Of<OneLinkKind> as SessionRuntime>::KEYS_GO_BESIDE,

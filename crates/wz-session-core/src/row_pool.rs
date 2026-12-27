@@ -983,19 +983,16 @@ impl RawRows {
             return;
         };
         let hung = INDEXES && shape.keyed && Self::hung(pool, at);
+        // The rows left to give back: the table names none of them while a drop runs.
+        let mut left = core::mem::replace(self, Self::new());
         loop {
             if hung {
                 // Its link names the row above it, which is gone on from: none is under a row given back.
                 at = Self::take_last(pool, at);
             }
             // Nothing is read past the last row, whose link may name one of another table.
-            let next = if self.len > 1 { pool.next(at) } else { None };
-            let shared = self.takes_shared(shape);
-            let left = Self {
-                len: self.len.wrapping_sub(1),
-                ..Self::new()
-            };
-            *self = Self::new();
+            let next = if left.len > 1 { pool.next(at) } else { None };
+            let shared = left.takes_shared(shape);
             if let Some(drop) = drop {
                 // SAFETY: the row holds an item of the kind `drop` was made for, dropped once: the
                 // table names no row while it runs.
@@ -1006,7 +1003,7 @@ impl RawRows {
             let Some(next) = next else {
                 return;
             };
-            *self = left;
+            left.len = left.len.wrapping_sub(1);
             at = next;
         }
     }

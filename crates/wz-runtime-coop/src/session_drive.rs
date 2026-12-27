@@ -354,12 +354,15 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// The session is done with `unit` and reads on: it is passed over, and the next unit is handed
     /// as [`Self::next_unit`] hands it, where the link holds input. A link that reads the front behind a
     /// unit to pass over it hands what it read there, so each front is read once. With no unit to
-    /// hand, whether the link holds input all the same, as [`Self::unit_over`] answers it.
+    /// hand, whether the session reads on all the same: the link holds input, as
+    /// [`Self::unit_over`] answers it, or it ended in that read, which the next read finds
+    /// ([`Self::lost`]).
     fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
         if !self.unit_over(unit, AfterUnit::Passed) {
             return Err(false);
         }
-        self.next_unit().ok_or_else(|| self.holds_input())
+        self.next_unit()
+            .ok_or_else(|| self.holds_input() || self.lost().is_some())
     }
 
     /// Hand the next unit to `f` where the link holds it, passed over once `f` returns; `false` when
@@ -4748,7 +4751,9 @@ impl<
         make_router: impl FnOnce(&mut MaybeUninit<R>) -> &mut R,
     ) -> Option<&mut Self> {
         let at = place.as_mut_ptr();
-        let max_iters = fields.config.max_iters;
+        let SessionDriveConfig {
+            max_iters, role, ..
+        } = fields.config;
         // SAFETY: `at` is `place`, valid for writes of a `Self`, and the record's field is lent as
         // the uninitialised place `MaybeUninit<LinkRecord<..>>` lays out as a `LinkRecord<..>`.
         let record = unsafe {
@@ -4756,6 +4761,7 @@ impl<
                 .cast::<MaybeUninit<LinkRecord<C, L, D, R, K>>>()
         };
         let record = LinkRecord::with_router_in(record, fields, make_router)?;
+        record.begin(role);
         let peer = record.session.actions().new_peer();
         // SAFETY: the record is written; the runtime, the cap and the peer are written here, each
         // once through its own address, so every field is.
@@ -4816,7 +4822,9 @@ impl<
         write_transport: impl FnOnce(&mut MaybeUninit<UnicastTransport<R>>, SessionTimeouts),
     ) {
         let at = place.as_mut_ptr();
-        let max_iters = fields.config.max_iters;
+        let SessionDriveConfig {
+            max_iters, role, ..
+        } = fields.config;
         // SAFETY: `at` is valid for writes of a `Self` (it is `place`), and each of its fields is
         // written once through its own address: the record by `LinkRecord::build_in`, under the
         // caller's word for `write_transport`.
@@ -4827,6 +4835,7 @@ impl<
                 fields,
                 write_transport,
             );
+            (*at).record.begin(role);
             let peer = (*at).record.session.actions().new_peer();
             core::ptr::addr_of_mut!((*at).runtime).write(runtime);
             core::ptr::addr_of_mut!((*at).cap).write(IterCap::new(max_iters));
@@ -4925,7 +4934,8 @@ impl<
     /// place it is handed and lends it back, which safe code does only by writing it there
     /// ([`MaybeUninit::write`]); one that lends back anything else has written no Router, and no
     /// record is made: `None`, with what it was to be made of dropped. `place` is overwritten
-    /// without dropping what it held. The iteration cap of `fields` is a loop's, and not read.
+    /// without dropping what it held. The iteration cap of `fields` is a loop's, and not read, and
+    /// its role is for [`Self::begin`], which its owner calls: the record built has said nothing.
     ///
     /// What a driver that holds the record in a row of its own and steps it itself makes it with
     /// ([`Self::service_due`], [`Self::take_input_now`]): it holds no runtime, and drops the
@@ -4985,9 +4995,13 @@ impl<
                 fields.link,
                 fields.actions,
                 fields.entropy,
-                fields.config.role,
             );
         }
+    }
+
+    /// Begin the link's session in `role` ([`LinkSession::begin`]).
+    pub fn begin(&mut self, role: SessionRole) {
+        self.session.begin(role);
     }
 
     /// The link the record reads ([`LinkSession::link`]).
@@ -5077,19 +5091,17 @@ impl<
     /// initialised there, and every other field is written where it lies, so no copy of the
     /// session or of its machine is ever on the stack. `place` is overwritten without dropping
     /// what it held. It is handed the session's own parts alone: the handshake bounds of a pump's
-    /// config are the transport's, which its owner built with them, and its iteration cap a loop's.
+    /// config are the transport's, which its owner built with them, its iteration cap a loop's, and
+    /// its role is for [`Self::begin`]: the session built has said nothing.
     ///
     /// Never inlined, for the stack: the engine's initial transition runs in here, and what
-    /// the machine calls beneath (the transition sets, the actions, the hash of the initial
-    /// sequence number) is on the stack for as long as it runs. Inlined into the caller of a
-    /// slot, that caller's frame would be under all of it.
+    /// the machine calls beneath is on the stack for as long as it runs.
     #[inline(never)]
     pub fn init_in(
         place: &mut MaybeUninit<Self>,
         link: L,
         actions: SessionHandle<C, D, K>,
         entropy: EntropyOf<C, D, K>,
-        role: SessionRole,
     ) -> &mut Self {
         let at = place.as_mut_ptr();
         // SAFETY: `at` is valid for writes of a `Self` (it is `place`), each field is written
@@ -5105,23 +5117,11 @@ impl<
             );
             // `new_session_engine_in` yields an un-initialized engine (the AP
             // convention — the caller runs the SCXML initial transition into the
-            // `Init` state). Without this the `role.activation()` below lands on
+            // `Init` state). Without this the role's activation lands on
             // an engine that never entered `Init`, so `inbound.start` /
             // `outbound.start` does not transition into `AwaitingInitSyn` /
             // `LinkOpening` and the whole handshake stalls.
             engine.initialize().unwrap_or_else(|never| match never {});
-            // Under `session-slot` the activation waits for the first step (see
-            // `pending_role`); every other profile activates here, as it always did.
-            #[cfg(not(feature = "session-slot"))]
-            for event in role.activation() {
-                wz_session_core::drive::step_session(
-                    engine,
-                    *event,
-                    &mut wz_session_core::driver_loop::Unread,
-                );
-            }
-            #[cfg(all(feature = "dtls", not(feature = "session-slot")))]
-            leave_link_opening(engine, &link, &mut wz_session_core::driver_loop::Unread);
 
             // Read while the link is still here to ask: a link is made once its stream's
             // handshake is done, so one that ends at a date knows it by now.
@@ -5129,9 +5129,34 @@ impl<
             core::ptr::addr_of_mut!((*at).expiry_look_ms).write(link.expiry_left_ms().map(|_| 0));
             core::ptr::addr_of_mut!((*at).link).write(link);
             #[cfg(feature = "session-slot")]
-            core::ptr::addr_of_mut!((*at).pending_role).write(Some(role));
+            core::ptr::addr_of_mut!((*at).pending_role).write(None);
             place.assume_init_mut()
         }
+    }
+
+    /// Begin the session in `role`: an acceptor waits for its peer's InitSyn, and an initiator
+    /// sends its own, over a link not yet made (`dtls`) once the link says it is. Apart from the
+    /// session's making, so that what a link is built from has left the stack before the frame is
+    /// sent, the deepest call of an open. Under `session-slot` the first step begins it
+    /// (`pending_role`).
+    #[inline(always)]
+    pub fn begin(&mut self, role: SessionRole) {
+        #[cfg(feature = "session-slot")]
+        {
+            self.pending_role = Some(role);
+        }
+        #[cfg(not(feature = "session-slot"))]
+        self.activate(role, &mut wz_session_core::driver_loop::Unread);
+    }
+
+    /// Hand the machine what starts `role` in it.
+    #[inline(never)]
+    fn activate(&mut self, role: SessionRole, on_event: &mut dyn EventSink) {
+        for event in role.activation() {
+            wz_session_core::drive::step_session(&mut self.engine, *event, on_event);
+        }
+        #[cfg(feature = "dtls")]
+        leave_link_opening(&mut self.engine, &self.link, on_event);
     }
 
     /// The link the session reads: what its owner reads the link's own facts off (its held
@@ -5481,9 +5506,7 @@ impl<
         // The role's activation, deferred from the pump's making (`session-slot`).
         #[cfg(feature = "session-slot")]
         if let Some(role) = self.pending_role.take() {
-            for event in role.activation() {
-                wz_session_core::drive::step_session(&mut self.engine, *event, on_event);
-            }
+            self.activate(role, on_event);
         }
         #[cfg(feature = "dtls")]
         leave_link_opening(&mut self.engine, &self.link, on_event);
@@ -7094,6 +7117,7 @@ mod wake_budget_tests {
             1,
             "the Router is made once, as the pump is placed"
         );
+        pump.begin(SessionRole::Acceptor);
         let _ = pump.service_due(now_ms, &mut |_event: IterationEvent<'_, '_>| {});
         assert!(
             !link.budgets.borrow().is_empty(),
@@ -7814,6 +7838,36 @@ mod wake_budget_tests {
         );
     }
 
+    /// An initiator's session built has said nothing: its InitSyn leaves as its owner begins it, or
+    /// under `session-slot` at the first step after. Turned red by a making that steps the machine
+    /// into its role, and by a `begin` that leaves it out of it.
+    #[test]
+    fn a_session_says_nothing_until_it_is_begun() {
+        use wz_session_core::session_fsm_unicast::SessionFsmUnicastState as S;
+        let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+        let clock = CoopTime::new(&runtime);
+        let (actions, _hold, _key) = held(Null, clock);
+        let mut place = MaybeUninit::<LinkSession<Stopped, Rc<Recording>>>::uninit();
+        let session = LinkSession::init_in(
+            &mut place,
+            Rc::new(Recording::default()),
+            actions,
+            SessionEntropy::try_new(Counting(0)).expect("the heap has room"),
+        );
+        assert!(session.engine.get_current_state() == S::Init, "built");
+        session.begin(SessionRole::Initiator);
+        #[cfg(feature = "session-slot")]
+        {
+            assert!(session.engine.get_current_state() == S::Init, "not stepped");
+            let mut sink = |_event: IterationEvent<'_, '_>| {};
+            assert!(matches!(session.open_step(None, &mut sink), Opened::Ready));
+        }
+        assert!(
+            session.engine.get_current_state() == S::SentInitSyn,
+            "begun"
+        );
+    }
+
     /// A session stepped with a transport its owner keeps is due as that transport's timers hold
     /// its link's due: read in place where no turn read it yet, so not at once, then at the
     /// application layer's deadline its actions hold, the nearer. Turned red by a
@@ -7831,8 +7885,8 @@ mod wake_budget_tests {
             Rc::new(Recording::default()),
             actions,
             SessionEntropy::try_new(Counting(0)).expect("the heap has room"),
-            SessionRole::Acceptor,
         );
+        session.begin(SessionRole::Acceptor);
         let mut transport_place = MaybeUninit::<UnicastTransport<()>>::uninit();
         let transport = UnicastTransport::init_in(
             &mut transport_place,
@@ -8815,22 +8869,27 @@ mod locator_kind_tests {
     #[test]
     fn a_port_is_told_with_what_its_endpoint_states() {
         use super::PortLocator;
-        use alloc::string::ToString;
+        use core::fmt::Write;
+        use wz_session_core::text_out::FixedText;
+        // In place: a build without `alloc` runs this too.
+        let told = |at: Locator, endpoint: &str, text: &str| {
+            let mut written = FixedText::<64>::new();
+            write!(written, "{}", PortLocator::of(at, endpoint)).expect("room for the text");
+            assert_eq!(written.finish(), Ok(text), "{endpoint}");
+        };
         let at = SocketAddr::from(([192, 0, 2, 1], 7447));
-        let told = |at: Locator, endpoint: &str| PortLocator::of(at, endpoint).to_string();
         let plain = Locator::tcp(at);
-        assert_eq!(told(plain, "tcp/192.0.2.1:0"), "tcp/192.0.2.1:7447");
-        assert_eq!(
-            told(plain, "tcp/192.0.2.1:0?prio=0-3;rel=1#iface=eth0"),
-            "tcp/192.0.2.1:7447?prio=0-3;rel=1"
+        told(plain, "tcp/192.0.2.1:0", "tcp/192.0.2.1:7447");
+        told(
+            plain,
+            "tcp/192.0.2.1:0?prio=0-3;rel=1#iface=eth0",
+            "tcp/192.0.2.1:7447?prio=0-3;rel=1",
         );
         #[cfg(feature = "quic")]
-        assert_eq!(
-            told(
-                Locator::quic_carrying(at, wz_session_core::locator::QuicCarriage::Datagrams),
-                "quic/192.0.2.1:0?prio=2;rel=0"
-            ),
-            "quic/192.0.2.1:7447?rel=0;prio=2"
+        told(
+            Locator::quic_carrying(at, wz_session_core::locator::QuicCarriage::Datagrams),
+            "quic/192.0.2.1:0?prio=2;rel=0",
+            "quic/192.0.2.1:7447?rel=0;prio=2",
         );
         #[cfg(feature = "serial")]
         {
@@ -8844,7 +8903,7 @@ mod locator_kind_tests {
                 "serial/7.8#baudrate=115200"
             };
             let line = crate::locator_text::parse_locator(endpoint).expect("a pin pair");
-            assert_eq!(told(line, endpoint), endpoint);
+            told(line, endpoint, endpoint);
         }
     }
 
