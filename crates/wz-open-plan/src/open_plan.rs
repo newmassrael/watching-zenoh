@@ -2056,12 +2056,16 @@ impl AdminSpaceStatement {
     }
 }
 
-/// The `metadata` a document states, as the root document of the space reports it: `null` when
-/// it states none.
+/// The `metadata` a document states, as the root document of the space reports it: the value in
+/// the bytes upstream writes it in
+/// ([`to_upstream_value_json_text`](Json5Value::to_upstream_value_json_text)), `null` when the
+/// document states none. The reader refuses a `metadata` that text does not exist for
+/// ([`ConfigIngestError::UnreadableNumber`]), so none is left out here.
 fn metadata_json_of(node: &ZenohNodeConfig) -> String {
     node.metadata
         .as_ref()
-        .map_or_else(|| String::from("null"), |value| value.to_json_text())
+        .and_then(|value| value.to_upstream_value_json_text().ok())
+        .unwrap_or_else(|| String::from("null"))
 }
 
 /// The policies and the limits an open from `node` (the document the open read, or `None` when
