@@ -2186,12 +2186,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let tables = super::tables_mut(&mut self.app);
         // Reached uncounted: a change told as it is made moves nothing the bookkeeping or a read's
         // wait follows (`Seen`), and what a write leaves for them is counted where it is left.
-        let Some(face) = self.faces.face_mut(at) else {
-            return None;
-        };
-        let Some(wire) = face.link.wire() else {
-            return None;
-        };
+        let face = self.faces.face_mut(at)?;
+        let wire = face.link.wire()?;
         // Whether a stream refused a list or a change with its sends ended: they stay so.
         #[cfg_attr(not(feature = "gossip"), allow(unused_mut))]
         let mut sends_ended = false;
@@ -2259,9 +2255,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let walk = match ahead {
                 Some(row) => OwedWalk::ahead(tables, at, told_face, Telling::Again, row),
                 None => {
-                    let Some(budget) = replay.budget(now_ms, pacing) else {
-                        return None;
-                    };
+                    let budget = replay.budget(now_ms, pacing)?;
                     // The declarations of a replay of one turn, and its end, leave together: in as
                     // few frames as hold them, in the order they are told. A paced turn's leave one
                     // by one, as what its link refused is tried again and what a frame lost held was
