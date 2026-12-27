@@ -11302,6 +11302,32 @@
       "carry_forward_bullets": [
         "zp_stop_read_task answers a second thread at once while the first still waits for the read task (Session::stop_reader), against its own documentation: an item of its own."
       ]
+    },
+    "Round 8320": {
+      "decision_summary": "A call of a client's session answers the failure of its link where the link failed what it was owed ahead of the call. A session writes a link what it owes it before it decides the next operation, and a refusal there put the client's one face out of the view, so the operation's own message was written to no one and the call was answered as sent. The write keeps that it failed, and the operation reads it. A declaration made after the link was lost in an earlier call stands for the next link, as before. The bound on the rows of pools that lie beside one another, which cost two sessions of two processes two pages more, went from main by another change while this tip waited. The tip also reads the bytes of a group's rows in the form that builds them again, and builds no test of a peer's Declare in an engine without it.",
+      "changes_bullets": [
+        "A key, an entity, a write filter or a liveliness subscriber declared behind a key the lost link was owed is refused, its key given back, and an undeclaration behind it answers that it was not sent.",
+        "A key told again is refused by what the write ahead of it came to, and no longer by asking each link whether it failed before.",
+        "The form of the group's byte table names the declare feature the group brings, and its parameters are 8 bytes less, the word of the limit that went with 714517d710e.",
+        "The tests of what a peer declares are built only where the engine reads a Declare."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop with one lock and the program's transport, groups, a listener, liveliness and queries, the tests of the entity tables, the replay and congestion: 140 passed.",
+        "The same crate with the send lock and the host's pages, and the arena's tests with them: 218 passed, 1 ignored.",
+        "The same crate with each face's place a lock of its own, so that an operation writes a plan: 139 passed.",
+        "The new test fails in the first two of these forms before the fix, 11 and 6 of its cases answered as sent.",
+        "The bytes of a group's rows in the form that builds them: 2 passed.",
+        "These runs are of the tip before its last merge of main, whose own runs are queued.",
+        "The static gates and the preflight of the tip exit 0.",
+        "Not run: clippy in the default form, the core's tests of its peers' pools, image sizes and instructions."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A declaration made on a link lost in an earlier call is answered as made and waits for the next link: the tests hold that it stands, and none reads it told there.",
+        "Instructions and image sizes of the tip are not measured."
+      ]
     }
   },
   "inventory_entries": {
