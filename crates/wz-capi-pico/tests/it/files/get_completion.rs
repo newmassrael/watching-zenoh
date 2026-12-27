@@ -593,7 +593,7 @@ fn c_get_with_no_peer_completes_immediately_without_a_reply() {
 }
 
 /// A face dying mid-flight still completes the get exactly once and PROMPTLY: the dead face's leg
-/// goes with the face, where zenoh-pico's get stands until its deadline.
+/// goes with the face and not with the get's deadline.
 ///
 /// The face is killed by the PEER going away (it closes its session, and with it
 /// the link) — the link-loss path. Closing the LOCAL session would be a
