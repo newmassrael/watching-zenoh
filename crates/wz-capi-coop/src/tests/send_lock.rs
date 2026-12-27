@@ -1370,7 +1370,7 @@ mod prepared {
                     })
                     .dial(vec![endpoint]),
             );
-            // The wait a put that blocks spends before it expires (`blocking_wait_us`, within the
+            // The wait a put that blocks spends before it expires (`wait_within_lease_us`, within the
             // lease, which is longer).
             let wait_before_close =
                 Duration::from_micros(client_config().tx_queue.wait_before_close_us);

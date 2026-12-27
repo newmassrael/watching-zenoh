@@ -3275,7 +3275,7 @@ pub struct Session<
     #[cfg(wz_owes_answers)]
     requests_kept: parked::KeptRequests,
     /// How long what the reader owes a link waits for the link's room before it is settled by the
-    /// session's expiry policy, where no link's own is read (`blocking_wait_us`).
+    /// session's expiry policy, where no link's own is read (`wait_within_lease_us`).
     #[cfg(wz_owes_answers)]
     owed_wait_us: u64,
     /// The session's node clock, built by the open from [`CoopConfig::node_clock`], a disabled one
@@ -6354,21 +6354,20 @@ impl<W: LinkWaits> LinkRooms<W> {
     }
 }
 
-/// The longest a message that may not be dropped waits for a link's room where no one link's own
-/// is read: its `wait_before_close`, and never past what the session's lease `lease_ms` leaves its
-/// KeepAlive under `keep_alive`, paced by `pace` (`KeepAliveConf::lease_left_us`). A wait on one link reads that
-/// link's (`SessionLinkActions::blocking_wait_us`), and the link's own wait in place is bounded
-/// by the session core.
-#[cfg(wz_blocking_waits)]
-pub(crate) const fn blocking_wait_us(
-    wait_before_close_us: u64,
+/// The longest a message whose queue waits `wait_us` for room waits for it where no one link's own
+/// wait is read, whether it may be dropped or not: never past what the session's lease `lease_ms`
+/// leaves its KeepAlive under `keep_alive`, paced by `pace` (`KeepAliveConf::lease_left_us`). A
+/// wait on one link reads that link's (`SessionLinkActions::blocking_wait_us`), and the link's own
+/// wait in place is bounded by the session core.
+pub(crate) const fn wait_within_lease_us(
+    wait_us: u64,
     lease_ms: u64,
     keep_alive: &KeepAliveConf,
     pace: wz_session_core::policy::KeepAlivePace,
 ) -> u64 {
     let left_us = keep_alive.lease_left_us(lease_ms, pace);
-    if wait_before_close_us < left_us {
-        wait_before_close_us
+    if wait_us < left_us {
+        wait_us
     } else {
         left_us
     }
@@ -6408,9 +6407,8 @@ mod room_wait_tests {
     /// two alone, by a bound of the lease whole, by a pace not read, or by a lease read as
     /// microseconds. A build that holds one pace reads every pace as that one.
     #[test]
-    #[cfg(wz_blocking_waits)]
     fn a_blocking_wait_ends_at_its_wait_or_what_the_lease_leaves_past_its_pace() {
-        use super::blocking_wait_us;
+        use super::wait_within_lease_us;
         use wz_session_core::policy::KeepAlivePace::{AfterLastSend, Tick};
         use wz_session_core::policy_binding::PolicyValue;
         use wz_session_core::session_init_params::KeepAliveConf;
@@ -6441,7 +6439,7 @@ mod room_wait_tests {
             (u64::MAX, u64::MAX, KeepAliveConf::new(3), [u64::MAX; 2]),
         ] {
             assert_eq!(
-                [Tick, AfterLastSend].map(|pace| blocking_wait_us(
+                [Tick, AfterLastSend].map(|pace| wait_within_lease_us(
                     wait_us,
                     lease_ms,
                     &keep_alive,
@@ -6462,9 +6460,8 @@ mod room_wait_tests {
     /// two intervals. Turned red by a wait bounded by the lease alone, which leaves the line silent
     /// for two intervals and five seconds, past a lease of ten.
     #[test]
-    #[cfg(wz_blocking_waits)]
     fn a_keep_alive_behind_a_blocking_wait_leaves_within_the_lease() {
-        use super::blocking_wait_us;
+        use super::wait_within_lease_us;
         use wz_session_core::session_init_params::{KeepAliveConf, WAIT_BEFORE_CLOSE_US};
         let lease_ms = wz_session_core::caps::PICO_LEASE_MS as u64;
         let keep_alive = KeepAliveConf::default();
@@ -6476,7 +6473,7 @@ mod room_wait_tests {
         let spoke_us = 1;
         let due_us = 2 * interval_us;
         let silent_us = due_us - spoke_us
-            + blocking_wait_us(
+            + wait_within_lease_us(
                 WAIT_BEFORE_CLOSE_US,
                 lease_ms,
                 &keep_alive,
@@ -17469,9 +17466,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the engine holds the handle beside the state that owns the rooms, which is
         // dropped before the handle and hands out no `&mut` of them.
         let rooms = unsafe { core.engine.rooms.share() };
-        let wait_before_drop_us = core.engine.config.tx_queue.wait_before_drop_us;
+        let wait_before_drop_us = wait_within_lease_us(
+            core.engine.config.tx_queue.wait_before_drop_us,
+            core.engine.config.lease_ms,
+            &core.engine.config.keep_alive,
+            core.engine.policy.keep_alive_pace(),
+        );
         #[cfg(wz_owes_answers)]
-        let owed_wait_us = blocking_wait_us(
+        let owed_wait_us = wait_within_lease_us(
             core.engine.config.tx_queue.wait_before_close_us,
             core.engine.config.lease_ms,
             &core.engine.config.keep_alive,
@@ -25934,7 +25936,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ("zid", self.zid == state.transport.wire_zid),
             (
                 "wait_before_drop_us",
-                self.wait_before_drop_us == state.config.tx_queue.wait_before_drop_us,
+                self.wait_before_drop_us
+                    == wait_within_lease_us(
+                        state.config.tx_queue.wait_before_drop_us,
+                        state.config.lease_ms,
+                        &state.config.keep_alive,
+                        state.policy.keep_alive_pace(),
+                    ),
             ),
             (
                 "held_drop",
@@ -26039,7 +26047,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let copies = copies.chain([(
             "owed_wait_us",
             self.owed_wait_us
-                == blocking_wait_us(
+                == wait_within_lease_us(
                     state.config.tx_queue.wait_before_close_us,
                     state.config.lease_ms,
                     &state.config.keep_alive,
@@ -26630,7 +26638,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether a client's link wrote what `stepped` handed it, or `None` once the link it left
     /// owing was waited for, within the wait of a message that may not be dropped
-    /// (`blocking_wait_us`), its end fixed in `until_us` by the first wait: the links' debts are
+    /// (`wait_within_lease_us`), its end fixed in `until_us` by the first wait: the links' debts are
     /// then written again. A peer's links are not waited on, as zenoh-pico's peer writes to sockets
     /// that do not block
     /// (`vendor/zenoh-pico/src/transport/manager.c` @ `_z_socket_set_blocking(_z_link_get_socket(zl), false)`)
@@ -26660,7 +26668,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let now_us = core.0.now_us();
         let until = *until_us.get_or_insert_with(|| {
             let config = &core.0.engine.config;
-            now_us.saturating_add(blocking_wait_us(
+            now_us.saturating_add(wait_within_lease_us(
                 config.tx_queue.wait_before_close_us,
                 config.lease_ms,
                 &config.keep_alive,
@@ -26715,7 +26723,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Wait, with nothing of the session held, until a client's link owes its stack nothing,
-    /// within the wait of a message that may not be dropped (`blocking_wait_us`): whether it
+    /// within the wait of a message that may not be dropped (`wait_within_lease_us`): whether it
     /// wrote all while the session held its transport. A peer's links are not waited on, as
     /// zenoh-pico's peer writes to sockets that do not block
     /// (`vendor/zenoh-pico/src/transport/manager.c` @ `_z_socket_set_blocking(_z_link_get_socket(zl), false)`)
@@ -26746,7 +26754,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let config = &core.0.engine.config;
             let now_us = core.0.now_us();
             let until_us = *left_us.get_or_insert_with(|| {
-                now_us.saturating_add(blocking_wait_us(
+                now_us.saturating_add(wait_within_lease_us(
                     config.tx_queue.wait_before_close_us,
                     config.lease_ms,
                     &config.keep_alive,

@@ -89,7 +89,7 @@ type Owing = wz_runtime_coop::faces::OwingWaits;
 
 /// How long a send waits for its links' room with nothing held (`Session::until_room`): its
 /// message's own deadline (`PushDeadline`). A message that may not be dropped waits its
-/// `wait_before_close`, within the lease (`blocking_wait_us`), and under
+/// `wait_before_close`, within the lease (`wait_within_lease_us`), and under
 /// `tx-no-progress-deadline` no longer than its window with nothing of it leaving: the window is
 /// whole again after any pass in which something of the message left on any face, a fragment of
 /// a chain a face's link keeps for it or the leg of a face whose link took it, never a face whose
@@ -351,8 +351,8 @@ impl SendWait {
 
     /// The message's deadline under the session's queue `conf`, lease `lease_ms` and keep-alive
     /// `keep_alive`, paced by `pace`, before any of its wait is spent or any fragment of it left:
-    /// a blocking message's whole wait bounded by what the lease leaves its KeepAlive
-    /// (`super::blocking_wait_us`), its no-progress window as `conf` names it.
+    /// its whole wait bounded by what the lease leaves its KeepAlive, whether it may be dropped or
+    /// not (`PushDeadline::within`), a blocking one's no-progress window as `conf` names it.
     #[cfg(wz_send_waits)]
     fn deadline(
         &self,
@@ -373,19 +373,10 @@ impl SendWait {
             return PushDeadline::new(false, &until_lost);
         }
         #[cfg(feature = "push")]
-        if self.droppable {
-            return PushDeadline::new(true, conf);
-        }
-        let within_lease = TxQueueConf {
-            wait_before_close_us: blocking_wait_us(
-                conf.wait_before_close_us,
-                lease_ms,
-                keep_alive,
-                pace,
-            ),
-            ..*conf
-        };
-        PushDeadline::new(false, &within_lease)
+        let droppable = self.droppable;
+        #[cfg(not(feature = "push"))]
+        let droppable = false;
+        PushDeadline::new(droppable, conf).within(|| keep_alive.lease_left_us(lease_ms, pace))
     }
 }
 
