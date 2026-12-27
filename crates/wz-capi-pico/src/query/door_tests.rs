@@ -757,7 +757,7 @@ fn a_reply_its_link_has_no_room_for_answers_the_failed_send_at_every_door() {
         };
         let holds =
             |bytes: &crate::abi::z_owned_bytes_t| crate::bytes::z_internal_bytes_check(bytes);
-        let mut put = || {
+        let put = || {
             let (mut value, mut attachment) = (large(), payload(c"att"));
             let mut options: z_query_reply_options_t = core::mem::zeroed();
             z_query_reply_options_default(&mut options);
