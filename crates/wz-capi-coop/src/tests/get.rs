@@ -1723,8 +1723,14 @@ fn a_queriers_get_that_ends_by_its_final_gives_its_place_back() {
             |tag| ask_named(&engine, "demo/g/a", one, tag, name, &remote_get()).map_err(|_| ());
         assert_eq!(ask(1), Ok(1));
         assert_eq!(ask(2), Err(()), "CONTROL: the first get stands");
+        let ended = || one.ended.lock().unwrap().clone();
+        assert_eq!(
+            ended(),
+            [2],
+            "a refused get's callback is let go of at once"
+        );
         sim.rest(&engine);
-        assert_eq!(*one.ended.lock().unwrap(), [1], "the final ended the first");
+        assert_eq!(ended(), [2, 1], "the final ended the first");
         assert_eq!(ask(3), Ok(1), "a final gives the place back");
     });
 }
