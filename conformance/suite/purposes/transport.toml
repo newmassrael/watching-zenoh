@@ -875,6 +875,18 @@ when = "The LT sends a Push on a/b whole in one Fragment of the reliable channel
 then = "The UT indicates the sample of the first Push, and then that of the Frame."
 
 [[purpose]]
+id = "TP-FRAG-20"
+asks = [
+    { of = "B-FRAG-5", words = ["A receiver ... the session goes on."] },
+    { of = "B-FRAG-4", words = ["A message ... one network message."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitAck states no patch, and the UT has declared a subscriber on a/b."
+when = "The LT sends the first, the third and the last of the four Fragments of a Push on a/b, each with its own sequence number, then another Push in two Fragments, none missing, and then a Frame with a third."
+then = "The first sample the UT indicates is that of the second Push, whole, and the next is that of the third."
+
+[[purpose]]
 id = "TP-JOIN-1"
 asks = [
     { of = "B-JOIN-1", words = ["Join: ... two variable-length integers", "then the extensions when Z is set."] },
@@ -913,3 +925,36 @@ primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "The implementation is a member of the group, and the UT has declared a subscriber on a/b."
 when = "The LT sends a Join that leaves S clear and a Frame with a Push on a/b, then a Join stating the implementation's own parameters and a Frame with another Push on a/b. Where the implementation's parameters are the defaults the four are one datagram, sent again each second until the UT indicates a sample; where they are not, the last two are."
 then = "The first sample the UT indicates is of the first Push where the implementation's resolutions and batch size are 32 bits, 32 bits and 8192 bytes, and of the second Push where they are not."
+
+[[purpose]]
+id = "TP-JOIN-4"
+asks = [
+    { of = "B-JOIN-5", words = ["A member of a group ignores a Join whose version", "differ ... as a member."] },
+]
+configuration = "CF-MC-GROUP"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "The implementation is a member of the group, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Join of the protocol version 8 that states the implementation's own parameters and a Frame with a Push on a/b, then a Join stating the implementation's own parameters and a Frame with another Push on a/b, both again each second until the UT indicates a sample."
+then = "The UT indicates no sample of the first Push; that of the second shows it was not still to come."
+
+[[purpose]]
+id = "TP-JOIN-5"
+asks = [
+    { of = "B-JOIN-5", words = ["A member of a group ignores a Join whose", "resolutions or", "differ ... as a member."] },
+]
+configuration = "CF-MC-GROUP"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "The implementation is a member of the group, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Join stating a frame sequence number resolution one step from the implementation's and a Frame with a Push on a/b, then a Join stating the implementation's own parameters and a Frame with another Push on a/b, both again each second until the UT indicates a sample."
+then = "The UT indicates no sample of the first Push; that of the second shows it was not still to come."
+
+[[purpose]]
+id = "TP-JOIN-6"
+asks = [
+    { of = "B-JOIN-5", words = ["A member of a group ignores a Join whose", "resolutions or", "differ ... as a member."] },
+]
+configuration = "CF-MC-GROUP"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "The implementation is a member of the group, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Join stating a request id resolution one step from the implementation's and a Frame with a Push on a/b, then a Join stating the implementation's own parameters and a Frame with another Push on a/b, both again each second until the UT indicates a sample."
+then = "The UT indicates no sample of the first Push; that of the second shows it was not still to come."

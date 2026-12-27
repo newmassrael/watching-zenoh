@@ -146,7 +146,7 @@ parts are units of their own and each part's digest reads only what its part run
 static gates, is the first (`runci_plan.LEG_PARTED`): its leg ledger names some two hundred
 gates and what each leans on, a part is one set of legs joined by `--after` (a gate and its
 selftest), and its digest reads the lane's function less every other part's legs
-(`runci_plan.leg_slice`, in `lane_digest.py` and its Rust port). A change of one gate's script
+(`runci_plan.leg_slice`, in `lane_digest.py`). A change of one gate's script
 moves that gate's part and no other. C0 stays postsubmit until every part has declared inputs
 (the whole lane is opaque today because some of its legs are) and a measured time; then the
 whole lane moves to presubmit, and a landing runs only the gates it touched.
@@ -253,7 +253,7 @@ lanes: it is the list below, and every other check runs on hosted CI on each pus
 
 | where | check | measured |
 |---|---|---|
-| pre-commit | Cargo.toml and Cargo.lock pairing, rustfmt of the staged `.rs`, schema pin, validate-workspace through `validate_once.py` | the whole hook with commit-msg: 6.0 s with the store validated, 1.6 s replayed (2026-12-05, this item's commits) |
+| pre-commit | Cargo.toml and Cargo.lock pairing, rustfmt of the staged `.rs`, schema pin, validate-workspace through `validate_once.py` where the commit stages a file it reads | the whole hook with commit-msg: 6.0 s with the store validated, 1.6 s replayed (2026-12-05, this item's commits) |
 | pre-commit | the identity and the home paths a commit would publish, `bash -n` of each staged shell script | inside the line above; milliseconds each |
 | commit-msg | `COMMIT_FORMAT.md` | inside the line above |
 | pre-push and the landing judge | 0q, 0p, 0, 0b, 0b2, 0c (publication, one writer), 1 (schema and tool pin), 1b (no pending ABI record on main), 1c (each `.rs` a landing adds or changes is formatted, read from the commit for main), 2 (SSOT, `validate_once.py`) | the queue's judge and push, the hook run twice: 82 s median, 204 s at the 90th percentile over 146 landings to 2026-12-05 |

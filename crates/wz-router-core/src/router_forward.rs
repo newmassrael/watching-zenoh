@@ -958,32 +958,69 @@ type ClientSubs = ClientSubStore;
 /// in both directions keeps the answer independent of declaration order.
 type ClientQabls = ClientQablStore;
 
-/// The MERGED [`QueryableInfo`] the querier on `exclude_face` interested in `ke`
-/// would see — the OR of `complete` (min of `distance`) over EVERY queryable wz
-/// holds that intersects `ke` (`router_qabls` + `linkstatepeer_qabls` excluding
-/// self, plus `client_qabls` EXCLUDING the destination face) — the value a FUTURE
-/// qabl push/re-push MUST carry: a single source's raw info would DOWNGRADE an
-/// aggregate reply (`merge` is OR-complete) and re-arm an ALL_COMPLETE filter.
-/// Excluding `exclude_face` keeps the CURRENT-dump seed
-/// (`OnTables::dump_interest_qabls`, which inlines the SAME fold
-/// excluding the requesting `inbound`), the ingest push, and the R311y153
-/// downgrade re-push all like-for-like, so the stored value never drifts.
+/// What the tables hold that a face is told of: what an answer to its interest is read from, the
+/// value it is told of a key with, and what keeps a key it was told of declared to it. One owner, so
+/// that a face is told the end of all it was told, and by nothing it was not.
 ///
-/// DIVERGENCE from zenoh (benign, source-verified): zenoh's `local_qabl_info(res,
-/// dst_face)` excludes the dst's own contribution only CONDITIONALLY — for a CLIENT
-/// dst it FOLDS IN the dst's own queryable (hat/router/queries.rs:175-177, the
-/// `face.whatami != Peer` disjunct), keeping that client's filter OFF via the fold.
-/// wz excludes `exclude_face` UNCONDITIONALLY. The OUTCOME is nonetheless equivalent
-/// for a co-hosted COMPLETE queryable: that scenario requires pico
-/// `Z_FEATURE_LOCAL_QUERYABLE`, which registers the local queryable as a
-/// `local_target` (zenoh-pico `net/filtering.c` `_z_write_filter_ctx_update_state`:
-/// the filter is ACTIVE only when `targets == NULL && local_targets == 0`), so the
-/// co-hosted queryable keeps the write-filter OFF independent of what wz declares —
-/// no black-hole. Different mechanism (pico `local_targets` vs zenoh fold-in), same
-/// outcome (filter stays OFF, the querier's get flows to the local answerer).
-///
-/// A function of the hats and not of the whole of [`Tables`], so that the store of FUTURE
-/// queryable interests, a field of the same tables, can be written while it is computed.
+/// The pin's dispatcher folds only the declarations of the OTHER regions for a face of a region the
+/// PEER hat serves (`zenoh/src/net/routing/dispatcher/interests.rs` @
+/// `.filter(|hat| hat.region() != region)`), because the peers of one region are linked to one
+/// another and are told what each declares there. A broker hat tells a client of the other clients of
+/// its region and never of itself
+/// (`zenoh/src/net/routing/hat/broker/pubsub.rs` @ `.filter(|f| f.id != ctx.src_face.id)`), so what
+/// the client declares itself backs nothing it was told
+/// (`fn unpropagate_last_non_owned_subscriber(` in the same file).
+struct ToldTo<'a, L: RouterEngine> {
+    hats: &'a RegionMap<Hat<L>>,
+    but_region: Option<Region>,
+    but_face: Option<FaceId>,
+}
+
+impl<L: RouterEngine> Clone for ToldTo<'_, L> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<L: RouterEngine> Copy for ToldTo<'_, L> {}
+
+impl<'a, L: RouterEngine> ToldTo<'a, L> {
+    /// What `face` is told of, by the tables' `hats` and `faces` on a node of the role
+    /// `node_mode`: fields of the tables and not the whole of them, so that a store of interests, a
+    /// field beside them, can be written while they are read.
+    fn face<F: FaceIo>(
+        hats: &'a RegionMap<Hat<L>>,
+        faces: &FaceTable<F, L>,
+        node_mode: WhatAmI,
+        face: FaceId,
+    ) -> Self {
+        Self {
+            hats,
+            but_region: faces
+                .get(&face)
+                .map(|state| state.runtime.tier)
+                .filter(|tier| is_peer_hat(*tier, node_mode)),
+            but_face: Some(face),
+        }
+    }
+
+    fn mesh_hats(self) -> impl Iterator<Item = &'a MeshHat<L>> {
+        self.hats
+            .iter()
+            .filter(move |(region, _)| Some(*region) != self.but_region)
+            .filter_map(|(_, hat)| hat.mesh())
+    }
+
+    fn broker_hats(self) -> impl Iterator<Item = &'a BrokerHat<L>> {
+        self.hats.values().filter_map(Hat::broker)
+    }
+}
+
+/// The MERGED [`QueryableInfo`] (complete = OR, distance = min) of every queryable that a face is
+/// told of (`told`) for `ke`, but this node's own (`self_zid`): the value a later telling of the
+/// key carries, as the answer to the interest does (`OnTables::dump_interest_qabls`), so the value
+/// kept never drifts from either. One source's own value would call an aggregate reply less than it
+/// is, and shut the filter of a querier that asks for complete queryables.
 ///
 /// `aggregate` says the key is the target of an aggregate interest, whose one reply stands for
 /// everything the target meets and is folded over all of it. A key that is not (a resource a
@@ -993,11 +1030,10 @@ type ClientQabls = ClientQablStore;
 /// another key that merely intersects it is not a reason to declare this one complete, and a
 /// querier that asks for complete queryables would read it as one.
 fn merged_qabl_info_in<L: RouterEngine>(
-    hats: &RegionMap<Hat<L>>,
+    told: ToldTo<'_, L>,
     keys: &KeyTree,
     ke: &str,
     self_zid: &Zid,
-    exclude_face: FaceId,
     aggregate: bool,
 ) -> QueryableInfo {
     let mut merged: Option<QueryableInfo> = None;
@@ -1008,18 +1044,17 @@ fn merged_qabl_info_in<L: RouterEngine>(
         });
     };
     let admitted = |declared: &str| aggregate || declared == ke;
-    for hat in hats.values().filter_map(Hat::mesh) {
+    for hat in told.mesh_hats() {
         for (declared, _zid, info) in hat.qabls.on(keys).matching_entries(ke, Some(self_zid)) {
             if admitted(declared) {
                 fold(*info);
             }
         }
     }
-    // The client keys that back `ke`, read from each store's index by key; the destination
-    // querier's own queryables are not folded.
-    for hat in hats.values().filter_map(Hat::broker) {
+    // The client keys that back `ke`, read from each store's index by key.
+    for hat in told.broker_hats() {
         for (_, holders) in hat.qabls.on(keys).keys_backing(ke, aggregate) {
-            if let Some(info) = holders.value(Some(exclude_face)) {
+            if let Some(info) = holders.value(told.but_face) {
                 fold(info);
             }
         }
@@ -1027,34 +1062,29 @@ fn merged_qabl_info_in<L: RouterEngine>(
     merged.unwrap_or(QueryableInfo::DEFAULT)
 }
 
-/// Whether ANY subscription wz still holds INTERSECTS `ke` — the "still backed"
-/// existence predicate the R311y151 undeclare-push consults AFTER a withdrawal to
-/// decide whether a pushed reply ke has lost its LAST backer (`false` => undeclare
-/// and re-arm the filter). Folds GLOBALLY (no self/dest-face exclusion): the
-/// current dump's "backed" is `matching_entries` non-empty or an intersecting
-/// client sub, so a per-destination exclusion here would spuriously undeclare a
-/// reply ke still backed by a co-hosted or self sub.
+/// Whether some subscription a face is told of (`told`) backs `ke` still, which
+/// `OnTables::undeclare_push_subs` asks once a withdrawal left the tables.
 ///
 /// `aggregate` is whether `ke` is the target of an aggregate interest, whose reply stands for
 /// everything the target meets; a reply for a resource is backed only by a subscription declared
 /// on that very key (zenoh unpropagates a resource when nothing is declared on it).
 fn any_sub_matches_in<L: RouterEngine>(
-    hats: &RegionMap<Hat<L>>,
+    told: ToldTo<'_, L>,
     keys: &KeyTree,
     ke: &str,
     aggregate: bool,
 ) -> bool {
-    let mut meshes = hats.values().filter_map(Hat::mesh);
-    if meshes.any(|hat| hat.subs.on(keys).backs(ke, aggregate)) {
-        return true;
-    }
-    hats.values()
-        .filter_map(Hat::broker)
-        .any(|hat| hat.subs.on(keys).backs(ke, aggregate))
+    let mut meshes = told.mesh_hats();
+    meshes.any(|hat| hat.subs.on(keys).backs(ke, aggregate))
+        || told
+            .broker_hats()
+            .any(|hat| hat.subs.on(keys).backs(ke, aggregate, told.but_face))
 }
 
-/// The liveliness-token twin of [`any_sub_matches_in`] (see `OnTables::any_token_matches`): the
-/// post-withdrawal "still backed" existence check `undeclare_push_token` consults.
+/// The liveliness-token twin of [`any_sub_matches_in`] (see `OnTables::any_token_matches`), of
+/// every token whoever asks: a face is told of its own tokens too
+/// (`zenoh/src/net/routing/hat/broker/token.rs` @
+/// `session-local tokens in liveliness queries/subscribers.`), so its own keeps a key alive to it.
 #[cfg(feature = "routing-token-tables")]
 fn any_token_matches_in<L: RouterEngine>(
     hats: &RegionMap<Hat<L>>,
@@ -1068,25 +1098,23 @@ fn any_token_matches_in<L: RouterEngine>(
     }
     hats.values()
         .filter_map(Hat::broker)
-        .any(|hat| hat.tokens.on(keys).backs(ke, aggregate))
+        .any(|hat| hat.tokens.on(keys).backs(ke, aggregate, None))
 }
 
 /// The queryable twin of [`any_sub_matches_in`]. An EXISTENCE check, NOT
 /// [`merged_qabl_info_in`] (which folds to `QueryableInfo::DEFAULT` on zero matches — a value
 /// read would report "backed" even when no queryable exists and suppress every undeclare).
 fn any_qabl_matches_in<L: RouterEngine>(
-    hats: &RegionMap<Hat<L>>,
+    told: ToldTo<'_, L>,
     keys: &KeyTree,
     ke: &str,
     aggregate: bool,
 ) -> bool {
-    let mut meshes = hats.values().filter_map(Hat::mesh);
-    if meshes.any(|hat| hat.qabls.on(keys).backs(ke, aggregate)) {
-        return true;
-    }
-    hats.values()
-        .filter_map(Hat::broker)
-        .any(|hat| hat.qabls.on(keys).backs(ke, aggregate))
+    let mut meshes = told.mesh_hats();
+    meshes.any(|hat| hat.qabls.on(keys).backs(ke, aggregate))
+        || told
+            .broker_hats()
+            .any(|hat| hat.qabls.on(keys).backs(ke, aggregate, told.but_face))
 }
 
 /// R2906 — what a reader of one client face's declarations on a plane sees:
@@ -7923,27 +7951,10 @@ impl<
         self.tables.mesh_hats()
     }
 
-    /// The mesh hats a current interest of the face `asker` is answered from: every one but the
-    /// hat of the region of `asker` when the pin's PEER hat serves that region. The pin's
-    /// dispatcher folds only the declarations of the OTHER regions
-    /// (`zenoh/src/net/routing/dispatcher/interests.rs` @ `.filter(|hat| hat.region() != region)`),
-    /// because the peers of one region are linked to one another and are told what each declares
-    /// there; an answer that carried a peer's declaration back to another peer of its region would
-    /// be a second source of it, which the withdrawal (it applies the same rule) never retracts.
-    /// A broker hat answers a client with the other clients of its region, and does not come
-    /// through here.
+    /// The mesh hats a current interest of the face `asker` is answered from ([`ToldTo`]).
     fn mesh_hats_answering(&self, asker: FaceId) -> impl Iterator<Item = &MeshHat<L>> {
-        let own = self
-            .tables
-            .faces
-            .get(&asker)
-            .map(|face| face.runtime.tier)
-            .filter(|tier| is_peer_hat(*tier, self.tables.node_mode));
-        self.tables
-            .hats
-            .iter()
-            .filter(move |(region, _)| Some(*region) != own)
-            .filter_map(|(_, hat)| hat.mesh())
+        let tables = &*self.tables;
+        ToldTo::face(&tables.hats, &tables.faces, tables.node_mode, asker).mesh_hats()
     }
 
     /// The hat of `region` when it is a leaf region's BROKER hat (see [`Tables::broker_hat`]).
@@ -11952,8 +11963,7 @@ impl<
         let self_zid = *self.north_net().self_zid();
         let tables: &mut Tables<F, L> = &mut self.tables;
         let origin_tier = tables.faces.get(&origin).map(|s| s.runtime.tier);
-        let faces = &tables.faces;
-        let hats = &tables.hats;
+        let (faces, hats, mode) = (&tables.faces, &tables.hats, tables.node_mode);
         let pushes = Arc::make_mut(&mut tables.future_qabls).pushes_for_new_in(
             Arc::make_mut(&mut tables.keys),
             new_ke,
@@ -11963,7 +11973,8 @@ impl<
                     || faces.get(&face).map(|s| s.runtime.tier) != origin_tier
             },
             |keys, reply_ke, dest, aggregate| {
-                merged_qabl_info_in(hats, keys, reply_ke, &self_zid, dest, aggregate)
+                let told = ToldTo::face(hats, faces, mode, dest);
+                merged_qabl_info_in(told, keys, reply_ke, &self_zid, aggregate)
             },
         );
         for (face, reply_ke, id, info) in pushes {
@@ -12002,11 +12013,11 @@ impl<
         #[cfg(feature = "router-multicast-faces")]
         let group_subs = &self.fwd.group_subs;
         let tables: &mut Tables<F, L> = &mut self.tables;
-        let hats = &tables.hats;
+        let (faces, hats, mode) = (&tables.faces, &tables.hats, tables.node_mode);
         let forgets = Arc::make_mut(&mut tables.future_subs).forgets_for_withdrawn(
             Arc::make_mut(&mut tables.keys),
             withdrawn_ke,
-            |keys, rk, aggregate| {
+            |keys, rk, dest, aggregate| {
                 // The router's multicast group holds its subscribers apart from every hat.
                 #[cfg(feature = "router-multicast-faces")]
                 if L::read(group_subs, |group_subs| {
@@ -12020,7 +12031,7 @@ impl<
                 }) {
                     return true;
                 }
-                any_sub_matches_in(hats, keys, rk, aggregate)
+                any_sub_matches_in(ToldTo::face(hats, faces, mode, dest), keys, rk, aggregate)
             },
         );
         for (face, reply_ke, id) in forgets {
@@ -12047,7 +12058,7 @@ impl<
     ///   @ `fn unregister_queryable`) and from a
     ///   node-removal via `queries_remove_node` (:930-940); both route through the same
     ///   `propagate_simple_queryable` value-diff gate (:255). Uses the SAME
-    ///   `merged_qabl_info_in` fold `push_future_queryable` uses (excludes self + dest).
+    ///   `merged_qabl_info_in` fold `push_future_queryable` uses.
     ///
     /// Run AFTER the withdrawn qabl left its table (both folds are post-withdrawal).
     /// `forgets` runs FIRST so `re_pushes` only re-folds the SURVIVORS — no reply ke is
@@ -12062,15 +12073,17 @@ impl<
         let self_zid = *self.north_net().self_zid();
         let (forgets, re_pushes) = {
             let tables: &mut Tables<F, L> = &mut self.tables;
-            let hats = &tables.hats;
+            let (faces, hats, mode) = (&tables.faces, &tables.hats, tables.node_mode);
+            let told = |dest| ToldTo::face(hats, faces, mode, dest);
             let store = Arc::make_mut(&mut tables.future_qabls);
             let keys = Arc::make_mut(&mut tables.keys);
-            let forgets = store.forgets_for_withdrawn(keys, withdrawn_ke, |keys, rk, aggregate| {
-                any_qabl_matches_in(hats, keys, rk, aggregate)
-            });
+            let forgets =
+                store.forgets_for_withdrawn(keys, withdrawn_ke, |keys, rk, dest, aggregate| {
+                    any_qabl_matches_in(told(dest), keys, rk, aggregate)
+                });
             let re_pushes =
                 store.re_pushes_for_withdrawn(keys, withdrawn_ke, |keys, rk, dest, aggregate| {
-                    merged_qabl_info_in(hats, keys, rk, &self_zid, dest, aggregate)
+                    merged_qabl_info_in(told(dest), keys, rk, &self_zid, aggregate)
                 });
             (forgets, re_pushes)
         };
@@ -12464,8 +12477,7 @@ impl<
         let form = self.declare_form();
         let self_zid = *self.north_net().self_zid();
         let tables: &mut Tables<F, L> = &mut self.tables;
-        let faces = &tables.faces;
-        let hats = &tables.hats;
+        let (faces, hats, mode) = (&tables.faces, &tables.hats, tables.node_mode);
         let pushes = Arc::make_mut(&mut tables.future_qabls).pushes_for_new_in(
             Arc::make_mut(&mut tables.keys),
             keyexpr,
@@ -12473,7 +12485,8 @@ impl<
             |face, _| faces.get(&face).is_some_and(|s| s.runtime.tier == target),
             |keys, reply_ke, dest, aggregate| {
                 if aggregate {
-                    merged_qabl_info_in(hats, keys, reply_ke, &self_zid, dest, aggregate)
+                    let told = ToldTo::face(hats, faces, mode, dest);
+                    merged_qabl_info_in(told, keys, reply_ke, &self_zid, aggregate)
                 } else {
                     info
                 }
@@ -12515,7 +12528,7 @@ impl<
             Arc::make_mut(&mut tables.keys),
             keyexpr,
             |face| faces.get(&face).is_some_and(|s| s.runtime.tier == target),
-            |_, reply_ke, aggregate| aggregate || reply_ke != keyexpr,
+            |_, reply_ke, _, aggregate| aggregate || reply_ke != keyexpr,
         );
         for (face, reply_ke, id) in forgets {
             if let Some(message) = keyless_declaration(
@@ -12540,7 +12553,7 @@ impl<
             Arc::make_mut(&mut tables.keys),
             keyexpr,
             |face| faces.get(&face).is_some_and(|s| s.runtime.tier == target),
-            |_, reply_ke, aggregate| aggregate || reply_ke != keyexpr,
+            |_, reply_ke, _, aggregate| aggregate || reply_ke != keyexpr,
         );
         for (face, reply_ke, id) in forgets {
             if let Some(message) =
@@ -12607,7 +12620,7 @@ impl<
             Arc::make_mut(&mut tables.keys),
             keyexpr,
             |face| faces.get(&face).is_some_and(|s| s.runtime.tier == target),
-            |_, reply_ke, aggregate| aggregate || reply_ke != keyexpr,
+            |_, reply_ke, _, aggregate| aggregate || reply_ke != keyexpr,
         );
         let announced: Vec<FaceId> = forgets.iter().map(|(face, _, _)| *face).collect();
         let told = self.tables.future_tokens.unannounced_withdrawals_in(
@@ -12967,7 +12980,7 @@ impl<
                     .get(&face)
                     .is_some_and(|s| asking.contains(&s.runtime.tier))
             },
-            |keys, rk, aggregate| any_token_matches_in(hats, keys, rk, aggregate),
+            |keys, rk, _, aggregate| any_token_matches_in(hats, keys, rk, aggregate),
         );
         let announced: Vec<FaceId> = forgets.iter().map(|(face, _, _)| *face).collect();
         for (face, reply_ke, id) in forgets {
@@ -14826,7 +14839,9 @@ impl<
                             },
                         )
                     }
-                    (Hat::Broker(hat), None) => hat.subs.on(&self.tables.keys).backs(keyexpr, true),
+                    (Hat::Broker(hat), None) => {
+                        hat.subs.on(&self.tables.keys).backs(keyexpr, true, None)
+                    }
                     // A key that includes the querier's intersects it, so the keys the index
                     // finds intersecting are every key either rule can count.
                     (Hat::Broker(hat), Some(rule)) => {
@@ -26291,8 +26306,8 @@ mod tests {
     fn native_detach_keeps_a_reply_ke_a_client_still_backs() {
         // gap (a) still-backed guard: a mesh native AND a co-attached client both
         // back the publisher's pushed reply ke. The native detaches, but the client
-        // sub still backs it -> NO undeclare (the global existence fold any_sub_matches
-        // sees the surviving client sub), so the filter correctly stays OFF.
+        // sub still backs it -> NO undeclare (any_sub_matches_in sees the surviving client
+        // sub), so the filter correctly stays OFF.
         let fwd = RouterForwarder::new(zid(0x01));
         let (native, _ns) = face(zid(0xBB), WIRE_PEER); // backing mesh native
         let (pubc, sink_p) = face(zid(0xCC), WIRE_CLIENT); // the waiting publisher
@@ -27367,17 +27382,10 @@ mod tests {
     }
 
     #[test]
-    fn downgrade_re_push_excludes_the_queriers_own_co_hosted_queryable() {
-        // gap (c) Q1 exclusion edge (the CRUX the DESIGN panel split on, arbitrated by
-        // pico source): the querier F co-hosts its OWN complete queryable AND a REMOTE
-        // complete backer exists. The remote withdraws. any_qabl_matches("demo/key") is
-        // still TRUE (F's own qabl, no exclusion) so it is NOT undeclared; but the
-        // re-fold merged_qabl_info EXCLUDES F's own -> DEFAULT(complete=false) re-push.
-        // wz's exclude_face is UNCONDITIONAL (zenoh folds a client dst's own qabl IN,
-        // hat/router/queries.rs:175-177); the outcome is still safe because pico tracks
-        // the co-hosted queryable as a `local_target` that keeps F's write-filter OFF
-        // independent of this re-push (zenoh-pico net/filtering.c). This guards that the
-        // re-push flows through the same dest-exclusion as the ingest push (no drift).
+    fn a_queriers_own_queryable_keeps_none_it_was_told_of() {
+        // The querier F holds a complete queryable of its own beside a remote one it was told of
+        // for its aggregate interest. The remote's end leaves F's own alone, which the router
+        // never told F of, so F is told the end and not that what it was told of is worth less.
         let fwd = RouterForwarder::new(zid(0x01));
         let (router, _sr) = face(zid(0xAA), WIRE_ROUTER);
         let (client, sink_c) = face(zid(0xCC), WIRE_CLIENT);
@@ -27409,18 +27417,14 @@ mod tests {
         assert_eq!(
             sink_c.frame_count(),
             1,
-            "still backed by F's OWN qabl (not undeclared) -> DOWNGRADE re-push to DEFAULT"
+            "the end of the one it was told of is told"
         );
         match forwarded_declare(&sink_c.frame_bytes(0)).body {
-            DeclareOwnedVariant::CodecZenohDeclQueryable(d) => {
-                assert_eq!(d.id, pushed_id, "same interned id")
+            DeclareOwnedVariant::CodecZenohUndeclQueryable(u) => {
+                assert_eq!(u.id, pushed_id, "by the id it was told by")
             }
-            other => panic!("expected a downgrade DeclareQueryable, got {other:?}"),
+            other => panic!("expected an UndeclareQueryable, got {other:?}"),
         }
-        assert!(
-            !forwarded_qabl_info(&sink_c.frame_bytes(0)).complete,
-            "F's own co-hosted qabl is EXCLUDED from the re-fold -> complete=false"
-        );
     }
 
     #[test]
@@ -27690,8 +27694,7 @@ mod tests {
     /// queryable as the face that declared it goes, by the id it was told each by, and not while
     /// another face declares the key too. The face that goes asked the same, and is told nothing.
     /// Turned red by a plane whose declarations go with the face untold
-    /// (`OnTables::withdraw_held` without its `untell`), or by a face whose own interests are
-    /// purged after them.
+    /// (`OnTables::withdraw_held` without its `untell`).
     #[test]
     fn a_face_that_goes_ends_what_those_who_asked_were_told_of_it() {
         for queryables in [false, true] {
@@ -27737,6 +27740,147 @@ mod tests {
             fwd.deregister(FaceId(2));
             assert_eq!(sent(), [(false, shared)], "queryables {queryables}");
         }
+    }
+
+    /// A key that a client was told of, and that nobody but the client itself declares any more, is
+    /// taken back from it, as upstream tells it
+    /// (`zenoh/src/net/routing/hat/broker/pubsub.rs` @ `fn unpropagate_last_non_owned_subscriber(`):
+    /// whether the other one undeclared it or left, and whether the client asked for the key itself
+    /// or for one reply of all that meets its own. A client is told of nothing it declares, so what
+    /// it declares keeps nothing it was told. Turned red by a fold that counts the asking face's own
+    /// (`ToldTo::face` naming no face).
+    #[test]
+    fn a_key_that_the_asking_face_alone_declares_is_taken_back_from_it() {
+        use wz_session_core::lent_control::LentDeclaration;
+        let every = |bit: u8| (0..8).map(move |case| (case >> bit) & 1 == 1);
+        for ((queryables, aggregate), leaves) in every(0).zip(every(1)).zip(every(2)) {
+            let case = (queryables, aggregate, leaves);
+            let fwd = RouterForwarder::new(zid(0x01));
+            let (other, _other) = face(zid(0xAA), WIRE_CLIENT);
+            let (asks, sink) = face(zid(0xBB), WIRE_CLIENT);
+            fwd.register(FaceId(0), &other);
+            fwd.register(FaceId(1), &asks);
+            let declares = |face, id| {
+                let declare = match queryables {
+                    false => declare_sub_id(id, "demo/shared"),
+                    true => declare_qabl_id(id, "demo/shared", true),
+                };
+                forward_one(&fwd, FaceId(face), declare);
+            };
+            declares(1, 3);
+            let ask =
+                interest_with_mode(7, "demo/**", true, true, !queryables, queryables, aggregate);
+            forward_one(&fwd, FaceId(1), ask);
+            sink.reset();
+            declares(0, 4);
+            assert_eq!(sink.frame_count(), 1, "{case:?}: the other's is told");
+            let (true, told) = declared_or_gone(&sink.frame_bytes(0)) else {
+                panic!("{case:?}: a declaration");
+            };
+            sink.reset();
+            if leaves {
+                fwd.deregister(FaceId(0));
+            } else {
+                let undeclared = match queryables {
+                    false => LentDeclaration::UndeclareSubscriber { id: 4, key: None },
+                    true => LentDeclaration::UndeclareQueryable { id: 4, key: None },
+                };
+                let undeclared = undeclared
+                    .written_as(wz_session_core::policy::DeclareQosExt::Stamped)
+                    .read_back()
+                    .expect("a retraction");
+                forward_one(
+                    &fwd,
+                    FaceId(0),
+                    NetworkMessage::Declare(Box::new(undeclared)),
+                );
+            }
+            assert_eq!(sink.frame_count(), 1, "{case:?}: its end is told");
+            assert_eq!(
+                declared_or_gone(&sink.frame_bytes(0)),
+                (false, told),
+                "{case:?}"
+            );
+        }
+    }
+
+    /// A client's own token keeps a key it was told of another's token on: upstream tells a face of
+    /// its own tokens too (`zenoh/src/net/routing/hat/broker/token.rs` @
+    /// `session-local tokens in liveliness queries/subscribers.`), so the key is alive to it still.
+    /// Turned red by a token's fold that leaves out the asking face's own, as a subscriber's does.
+    #[cfg(feature = "routing-token-tables")]
+    #[test]
+    fn a_token_key_the_asking_face_holds_too_stays_alive_to_it() {
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (other, _other) = face(zid(0xAA), WIRE_CLIENT);
+        let (asks, sink) = face(zid(0xBB), WIRE_CLIENT);
+        fwd.register(FaceId(0), &other);
+        fwd.register(FaceId(1), &asks);
+        let ask = token_interest_msg(7, "live/**", true, true, false);
+        forward_one(&fwd, FaceId(1), ask);
+        sink.reset();
+        forward_one(&fwd, FaceId(0), declare_client_token_msg(9, "live/shared"));
+        assert_eq!(sink.frame_count(), 1, "CONTROL: the other's token is told");
+        forward_one(&fwd, FaceId(1), declare_client_token_msg(3, "live/shared"));
+        sink.reset();
+        fwd.deregister(FaceId(0));
+        assert_eq!(sink.frame_count(), 0);
+    }
+
+    /// A face that asked for tokens is not told the end of its own as it goes: what it asked for
+    /// goes first. Tokens alone show the order, since the end of one is told to each face that
+    /// asked, told of the token before or not. Turned red by a `OnTables::deregister` that purges
+    /// the face's interests after its declarations.
+    #[cfg(feature = "routing-token-tables")]
+    #[test]
+    fn a_face_that_goes_hears_nothing_of_its_own_tokens() {
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (goes, sink_goes) = face(zid(0xAA), WIRE_CLIENT);
+        let (stays, sink_stays) = face(zid(0xBB), WIRE_CLIENT);
+        fwd.register(FaceId(0), &goes);
+        fwd.register(FaceId(1), &stays);
+        for id in [0, 1] {
+            let ask = token_interest_msg(7, "live/**", false, true, false);
+            forward_one(&fwd, FaceId(id), ask);
+        }
+        forward_one(&fwd, FaceId(0), declare_client_token_msg(9, "live/own"));
+        sink_goes.reset();
+        sink_stays.reset();
+        fwd.deregister(FaceId(0));
+        assert_eq!(sink_stays.frame_count(), 1, "CONTROL: the other is told");
+        assert_eq!(sink_goes.frame_count(), 0);
+    }
+
+    /// A peer south of a router is told a queryable of another region as that region holds it, not
+    /// made complete by one of its own region, which it has of the peer that declared it (the pin's
+    /// peer hat is given what the other hats hold alone:
+    /// `zenoh/src/net/routing/hat/peer/queries.rs` @ `other_info: Option<QueryableInfoType>`).
+    /// Turned red by a value folded over the region of the asking peer too (`ToldTo::face` naming
+    /// no region).
+    #[test]
+    fn a_peer_is_told_another_regions_queryable_for_what_that_region_holds() {
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (asks, sink) = face(zid(0xAA), WIRE_PEER);
+        let (beside, _beside) = face(zid(0xBB), WIRE_PEER);
+        let (client, _client) = face(zid(0xCC), WIRE_CLIENT);
+        for (id, face) in [(0, &asks), (1, &beside), (2, &client)] {
+            fwd.register(FaceId(id), face);
+        }
+        let ask = interest_with_mode(7, "demo/**", true, true, false, true, false);
+        forward_one(&fwd, FaceId(0), ask);
+        forward_one(&fwd, FaceId(1), declare_qabl_id(3, "demo/q", true));
+        sink.reset();
+        forward_one(&fwd, FaceId(2), declare_qabl_id(4, "demo/q", false));
+        let told: Vec<_> = (0..sink.frame_count())
+            .map(|at| match forwarded_declare(&sink.frame_bytes(at)).body {
+                DeclareOwnedVariant::CodecZenohDeclQueryable(d) => {
+                    let extensions = wz_session_core::held_list::HeldList::entries(&d.extensions);
+                    read_queryable_info(extensions).complete
+                }
+                _ => panic!("expected a DeclareQueryable"),
+            })
+            .collect();
+        assert_eq!(told, [false]);
     }
 
     /// A queryable that goes with its face while another face's stands on the key is told again as

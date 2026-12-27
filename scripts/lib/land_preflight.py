@@ -144,7 +144,8 @@ judges the same before it submits.
       binary neither this machine nor the site keeps and passes it over. It writes a
       temporary directory, gone at its end, and the machine's caches; no ref, index or file of the caller's
       checkout. 0 says no gate refuses the commit, and not that the queue would take it
-      Both say last which forms main itself is known not to compile in (`main_red`), and refuse no item for it
+      Both say last which forms main itself is known not to compile in, and apart from them those whose files moved since
+      they were red (`main_red`), and refuse no item for either
   python3 scripts/lib/land_preflight.py --ahead [--bx <path>] [--commit <sha>] [--base <rev>]
       `item <sha>` for each open item of the queue, in its order: what lands before an item submitted
       now; and `round <path>` for each round descriptor of the commit a landing with a round of its
@@ -192,6 +193,7 @@ from git_tree import (  # noqa: E402
     clean_env,
     common_dir_of,
     git,
+    glob_regex,
     held_submodules,
     in_scratch,
     link_submodules,
@@ -249,7 +251,8 @@ PART_SHOWN_SECS = 1.0
 #: them where the machine is not stuck. What is given up is not judged, and nothing is submitted.
 ENDS_SECS = 600.0
 #: Where the forms main does not compile in are said, below the clone's common git directory (`queue_forms.py`).
-MAIN_RED = ("wz-queue-forms", "main-red")
+#: Under another name than the text this file once was, which a tree of before says as it stands.
+MAIN_RED = ("wz-queue-forms", "main-red.json")
 #: What runs a gate of tools/wz-verify, and the variable that names it the checkout bx is asked from: bx reads
 #: the clone, which holds no commit of `candidate`'s.
 WZ_VERIFY = "scripts/wz-verify.sh"
@@ -327,6 +330,9 @@ class TipGate(NamedTuple):
 #: the two files it holds to each other.
 LANES_READS = (":(glob)**/Cargo.toml", ":(glob)**/Cargo.lock", "scripts/lib/lanes.toml", "scripts/run-ci.sh")
 
+#: What names the descriptor `--check` says to what refuses the item (`Report.refusers`), for the record land.sh keeps.
+REFUSED_FD = "WZ_LAND_REFUSED_FD"
+
 #: The gates the hook does not run. Nothing asks them again before the landing: the lanes do after it, or none.
 TIP_GATES = (
     # a test the item adds behind a feature no leg builds, and a leg of its own that
@@ -397,7 +403,7 @@ TIP_GATES = (
     # either, and an item that moves neither table nor a crate can add none.
     TipGate("pico-diff", "scripts/lib/capi_pico_differential.py",
             ("python3", "-I", "-B", "scripts/lib/capi_pico_differential.py", "--added", "{base}..{head}"),
-            reads=("deploy/capi-pico-differential/not-compared.toml", "deploy/capi-pico-differential/cells.toml",
+            reads=("deploy/capi-pico-differential/not-compared", "deploy/capi-pico-differential/cells.toml",
                    "crates")),
     # a size step whose change the item carries and no record of it files
     # (size_register_gate.py, "Landing"). Landed so, the register says of a body main holds that it
@@ -582,6 +588,12 @@ class Report:
     def refused(self) -> bool:
         return bool(self.main or self.queue or self.rounds or self.bare() or self.beside or self.gates
                     or self.unread or self.sized)
+
+    def refusers(self) -> list[str]:
+        """What keeps the item from being submitted, each by a name of one word: a gate's, or the judgment's own."""
+        own = {"main": self.main, "queue": self.queue, "round": self.rounds, "nothing-of-its-own": self.bare(), "ledger-only": self.beside,
+               "declaration": self.unread, "size-register": self.sized, "not-judged": self.unknown}
+        return [f"gate:{gate.name}" for gate, _ in self.gates] + [name for name, held in own.items() if held]
 
     def lines(self) -> list[str]:
         out = [f"land preflight: {self.head[:12]} onto {self.name} {self.base[:12]}"]
@@ -1636,25 +1648,62 @@ def _ahead_of(root: Path, bx: str, stages: Stages) -> tuple[list[Queued] | None,
     return queue, why
 
 
-def main_red(root: Path) -> list[str]:
-    """What the judge of the queue's forms last said of main, nothing where it said nothing."""
+class KnownRed(NamedTuple):
+    """A form main is known not to compile in, as the judge of the queue's forms keeps it for who reads it."""
+    unit: str
+    #: what is said of it
+    said: list[str]
+    #: the commit it was last seen red at, "" where none is known
+    at: str
+    #: what its compile reads there (`git_tree.glob_regex`), None where that is not known
+    reads: list[str] | None
+
+
+def reads_moved(root: Path, red: KnownRed, main: str) -> bool:
+    """Whether a file the form reads differs between where it was red and `main`: that red says nothing of `main` then. False
+    where it cannot be told, so a red stands until an answer or a change of what it reads takes it away."""
+    if not red.at or red.reads is None or red.at == main:
+        return False
     try:
-        common = common_dir_of(root)
-        return Path(common, *MAIN_RED).read_text(encoding="utf-8").splitlines()
-    except (GitError, OSError):
-        return []
+        changed = _text(root, "diff", "--name-only", "--no-renames", "-z", red.at, main).split("\0")
+        asked = [glob_regex(pattern) for read in red.reads for pattern in {read, read.removesuffix("/**")}]
+    except (GitError, ValueError):
+        return False
+    return any(pattern.fullmatch(path) for path in changed if path for pattern in asked)
+
+
+def main_red(root: Path, main: str) -> tuple[list[str], list[str]]:
+    """What the judge of the queue's forms last said of main: (the lines of the forms red at `main` as far as is known, a line
+    for each whose files moved since it was red). Nothing where it said nothing."""
+    try:
+        kept = json.loads(Path(common_dir_of(root), *MAIN_RED).read_text(encoding="utf-8"))
+        known = [KnownRed(**{name: row[name] for name in KnownRed._fields}) for row in kept]
+    except (GitError, OSError, ValueError, KeyError, TypeError):
+        return [], []
+    red: list[str] = []
+    moved: list[str] = []
+    for one in known:
+        if reads_moved(root, one, main):
+            moved.append(moved_line(one))
+        else:
+            red += one.said
+    return red, moved
+
+
+def moved_line(red: KnownRed) -> str:
+    return f"{red.unit}: red at {red.at[:12]}; what it reads moved since, and it was not asked again"
 
 
 def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: bool = False,
               head: str = "HEAD", base: str = BASE, gates: tuple[TipGate, ...] | None = None,
               reader: str | None = None, clock: Callable[[], float] = still, left: tuple[str, ...] = (),
-              within: float = ENDS_SECS, alone: bool = False) -> int:
+              within: float = ENDS_SECS, alone: bool = False, tells: Callable[[list[str]], None] = lambda names: None) -> int:
     """`--check`, or, `alone`, `--tip`: the same judgment of the item and main as the clone holds it, by the same
     gates, with nothing asked of the queue or the remote. Neither has anything made: a gate without its binary is said to
     be left to the item's turn, and so is what a generator of the landing writes of the item.
 
     `gates` are `TIP_GATES` where none are given: named here and by no default, which whoever imports this module
-    reads, and with it each path a gate judges by (lane_digest.py)."""
+    reads, and with it each path a gate judges by (lane_digest.py). `tells` is given `Report.refusers`."""
     gates = TIP_GATES if gates is None else gates
     stages = Stages(clock)
     notes: list[str] = []
@@ -1714,14 +1763,20 @@ def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: 
             if started is not None:
                 started.end()
     report.notes += notes
+    tells(report.refusers())
     print(stages.line())
     stream = sys.stderr if report.refused() or report.unknown else sys.stdout
     for line in report.lines():
         print(line, file=stream)
-    if known := main_red(root):
+    known, moved = main_red(root, tip)
+    if known:
         print("land preflight: main is red, which this item is not refused for; a red of these forms on the item is main's "
               "where the error is the same")
         print("\n".join(f"  {line}" for line in known))
+    if moved:
+        print(f"land preflight: {len(moved)} form(s) were red at a commit before this main, which says nothing of it: "
+              "the next judgment asks them first")
+        print("\n".join(f"  {line}" for line in moved))
     if report.refused():
         return EXIT_FAIL
     if queue is None and not (report.nothing or alone):
@@ -1745,7 +1800,7 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         # Of the modules it holds what land.sh runs and that imports: all of them, with the doors, are more than a passing
         # directory is given.
         runs = re.findall(r"scripts/lib/(\w+)\.py", (REPO_ROOT / "scripts/land.sh").read_text(encoding="utf-8"))
-        needed = import_closure(REPO_ROOT, sorted({*runs, "changed_gate_selftests", "tool_memory"}))[0]
+        needed = import_closure(REPO_ROOT, sorted({*runs, "changed_gate_selftests", "tool_memory", "validate_once"}))[0]
         shutil.copytree(REPO_ROOT / "scripts", root / "scripts", ignore=lambda at, names: [
             name for name in names if name == "__pycache__"
             or (Path(at).name == "lib" and name.endswith(".py") and name[:-3] not in needed)])
@@ -1984,13 +2039,23 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         rc, said, took, _ = land(red_arms, "--commit", red_arms, *told)
         expect("land.sh: an item that breaks an arm is refused beside a round", rc == 1 and took == []
                and "GATE arms" in said, (rc, said))
+
+        def step_kept() -> dict:
+            """The preflight of the call before, as land.sh keeps it."""
+            lines = (root / ".git/wz-land-steps.jsonl").read_text(encoding="utf-8").splitlines()
+            return next(row for row in map(json.loads, reversed(lines)) if row["step"] == "preflight")
+
+        # Red when the record of a refused item says that it was, and not by what.
+        row = step_kept()
+        expect("land.sh: what refused an item is kept by its name, with the machine's load",
+               row["by"] == ["gate:arms"] and row["rc"] == 1 and isinstance(row.get("load"), float) is Path("/proc/loadavg").exists(), row)
         git(root, "reset", "-q", "--hard", with_arms)
         blind_arms = fx.commit({"b.txt": "blind\n"})
         rc, said, took, after = land(blind_arms, "--commit", blind_arms, *told)
         # Red when an item whose arms did not answer is submitted with a line that says so.
         expect("land.sh: an item a gate could not judge is not submitted, and the gate is named",
-               rc == 1 and took == [] and after == blind_arms and "NOT JUDGED: gate arms could not judge it (rc 2)" in said,
-               (rc, said))
+               rc == 1 and took == [] and after == blind_arms and "NOT JUDGED: gate arms could not judge it (rc 2)" in said
+               and step_kept()["by"] == ["not-judged"], (rc, said, step_kept()))
         git(root, "branch", "-f", TARGET, start)
         git(root, "reset", "-q", "--hard", own)
         arms.write_text(real, encoding="utf-8")
@@ -2097,6 +2162,44 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         expect("land.sh: a folder moved while the queue is read submits nothing",
                rc == 1 and took == [] and "moved to" in said, (rc, said))
         (tools / "aside").unlink()
+        # A folder on no branch, which two callers share: each names its commit, and the call moves the folder to it.
+        git(root, "checkout", "-q", "--detach")
+        second = tools / "second"
+        (tools / "aside").write_text(f'cd "{root}"\nbash scripts/land.sh --commit {queued} >"{second}" 2>&1\necho "ended $?" >>"{second}"\n',
+                                     encoding="utf-8")
+        rc, said, took, after = land(start, "--commit", own)
+        (tools / "aside").unlink()
+        # Red when the second call moves the folder from under the first, which then judges the other's files for its own.
+        expect("land.sh: a folder on no branch is moved to the commit named, and a second call is refused while the first has it",
+               rc == 0 and took == [own] and after == own and "ended 1" in second.read_text(encoding="utf-8")
+               and f"is held by the submission of {own[:12]} (process " in second.read_text(encoding="utf-8"),
+               (rc, said, second.read_text(encoding="utf-8")))
+        holder = root / ".git" / "wz-land-folder"
+        # A process of this number that is not the one that took it. Red when a call that was killed leaves the folder held.
+        holder.write_text(f"{os.getpid()} 1 the submission of an earlier process\n", encoding="utf-8")
+        rc, said, took, _ = land(own, "--commit", own)
+        expect("land.sh: a folder whose holder is gone is free", rc == 0 and took == [own], (rc, said))
+        git(root, "reset", "-q", "--hard", start)
+        (root / "a.txt").write_text("not committed\n", encoding="utf-8")
+        done = subprocess.run(["bash", "scripts/land.sh", "--commit", own], cwd=root, env=env, capture_output=True, text=True, check=False)
+        expect("land.sh: nor is a folder moved with a change no commit holds", done.returncode == 2
+               and _text(root, "rev-parse", "HEAD").strip() == start and (root / "a.txt").read_text(encoding="utf-8") == "not committed\n",
+               done.stderr)
+        git(root, "reset", "-q", "--hard", start)
+        git(root, "checkout", "-q", "-B", "work", own)
+        # The wait for an item that landed moves the folder too.
+        (tools / "ended").write_text("0", encoding="utf-8")
+        mine = subprocess.run(["cut", "-d ", "-f20"], input=Path("/proc/self/stat").read_text(encoding="utf-8").rpartition(") ")[2],
+                              capture_output=True, text=True, check=True).stdout.strip()
+        ends = {}
+        for name, held in (("held", f"{os.getpid()} {mine} the submission of another\n"), ("free", "")):
+            holder.write_text(held, encoding="utf-8")
+            kept.write_text(f"id9 9 {own}\n", encoding="utf-8")
+            rc, said, _, after = land(own, "--wait", "id9")
+            ends[name] = (rc, after, "is held by the submission of another" in said)
+        tip = _text(root, "rev-parse", TARGET).strip()
+        expect("land.sh: a wait moves the branch onto main's tip, and leaves a folder a submission has", ends == {
+            "held": (4, own, True), "free": (0, tip, False)} and tip != own, ends)
         hook = tools / "post-commit"
         hook.write_text(f"#!/bin/sh\ngit reset -q --hard {queued}\n", encoding="utf-8")
         hook.chmod(0o755)
@@ -2105,7 +2208,8 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         expect("land.sh: a folder moved by the round's commit submits nothing",
                rc == 1 and took == [] and "not on the commit named" in said, (rc, said))
         hook.unlink()
-        # The validator the hook of the round's commit runs, as .githooks/pre-commit ends in it.
+        # The validator the hook of the round's commit runs, as .githooks/pre-commit ends in it. The fixture holds no
+        # configuration whose reading is known, so it is asked of every commit.
         ran = tools / "validated"
         cli = tools / "mnemosyne-cli"
         cli.write_text(f'#!/bin/sh\nls docs/rounds/pending >>"{ran}"\necho "T1 orphan total=0"\n', encoding="utf-8")
@@ -2114,10 +2218,9 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         for program in (cli, hook):
             program.chmod(0o755)
         rc, said, took, after = land(own, "--commit", own, *told)
-        # Red when what is validated beside the preflight is not the state the commit makes.
-        expect("land.sh: the hook of the round's commit replays the pass made beside the preflight",
-               rc == 0 and took == [after] and "this state passed before" in said
-               and len(ran.read_text(encoding="utf-8").splitlines()) == 1, (rc, said))
+        # Red when the call validates what the hook of its commit is there to ask.
+        expect("land.sh: the hook of the round's commit alone asks the validator",
+               rc == 0 and took == [after] and len(ran.read_text(encoding="utf-8").splitlines()) == 1, (rc, said))
         cli.write_text(f'#!/bin/sh\necho failed >>"{ran}"\necho "a new orphan" >&2\nexit 1\n', encoding="utf-8")
         ran.unlink()
         rc, said, took, after = land(own, "--commit", own, *told)
@@ -2125,10 +2228,9 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         expect("land.sh: a commit its hook refuses leaves the folder as it was",
                after == own and not _text(root, "status", "--porcelain", "--", "docs", "deploy").strip()
                and "is taken back" in said, (_text(root, "status", "--porcelain"), said))
-        # Red when a validation that failed beside the preflight is not made again by the hook.
         expect("land.sh: a state that does not validate is refused by the hook, and not submitted",
                rc == 1 and took == [] and "a new orphan" in said
-               and len(ran.read_text(encoding="utf-8").splitlines()) == 2, (rc, said))
+               and len(ran.read_text(encoding="utf-8").splitlines()) == 1, (rc, said))
         cli.unlink()
         hook.unlink()
         git(root, "config", "core.hooksPath", "/dev/null")
@@ -3094,10 +3196,29 @@ def selftest() -> int:
         expect("and the queue is not asked", not called.exists())
         said_red = Path(root, ".git", *MAIN_RED)
         said_red.parent.mkdir()
-        said_red.write_text("main does not compile in form:x\n", encoding="utf-8")
+        before = _text(root, "rev-parse", judged).strip()
+        base = _text(root, "rev-parse", start).strip()
+        differs = [p for p in _text(root, "diff", "--name-only", "-z", before, base).split("\0") if p]
+        rows = [{"unit": "form:x", "said": ["main does not compile in form:x"], "at": base, "reads": ["**"]},
+                {"unit": "form:apart", "said": ["main does not compile in form:apart"], "at": before, "reads": ["no/such/**"]},
+                {"unit": "form:unread", "said": ["main does not compile in form:unread"], "at": before, "reads": None},
+                {"unit": "form:gone", "said": ["main does not compile in form:gone"], "at": "0" * 40, "reads": ["**"]},
+                {"unit": "form:moved", "said": ["main does not compile in form:moved"], "at": before, "reads": differs[:1]}]
+        said_red.write_text(json.dumps(rows), encoding="utf-8")
         with contextlib.redirect_stdout(io.StringIO()) as red, contextlib.redirect_stderr(io.StringIO()):
             ends = [run_check(root, None, False, False, judged, start, (gate("1x", "exit 0"),), alone=True)]
+        said_red.write_text("main does not compile in form:x\n", encoding="utf-8")
+        expect("what this reads no red in is none", main_red(root, base) == ([], []))
+        link = KnownRed("form:l", [], before, [f"{differs[0]}/**"])
+        expect("a submodule a form reads is moved by its commit", reads_moved(root, link, base) and not reads_moved(root, link, before))
         shutil.rmtree(said_red.parent)
+        # Red when a red of a commit before the files moved is said of main as it is: lanes then each look for one long mended.
+        lines = red.getvalue().splitlines()
+        expect("a red whose files moved since is said apart, and one that did not move, or cannot be told, stands",
+               differs != [] and all(f"  main does not compile in form:{name}" in lines for name in ("x", "apart", "unread", "gone"))
+               and "  main does not compile in form:moved" not in lines
+               and f"  form:moved: red at {before[:12]}; what it reads moved since, and it was not asked again" in lines
+               and any(x.startswith("land preflight: 1 form(s) were red at a commit before this main") for x in lines), lines)
         # Red when a lane that meets main's red looks for its cause, or is refused for it.
         expect("a main known red is said, and refuses nothing", ends == [EXIT_OK]
                and "  main does not compile in form:x" in red.getvalue().splitlines()
@@ -3462,6 +3583,15 @@ def selftest() -> int:
     return 1 if failures else 0
 
 
+def refused_to(fd: str) -> Callable[[list[str]], None]:
+    """What writes the names it is given to the descriptor `fd`, one line; to nothing where none is named."""
+    def tells(names: list[str]) -> None:
+        if fd:
+            with open(int(fd), "w", encoding="utf-8") as out:
+                print(*names, file=out)
+    return tells
+
+
 def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
         # Its fixtures run whole scripts, which make their own temporaries.
@@ -3494,7 +3624,7 @@ def main(argv: list[str]) -> int:
             return cmd_ahead(Path.cwd(), bx, head, base)
         if not rest:
             return run_check(Path.cwd(), bx, new_round, ledger_only, head, base, reader=find_bx("bx-fleet"),
-                             clock=time.monotonic, left=tuple(left))
+                             clock=time.monotonic, left=tuple(left), tells=refused_to(os.environ.pop(REFUSED_FD, "")))
     if argv[:1] == ["--id-of"] and len(argv) in (2, 4) and argv[2:3] in ([], ["--bx"]):
         return cmd_id_of(Path.cwd(), argv[3] if len(argv) == 4 else find_bx(), argv[1])
     if argv[:1] == ["--declaration"] and len(argv) == 2:

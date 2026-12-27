@@ -436,14 +436,23 @@ impl QueryMarshal {
     }
 
     /// [`Self::write_at`] of the marshal `query` is shown by for a callback's call, answered by
-    /// `call`.
+    /// `row` on `session`.
     ///
     /// # Safety
     /// [`Self::write_at`]'s, what `query` borrows outliving the marshal.
-    // Out of line: the query's record lies in this frame, which is given back before the program's
-    // callback is called.
+    // Out of line: the query's record and the route its replies take lie in this frame, which is
+    // given back before the program's callback is called.
     #[inline(never)]
-    unsafe fn write_for_call(at: *mut Self, query: &impl ShownQuery, call: Route) {
+    unsafe fn write_for_call(
+        at: *mut Self,
+        query: &impl ShownQuery,
+        session: &EngineHandle,
+        row: QueryRow,
+    ) {
+        let call = Route {
+            session: *session,
+            row,
+        };
         // SAFETY: the caller's.
         unsafe { Self::write_at(at, &query.shown(), Answered::Call(call)) }
     }
@@ -741,14 +750,10 @@ pub(crate) unsafe fn marshal_query(
 ) {
     // Never dropped: every part of a borrowed marshal is lent, so its drop would let go of nothing.
     let mut marshal = core::mem::MaybeUninit::<QueryMarshal>::uninit();
-    let route = Route {
-        session: *session,
-        row,
-    };
     // SAFETY: the place is this frame's and holds none; the marshal is read no later than this
     // call's end, inside the borrow of `query`.
     unsafe {
-        QueryMarshal::write_for_call(marshal.as_mut_ptr(), query, route);
+        QueryMarshal::write_for_call(marshal.as_mut_ptr(), query, session, row);
     }
     let mut cell = crate::abi::Cell::lending(marshal.as_ptr());
     // SAFETY: the caller's; the marshal outlives the call, and the borrowed query is valid only
@@ -1737,6 +1742,9 @@ unsafe fn send_reply(
 /// more of the same object, and its Final leaves when the last clone is dropped. A count at the most
 /// it holds refuses the clone with `Z_ERR_OVERFLOW`.
 ///
+/// A query is a handle and no value of its own, so a loan of none is refused with `Z_EINVAL`: zenoh-pico
+/// refuses it too, by the code of a memory it was not short of.
+///
 /// # Safety
 /// `dst` must be valid and writable; `this_` must be null or a live loaned
 /// query.
@@ -1745,12 +1753,17 @@ pub unsafe extern "C" fn z_query_clone(
     dst: *mut z_owned_query_t,
     this_: *const z_loaned_query_t,
 ) -> ZResult {
-    crate::abi::element_copy_into(
+    let code = crate::abi::element_copy_into(
         dst.cast(),
         this_.cast(),
         <z_owned_query_t>::facts(),
         <z_owned_query_t>::KEEP_COPY,
-    )
+    );
+    // SAFETY: a copy answered `Z_OK` wrote the block at `dst`.
+    if code == Z_OK && !unsafe { z_internal_query_check(dst) } {
+        return Z_EINVAL;
+    }
+    code
 }
 
 #[cfg(test)]

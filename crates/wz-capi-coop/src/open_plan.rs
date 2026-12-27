@@ -354,7 +354,7 @@ impl PlannedOpen {
         }
         #[cfg(feature = "router")]
         let (node, node_at_south) = {
-            let is_node = plan.node_role(plan.role).is_some();
+            let is_node = plan.node_role(plan.role).is_some() || opens_as_node(&plan);
             if let Some(ask) = is_node.then(|| uncarried_on_node(&plan)).flatten() {
                 return Err(PlanNotOpened::NotOnNode(ask));
             }
@@ -617,24 +617,46 @@ fn uncarried_on_node(plan: &OpenPlan) -> Option<&'static str> {
 }
 
 /// Whether the session `plan` opens as no node becomes one with its first link to a remote south of
-/// it (`CoopConfig::node_at_south`): a peer's, which upstream routes for its clients by its role
-/// alone. Not one whose links do what a node's leave to its router (its namespace,
-/// `CoopConfig::link_namespace`; its traffic policy, `CoopConfig::link_traffic_policy`), as
-/// those links stand by then, nor one that joins a group, whose members were told by then what the
-/// session declared, nor one of a policy whose value the router does not do
+/// it (`CoopConfig::node_at_south`): a peer's that can route for its clients
+/// ([`routes_for_clients`]). Not one whose links do a node's part ([`links_do_a_nodes_part`]), as
+/// those links stand by then: one that listens is a node from its open ([`opens_as_node`]), and no
+/// client comes to one that does not.
+#[cfg(feature = "router")]
+fn becomes_node(plan: &OpenPlan) -> bool {
+    routes_for_clients(plan) && !links_do_a_nodes_part(plan)
+}
+
+/// Whether the session `plan` opens is a node from its open though it keeps no south apart: a
+/// peer's that listens, so that a client may come to it, and whose links would do a node's part
+/// until one did ([`links_do_a_nodes_part`]), which its router does from the open instead.
+#[cfg(feature = "router")]
+fn opens_as_node(plan: &OpenPlan) -> bool {
+    routes_for_clients(plan) && !plan.listen.is_empty() && links_do_a_nodes_part(plan)
+}
+
+/// Whether `plan` opens a peer that can route for its clients, as upstream's does by its role
+/// alone. Not one that joins a group, whose members were told by the first client what the session
+/// declared, nor one of a policy whose value the router does not do
 /// (`SessionPolicy::kept_from_node`): one that answers no peer's Interest, say, which the router
 /// would answer.
 #[cfg(feature = "router")]
-fn becomes_node(plan: &OpenPlan) -> bool {
-    #[cfg(feature = "interceptors")]
-    if !plan.policy.interceptor_config().is_inert() {
-        return false;
-    }
+fn routes_for_clients(plan: &OpenPlan) -> bool {
     plan.role == WhatAmI::Peer
         && plan.carries.router_node
         && plan.groups.is_empty()
-        && plan.namespace.is_none()
         && plan.session_policy.kept_from_node().is_none()
+}
+
+/// Whether the links of a session `plan` opens as no node do what a node's leave to its router:
+/// the keys of its namespace (`CoopConfig::link_namespace`) or the rules of its traffic policy
+/// (`CoopConfig::link_traffic_policy`).
+#[cfg(feature = "router")]
+fn links_do_a_nodes_part(plan: &OpenPlan) -> bool {
+    #[cfg(feature = "interceptors")]
+    if !plan.policy.interceptor_config().is_inert() {
+        return true;
+    }
+    plan.namespace.is_some()
 }
 
 /// The traffic policy `policy` states of the kinds this build runs, `None` for none; refused as
@@ -1157,6 +1179,35 @@ mod tests {
             becomes("peer", r#"namespace: "apart""#),
             (false, None)
         ));
+    }
+
+    /// A peer that listens opens as a node where its document gives its links a node's part, a
+    /// namespace to key what they carry or rules to judge it by, for a client may come to it and
+    /// those links hand neither to a router made later; the same peer listening on nothing opens as
+    /// none, and one that states neither becomes one later (the CONTROLs). Turned red by a factory
+    /// that leaves such a peer to become a node (`opens_as_node`), which it never would.
+    #[cfg(all(
+        feature = "router",
+        feature = "interest-answer",
+        feature = "interceptors",
+        feature = "routing-namespace"
+    ))]
+    #[test]
+    fn a_listening_peer_whose_links_do_a_nodes_part_opens_as_one() {
+        let opens = |listens: &str, extra: &str| {
+            let document = alone("peer", extra).replacen("[]", listens, 1);
+            let config = opened(&document, Some("peer"), &[]).config;
+            (config.node.is_some(), config.node_at_south.is_some())
+        };
+        const PORT: &str = r#"["tcp/127.0.0.1:0"]"#;
+        assert_eq!(opens(PORT, ""), (false, true), "CONTROL: neither stated");
+        for stated in [
+            r#"access_control: { enabled: true, default_permission: "deny" }"#,
+            r#"namespace: "apart""#,
+        ] {
+            assert_eq!(opens(PORT, stated), (true, false), "{stated}");
+            assert_eq!(opens("[]", stated), (false, false), "CONTROL: {stated}");
+        }
     }
 
     /// `body`, the rows of `routing/router/linkstate/transport_weights`, as a document's member.
