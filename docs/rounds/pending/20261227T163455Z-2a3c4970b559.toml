@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A member of a group ignores a Join whose version, resolutions or batch size differ from its own, and only the batch size was asked. Three cases ask the rest: the version, the frame sequence number resolution and the request id resolution.
+Each case has one Join refused. zenoh-pico leaves its group at a Join whose resolutions it refuses and joins it anew, so a second one to be refused in the same case would go unheard and pass for nothing.
+'''
+changes = '''
+- Added: TP-JOIN-4, TP-JOIN-5 and TP-JOIN-6, a kept run of each above zenoh-pico and wz-zenoh-c, and three made faults: a member that takes any version, any frame sequence number resolution or any request id resolution.
+- Changed: the template of a Join takes the version from its case.
+- Deleted: the row of what of B-JOIN-5 no case asks.
+'''
+verification = '''
+- The live run of every case above the six upper testers, 2 tests passed, 779 records: the three cases pass above all six. It was made before main was merged.
+- After the merge: wz-conformance-run's tests, 86 of its library and 8 that replay the kept runs, and wz-conformance-suite's, 168. All passed. Clippy of the two crates found nothing before the merge.
+- The eighteen static gates and the preflight of the tip: no finding.
+'''
+carry = '''
+- A group may lose a datagram, and a case cannot tell a refused Join that was heard from one that was lost: it passes on both. TP-JOIN-2 has the same limit.
+'''
