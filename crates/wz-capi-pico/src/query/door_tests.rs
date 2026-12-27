@@ -720,6 +720,112 @@ fn a_puts_attachment_and_a_dels_each_ride_their_reply() {
     );
 }
 
+/// A reply its link has no room for goes to nobody, and each of the three reply doors answers it as
+/// zenoh-pico answers the send that failed (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `if (_z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`),
+/// having consumed every value moved into it as one that went does: the payload, the attachment
+/// and the encoding. The replies are made to a kept query outside its callback, on the link of a
+/// program that takes nothing. The CONTROL is each reply before the first refused, answered `Z_OK`
+/// and heard by the get once the program takes bytes again, no refused one among them. Turned red
+/// by a reply that went to nobody answered `Z_OK` (`reply_code`, or an engine that tells it of
+/// none), or by a refused door that leaves the caller holding what it moved.
+#[test]
+fn a_reply_its_link_has_no_room_for_answers_the_failed_send_at_every_door() {
+    /// More bytes of replies than a link of the build holds unsent.
+    const REPLIES_AT_MOST: usize = 4_096;
+    static LARGE: [u8; 4_000] = [0x5a; 4_000];
+    let answering = Answering::open(c"demo/full");
+    // SAFETY: an owned element's null value is all zero bits.
+    let mut kept: z_owned_query_t = unsafe { core::mem::zeroed() };
+    let mut code = crate::result::Z_ERR_GENERIC;
+    // SAFETY: the query the callback was handed, and a null owned query of this frame.
+    answering.ask_open(c"", &mut |query| code = unsafe { keep(query, &mut kept) });
+    assert_eq!(code, Z_OK, "CONTROL: the query is kept");
+    answering.world.turns_to_rest();
+    answering.world.cap_sends(0);
+    // SAFETY: the kept query, live until it is dropped below, and values of this frame.
+    unsafe {
+        let query = z_query_loan(&kept);
+        let own = z_query_keyexpr(query);
+        let large = || {
+            let mut value = crate::abi::z_owned_bytes_t::null_value();
+            assert_eq!(
+                crate::platform::z_bytes_from_static_buf(&mut value, LARGE.as_ptr(), LARGE.len()),
+                Z_OK
+            );
+            value
+        };
+        let holds =
+            |bytes: &crate::abi::z_owned_bytes_t| crate::bytes::z_internal_bytes_check(bytes);
+        let mut put = || {
+            let (mut value, mut attachment) = (large(), payload(c"att"));
+            let mut options: z_query_reply_options_t = core::mem::zeroed();
+            z_query_reply_options_default(&mut options);
+            options.attachment = crate::bytes::z_bytes_move(&mut attachment);
+            let moved = crate::bytes::z_bytes_move(&mut value);
+            let code = z_query_reply(query, own, moved, &options);
+            (code, holds(&value) || holds(&attachment))
+        };
+        let mut taken = 0;
+        let refused = loop {
+            let (code, still) = put();
+            assert!(
+                !still,
+                "reply {taken} answered {code} consumed what it was moved"
+            );
+            if code != Z_OK || taken == REPLIES_AT_MOST {
+                break code;
+            }
+            taken += 1;
+        };
+        assert!(taken > 0, "CONTROL: the link holds a reply");
+        assert_eq!(refused, Z_ERR_TRANSPORT_TX_FAILED, "after {taken} replies");
+
+        // A del's frame is small enough to lie in what room the replies left, so it is told by one
+        // whose attachment is as long as they are.
+        let mut attachment = large();
+        let mut options: z_query_reply_del_options_t = core::mem::zeroed();
+        z_query_reply_del_options_default(&mut options);
+        options.attachment = crate::bytes::z_bytes_move(&mut attachment);
+        assert_eq!(
+            (z_query_reply_del(query, own, &options), holds(&attachment)),
+            (Z_ERR_TRANSPORT_TX_FAILED, false),
+            "a del"
+        );
+
+        let mut value = large();
+        let mut coding = crate::encoding::z_owned_encoding_t::null_value();
+        assert_eq!(
+            crate::encoding::z_encoding_from_str(&mut coding, c"text/plain;s".as_ptr()),
+            Z_OK
+        );
+        let mut options: z_query_reply_err_options_t = core::mem::zeroed();
+        z_query_reply_err_options_default(&mut options);
+        options.encoding = crate::encoding::z_encoding_move(&mut coding).cast();
+        let moved = crate::bytes::z_bytes_move(&mut value);
+        assert_eq!(
+            (
+                z_query_reply_err(query, moved, &options),
+                holds(&value),
+                crate::encoding::spent(&coding)
+            ),
+            (Z_ERR_TRANSPORT_TX_FAILED, false, true),
+            "an err"
+        );
+
+        answering.world.cap_sends(usize::MAX);
+        answering.world.turns_to_rest();
+        z_query_drop(z_query_move(&mut kept));
+        answering
+            .world
+            .turns_until("the get to end", || answering.state.ended.get());
+        let heard = answering.state.heard.take();
+        assert_eq!(heard.len(), taken, "CONTROL: the replies answered sent");
+        assert!(heard.iter().all(|heard| heard.form == "put"));
+    }
+    answering.end();
+}
+
 /// Clone the query a callback is handed into `kept`: what `z_query_clone` answered.
 ///
 /// # Safety

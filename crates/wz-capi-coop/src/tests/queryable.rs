@@ -3274,6 +3274,186 @@ fn a_reply_made_outside_the_read_waits_for_its_links_room_with_nothing_held() {
     });
 }
 
+/// The three answers a queryable makes to its query.
+#[cfg(all(feature = "std", feature = "push", wz_plans, wz_owes_answers))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AnswerKind {
+    Put,
+    Del,
+    Err,
+}
+
+/// Every answer a queryable makes.
+#[cfg(all(feature = "std", feature = "push", wz_plans, wz_owes_answers))]
+const ANSWER_KINDS: [AnswerKind; 3] = [AnswerKind::Put, AnswerKind::Del, AnswerKind::Err];
+
+/// Answer the kept query `row` names, whose key is `key`, with a `kind` that carries `bytes`.
+#[cfg(all(feature = "std", feature = "push", wz_plans, wz_owes_answers))]
+fn answer_kept(
+    engine: &super::sim::IpEngine,
+    row: QueryRow,
+    key: &str,
+    kind: AnswerKind,
+    bytes: &[u8],
+) -> Result<(), ReplyError> {
+    use wz_session_core::query_sink::{ErrParts, ReplyFrom, ReplyMeta};
+    let from = ReplyFrom::default();
+    match kind {
+        AnswerKind::Put => {
+            let put = AnswerParts::keyed(key, bytes);
+            engine.reply_query(row, key, &(&put).into(), from)
+        }
+        AnswerKind::Del => {
+            let meta = ReplyMeta::new().with_attachment(Some(bytes));
+            let del = AnswerParts::keyed_del_meta(key, meta);
+            engine.reply_query(row, key, &(&del).into(), from)
+        }
+        AnswerKind::Err => {
+            let err = ErrParts::new(None, None, bytes);
+            engine.reply_query(row, key, &(&err).into(), from)
+        }
+    }
+}
+
+/// A session of `sim` whose link to its router waits for room 50 ms, which answers a write its
+/// link lost as `unsent` says, and the query its queryable keeps, `demo/spent/a`.
+#[cfg(all(feature = "std", feature = "push", wz_plans, wz_owes_answers))]
+fn keeping_a_query(
+    sim: &Sim,
+    unsent: wz_session_core::policy::SendWithoutLink,
+) -> (
+    super::sim::StandIn,
+    EngineHold<super::sim::IpEngine>,
+    QueryRow,
+) {
+    use wz_session_core::session_init_params::TxQueueConf;
+    let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+    let config = sim
+        .config()
+        .with(|config| CoopConfig {
+            zid: config_zid(0xfb),
+            tx_queue: TxQueueConf {
+                wait_before_close_us: 50_000,
+                expiry_keeps_session: true,
+                ..config.tx_queue
+            },
+            ..config
+        })
+        .dial(vec![format!("tcp/{STAND_IN_AT}")]);
+    let mut policy = crate::engine::resolve_policy(&config);
+    policy
+        .select_send_without_link(unsent)
+        .expect("the test build's domain holds every value");
+    let engine = sim.open_ip_under(config, policy);
+    let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+    let slot = kept.clone();
+    declare(&engine, "demo/spent/**", move |engine, _query, row| {
+        *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+    });
+    sim.steps_until(&engine, 0, "the router to see the queryable", || {
+        router.seen(|s| s.declares) >= 1
+    });
+    sim.rest(&engine);
+    router.send(Command::Query(15, "demo/spent/a"));
+    sim.steps_until(&engine, 0, "the callback to keep the query", || {
+        kept.lock().unwrap().is_some()
+    });
+    sim.rest(&engine);
+    let row = kept.lock().unwrap().take().expect("the kept query");
+    (router, engine, row)
+}
+
+/// A Put, a Del and an Err made outside the read on a link that takes no byte for the whole of its
+/// wait for room is each refused to the queryable that made it, as the put whose wait is spent is:
+/// it is on no wire and no one keeps it. The session stands, each reply answered `Ok` before the
+/// first refused is heard once the link takes bytes again, no refused one among them, and the
+/// Final after them. CONTROL: the link held a reply before it was full. Turned red by a reply whose
+/// wait was spent answered `Ok` (`SessionLinkActions::reply_went`), or by one that found the
+/// link's room behind a reply its query waits for and was written by no pass
+/// (`AnswerReply::told`).
+#[cfg(all(feature = "std", feature = "push", wz_plans, wz_owes_answers))]
+#[test]
+fn a_reply_whose_wait_for_room_is_spent_is_refused_whatever_its_kind() {
+    use wz_session_core::policy::SendWithoutLink;
+    /// More replies than a link's batch and the replies held take together.
+    const REPLIES_AT_MOST: usize = 1000;
+    for kind in ANSWER_KINDS {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (router, engine, row) = keeping_a_query(&sim, SendWithoutLink::Accept);
+            sim.withhold_room(STAND_IN_AT);
+            let answer = |kind| answer_kept(&engine, row, "demo/spent/a", kind, &[0x5a; 512]);
+            let taken = (0..REPLIES_AT_MOST)
+                .take_while(|_| answer(kind).is_ok())
+                .count();
+            assert!(taken > 0, "CONTROL: the link holds a {kind:?}");
+            for next in ANSWER_KINDS {
+                assert_eq!(
+                    answer(next),
+                    Err(ReplyError::NoRoom),
+                    "a {next:?} after {taken} of {kind:?} (seed {seed:#x})"
+                );
+            }
+            assert!(!SessionDrive::is_closed(&*engine), "the session is kept");
+            sim.give_room(STAND_IN_AT);
+            engine.release_query(row);
+            sim.rest(&engine);
+            let mut heard = vec!["reply"; taken];
+            heard.push("final");
+            assert_eq!(
+                router.seen(|s| s.answers.clone()),
+                heard,
+                "the {kind:?} answered as sent, the Final after them (seed {seed:#x})"
+            );
+        });
+    }
+}
+
+/// A reply whose link is lost while it waits for its room is on no wire, and is refused to the
+/// queryable that made it, as zenoh-pico's is (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `ret = _Z_ERR_TRANSPORT_TX_FAILED;`), whatever `send-without-link` has its session answer of
+/// a put: an ABI whose reply tells its program nothing of its send drops the refusal itself.
+/// CONTROL: the reply waited for room, and the link was lost in that wait. Turned red by a reply
+/// whose link went answered `Ok` (`Session::send_reply`).
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "threads",
+    feature = "publish-targets",
+    feature = "listen",
+    wz_plans,
+    wz_owes_answers
+))]
+#[test]
+fn a_reply_whose_link_is_lost_in_its_wait_is_refused_whatever_its_session_says_of_a_put() {
+    use wz_session_core::policy::SendWithoutLink;
+    const REPLIES_AT_MOST: usize = 1000;
+    for unsent in [SendWithoutLink::Refuse, SendWithoutLink::Accept] {
+        for kind in ANSWER_KINDS {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let (_router, engine, row) = keeping_a_query(&sim, unsent);
+                sim.withhold_room(STAND_IN_AT);
+                let lost = std::rc::Rc::new(std::cell::Cell::new(false));
+                let beside = std::rc::Rc::clone(&lost);
+                sim.beside_withheld_room(move || {
+                    super::sim::end_stream_beside(STAND_IN_AT);
+                    beside.set(true);
+                });
+                let last = (0..REPLIES_AT_MOST)
+                    .map(|_| answer_kept(&engine, row, "demo/spent/a", kind, &[0x5a; 512]))
+                    .find(|_| lost.get());
+                assert_eq!(
+                    last,
+                    Some(Err(ReplyError::NoRoom)),
+                    "a {kind:?} under {unsent:?}, its link lost in its wait (seed {seed:#x})"
+                );
+                engine.release_query(row);
+            });
+        }
+    }
+}
+
 /// A link that takes no bytes for longer than the session's wait for room has what the reader
 /// owes it settled by the session's expiry policy: the first query's reply is the one frame the
 /// stream link keeps of what its stream did not take, its Final finds no room and is left in its
@@ -3321,9 +3501,14 @@ fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
             declare(&engine, "demo/late/**", move |engine, query, row| {
                 let mut nth = count.lock().unwrap();
                 *nth += 1;
-                // The next query may be handed as the session ends, where no link takes a reply.
-                let answered = reply_own(engine, query, row, b"one");
-                assert!(answered.is_ok() || *nth > 1, "a reply held or sent");
+                // The policy that closes the session hands it the next query as it closes, where no
+                // link takes a reply.
+                let closing = !keeps && *nth > 1;
+                let answer = reply_own(engine, query, row, b"one");
+                assert!(
+                    answer.is_ok() || closing,
+                    "query {nth} under keeps={keeps}: a reply held or sent, {answer:?}"
+                );
             });
             sim.steps_until(&engine, 0, "the router to see the queryable", || {
                 router.seen(|s| s.declares) >= 1
@@ -3543,9 +3728,9 @@ fn replies_go_out_as_they_are_made_with_no_count_and_the_payload_bound() {
 
 /// A kept query holds nothing of its session but its id: the session's last handle lets the
 /// engine go with a query still kept, the rows of its held Finals before its arena, a reply to it
-/// once the session is closed answers nothing, and the close leaves the session reached by
-/// nothing. The CONTROL is the session standing while its handle is held. Turned red by a closed
-/// session that still answers a kept query or is still reached, or by a keep that holds the
+/// once the session is closed is refused, and the close leaves the session reached by nothing. The
+/// CONTROL is the session standing while its handle is held. Turned red by a closed session that
+/// answers a kept query, tells its reply as sent or is still reached, or by a keep that holds the
 /// engine, and so its arena, alive.
 #[test]
 fn a_query_kept_past_its_session_holds_none_of_it() {
@@ -3583,7 +3768,11 @@ fn a_query_kept_past_its_session_holds_none_of_it() {
             &(&wz_session_core::query_sink::AnswerParts::keyed("demo/p/a", b"late")).into(),
             wz_session_core::query_sink::ReplyFrom::default(),
         );
-        assert_eq!(refused, Ok(()), "a closed session refuses nothing");
+        assert_eq!(
+            refused,
+            Err(ReplyError::NoRoom),
+            "a closed session tells of the reply it does not send"
+        );
         assert_eq!(
             EngineHold::holders(&engine),
             1,
