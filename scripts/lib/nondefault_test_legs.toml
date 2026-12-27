@@ -3238,12 +3238,12 @@
 # The rows committed as they are first used where a session's block is the host's pages
 # (`host-pages`), as the C library's is: only there do the rows the peers share wait, past those
 # kept for each peer, and a peer that declares past them reaches pages the open left.
-"wz-capi-coop:tests::late_rows:::48fb3113" = "wz-capi-coop|hook|tests::late_rows::|"
-"wz-capi-coop:tests::late_rows:::48fb3113 commit-rows" = ""
-"wz-capi-coop:tests::late_rows:::48fb3113 host-pages" = ""
-"wz-capi-coop:tests::late_rows:::48fb3113 listen" = ""
-"wz-capi-coop:tests::late_rows:::48fb3113 memory-rows" = ""
-"wz-capi-coop:tests::late_rows:::48fb3113 push" = ""
+"wz-capi-coop:tests::late_rows:::64f22dc4" = "wz-capi-coop|hook|tests::late_rows::|"
+"wz-capi-coop:tests::late_rows:::64f22dc4 commit-rows" = ""
+"wz-capi-coop:tests::late_rows:::64f22dc4 host-pages" = ""
+"wz-capi-coop:tests::late_rows:::64f22dc4 listen" = ""
+"wz-capi-coop:tests::late_rows:::64f22dc4 memory-rows" = ""
+"wz-capi-coop:tests::late_rows:::64f22dc4 push" = ""
 
 # The keep-alives of a session sent beside its read (`lease-beside-read`,
 # `Session::lease_turn`), whose module only that feature compiles (`tests::lease_turn::`):
