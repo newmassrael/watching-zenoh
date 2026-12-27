@@ -520,14 +520,14 @@ enum Command {
     /// Declare subscriber `.1` on the key id `.0` of the sender's space names, with no suffix.
     /// Sent only by the tests of a filter's scope (`tests::filter_scope`), and compiled where they
     /// are, as the next.
-    #[cfg(all(feature = "push", feature = "listen"))]
+    #[cfg(all(feature = "push", feature = "listen", feature = "declare"))]
     DeclareSubscriberById(
         wz_session_core::wire_id::ExprId,
         wz_session_core::wire_id::EntityId,
     ),
     /// In one batch window: undeclare id `.0` of the sender's space, then declare the key `.1`
     /// under it.
-    #[cfg(all(feature = "push", feature = "listen"))]
+    #[cfg(all(feature = "push", feature = "listen", feature = "declare"))]
     RebindKeyexpr(wz_session_core::wire_id::ExprId, &'static str),
     /// Push `.1` naming id `.0` of the router's space with no suffix, as a peer that declared the
     /// key by alias does. Sent only by the tests of the receive key plans (`tests::in_place`), and
@@ -750,6 +750,7 @@ enum Command {
     /// queryables), which names its key by the sender's mapping with no suffix.
     #[cfg(all(
         feature = "listen",
+        feature = "declare",
         any(
             feature = "push",
             all(feature = "interest-answer", feature = "queryable")
@@ -2196,6 +2197,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(all(
                 feature = "listen",
+                feature = "declare",
                 any(
                     feature = "push",
                     all(feature = "interest-answer", feature = "queryable")
@@ -2573,7 +2575,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     false,
                 );
             }
-            #[cfg(all(feature = "push", feature = "listen"))]
+            #[cfg(all(feature = "push", feature = "listen", feature = "declare"))]
             Command::DeclareSubscriberById(key, id) => {
                 use wz_session_core_test_support as fx;
                 let declare = fx::stamped(fx::declare(fx::decl_subscriber(id.into(), key, None)));
@@ -2583,7 +2585,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     false,
                 );
             }
-            #[cfg(all(feature = "push", feature = "listen"))]
+            #[cfg(all(feature = "push", feature = "listen", feature = "declare"))]
             Command::RebindKeyexpr(id, key) => {
                 use wz_session_core_test_support as fx;
                 let _ = self.actions.batch_start();
