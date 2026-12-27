@@ -496,6 +496,58 @@ fn a_droppable_put_with_no_room_is_told_by_picos_queue_and_counted_by_every_one(
     });
 }
 
+/// A put its link has no room for keeps its caller as long as the lease leaves the link's KeepAlive,
+/// one that may be dropped as one that may not, where pico's queue gives both the same wait: under
+/// a lease shorter than that wait, under a longer one, and at the session's default times. The
+/// session is kept. Turned red by a droppable put's wait that reads its queue's wait and not the
+/// lease, which keeps the link of a one-thread session silent past a lease of a second.
+#[test]
+fn a_droppable_put_keeps_its_caller_no_longer_than_a_blocking_one() {
+    use wz_session_core::caps::PICO_LEASE_MS;
+    use wz_session_core::session_init_params::{KeepAliveConf, WAIT_BEFORE_CLOSE_US};
+    /// The most the clock's looks beside the wait add to it, in microseconds.
+    const LOOKS_US: u64 = 10_000;
+    let queue = TxQueueConf {
+        wait_before_close_us: WAIT_BEFORE_CLOSE_US,
+        wait_before_drop_us: WAIT_BEFORE_CLOSE_US,
+        ..keeping(None)
+    };
+    for lease_ms in [1_000, PICO_LEASE_MS as u64, 60_000] {
+        each_seed(|seed| {
+            for (options, told) in [
+                (blocking(), FanoutError::Expired),
+                (droppable(), FanoutError::HeldConduit),
+            ] {
+                let sim = Sim::new(seed);
+                let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+                let config = sim
+                    .config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(0xbe),
+                        lease_ms,
+                        tx_queue: queue,
+                        ..config
+                    })
+                    .dial(vec![format!("tcp/{STAND_IN_AT}")]);
+                let pace = crate::engine::resolve_policy(&config).keep_alive_pace();
+                let left_us = KeepAliveConf::default().lease_left_us(lease_ms, pace);
+                let publisher = sim.open_ip(config);
+                sim.rest(&publisher);
+                sim.withhold_room(STAND_IN_AT);
+                let (refusal, waited_us, _) = refused_put_of(&sim, &publisher, &options);
+                assert_eq!(refusal, told, "a lease of {lease_ms} ms");
+                let waits_us = left_us.min(WAIT_BEFORE_CLOSE_US);
+                assert!(
+                    (waits_us..=waits_us + LOOKS_US).contains(&waited_us),
+                    "{told:?} under a lease of {lease_ms} ms: kept its caller {waited_us} us and \
+                     not {waits_us} (seed {seed:#x})"
+                );
+                assert!(!SessionDrive::is_closed(&*publisher), "a put closes none");
+            }
+        });
+    }
+}
+
 /// The same with `tx-no-progress-deadline` beside it, whose window ends the put first: refused
 /// once the window is spent and before the whole wait is. Turned red by a blocking put's wait that
 /// reads the whole wait alone and not the window.
@@ -864,8 +916,7 @@ fn refused_put(sim: &Sim, publisher: &EngineHold<IpEngine>) -> (FanoutError, u64
     refused_put_of(sim, publisher, &blocking())
 }
 
-/// [`refused_put`] of puts made with `options`.
-#[cfg(feature = "link-times")]
+/// Puts by `publisher` with `options` until one is refused, as [`refused_put`] makes blocking ones.
 fn refused_put_of(
     sim: &Sim,
     publisher: &EngineHold<IpEngine>,
