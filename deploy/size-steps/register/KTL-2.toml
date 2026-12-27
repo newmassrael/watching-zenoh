@@ -5,10 +5,10 @@ status = "not-started"
 families = ["interest-replay"]
 cases = ["pico-peer-coop"]
 owner = "router-2bc-1224"
-# What KTL-1 left in the pico-peer-coop image. SessionTables::declare, +23 there and -82 in the
-# no_std image: the same work laid out in another order, its line not found; a flag its closures
-# wrote and the release of a hold were tried and are not it. Session::put_on_faces, +47: the refusal
-# in keep_plan of a key sent whole is asked in every build, and is the first to look at.
-estimate = [-80, 0]
-deletes = ["the +23 of SessionTables::declare", "the +47 of Session::put_on_faces"]
+# What KTL-1 left in the pico-peer-coop image as last measured. SessionTables::declare, +6: the
+# array of the keys told was made ahead of the answer that holds it, which the last commit of KTL-1
+# undoes and no image has shown yet. Session::pump, +7: the form the compiler gives a negation, in
+# end_pass's `found || session_us <= pass.now_us`, whose source KTL-1 does not touch.
+estimate = [-16, 0]
+deletes = ["the +6 of SessionTables::declare", "the +7 of Session::pump"]
 after = ["KTL-1"]
