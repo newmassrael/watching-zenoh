@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The transport chart's configurations give every constant its modules declare
+
+The generated modules of the transport chart came to declare CallsComplete with the SCE pin, and none of the twelve configurations gave it a value, so TLC started no search of them. Each gives TRUE now, as the refinement takes it: the chart makes no call that waits, so a host that completes none has the same behaviours. formal_units.py --check holds every configuration of docs/formal to the constants its module and those it extends declare, with no TLC, in Layer C0.
+'''
+changes = '''
+- docs/formal/transport: CallsComplete = TRUE in the twelve configurations of the chart and its lease-close variant; README.md says why it is no run of its own.
+- scripts/lib/formal_units.py: --check, over the 225 configurations and the modules of the tree and the SCE pin, with its selftest cases; scripts/run-ci.sh runs it in Layer C0.
+'''
+verification = '''
+- Before the configurations changed, formal_units.py --check named exactly the twelve, each short of CallsComplete; after it, 225 configurations hold.
+- formal_units.py --selftest: 135 cases pass, a constant left out of the module's own and of one it extends among them.
+- Not run: TLC over the ten runs of the chart, whose states and depths in models.json are those from before the modules moved.
+'''
+carry = '''
+- The states and depths of the two holding runs in docs/formal/transport/models.json are to be read again from TLC.
+- A generated module that gains a constant is told in Layer C0 after its landing, not by the landing that writes it.
+'''
