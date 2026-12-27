@@ -316,7 +316,8 @@ class Form:
     def ask(self) -> lane_graph.Ask:
         """What its build asks of its package."""
         if self.plain:
-            return lane_graph.Ask(frozenset(self.features), self.default, frozenset({"lib", "bins"}), False)
+            tests = "test" in self.words
+            return lane_graph.Ask(frozenset(self.features), self.default, frozenset({"lib"} if tests else {"lib", "bins"}), tests)
         targets = (None, True) if self.tests else (frozenset({"lib"}), False)
         return lane_graph.Ask(frozenset(self.features), self.default, *targets)
 
