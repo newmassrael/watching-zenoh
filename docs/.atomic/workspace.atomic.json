@@ -9121,6 +9121,51 @@
         "TP-DECL-12 expects wz-pico, wz-zenoh and wz-zenoh-c to fail: when the limit of the key expressions of one peer is raised, the three become pass, their cause leaves the expected file, and the record of wz-zenoh-c is made again",
         "a key expression declared under the scope of another is still asked by no case: it waits for the definition to say whose declarations that scope is read in"
       ]
+    },
+    "Round 8215": {
+      "decision_summary": "TP-CLOSE-6 and TP-CLOSE-7 found that wz's router, once a peer closed its link or its session, took back the session's token and neither its subscriber nor its queryable. The router now takes all three back in one body, and the two cases pass live above wz-zenoh and wz-zenoh-c.\nThe expected verdicts of the four cells are pass, and their reasons are gone with them.",
+      "changes_bullets": [
+        "Changed: the expected verdicts of TP-CLOSE-6 and TP-CLOSE-7 on wz-zenoh and wz-zenoh-c, fail to pass.",
+        "Changed: the kept runs of the two cases above wz-zenoh-c, taken anew.",
+        "Deleted: the four reasons, and the two kept runs above zenoh-c, which stood in while neither kept library passed."
+      ],
+      "verification_bullets": [
+        "The live run of every case above the six upper testers, 1 test passed, 703 records; it was made on this tree with the bound of a link's arrivals merged on top.",
+        "wz-conformance-run's integration tests, which replay the kept runs, 8 passed; its interpreter tests, 60 passed; wz-conformance-suite's tests, 168 passed.",
+        "The eighteen static gates and the preflight of the tip: no finding."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No case takes a session back by its lease or by a link that ends without a Close; the router's own tests alone cover those.",
+        "A key that only the asking face itself holds is not taken back; upstream takes it back. No case asks it yet."
+      ]
+    },
+    "Round 8216": {
+      "decision_summary": "A client that asked a router for subscribers or queryables is told the end of a key when the last other holder of it goes, though the client declares the key itself. A router tells a client of nothing the client declares, but it asked whether a key was still held over every holder, the client among them, so the client kept as standing what no other node held: an undeclaration and a leaving alike left it. What a face is told of is read in one place now, for the answer to its interest, for the value a queryable is told with and for whether a key stays told. A liveliness token is the exception and stays as it was: a client is told of its own tokens too, so its own keeps the key alive to it.\n\nUpstream does so for subscribers on every path, and for queryables where the last holder is of another region than the one that went. Where both are of one region it says nothing of the queryable, and the client keeps a row that nothing holds; that silence is not followed, since a queryable is told by the same rule as a subscriber.\n\nThe same reading mends the value a peer south of a router is told of a queryable of another region. It was folded with what the peers of its own region declare on the key, so a queryable that is not complete was told once as it is and once more as complete.",
+      "changes_bullets": [
+        "wz-router-core: one reading of what a face is told of (`ToldTo`): the other regions alone for a peer the router is the gateway of, everything but its own declarations for a client; the answer to an interest, a queryable's value and the check of what still holds a key all go through it",
+        "wz-router-core: the store of interests names the asking face where it asks whether a key is still held, and a client table answers whether a face but one holds it",
+        "Removed: the check over every holder that subscribers and queryables shared with tokens, and the rule of the regions written a second time for the answer to an interest",
+        "A test that expected a client's own queryable to keep one it was told of, told again as worth less, expects the end now, as upstream tells it",
+        "The comment of the test of a leaving face named an order that only tokens show; a test of a leaving face's own tokens shows it"
+      ],
+      "verification_bullets": [
+        "wz-router-core, two tests written first and seen red on the body before the change: a key that the asking client alone still declares (a subscriber and a queryable, undeclared and left, asked for by itself and as one reply for all that meets; the red was the first of the eight), and the value a peer south of a router is told of another region's queryable",
+        "wz-router-core by name after the change: 330 tests with every feature, 266 with the features of the engine's leg; the answers of a client table that leave one face out are held to a scan of it",
+        "wz-capi-coop, the 68 tests of the router role in the simulated world",
+        "clippy with warnings denied, every target, of wz-router-core by default, with the router alone and with every feature",
+        "Not run: a live router beside upstream's, the older router engine's own tests, and the images"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "For a queryable whose last other holder was of the asking client's own region a router says one retraction more than upstream does",
+        "On a close, unlike on an undeclaration, upstream takes back a token that the asking client itself still holds; that difference within upstream is not followed",
+        "A client's own tokens are counted as holding a key it was told of, but are not told to it as upstream tells them; whether a session needs that is not looked at here"
+      ]
     }
   },
   "inventory_entries": {
