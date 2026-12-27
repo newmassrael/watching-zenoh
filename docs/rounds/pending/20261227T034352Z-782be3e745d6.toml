@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A payload's block and a heap table's buffers count their holders, and each let-go took one off the count by a locked step, the last holder's too. A holder that reads the count as one is the only holder there is, and only a holder can make another, so it lets the memory go with a read and takes no lock. A count of more is let go of as before.
+'''
+changes = '''
+- The one holder of a payload's block gives it back by reading its count, with no read-modify-write.
+- The count of a heap table's holders is let go of by the same body.
+- A receive buffer's count, whose 0 tells its pool it is free, is still counted down.
+'''
+verification = '''
+- wz-session-core over the model checker's atomics, the tests of the buffers' tables: 25 passed, a search of every order of two holders' shares and let-gos among them.
+- wz-capi-port, the tests of a payload and of its reservations: 35 passed.
+- The static gates and the landing's preflight: no refusal.
+- Queued: clippy of wz-session-core in the model's form and of wz-capi-port in its plain and its full form.
+- Not run: the whole suites, the sizes, and the count of instructions.
+'''
+carry = '''
+- The instructions and the locked steps this takes off a put, a get and a declaration are to be read by the measuring session.
+- The four images' sizes are read on the tip.
+'''
