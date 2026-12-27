@@ -213,6 +213,31 @@ impl HeldInput {
     }
 }
 
+/// What ended a wait of a send for its stream ([`StreamSocket::wait_to_write`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteWake {
+    /// The stream takes more bytes, or has failed, which the write that follows reports.
+    Room,
+    /// The stream holds input unread and has no room.
+    Input,
+    /// The peer ended its half of the stream and there is no room: a peer that sends no more reads
+    /// no more, as neither zenoh nor zenoh-pico ends one half alone.
+    PeerLeft,
+    /// The time was up first.
+    Spent,
+}
+
+impl WriteWake {
+    /// What a wait for room alone answers.
+    pub const fn of_room(room: bool) -> Self {
+        if room {
+            Self::Room
+        } else {
+            Self::Spent
+        }
+    }
+}
+
 /// One connected byte stream, IPv4 or IPv6: a platform's TCP socket, or a channel over one. A
 /// link's read and a send on it may reach the stream from two threads at once (a session's read
 /// task beside a thread that publishes), and each half is serialized: [`Self::try_read`] is made
@@ -404,6 +429,16 @@ pub trait StreamSocket: Sized {
     fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
         let _ = timeout_us;
         (true, 0)
+    }
+
+    /// [`Self::wait_writable`] for a send whose own call is what steps its link, as nothing else
+    /// reads the link while the send waits: a wait its peer's leaving ends too, and, where `input`,
+    /// the stream's input, which may hold the peer's word that it leaves. Room is answered before
+    /// either. The provided form is the wait for room of a stream that tells of nothing else.
+    fn wait_to_write(&self, timeout_us: u64, input: bool) -> (WriteWake, u64) {
+        let _ = input;
+        let (room, took_us) = self.wait_writable(timeout_us);
+        (WriteWake::of_room(room), took_us)
     }
 
     /// Have the stream answer room ([`Self::wait_writable`]) only while it can take `bytes`
@@ -3917,6 +3952,26 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
+    /// Read the stream into `room` for a send that waits (`Self::read_ahead`), with no read left
+    /// posted there: the one the receive posted (`Self::read_room`), where it completed, and what
+    /// is queued now where none is posted.
+    #[cfg(not(feature = "keeps-rest"))]
+    fn read_ended(
+        &self,
+        right: ReadRight<'_>,
+        room: &mut [u8],
+    ) -> Result<Option<usize>, SocketFault> {
+        let socket = self.stream_socket();
+        if matches!(socket.posted_read(), PostedRead::Done) {
+            // SAFETY: the read posted (`Self::read_room`) completed, so this takes it and posts
+            // none, in the room that read was given: the link's own buffer from the part it holds,
+            // which nothing moved since, as a read is posted with nothing spent before the part.
+            unsafe { socket.read_posted_by(right, room) }
+        } else {
+            socket.try_read_by(right, room)
+        }
+    }
+
     /// Where the room a read for the rest of the batch `bytes[..held]` is part of ends. A link
     /// whose buffer is a pool's reads no further than the end of that batch's unit, or of the
     /// head that says where the unit ends (`StreamFraming::unit_end`), as zenoh-pico reads
@@ -5377,8 +5432,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
-    // The link's peer went quiet past its lease: its close waits for no room, and neither does a
-    // send that waits for it now.
+    // The link's peer left it or went quiet past its lease: its close waits for no room, and neither
+    // does a send that waits for it now.
     pub(crate) fn peer_gone(&self) {
         if let Some(state) = self.stream() {
             state.wait_no_more();
@@ -6637,6 +6692,19 @@ mod tests {
             }
             let room = !self.full.get() && self.takes.get() != Some(0);
             (room, if room { 0 } else { timeout_us })
+        }
+
+        fn wait_to_write(&self, timeout_us: u64, input: bool) -> (WriteWake, u64) {
+            let (room, took_us) = self.wait_writable(timeout_us);
+            if room {
+                (WriteWake::Room, took_us)
+            } else if self.ends.get() {
+                (WriteWake::PeerLeft, 0)
+            } else if input && !self.pieces.borrow().is_empty() {
+                (WriteWake::Input, 0)
+            } else {
+                (WriteWake::Spent, took_us)
+            }
         }
 
         fn set_send_low_water(&self, bytes: usize) {
@@ -11692,6 +11760,56 @@ mod tests {
             link.peer_gone();
             assert_eq!(link.pipe().shutdowns.get(), 0, "no send waits");
             assert_eq!(send_lent(&link, b"close", None), LinkSendOutcome::Sent);
+        }
+
+        /// A send that waits on the thread that reads its link reads it ahead: input that is no
+        /// Close leaves it waiting out its bound, and the link then hands that input over. Turned
+        /// red by a wait for room alone.
+        #[test]
+        fn a_send_that_waits_reads_its_link_ahead_and_the_input_is_handed_over_after() {
+            let link = std::rc::Rc::new(shaped(WAIT_US));
+            let read = std::rc::Rc::clone(&link);
+            *link.pipe().beside_wait.borrow_mut() =
+                Some(std::boxed::Box::new(move || queue(&read, &batch(b"data"))));
+            assert_eq!(
+                send_lent(&link, b"first", Some(0)),
+                LinkSendOutcome::Dropped(LinkDropCause::NoRoom)
+            );
+            assert_eq!(*link.pipe().room_waits.borrow(), [WAIT_US, WAIT_US]);
+            assert!(link.pipe().pieces.borrow().is_empty(), "read ahead");
+            assert_eq!(received(&link).as_deref(), Some(&b"data"[..]));
+        }
+
+        /// A send that waits for room ends as its link's peer leaves: by a Close read ahead, behind
+        /// a batch of data, or by its end of the stream. The send answers the writer gone, and the
+        /// link ends for its peer, what came before the Close handed over first. CONTROL: one wait
+        /// was made. Turned red by a wait for room alone.
+        #[test]
+        fn a_send_that_waits_ends_as_the_peers_close_or_end_comes() {
+            for ends in [false, true] {
+                let link = std::rc::Rc::new(shaped(WAIT_US));
+                let left = std::rc::Rc::clone(&link);
+                *link.pipe().beside_wait.borrow_mut() = Some(std::boxed::Box::new(move || {
+                    if ends {
+                        left.pipe().ends.set(true);
+                    } else {
+                        let close = batch(&[wz_session_core::wire_const::T_MID_CLOSE, 0]);
+                        queue(&left, &[batch(b"data"), close].concat());
+                    }
+                }));
+                assert_eq!(
+                    send_lent(&link, b"first", Some(0)),
+                    LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
+                    "ends {ends}"
+                );
+                assert_eq!(*link.pipe().room_waits.borrow(), [WAIT_US], "CONTROL");
+                if !ends {
+                    assert_eq!(received(&link).as_deref(), Some(&b"data"[..]));
+                    assert!(received(&link).is_some(), "the Close itself");
+                }
+                assert_eq!(received(&link), None);
+                assert_eq!(link.lost(), Some(LostCause::PeerClosed));
+            }
         }
 
         /// A frame its stream takes nothing of on a link whose peer was told gone before the send

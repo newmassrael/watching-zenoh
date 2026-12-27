@@ -1954,8 +1954,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "local-subscriber")]
     #[inline(always)]
     fn accepts_unlinked(&self) -> bool {
-        wz_session_core::policy::SendWithoutLink::MAY_ACCEPT_UNLINKED
-            && !self.refuses_unlinked.contains(&true)
+        wz_session_core::policy::SendWithoutLink::MAY_ACCEPT_UNLINKED && !self.answers_unsent()
     }
 
     /// The answer to a publish to a set of nodes one of which its take found no face to reach, or
@@ -2837,7 +2836,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// decided it found up, lost the link it found before any took the put: `sent`, what the put
     /// came to, names no failure and no link told its `wait` it took it. The put is then made again
     /// (`Answer::Again`), so that what it is answered, or sent on, is what a put begun after the loss
-    /// is: its caller cannot tell which came first. This is the one reading of a link lost between a
+    /// is: its caller cannot tell which came first. One that waited on the links it lost can, and is
+    /// told its failure (`SendWait::lost`). This is the one other reading of a link lost between a
     /// put's decision and its legs' end, whatever the put states and however its legs were passed.
     /// Read with nothing taken, off the word each face's link is told lost by before its place is
     /// let go of, so a put that waited for that place reads it.
@@ -4082,13 +4082,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             let delay_us = match passes.after_pass() {
                 AfterPass::Again(delay_us) => delay_us,
-                AfterPass::Ended => return told.and(Ok(sent)),
+                AfterPass::Ended => {
+                    // A face the pass was made to again neither took the put nor lacked room.
+                    if again.is_some() {
+                        self.lost_in_wait(wait);
+                    }
+                    return told.and(Ok(sent));
+                }
                 AfterPass::NoneTook => return Err(spent_after(told)),
             };
             #[cfg(test)]
             self.takes.retry_pauses.fetch_add(1, Ordering::Relaxed);
             Self::retry_pause(delay_us);
             let Some(core) = self.live() else {
+                self.lost_in_wait(wait);
                 return told.and(Ok(0));
             };
             // A link whose stack failed the write writes nothing more, and the next pass's send on it
@@ -5218,7 +5225,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let sent = outcome?;
             let delay_us = match passes.after_pass() {
                 AfterPass::Again(delay_us) => delay_us,
-                AfterPass::Ended => return groups.and(told).and(Ok(sent)),
+                AfterPass::Ended => {
+                    // As `Self::retry_on_faces` reads it.
+                    if again.is_some() {
+                        self.lost_in_wait(wait);
+                    }
+                    return groups.and(told).and(Ok(sent));
+                }
                 AfterPass::NoneTook => {
                     return groups.and(Err(spent_after(told)));
                 }
@@ -5227,6 +5240,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.retry_pauses.fetch_add(1, Ordering::Relaxed);
             Self::retry_pause(delay_us);
             let Some(core) = self.live_to_send() else {
+                self.lost_in_wait(wait);
                 return groups.and(told);
             };
             // A link whose stack failed the write writes nothing more, and the next pass's send on it

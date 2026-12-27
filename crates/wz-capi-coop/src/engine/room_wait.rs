@@ -126,6 +126,10 @@ pub(super) struct SendWait {
     /// Whether a face's link took the message on any pass.
     #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
     took: core::cell::Cell<bool>,
+    /// Whether the message waited on links that are gone, none having taken it, in a session that
+    /// answers it as the failed send it is ([`Session::lost_in_wait`]).
+    #[cfg(wz_waits_find_lost)]
+    lost: core::cell::Cell<bool>,
     /// Whether the message goes to every face of its set or to none ([`Self::every_face_or_none`]).
     #[cfg(all(feature = "link-times", feature = "publish-targets", wz_promises))]
     whole: core::cell::Cell<bool>,
@@ -178,6 +182,8 @@ impl SendWait {
             left: core::cell::Cell::new(false),
             #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
             took: core::cell::Cell::new(false),
+            #[cfg(wz_waits_find_lost)]
+            lost: core::cell::Cell::new(false),
             #[cfg(all(feature = "link-times", feature = "publish-targets", wz_promises))]
             whole: core::cell::Cell::new(false),
         }
@@ -319,6 +325,17 @@ impl SendWait {
         self.took.set(true);
     }
 
+    /// Whether the message waited on links that are gone and none took it, on a face or on a group
+    /// beside the faces, in a session that answers it as the failed send it is.
+    #[cfg(wz_waits_find_lost)]
+    pub(super) fn lost(&self) -> bool {
+        #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
+        if self.took.get() {
+            return false;
+        }
+        self.lost.get()
+    }
+
     /// What a face's link made of a send of the message that waited for its room in place
     /// (`LegFate`): whether it took it.
     #[cfg(all(wz_send_legs, wz_in_place, not(wz_dial_alone)))]
@@ -342,12 +359,18 @@ impl SendWait {
     /// whose queue is too short for it (`FanoutError::RetriedChain`) is one more such failure
     /// ([`of_a_link`]). A retry spent
     /// with no face's link taking the message (`FanoutError::RetrySpent`) is answered so too where
-    /// a group beside the faces took it. A caller told of
+    /// a group beside the faces took it. A message whose links were lost as it waited on them, none
+    /// having taken it, is answered as one its link failed ([`Self::lost`]): its deadline is a
+    /// live link's, and a message no link took is no message sent. A caller told of
     /// a drop sends again, which would hand the faces that took the message a second copy.
     #[cfg(all(feature = "push", not(wz_dial_alone)))]
     pub(super) fn answer(&self, outcome: Result<usize, FanoutError>) -> Result<usize, FanoutError> {
         // Most messages fail on no link, and nothing below is of one of them.
         if outcome.is_ok() {
+            #[cfg(wz_waits_find_lost)]
+            if self.lost() {
+                return Err(FanoutError::LinkLost);
+            }
             return outcome;
         }
         if self.took.get() && of_a_link(&outcome) {
@@ -672,6 +695,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "link-times")]
                 (&mut no_room, &mut ended.faces),
             ) else {
+                #[cfg(wz_waits_find_lost)]
+                self.lost_in_wait(wait);
                 return PassesEnded::Done;
             };
             // Passed over on every face it waits on, the send sleeps until one of them may hold it
@@ -696,6 +721,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "link-times")]
                 (&mut no_room, &mut ended.faces),
             ) else {
+                #[cfg(wz_waits_find_lost)]
+                self.lost_in_wait(wait);
                 return PassesEnded::Done;
             };
             let spent = left_us == 0;
@@ -724,9 +751,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             no_room = found;
             if no_room.is_empty() || (spent && !wait.turned_to_the_end()) {
+                // The pass was made to the faces the send waited on alone: where each neither took
+                // it nor had too little room, the link it waited on is gone. A droppable message's
+                // spent pass is its drop, which its profile tells or does not.
+                #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
+                if no_room.is_empty() && !(spent && wait.droppable()) {
+                    self.lost_in_wait(wait);
+                }
                 return PassesEnded::Done;
             }
         }
+    }
+
+    /// The links the message of `wait` waited on are gone, or the session with them: a message none
+    /// of them took is one its link failed, where the session answers such a write
+    /// (`Session::answers_unsent`).
+    #[cfg(wz_waits_find_lost)]
+    #[cold]
+    pub(super) fn lost_in_wait(&self, wait: &SendWait) {
+        wait.lost.set(self.answers_unsent());
     }
 
     /// One hold of the session of a send that waits for room: its links asked what they owe for
