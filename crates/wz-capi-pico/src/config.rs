@@ -1825,6 +1825,29 @@ impl_value_ownership!(
     z_config_take_from_loaned
 );
 
+/// The door that states something of `config`: `state` run on what lies behind the handle, whose
+/// refusal is the door's, or `Z_ERR_NULL` for a null config and for a null handle. The one body that
+/// takes a loaned config a door writes for its state.
+///
+/// # Safety
+/// `config` must be null or a live loaned config, which nothing else reads until this returns.
+#[cfg(wz_states_configs)]
+#[inline(always)]
+pub(crate) unsafe fn stating(
+    config: *mut z_loaned_config_t,
+    state: impl FnOnce(&mut ConfigState) -> Result<(), ZResult>,
+) -> ZResult {
+    guarded(|| {
+        if config.is_null() || (*config).handle.is_null() {
+            return Z_ERR_NULL;
+        }
+        match state(&mut *((*config).handle as *mut ConfigState)) {
+            Ok(()) => Z_OK,
+            Err(code) => code,
+        }
+    })
+}
+
 /// Initialise a default config (pico `z_config_default`): one that reads as zenoh-pico's, a
 /// client's that scouts with the defaults (`default_value`), and holds no key of its own.
 #[no_mangle]
@@ -1986,6 +2009,36 @@ mod tests {
         use core::mem::{align_of, offset_of, size_of};
         let past_table = offset_of!(ConfigState, entries) + size_of::<ConfigEntries>();
         assert!(size_of::<ConfigState>() - past_table < align_of::<ConfigState>());
+    }
+
+    /// The door that states something of a config answers a null config and a null handle
+    /// `Z_ERR_NULL` without running the statement, hands the statement the config's own state, and
+    /// answers its refusal. Turned red by a null check left out of the door, or by a refusal it
+    /// does not pass on.
+    #[cfg(wz_states_configs)]
+    #[test]
+    fn a_config_is_stated_of_through_one_door() {
+        // SAFETY: null, a null handle of this frame, and a config of this frame, dropped once.
+        unsafe {
+            assert_eq!(
+                stating(core::ptr::null_mut(), |_| unreachable!("no config")),
+                Z_ERR_NULL
+            );
+            let mut none = z_loaned_config_t {
+                handle: core::ptr::null_mut(),
+                _pad: [core::ptr::null_mut(); 3],
+            };
+            assert_eq!(stating(&mut none, |_| unreachable!("no state")), Z_ERR_NULL);
+            let mut config = Config::new();
+            let loaned = z_config_loan_mut(&mut config.0);
+            let held = (*loaned).handle;
+            let kept = stating(loaned, |state| {
+                assert_eq!(core::ptr::from_mut(state).cast::<c_void>(), held);
+                Ok(())
+            });
+            assert_eq!(kept, Z_OK);
+            assert_eq!(stating(loaned, |_| Err(Z_EINVAL)), Z_EINVAL);
+        }
     }
 
     /// A config the C doors made, dropped through them.
@@ -2160,10 +2213,7 @@ mod tests {
         // SAFETY: the config is live and holds a `ConfigState`.
         let state = unsafe { &*(config.0.handle as *const ConfigState) };
         let mut stated = Stated::OPENING;
-        assert_eq!(
-            crate::session::resolve_open(state, stated.at()),
-            Ok(&crate::session::OPENING_POLICY)
-        );
+        assert_eq!(crate::session::resolve_limits(state, stated.at()), Ok(()));
         assert_eq!(stated, expected);
     }
 
@@ -2187,8 +2237,8 @@ mod tests {
             let state = unsafe { &*(config.0.handle as *const ConfigState) };
             let mut stated = Stated::OPENING;
             assert_eq!(
-                crate::session::resolve_open(state, stated.at()),
-                Ok(&crate::session::OPENING_POLICY),
+                crate::session::resolve_limits(state, stated.at()),
+                Ok(()),
                 "{text}"
             );
             assert_eq!(stated, Stated::OPENING, "{text}");

@@ -9332,13 +9332,26 @@ impl Dissection {
         held
     }
 
+    /// Where the keys of gone rows written after an id read what it named, over every
+    /// list: another link of the session may have had the word on it.
+    fn base_reads(&self) -> taken_ids::BaseReads {
+        let mut bases = taken_ids::BaseReads::new();
+        for (id, packet) in self.taken_ids().flat_map(taken_ids::TakenIds::base_reads) {
+            bases.entry(id).or_default().push(packet);
+        }
+        for packets in bases.values_mut() {
+            packets.sort_unstable();
+        }
+        bases
+    }
+
     /// Give up the names no message held was read under, in the log `of` finds,
     /// where it has outgrown what it kept: called where its list lost messages.
     fn cut_taken_ids(&mut self, of: impl Fn(&mut Self) -> Option<&mut taken_ids::TakenIds>) {
         if of(self).is_some_and(|log| log.outgrown()) {
-            let held = self.held_packets();
+            let (held, bases) = (self.held_packets(), self.base_reads());
             if let Some(log) = of(self) {
-                log.forget_unread(&held);
+                log.forget_unread(&held, &bases);
             }
         }
     }
@@ -9348,9 +9361,9 @@ impl Dissection {
         if !self.taken_ids().any(taken_ids::TakenIds::outgrown) {
             return;
         }
-        let held = self.held_packets();
+        let (held, bases) = (self.held_packets(), self.base_reads());
         for log in self.taken_ids_mut().filter(|log| log.outgrown()) {
-            log.forget_unread(&held);
+            log.forget_unread(&held, &bases);
         }
     }
 
@@ -11399,9 +11412,9 @@ impl Dissection {
         if self.key_name_bytes() <= share {
             return;
         }
-        let packets = self.held_packets();
+        let (packets, bases) = (self.held_packets(), self.base_reads());
         for log in self.taken_ids_mut() {
-            log.forget_unread(&packets);
+            log.forget_unread(&packets, &bases);
         }
         let left = share - share / 4;
         let mut held = self.key_name_bytes();

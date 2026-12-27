@@ -605,6 +605,7 @@ impl CoopSession {
         let dial_texts = wz_capi_coop::open_plan::engine_texts(&plan.connect);
         let listen_texts = wz_capi_coop::open_plan::engine_texts(&plan.listen);
         let groups = plan.groups.clone();
+        let runtime_limits = plan.runtime_limits;
         let PlannedOpen {
             config,
             limits,
@@ -744,6 +745,7 @@ impl CoopSession {
                 statement.read,
                 statement.metadata_json,
                 statement.config_json,
+                &runtime_limits,
             )
         });
         Ok((
@@ -845,7 +847,7 @@ impl CoopSession {
     }
 
     /// Declare the runtime admin space the open enabled, as the engine's own space answers it:
-    /// one queryable on `@/<zid>/<whatami>/**`, incomplete as upstream's runtime declares it, each
+    /// its queryables (`AdminSpace::queryables`), upstream's `@/<zid>/<whatami>/**` first, each
     /// query answered under the read permission, the metadata and the document `config` holds at
     /// that query, which the space's own `config/**` writes change, as upstream's runtime reads
     /// them there (`zenoh/src/net/runtime/adminspace.rs` @
@@ -858,17 +860,17 @@ impl CoopSession {
         config: crate::api::config::Notifier<zenoh_config::ExpandedConfig>,
         #[cfg(feature = "plugins")] plugins: crate::api::plugins::PluginsStatus,
     ) {
-        use wz_capi_coop::admin_space::{AdminStated, COMPLETE};
-        use wz_capi_port::{EngineHolder, ListenerAsk, QueryRow, QueryableSink};
+        use wz_capi_coop::admin_space::AdminStated;
+        use wz_capi_port::{EngineHolder, ListenerAsk, QblId, QueryRow, QueryableSink};
         use wz_session_core::query_sink::QueryRef;
 
         let Some(space) = self.admin_space.clone() else {
             return;
         };
         type Held = wz_capi_coop::EngineHold<Session<links::Links, SessionClock>>;
-        let key = space.queryable_key();
+        let queryables = space.queryables();
         let session = <Held as EngineHolder>::downgrade(self.drive.engine_hold());
-        let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow, _queryable| {
+        let answer = move |query: &QueryRef<'_>, row: QueryRow, _queryable: QblId| {
             let statement = crate::api::runtime_admin::statement_of(&config);
             // A session that is gone answers nothing.
             if let Some(engine) = <Held as EngineHolder>::upgrade(&session) {
@@ -885,21 +887,24 @@ impl CoopSession {
                 };
                 let _ = space.answer_stated(&*engine, query, row, stated);
             }
-        });
-        let declared = SessionApi::declare_entity_on_wire(
-            self.drive.engine_ref(),
-            &key,
-            port_glue::wire_key_of(0, None),
-            None,
-            ListenerAsk::queryable(
-                port_glue::engine_locality(Locality::Any),
-                COMPLETE,
-                false,
-                sink,
-            ),
-        );
-        if let Err(refused) = declared {
-            tracing::error!("Unable to serve the admin space: {refused}");
+        };
+        let answers = std::iter::repeat_n(answer, queryables.len());
+        for ((key, complete), answer) in queryables.into_iter().zip(answers) {
+            let declared = SessionApi::declare_entity_on_wire(
+                self.drive.engine_ref(),
+                &key,
+                port_glue::wire_key_of(0, None),
+                None,
+                ListenerAsk::queryable(
+                    port_glue::engine_locality(Locality::Any),
+                    complete,
+                    false,
+                    QueryableSink::shared(answer),
+                ),
+            );
+            if let Err(refused) = declared {
+                tracing::error!("Unable to serve the admin space: {refused}");
+            }
         }
     }
 

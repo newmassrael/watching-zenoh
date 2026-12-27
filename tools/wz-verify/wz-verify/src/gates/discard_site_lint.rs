@@ -727,9 +727,9 @@ pub const ALLOWED: &[Allowed] = &[
     ),
     (
         "wz-capture/agg.rs",
-        "table.retain(|_, history| {",
+        "table.retain(|id, history| {",
         within("wz-capture/lib.rs", "Dissection::discard_oldest_of", "self.drops.frames += 1"),
-        "a key id that names nothing now and named nothing for any row still held (`KeyexprSpaces::forget_unread`): what it named was read by rows a ceiling took, and each was counted as lost when it was. An id that names something stays",
+        "a key id that names nothing now and named nothing for any row still held, nor for a key a gone row wrote after it (`KeyexprSpaces::forget_unread`): what it named was read by rows a ceiling took, and each was counted as lost when it was. An id that names something stays",
     ),
     (
         "wz-capture/ordered_fold.rs",

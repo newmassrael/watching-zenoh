@@ -1741,6 +1741,9 @@ unsafe fn send_reply(
 /// more of the same object, and its Final leaves when the last clone is dropped. A count at the most
 /// it holds refuses the clone with `Z_ERR_OVERFLOW`.
 ///
+/// A query is a handle and no value of its own, so a loan of none is refused with `Z_EINVAL`: zenoh-pico
+/// refuses it too, by the code of a memory it was not short of.
+///
 /// # Safety
 /// `dst` must be valid and writable; `this_` must be null or a live loaned
 /// query.
@@ -1749,12 +1752,17 @@ pub unsafe extern "C" fn z_query_clone(
     dst: *mut z_owned_query_t,
     this_: *const z_loaned_query_t,
 ) -> ZResult {
-    crate::abi::element_copy_into(
+    let code = crate::abi::element_copy_into(
         dst.cast(),
         this_.cast(),
         <z_owned_query_t>::facts(),
         <z_owned_query_t>::KEEP_COPY,
-    )
+    );
+    // SAFETY: a copy answered `Z_OK` wrote the block at `dst`.
+    if code == Z_OK && !unsafe { z_internal_query_check(dst) } {
+        return Z_EINVAL;
+    }
+    code
 }
 
 #[cfg(test)]

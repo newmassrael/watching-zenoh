@@ -152,9 +152,6 @@ default = [
     # A client's open held on the endpoint it retries, as zenoh-c's client connects
     # (`deploy/wz-config.toml`, `connect-holds-endpoint`).
     "connect-holds-endpoint",
-    # A get's legs named by the faces that owe them, as zenoh's router ends the queries a closed
-    # face owed (`deploy/wz-config.toml`, `get-legs-by-face`).
-    "get-legs-by-face",
     # A link's keep-alive an interval after its last send, as zenoh-c's link writer sends one
     # (`deploy/wz-config.toml`, `keep-alive-after-send`).
     "keep-alive-after-send",
@@ -482,11 +479,6 @@ connect-holds-endpoint = [
     "wz-capi-coop?/connect-holds-endpoint",
     "wz-session-core/carries-connect-holds-endpoint",
 ]
-# `get-legs-by-face`: a get's row names the faces that owe it a Final, so a face's loss ends its
-# own legs (`wz-capi-coop`'s feature of the same name). On by default, as zenoh's router ends the
-# queries a closed face owed. Off, the get counts its Finals and one whose face went ends at its
-# deadline.
-get-legs-by-face = ["query", "wz-capi-coop?/get-legs-by-face"]
 # The answering end of a peer's Interest on a unicast face, the session's declarations it reaches
 # and its `DeclareFinal`, and the row a peer's subscriber Interest keeps, through which a later
 # subscription is announced to it, as zenoh-c's session answers and keeps them: the session's

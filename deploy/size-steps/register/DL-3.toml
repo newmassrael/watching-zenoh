@@ -1,0 +1,18 @@
+title = "a dial's begin has returned before its answer is asked"
+design = "docs/size/steps/open-engine-driven.md"
+section = "8.14"
+status = "branch"
+branch = "st-rx-dial-frames-1227"
+change = "Ibe7fd5b083805ee669105ad7436626686c7bc3c5"
+families = ["open-close"]
+cases = ["*"]
+owner = "st-rx"
+# Judged on the stack of a second session's open in one thread: about 500 B less, estimated from the
+# frame that no longer lies under the program's open. The images are to stay about as they are.
+estimate = [-300, 100]
+# With DR-1, against the main it was made on: 288 bytes of code owed at the replacement's completion.
+# The dial asked for its first answer has two calls of what one step called once.
+measured = ["nostd=+288"]
+deletes = ["DialTurn", "DialAsk", "dial::step", "dial::take_turn", "Dial::step_on"]
+adds = ["dial::begin", "dial::ask", "LinkSupervisor::place_answer"]
+after = ["DL-2"]

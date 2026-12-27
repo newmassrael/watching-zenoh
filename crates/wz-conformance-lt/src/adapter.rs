@@ -46,7 +46,7 @@ use crate::fault::{Ended, Fault, Faults, HostError, Opening, Unmade, Unopened, U
 use crate::group_link::GroupLink;
 use crate::pixit::{ComponentEnd, Group, TestLinkPixit};
 use crate::stream_link::{
-    Arrival, Closed, Framing, Heard, LinkEvent, Split, StreamLink, WriteRefused,
+    Arrival, Closed, Framing, Heard, HeardBy, LinkEvent, Split, StreamLink, WriteRefused,
 };
 use crate::tap::{Crossed, Crossings, Direction, LinkTap, Tap, TapSpan};
 
@@ -67,10 +67,13 @@ pub struct Environment {
     pub tick: Duration,
     /// How long a dial may take, on `clock`.
     pub dial_within: Duration,
+    /// The most octets the run is handed of one link ([`HeardBy::most`]).
+    pub most: usize,
 }
 
 impl Environment {
-    /// An environment on `clock` with no tap, and a cancel of its own.
+    /// An environment on `clock` with no tap, a cancel of its own, and no bound of what the run is
+    /// handed.
     pub fn on(clock: impl Clock + 'static, tick: Duration, dial_within: Duration) -> Self {
         Environment {
             clock: Arc::new(clock),
@@ -78,6 +81,7 @@ impl Environment {
             cancel: Cancel::default(),
             tick,
             dial_within,
+            most: usize::MAX,
         }
     }
 
@@ -235,6 +239,8 @@ pub enum Asked {
     Split(Split),
     /// A `hold-reads`: whether the link's reading is held from here on.
     Hold(bool),
+    /// A `close-link`: the lower tester ends the link, with no message on it.
+    Close,
 }
 
 /// The adapter control port of a test link, and the readers and makers of its values, which
@@ -267,7 +273,9 @@ enum Connection {
     Up(Link),
     /// The implementation ended the link.
     Closed,
-    /// The link could not be made, or read past its bound.
+    /// The lower tester ended the link, as the run asked.
+    Ended,
+    /// The link could not be made, or brought a frame or more in all past its bound.
     Failed,
 }
 
@@ -470,8 +478,7 @@ impl LiveAdapter {
                     stream,
                     Framing::TmpFrame { max },
                     Arc::clone(&self.environment.clock),
-                    self.slots.len(),
-                    self.events.clone(),
+                    self.heard_by(self.slots.len()),
                     self.environment.link_tap(&port, None),
                     &self.environment.cancel,
                 )
@@ -491,6 +498,15 @@ impl LiveAdapter {
             split: None,
         });
         Ok(())
+    }
+
+    /// This adapter, as what hears the link of `key`.
+    fn heard_by(&self, key: usize) -> HeardBy {
+        HeardBy {
+            key,
+            events: self.events.clone(),
+            most: self.environment.most,
+        }
     }
 
     /// Refuse a system port the adapter already holds.
@@ -517,8 +533,7 @@ impl LiveAdapter {
         GroupLink::joined(
             &group,
             Arc::clone(&self.environment.clock),
-            self.slots.len(),
-            self.events.clone(),
+            self.heard_by(self.slots.len()),
             self.environment.link_tap(port, interface),
             &self.environment.cancel,
         )
@@ -550,16 +565,14 @@ impl LiveAdapter {
         let (handed, link) = mpsc::channel();
         let clock = Arc::clone(&self.environment.clock);
         let cancel = self.environment.cancel.clone();
-        let key = self.slots.len();
-        let events = self.events.clone();
+        let to = self.heard_by(self.slots.len());
         let tap = self.environment.link_tap(port, interface);
         let thread = thread::spawn(move || {
             let made = listener
                 .accept()
                 .map_err(|error| Unmade::Unaccepted(HostError::from(error)))
                 .and_then(|(stream, _)| {
-                    let heard = events.clone();
-                    StreamLink::unread(stream, Framing::Batch, clock, key, heard, tap, &cancel)
+                    StreamLink::unread(stream, Framing::Batch, clock, to.clone(), tap, &cancel)
                         .map_err(|error| Unmade::Unusable(HostError::from(error)))
                 });
             match made {
@@ -569,7 +582,7 @@ impl LiveAdapter {
                     unbegun.begin();
                 }
                 Err(why) => {
-                    let _ = events.send(Heard::Unmade(key, why));
+                    let _ = to.events.send(Heard::Unmade(to.key, why));
                 }
             }
         });
@@ -617,6 +630,7 @@ impl LiveAdapter {
     /// Bring the link of `key` up if it can be: take the link the implementation's dial made, or
     /// dial the implementation. The fault, where it is not up.
     fn settle(&mut self, key: usize) -> Result<(), Fault> {
+        let heard_by = self.heard_by(key);
         let slot = &mut self.slots[key];
         let name = &slot.name;
         let unsent = |why: Unsent| Fault::Unsent {
@@ -626,6 +640,7 @@ impl LiveAdapter {
         let next = match &mut slot.connection {
             Connection::Up(_) => return Ok(()),
             Connection::Closed => return Err(unsent(Unsent::AfterClose)),
+            Connection::Ended => return Err(unsent(Unsent::AfterOwnEnd)),
             Connection::Failed => return Err(unsent(Unsent::AfterFailure)),
             Connection::Accepting { link, .. } => match link.try_recv() {
                 Ok(up) => Ok(Link::Stream(up)),
@@ -641,8 +656,7 @@ impl LiveAdapter {
                         stream,
                         Framing::Batch,
                         Arc::clone(&self.environment.clock),
-                        key,
-                        self.events.clone(),
+                        heard_by,
                         self.environment.link_tap(name, slot.interface.as_deref()),
                         &self.environment.cancel,
                     )
@@ -737,6 +751,17 @@ impl LiveAdapter {
                     _ => Err(unsent(Unsent::AfterFailure)),
                 }
             }
+            Asked::Close => {
+                self.settle(key)?;
+                let slot = &mut self.slots[key];
+                if let Connection::Up(Link::Group(_)) = &slot.connection {
+                    return Err(unsent(Unsent::GroupEnded));
+                }
+                // The link goes, and with it its end of the stream and its reader.
+                slot.connection = Connection::Ended;
+                slot.split = None;
+                Ok(())
+            }
         }
     }
 
@@ -753,6 +778,11 @@ impl LiveAdapter {
                 self.crossed(&port, Direction::FromImplementation, Some(pieces), None);
                 return Some((port, taken));
             }
+            // What its reader found as the lower tester ended the link is no word of the
+            // implementation's.
+            LinkEvent::Closed { .. } if matches!(slot.connection, Connection::Ended) => {
+                return None
+            }
             LinkEvent::Closed { how } => {
                 slot.connection = Connection::Closed;
                 slot.split = None;
@@ -767,6 +797,10 @@ impl LiveAdapter {
             LinkEvent::Overlong { length } => {
                 slot.connection = Connection::Failed;
                 Ended::Overlong { length }
+            }
+            LinkEvent::Overrun { most } => {
+                slot.connection = Connection::Failed;
+                Ended::Overrun { most }
             }
         };
         let port = slot.name.clone();

@@ -192,8 +192,6 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("owners", offset_of!(Engine, owners)));
     #[cfg(feature = "link-tasks")]
     engine.push(("paths", offset_of!(Engine, paths)));
-    #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
-    engine.push(("lead_clock", offset_of!(Engine, lead_clock)));
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     engine.push(("handed_limits", offset_of!(Engine, handed_limits)));
     #[cfg(feature = "transport-stats")]
@@ -466,7 +464,6 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     half.push(("scout_answer", offset_of!(Half, scout_answer)));
     #[cfg(feature = "lookup-walk")]
     half.push(("lookup", offset_of!(Half, lookup)));
-    half.push(("replays_under_way", offset_of!(Half, replays_under_way)));
     half.push(("lives", offset_of!(Half, lives)));
     half.push(("standing", offset_of!(Half, standing)));
     lay_level(

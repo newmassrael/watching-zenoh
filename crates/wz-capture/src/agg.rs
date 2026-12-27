@@ -725,12 +725,13 @@ pub enum UnresolvedCause {
     /// is one — is a separate space this observer cannot join it to. The
     /// declaration may well be in the capture, one flow over.
     NoSession,
-    /// The name was LET GO OF to stay inside the byte ceiling
-    /// ([`crate::DissectionLimits::stream_bytes_total`]), or may have been.
+    /// The name was LET GO OF, or may have been.
     ///
     /// Rows that are gone declared keys this reader had not taken, and what they
-    /// declared is kept no more. The id may have been one of them, and may name
-    /// another key than the last this reader knows of it.
+    /// declared is kept no more, to stay inside the byte ceiling
+    /// ([`crate::DissectionLimits::stream_bytes_total`]). The id may have been one of
+    /// them, and may name another key than the last this reader knows of it. Or its
+    /// key is written after an id of which that is so.
     LetGo,
 }
 
@@ -793,19 +794,28 @@ impl UnresolvedCause {
 /// anonymous [`SpaceOwner::Flow`] sides — so a live tap or a replay that never
 /// calls `enter_flow` behaves exactly as it did before this change.
 ///
-/// What one keyexpr id did over a capture: `(place, Some(literal))` is a bind and
-/// `(place, None)` a withdrawal, in the order they went past ([`KeyPlace`]). A name
-/// is shared with the copies of the history and with the list that keeps what its
-/// gone rows declared ([`crate::taken_ids`]).
+/// What a declaration makes an id name from there on. A name is shared with the copies
+/// of the history and with the list that keeps what its gone rows declared
+/// ([`crate::taken_ids`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum IdWord {
+    Key(Arc<str>),
+    /// None: it was withdrawn, or is written after an id that names none.
+    NoKey,
+    /// A key that is not known: it is written after an id whose name was let go of.
+    LetGo,
+}
+
+/// What one keyexpr id did over a capture, in the order it went past ([`KeyPlace`]).
 #[derive(Debug, Default, Clone)]
-struct BindingHistory(Vec<(KeyPlace, Option<Arc<str>>)>);
+struct BindingHistory(Vec<(KeyPlace, IdWord)>);
 
 impl BindingHistory {
     /// Put what happened to the id at `at` after everything that happened up to
     /// there, and say whether the history grew by it beyond one entry. A walk in
     /// capture order appends; a declaration of a row that is gone goes where that
     /// row stood.
-    fn put(&mut self, at: KeyPlace, binding: Option<Arc<str>>) -> bool {
+    fn put(&mut self, at: KeyPlace, binding: IdWord) -> bool {
         let place = self.0.partition_point(|(anchor, _)| *anchor <= at);
         let before = place.checked_sub(1).map(|last| &self.0[last]);
         if before.is_some_and(|(anchor, held)| *anchor == at && *held == binding) {
@@ -830,16 +840,20 @@ impl BindingHistory {
     /// not left to the binding before it: a row found there after all is then
     /// unresolved, where it would have been given another time's key.
     fn forget_unread(&mut self, reads: impl Fn(KeyPlace, KeyPlace) -> bool) -> usize {
-        let mut kept: Vec<(KeyPlace, Option<Arc<str>>)> = Vec::new();
+        let mut kept: Vec<(KeyPlace, IdWord)> = Vec::new();
         let mut entries = core::mem::take(&mut self.0).into_iter().peekable();
         while let Some((anchor, binding)) = entries.next() {
             let ends = entries.peek().map(|(next, _)| *next);
             if ends == Some(anchor) {
                 continue;
             }
-            let binding = binding.filter(|_| ends.is_none_or(|ends| reads(anchor, ends)));
+            let binding = match ends.is_none_or(|ends| reads(anchor, ends)) {
+                true => binding,
+                false => IdWord::NoKey,
+            };
             // Nothing before the first entry, and nothing after nothing, is said already.
-            if binding.is_some() || kept.last().is_some_and(|(_, held)| held.is_some()) {
+            let nothing = |word: &IdWord| *word == IdWord::NoKey;
+            if !nothing(&binding) || kept.last().is_some_and(|(_, held)| !nothing(held)) {
                 kept.push((anchor, binding));
             }
         }
@@ -849,10 +863,10 @@ impl BindingHistory {
 
     /// What the id was bound to at `at`, and since where: the last thing that
     /// happened to it up to there.
-    fn at(&self, at: KeyPlace) -> Option<(KeyPlace, Option<&str>)> {
+    fn at(&self, at: KeyPlace) -> Option<(KeyPlace, &IdWord)> {
         let after = self.0.partition_point(|(anchor, _)| *anchor <= at);
         let (since, binding) = &self.0[after.checked_sub(1)?];
-        Some((*since, binding.as_deref()))
+        Some((*since, binding))
     }
 }
 
@@ -938,6 +952,19 @@ pub(crate) struct GoneIds<'a> {
     pub(crate) mark: Option<&'a crate::ListMark>,
 }
 
+/// A declaration of a row that is gone whose key is written after another id, for a
+/// reader that has not come to where it stood ([`KeyexprSpaces::reach`]).
+#[derive(Debug, Clone)]
+struct WrittenAfter {
+    /// Where it reads what the other id names.
+    at: KeyPlace,
+    owners: [SpaceOwner; 2],
+    direction: Direction,
+    id: u64,
+    base: u64,
+    suffix: Arc<str>,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct KeyexprSpaces {
     /// The table of ids DECLARED by each owner.
@@ -995,6 +1022,10 @@ pub struct KeyexprSpaces {
     /// the last packet of one: what an id was bound to up to there may be another
     /// key by then, and one bound nowhere may have been.
     let_go: BTreeMap<SpaceOwner, usize>,
+    /// The declarations of gone rows the reader has not come to yet whose key is
+    /// written after another id, in the order they stand in: a row still held may say
+    /// what that id names, and is read on the way there.
+    ahead: Vec<WrittenAfter>,
 }
 
 impl KeyexprSpaces {
@@ -1011,6 +1042,7 @@ impl KeyexprSpaces {
             superseded: _,
             superseded_after_forget: _,
             let_go,
+            ahead,
         } = self;
         *tables = core::mem::take(tables)
             .into_iter()
@@ -1029,11 +1061,17 @@ impl KeyexprSpaces {
                 history.relist(moves);
             }
         }
+        for made in ahead.iter_mut() {
+            made.owners = made.owners.map(|owner| moves.owner(owner));
+            made.at = made.at.relisted(moves);
+        }
+        ahead.sort_by_key(|made| made.at);
     }
 
     /// Take in what `lists` keep of the rows they hold no more, each declaration
     /// from the row that carried it on, and none a table already has from the
-    /// row itself.
+    /// row itself. A key written after another id is made when the reader comes to
+    /// where that row stood.
     ///
     /// Where declarations this table's reader had not reached are kept no more, an
     /// id bound before them that no list names after its last gone row names none
@@ -1083,27 +1121,66 @@ impl KeyexprSpaces {
             mark,
         } in lists
         {
-            for made in taken.declarations_from(mark.map_or(0, |mark| mark.produced)) {
-                if mark.is_none_or(|mark| !mark.took(made.produced)) {
-                    let owner = owners[dir_index(made.direction)];
-                    let at = KeyPlace::after_row((made.packet, *list, made.produced));
-                    self.bind(owner, made.id, at, made.name.clone());
+            let declared = taken.declarations_from(mark.map_or(0, |mark| mark.produced));
+            // Those of one row stand in it one after another, as its records did.
+            for row in declared.chunk_by(|one, next| one.produced == next.produced) {
+                for (record, made) in row.iter().enumerate() {
+                    if mark.is_some_and(|mark| mark.took(made.produced)) {
+                        continue;
+                    }
+                    let row = KeyPlace::before_row((made.packet, *list, made.produced));
+                    let at = row.at_record(record);
+                    match &made.name {
+                        Some(suffix) if made.base != 0 => self.ahead.push(WrittenAfter {
+                            at,
+                            owners: *owners,
+                            direction: made.direction,
+                            id: made.id,
+                            base: made.base.into(),
+                            suffix: suffix.clone(),
+                        }),
+                        name => {
+                            let word = name.clone().map_or(IdWord::NoKey, IdWord::Key);
+                            let owner = owners[dir_index(made.direction)];
+                            self.bind(owner, made.id, at.after_record(), word);
+                        }
+                    }
                 }
             }
         }
+        self.ahead.sort_by_key(|made| made.at);
     }
 
-    /// Say what `owner`'s `id` names from `at` on, `None` for no key. An id that was
-    /// never bound names none without a history that says so.
-    fn bind(&mut self, owner: SpaceOwner, id: u64, at: KeyPlace, name: Option<Arc<str>>) {
-        let history = match &name {
-            Some(_) => self.tables.entry(owner).or_default().entry(id).or_default(),
-            None => match self.tables.get_mut(&owner).and_then(|t| t.get_mut(&id)) {
+    /// Come to `at`: every row before it that is held was read, so what the keys of
+    /// gone rows up to there are written after is known, as far as anything says it.
+    fn reach(&mut self, at: KeyPlace) {
+        let passed = self.ahead.partition_point(|made| made.at <= at);
+        if passed == 0 {
+            return;
+        }
+        let ahead = self.ahead.split_off(passed);
+        for made in core::mem::replace(&mut self.ahead, ahead) {
+            let word = word_after(made.direction, made.base, &made.suffix, |space, id| {
+                self.name_at(made.at, made.owners[dir_index(space)], id)
+            });
+            let owner = made.owners[dir_index(made.direction)];
+            self.bind(owner, made.id, made.at.after_record(), word);
+        }
+    }
+
+    /// Say what `owner`'s `id` names from `at` on. An id that was never bound names no
+    /// key without a history that says so.
+    fn bind(&mut self, owner: SpaceOwner, id: u64, at: KeyPlace, word: IdWord) {
+        let history = match &word {
+            IdWord::Key(_) | IdWord::LetGo => {
+                self.tables.entry(owner).or_default().entry(id).or_default()
+            }
+            IdWord::NoKey => match self.tables.get_mut(&owner).and_then(|t| t.get_mut(&id)) {
                 Some(history) => history,
                 None => return,
             },
         };
-        self.superseded += usize::from(history.put(at, name));
+        self.superseded += usize::from(history.put(at, word));
     }
 
     /// The bindings kept that others came after.
@@ -1125,9 +1202,22 @@ impl KeyexprSpaces {
     /// names now stays, whoever declared it and however long ago.
     pub(crate) fn forget_unread(&mut self, readers: &IdReaders) {
         let mut superseded = 0;
+        let mut written_after: BTreeMap<(SpaceOwner, u64), Vec<KeyPlace>> = BTreeMap::new();
+        for made in &self.ahead {
+            for owner in made.owners {
+                let places = written_after.entry((owner, made.base)).or_default();
+                places.push(made.at);
+            }
+        }
         for (owner, table) in &mut self.tables {
-            table.retain(|_, history| {
-                superseded += history.forget_unread(|from, to| readers.read(*owner, from, to));
+            table.retain(|id, history| {
+                let after = written_after.get(&(*owner, *id));
+                superseded += history.forget_unread(|from, to| {
+                    let next = after.and_then(|places| {
+                        places.get(places.partition_point(|place| *place < from))
+                    });
+                    readers.read(*owner, from, to) || next.is_some_and(|place| *place < to)
+                });
                 !history.0.is_empty()
             });
         }
@@ -1374,6 +1464,7 @@ impl KeyexprSpaces {
     ) {
         self.enter_flow(owners);
         self.at = KeyPlace::before_row(row);
+        self.reach(self.at);
         for (record, declare) in declares_in(frame) {
             self.at_record(record);
             self.absorb(frame.direction, declare);
@@ -1408,17 +1499,19 @@ impl KeyexprSpaces {
             wz_session_core::transport_profile::TransportStorage,
         >,
     ) {
-        let named = binding_of(direction, declare, |space, id| {
-            self.name_at(self.at, self.side(space), id)
-        });
-        if let Some((id, name)) = named {
+        if let Some((id, key)) = key_declared(declare) {
+            let word = key.map_or(IdWord::NoKey, |(base, suffix)| {
+                word_after(direction, base, suffix, |space, id| {
+                    self.name_at(self.at, self.side(space), id)
+                })
+            });
             // R2457 — the sender's SESSION space where one is known, which is
             // what puts a declaration sent on link 1 in reach of a reference sent
             // on link 2, and a withdrawal on one of the other's binding. It stands
             // from the record after its own, so a reader before that still sees
             // the binding that was live then.
             let from = self.at.after_record();
-            self.bind(self.side(direction), id, from, name.map(Arc::from));
+            self.bind(self.side(direction), id, from, word);
         }
     }
 
@@ -1456,8 +1549,9 @@ impl KeyexprSpaces {
         match (history.and_then(|history| history.at(at)), let_go) {
             (Some((since, _)), Some(through)) if since.packet() <= *through => IdName::LetGo,
             (None, Some(_)) => IdName::LetGo,
-            (Some((_, Some(name))), _) => IdName::Key(name),
-            (Some((_, None)), _) | (None, None) => IdName::NoKey,
+            (Some((_, IdWord::Key(name))), _) => IdName::Key(name),
+            (Some((_, IdWord::LetGo)), _) => IdName::LetGo,
+            (Some((_, IdWord::NoKey)), _) | (None, None) => IdName::NoKey,
         }
     }
 
@@ -1476,6 +1570,7 @@ impl KeyexprSpaces {
     /// in `crate::Dissection::message_lists`.
     pub fn at_row(&mut self, packet: usize, list: usize, produced: u64) {
         self.at = KeyPlace::after_row((packet, list, produced));
+        self.reach(self.at);
     }
 
     /// Stand where record `record` of the row the reader is at reads: what the
@@ -1491,6 +1586,7 @@ impl KeyexprSpaces {
     /// and keeps last-write-wins.
     pub fn at_packet(&mut self, packet: usize) {
         self.at = KeyPlace::after_packet(packet);
+        self.reach(self.at);
     }
 }
 
@@ -1525,35 +1621,50 @@ pub(crate) fn declares_in(
         .filter_map(|(record, declare)| Some((record, declare?)))
 }
 
-/// What `declare`, sent in `direction`, makes of a key id: the id, minted in the
-/// sender's space whatever space the key it is bound to is written in, and the key
-/// it names from there on; `None` for a declaration that binds no id. `named` says
-/// what an id of a space names where the declaration stands.
-///
-/// An id names NO key once it is withdrawn, and also where the key it is bound to
-/// is an alias that does not resolve: a half-known prefix would make every later
-/// reference to it wrong, and so would the key it had before.
-pub(crate) fn binding_of<'n>(
-    direction: Direction,
+/// What `declare` makes of a key id: the id, minted in the sender's space whatever
+/// space its key is written in, and that key as it is written, an id it comes after
+/// (`0` for none) and the text; no key for a withdrawal, and `None` for a declaration
+/// that binds no id.
+pub(crate) fn key_declared(
     declare: &wz_codecs::declare::DeclareOwned<
         wz_session_core::transport_profile::TransportStorage,
     >,
-    named: impl Fn(Direction, u64) -> IdName<'n>,
-) -> Option<(u64, Option<String>)> {
+) -> Option<(u64, Option<(u64, &str)>)> {
     use wz_codecs::declare::DeclareOwnedVariant;
     match &declare.body {
         DeclareOwnedVariant::CodecZenohDeclKexpr(d) => {
-            let (id, suffix) = wz_session_core::wireexpr_resolve::id_and_suffix(&d.keyexpr.body);
-            let base = wz_session_core::wire_id::peer_key(id);
+            let (base, suffix) = wz_session_core::wireexpr_resolve::id_and_suffix(&d.keyexpr.body);
             Some((
                 wz_session_core::wire_id::declared_peer_key(d.id),
-                declared_name(direction, base, suffix, named).ok(),
+                Some((
+                    wz_session_core::wire_id::peer_key(base),
+                    suffix.unwrap_or(""),
+                )),
             ))
         }
         DeclareOwnedVariant::CodecZenohUndeclKexpr(u) => {
             Some((wz_session_core::wire_id::declared_peer_key(u.id), None))
         }
         _ => None,
+    }
+}
+
+/// What the key `suffix` written after the id `base`, declared in `direction`, comes to.
+/// `named` says what an id of a space names where the declaration stands.
+///
+/// NO key where that id names none: a half-known prefix would make every later
+/// reference to it wrong, and so would the key it had before. Where the id's name was
+/// let go of, the key is not known either.
+fn word_after<'n>(
+    direction: Direction,
+    base: u64,
+    suffix: &str,
+    named: impl Fn(Direction, u64) -> IdName<'n>,
+) -> IdWord {
+    match declared_name(direction, base, Some(suffix), &named) {
+        Ok(name) => IdWord::Key(Arc::from(name)),
+        Err((space, id)) if named(space, id) == IdName::LetGo => IdWord::LetGo,
+        Err(_) => IdWord::NoKey,
     }
 }
 
@@ -6300,7 +6411,14 @@ pub(crate) mod tests {
     fn multilink_capture_with_file(
         rows: &[(bool, u16, u16, Vec<u8>, bool)],
     ) -> (crate::Dissection, Vec<u8>) {
-        let mut d = Dissection::new();
+        multilink_capture_in(Dissection::new(), rows)
+    }
+
+    /// [`multilink_capture_with_file`], read by `d`.
+    fn multilink_capture_in(
+        mut d: Dissection,
+        rows: &[(bool, u16, u16, Vec<u8>, bool)],
+    ) -> (crate::Dissection, Vec<u8>) {
         let mut packets: Vec<Vec<u8>> = Vec::new();
         for (i, (from_low, sport, dport, record, framed)) in rows.iter().enumerate() {
             let wire = if *framed {
@@ -6323,6 +6441,14 @@ pub(crate) mod tests {
     /// each `(second_link, from_low, record)`, framed, on the first link
     /// (`43210 <-> 7447`) or the second (`43211 <-> 7447`).
     pub(crate) fn multilink_session_with(records: &[(bool, bool, Vec<u8>)]) -> crate::Dissection {
+        multilink_session_in(Dissection::new(), records)
+    }
+
+    /// [`multilink_session_with`], read by `d`.
+    pub(crate) fn multilink_session_in(
+        d: Dissection,
+        records: &[(bool, bool, Vec<u8>)],
+    ) -> crate::Dissection {
         let links = [(43210u16, 7447u16), (43211u16, 7447u16)];
         let mut rows: Vec<(bool, u16, u16, Vec<u8>, bool)> = Vec::new();
         for link in links {
@@ -6334,7 +6460,7 @@ pub(crate) mod tests {
             let (sport, dport) = links[usize::from(*second)];
             rows.push((*from_low, sport, dport, record.clone(), true));
         }
-        multilink_capture_with_file(&rows).0
+        multilink_capture_in(d, &rows).0
     }
 
     /// The fixture the acceptance below is graded on: ONE session over TWO

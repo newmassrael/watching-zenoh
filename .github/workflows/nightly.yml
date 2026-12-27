@@ -4093,11 +4093,9 @@ jobs:
 
       - name: Layer E6u — peer (WhatAmI::Peer) forwarding OVER UNIXPIPE
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'e2e-demo/E6u') }}
-        # R311y397 — the peer run-mode counterpart of E5u/E7u. run_peer gains a
-        # --zid override and a non-IP-safe addressing seam, so a wz --peer binds
-        # a unixpipe listener and forwards a Put between two distinct-zid
-        # --connect unixpipe clients. unixpipe is Linux-only and this runner is
-        # ubuntu, so the lane's Linux guard never SKIPs here.
+        # A `--peer` node given no `--zid` binds a unixpipe listener and serves with a
+        # random one. unixpipe is Linux-only and this runner is ubuntu, so the lane's
+        # Linux guard never SKIPs here.
         run: bash scripts/run-ci.sh --layer E6u
 
       - name: Budget margin — this job may not approach its timeout in silence

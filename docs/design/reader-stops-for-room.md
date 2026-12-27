@@ -442,7 +442,7 @@ zenoh-pico's. It is the build without `reader-never-waits` (`wz-capi-coop`'s fea
    Interest's answer) waits there for its link's room, whoever makes it: the program's thread, the
    read task, or a callback on it. Nothing is kept for a later step to send: no reply, no Final, no
    Request, no record of what a peer was told, no retraction.
-2. The wait has a bound: `wait_before_close`, never past the lease (`blocking_wait_us`), the bound a
+2. The wait has a bound: `wait_before_close`, never past the lease (`wait_within_lease_us`), the bound a
    put has in every build. A spent wait is an expiry, which the session's policy settles
    (`tx-expiry-keeps-session`): off, the link is closed; on, the message is dropped and counted, as
    zenoh-pico's client leaves its session open past a send its socket failed. A stream that took

@@ -183,11 +183,11 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     let mut endpoints = ReadEndpoints::unread();
     let reading = read_open(cfg, &open, &mut endpoints, stated.at()).map_err(refused)?;
     // The material is of every endpoint the open reads, those a group leaves unopened among them.
-    let read_first = ReadEndpoints::of(reading.open, reading.policy.listen_port_zero());
+    let read_first = ReadEndpoints::of(reading.open, reading.policy.get().listen_port_zero());
     let reads_files = !tls_files_named(cfg, reading.open, &read_first).is_empty();
     // A dial is read with wz's reader of addresses as the session's policy says.
     let dial = Role::Dial {
-        reads_addresses: reading.policy.dial_address_reader(),
+        reads_addresses: reading.policy.get().dial_address_reader(),
     };
     // The locator pico opens its one transport on is that transport when it names a group: the
     // listen locator, or the connect one where the session's policy joins a group it connects to;

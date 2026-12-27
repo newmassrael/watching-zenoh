@@ -95,6 +95,7 @@ enum Leaf {
     /// A word or a whole number, handed to the document's rows ([`ReadsRows::take`]).
     Value(ValueForm),
     /// A value read into the document's rows by its form ([`ReadsRows::read_rows`]).
+    #[cfg(wz_document_rows)]
     Rows(RowsForm),
     /// `zext/listen-entries`: the listener entries of the listen list, kept as the document's
     /// text beside its keys and resolved with the listen list they name
@@ -148,6 +149,7 @@ pub(crate) enum OneValue<'a> {
 
 /// A member with a grammar of its own read into the rows of the document, which no key of a
 /// config holds: what each form is, and what it refuses, is `crate::config_policy`'s reader's.
+#[cfg(wz_document_rows)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RowsForm {
     /// `zext/key-ids`.
@@ -175,6 +177,7 @@ pub(crate) trait ReadsRows<'t> {
     fn take(&mut self, form: ValueForm, id: &str, value: OneValue<'_>) -> Result<(), Refused>;
 
     /// The value of a member of `form`, next in `lex`.
+    #[cfg(wz_document_rows)]
     fn read_rows(&mut self, form: RowsForm, lex: &mut Lexer<'t>) -> Result<(), Refused>;
 }
 
@@ -1223,6 +1226,7 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
                     keys.read_key(key, form, per_mode, lex, depth)?;
                 }
                 Read::Leaf(Leaf::Value(form)) => self.read_one(form, id, lex)?,
+                #[cfg(wz_document_rows)]
                 Read::Leaf(Leaf::Rows(form)) => self.rows.read_rows(form, lex)?,
                 #[cfg(feature = "listen-set")]
                 Read::Leaf(Leaf::ListenEntries) => {
@@ -1562,6 +1566,7 @@ mod tests {
         /// A whole number, as a word is.
         Whole(ValueForm, alloc::string::String, u64),
         /// A member of a grammar of its own, stepped over.
+        #[cfg(wz_document_rows)]
         Rows(RowsForm),
     }
 
@@ -1578,6 +1583,7 @@ mod tests {
             Ok(())
         }
 
+        #[cfg(wz_document_rows)]
         fn read_rows(&mut self, form: RowsForm, lex: &mut Lexer<'t>) -> Result<(), Refused> {
             self.0.push(Handed::Rows(form));
             Ok(lex.skip_value(MEMBER_DEPTH)?)
@@ -1693,6 +1699,13 @@ mod tests {
             let member = ZEXT.iter().find(|member| member.name == name)?;
             Some(member.node)
         };
+        // The forms of the rows `zext` holds: `scouting/gossip` is a row of its own place.
+        #[cfg(any(
+            feature = "key-wire-forms",
+            feature = "entity-link-table",
+            feature = "session-groups",
+            feature = "config-e2e"
+        ))]
         let form = |name: &str| match node(name)? {
             Node::Leaf(Leaf::Rows(form)) => Some(form),
             _ => panic!("{name} is a member of zext not read into rows"),
@@ -1717,25 +1730,27 @@ mod tests {
         #[cfg(feature = "key-wire-forms")]
         assert_eq!(form("key-ids"), Some(RowsForm::KeyIds));
         #[cfg(not(feature = "key-wire-forms"))]
-        assert_eq!(form("key-ids"), None);
+        assert!(node("key-ids").is_none());
         #[cfg(feature = "entity-link-table")]
         assert_eq!(form("link-sets"), Some(RowsForm::LinkSets));
         #[cfg(not(feature = "entity-link-table"))]
-        assert_eq!(form("link-sets"), None);
-        assert_eq!(form("entity-links"), None);
+        assert!(node("link-sets").is_none());
+        assert!(node("entity-links").is_none());
         #[cfg(feature = "session-groups")]
         assert_eq!(form("groups"), Some(RowsForm::Groups));
         #[cfg(not(feature = "session-groups"))]
-        assert_eq!(form("groups"), None);
+        assert!(node("groups").is_none());
         #[cfg(feature = "config-e2e")]
         assert_eq!(form("e2e"), Some(RowsForm::E2e));
         #[cfg(not(feature = "config-e2e"))]
-        assert_eq!(form("e2e"), None);
+        assert!(node("e2e").is_none());
         #[cfg(not(feature = "listen-set"))]
-        assert_eq!(form("listen-entries"), None);
+        assert!(node("listen-entries").is_none());
         assert!(ZEXT.iter().all(|member| match member.node {
             Node::Object(names, _) => matches!(names, Names::Ids(_)),
-            Node::Leaf(Leaf::Value(_) | Leaf::Rows(_)) => true,
+            Node::Leaf(Leaf::Value(_)) => true,
+            #[cfg(wz_document_rows)]
+            Node::Leaf(Leaf::Rows(_)) => true,
             #[cfg(feature = "listen-set")]
             Node::Leaf(Leaf::ListenEntries) => member.name == "listen-entries",
             _ => false,
@@ -1831,6 +1846,7 @@ mod tests {
                 Err(Refused)
             }
 
+            #[cfg(wz_document_rows)]
             fn read_rows(&mut self, _: RowsForm, _: &mut Lexer<'t>) -> Result<(), Refused> {
                 Err(Refused)
             }

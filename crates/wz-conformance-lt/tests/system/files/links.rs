@@ -15,11 +15,11 @@ use std::time::Duration;
 use sce_rust_runtime::json::Value;
 use sce_rust_runtime::test::{Crossing, Message, SystemAdapter};
 use socket2::SockRef;
-use wz_conformance_lt::adapter::{AdapterControl, Asked, LinkEnd, LiveAdapter};
+use wz_conformance_lt::adapter::{AdapterControl, Asked, Environment, LinkEnd, LiveAdapter};
 use wz_conformance_lt::cancel::Cancel;
-use wz_conformance_lt::fault::{Fault, HostError, Opening, Unmade, Unsent};
+use wz_conformance_lt::fault::{Ended, Fault, HostError, Opening, Unmade, Unsent};
 use wz_conformance_lt::pixit::{ComponentEnd, TestLinkPixit};
-use wz_conformance_lt::stream_link::{Closed, Heard, LinkEvent};
+use wz_conformance_lt::stream_link::{Closed, Heard, LinkEvent, BESIDE_ITS_OCTETS};
 use wz_conformance_lt::tap::{Direction, Tap, TappedLink};
 use wz_host_test_support::refusing_port;
 use wz_host_test_support::stall::until;
@@ -201,6 +201,66 @@ fn a_held_link_fills_and_is_heard_whole_once_its_hold_ends() {
     }
 }
 
+/// The implementation sends more than the run is handed of a link. It never finds the link full, and
+/// the fault is no fault until the run has taken what came before it, so a verdict reached on that
+/// stands however far ahead of the run the implementation is. Turned red by a link that stops
+/// reading at its bound, and by one that says at once that it is past it.
+#[test]
+fn a_link_past_its_most_is_read_on_and_is_a_fault_in_its_place() {
+    /// More than the hosts of both ends hold for a connection nobody reads.
+    const FLOOD: usize = 64 << 20;
+    let handed = [batch(&[1]), batch(&[2])];
+    let most = handed.concat().len() + 2 * BESIDE_ITS_OCTETS;
+    let (listener, address) = listening();
+    let mut adapter = LiveAdapter::new(Environment {
+        most,
+        ..environment(None)
+    });
+    let end = LinkEnd::Dial {
+        to: address,
+        from: None,
+    };
+    adapter
+        .link("link", end, "StreamBatch", None)
+        .expect("the link");
+    adapter.send("link", &octets("StreamBatch", &batch(&[0])), 0);
+    let (mut peer, _) = listener.accept().expect("the dial");
+    peer.write_all(&handed.concat()).expect("two batches");
+    peer.set_nonblocking(true).expect("a stream that is asked");
+    // As much as a look may write, since the wait sleeps between two looks.
+    let one = batch(&[7; 5000]).repeat(200);
+    let mut written = 0;
+    until("the lower tester's reading of the flood", || {
+        match peer.write(&one[written % one.len()..]) {
+            Ok(taken) => written += taken,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(error) => panic!("the write failed: {error}"),
+        }
+        written >= FLOOD
+    });
+
+    let faults = adapter.faults();
+    assert_eq!(*faults.lock().unwrap(), [], "nothing is taken yet");
+    let mut taken = Vec::new();
+    until("the fault", || {
+        taken.extend(adapter.take_inputs_due(1));
+        !faults.lock().unwrap().is_empty()
+    });
+    let taken: Vec<_> = taken
+        .into_iter()
+        .map(|(_, crossing)| match crossing {
+            Crossing::Octets { octets, .. } => octets,
+            other => panic!("{other:?} is no octets"),
+        })
+        .collect();
+    assert_eq!(taken, handed);
+    let over = Fault::Ended {
+        port: "link".to_string(),
+        how: Ended::Overrun { most },
+    };
+    assert_eq!(*faults.lock().unwrap(), [over]);
+}
+
 fn is_end(heard: Heard) -> bool {
     match heard {
         Heard::Link(arrival) => matches!(arrival.event, LinkEvent::Closed { .. }),
@@ -333,7 +393,7 @@ fn asks(asked: Asked) -> Crossing {
 fn control() -> Option<AdapterControl> {
     Some(AdapterControl {
         port: "ac".to_string(),
-        link_closed: |_| panic!("no link of these tests is ended"),
+        link_closed: |_| panic!("the implementation of these tests ends no link"),
         asked_of: |message| message.value_as::<Asks>().map(|asks| asks.0),
     })
 }
@@ -369,4 +429,58 @@ fn a_control_port_holds_the_reading_of_its_link() {
         adapter.take_inputs_due(1).len() > 1
     });
     assert_eq!(faults.lock().unwrap().len(), 1, "no other fault");
+}
+
+/// The lower tester ends its link where a component asks: the implementation finds the end of the
+/// stream after all it was sent, the run is told of what came before and of no end, and a later send
+/// is a fault of the run's own.
+#[test]
+fn a_control_port_ends_its_link() {
+    let (listener, address) = listening();
+    let kept = Arc::new(Kept::default());
+    let mut adapter = LiveAdapter::new(environment(Some(Arc::clone(&kept) as Arc<dyn Tap>)));
+    let end = LinkEnd::Dial {
+        to: address,
+        from: None,
+    };
+    adapter
+        .link("link", end, "StreamBatch", control())
+        .expect("the link");
+    let sent = batch(&[7]);
+    adapter.send("link", &octets("StreamBatch", &sent), 0);
+    let (mut peer, _) = listener.accept().expect("the dial");
+    let came = batch(&[8, 9]);
+    peer.write_all(&came).expect("a batch");
+    until("the batch", || !adapter.take_inputs_due(1).is_empty());
+    adapter.send("ac", &asks(Asked::Close), 0);
+    assert_eq!(rest(&mut peer), sent);
+    // The reader has gone with the link, so what it heard last is there to be taken.
+    assert_eq!(adapter.take_inputs_due(1).len(), 0);
+    let faults = adapter.faults();
+    assert_eq!(*faults.lock().unwrap(), []);
+
+    for asked in ["link", "ac"] {
+        let again = match asked {
+            "link" => octets("StreamBatch", &sent),
+            _ => asks(Asked::Close),
+        };
+        adapter.send(asked, &again, 0);
+    }
+    let after = Fault::Unsent {
+        port: "link".to_string(),
+        why: Unsent::AfterOwnEnd,
+    };
+    assert_eq!(
+        after.to_string(),
+        "system port link: a send after the lower tester ended the link"
+    );
+    assert_eq!(*faults.lock().unwrap(), [after.clone(), after]);
+    assert_eq!(
+        kept.told(),
+        [
+            (Direction::ToImplementation, sent),
+            (Direction::FromImplementation, came[..2].to_vec()),
+            (Direction::FromImplementation, came[2..].to_vec()),
+        ]
+    );
 }

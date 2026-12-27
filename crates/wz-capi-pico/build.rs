@@ -222,6 +222,43 @@ fn main() {
     {
         println!("cargo:rustc-cfg=wz_session_facts");
     }
+    // Whether the build has a door that states something of a config (`src/config.rs`, `stating`)
+    // beside zenoh-pico's own insert.
+    println!("cargo:rustc-check-cfg=cfg(wz_states_configs)");
+    if [
+        "APP_TRANSPORT",
+        "CONFIG_DRIVE",
+        "CONFIG_POLICY",
+        "ENTITY_LINK_TABLE",
+        "ENTROPY_SOURCE",
+        "KEY_SET_CLOSED",
+        "KEY_WIRE_FORMS",
+        "LINK_SETTINGS",
+        "OBJECT_POOL_REGION",
+        "PEER_SLOTS",
+        "SESSION_GROUPS",
+        "TIME_BASE",
+    ]
+    .iter()
+    .any(|name| feature(name))
+    {
+        println!("cargo:rustc-cfg=wz_states_configs");
+    }
+    // Whether a document has a member with a grammar of its own (`src/config_members.rs`,
+    // `RowsForm`): one of the capabilities below is what reads each.
+    println!("cargo:rustc-check-cfg=cfg(wz_document_rows)");
+    if [
+        "KEY_WIRE_FORMS",
+        "ENTITY_LINK_TABLE",
+        "SESSION_GROUPS",
+        "CONFIG_E2E",
+        "GOSSIP",
+    ]
+    .iter()
+    .any(|name| feature(name))
+    {
+        println!("cargo:rustc-cfg=wz_document_rows");
+    }
     println!("cargo:rustc-check-cfg=cfg(wz_sanitized)");
     if sanitized() {
         println!("cargo:rustc-cfg=wz_sanitized");

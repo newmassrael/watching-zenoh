@@ -2241,15 +2241,10 @@ impl<Q: Storage> SubscriberPeer<Q> {
         declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
         out: crate::wireexpr_resolve::KeyexprOut<'_>,
     ) {
-        let own = if declare.declares_under_an_id() {
-            subs.own_space()
-        } else {
-            None
-        };
         self.absorb_declare_view(
             keys,
             &declare.view().body,
-            own.as_ref(),
+            || subs.own_space(),
             declare.sender(),
             out,
         );
@@ -3549,6 +3544,24 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, SubscriberPeer<P>> {
         table.mapping_spaces_over(keys, own)
     }
 
+    /// The pair a Declare of the peer names its key over: its aliases, beside the rows of our own
+    /// space in `subs` for a key named by one of them alone, and the dictionary the session holds
+    /// for an id of either space.
+    #[cfg(all(
+        feature = "codec-declare",
+        feature = "storage-profile",
+        wz_lent_records
+    ))]
+    #[inline(always)]
+    pub fn mapping_spaces_of<L: LocalSubscribers>(
+        self,
+        declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
+        subs: &'v L,
+    ) -> MappingSpaces<'v, P, L::OwnPolicy> {
+        let (table, keys) = self.parts();
+        table.mapping_spaces_of(keys, declare, subs)
+    }
+
     /// R237 — single-id resolver mirroring R234
     /// `SessionLinkActions::resolve_outbound_mapping` (wz-runtime-tokio).
     /// Returns the literal keyexpr the peer declared for `id`, or
@@ -4320,6 +4333,32 @@ impl<P: Storage> SubscriberPeer<P> {
         own: Option<crate::wireexpr_resolve::OwnSpace<'a, O>>,
     ) -> MappingSpaces<'a, P, O> {
         self.naming.spaces_over(keys, own)
+    }
+
+    /// The pair a Declare of the peer names its key over, as the view of the set lends it
+    /// (`TableView::mapping_spaces_of`), over the owner's `keys`.
+    #[cfg(all(
+        feature = "codec-declare",
+        feature = "storage-profile",
+        wz_lent_records
+    ))]
+    #[inline(always)]
+    pub(crate) fn mapping_spaces_of<'a, L: LocalSubscribers>(
+        &'a self,
+        keys: &'a P::Keys,
+        declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
+        subs: &'a L,
+    ) -> MappingSpaces<'a, P, L::OwnPolicy> {
+        // Our rows are lent by a call, the dictionary by the word that holds it.
+        let own = if declare.names_own_space() {
+            subs.own_space()
+        } else {
+            None
+        };
+        let spaces = self.mapping_spaces_over(keys, own);
+        #[cfg(feature = "shared-key-ids")]
+        let spaces = spaces.or_shared(subs.key_ids_beside());
+        spaces
     }
 
     /// R237 — single-id resolver mirroring R234
@@ -5745,6 +5784,13 @@ pub trait LocalSubscribers {
     /// subscriptions alone.
     #[cfg(feature = "storage-profile")]
     fn own_space(&self) -> Option<crate::wireexpr_resolve::OwnSpace<'_, Self::OwnPolicy>> {
+        None
+    }
+
+    /// The key ids every node of the deployment shares, which `Self::own_space` lends beside the
+    /// session's rows, without those rows.
+    #[cfg(all(feature = "shared-key-ids", feature = "storage-profile"))]
+    fn key_ids_beside(&self) -> Option<&crate::shared_key_ids::KeyIds> {
         None
     }
 

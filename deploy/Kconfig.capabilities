@@ -1581,7 +1581,7 @@ config WZ_CAP_CLOSE_TELLS_PEERS
 	bool "close-tells-peers"
 	default n
 	help
-	  The Close a session's close tells the peer of a link with, kept where the link's stream took part of a frame and the link holds one record, and written behind that frame (wz-own in the pico preset). Off, a link in that state ends with no Close; every other link is told the close either way, unless the session's policy of the same name is off.
+	  The Close a session's close tells the peer of a link with, kept where the link's send ring is full of frames its stream has yet to take, and written behind them (wz-own in the pico preset). Off, a link in that state ends with no Close; every other link is told the close either way, unless the session's policy of the same name is off.
 	  Exported by: pico.
 
 config WZ_CAP_INITIAL_FINAL_EVERY_PEER_LINK
@@ -1618,14 +1618,6 @@ config WZ_CAP_DECLARATION_REFUSAL_EXCLUDES
 	help
 	  A peer whose link refuses a change of the session's declarations leaves the view (wz-own): its link is ended, no later change reaches it, and its return is a join whose transfer repairs what it missed. Off, the refusing peer misses the change and keeps a stale or missing row until its link ends, as zenoh-pico's peer reads no peer's refusal. In neither form is a change taken back from the peers that took it.
 	  Exported by: pico.
-
-config WZ_CAP_GET_LEGS_BY_FACE
-	bool "get-legs-by-face"
-	default n
-	select WZ_CAP_QUERY
-	help
-	  A pending get that names the faces owing it a Final (wz-own): a face's loss ends its own legs, the last ending the get, a group's members are counted by the group's face, and a reply or a Final is taken only of a face that owes one. Off, the get counts the Finals it is owed, as zenoh-pico's pending query does: any face's Final takes one, and a get whose face went before its Final ends at its deadline.
-	  Exported by: pico, c.
 
 config WZ_CAP_UNHELD_TOKEN_RETRACTION
 	bool "unheld-token-retraction"

@@ -1907,10 +1907,11 @@ pub trait BoxedLinkDriver {
     /// whose storage has no room for it once what it holds is written as far as its wire takes it
     /// writes none: a wire that takes nothing is the unresponsive link upstream writes no Close on
     /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @
-    /// `// Do not enqueue a Close frame on an unresponsive pipeline:`). Storage of one record
-    /// (`tx_ring::RING_RECORDS`) has no room behind any frame its wire took part of: where the
-    /// build's sessions tell their end (`close-tells-peers` of the engine), the link's close writes
-    /// the Close once that frame is written, if the wire takes the frame before the close gives up.
+    /// `// Do not enqueue a Close frame on an unresponsive pipeline:`). Storage
+    /// whose every record (`tx_ring::RING_RECORDS`) holds a frame its wire has yet to take has no
+    /// room behind them: where the build's sessions tell their end (`close-tells-peers` of the
+    /// engine), the link's close writes the Close once those frames are written, if the wire takes
+    /// them before the close gives up.
     /// Upstream's Close leaves behind every batch staged before it, the more urgent conduits' too:
     /// its transmit pipeline pulls the most urgent conduit that holds a batch first, and the Close
     /// waits in the least urgent
@@ -3144,6 +3145,18 @@ pub trait SessionRuntime: Runtime + Sized {
     /// to ask but [`Self::LINKS_WAIT_FOR_ROOM`]'s wait and keeps a message for no sender, and
     /// compiles neither (`RoomAsk`, a heap profile's alone, so named and not linked).
     const SENDS_END_IN_CALL: bool = false;
+
+    /// Whether one hold of the session's owner covers a send whole, from the write of its message
+    /// to the leaving of its frame, so nothing else reaches the conduit between the two: the
+    /// frame then leaves once the body that wrote it returned, over its caller's frame, and the
+    /// numbers still leave in the order they were taken. A profile whose conduits are held by a
+    /// lock of their own, let go as the write returns, says `false`.
+    const SENDS_UNDER_ONE_HOLD: bool = false;
+
+    /// Whether a link of this profile has a writer of its own to tell of a frame a send left in the
+    /// link's window ([`BoxedLinkDriver::tx_staged`]): a profile whose links are written by the
+    /// session's own calls alone says `false`, and its sends read no window to tell no one.
+    const LINKS_HEAR_STAGED: bool = true;
 
     /// Whether a sender of this profile's hands a key expression's message to go in the frame of
     /// the one made on it (`session_actions::KeyBeside`, a heap profile's alone, so named and not
