@@ -335,9 +335,9 @@ fn a_publisher_whose_peer_stands_is_declared_as_at_declare_declares_it() {
     });
 }
 
-/// A publisher declared where its one peer's subscriber stands asks that peer's declarations once,
-/// its filter's verdict and its key told off the one answer, as under `at-declare`, whose verdict
-/// asks them once too. It asks them a second time only where the verdict's answer is no: once the
+/// A publisher declared where its one peer's subscriber stands, and asked for its filter's verdict,
+/// asks that peer's declarations once, the verdict and its key told off the one answer, as under
+/// `at-declare`, whose verdict asks them once too. It asks them a second time only where the verdict's answer is no: once the
 /// peer answered an Interest, a subscriber around the key opens no filter yet and has the key told
 /// all the same, and where none meets it the key is held back. Turned red by a key that asks for
 /// itself (`Offer::passes_over` with no answer handed it), or a verdict that asks again what the
@@ -365,8 +365,9 @@ fn a_publishers_declaration_asks_its_peer_once() {
         declares(&sim, &listener, &peer, 1, subscribes);
         let (keys, before) = (told(&peer).0.len(), FACES_ASKED.get());
         let filter = publishes(&listener, "lab/x");
-        let asked = FACES_ASKED.get() - before;
+        // The filter is judged for the first that asks.
         let shut = listener.write_filter_active(filter);
+        let asked = FACES_ASKED.get() - before;
         sim.rest(&listener);
         (asked, shut, told(&peer).0.len() - keys)
     };

@@ -21727,8 +21727,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The key's declarations the step made or moved to the wire go first, in the order
             // the step made them, then the entity.
             let heard = core.hears_declarations();
-            // The answer that judges the filter tells its key: its row keeps it for the verdict this
-            // hold writes as it lets go.
+            // The answer that judges the filter tells its key: its row keeps it for the verdict the
+            // first that asks for one has written (`Declarations::judge_first`).
             if tables(&core.app).holds_for_match() {
                 let waits = made.waits.get();
                 let meets = waits && heard && tables(&core.app).peers_meet(row, &core.peers());
