@@ -137,7 +137,7 @@ text = '''
 A peer that stated none stated the default of its transport (B-INIT-2, B-JOIN-2).
 '''
 because = "unwritten"
-why = "Every Init and Join the cases send states a batch size."
+why = "No case watches how much is sent to a peer that stated no batch size."
 
 [[unasked]]
 requirement = "B-INIT-1"
@@ -159,14 +159,6 @@ requirement = "B-INIT-4"
 text = "region name id 0x8 byte sequence"
 because = "unwritten"
 why = "No case sends or reads a region name."
-
-[[unasked]]
-requirement = "B-INIT-6"
-because = "unwritten"
-why = '''
-The cases the implementation accepts a link in end inconclusive where no InitAck comes: none of
-them judges that it does.
-'''
 
 [[unasked]]
 requirement = "B-INIT-8"
@@ -276,15 +268,6 @@ text = "the reliable channel's then the best-effort channel's"
 because = "unwritten"
 why = '''
 The case judges that each of the two fits the resolution, and not which is of which channel.
-'''
-
-[[unasked]]
-requirement = "B-JOIN-2"
-text = "A Join without S states the defaults"
-beside = ["TP-JOIN-1"]
-because = "unwritten"
-why = '''
-It is read in what the implementation sends: no case sends it a Join that leaves S clear.
 '''
 
 [[unasked]]
@@ -456,12 +439,6 @@ because = "unwritten"
 why = '''
 The key expressions the cases have the implementation write are in canon form as they are given.
 '''
-
-[[unasked]]
-requirement = "B-ROUTE-2"
-text = "or the best matching one (best matching)"
-because = "unwritten"
-why = "The Requests the cases send are of the targets all and all complete."
 
 [[unasked]]
 requirement = "B-ROUTE-3"

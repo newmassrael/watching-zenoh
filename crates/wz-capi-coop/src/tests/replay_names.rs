@@ -97,7 +97,11 @@ fn amid_a_replay(id: ExprId, key: &str, told: bool) -> (ExprId, Option<String>) 
 /// told; what it was sent of each get is [`requests_of`].
 fn names_of(peer: &StandIn) -> Vec<(ExprId, Option<String>)> {
     peer.seen(|seen| {
-        assert_eq!(seen.undeclared_pushes, [], "a put the peer cannot resolve");
+        assert_eq!(
+            seen.undeclared_pushes,
+            [] as [ExprId; 0],
+            "a put the peer cannot resolve"
+        );
         seen.push_keys.clone()
     })
 }
@@ -244,7 +248,7 @@ fn requests_of(peer: &StandIn) -> Vec<(ExprId, Option<String>)> {
     peer.seen(|seen| {
         assert_eq!(
             seen.undeclared_requests,
-            [],
+            [] as [ExprId; 0],
             "a get the peer cannot resolve"
         );
         seen.request_wire.clone()

@@ -31,21 +31,36 @@
 pub const LEASE_EXPIRE_FACTOR: u64 = 3;
 
 /// How long, in microseconds, a message that may not be dropped may keep a link's KeepAlive
-/// behind its wait for room: what the lease `lease_ms` the peer holds the link for leaves past two
-/// keep-alive intervals of `interval_ms`. A line that spoke just after its keep-alive's tick began
-/// is silent two intervals before its KeepAlive is due, as zenoh-pico's keep-alive task wakes every
+/// behind its wait for room: what the lease `lease_ms` the peer holds the link for leaves past the
+/// longest a line whose keep-alives are paced by `pace`, `interval_ms` apart, is silent before one
+/// is due. Under `after-last-send` that is one interval. Under `tick` it is two, of a line that
+/// spoke just after its tick began, as zenoh-pico's keep-alive task wakes every
 /// share of the lease and sends where nothing left since its last wake
 /// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
 /// `return _z_fut_fn_result_wake_up_after((unsigned long)ztu->_common._lease / Z_TRANSPORT_LEASE_EXPIRE_FACTOR);`),
 /// and a message that holds the session for its wait keeps that KeepAlive behind it: the two
-/// together stay inside the lease. A lease two intervals fill leaves nothing. The one relation of
-/// the two: a link reads it of its own lease and intervals
+/// together stay inside the lease. Never less than one interval: where the pace alone uses the
+/// lease up, a wait of nothing keeps the link no longer, and only fails the messages of a link
+/// that has room a moment later. The one relation of the two: a link reads it of its own lease and
+/// intervals
 /// (`SessionLinkActions::lease_left_us`), a session's configuration of its own
 /// (`KeepAliveConf::lease_left_us`).
-pub const fn lease_left_us(lease_ms: u64, interval_ms: u64) -> u64 {
-    lease_ms
-        .saturating_sub(interval_ms.saturating_mul(2))
-        .saturating_mul(1_000)
+pub const fn lease_left_us(
+    lease_ms: u64,
+    interval_ms: u64,
+    pace: crate::policy::KeepAlivePace,
+) -> u64 {
+    let silent_ms = match crate::policy_binding::in_build(pace) {
+        crate::policy::KeepAlivePace::Tick => interval_ms.saturating_mul(2),
+        crate::policy::KeepAlivePace::AfterLastSend => interval_ms,
+    };
+    let left_ms = lease_ms.saturating_sub(silent_ms);
+    let left_ms = if left_ms < interval_ms {
+        interval_ms
+    } else {
+        left_ms
+    };
+    left_ms.saturating_mul(1_000)
 }
 
 /// R311ku — encode-side lease wire-unit projection, the one home for the
@@ -155,7 +170,34 @@ pub enum KeepAliveCheckOutcome {
 
 #[cfg(test)]
 mod tests {
-    use super::{lease_from_wire, lease_to_wire};
+    use super::{lease_from_wire, lease_left_us, lease_to_wire};
+
+    /// A lease leaves a blocking message what its keep-alive's pace may not leave the line silent
+    /// for, and one interval at least. Turned red by a pace not read, by a lease the pace fills
+    /// left at nothing, and by one it fills but for a millisecond left at that. A build that holds
+    /// one pace reads every pace as that one.
+    #[test]
+    fn a_lease_leaves_what_its_pace_is_not_silent_for_and_one_interval_at_least() {
+        use crate::policy::KeepAlivePace::{AfterLastSend, Tick};
+        use crate::policy_binding::PolicyValue;
+        for (lease_ms, interval_ms, tick_us, after_us) in [
+            (10_000, 3_333, 3_334_000, 6_667_000),
+            (10_000, 2_500, 5_000_000, 7_500_000),
+            (1_000, 500, 500_000, 500_000),
+            (1_001, 500, 500_000, 501_000),
+            (1_000, 1_000, 1_000_000, 1_000_000),
+        ] {
+            assert_eq!(
+                [Tick, AfterLastSend].map(|pace| lease_left_us(lease_ms, interval_ms, pace)),
+                [Tick, AfterLastSend].map(|pace| match pace.in_build() {
+                    Tick => tick_us,
+                    AfterLastSend => after_us,
+                }),
+                "a lease of {lease_ms} ms, a keep-alive each {interval_ms}"
+            );
+        }
+        assert_eq!(lease_left_us(u64::MAX, 1, Tick), u64::MAX, "no wrap");
+    }
 
     /// pico `make_*` parity: whole-second leases ride the seconds form
     /// (the default 10000ms compacts to T=1 + 10), fractional leases the

@@ -533,16 +533,24 @@ impl<const C: usize> ColumnLog<C> {
 
     /// Release the oldest row.
     pub fn pop_front(&mut self) -> Option<[u64; C]> {
-        let first = self.chunks.front()?;
-        // The oldest row is always in the first chunk: at or past its start.
-        let row = first.row(self.released.saturating_sub(first.start) as usize)?;
-        self.released = self.released.saturating_add(1);
+        let row = self.front()?;
+        self.release(1);
+        Some(row)
+    }
+
+    /// Release the `rows` oldest rows, every one when no more are held: it costs
+    /// the chunks that go and not the rows in them.
+    pub fn release(&mut self, rows: usize) {
+        self.released = self.released.saturating_add(rows as u64).min(self.pushed);
         // A chunk with nothing left in it is given back, so a log that is emptied
         // holds no chunk, and the oldest row is always in the first.
-        if self.released >= first.start.saturating_add(first.len as u64) {
+        while self
+            .chunks
+            .front()
+            .is_some_and(|first| self.released >= first.start.saturating_add(first.len as u64))
+        {
             self.chunks.pop_front();
         }
-        Some(row)
     }
 
     /// The position of the first row for which `pred` of its column `col` is
@@ -828,6 +836,44 @@ mod tests {
         while log.pop_front().is_some() {
             let held = places(&log);
             assert_eq!(held, placed[placed.len() - held.len()..]);
+        }
+    }
+
+    /// Letting go of many rows at once leaves the log letting go of them one by one
+    /// does, and more than it holds leaves it empty and fit for more.
+    #[test]
+    fn a_release_of_many_rows_is_a_release_of_each() {
+        let filled = || {
+            let mut log = ColumnLog::new(KINDS);
+            for i in 0..(3 * CHUNK_ITEMS as u64) {
+                log.push_back(rising(i));
+            }
+            log
+        };
+        for first in [0, 1, CHUNK_ITEMS - 1, CHUNK_ITEMS, 2 * CHUNK_ITEMS + 1] {
+            for then in [0, 1, CHUNK_ITEMS, 9 * CHUNK_ITEMS] {
+                let (mut together, mut single) = (filled(), filled());
+                for rows in [first, then] {
+                    together.release(rows);
+                    for _ in 0..rows {
+                        let _ = single.pop_front();
+                    }
+                }
+                let what = alloc::format!("{first} and {then}");
+                assert_eq!(
+                    together.allocated_bytes(),
+                    single.allocated_bytes(),
+                    "{what}"
+                );
+                assert!(together.iter_from(0).eq(single.iter_from(0)), "{what}");
+                assert_eq!(together.len(), single.len(), "{what}");
+                together.push_back(rising(4 * CHUNK_ITEMS as u64));
+                assert_eq!(
+                    together.back(),
+                    Some(rising(4 * CHUNK_ITEMS as u64)),
+                    "{what}"
+                );
+            }
         }
     }
 
