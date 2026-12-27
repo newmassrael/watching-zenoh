@@ -104,7 +104,7 @@ typedef uint8_t zext_transfer_answer_t;
 #define ZEXT_TRANSFER_ANSWER_NO_ROOM ((zext_transfer_answer_t)2)
 /* "busy": as many transfers under way as it takes; asked again */
 #define ZEXT_TRANSFER_ANSWER_BUSY ((zext_transfer_answer_t)3)
-/* "unsupported": it takes no message of the target offered */
+/* "unsupported": it takes no message of the target offered, or none at all */
 #define ZEXT_TRANSFER_ANSWER_UNSUPPORTED ((zext_transfer_answer_t)4)
 /* "invalid_size": it can never take a message of that size */
 #define ZEXT_TRANSFER_ANSWER_INVALID_SIZE ((zext_transfer_answer_t)5)
@@ -229,7 +229,7 @@ typedef struct zext_transfer_endpoint_shape_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   size_t messages;    /* messages being sent at once */
   size_t receivers;   /* receivers of all of them together */
-  size_t places;      /* messages being received at once */
+  size_t places;      /* messages being received at once; 0: it only sends */
   size_t place_bytes; /* the longest message received, in bytes */
 } zext_transfer_endpoint_shape_t;
 
@@ -471,7 +471,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_find_channel(
 
 /* Take payload, a sample received at now_ms on the key of channel, which the
  * node from put (NULL: a node the program does not know). An offer the
- * endpoint has room for is taken; one it has none for is answered busy.
+ * endpoint has room for is taken; one it has none for is answered busy, and
+ * an endpoint of no places answers every one unsupported.
  *
  * Z_OK, a message for another node among them; ZEXT_ERR_NULL for a NULL or
  * dropped endpoint, or a NULL payload with a length; Z_EINVAL for a channel
