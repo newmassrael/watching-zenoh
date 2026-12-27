@@ -17171,6 +17171,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 declare,
                 #[cfg(feature = "liveliness")]
                 token,
+                #[cfg(all(feature = "group", feature = "liveliness-get"))]
+                &self.zid,
             )
         });
         #[cfg(feature = "gossip")]
