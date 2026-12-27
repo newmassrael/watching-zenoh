@@ -249,6 +249,7 @@ where
 
     /// Write it over `actions`, the link its query came by.
     fn on_link(&self, actions: &LinkActions<C, SinkOf<L>>) {
+        #[cfg(not(wz_owes_answers))]
         let answer = self.answer;
         // A reply the link had no room for is written again by the write's next pass once it
         // has (`Session::answer_after_take`): the hold an earlier try raised stands, and is not
