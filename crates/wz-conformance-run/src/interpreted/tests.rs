@@ -77,6 +77,8 @@ faults! {
     CountsEveryBit,
     /// It numbers its Fragments apart from its Frames.
     CountsFragments,
+    /// It counts the lease its peer stated from the opening of the session, whatever comes after.
+    CountsFromOpen,
     /// It counts a KeepAlive as a Frame.
     CountsKeepAlive,
     /// More than one message of its own is on its way as it reads the Close of its peer.
@@ -2067,7 +2069,8 @@ impl Implementation {
 
     fn receives_batch(&mut self, batch: &[u8], now: Instant) {
         const KEEP_ALIVE: u8 = 0x04;
-        if let Some(idle) = &mut self.idle {
+        let renews = self.fault != Fault::CountsFromOpen;
+        if let Some(idle) = self.idle.as_mut().filter(|_| renews) {
             idle.heard = now;
         }
         let mut rest = batch;

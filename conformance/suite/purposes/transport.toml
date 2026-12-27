@@ -453,6 +453,17 @@ when = "The LT sends nothing more."
 then = "The implementation closes the link once the lease the LT stated has passed without a message from the LT, within the PIXIT's X-TIMER-TOLERANCE-MS, and not once its own has."
 
 [[purpose]]
+id = "TP-LEASE-6"
+asks = [
+    { of = "B-LEASE-1", words = ["A node ... closes it."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "A session is established in which the LT stated a lease of 2000 milliseconds."
+when = "The LT sends a KeepAlive 1000 milliseconds later, and nothing more."
+then = "The implementation does not close the link before 2000 milliseconds have passed since the KeepAlive, and closes it before twice as many have, within the PIXIT's X-TIMER-TOLERANCE-MS."
+
+[[purpose]]
 id = "TP-SN-1"
 asks = [
     { of = "B-SN-2", words = ["A receiver discards a Frame", "whose sequence number ... is not zero"] },
