@@ -39,11 +39,7 @@
 //! can still produce: 1.10.0 deleted the full-linkstate peer HAT
 //! (`hat/peer/mod.rs:207` and `:242` pass `Network::new` a literal `false` for
 //! `full_linkstate`), so NO zenohd peer advertises `links={wz}` any more and the
-//! reciprocal edge is not weakened here, it is extinct upstream. The positive
-//! witness moved to a wz-to-wz leg
-//! (`wz_peer_mesh_confirms_a_reciprocal_edge_between_two_wz_peers` in
-//! `wz_peer_data_forward`), because leaving it nowhere would retire the
-//! capability's evidence to a set of negatives.
+//! reciprocal edge is not weakened here, it is extinct upstream.
 //!
 //! Hence the two legs, which now differ only in whether the DEPRECATED key was
 //! supplied — and that is exactly what they measure:

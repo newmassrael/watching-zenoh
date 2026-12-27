@@ -4076,11 +4076,11 @@ abis = ["core", "pico"]
 implies = []
 help = "The region extensions of the unicast establishment (wz-own): the peer's region name on its Init and the bound it announces for this node on its Open, each read and a malformed one refusing the handshake, and the bound this node announces for the peer decided before its Open, as zenoh's establishment does. Off, neither is read, each skipped as an extension the build does not know, as zenoh-pico's decoder skips it, so a malformed one refuses nothing, and no bound is announced."
 
-# The Close of a session's close kept by a link whose stream took part of a frame, and written
-# behind the frame once the stream takes the rest, in a build whose links hold one record. That a
-# close is told at all is the policy of the same name, which every build has the code of. Off in a
-# build that names nothing, as in the zenoh-pico preset: such a stream ends with no Close, and its
-# peer, which holds a frame cut in two, reads the link's end. Not a door.
+# The Close of a session's close kept by a link whose send ring is full of frames its stream has
+# yet to take, as a ring of one record is of the first, and written behind them once the stream
+# takes them. That a close is told at all is the policy of the same name, which every build has the
+# code of. Off in a build that names nothing, as in the zenoh-pico preset: such a stream ends with
+# no Close, and its peer reads the link's end. Not a door.
 [[capability]]
 id = "close-tells-peers"
 kconfig = "WZ_CAP_CLOSE_TELLS_PEERS"
@@ -4089,7 +4089,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "The Close a session's close tells the peer of a link with, kept where the link's stream took part of a frame and the link holds one record, and written behind that frame (wz-own in the pico preset). Off, a link in that state ends with no Close; every other link is told the close either way, unless the session's policy of the same name is off."
+help = "The Close a session's close tells the peer of a link with, kept where the link's send ring is full of frames its stream has yet to take, and written behind them (wz-own in the pico preset). Off, a link in that state ends with no Close; every other link is told the close either way, unless the session's policy of the same name is off."
 
 # Every link a session meets a peer on, its first transport too, told the DeclareFinal of the
 # initial interest once the session's declarations were told it, as zenoh's peer tells every new

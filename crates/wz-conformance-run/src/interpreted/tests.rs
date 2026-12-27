@@ -98,6 +98,8 @@ faults! {
     DeclaresWhole,
     /// Its InitSyn is of a peer.
     DialsAsPeer,
+    /// It takes nothing of a Frame after an OAM.
+    DropsAfterOam,
     /// It takes nothing of the best-effort channel.
     DropsBestEffort,
     /// It drops a Reply that has a consolidation.
@@ -144,12 +146,16 @@ faults! {
     EndsFirst,
     /// It ends the Fragments of a message before the last of it.
     EndsFragmentsEarly,
+    /// It ends a get with the first of its Requests that ends.
+    EndsGetAtFirst,
     /// It ends the link before the lease its peer stated has passed.
     EndsLeaseEarly,
     /// It ends the link with a message it gives up, as one that took a batch in part must end.
     EndsLinkAtCut,
     /// It ends the link over a Push on what is no key expression.
     EndsOverIllFormed,
+    /// It ends the session over a network OAM.
+    EndsOverOam,
     /// It ends the session over a Request of a target it does not know.
     EndsOverTarget,
     /// It ends the session over rejoined bytes that are no message.
@@ -192,8 +198,12 @@ faults! {
     GivesUnmatched,
     /// It does what a marker of a Fragment asks where no patch was agreed.
     HeedsMarkers,
+    /// It holds 16 Interests of its peer and no more.
+    HoldsFewInterests,
     /// It holds 16 key expressions of its peer and no more.
     HoldsFewKeys,
+    /// It gives its user no query while 16 are not ended.
+    HoldsFewQueries,
     /// It answers an Interest that asks for aggregated replies with each declaration it matches.
     IgnoresAggregate,
     /// It ends the session over rejoined bytes that are no message, and does nothing a marker of a
@@ -350,6 +360,8 @@ faults! {
     RefusesOptional,
     /// It takes no member whose Join states no sizes.
     RefusesUnsized,
+    /// It holds what a client declared past the end of its session.
+    RemembersPeer,
     /// It gives every entity the id of its first.
     RepeatsId,
     /// It gives every Frame the sequence number of its first.
@@ -414,10 +426,16 @@ faults! {
     StatesOwnSizes,
     /// Its Join states the next sequence numbers of its priorities, too.
     StatesPriorities,
+    /// It takes a Join of any frame sequence number resolution for one of its own.
+    TakesAnyFrameResolution,
     /// It takes the sender of any Join as a member.
     TakesAnyMember,
+    /// It takes a Join of any request id resolution for one of its own.
+    TakesAnyRequestResolution,
     /// It takes a Request of any target.
     TakesAnyTarget,
+    /// It takes a Join of any protocol version for one of its own.
+    TakesAnyVersion,
     /// It takes a Frame of every sequence number but the last one it took.
     TakesBehind,
     /// It takes an Interest of mode current alone, or of mode future alone, for none.
@@ -491,6 +509,8 @@ struct Implementation {
     fault: Fault,
     /// The test link it sends on.
     link: &'static str,
+    /// The test links of its sessions, each of which a get goes out on.
+    links: Vec<&'static str>,
     /// What it has sent and the lower tester has not taken, each with its instant.
     sent: Vec<(Instant, &'static str, Vec<u8>)>,
     /// The handle of the last entity it made.
@@ -622,7 +642,8 @@ struct Get {
     handle: u8,
     /// The first of the two bytes of its Request's id.
     id: u8,
-    ended: bool,
+    /// The test links whose Requests of it have not ended.
+    owed: Vec<&'static str>,
 }
 
 const ZID: [u8; 4] = [1, 2, 3, 4];
@@ -1562,7 +1583,6 @@ impl Implementation {
             let selector = after("selector").map(read_text).unwrap();
             if self.makes(now, number) && self.fault != Fault::SendsNothing {
                 let (key, parameters) = selector.split_once('?').unwrap_or((&selector, ""));
-                let (flags, key) = self.names(now, key);
                 let consolidation = after("consolidation").map(|of| of[0]);
                 let body = after("payload").map(read_octets);
                 let timeout = after("query_timeout").map(|of| {
@@ -1578,13 +1598,17 @@ impl Implementation {
                 self.gets.push(Get {
                     handle: self.handle,
                     id,
-                    ended: false,
+                    owed: self.links.clone(),
                 });
                 let query = self.query(consolidation, parameters, body.as_deref());
                 let timed = self.timed(timeout);
                 let extended = if timed.is_empty() { 0 } else { EXTENDED };
-                let head = [0x1c | extended | flags, id, 0x02];
-                self.frames(now, &[&head[..], &key, &timed, &query].concat());
+                for link in self.links.clone() {
+                    self.link = link;
+                    let (flags, key) = self.names(now, key);
+                    let head = [0x1c | extended | flags, id, 0x02];
+                    self.frames(now, &[&head[..], &key, &timed, &query].concat());
+                }
             }
         } else if holds("reset") {
             self.confirms(now, number, 0);
@@ -1830,9 +1854,9 @@ impl Implementation {
     /// The handle of the get a Response is of whose Request's id starts with the byte `id`.
     fn asked(&self, id: u8) -> Option<u8> {
         let of = self.gets.iter().find(|get| match self.fault {
-            Fault::GivesFirstGet => !get.ended,
+            Fault::GivesFirstGet => !get.owed.is_empty(),
             Fault::TakesLateReply => get.id == id,
-            _ => get.id == id && !get.ended,
+            _ => get.id == id && !get.owed.is_empty(),
         });
         of.map(|get| get.handle)
     }
@@ -2004,7 +2028,8 @@ impl Implementation {
         {
             return;
         }
-        if future && self.fault != Fault::TellsNothingLater {
+        let holds = self.fault != Fault::HoldsFewInterests || self.interests.len() < 16;
+        if future && holds && self.fault != Fault::TellsNothingLater {
             self.interests.push((message[1], asked, before.to_string()));
         }
         if !current {
@@ -2120,7 +2145,7 @@ impl Implementation {
                 }
             }
             FRAME => {
-                assert!(matches!(message[1], 1..=6), "from the initial number on");
+                assert!(matches!(message[1], 1..=30), "from the initial number on");
                 match message[2] & 0x1f {
                     INTEREST => self.answers_interest(&message[2..], now),
                     _ => self.takes(&message[2..], now),
@@ -2130,12 +2155,20 @@ impl Implementation {
         }
     }
 
-    /// Takes one network message, which ends what holds it.
+    /// Takes the network messages `message` holds: OAMs, which it leaves, and one that ends it.
     fn takes(&mut self, message: &[u8], now: Instant) {
         const DECLARE: u8 = 0x1e;
         const REQUEST: u8 = 0x1c;
         const RESPONSE: u8 = 0x1b;
         const RESPONSE_FINAL: u8 = 0x1a;
+        const OAM: u8 = 0x1f;
+        if message[0] & 0x1f == OAM {
+            return match self.fault {
+                Fault::EndsOverOam => self.closed = true,
+                Fault::DropsAfterOam => {}
+                _ => self.takes(past_oam(message), now),
+            };
+        }
         let plain = without_extensions(message);
         match self.fault {
             _ if plain.len() == message.len() => {}
@@ -2182,6 +2215,10 @@ impl Implementation {
                 let Some(key) = self.key_of_request(message) else {
                     return self.ends_request(now, message[1]);
                 };
+                let owed = self.queries.iter().filter(|of| !of.ended).count();
+                if self.fault == Fault::HoldsFewQueries && owed == 16 {
+                    return;
+                }
                 let reached = self.reached(&key, target == Some(1));
                 if reached.is_empty() {
                     if self.fault == Fault::AnswersUnmatched {
@@ -2219,8 +2256,13 @@ impl Implementation {
                 if let Some(handle) = self.asked(message[1]) {
                     let mut gets = self.gets.iter_mut();
                     let get = gets.find(|get| get.handle == handle).unwrap();
-                    get.ended = true;
-                    self.indicates(now, "REPLY_END", &[&[0xa1], &text("get"), &[handle]]);
+                    get.owed.retain(|of| *of != self.link);
+                    if self.fault == Fault::EndsGetAtFirst {
+                        get.owed.clear();
+                    }
+                    if get.owed.is_empty() {
+                        self.indicates(now, "REPLY_END", &[&[0xa1], &text("get"), &[handle]]);
+                    }
                 }
             }
             _ => self.takes_push(message, held.as_deref(), qos, now),
@@ -2446,7 +2488,21 @@ fn uint(number: u16) -> Vec<u8> {
 
 /// What follows the extension that begins `octets`.
 fn past_extension(octets: &[u8]) -> &[u8] {
-    let (header, body) = (octets[0], &octets[1..]);
+    past_body(octets[0], &octets[1..])
+}
+
+/// What follows the network OAM that begins `octets`.
+fn past_oam(octets: &[u8]) -> &[u8] {
+    let (_, after) = read_number(&octets[1..]);
+    let body = match octets[0] & EXTENDED {
+        0 => after,
+        _ => past_extensions(after),
+    };
+    past_body(octets[0], body)
+}
+
+/// What follows the body that begins `body`, whose encoding `header` says.
+fn past_body(header: u8, body: &[u8]) -> &[u8] {
     match header >> 5 & 0x03 {
         0b00 => body,
         0b01 => read_number(body).1,
@@ -2701,8 +2757,11 @@ fn without_extensions(message: &[u8]) -> Vec<u8> {
 
 /// The text of fewer than 24 bytes that begins `octets`, in CBOR.
 fn read_text(octets: &[u8]) -> String {
-    let text = octets[1..][..usize::from(octets[0] & 0x1f)].to_vec();
-    String::from_utf8(text).unwrap()
+    let (length, text) = match octets[0] & 0x1f {
+        24 => (octets[1], &octets[2..]),
+        few => (few, &octets[1..]),
+    };
+    String::from_utf8(text[..usize::from(length)].to_vec()).unwrap()
 }
 
 /// The byte string that begins `octets`, in CBOR.
@@ -2824,6 +2883,7 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
     let implementation = Implementation {
         fault,
         link: "link",
+        links: vec!["link"],
         sent: Vec::new(),
         handle: 0,
         listens: false,
@@ -3084,6 +3144,42 @@ fn a_join_without_sizes_is_of_a_member_of_the_default_ones() {
     ] {
         let result = verdict(batch, fault);
         assert_eq!(result.verdict, expected, "{batch}: {:#?}", result.log);
+    }
+}
+
+/// The first Join states another resolution than the second at the narrowest too, where there is none
+/// a step below it.
+#[test]
+fn the_join_to_be_ignored_states_one_other_resolution() {
+    let mut pics = pics("pico");
+    let mut stated = |id: &str, frame: &str, request: &str| {
+        for (item, bits) in [("T-FSN-RES", frame), ("T-RID-RES", request)] {
+            pics.insert(item.to_string(), PicsAnswer::Value(bits.to_string()));
+        }
+        let prepared = prepare(id, &pics, &environment()).unwrap();
+        let (_, record) = recorded_of(&prepared, Fault::TakesAnyMember);
+        let sent = record.trace().outputs.as_deref().unwrap();
+        let joins = sent.iter().filter_map(|message| match &message.payload {
+            TracePayload::Octets(octets) if message.port == "link" && octets[0] & 0x1f == 7 => {
+                Some(octets[11])
+            }
+            _ => None,
+        });
+        joins.take(2).collect::<Vec<_>>()
+    };
+    for (id, frame, request, expected) in [
+        ("TP-JOIN-5", "8", "32", [0b1001, 0b1000]),
+        ("TP-JOIN-5", "16", "32", [0b1000, 0b1001]),
+        ("TP-JOIN-5", "64", "8", [0b0010, 0b0011]),
+        ("TP-JOIN-6", "32", "8", [0b0110, 0b0010]),
+        ("TP-JOIN-6", "32", "16", [0b0010, 0b0110]),
+        ("TP-JOIN-6", "8", "64", [0b1000, 0b1100]),
+    ] {
+        assert_eq!(
+            stated(id, frame, request),
+            expected,
+            "{id}: {frame}, {request}"
+        );
     }
 }
 

@@ -1651,7 +1651,8 @@ memory = { floor_mb = 2048, want_mb = 2048 }
 # (runci_plan.py, PRODUCT_PARTED; lane_digest.py). The inputs are the models, the judge as
 # `sce-codegen` makes it, once for the fleet, the scripts that find it and the pinned SCE they name it
 # by, and the reader with the modules it imports. The
-# list is a function of them, so bx's two runs agree to the byte (`reproducible` unset). The memory is
+# list is a function of them, so bx's two runs agree to the byte (`reproducible` unset), and none of them
+# asks the network: unsaid, bx takes it that they may, and keeps nothing they make. The memory is
 # `regen-codegen`'s, which runs the same program over every document of the sources.
 #
 # `bootstrap`: the modules `formal-transport-models` writes, read as the commit holds them. A commit's units are
@@ -1703,6 +1704,7 @@ bootstrap = [
 ]
 products = ["products/formal-units"]
 cache = true
+network = "deny"
 memory = { floor_mb = 2048, want_mb = 2048 }
 
 # THE C ABIS' NUMBERS, filed on the candidate (docs/design/abi-revision-at-landing.md): the
