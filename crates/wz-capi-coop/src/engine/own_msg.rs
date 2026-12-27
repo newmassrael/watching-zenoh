@@ -71,6 +71,25 @@ where
     pub(super) const KEEP_ALIVE: Self = Self::KeepAlive(core::marker::PhantomData);
 }
 
+#[cfg(all(wz_owes_answers, wz_plans))]
+impl<L, C, Abi> OwnMsg<'_, L, C, Abi>
+where
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+{
+    /// The write of the message passed over the link of `actions`, which what goes first there
+    /// left no room (`Session::write_leg_on`): a reply is kept for the link where its writer does
+    /// not come back with it (`gives_up`), and a turn's end lets go of the replies the turn held.
+    pub(super) fn passed_over(&self, actions: &LinkActions<C, SinkOf<L>>, gives_up: bool) {
+        match self {
+            Self::Reply(reply) if gives_up => reply.keep(actions),
+            Self::End(end) => end.release(actions),
+            _ => {}
+        }
+    }
+}
+
 impl<L, C, Abi> SendTo<C, SinkOf<L>> for OwnMsg<'_, L, C, Abi>
 where
     L: CoopLinks + 'static,
@@ -163,20 +182,19 @@ where
     pub(super) raises: bool,
     /// Whether it raised it.
     pub(super) raised: Cell<bool>,
-    /// Why the reply is refused to its caller: past the session's bound, no room for it, or its own
-    /// bytes unwritable and no Err in its place (`unwritable-reply`), which zenoh-pico's reply
-    /// answers as its failed send.
-    pub(super) refused: Cell<Option<ReplyError>>,
+    /// What the reply came to: sent or kept for its link, or why it is refused to its caller, past
+    /// the session's bound, no room for it, or its own bytes unwritable and no Err in its place
+    /// (`unwritable-reply`), which zenoh-pico's reply answers as its failed send. `None` until a
+    /// write says it, so a reply no write reached is told as none that went (`Self::told`).
+    pub(super) went: Cell<Option<Result<(), ReplyError>>>,
     /// Whether the reply is kept for its link where the link has no room
     /// (`Session::reply_behind_owed`).
     #[cfg(wz_owes_answers)]
     pub(super) reads: bool,
-    /// Whether no write of it was made yet: so still once its place was written where neither the
-    /// link nor the group was lent to it, which its caller is told (`Session::send_reply`). A reply
-    /// after one its program was told went and that was lost is refused: the first write reads the
-    /// loss as the reply read its row (`RowAnswer::short`), and a write again, on a later pass,
-    /// reads it again.
-    #[cfg(not(all(wz_send_lock, wz_in_place)))]
+    /// Whether no write of it was made yet. A reply after one its program was told went and that
+    /// was lost is refused: the first write reads the loss as the reply read its row
+    /// (`RowAnswer::short`), and a write again, on a later pass, reads it again.
+    #[cfg(wz_owes_answers)]
     pub(super) first: Cell<bool>,
 }
 
@@ -187,8 +205,51 @@ where
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 {
+    /// What its caller is told: a reply no write reached, its session closed or its link gone or
+    /// past its wait, is refused as one its link did not take, as zenoh-pico's is
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`).
+    pub(super) fn told(&self) -> Result<(), ReplyError> {
+        self.went.take().unwrap_or(Err(ReplyError::NoRoom))
+    }
+
+    /// The query it answers, as what its link owes names one.
+    #[cfg(wz_owes_answers)]
+    fn query(&self) -> wz_session_core::query_plane::UnsentFinal {
+        let answer = self.answer;
+        wz_session_core::query_plane::UnsentFinal::of(
+            answer.generation,
+            answer.rid,
+            answer.at,
+            answer.qos,
+        )
+    }
+
+    /// Whether `to`, its query, fell short of a reply its program was told went.
+    #[cfg(wz_owes_answers)]
+    fn is_short(&self, to: &wz_session_core::query_plane::UnsentFinal) -> bool {
+        if self.first.replace(false) {
+            return self.answer.short;
+        }
+        self.session.plane.with_holds(|holds| holds.is_short(to))
+    }
+
+    /// Keep it for the link of `actions`, which a write by a sender that does not come back
+    /// passed over: behind what the link is owed, as one the link had no room for is kept.
+    #[cfg(all(wz_owes_answers, wz_plans))]
+    fn keep(&self, actions: &LinkActions<C, SinkOf<L>>) {
+        let to = self.query();
+        let kept = if self.is_short(&to) {
+            Err(ReplyError::NoRoom)
+        } else {
+            let sent = wz_session_core::session_actions::SentReply::Own;
+            self.session.hold_reply(actions, to, self.parts, sent)
+        };
+        self.went.set(Some(kept));
+    }
+
     /// Write it over `actions`, the link its query came by.
     fn on_link(&self, actions: &LinkActions<C, SinkOf<L>>) {
+        #[cfg(not(wz_owes_answers))]
         let answer = self.answer;
         // A reply the link had no room for is written again by the write's next pass once it
         // has (`Session::answer_after_take`): the hold an earlier try raised stands, and is not
@@ -198,18 +259,8 @@ where
         }
         #[cfg(wz_owes_answers)]
         let went = {
-            let to = wz_session_core::query_plane::UnsentFinal::of(
-                answer.generation,
-                answer.rid,
-                answer.at,
-                answer.qos,
-            );
-            let short = if self.first.replace(false) {
-                answer.short
-            } else {
-                self.session.plane.with_holds(|holds| holds.is_short(&to))
-            };
-            if short {
+            let to = self.query();
+            if self.is_short(&to) {
                 Err(ReplyError::NoRoom)
             } else {
                 self.session
@@ -221,8 +272,6 @@ where
         let whole = !answer.short && !actions.replies_lost();
         #[cfg(not(any(wz_owes_answers, wz_holds_in_call)))]
         let whole = true;
-        #[cfg(not(any(wz_owes_answers, all(wz_send_lock, wz_in_place))))]
-        self.first.set(false);
         #[cfg(not(wz_owes_answers))]
         let went = if whole {
             actions.send_reply_or_err(self.parts).map(|_| ())
@@ -237,20 +286,14 @@ where
         }
         #[cfg(not(any(wz_owes_answers, wz_holds_in_call)))]
         let _ = (self.session, answer);
-        if let Err(refusal) = went {
-            self.refused.set(Some(refusal));
-        }
+        self.went.set(Some(went));
     }
 
     /// Write it through `push`, the send part of the group its query came in on, under the group's
     /// row's send place. A group holds no reply back for its Final.
     #[cfg(feature = "group")]
     fn on_group(&self, push: &super::group::GroupTx<SinkOf<L>, C>) {
-        #[cfg(not(all(wz_send_lock, wz_in_place)))]
-        self.first.set(false);
-        if let Err(refusal) = push.reply(self.parts) {
-            self.refused.set(Some(refusal));
-        }
+        self.went.set(Some(push.reply(self.parts)));
     }
 }
 
@@ -301,6 +344,11 @@ where
     /// End the turn over `actions`, the link its query came by.
     fn on_link(&self, actions: &LinkActions<C, SinkOf<L>>) {
         self.final_on(super::direct::OwedOn::Link(actions), actions.room_ask());
+        self.release(actions);
+    }
+
+    /// Let go of the hold on the replies of the link of `actions`, once.
+    fn release(&self, actions: &LinkActions<C, SinkOf<L>>) {
         if !self.released.replace(true) {
             actions.release_replies(self.replies);
         }

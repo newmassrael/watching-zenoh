@@ -238,7 +238,7 @@ pub const ARM: &[(&str, &[&str])] = &[
 /// Each limit, the environment name a build states it by, and its default.
 pub const LIMITS: &[(&str, &str, u64)] = &[
     ("MAX_KEYEXPR_BYTES", "WZ_LIMIT_MAX_KEYEXPR_BYTES", 256),
-    ("KEY_ARENA_BYTES", "WZ_LIMIT_KEY_ARENA_BYTES", 11984),
+    ("KEY_ARENA_BYTES", "WZ_LIMIT_KEY_ARENA_BYTES", 4194304),
     (
         "OPEN_COMMITTED_ROWS",
         "WZ_LIMIT_OPEN_COMMITTED_ROWS",
@@ -688,6 +688,7 @@ pub const LIMIT_FLOORS: &[(&str, &[&str], u64, u64)] = &[(
 /// Each limit whose default is its own in a build for a platform with no operating system,
 /// as the session core compiles it on such a target: its environment name and that value.
 pub const NO_OS_LIMITS: &[(&str, u64)] = &[
+    ("WZ_LIMIT_KEY_ARENA_BYTES", 11984),
     ("WZ_LIMIT_MAX_REMOTE_DECLS", 16),
     ("WZ_LIMIT_MAX_LOCATOR_LEN", 64),
 ];

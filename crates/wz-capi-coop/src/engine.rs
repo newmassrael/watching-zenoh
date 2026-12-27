@@ -250,6 +250,7 @@ use wz_session_core::link_restriction::LinkRestriction;
 #[cfg(feature = "link-sets")]
 use wz_session_core::link_restriction::{judge_peer_slots, PeerSlotError, PeerSlotRow};
 use wz_session_core::link_restriction::{EntityLinks, RowLinks};
+#[cfg(any(feature = "push", feature = "declare", feature = "key-wire-forms"))]
 use wz_session_core::named_key::NamedKey;
 use wz_session_core::policy::KeyWireForm;
 use wz_session_core::policy::{
@@ -3372,6 +3373,13 @@ pub struct Session<
     /// its run returns: what a stop of such a task waits on, as it joins the library's thread.
     #[cfg(feature = "threads")]
     reader_ended: os::Condvar,
+    /// Where a start of the read task that makes several threads stands ([`StartState`]), which
+    /// each of them reads before anything else, and told under it: no thread of a start that is
+    /// refused runs a call of the program's, so the start joins them wherever it is made.
+    #[cfg(all(feature = "threads", feature = "read-team"))]
+    start_state: os::Mutex<StartState>,
+    #[cfg(all(feature = "threads", feature = "read-team"))]
+    start_told: os::Condvar,
     /// What the program stated of the read task's threads (`Session::set_read_task_attributes`),
     /// read at each start of the task: every thread of it is started with them.
     #[cfg(feature = "task-attributes")]
@@ -3471,7 +3479,7 @@ pub struct Session<
     answers_current_once: [bool; replay::ANSWER_ONCE_ALLOWED as usize],
     /// Whether a reply a program left bare is stamped by the session's clock, as the
     /// `reply-auto-timestamp` policy it opened under says: read with no take of its lock. In no
-    /// byte where the build's domain leaves `on` out ([`Self::reply_stamp`]).
+    /// byte where the build's domain leaves `on` out ([`Self::reply_clock`]).
     #[cfg(all(feature = "queryable", feature = "node-clock"))]
     stamps_replies: [bool; wz_session_core::timestamp_visibility::STAMPS_REPLIES as usize],
     /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
@@ -4074,6 +4082,7 @@ pub(crate) struct Takes {
     /// The records handed to the face's tables by the entry of their kind the one dispatch matched
     /// them to, by kind as [`Self::record_hands`] counts them (`direct`): a Declare's and an
     /// Interest's, the kinds whose planes the session core reads.
+    #[cfg(feature = "declare")]
     pub(crate) record_entries: [core::sync::atomic::AtomicUsize; direct::RECORD_KINDS],
     /// The Declares handed to their entry with room to lend a peer's token in
     /// (`DirectSink::declare_token`).
@@ -7797,7 +7806,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// Whether another thread may be waiting for the session's lock.
-    #[cfg(feature = "threads")]
+    #[cfg(all(feature = "declare", feature = "threads"))]
     #[inline(always)]
     fn is_awaited(&self) -> bool {
         SessionGuard::is_awaited(&self.core.guard)
@@ -8043,6 +8052,18 @@ impl ReadTaskTiming {
     }
 }
 
+/// Where a start of the read task that makes several threads stands (`Session::start_state`).
+#[cfg(all(feature = "threads", feature = "read-team"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StartState {
+    /// None is under way: each thread of the last is the read task's.
+    Stands,
+    /// A start makes its threads now, and none of them runs yet.
+    Making,
+    /// The start is refused, and each thread it made ends with nothing run.
+    Refused,
+}
+
 /// Where the stops of a session's read task stand (`Session::stop_state`).
 #[cfg(feature = "task-deadlines")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -8138,6 +8159,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 {
     /// Step the session until the task is told to stop or the session ends.
     pub(crate) fn run(self) {
+        #[cfg(feature = "read-team")]
+        if !self.engine.start_stands() {
+            return;
+        }
         // The task of a session with one reader sits in the reader's seat for its whole run, once a
         // program's read in it stood up: a read of the program's beside it reads nothing
         // (`direct`). Where reads lead and follow each other, the task is one of them, sitting for
@@ -10254,7 +10279,7 @@ fn entity_key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
 }
 
 /// A build without `on-use` names an entity's key as every other key (`key_on_link`).
-#[cfg(not(feature = "keyexpr-declare-on-use"))]
+#[cfg(all(feature = "declare", not(feature = "keyexpr-declare-on-use")))]
 #[inline(always)]
 fn entity_key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
@@ -10265,7 +10290,10 @@ fn entity_key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
 }
 
 /// A build without the shared key ids names every key on every link as the session names it.
-#[cfg(not(feature = "key-wire-forms"))]
+#[cfg(all(
+    not(feature = "key-wire-forms"),
+    any(feature = "push", feature = "declare")
+))]
 #[inline(always)]
 fn key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     _actions: &LinkActions<C, D>,
@@ -11705,12 +11733,12 @@ mod plane_lock_tests {
 }
 
 /// Whether this build holds what a matching listener or a write filter of `plane` counts: the
-/// subscribers a peer declares in every build, and the queryables with a querier or a queryable
-/// (`query`, `queryable`). One of a plane the build does not hold is refused before anything is
+/// subscribers a peer declares wherever it reads a declaration (`declare`), and the queryables
+/// with a querier or a queryable (`query`, `queryable`). One of a plane the build does not hold is refused before anything is
 /// asked, as one the session has no row for is: there is no table to count it with.
 const fn counts(plane: Plane) -> bool {
     match plane {
-        Plane::Subscribers => true,
+        Plane::Subscribers => cfg!(feature = "declare"),
         Plane::Queryables { .. } => cfg!(any(feature = "query", feature = "queryable")),
     }
 }
@@ -17853,6 +17881,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).reader_run).write(crate::atomic::AtomicUsize::new(0));
             #[cfg(feature = "threads")]
             os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).reader_ended)));
+            #[cfg(all(feature = "threads", feature = "read-team"))]
+            os::mutex_in(
+                NonNull::new_unchecked(addr_of_mut!((*at).start_state)),
+                |start| start.write(StartState::Stands),
+            );
+            #[cfg(all(feature = "threads", feature = "read-team"))]
+            os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).start_told)));
             #[cfg(feature = "task-attributes")]
             os::mutex_in(
                 NonNull::new_unchecked(addr_of_mut!((*at).read_attributes)),
@@ -18061,6 +18096,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     reader_run: _,
                 #[cfg(feature = "threads")]
                     reader_ended: _,
+                #[cfg(all(feature = "threads", feature = "read-team"))]
+                    start_state: _,
+                #[cfg(all(feature = "threads", feature = "read-team"))]
+                    start_told: _,
                 #[cfg(feature = "task-attributes")]
                     read_attributes: _,
                 #[cfg(feature = "task-deadlines")]
@@ -18279,10 +18318,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The bytes of [`Self::memory_rows`] the session has reserved and not committed: the rows of its
-    /// tables past the count its open guaranteed (`OPEN_COMMITTED_ROWS`) that no slot has reached yet
-    /// (`commit-rows`). Zero for a session whose open committed all it reserved, as every one does
-    /// without that feature. It only falls for the engine's whole life.
+    /// The bytes of [`Self::memory_rows`] the session has reserved and not committed: the bytes of its
+    /// keys past those an arena walks that no key has reached yet, on Windows, and with `commit-rows`,
+    /// on every host, the rows of its tables past the count its open guaranteed
+    /// (`OPEN_COMMITTED_ROWS`) that no slot has reached too. Zero for a session whose open committed all
+    /// it reserved, as every other does. It only falls for the engine's whole life.
     #[cfg(feature = "memory-rows")]
     pub fn waiting_bytes(&self) -> usize {
         #[cfg(wz_rows_late)]
@@ -21644,6 +21684,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     > {
         let longest = self.longest_key;
         let not_taken = |why| step_refusal(stated.refused(key, longest, why));
+        // An entity no peer could be told of is refused by name, as the session's one send of its
+        // declaration would refuse it.
+        if cfg!(not(feature = "declare")) {
+            return Err(not_taken(Unnamed::NotBuilt));
+        }
         // A liveliness subscriber's `history`: whether it is handed the tokens the session knows
         // first, once its row stands, or asks at once. Read here, as the tables take the ask.
         #[cfg(feature = "liveliness")]
@@ -23767,9 +23812,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// One reply of `answer`, as its queryable makes it: to the place the answer's record says its
     /// query's row came by, written into that place's transmit slot under the session's lock, or to
     /// the session's own get. Refused, sending nothing, when its payload or its attachment is longer
-    /// than the session's `MAX_REPLY_PAYLOAD_BYTES`, or when its place lent it nothing to go over
-    /// (`ReplyError::NoRoom`); dropped, as a lost link drops it, when the session is closed or the
-    /// place holds another session than the query came on. A reply onto
+    /// than the session's `MAX_REPLY_PAYLOAD_BYTES`, and as one its link did not take when the
+    /// session is closed or the place holds another session than the query came on. A reply onto
     /// a link holds the link's replies unless the record's `raised` says this turn of the answer
     /// holds them already, and sets it when this one raised the hold, which the turn's end lets go
     /// of ([`Self::answer`]).
@@ -23782,7 +23826,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // The place the query came by, kept in its row as it arrived and read off it for the
         // reply: a reply goes there while the place holds the session the query came on, and is
-        // dropped and counted once it holds another, whose peer never asked it.
+        // refused and counted once it holds another, whose peer never asked it.
         let at = answer.at;
         // Held from the first reply, so the rest and the Final join its frame and the answer
         // leaves in one send. A hold another turn raised is that turn's to let go of. The reply
@@ -23808,17 +23852,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             parts,
             raises,
             raised: core::cell::Cell::new(false),
-            refused: core::cell::Cell::new(None),
+            went: core::cell::Cell::new(None),
             #[cfg(wz_owes_answers)]
             reads,
-            #[cfg(not(all(wz_send_lock, wz_in_place)))]
+            #[cfg(wz_owes_answers)]
             first: core::cell::Cell::new(true),
         };
         let stale = self.write_at_query_place(generation, &OwnMsg::Reply(&reply), &mut |core| {
             match Self::reply_fits(core, parts) {
                 Ok(()) => Some(at),
                 Err(refusal) => {
-                    reply.refused.set(Some(refusal));
+                    reply.went.set(Some(Err(refusal)));
                     None
                 }
             }
@@ -23829,15 +23873,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if reply.raised.get() {
             raised.set(true);
         }
-        // The place the take found was not lent to the reply: another holder had it, or it holds no
-        // link any more. It was written nowhere and is held nowhere, so its caller is told. The form
-        // that writes it in the call under the send lock the faces share finds there the link the
-        // take found (`Self::write_at_query_place`), and asks nothing.
-        #[cfg(not(all(wz_send_lock, wz_in_place)))]
-        if stale == Some(false) && reply.first.get() && reply.refused.get().is_none() {
-            return Err(ReplyError::NoRoom);
-        }
-        reply.refused.take().map_or(Ok(()), Err)
+        reply.told()
     }
 
     /// Whether the payload and the attachment of the reply `parts` describe are within the session's
@@ -23855,14 +23891,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// One reply to the session's own get, answered to its pending entry, which is the registry's:
     /// what the entry's consolidation forwards at once is handed to the leg's callback by this
     /// thread, once it lets go of the session, and what it holds is handed out when the answer
-    /// ends (`Self::answer`). Refused and dropped as [`Self::send_reply`] says.
+    /// ends (`Self::answer`). Refused as [`Self::send_reply`] says.
     // Out of line: the reply as the get is handed it lies in this frame, and a reply that goes onto
     // a link holds none of it.
     #[cfg(all(feature = "queryable", feature = "local-queryable"))]
     #[inline(never)]
     fn answer_own_get(&self, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
         let Some(mut core) = self.live() else {
-            return Ok(());
+            return Err(ReplyError::NoRoom);
         };
         Self::reply_fits(&core.0, parts)?;
         // Handed as it lies: a requester that keeps the reply copies what it keeps, and keeps
@@ -24748,12 +24784,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// leave the C caller nothing to read on a build that aborts on one. With `read-team` the
     /// task is [`READ_TEAM`] threads, each made by `spawn`, or its first alone where the session has
     /// one reader ([`Self::has_one_reader`]) or the stack makes readiness sets, the faces going to
-    /// the process's owners (`owners`): a team the system gives fewer threads is stopped whole and
-    /// answered `NoThread` as well. A start from a
+    /// the process's owners (`owners`): a team the system gives fewer threads is answered
+    /// `NoThread` as well, the threads made joined, none of which ran anything
+    /// (`Self::start_stands`), and a path's task of the program's left as it was. A start from a
     /// callback the pool's owner runs in a turn of this session is refused as one from the task's
     /// thread is. With `task-deadlines` each thread of the start, a path's task's too, begins by
     /// the start's deadline the program stated (`ReaderBody::start_by`, which `spawn` hands the
-    /// system), a start past it refused with the threads made stopped; and while a stop is under
+    /// system), a start past it refused with the threads made joined; and while a stop is under
     /// way, or one gave up at its deadline and no stop has seen the rest of the task end, a start
     /// is refused (`Stopping`).
     #[cfg(feature = "threads")]
@@ -24814,6 +24851,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Read under the reader's lock, which every stop moves the run under too. Begun before a
         // thread is made, so a callback it runs at once finds the task running.
         let run = self.begin_run();
+        #[cfg(feature = "read-team")]
+        self.tell_start(StartState::Making);
         let (thread, id) = spawn(ReaderBody {
             engine,
             run,
@@ -24822,6 +24861,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
         .inspect_err(|_| {
             self.reader_run.fetch_and(!TASK_RUNS, Ordering::AcqRel);
+            #[cfg(feature = "read-team")]
+            self.tell_start(StartState::Stands);
         })?;
         // Where the stack makes readiness sets the faces go to the process's owners as each link
         // is up, and the task is the seat alone, which serves the ports and the session's own entry
@@ -24849,10 +24890,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             any(feature = "listen", feature = "group")
         ))]
         self.followers.store(members > 0, Ordering::Release);
+        // Each path's tasks start with the read task, each on a thread of its own, in the same
+        // run, so the stop that ends the one ends the others.
+        #[cfg(feature = "link-tasks")]
+        let short = self
+            .start_path_tasks(
+                run,
+                #[cfg(feature = "task-deadlines")]
+                start_by,
+            )
+            .err();
+        #[cfg(feature = "link-tasks")]
+        let members = if short.is_none() { members } else { 0 };
+        #[cfg(all(feature = "read-team", not(feature = "link-tasks")))]
+        let short = None;
         #[cfg(feature = "read-team")]
         let (team, short) = {
             let mut team: Team = [const { None }; TEAM_PLACES];
-            let mut short = None;
+            let mut short = short;
             for member in team.iter_mut().take(members) {
                 match self.hold().map(|engine| {
                     spawn(ReaderBody {
@@ -24875,32 +24930,51 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             (team, short)
         };
+        // The threads made already end as they read the start refused, and are waited for under the
+        // reader's lock, so no other start finds one of them.
+        #[cfg(feature = "read-team")]
+        if let Some(refused) = short {
+            self.tell_start(StartState::Refused);
+            thread.join();
+            for (member, _) in team.into_iter().flatten() {
+                member.join();
+            }
+            #[cfg(feature = "link-tasks")]
+            self.join_refused_paths();
+            #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
+            self.followers.store(false, Ordering::Release);
+            self.run_ended(run);
+            self.tell_start(StartState::Stands);
+            return Err(refused);
+        }
         *reader = Some(ReadTask::Own {
             thread,
             id,
             #[cfg(feature = "read-team")]
             team,
         });
-        // The threads made already are stopped by the run they were made in, as any stop ends it.
         #[cfg(feature = "read-team")]
-        if let Some(refused) = short {
-            drop(reader);
-            let _ = self.stop_reader_as_stated();
-            return Err(refused);
-        }
-        // Each path's tasks start with the read task, each on a thread of its own, in the same
-        // run, so the stop that ends the one ends the others.
-        #[cfg(all(feature = "link-tasks", not(feature = "task-deadlines")))]
-        let paths = self.start_path_tasks(run);
-        #[cfg(all(feature = "link-tasks", feature = "task-deadlines"))]
-        let paths = self.start_path_tasks(run, start_by);
-        #[cfg(feature = "link-tasks")]
-        if let Err(refused) = paths {
-            drop(reader);
-            let _ = self.stop_reader_as_stated();
-            return Err(refused);
-        }
+        self.tell_start(StartState::Stands);
         Ok(())
+    }
+
+    /// The start under way stands at `now`, told to each thread it made (`Self::start_stands`).
+    #[cfg(all(feature = "threads", feature = "read-team"))]
+    fn tell_start(&self, now: StartState) {
+        *lock(&self.start_state) = now;
+        self.start_told.notify_all();
+    }
+
+    /// Whether the start that made the calling thread stands, once it is no longer being made: a
+    /// thread of one that is refused runs nothing, so the start, which may be made inside a callback
+    /// another call of the session's waits for, joins it with no call of the program's to wait for.
+    #[cfg(all(feature = "threads", feature = "read-team"))]
+    fn start_stands(&self) -> bool {
+        let mut start = lock(&self.start_state);
+        while *start == StartState::Making {
+            start = self.start_told.wait(start);
+        }
+        *start == StartState::Stands
     }
 
     /// Stop the read task as the program stated a stop of it: with `task-deadlines` given up at
@@ -27093,6 +27167,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         keyexpr: &str,
         links: EntityLinks,
     ) -> Result<KeyHold, Declined> {
+        // A key no peer could be told of names nothing.
+        if cfg!(not(feature = "declare")) {
+            return Err(Declined::NotBuilt);
+        }
         if (links.is_restricted() && self.refuses_links()) || link_sets::refuses_rule(links) {
             return Err(Declined::NotHonoured(
                 wz_capi_port::StatementNotHonoured::Links,

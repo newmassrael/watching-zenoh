@@ -430,7 +430,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .filter(|(_, place)| place.life.role() != LinkRole::Taken)
             .filter_map(|(at, place)| {
                 let facts = FaceRec::facts(place)?;
-                Some((at, place.id, facts.peer_hat == Some(true)))
+                #[cfg(feature = "declare")]
+                let ends = facts.peer_hat == Some(true);
+                // A build that reads no Declare hears no Final, so it waits for none.
+                #[cfg(not(feature = "declare"))]
+                let (_, ends) = (facts, false);
+                Some((at, place.id, ends))
             })
     }
 
