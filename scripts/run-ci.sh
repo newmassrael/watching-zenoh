@@ -28388,7 +28388,7 @@ layer_c1cc_api_compat_c() {
     _runci_leg a-quiet-peer-is-held-for-the-lease-it-said --after pico.default,capi-c.oracle-coop,zenoh-c-oracle,router -- _runci_guarded_test "C1cc a quiet peer is held for the lease it said" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_quiet_peer_is_held_for_the_lease_it_said_on_wz_and_by_zenoh_pico_for_its_own"
+        --exact "${WZ_TEST_PREFIX}a_quiet_peer_is_held_by_a_lease_it_did_not_say_on_zenoh_pico_alone_on_wz_and_on_the_original"
     wz_test_args wz-integration-tests group_leave_twice_and_diff
     _runci_leg a-member-leaves-its-group-as-its-original-does --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a member leaves its group as its original does" \
         cargo test -p wz-integration-tests \

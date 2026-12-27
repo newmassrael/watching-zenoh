@@ -2859,6 +2859,28 @@ mod tests {
         assert_eq!(*config.state().policies.policy(), OPENING_POLICY);
     }
 
+    /// zenoh's value of a rule of a session is one a program may state only in a build with
+    /// `zenoh-session-rules`, which the pico ABI has off: without it the door refuses the value as it
+    /// does any other the build left out. CONTROL: a policy of another kind is taken in either
+    /// build. Turned red by a feature that brings no domain its second value.
+    #[test]
+    fn zenohs_value_of_a_session_rule_is_taken_only_where_the_build_carries_the_rules() {
+        let (entry, value) = one_allowed();
+        let mut config = Config::new();
+        assert_eq!(config.policy(entry.id(), value), Z_OK, "CONTROL");
+        let answer = if cfg!(feature = "zenoh-session-rules") {
+            Z_OK
+        } else {
+            Z_ERR_CONFIG_INVALID_VALUE
+        };
+        for (policy, zenohs) in [
+            ("open-initial-sn", "zid-hash"),
+            ("droppable", "best-effort-or-drop"),
+        ] {
+            assert_eq!(config.policy(policy, zenohs), answer, "{policy}");
+        }
+    }
+
     /// The retired `outbound-key-canon`, `congestion-control-check`, `dial-in-flight`,
     /// `reply-ext-chain`, `stale-sn-chain`, `consolidation-numbering`,
     /// `held-replies-at-deadline` and `link-lease` are names no policy has: the policy door refuses

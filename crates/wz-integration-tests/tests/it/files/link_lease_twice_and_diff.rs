@@ -5,9 +5,10 @@
 //! advertised different leases, read off each original and off wz in that original's place. A
 //! relay between the two ends stops carrying one side's bytes and times when the other side lets
 //! the link go, which it does by closing its end. wz holds the link for the lease its peer said
-//! under either interface, as zenoh does; what zenoh-pico does there is judged its defect, in the
-//! cells `z_open 0 scene-dialled-lease` and `z_open 0 scene-accepted-lease`. No lease is written
-//! here as the expected value: zenoh-c's run is.
+//! under either interface, as zenoh does, and what zenoh-pico does there is judged a defect (the
+//! cell `z_open 0 scene-dialled-lease` and the cell `z_open 0 scene-accepted-lease` of
+//! `deploy/capi-pico-differential/cells.toml`). No lease is written here as the expected value:
+//! zenoh-c's run is.
 //!
 //! Two scenes, one for each side of the handshake:
 //!
@@ -399,15 +400,16 @@ fn wait_for_port(port: u16, what: &str) {
 }
 
 /// Each wz arm holds a quiet peer's link for the lease the peer said, as zenoh-c does, on the side
-/// that dialled and on the side that accepted, where zenoh-pico's dialler lets go by its own
-/// shorter lease and its acceptor holds on by its own longer one. Turned red by a session that
+/// that dialled and on the side that accepted. zenoh-pico's dialler lets go by its own shorter
+/// lease, as the cell `z_open 0 scene-dialled-lease` judges, and its acceptor holds on by its own
+/// longer one, as the cell `z_open 0 scene-accepted-lease` does. Turned red by a session that
 /// holds a peer for its own lease on either side.
 // wz-proves: none -- grades how long a quiet peer is held against both originals
 #[test]
 #[ignore = "cc-compiles a session program against both pico and both zenoh-c libraries and \
             times a quiet peer against a stock zenohd and a real zenoh-c peer; run by run-ci \
             Layer C1cc"]
-fn a_quiet_peer_is_held_for_the_lease_it_said_on_wz_and_by_zenoh_pico_for_its_own() {
+fn a_quiet_peer_is_held_by_a_lease_it_did_not_say_on_zenoh_pico_alone_on_wz_and_on_the_original() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (zc_include, _libdir, _examples) = zenoh_c_oracle();
     let zc_libdir = zenoh_c_shared_library()
