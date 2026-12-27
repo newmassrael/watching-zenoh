@@ -698,8 +698,9 @@ pub enum DialSet {
     #[default]
     FirstAnswering,
     /// Each is a peer of its own: the dial role's face holds the first that answers, and once it
-    /// is up or held every other endpoint is dialled once as a face of its own beside it, within
-    /// `max_faces`; one not reached is passed over. What a peer holds of the endpoints its config
+    /// is up or held every other endpoint is dialled as a face of its own beside it, within
+    /// `max_faces`; one not reached is passed over, and one lost is dialled again on its own face
+    /// where the session dials a lost endpoint again ([`CoopConfig::redial_ms`]). What a peer holds of the endpoints its config
     /// states (`listen`).
     #[cfg(feature = "listen")]
     Every,
