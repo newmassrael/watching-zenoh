@@ -33,6 +33,7 @@ libc = "0.2"
 cc = "1"
 
 [dev-dependencies]
+wz-host-test-support = { path = "../wz-host-test-support" }
 wz-test-panics = { path = "../wz-test-panics" }
 
 [[test]]
