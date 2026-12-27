@@ -10908,13 +10908,9 @@ layer_c1al_cargo_test_unixpipe() {
 #   4. clippy-gates the LIB under --no-default-features --features
 #      transport-multilink ALONE (proves the feature composes standalone — the
 #      transport-unicast dependency + the codec-union select_link gate);
-#   5. R311y211 — runs the reconnect×multilink COEXISTENCE unit test on the FULL
-#      default feature set + transport-multilink (the combo the y205 XOR forbade),
-#      pinning the reset_for_reopen GUARD MECHANICS on a synthetically-populated
-#      link set (SN preserved while a link is live; re-seeded once the set is
-#      empty).
-#      Clippy floors the ex-XOR combo on BOTH crates (the guard lives in
-#      wz-session-core).
+#   5. R311y211 — clippies the FULL default feature set + transport-multilink (the
+#      combo the y205 XOR forbade) on BOTH crates (the guard of reset_for_reopen lives in
+#      wz-session-core, and the core's wide leg runs its test);
 #   6. R311y212 slice-2 — the per-link AUTO-RE-ADD e2e (session_multilink_readd_e2e):
 #      A's production peer_loop re-dials + re-JOINs a dropped dialed link (the
 #      harness kills one of B's accepted links), proving a flapped aggregated link
@@ -11021,10 +11017,10 @@ layer_c1ba_cargo_clippy_transport_multilink() {
         _c1ba_cargo clippy -p wz-session-core --no-default-features --features alloc,transport-multilink,session-unicast,codec-close --lib --quiet -- -D warnings
     _runci_leg clippy-session-core-nodefault-lib.alloc.transport-multilink.session-unicast.transport-keepalive -- \
         _c1ba_cargo clippy -p wz-session-core --no-default-features --features alloc,transport-multilink,session-unicast,transport-keepalive --lib --quiet -- -D warnings
-    # R311y211 invocation 5 — the ex-XOR coexistence proof: default features
-    # (which carry session-reconnect) + transport-multilink now COMPILE and the
-    # reset_for_reopen runtime guard preserves the survivor's shared SN.
-    _runci_leg reset-for-reopen-preserves-shared-sn-while-a-link-is-live -- _runci_guarded_test "C1ba reset_for_reopen_preserves_shared_sn_while_a_link_is_live" cargo test -p wz-runtime-tokio --features transport-multilink --lib reset_for_reopen_preserves_shared_sn_while_a_link_is_live --quiet
+    # R311y211 invocation 5 — default features (which carry session-reconnect) with
+    # transport-multilink compile. That a reopen keeps a survivor's shared SN is the
+    # session core's `reset_for_reopen_preserves_shared_sn_while_a_link_is_live`, which
+    # its wide leg (nondefault_test_legs.toml) runs.
     _runci_leg clippy-runtime-tokio-lib.transport-multilink -- \
         _c1ba_cargo clippy -p wz-runtime-tokio --features transport-multilink --lib --quiet -- -D warnings
     # the guard lives in wz-session-core; clippy-floor the ex-XOR combo THERE
