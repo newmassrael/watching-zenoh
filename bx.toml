@@ -1043,6 +1043,37 @@ network = "pinned"
 tools = ["kconfiglib"]
 memory = { floor_mb = 3072, want_mb = 4096 }
 
+# THE RECORDS A RELEASE OF THE PICO C LIBRARY IS COMPILED BY (docs/design/release-profile.md 6.1): one action for each
+# record, of the library wz's own package entry ships (`wz_package.py --artifact capi-pico --profile-record`), by
+# target and threading arm. `bx --product library-profile-<record> --at <driver> --source library=<commit> --into <dir>`
+# gives the `.profdata` and its `.json`, which the record lane commits under deploy/profiles; a person types none of it.
+# The commit asked is laid as the size images lay theirs, and its own recorder is run, whose key its own release build
+# holds, so nothing of the driver but these words reaches the record. The package is linked without packed relocations
+# on this platform (wz_package.py, `library_form`), and wz_package.py's selftest holds these words to the library it
+# builds. The counts depend on how the threads of a run interleaved, so the first product stands. It measures no time.
+# A repository that builds a release by a pin of wz declares actions of its own: its records are of its workspace.
+[actions.library-profile-x86-64-unknown-linux-gnu-mt]
+run = "python3 -I products/library-profile-work/mt/tree/scripts/lib/capi_library_build.py --record-profile products/library-profile-mt/x86_64-unknown-linux-gnu-mt.profdata --scenes products/library-profile-work/mt/tree/deploy/profiles/scenes.toml --manifest-path products/library-profile-work/mt/tree/Cargo.toml --crate wz-capi-pico-lib --target x86_64-unknown-linux-gnu --release-form --without capi-packed-relocs products/library-profile-work/mt/tree/configs/profiles/host-peer-ext-admin.conf"
+sources = [{ name = "library", git = "self", commit_file = "deploy/size-pair.commit", at = "products/library-profile-work/mt/tree", submodules = true, repository = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "docs/abi", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }]
+inputs = [".cargo/config.toml", "deploy/size-pair.commit"]
+products = ["products/library-profile-mt"]
+cache = true
+reproducible = false
+network = "pinned"
+tools = ["kconfiglib"]
+memory = { floor_mb = 3072, want_mb = 4096 }
+
+[actions.library-profile-x86-64-unknown-linux-gnu-st]
+run = "python3 -I products/library-profile-work/st/tree/scripts/lib/capi_library_build.py --record-profile products/library-profile-st/x86_64-unknown-linux-gnu-st.profdata --scenes products/library-profile-work/st/tree/deploy/profiles/scenes.toml --manifest-path products/library-profile-work/st/tree/Cargo.toml --crate wz-capi-pico-lib --target x86_64-unknown-linux-gnu --release-form --without capi-packed-relocs products/library-profile-work/st/tree/configs/profiles/host-peer-ext-admin-st.conf"
+sources = [{ name = "library", git = "self", commit_file = "deploy/size-pair.commit", at = "products/library-profile-work/st/tree", submodules = true, repository = true, paths = [".cargo", ".gitattributes", ".gitignore", ".gitmodules", "Cargo.lock", "Cargo.toml", "bx.toml", "captures", "configs", "crates", "deploy", "docs/abi", "out", "rust-toolchain.toml", "scripts", "third-party", "vendor/mbedtls", "vendor/sce", "vendor/tf-psa-crypto", "vendor/zenoh-pico"] }]
+inputs = [".cargo/config.toml", "deploy/size-pair.commit"]
+products = ["products/library-profile-st"]
+cache = true
+reproducible = false
+network = "pinned"
+tools = ["kconfiglib"]
+memory = { floor_mb = 3072, want_mb = 4096 }
+
 [checks.perf-pair]
 plan = ["python3", "scripts/lib/perf_landings.py", "--pair-units", "perf-pair"]
 uses = ["perf-base-arms", "perf-head-arms"]
