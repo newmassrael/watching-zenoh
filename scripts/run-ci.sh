@@ -9669,10 +9669,9 @@ layer_c1ad_cargo_test_lowlatency() {
 #      transport mode (multilink / lowlatency / batching) — qos and lowlatency
 #      are RUNTIME-exclusive (the symmetric set_qos_offer / set_lowlatency_offer
 #      guards) but MUST compile together — plus the minimal --no-default-features
-#      qos build (arrays cross a lean profile); R311y216 RUNS the exclusivity unit
-#      test (is_qos_negotiates_by_and_and_is_lowlatency_exclusive) under BOTH
-#      features so the reciprocal-guard symmetry has executed CI coverage, not just
-#      a cargo-check compile;
+#      qos build (arrays cross a lean profile). The exclusion itself is the session
+#      core's test `recorded_sends::qos_is_what_both_sides_offer_and_excludes_lowlatency`,
+#      which the wide leg of wz-session-core (nondefault_test_legs.toml) runs;
 #   5. R311y217: RUNS the multilink priority-select segregation tests (two joined
 #      recording-driver links, SAME reliability + DISTINCT priority bands) proving
 #      `select_link(reliability, priority)` pins each conduit to one link on the
@@ -9709,18 +9708,10 @@ layer_c1bb_cargo_test_qos() {
     # flush waiting for a lock a sender holds.
     wz_test_args wz-runtime-tokio packed_writer_e2e
     _runci_leg packed-writer-e2e -- _runci_guarded_test "C1bb packed_writer_e2e" cargo test -p wz-runtime-tokio --features transport-qos,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet
-    _runci_leg is-qos-negotiates-by-and-and-is-lowlatency-exclusive -- _runci_guarded_test "C1bb is_qos_negotiates_by_and_and_is_lowlatency_exclusive" cargo test -p wz-runtime-tokio --features transport-qos,transport-lowlatency,transport-unicast --lib is_qos_negotiates_by_and_and_is_lowlatency_exclusive --quiet
     # `session-extqos` is in this lane's feature set: the tests that pin the
     # negotiated metadata onto the link's egress-selection inputs (zenoh's
     # `link.reconfigure` at the end of establishment) compile only with it.
     _runci_leg multilink -- _runci_guarded_test "C1bb multilink::" cargo test -p wz-runtime-tokio --features transport-qos,session-extqos,transport-multilink,transport-batching,codec-push,codec-close,transport-unicast --lib multilink:: --quiet
-    # R311y835 — the per-priority TX staging + strict-priority drain. `batch_tx_tests`
-    # otherwise rides the DEFAULT Layer C1 workspace run, and `transport-qos` is not a
-    # default feature of wz-runtime-tokio: its `cfg(transport-qos)` cases would be
-    # compiled out there, so without this line the scheduling claim has no lane that
-    # sees it. The fragmentation-interplay case needs transport-fragmentation and runs
-    # in Layer C1l instead.
-    _runci_leg batch-tx-tests -- _runci_guarded_test "C1bb batch_tx_tests::" cargo test -p wz-runtime-tokio --features transport-qos,transport-batching,codec-push,codec-close,transport-unicast --lib batch_tx_tests:: --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-qos.session-extqos..codec-close.transport-unicast -- \
         _c1bb_cargo clippy -p wz-runtime-tokio --all-targets --features transport-qos,session-extqos,transport-multilink,transport-batching,codec-push,codec-close,transport-unicast --quiet -- -D warnings
     # R311y514 — the `cfg(not(transport-multilink))` twin of the write-back seam.
@@ -13336,19 +13327,14 @@ layer_c1sb_switchboard_crates() {
 # (own zid, peer zid) pair masked to the negotiated FrameSN ring
 # (`establishment/mod.rs:104-118`, called at `open.rs:440` and
 # `accept.rs:646`); before R311y816 every wz host announced the literal `0`
-# its `SessionInitParams` was constructed with. Two halves, two crates:
-# `wz_session_core::initial_sn` is the derivation and
-# `session_glue::derived_initial_sn_tests` is the encode-seam wiring.
+# its `SessionInitParams` was constructed with.
+# `wz_session_core::initial_sn` is the derivation, and what an Open announces of
+# it is the session core's `handshake::open_origin` tests, which its wide leg
+# (nondefault_test_legs.toml) runs.
 #
-# Its own leg because no other leg selects either module -- the session-core
-# half is `#[cfg(feature = "codec-open-body")]` and no test lane names that
-# feature (C1h's subset 15 is a CLIPPY arm, which does not compile tests),
-# while the runtime-tokio half rides default features into Layer C1's
-# unfiltered `--workspace` run, where a module that stopped being compiled
-# would only make a summary number smaller. That is the R311y807 / R311y814
-# class: a filter that selects zero tests still exits 0.
+# Its own leg because no other leg compiles the derivation alone.
 #
-# The session-core arm is deliberately `--no-default-features --features
+# The arm is deliberately `--no-default-features --features
 # codec-open-body`, the BARE subset: it proves the derivation carries its own
 # hash dependency through that one feature, so a build that can emit an Open
 # frame can always derive its origin. The bare subset has no `alloc`, which is
@@ -13359,8 +13345,6 @@ layer_c1ca_cargo_test_derived_initial_sn() {
     _runci_leg initial-sn -- _runci_guarded_test "C1ca initial_sn" \
         cargo test -p wz-session-core --no-default-features --features codec-open-body \
         --lib initial_sn --quiet
-    _runci_leg derived-initial-sn -- _runci_guarded_test "C1ca derived_initial_sn" \
-        cargo test -p wz-runtime-tokio --lib derived_initial_sn --quiet
     _runci_legs_close
 }
 
@@ -14775,16 +14759,8 @@ layer_c1o_keyexpr_gating_behavior() {
 # the TX-side fragmentation half (an oversize FRAME splits into a
 # `T_MID_FRAGMENT` chain). transport-fragmentation pulls `reassembly`
 # (full-duplex), so these runs cover both `frame_encode::fragment_*` (the
-# wire split + parse round-trip) and the `send_push_literal`
-# fragment-and-reassemble e2e (session_glue `fragment_tx_tests`).
-#
-# R311jp: the transport-fragmentation invocation also carries the batching
-# x fragmentation interplay test (session_glue `batch_tx_tests::
-# oversize_publish_drains_open_frame_then_fragments`) — default features
-# keep transport-batching ON, so the oversize-while-batching drain order
-# is pinned here; the rest of `batch_tx_tests` rides the default Layer C1
-# workspace run, and the FeatureDisabled NEG rides the C1j subsets (their
-# base omits transport-batching).
+# wire split + parse round-trip) and what a session's put past its batch leaves
+# as (the session core's `recorded_sends` and `recorded_batches`).
 #
 # A fragment lost, doubled or overtaken on the link, and the messages after it, are
 # judged over the simulated world by wz-capi-coop's `tests::face_rejoin::`.
@@ -19514,16 +19490,10 @@ layer_c4c_runtime_tokio_subset_matrix() {
 # via Layer C1's `cargo test --workspace`, so a subset-specific runtime
 # behaviour regression had no guard.
 #
-# R311hw / R311hx — the codec & declare behavioural NEG / isolation
-# guards (session_glue.rs send_*_rejects_with_feature_disabled_when_*_off:
-# codec-push / codec-request -> SendWireError; declare-keyexpr /
-# -subscriber / -queryable / -token -> SendDeclareError; declare-interest
-# -> SendWireError) ride these same subsets: a subset that composes the
-# consumer plane with one of those gates OFF runs the matching guard,
-# asserting the signature-stable emit path returns the typed
-# FeatureDisabled reject (never a falsely-Ok no-op). This is the BEHAVIOUR
-# complement to Layer F, which only proves the codec bytes shrink
-# (footprint), not that the off path rejects correctly.
+# That a send whose codec the build leaves out is refused, never answered as
+# sent, is the session core's
+# `recorded_sends::a_send_the_build_has_no_codec_for_is_refused_with_nothing_written`,
+# run in a form of none of those codecs (nondefault_test_legs.toml).
 #
 layer_c1j_runtime_tokio_subset_behavior() {
     local i name seen=0 failed=0

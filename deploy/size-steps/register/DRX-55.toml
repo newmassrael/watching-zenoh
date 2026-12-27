@@ -1,0 +1,13 @@
+title = "the arms no declaration runs lie apart from those one does"
+design = "docs/size/steps/decl-receive.md"
+section = "48"
+status = "branch"
+branch = "drx-cold-arms-1227"
+change = "Ie1394d5726f1a8e4196453dd3cef21956acdcc5d"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-51"]
+# A step for lines: no arm is taken away, and one copy of a token's news is.
+estimate = [-128, 64]
+deletes = ["the news of a token written into each reading of one"]

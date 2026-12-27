@@ -43,8 +43,8 @@
 //!     silently failed, the downstream `is_qos()` clamp forces DEFAULT, yet both the
 //!     branch-taken witness (keyed off the CLI flag) and `received mesh data` (the
 //!     DEFAULT-clamped delivery still succeeds) would still fire. That `is_qos`
-//!     negotiation itself is covered by the `is_qos_negotiates_by_and_and_is_lowlatency_exclusive`
-//!     lib unit test — this lane must not be read as proof that qos actually engaged.
+//!     negotiation itself is covered by the session core's
+//!     `recorded_sends::qos_is_what_both_sides_offer_and_excludes_lowlatency` — this lane must not be read as proof that qos actually engaged.
 //!   - It also does NOT prove the y219b joined-secondary DELIVERY fix. B's
 //!     `received mesh data` witness is the `data_seen` counter, incremented UPSTREAM of
 //!     the `faces.get(inbound)=None` drop gate y219b fixed
