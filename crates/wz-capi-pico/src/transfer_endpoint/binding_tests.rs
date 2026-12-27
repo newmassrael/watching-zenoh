@@ -57,7 +57,7 @@ const STREAM: &CStr = c"demo/transfer/stream";
 struct Kind {
     protocol: &'static str,
     keys: &'static [&'static CStr],
-    piece_bytes: usize,
+    piece_bytes: u32,
     place_bytes: usize,
 }
 
