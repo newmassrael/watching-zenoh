@@ -5,7 +5,7 @@
 -->
 <!--
   The command `seq` that replies to the query `query` with an error, whose value is `payload`
-  (QUERY-REPLY, asp.toml). The key expression is `keyexpr`, which an error does not carry.
+  (QUERY-REPLY, asp.toml). An error reply names no key expression.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -15,7 +15,6 @@
   <datamodel>
     <data id="seq" sce:type="uint64" sce:direction="in"/>
     <data id="query" sce:type="uint64" sce:direction="in"/>
-    <data id="keyexpr" sce:type="string[1024]" sce:direction="in"/>
     <data id="payload" sce:type="bytes[4096]" sce:direction="in"/>
   </datamodel>
   <sce:record-match>
@@ -25,7 +24,7 @@
         <sce:union-match field="request" variant="QUERY_REPLY">
           <sce:record-match>
             <sce:specific field="query" param="query"/>
-            <sce:specific field="keyexpr" param="keyexpr"/>
+            <sce:omit field="keyexpr"/>
             <sce:specific field="payload" param="payload"/>
             <sce:specific field="is_error" value="true"/>
             <sce:omit field="sample_kind"/>

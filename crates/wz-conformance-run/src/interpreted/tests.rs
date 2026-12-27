@@ -1608,7 +1608,6 @@ impl Implementation {
                 return self.confirms(now, number, 5);
             };
             self.confirms(now, number, 0);
-            let keyexpr = after("keyexpr").map(read_text).unwrap();
             let payload = after("payload").map(read_octets).unwrap();
             if self.fault == Fault::EndsFirst {
                 self.frames(now, &[0x1a, request]);
@@ -1620,11 +1619,16 @@ impl Implementation {
                 };
                 let length = written_number(payload.len());
                 let body = [&[header], &length[..], &payload].concat();
+                let answers = self.queries.iter().find(|of| of.request == request);
+                let queryable = answers.map(|of| of.queryable).unwrap();
+                let on = self.entities.iter().find(|of| of.handle == queryable);
+                let on = on.map(|of| of.key.clone()).unwrap();
                 if self.fault != Fault::SendsNothing {
-                    self.responds(now, request, &keyexpr, &body);
+                    self.responds(now, request, &on, &body);
                 }
                 return;
             }
+            let keyexpr = after("keyexpr").map(read_text).unwrap();
             let body = if holds("sample_kind") {
                 let attachment = after("attachment").map(read_octets).unwrap();
                 let length = u8::try_from(attachment.len()).unwrap();

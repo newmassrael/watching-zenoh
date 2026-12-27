@@ -3,11 +3,22 @@ format_version = 1
 
 [libraries]
 zenoh-pico = "pass"
-wz-pico = "pass"
+wz-pico = "inconc"
 zenoh = "pass"
 wz-zenoh = "pass"
 zenoh-c = "pass"
 wz-zenoh-c = "pass"
+
+[[why]]
+libraries = ["wz-pico"]
+text = '''
+wz's library with the interface of zenoh-pico lets a session have 24 gets waiting for their answers at
+once (`MAX_PENDING_QUERIES`) and refuses its user the next, so the case has no 30 Requests to read. No
+message is wrong. zenoh-pico holds them in a list with no such limit.
+'''
+sources = [
+    '`vendor/zenoh-pico/src/session/query.c` @ `zn->_pending_queries = _z_pending_query_slist_push_empty(zn->_pending_queries);`',
+]
 
 [faults]
 NamesWhole = "pass"

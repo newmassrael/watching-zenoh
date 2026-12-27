@@ -244,7 +244,7 @@
     <onentry>
       <assign location="seq" expr="seq + 1"/>
       <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendQueryReplyError"
-            sce:template-args="seq query keyexpr payload"/>
+            sce:template-args="seq query payload"/>
       <sce:start-timer timer="t_answer"/>
     </onentry>
     <transition sce:receive="ut" sce:test-template="ConfirmOkOf" sce:template-args="seq"
