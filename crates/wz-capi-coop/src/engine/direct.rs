@@ -1564,6 +1564,18 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         self.group.as_ref().and_then(|group| group.notes.sender())
     }
 
+    /// How the answers to the session's requests name them where the record being handed came from:
+    /// as the session drew their ids on a link, and in the session's own names on a group, whose
+    /// members hear the answers to each other's too (`RequestNames`).
+    #[cfg(all(feature = "group", feature = "query"))]
+    #[inline(always)]
+    fn request_names(&self) -> wz_session_core::wire_id::RequestNames {
+        match &self.group {
+            Some(_) => wz_session_core::wire_id::RequestNames::on_group(self.engine.zid.as_slice()),
+            None => wz_session_core::wire_id::RequestNames::LINK,
+        }
+    }
+
     /// Route `record` where it is a Push or a Request a member sent on a group the engine's router
     /// holds (`Session::routes_groups`), as the router routes what its multicast face brings in
     /// (`FaceRouter::route_mcast_ingress` and `route_mcast_ingress_request`): to the session it
@@ -2056,11 +2068,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 let face = self.records.face;
                 #[cfg(wz_group_senders)]
                 let sender = self.sender();
+                #[cfg(feature = "group")]
+                let names = self.request_names();
                 super::dropped::tell_unasked(
                     &mut held.0,
                     face,
                     #[cfg(wz_group_senders)]
                     sender,
+                    #[cfg(feature = "group")]
+                    names,
                     record,
                 );
                 if kind == RecordKind::Response {
@@ -2070,6 +2086,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                         face,
                         #[cfg(wz_group_senders)]
                         sender,
+                        #[cfg(feature = "group")]
+                        names,
                         record,
                     );
                     self.engine.end_gets(ended);
@@ -2078,6 +2096,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                         face,
                         #[cfg(wz_group_senders)]
                         sender,
+                        #[cfg(feature = "group")]
+                        names,
                         record,
                     );
                     self.engine.end_held(held);
@@ -5864,7 +5884,11 @@ fn let_group_go<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
 /// What the engine's other parts ask of a face's row: the acts of the row's read slot, its send
 /// place and its words, which the row lays out (`PeerLocked`). Built where one of its acts is.
 #[cfg(any(
-    all(feature = "link-times", wz_send_waits, not(wz_one_link)),
+    all(
+        feature = "link-times",
+        not(wz_one_link),
+        any(wz_send_waits, all(feature = "push", wz_held_waits))
+    ),
     all(wz_face_joins, feature = "connectivity"),
     feature = "group",
     feature = "router",
@@ -5878,7 +5902,11 @@ fn let_group_go<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     all(not(wz_told_at_once), any(feature = "gossip", test))
 ))]
 pub(super) trait DirectRow<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
-    #[cfg(all(feature = "link-times", wz_send_waits, not(wz_one_link)))]
+    #[cfg(all(
+        feature = "link-times",
+        not(wz_one_link),
+        any(wz_send_waits, all(feature = "push", wz_held_waits))
+    ))]
     fn stated_send_wait_us(&self) -> Option<u64>;
 
     #[cfg(all(feature = "link-times", wz_send_waits, not(wz_one_link)))]
@@ -5952,7 +5980,11 @@ pub(super) trait DirectRow<L: CoopLinks + 'static, C: ClockSource + 'static, Abi
 }
 
 #[cfg(any(
-    all(feature = "link-times", wz_send_waits, not(wz_one_link)),
+    all(
+        feature = "link-times",
+        not(wz_one_link),
+        any(wz_send_waits, all(feature = "push", wz_held_waits))
+    ),
     all(wz_face_joins, feature = "connectivity"),
     feature = "group",
     feature = "router",
@@ -5972,9 +6004,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     // the slot it holds: each writes the row's words, which the holder reaches as it reaches the slot.
 
     /// How long, in microseconds, a message that may not be dropped waits for room on the row's
-    /// link, where one is stated for it ([`Self::tell_facts`]), read with no take of its place;
-    /// `None` for the session's and for a group's row, whose own send reads its wait.
-    #[cfg(all(feature = "link-times", wz_send_waits, not(wz_one_link)))]
+    /// link, and one that may be at most, where one is stated for it ([`Self::tell_facts`]), read
+    /// with no take of its place; `None` for the session's and for a group's row, whose own send
+    /// reads its wait.
+    #[cfg(all(
+        feature = "link-times",
+        not(wz_one_link),
+        any(wz_send_waits, all(feature = "push", wz_held_waits))
+    ))]
     fn stated_send_wait_us(&self) -> Option<u64> {
         let wait_ms = self.site.facts().send_wait_ms()?;
         Some(wait_ms.saturating_mul(1_000))
@@ -17964,11 +18001,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let made_in = made_in(state);
         let mut calls = LinkMaking::<Abi> {
             #[cfg(feature = "shared-key-ids")]
-            key_ids: &state.key_ids,
+            key_ids: tables(&state.app).shared_key_ids(),
             lent: core::marker::PhantomData,
             face: held_face,
-            #[cfg(feature = "shared-key-ids")]
-            reads_key_ids: false,
             #[cfg(feature = "shared-key-ids")]
             limits: &state.engine.limits,
             #[cfg(feature = "keyexpr-declare-on-interest")]
@@ -18057,12 +18092,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         session
             .actions
             .reopen_peer(unsafe { face.common.place().as_ref() });
-        #[cfg(feature = "shared-key-ids")]
-        let reads_key_ids = calls.reads_key_ids;
-        #[cfg(not(feature = "shared-key-ids"))]
-        let reads_key_ids = false;
         // What the face's set is told of its link, before the link carries anything.
-        state.link_tables(held_face, TablesOf::Link { reads_key_ids });
+        state.link_tables(held_face, TablesOf::Link);
         // SAFETY: the making wrote the records whole at their place (`LinkCalls::wire_parts`), and
         // nothing wrote the row since.
         unsafe { slot.beside_mut().hold_link() };
@@ -18685,7 +18716,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &SendWait::of(false),
             ((), no_room),
             super::room_wait::EachPass::new(&mut pass),
-            |()| (),
+            |(), _| (),
         );
     }
 
@@ -19432,7 +19463,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return None;
         }
         #[cfg(wz_behind_waiters)]
-        if walk.behind.drops(&self.rooms, self.held_drop, at) {
+        if walk
+            .behind
+            .drops(&self.rooms, self.held_drop, at, |left_us| {
+                self.at_most_stated(Some(at), left_us)
+            })
+        {
             return None;
         }
         #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
@@ -20235,9 +20271,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`RoomAsk::Spent`). `leg` is told whether its pass is the first. A refusal for want of
     /// room is no outcome of the leg's, which the next pass makes; a sender that waits for no
     /// room (`Self::waits_for_no_room`) is refused a put that may not be dropped
-    /// (`FanoutError::NoRoom`). What the last leg came to. A place that holds no link sends
-    /// nothing, and a face whose place holds no wire is handed `leg` as it is, which answers for
-    /// itself.
+    /// (`FanoutError::NoRoom`), and told the drop of any other as its queue profile tells one. What
+    /// the last leg came to. A place that holds no link sends nothing, and a face whose place holds
+    /// no wire is handed `leg` as it is, which answers for itself.
     ///
     /// A droppable put's first pass, where other threads send, is dropped as its queue profile
     /// drops it behind another holder, before anything of the session is taken: on a face a wait
@@ -20300,7 +20336,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_behind_waiters)]
             if droppable && first_pass && <CoopForm as ThreadForm>::OTHER_THREADS {
                 let mut behind = BehindWaiters::new(true, self.wait_before_drop_us);
-                if behind.drops(&self.rooms, self.held_drop, 0) {
+                if behind.drops(&self.rooms, self.held_drop, 0, |left_us| {
+                    self.at_most_stated(Some(0), left_us)
+                }) {
                     let told = behind.dropped().unwrap_or(false);
                     return dropped.take().map_or(Ok(0), |dropped| dropped(told));
                 }
@@ -20326,9 +20364,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &wait,
             (made, no_room),
             super::room_wait::EachPass::new(&mut pass),
-            |_| {
+            |_, why| {
                 self.count_unsent_drop();
-                Err(FanoutError::NoRoom)
+                Err(why)
             },
         )
     }
@@ -20471,10 +20509,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Behind a send, by the queue profile's `held_drop`, with nothing of the session held
     /// (`LinkRooms::for_held_place`): pico's drops it on the face at once and tells the caller, as
     /// pico's put fails when its try of the transmit lock finds it held; zenoh's asks the face's
-    /// link for room within `wait_before_drop`, tries the place again once the link took room and
-    /// drops the publish on the face, untold, when it took none. A face that names no wait for its
-    /// room is waited for. A build without the held-conduit wait (`tx-held-wait`) answers either
-    /// profile as pico's. Where the faces share one send place no publish finds a face's held.
+    /// link for room within `wait_before_drop` and within what that link states
+    /// (`Self::at_most_stated`), tries the place again once the link took room and drops the
+    /// publish on the face when it took none, told where the profile tells a drop. A face that
+    /// names no wait for its room is waited for. A build without the held-conduit wait
+    /// (`tx-held-wait`) answers either profile as pico's. Where the faces share one send place no
+    /// publish finds a face's held.
     #[cfg(wz_put_marks)]
     fn behind_held_place(&self, row: &DirectFace<L, C, Abi>, at: usize) -> Behind<DroppedOn> {
         #[cfg(test)]
@@ -20489,8 +20529,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Behind::WaitForSession;
         }
         self.rooms
-            .for_held_place(self.held_drop, at, self.wait_before_drop_us)
-            .behind()
+            .for_held_place(
+                self.held_drop,
+                at,
+                self.at_most_stated(Some(at), self.wait_before_drop_us),
+            )
+            .behind(self.held_drop.tells())
     }
 
     /// What a droppable publish's leg answers once it is dropped on a face whose send place

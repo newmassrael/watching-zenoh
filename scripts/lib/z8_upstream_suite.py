@@ -1601,7 +1601,7 @@ def panic_reasons(text: str, limit: int = 3, place: bool = False) -> list[str]:
 
     The message is the line after `panicked at <place>:`; a run with a hundred failures that all say
     one thing is one reason, which is what the table of recorded differences is made of. With
-    `place` the line of the test that panicked leads the message (`Z8_PLACES`): a test that has
+    `place` the line of the test that panicked leads the message, as a file's row says it: a test that has
     several assertions of one text says which one failed."""
     seen: dict[str, int] = {}
     for m in re.finditer(r"panicked at ([^\n]*):\n([^\n]*)", text):
@@ -1841,7 +1841,7 @@ def measure_row(name: str, build: Build, report: pathlib.Path) -> str:
         return f"{name}\tempty\t{ran}"
     if rc == 0:
         return f"{name}\tpass\t{ran}"
-    reasons = " || ".join(panic_reasons(text, place=bool(os.environ.get("Z8_PLACES"))))
+    reasons = " || ".join(panic_reasons(text, place=True))
     return f"{name}\tfail\t{ran} [{named(failed_tests(rlog))}] {reasons}"
 
 
