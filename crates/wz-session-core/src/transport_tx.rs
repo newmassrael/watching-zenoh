@@ -2212,10 +2212,14 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 to.copy_from_slice(bytes);
                 Ok(bytes.len())
             });
-            matches!(
-                self.send_lent_on(self.own, reliability, priority, bytes.len(), &write),
-                Lend::Sent
-            )
+            let sent = self.send_lent_on(self.own, reliability, priority, bytes.len(), &write);
+            // Counted as one handed over as bytes is where its link finds no slot for it
+            // (`TransportTx::told`), so a session whose Close or KeepAlive no record was lent for
+            // says so.
+            if matches!(sent, Lend::NoSlot | Lend::Refused(_)) {
+                let _ = self.tx.refuse(crate::link::LinkDropCause::NoTxSlot);
+            }
+            matches!(sent, Lend::Sent)
         }
         #[cfg(not(all(
             wz_ring_place,
