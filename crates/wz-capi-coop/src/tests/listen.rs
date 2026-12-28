@@ -793,13 +793,11 @@ fn a_link_refused_over_datagrams_reads_why_under_either_link_refusal() {
                 1,
                 "{value:?}, full {full}: the face it holds stands"
             );
-            if value == LinkRefusal::Fin {
-                assert_eq!(
-                    listener.links_held(),
-                    1,
-                    "full {full}: the refused link is gone"
-                );
-            }
+            assert_eq!(
+                listener.links_held(),
+                1,
+                "{value:?}, full {full}: the refused link is gone"
+            );
         }
     });
 }
@@ -860,6 +858,7 @@ fn a_node_refused_beside_its_old_link_dials_again_and_waits_out_no_handshake() {
             let held = sim.open_handed(host(3), node().telling(false));
             sim.turns_until("the held node's face to be up", || listener.faces_up() == 1);
             drop(held);
+            sim.spend_idle_waits();
             let from_us = sim.clock().now_us();
             let again = sim.open_handed(host(4), node());
             let took_ms = sim.clock().now_us().saturating_sub(from_us) / 1_000;

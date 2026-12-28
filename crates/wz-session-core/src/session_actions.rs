@@ -11611,14 +11611,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the peer is told as the session's `link-refusal` policy tells a link the session has no
     /// room for, the refusal zenoh makes of a link past the count it holds. Under
     /// `close-with-reason` it is told why, with the reason zenoh gives a link refused for the node
-    /// it already holds (`MAX_LINKS`); under `fin` the link is closed at once and its end is all
-    /// the peer reads, as zenoh-pico writes nothing on a link it refuses
+    /// it already holds (`MAX_LINKS`), and ends the link as it reads that; under `fin` this side
+    /// ends the link at once and its end is all the peer reads, as zenoh-pico writes nothing on a link it refuses
     /// (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
     /// `_Z_INFO("Refusing connection as max connections currently reached");`). A link whose peer
-    /// reads no end ([`LinkState::brings_each_once`]) is told why under `fin` too: with nothing
-    /// written, its peer waits for the answer until the end of its own handshake's time. Upstream
-    /// writes the Close on every link it refuses (`io/zenoh-transport/src/unicast/manager.rs` @
-    /// `let _ = link.close(Some(reason)).await;`).
+    /// reads no end ([`LinkState::brings_each_once`]) is told why and ended here under either: with
+    /// nothing written, its peer waits for the answer until the end of its own handshake's time, and
+    /// this side reads no end of the peer's. Upstream writes the Close on every link it refuses and
+    /// ends it (`io/zenoh-transport/src/unicast/manager.rs` @
+    /// `let _ = link.close(Some(reason)).await;`). Whether this side ends the link now, which its
+    /// machine is told of as a link lost: one left standing would hold its place until its
+    /// handshake's deadline.
     // Called from the admission of a frame walk alone (`drive::decide_admitted`).
     #[cfg(all(
         feature = "link-admission",
@@ -11626,20 +11629,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         any(feature = "codec-init-body", feature = "codec-open-body"),
         wz_frame_admission
     ))]
-    pub(crate) fn refuse_link(&self) {
-        let ends = self.params.policy.link_refusal() == crate::policy::LinkRefusal::Fin;
-        if !ends || !self.link.brings_each_once() {
+    #[must_use]
+    pub(crate) fn refuse_link(&self) -> bool {
+        let fin = self.params.policy.link_refusal() == crate::policy::LinkRefusal::Fin;
+        let end_read = self.link.brings_each_once();
+        if !(fin && end_read) {
             self.send_close_with_reason(CloseReason::MaxLinks);
         }
-        if ends {
-            // The end is what the peer reads, so it comes now: a link left standing with nothing
-            // written ends only at its handshake's deadline, and its peer waits for that too.
-            self.link.tx.transport_available.close();
-            self.link
-                .intents
-                .record(crate::link_intent::LinkIntent::Close);
-            self.carry_link_intents();
-        }
+        fin || !end_read
     }
 
     /// The close [`Self::close_for_capacity`] and [`Self::close_for_replacement`] make: the
