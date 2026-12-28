@@ -4267,7 +4267,11 @@ type TellOne<'t> = dyn FnMut(&Delta<'_>) -> Option<bool> + 't;
 /// under that Interest's own key where none was told yet; its retraction as itself where a plain
 /// one asked for it, and as an aggregate's retraction where no subscriber left in `tables` meets
 /// it. An aggregate whose message was not taken stays untold, so the face's next write tells it. A
-/// queryable and a token are told every face.
+/// peer that asked more than its face keeps is told every subscriber as itself, and its end with
+/// its declaration ahead: one that stood before that was not told to it, and the end of an id it
+/// does not know ends zenoh-pico's session (`vendor/zenoh-pico/src/session/interest.c` @
+/// `if (prev_decl == NULL) {`), where a declaration of one it holds replaces it. A queryable and a
+/// token are told every face.
 // Out of line: the messages it makes of a change would stand on the stack under every write of a
 // face whose peer is asked nothing.
 #[cfg(feature = "interest-answer")]
@@ -4327,10 +4331,30 @@ fn tell_asked<Abi: EngineCallbacks>(
         _ => return tell(delta),
     };
     if plain {
-        let this = tell(delta);
-        if took == Some(true) {
-            took = this;
+        let mut tell = |message: &Delta<'_>| {
+            if took == Some(true) {
+                took = tell(message);
+            }
+        };
+        if let Delta::EntityGone {
+            kind,
+            id,
+            key: Some(text),
+            ..
+        } = *delta
+        {
+            if let (true, Some(key)) = (peer.tells_every(), NamedKey::literal(text)) {
+                tell(&Delta::Entity {
+                    kind,
+                    id,
+                    key,
+                    complete: false,
+                    #[cfg(feature = "group")]
+                    origin: Locality::Any,
+                });
+            }
         }
+        tell(delta);
     }
     took
 }
