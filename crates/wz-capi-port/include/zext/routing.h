@@ -285,11 +285,8 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * nothing of it. Not told: a get with no node to ask as it was made, whose
  * closure is dropped alone; a get the call answers an error for, which that
  * code tells; and a get the program ended itself, by z_close, its querier's
- * undeclaration or z_cancellation_token_cancel. The last lets go of the
- * replies and the error still to come and drops the closure once before it
- * returns, a call of the closure that runs on another thread waited for; made
- * inside the closure's own call it waits for nothing, and the drop follows
- * that call. The calls of one closure never overlap. A session whose policy
+ * undeclaration or z_cancellation_token_cancel. A node a full link kept from
+ * being asked while others were is not told of either. A session whose policy
  * get-tells-cut-short is off ends each by the drop alone, as zenoh-pico does.
  *
  * destination (get-to-peer): the one node the get is asked of, by its zenoh
