@@ -1261,7 +1261,8 @@ impl Shared {
         let Some(answer) = place else {
             return self.end(query, Told::short());
         };
-        // Before the first frame is read, so one put from here on is in the answer or owed behind it.
+        // Before the first frame is read, so one put from here on is in the answer or owed behind it, as
+        // is one a put under way leaves to the node.
         let link = self.stand(query, answer);
         if let Some(cache) = locked(&self.cache).as_mut() {
             cache.begin_answer(answer, link);
@@ -1666,7 +1667,7 @@ pub unsafe extern "C" fn zext_replay_publisher_put(
         }
         let put = shared.put(frame, None, false);
         if let Some(cache) = locked(&shared.cache).as_mut() {
-            cache.send_went();
+            cache.send_went(&sent);
         }
         shared.ask_due();
         put.map_or_else(|(code, _)| code, |()| Z_OK)

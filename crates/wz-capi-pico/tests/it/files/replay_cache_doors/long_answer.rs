@@ -1061,8 +1061,8 @@ mod held {
                         &options,
                     )
                 };
-                assert_eq!(fill(), Z_OK);
-                assert_ne!(fill(), Z_OK, "CONTROL: the link is full");
+                // The links that are answered refuse it, having no room already.
+                assert_ne!([(); 2].map(|()| fill()), [Z_OK; 2], "CONTROL");
                 stops(*last, false);
                 world.until("the answer to end", || past.lock().unwrap().done);
                 world.for_ms(100);
