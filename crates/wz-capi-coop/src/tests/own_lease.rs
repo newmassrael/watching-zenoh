@@ -308,11 +308,8 @@ fn a_peer_heard_by_data_alone_behind_a_long_callback_keeps_its_link() {
             assert_eq!(up_after(0), 2);
             let ticks = LEASE_MS / TICK_MS;
             assert_eq!(up_after(ticks - 1), 2, "seed {seed:#x}: heard by its data");
-            assert_eq!(
-                up_after(2),
-                1,
-                "CONTROL: seed {seed:#x}: silent for a lease"
-            );
+            let gone = (1..=2 * ticks).find(|_| up_after(1) == 1);
+            assert_eq!(gone, Some(2), "CONTROL: seed {seed:#x}: silent for a lease");
             SessionDrive::close(&*engine);
         });
     });
@@ -413,6 +410,9 @@ fn the_lease_task_starts_and_ends_with_the_read_task() {
         start_unread(&engine).expect("the read task runs already");
         assert_eq!(engine.start_own_lease(), Ok(()));
         assert_eq!(speaks(), 1, "one task sends one KeepAlive a tick");
+        // The word is a hint read with no order of its own: this look, under the task's lock, is
+        // ordered behind the task's last turn.
+        assert_eq!(engine.own_lease_runs(), Some(true));
         #[cfg(wz_keeps_between)]
         assert!(!engine.keeps_between_callbacks(), "the task sends them");
 

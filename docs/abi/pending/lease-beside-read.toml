@@ -1,0 +1,12 @@
+summary = '''
+A session whose policy `lease-beside-read` is `on` runs a lease task of its own: one thread, however
+many links it has, that sends the keep-alives of every link while the read is inside a callback of the
+program or waits for room in a full channel, so its peers do not end the link for a callback that runs
+longer than the lease. The policy is `off` where a program states none, and the read sends the
+keep-alives as before. Where it is `on` the thread starts with the read task, zp_start_lease_task and
+zp_stop_lease_task start and end it alone, zp_lease_task_is_running answers whether it runs,
+zext_session_get_task_count counts it and zext_session_get_task_name names it `lease`. A session the
+application drives, and a build of one thread, have none.
+'''
+change = "addition"
+adds = ["lease-beside-read"]
