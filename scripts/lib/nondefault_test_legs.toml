@@ -6905,6 +6905,18 @@
 "wz-capi-pico:files::replay_cache_doors:::875ca7de time-base" = ""
 "wz-capi-pico:files::replay_cache_doors:::875ca7de unstable-api" = ""
 
+# What a replay cache dropped beside a peer that reads nothing gives up, read off the link's counts
+# (`link-facts`), which the replay cache's other legs build without.
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::what_a_dropped_cache_gives_up_is_its_links_loss:4005d16b" = "wz-capi-pico|hook|files::replay_cache_doors::long_answer::held::what_a_dropped_cache_gives_up_is_its_links_loss|"
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::what_a_dropped_cache_gives_up_is_its_links_loss:4005d16b app-transport" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::what_a_dropped_cache_gives_up_is_its_links_loss:4005d16b config-drive" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::what_a_dropped_cache_gives_up_is_its_links_loss:4005d16b config-policy" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::what_a_dropped_cache_gives_up_is_its_links_loss:4005d16b link-facts" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::what_a_dropped_cache_gives_up_is_its_links_loss:4005d16b object-pool" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::what_a_dropped_cache_gives_up_is_its_links_loss:4005d16b replay-cache" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::what_a_dropped_cache_gives_up_is_its_links_loss:4005d16b session-step" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::what_a_dropped_cache_gives_up_is_its_links_loss:4005d16b time-base" = ""
+
 # A replay subscriber dropped after a step ended its session
 # (`tests/it/files/replay_subscriber_ended_session.rs`, over the simulated world's drive).
 "wz-capi-pico:files::replay_subscriber_ended_session:::731c4d79" = "wz-capi-pico|hook|files::replay_subscriber_ended_session::|"
