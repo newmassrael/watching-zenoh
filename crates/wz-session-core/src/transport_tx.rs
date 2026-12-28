@@ -1186,11 +1186,10 @@ impl<R: SessionRuntime> LinkTx<R> {
         crate::runtime_cell::WordCell::load(&self.lost, core::sync::atomic::Ordering::Relaxed)
     }
 
-    /// The network messages the session was to send on this link that did not reach the wire in
-    /// the link's current life: every message of a batch its send place gave up (a frame the
-    /// link did not write among them), the one message of a chain of fragments once any of them
-    /// was lost, and a message dropped for want of room before it entered a frame, whether or not
-    /// its sender was told. Unlike
+    /// The network messages sent for this link that did not reach the wire in the link's current
+    /// life, whatever their senders were told: every message of a batch its send place gave up (a
+    /// frame the link did not write among them), the one message of a chain of fragments once any
+    /// of them was lost, and a message dropped for want of room before it entered a frame. Unlike
     /// [`Self::lost_frames`] it starts again at zero where a reconnect places the next link in
     /// this half's place (`Self::begin_life`).
     #[cfg(feature = "link-loss-count")]

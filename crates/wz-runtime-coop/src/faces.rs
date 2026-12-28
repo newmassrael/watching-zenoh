@@ -243,7 +243,7 @@ pub trait MessageCount {
 pub struct LinkTotals {
     /// The frames the links did not write.
     pub lost_frames: u64,
-    /// The network messages the session accepted for a link and did not put on the wire, each
+    /// The network messages sent for a link that the session did not put on the wire, each
     /// life's count added as it ends.
     pub lost_messages: u64,
     /// The transport counters (`commons/zenoh-stats/src/stats.rs` @ `fn init_stats`).
@@ -277,7 +277,7 @@ pub struct LinkLoss {
     /// The frames the link did not write, counted over its transmit half's whole life, which a
     /// reconnect on the same half does not end.
     pub frames: u64,
-    /// The network messages the session accepted for the link and did not put on the wire in the
+    /// The network messages sent for the link that the session did not put on the wire in the
     /// link's current life, for any cause on the session's side, a message sent in fragments
     /// counted once.
     pub messages_this_life: u64,

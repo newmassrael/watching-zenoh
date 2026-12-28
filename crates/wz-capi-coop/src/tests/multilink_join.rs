@@ -671,14 +671,13 @@ fn each_row_of_a_joined_face_says_what_its_own_link_lost() {
     });
 }
 
-/// A put whose caller is told it was dropped is lost once by the row of the link that had no room
-/// for it, and by no other row of its face: the caller of a put to several links has no other word
-/// of which missed it. Whether its queue asked for some room first changes nothing. The CONTROL is
-/// that puts were told dropped at each link. Turned red by a told drop left out of the count, or by
-/// one counted twice.
+/// A put whose caller is told it was dropped is lost by the row of the link that had no room for it,
+/// once, and by no other (`LinkFacts::messages_lost_this_life`), whichever link that was and whether
+/// its queue asked for some first. The CONTROL is that puts were told dropped at each link. Turned
+/// red by a told drop no row counts, or one counted twice.
 #[cfg(all(feature = "session-extqos", feature = "link-facts"))]
 #[test]
-fn a_put_told_dropped_is_lost_once_by_its_own_row_of_a_joined_face() {
+fn a_put_told_dropped_is_lost_by_the_row_of_its_link_alone() {
     use wz_session_core::qos::Priority;
     use wz_session_core::session_init_params::HeldDrop;
 
@@ -693,6 +692,7 @@ fn a_put_told_dropped_is_lost_once_by_its_own_row_of_a_joined_face() {
             for (row, priority) in [(1, Priority::Background), (0, Priority::Data)] {
                 sim.withhold_room(ports[row]);
                 let dropped = told_dropped(&client, priority);
+                lost[row] = u64::try_from(dropped).ok();
                 assert!(
                     dropped > 0,
                     "CONTROL: {held_drop:?}, seed {seed:#x}: puts at {priority:?} are told dropped"
@@ -701,7 +701,7 @@ fn a_put_told_dropped_is_lost_once_by_its_own_row_of_a_joined_face() {
                 assert_eq!(
                     lost_by_row(&client),
                     lost,
-                    "{held_drop:?}, seed {seed:#x}: the row of the link with no room, once each"
+                    "{held_drop:?}, seed {seed:#x}: each on its link"
                 );
             }
             // The close then writes what the links owe, and waits for no peer's room.

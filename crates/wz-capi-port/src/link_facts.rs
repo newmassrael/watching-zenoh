@@ -38,10 +38,11 @@ pub struct LinkFacts {
     /// count for the link: a group's member, whose frames the group's link sends, or an engine
     /// that keeps none.
     pub lost_frames: Option<u64>,
-    /// The network messages the session was to send on the link and did not put on the wire in the
-    /// link's current life, for any cause on its own side and whatever the call that sent them
-    /// answered, a message sent in fragments counted once (`wz_session_core::transport_tx::LinkTx::messages_lost_this_life`): a group's member
-    /// reports its group's link's. `None` where the engine keeps no such count.
+    /// The network messages sent for the link that the session did not put on the wire in the
+    /// link's current life, for any cause on its own side and whatever their senders were told, a
+    /// message sent in fragments counted once
+    /// (`wz_session_core::transport_tx::LinkTx::messages_lost_this_life`): a group's member reports
+    /// its group's link's. `None` where the engine keeps no such count.
     pub messages_lost_this_life: Option<u64>,
     /// The messages of [`Self::messages_lost_this_life`] over every life of the link's face,
     /// summed, saturating: a link the session dials again is the next life of the same face, so
@@ -227,7 +228,7 @@ pub struct SessionCounts {
     pub tx_n_dropped: u64,
     /// The messages received and dropped.
     pub rx_n_dropped: u64,
-    /// The network messages the session was to send on a link and did not put on the wire, for any
+    /// The network messages sent for a link that the session did not put on the wire, for any
     /// cause on its own side, summed over every life of every link and every join of a group.
     pub messages_lost: u64,
     /// The frames the session handed a link that the link did not write, over every link.
