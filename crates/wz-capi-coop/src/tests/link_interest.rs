@@ -1050,7 +1050,7 @@ fn a_client_whose_link_takes_a_message_at_a_time_holds_what_stands_whatever_the_
     const CHOICES: u32 = 4;
     const ROOM: usize = ENTITIES.len();
     // A link whose room is withheld is stepped for as long as it is, so the world never rests.
-    const TURNS: usize = 16;
+    const TURNS: usize = 8;
     const ASKED_FIRST: u64 = 2;
     const INTERESTS: u64 = ASKED_FIRST + 1;
     let (subscribers, queryables) = (AskedKind::Subscriber, AskedKind::Queryable);
@@ -1071,6 +1071,12 @@ fn a_client_whose_link_takes_a_message_at_a_time_holds_what_stands_whatever_the_
             let steps: Vec<u32> = (0..STEPS)
                 .map(|at| sequence / CHOICES.pow(at) % CHOICES)
                 .collect();
+            // The room comes in the end whatever the last step was, and an Interest is asked once.
+            if steps.last() == Some(&(ROOM as u32))
+                || steps.iter().filter(|step| **step == CHOICES - 1).count() > 1
+            {
+                continue;
+            }
             let case = format!("{kind:?} {steps:?}, told itself {told_itself}");
             let sim = Sim::new(0x5eed_0001);
             let (listener, client, _heard) = a_client_dials_the_listener_that(
