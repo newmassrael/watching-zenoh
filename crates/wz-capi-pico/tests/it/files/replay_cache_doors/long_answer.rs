@@ -1170,8 +1170,10 @@ mod held {
                 pair.streams.keep_refused(1 << 20);
                 pair.stops_reading(false);
                 zext_replay_publisher_drop(zext_replay_publisher_move(&mut pair.peer.cache));
+                let asked = &stopped.asked;
+                pair.world
+                    .until("the get to end", || asked.lock().unwrap().done);
                 pair.world.for_ms(100);
-                assert!(stopped.asked.lock().unwrap().done);
                 assert_eq!(
                     [0, 1].map(|whose| stopped.live_frames(whose)),
                     [[0, 1, 2]; 2]
