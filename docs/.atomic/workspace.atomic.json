@@ -14006,6 +14006,31 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8443": {
+      "decision_summary": "The forms and lanes judged after a landing read the tree red where a helper was built though nothing of that build reads it. Each helper now carries the condition of its readers, at the helper itself and with no lint silenced. The engine names one thing more: a build whose only table is the queries held has no rows to hand to a table maker, so a new build condition says when there are any, and the field, its two makers and their test follow it. A write record is tested on facts the test makes itself, as its module is also compiled with no std, where the tests that used to make them are not. A doc link to a crate-private function is written as plain text. No build that was green changes what its product code does.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/build.rs, engine.rs, engine/open.rs, engine/open/region.rs, engine/table_rows.rs: the rows an open hands on under `wz_rows_handed`",
+        "crates/wz-capi-coop/src/engine.rs, tests/link_facts.rs, tests/plain_put.rs: what the let-go and filter tests read, under `declare`",
+        "crates/wz-capi-coop/src/engine/owed.rs, engine/push/repeats.rs, tests/queryable.rs: test helpers under the cfg of their tests",
+        "crates/wz-capi-coop/src/engine/push/put.rs: the facts of a write record test made in it",
+        "crates/wz-session-core/src/declare_form.rs, declare/liveliness.rs: `retraction_name` and `is_listened_to` under the cfg of their readers",
+        "crates/wz-runtime-tokio/src/session/mod.rs: `egress_policy_active` under `codec-push` or `access-acl`",
+        "crates/wz-capture/src/agg.rs: a doc link to a private function as text"
+      ],
+      "verification_bullets": [
+        "cargo check of the forms that were red and are named in the report: rc 0",
+        "clippy of wz-capi-coop, wz-runtime-tokio and wz-capture in their default forms: rc 0",
+        "two tests run by name, one ran each: `a_bare_write_records_the_body_it_brings`, `the_tables_rows_fill_the_row_laid_out_for_them`, before main was merged",
+        "the static gates and the preflight of the tip: rc 0",
+        "not run: rustdoc, image sizes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
