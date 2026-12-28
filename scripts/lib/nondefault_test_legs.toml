@@ -3784,6 +3784,17 @@
 "wz-capi-coop:tests::on_use_is_refused_in_a_build_of_the_forms_without_it:643275c1" = "wz-capi-coop|hook|tests::on_use_is_refused_in_a_build_of_the_forms_without_it|"
 "wz-capi-coop:tests::on_use_is_refused_in_a_build_of_the_forms_without_it:643275c1 key-wire-forms" = ""
 
+# The end of a session's own dial read on one thread beside the turn, on another, of the link that
+# waits for it, under every schedule of the two (`model`), on a session read from several threads
+# (`concurrent-reads`).
+"wz-capi-coop:tests::one_face:::3b0ed78c" = "wz-capi-coop|hook|tests::one_face::|"
+"wz-capi-coop:tests::one_face:::3b0ed78c concurrent-reads" = ""
+"wz-capi-coop:tests::one_face:::3b0ed78c link-admission" = ""
+"wz-capi-coop:tests::one_face:::3b0ed78c listen" = ""
+"wz-capi-coop:tests::one_face:::3b0ed78c model" = ""
+"wz-capi-coop:tests::one_face:::3b0ed78c query" = ""
+"wz-capi-coop:tests::one_face:::3b0ed78c queryable" = ""
+
 # A build that holds one group refuses a second before either is joined, and joins the one a
 # session names alone (`tests::one_group::`): the carrier's refusal a build without
 # `multicast-beside-unicast` makes, which only a build without the defaults reaches. Its features
