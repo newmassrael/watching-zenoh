@@ -1243,6 +1243,11 @@
 "z_declare_subscriber 0 scene-frame-qos" = "pico-defect `vendor/zenoh-pico/src/protocol/codec/transport.c` @ `_Z_RETURN_IF_ERR(_z_msg_ext_skip_non_mandatories(zbf, 0x04));` against `commons/zenoh-protocol/src/transport/frame.rs` @ `pub type QoS = zextz64!(0x1, true);` by crates/wz-integration-tests/tests/system/files/pico_misread_messages_twice_and_diff.rs::a_frames_priority_costs_nothing_on_wz"
 "z_declare_subscriber 0 scene-interest-node-id" = "pico-defect `vendor/zenoh-pico/src/protocol/codec/interest.c` @ `_Z_RETURN_IF_ERR(_z_msg_ext_skip_non_mandatories(zbf, _Z_INTEREST_TRACE_ID));` against `commons/zenoh-protocol/src/network/interest.rs` @ `pub type NodeId = zextz64!(0x3, true);` by crates/wz-integration-tests/tests/system/files/pico_misread_messages_twice_and_diff.rs::an_interests_node_id_costs_nothing_on_wz"
 
+# Read by a subscriber: a put whose Put carries an extension of the reserved encoding, whose body
+# nothing says the length of. zenoh-pico takes the entry as one with no body and what is behind it as
+# the rest of the put; zenoh refuses the message.
+"z_declare_subscriber 0 scene-reserved-extension" = "pico-defect `vendor/zenoh-pico/src/protocol/codec/ext.c` @ `z_result_t _z_msg_ext_unknown_body_decode(_z_msg_ext_body_t *body, uint8_t enc, _z_zbuf_t *zbf) {` against `commons/zenoh-codec/src/common/extension.rs` @ `let body = match self.header & iext::ENC_MASK {` by crates/wz-integration-tests/tests/it/files/fragment_rx_twice_and_diff.rs::an_extension_of_the_reserved_encoding_is_read_past_on_zenoh_pico_alone_on_wz_and_on_the_original"
+
 # Read by a subscriber: a message whose fragments all came is not handed on where a Frame or a
 # Fragment whose number is behind the channel's last came amid them, a duplicate among them.
 "z_declare_subscriber 0 scene-stale-head-amid-fragments" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `static z_result_t _z_unicast_handle_frame(_z_transport_unicast_t *ztu, uint8_t header, _z_t_msg_frame_t *msg,` against `io/zenoh-transport/src/unicast/universal/rx.rs` @ `if !self.verify_sn(\"Fragment\", sn, &mut guard)? {` by crates/wz-integration-tests/tests/it/files/fragment_rx_twice_and_diff.rs::a_stale_frame_amid_fragments_ends_the_message_on_zenoh_pico_alone_on_wz_and_on_the_original"
