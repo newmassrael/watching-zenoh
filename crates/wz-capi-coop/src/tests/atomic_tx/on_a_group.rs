@@ -596,14 +596,14 @@ mod searches {
 
     /// An all-or-none put of several datagrams beside a put that takes the room its group's socket had:
     /// the group is sent every datagram of it, one after another, or none, never a part, whichever
-    /// put asked first and whether the room it was promised was taken since; and each put is told what
-    /// became of it, the one beside its wait spent only where the link keeps what a full socket
-    /// refuses, which nobody here reads the session to send on. CONTROL: some schedule
-    /// sent it whole, and, on such a link, full as the puts begin, some sent none of it. Turned red by a promised send the socket is not told to
-    /// hold (`DatagramSocket::hold_next_send`), under which the search meets a schedule that does
-    /// not end, or by a put begun on a group that promised it nothing (`GroupTx::promise_put`),
-    /// under which no schedule sends none of it, or by a put told another end than it came to
-    /// (`GroupTx::dropped_put`).
+    /// put asked first and whether the room it was promised was taken since. The put beside is told
+    /// that its wait was spent only where the link keeps what a full socket refuses, since nobody
+    /// here reads the session to send that on; the all-or-none put is answered alike whether it was
+    /// sent or dropped (`atomic::unsent`). CONTROL: some schedule sent it whole, and, on a link that
+    /// keeps and so is full as the puts begin, some sent none of it. Turned red by a promised send
+    /// the socket is not told to hold (`DatagramSocket::hold_next_send`), under which the search
+    /// meets a schedule that does not end, or by a put begun on a group that promised it nothing
+    /// (`GroupTx::promise_put`), under which no schedule sends none of it.
     #[test]
     fn an_all_or_none_put_beside_another_reaches_the_group_whole_or_not_at_all() {
         const KEEPS: &[bool] = if cfg!(feature = "multicast-send-hold") {
@@ -666,12 +666,7 @@ mod searches {
                     let unbroken: Vec<usize> = (*first..first + whole).collect();
                     assert_eq!(places, unbroken, "every datagram, one after another");
                 }
-                let came_to = if places.is_empty() {
-                    Err(FanoutError::HeldConduit)
-                } else {
-                    Ok(0)
-                };
-                assert_eq!(long, came_to, "keeps {keeps}: told as it went");
+                assert_eq!(long, Ok(0), "keeps {keeps}: sent or dropped");
                 told[usize::from(!places.is_empty())].store(true, Ordering::SeqCst);
                 SessionDrive::close(&*member);
             });
