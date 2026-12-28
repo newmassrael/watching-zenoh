@@ -242,7 +242,7 @@ fn a_latest_get_is_handed_the_newest_of_each_key_whatever_their_count_and_length
     ]
     .map(|(keys, len)| {
         let [old, new]: [&'static [u8]; 2] =
-            [b'o', b'n'].map(|value| &*Box::leak(vec![value; len].into_boxed_slice()));
+            (*b"on").map(|value| &*Box::leak(vec![value; len].into_boxed_slice()));
         let mut replies = Vec::new();
         for n in 0..keys {
             let key = format!("demo/ts/{n}");

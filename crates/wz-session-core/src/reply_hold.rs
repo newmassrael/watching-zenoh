@@ -765,7 +765,7 @@ impl<P: Storage> RowsApart<P> {
     #[inline(never)]
     unsafe fn row(at: NonNull<Self>, place: usize) -> Option<NonNull<HeldReply<P>>> {
         let (run, of) = run_of(place);
-        if run >= APART_RUNS {
+        if !(0..APART_RUNS).contains(&run) {
             return None;
         }
         // SAFETY: the caller's contract; the run's own place alone is read, which nothing writes
