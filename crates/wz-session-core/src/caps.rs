@@ -404,8 +404,9 @@ pub const MAX_ADVANCED_SUBSCRIBERS: usize = generated::MAX_ADVANCED_SUBSCRIBERS;
 pub const MAX_SAMPLE_MISS_LISTENERS: usize = generated::MAX_SAMPLE_MISS_LISTENERS;
 
 /// The sources one advanced subscriber orders at once, of each of its two kinds (sequenced and
-/// timestamped): the rows of the tables kept with the subscriber. A source met while every row is
-/// taken takes the row of the idle one met longest ago; while none is idle it is not ordered.
+/// timestamped): the rows of the table kept with the subscriber, the ones past the first in the
+/// memory it holds samples back in. A source met while every row is taken is not ordered, and the
+/// others keep their rows.
 pub const MAX_ADVANCED_SOURCES: usize = generated::MAX_ADVANCED_SOURCES;
 
 /// The bytes one advanced subscriber holds samples back in, kept with the subscriber: one ring of

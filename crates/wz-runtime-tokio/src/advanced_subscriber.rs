@@ -833,8 +833,8 @@ fn on_late_publisher_detected<R, T>(
     }
 }
 
-/// R311y83 — run ONE period of the periodic job `job`: its requests collected
-/// under the state lock ([`State::periodic_list`]), then each GET issued
+/// R311y83 — run ONE period of the periodic job `job`: each request read under
+/// the state lock ([`State::periodic_next`]) and its GET issued
 /// OUTSIDE the lock (same re-entrancy discipline as the sample-driven path).
 /// Every periodic task of the subscriber runs this one body, the declaration's
 /// (`Job::Periodic`) and each source's (`Job::Source`).
@@ -852,9 +852,14 @@ fn run_period<R, T>(
     T: TimeSource + 'static,
     SessionLinkActions<R, T>: Send + Sync + 'static,
 {
-    // Kept here until the lock is let go, so each query is issued without the state held.
-    let requests = lock_state(statesref).periodic_list(job);
-    for req in requests {
+    let mut from = 0;
+    loop {
+        // The lock is let go at the end of the statement, so each query is issued without the
+        // state held.
+        let request = lock_state(statesref).periodic_next(job, &mut from);
+        let Some(req) = request else {
+            return;
+        };
         issue_recovery_query(
             session,
             statesref,
@@ -951,16 +956,14 @@ where
 }
 
 /// The tasks of each source's periodic job, one row for each row of the machine's
-/// table of sources, which the machine's job signal fills and empties
+/// table of sources up to the last that ran one, which the machine's job signal fills and empties
 /// ([`State::with_source_jobs`]). A start for a row that holds a task replaces it,
 /// as zenoh replaces a source's `periodic_task` (the history get's end starts
 /// every source's again); once the subscriber is taken down no start is taken.
 #[cfg(feature = "ext-pubsub-advanced-recovery")]
 struct SourceTasks {
     closing: std::sync::atomic::AtomicBool,
-    rows: std::sync::Mutex<
-        [Option<(u64, AbortOnDropTask)>; wz_session_core::caps::MAX_ADVANCED_SOURCES],
-    >,
+    rows: std::sync::Mutex<Vec<Option<(u64, AbortOnDropTask)>>>,
 }
 
 #[cfg(feature = "ext-pubsub-advanced-recovery")]
@@ -968,7 +971,7 @@ impl SourceTasks {
     fn new() -> Self {
         Self {
             closing: std::sync::atomic::AtomicBool::new(false),
-            rows: std::sync::Mutex::new(core::array::from_fn(|_| None)),
+            rows: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -988,8 +991,12 @@ impl SourceTasks {
         if self.closing.load(std::sync::atomic::Ordering::SeqCst) {
             return false;
         }
-        let Some(row) = rows.get_mut(SourceTag::of_word(word).slot()) else {
-            return false;
+        let slot = SourceTag::of_word(word).slot();
+        if matches!(job, JobOut::Start(_)) && slot >= rows.len() {
+            rows.resize_with(slot + 1, || None);
+        }
+        let Some(row) = rows.get_mut(slot) else {
+            return matches!(job, JobOut::Stop(_));
         };
         match job {
             JobOut::Start(_) => {

@@ -788,26 +788,35 @@ config WZ_LIMIT_MAX_SAMPLE_MISS_LISTENERS
 
 config WZ_LIMIT_MAX_ADVANCED_SOURCES
 	int "MAX_ADVANCED_SOURCES"
-	default 16
+	default 16 if WZ_LIMITS_NO_OS
+	default 1024
 	help
 	  The publishers one advanced subscriber orders at once, of each of its two
 	  kinds (those that number their samples and those that only timestamp them):
-	  the rows of the tables kept with the subscriber. A publisher met while every
-	  row is taken takes the row of the one met longest ago that holds no sample
-	  back and waits on no get; while every row does, its samples are delivered as
-	  they come, unordered.
+	  the rows of the table kept with the subscriber. Past sixteen they lie in the
+	  memory the subscriber holds samples back in, taken as publishers are met. A
+	  publisher met while every row is taken has none, and those that have one keep
+	  theirs: its samples are delivered as they come, with no recovery, no miss and
+	  no duplicate told, and the log is told of them, at the first and at each
+	  doubling of their count. A row is let go of by the sweep of the publishers that
+	  went away, where the subscriber runs one.
 
 config WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES
 	int "ADVANCED_SUBSCRIBER_PENDING_BYTES"
-	default 1632
+	default 1632 if WZ_LIMITS_NO_OS
+	default 1048576
 	help
 	  The bytes one advanced subscriber holds samples back in while what comes
 	  before them is on its way (a recovery or history get): one block of the memory
 	  its session keeps its caches in, taken at its declaration, an arena in which
 	  each held sample is a block as long as its header, key, encoding schema,
-	  payload and attachment. A sample that finds no room is not held: what its
-	  publisher holds goes on first, in order, with a miss reported for each hole
-	  given up, and then it. A subscriber the program lends bytes of its own
+	  payload and attachment. The rows of the publishers past the sixteenth
+	  (MAX_ADVANCED_SOURCES) lie there too. A sample that finds no room is not held:
+	  what its publisher holds goes on first, in order, with a miss reported for each
+	  hole given up, and then it. The declaration reserves the block's addresses and
+	  writes none of it but its ends: a page is taken as samples first reach it. On
+	  Windows, which charges memory as it is committed, the declaration commits it
+	  whole. A subscriber the program lends bytes of its own
 	  (zext_declare_advanced_subscriber) holds its samples there instead, sized for
 	  it.
 
