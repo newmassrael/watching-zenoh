@@ -30,6 +30,9 @@ use crate::engine::resolve_policy as listener_policy;
 
 /// How long a write that may not be dropped waits for room in all, in microseconds.
 const WAIT_US: u64 = 200_000;
+/// How long one that may be dropped waits, in microseconds: [`WRITES_AT_MOST`] such waits are spent
+/// within the lease.
+const DROP_WAIT_US: u64 = 20_000;
 /// The most writes made before one finds no room on the full link: its stream takes the first's
 /// frame or owes it, and one after it asks for room it does not find.
 const WRITES_AT_MOST: usize = 8;
@@ -106,6 +109,7 @@ impl World {
                 // fill a link.
                 config.tx_queue.sizes = [1; Priority::NUM];
                 config.tx_queue.wait_before_close_us = WAIT_US;
+                config.tx_queue.wait_before_drop_us = DROP_WAIT_US;
                 config.tx_queue.expiry_keeps_session = true;
                 config.tx_queue.no_progress_us = None;
                 config.tx_queue.batching = false;
@@ -322,6 +326,7 @@ fn a_write_that_may_be_dropped_is_sent_where_any_link_took_it() {
             world.heard[0].lock().unwrap().len() < WRITES_AT_MOST,
             "CONTROL: the full link dropped some"
         );
+        assert_eq!(world.listener.faces_up(), 2, "CONTROL: both links stand");
         #[cfg(feature = "link-facts")]
         assert_eq!(
             world.lost(),
