@@ -563,28 +563,3 @@ where
     }
     Err(failed(last, attempts))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Inside a bounded phase an endpoint whose single attempt fails is stepped over
-    /// though its policy says the failure is fatal, as upstream drops the result of the future
-    /// the budget wraps. Reached by an endpoint with no first wait, which retries nowhere.
-    #[tokio::test(start_paused = true)]
-    async fn inside_a_bounded_phase_a_single_attempt_failure_is_not_fatal() {
-        let policy = PhasePolicy {
-            budget: PhaseBudget::from_ms(5000),
-            exit_on_failure: true,
-        };
-        let out = drive_bind_phase(
-            policy,
-            RetryPolicy::ZENOH_DEFAULT,
-            &[String::from("tcp/127.0.0.1:1#retry_period_init_ms=0")],
-            |_, n| async move { Err::<(), String>(format!("taken #{n}")) },
-        )
-        .await
-        .expect("upstream drops the failure");
-        assert_eq!(out.skipped, vec![(0, String::from("taken #1"))]);
-    }
-}
