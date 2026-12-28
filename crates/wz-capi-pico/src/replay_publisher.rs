@@ -597,12 +597,15 @@ fn beside_of(shape: &Shape) -> Option<Beside> {
     let owed = shape.instances.checked_add(shape.depth / 2)?;
     let each = shape.frame_max.checked_add(size_of::<usize>())?;
     let for_links = owed.checked_mul(each)?;
-    let links = (for_links / size_of::<Lane>()).clamp(LINKS_LEAST, MOST_ANSWERS);
+    let links = for_links.checked_div(size_of::<Lane>())?;
+    let links = links.clamp(LINKS_LEAST, MOST_ANSWERS);
     let kept = cells
         .checked_sub(1)?
         .checked_mul(each)?
         .checked_add(for_links)?;
-    let in_the_handle = IN_THE_ROWS + links * size_of::<Lane>();
+    let in_the_handle = links
+        .checked_mul(size_of::<Lane>())?
+        .checked_add(IN_THE_ROWS)?;
     Some(Beside {
         links,
         kept: kept.saturating_sub(in_the_handle).max(shape.kept_cell()),
@@ -923,7 +926,7 @@ impl Shared {
             let last = next.again && matches!(by, Sends::Last(_));
             let gives_up = last && cut.is_none();
             let cut = cut.map(|cut| Cut {
-                sent: cut.sent + usize::from(last),
+                sent: cut.sent.saturating_add(usize::from(last)),
                 ..cut
             });
             let frame = release.room.get(..next.len).unwrap_or_default();
