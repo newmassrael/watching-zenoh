@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A get that loses one of the links it was asked over is shown to end as the peers left to it have answered, in every way a link can go, and not at its deadline. The rule stood already: a face's loss ends the leg it owes on the get's own row, in the one place every loss passes through. What a program sees was held for a link the peer closes, and not for a stream that ends or is reset, nor for a peer that hangs until its lease runs out, nor beside a second peer that had answered or answers late.
+'''
+changes = '''
+- crates/wz-capi-coop/src/tests/get.rs: one test of fifteen cases in the simulated world, the link closed, closed and ended, ended, reset or silent, and the other peer not asked, answered before the loss or answering after it
+- crates/wz-capi-coop/src/tests/sim.rs: the peer's ways of leaving a stream are built where a listening session asks gets too
+'''
+verification = '''
+- cargo test -p wz-capi-coop --all-features --lib a_get_that_loses_one_of_its_links a_call_whose_peer_leaves: 2 passed
+- cargo clippy -p wz-capi-coop --all-targets -D warnings: the default form, connectivity+interceptors+listen+liveliness-get, and no default features with key-matching-listener+listen+push+query+queryable+std+threads: exit 0
+- the static gates and prose_feature_gate, facade_forward_gate, deterministic_test_layer_gate, fact_owner_gate --check: exit 0
+- land_preflight.py --tip: rc 0
+'''
+carry = '''
+- The step a lost link takes walks the session's open gets under the session's lock, one look at each: the walk is counted by reading and no time of it was measured.
+- A liveliness get ends by the same step, held for a link the peer closes (a_snapshot_ends_with_its_link) and not for the other ways.
+- Upstream's rule read: `zenoh/src/net/routing/dispatcher/queries.rs` @ `fn finalize_pending_queries(`.
+'''
