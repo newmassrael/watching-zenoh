@@ -638,8 +638,13 @@ pub unsafe extern "C" fn zext_interface_after_answer(
             return Z_ERR_NULL;
         }
         if awaits & (ZEXT_AFTER_ANSWER_LINK | wz_capi_port::HELD) != 0 {
-            // SAFETY: the caller's: the bits are set in the first field of the longer struct alone,
-            // which is laid out as the engine's node.
+            // The library's own bit alone is of a struct that is let go of, by a call with no query:
+            // with one it names nothing, and says nothing of the struct's length.
+            if query.is_some() && awaits & ZEXT_AFTER_ANSWER_LINK == 0 {
+                return Z_EINVAL;
+            }
+            // SAFETY: the caller's: what is left is the first field of the longer struct alone, which
+            // is laid out as the engine's node.
             return unsafe { after_answer_link(query, node.cast(), awaits) };
         }
         let Some(query) = query else {
@@ -709,7 +714,8 @@ unsafe fn run_again(asked: bool, ask: &zext_after_answer_link_t) -> ZResult {
 /// [`zext_interface_after_answer`] of the first field of a `zext_after_answer_link_t`, whose `run` is set.
 ///
 /// # Safety
-/// The door's, of a struct that long.
+/// The door's, of a struct that long, its `awaits` with `ZEXT_AFTER_ANSWER_LINK` where a query is
+/// named.
 #[cfg(feature = "replay-cache")]
 unsafe fn after_answer_link(
     query: Option<&crate::query::QueryMarshal>,
@@ -720,10 +726,9 @@ unsafe fn after_answer_link(
     use wz_capi_port::{AfterRefused, SessionApi};
     // SAFETY: the caller's.
     let kept = unsafe { node.as_ref() };
-    let stands = awaits & ZEXT_AFTER_ANSWER_LINK != 0;
     // Nothing else is read before this: the run that lets go of it holds what guards the publisher.
     if query.is_none() {
-        if stands {
+        if awaits & ZEXT_AFTER_ANSWER_LINK != 0 {
             return Z_EINVAL;
         }
         if kept.let_go_here(<Engine as SessionApi>::run_thread()) {
@@ -741,7 +746,7 @@ unsafe fn after_answer_link(
         };
         return kept_code(SessionApi::let_go_of_link(&*engine, node));
     };
-    if !stands || wz_capi_port::Awaited::from_number(awaits).is_none() {
+    if wz_capi_port::Awaited::from_number(awaits).is_none() {
         return Z_EINVAL;
     }
     let code = 'kept: {
@@ -1293,6 +1298,55 @@ mod tests {
             }
         });
         assert!(!run);
+    }
+
+    /// A bit that names nothing is refused in a struct at the very end of its page, nothing read past
+    /// it, the library's own bit (`wz_capi_port::HELD`) among them. Turned red by that bit read as one
+    /// of the longer struct, whose next field is on a page no one may read.
+    #[cfg(all(feature = "replay-cache", unix))]
+    #[test]
+    fn a_bit_that_names_nothing_is_refused_with_nothing_read_past_the_struct() {
+        unsafe extern "C" fn never(_context: *mut c_void) {
+            unreachable!("nothing is kept");
+        }
+        // SAFETY: a constant of the host.
+        let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).expect("a size");
+        // SAFETY: two new pages of this test's own, the second given no access.
+        let end = unsafe {
+            let two = libc::mmap(
+                core::ptr::null_mut(),
+                2 * page,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            );
+            assert_ne!(two, libc::MAP_FAILED);
+            let end = two.cast::<u8>().add(page);
+            assert_eq!(libc::mprotect(end.cast(), page, libc::PROT_NONE), 0);
+            end
+        };
+        // SAFETY: the last struct of the first page, zero as mapped.
+        let after = unsafe { end.cast::<zext_after_answer_t>().sub(1) };
+        // SAFETY: as above.
+        unsafe { (*after).run = Some(never) };
+        crate::query::tests::with_a_query_no_session_answers(|query| {
+            for awaits in [
+                ZEXT_AFTER_ANSWER_AGAIN << 1,
+                wz_capi_port::HELD >> 1,
+                wz_capi_port::HELD,
+                wz_capi_port::HELD | ZEXT_AFTER_ANSWER_PUTS,
+            ] {
+                // SAFETY: a loan and a struct that live for the call.
+                let code = unsafe {
+                    (*after).awaits = awaits;
+                    zext_interface_after_answer(query, after)
+                };
+                assert_eq!(code, Z_EINVAL, "{awaits:#x}");
+            }
+        });
+        // SAFETY: the two pages mapped above, which nothing names any more.
+        assert_eq!(unsafe { libc::munmap(end.sub(page).cast(), 2 * page) }, 0);
     }
 
     /// A null subscriber is refused before anything is read, and each answer of the engine has its
