@@ -13668,6 +13668,24 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8428": {
+      "decision_summary": "Two builds of main did not compile. A put that is to come again was added to the answers of a publish and the transfer endpoint of the zenoh-c library, landed beside it, did not name it. The answer of a write its link failed was built wherever messages are sent, while only the drains of a batch window and of an express message ask for it.\n\nA put that is to come again for want of room is put later by an endpoint, as one refused for want of room is. The answer is built with the batching whose drains ask for it.",
+      "changes_bullets": [
+        "wz-capi-c: the transfer endpoint reads a put that is to come again as one put later",
+        "wz-session-core: answer_loss is built with transport-batching alone"
+      ],
+      "verification_bullets": [
+        "wz-capture at the features of its Layer C1 shard, all targets: does not compile on main (answer_loss never used), compiles with the change",
+        "wz-capi-c with app-transport, config-drive, session-step and transfer-endpoint: 18 tests of the endpoint pass, one of them naming the put that is to come again",
+        "clippy of wz-capi-c and wz-session-core in their default forms, 18 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
