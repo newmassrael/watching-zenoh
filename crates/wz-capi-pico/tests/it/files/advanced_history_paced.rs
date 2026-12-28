@@ -115,6 +115,8 @@ unsafe fn put(publisher: &ze_owned_advanced_publisher_t) {
     );
 }
 
+/// pico's `Z_CONGESTION_CONTROL_BLOCK`.
+const CONGESTION_BLOCK: z_congestion_control_t = 1;
 /// The cache's bound on what a late subscriber asks for.
 const ASKED: usize = 20;
 /// The values put before the subscriber's node opens.
@@ -145,7 +147,7 @@ unsafe fn publisher(
     ze_advanced_publisher_options_default(&mut options);
     options.cache.is_enabled = true;
     options.cache.max_samples = 200;
-    options.cache.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+    options.cache.congestion_control = CONGESTION_BLOCK;
     options.sample_miss_detection.is_enabled = true;
     options.publisher_detection = true;
     let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
