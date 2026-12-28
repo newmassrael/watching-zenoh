@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The test of an Interest no row holds states the bound it is refused past
+
+The test of a peer whose Interest finds no row filled the side with as many
+Interests as the build's MAX_INBOUND_SUB_INTERESTS and took the next one to be
+refused. A table that grows refuses nothing while no quota is stated, so in a
+build whose tables grow every Interest was kept, the one past the bound too, and
+the test failed. A build with fixed tables passed it, and that is the form the
+change that brought it was run in. A session states its quota at its open, so
+only the test was wrong.
+
+The test now states the quota, the rows a table of the fixed policy holds, and
+asks one Interest past it. No code of the library changed.
+'''
+changes = '''
+- crates/wz-session-core/src/session_tables/tests.rs: a_peer_with_an_interest_no_row_holds_is_told_every_subscriber states the quota of its side (INLINE_SUB_INTERESTS) before it asks.
+'''
+verification = '''
+- cargo test -p wz-session-core --lib with the features of the leg wz-session-core:tests:::6836c700 and the filter interest: 75 passed, 0 failed; the same with the filter peer_tables: 42 passed.
+- cargo test -p wz-session-core --lib --all-features interest: 116 passed, 0 failed.
+- cargo clippy -p wz-session-core --all-targets -- -D warnings: exit 0.
+- The 1,000 x 100 walk count of the round before (wide-sub-past-the-bound) was that of a test that had not run when it was submitted; it first ran at this commit, in the form of 6836c700, and the count held as written.
+'''
+carry = '''
+- The form wz-session-core.5b4328153251, which was red, was not run by its name here; the leg 6836c700, red with it, was.
+'''
