@@ -118,7 +118,7 @@ pub(super) struct SendWait {
     droppable: bool,
     /// Whether the message is block-first and waits for its priority's place at a link
     /// ([`Self::goes_first`]).
-    #[cfg(all(feature = "push", wz_link_pipeline))]
+    #[cfg(all(feature = "push", wz_link_pipeline, wz_send_waits))]
     first: core::cell::Cell<bool>,
     /// Whether nothing but the loss of its links ends it ([`Self::go_to_the_end`]).
     #[cfg(wz_promises)]
@@ -207,7 +207,7 @@ impl SendWait {
         Self {
             #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
             droppable,
-            #[cfg(all(feature = "push", wz_link_pipeline))]
+            #[cfg(all(feature = "push", wz_link_pipeline, wz_send_waits))]
             first: core::cell::Cell::new(false),
             #[cfg(wz_promises)]
             to_end: core::cell::Cell::new(false),
@@ -231,7 +231,7 @@ impl SendWait {
     /// it, and waits for that one's place as long as a message that may be dropped does
     /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @
     /// `.wait_timeout(self.manager.config.wait_before_drop)`).
-    #[cfg(all(feature = "push", wz_link_pipeline))]
+    #[cfg(all(feature = "push", wz_link_pipeline, wz_send_waits))]
     pub(super) fn goes_first(&self, first: bool) {
         self.first
             .set(first && wz_session_core::session_actions::KEEPS_FIRSTS);

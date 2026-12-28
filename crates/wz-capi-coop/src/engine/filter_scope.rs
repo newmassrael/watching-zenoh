@@ -29,6 +29,7 @@ use wz_session_core::policy::WriteFilterScope;
 use wz_session_core::publish_options::PublishOptions;
 #[cfg(feature = "query")]
 use wz_session_core::query_parts::QueryAsk;
+#[cfg(wz_row_reaches)]
 use wz_session_core::session_tables::told::ToldAll;
 use wz_session_core::session_tables::Plane;
 #[cfg(any(
@@ -44,7 +45,9 @@ use wz_session_core::session_zid::SessionZid;
 #[cfg(feature = "link-history-gate")]
 use super::history_gates::GatedBy;
 use super::link_sets;
-use super::registry::{face_told_all, FaceRow};
+#[cfg(wz_row_reaches)]
+use super::registry::face_told_all;
+use super::registry::FaceRow;
 
 /// The places of the session's groups a write goes to, where it does not go to every group
 /// ([`Reach::groups`]).
@@ -75,6 +78,7 @@ enum HeardOut {
     #[cfg(wz_filter_matches)]
     PeerHat,
     /// What the write filter of the write's entity is told by (`SessionTables::told_all`).
+    #[cfg(wz_row_reaches)]
     Filter(ToldAll),
 }
 
@@ -119,6 +123,7 @@ impl<'k> FilterMatch<'k> {
         match self.heard_out {
             #[cfg(wz_filter_matches)]
             HeardOut::PeerHat => true,
+            #[cfg(wz_row_reaches)]
             HeardOut::Filter(_) => false,
         }
     }
@@ -142,14 +147,23 @@ impl<'k> FilterMatch<'k> {
     /// ends, which tell each other all they hold.
     #[inline(always)]
     fn takes(self, row: &FaceRow, at: usize, peer_hat: impl FnOnce() -> bool) -> bool {
-        let told_all = match self.heard_out {
-            #[cfg(wz_filter_matches)]
-            HeardOut::PeerHat => peer_hat() && face_told_all(row, at, ToldAll::Initial),
-            HeardOut::Filter(told_all) => face_told_all(row, at, told_all),
-        };
+        !self.told_all(row, at, peer_hat) || self.declared_on(row)
+    }
+
+    /// Whether the peer of the face at place `at`, whose row is `row`, told all it holds, as what
+    /// this asks is told. No build without `wz_row_reaches` makes a match, so it tells of none.
+    #[inline(always)]
+    fn told_all(self, row: &FaceRow, at: usize, peer_hat: impl FnOnce() -> bool) -> bool {
         #[cfg(not(wz_filter_matches))]
         let _ = peer_hat;
-        !told_all || self.declared_on(row)
+        #[cfg(not(wz_row_reaches))]
+        let _ = (row, at);
+        match self.heard_out {
+            #[cfg(wz_filter_matches)]
+            HeardOut::PeerHat => peer_hat() && face_told_all(row, at, ToldAll::Initial),
+            #[cfg(wz_row_reaches)]
+            HeardOut::Filter(told_all) => face_told_all(row, at, told_all),
+        }
     }
 
     /// Whether the peers of the face whose row is `row` declared what the filter counts on its key:
