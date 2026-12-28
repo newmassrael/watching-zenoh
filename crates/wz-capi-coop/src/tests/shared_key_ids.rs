@@ -36,6 +36,8 @@ use super::sim::{each_seed, HandedSession, IpEngine, Sim, SESSION_HOST, STAND_IN
 use super::DoorPut;
 use super::{client_config, config_zid, shared_dictionary_policy, CatchAll, Command, ROUTER_ZID};
 use crate::EngineHold;
+#[cfg(all(feature = "push", wz_prepared_puts))]
+use crate::InitialFinal;
 use crate::{CoopConfig, KeyWireFormRefused, OpenError, OpenKeyIds};
 
 /// The dictionary both ends hold: a key, a key below it, and a prefix a get names a key under.
@@ -1571,23 +1573,27 @@ fn plain_publisher(
     (hold, filter)
 }
 
-/// The second client of a listener, on the host `10.0.0.4`, holding the dictionary under `shared`,
-/// once both faces are up.
+/// The second dialler of a listener, on the host `10.0.0.4`, holding the dictionary under
+/// `shared`, once both faces are up: a peer that ends its first declarations, so the listener's
+/// write filters hold back what it did not declare, where a client, which says no such end, is sent
+/// every put.
 #[cfg(all(feature = "push", wz_prepared_puts))]
-fn second_client(sim: &Sim, listener: &HandedSession, endpoint: &str) -> HandedSession {
+fn second_dialler(sim: &Sim, listener: &HandedSession, endpoint: &str) -> HandedSession {
     let second = sim.hand(
         sim.open_ip_keyed(
             host(4),
             client_config()
                 .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
                     zid: config_zid(0xc2),
+                    initial_final: InitialFinal::EVERY_PEER_LINK,
                     ..config
                 })
                 .dial(vec![endpoint.to_owned()]),
             policy_of(KeyWireForm::Shared),
             OpenKeyIds::shared(dictionary()),
         )
-        .expect("the client opens"),
+        .expect("the peer opens"),
     );
     sim.turns_until("the listener to hold both faces", || {
         listener.faces_up() == 2
@@ -1610,7 +1616,7 @@ fn links_asked_by_a_put(listener: &HandedSession, filter: wz_capi_port::FilterId
 /// On a session that holds the dictionary and sends each put to the faces whose peers declared a
 /// match alone (`write-filter-scope = link`), a publisher's put on a key the dictionary lists is
 /// kept by the first and sent as it was kept from the second on, asking no link; the client that
-/// subscribed hears each once and the other none. Turned red by a plan that names the key as the
+/// subscribed hears each once and the peer that ended its declarations with no match none. Turned red by a plan that names the key as the
 /// session does and not as its links do (`Session::keep_plan`), or a filtered put no take keeps
 /// (`Session::decide_put`).
 #[test]
@@ -1626,7 +1632,7 @@ fn a_filtered_put_on_a_dictionarys_key_is_kept_from_the_first() {
         let ids = OpenKeyIds::shared(dictionary());
         let (listener, endpoint) = listener_under(&sim, ids, policy);
         let first = dialler(&sim, &listener, &endpoint);
-        let second = second_client(&sim, &listener, &endpoint);
+        let second = second_dialler(&sim, &listener, &endpoint);
         let heard = hear(&first, "lab/**", WireKey::literal());
         let heard_second = hear(&second, "other/**", WireKey::literal());
         let (_hold, filter) = plain_publisher(&sim, &listener, "lab/rig");
@@ -1675,7 +1681,7 @@ fn a_put_no_link_names_by_one_id_asks_the_links_once() {
         let asked = [0; 3].map(|_: usize| links_asked_by_a_put(&listener, filter));
         assert_eq!(asked, [1, 0, 0], "asked once");
         assert!(!listener.prepared_stands(filter), "and never kept");
-        let _second = second_client(&sim, &listener, &endpoint);
+        let _second = second_dialler(&sim, &listener, &endpoint);
         sim.turns_to_rest();
         let asked = [0; 2].map(|_: usize| links_asked_by_a_put(&listener, filter));
         assert_eq!(asked, [1, 0], "asked again once a link came up");
