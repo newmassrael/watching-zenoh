@@ -1364,7 +1364,9 @@ impl Shared {
             // was then is owed behind this answer.
             let beside = each_answer(begun.beside).filter_map(|of| self.lanes.get(of));
             let from = beside.map(|lane| lane.passes_from().load(Ordering::Relaxed));
-            let from = from.min().unwrap_or(begun.from);
+            // The first of them, the numbers going round.
+            let from = from.max_by_key(|from| begun.from.wrapping_sub(*from));
+            let from = from.unwrap_or(begun.from);
             if let Some(lane) = self.lanes.get(answer) {
                 // With the cache locked, so that what is owed and what passes over are one decision.
                 lane.passes_from().store(from, Ordering::Relaxed);
