@@ -60,7 +60,7 @@ const COMES_BACK_FIRST: u64 = u64::MAX - 0x3fff_ffff;
 /// (`answered`), whose chain its link keeps beside those of the others that stand for it.
 #[cfg(all(feature = "replay-cache", wz_owes_answers))]
 pub(super) const fn link_sender(number: u32) -> u64 {
-    COMES_BACK - 1 - number as u64
+    (COMES_BACK - 1).wrapping_sub(number as u64)
 }
 
 /// Whether `sender` names a send that comes back: one refused where it would be dropped, its chain
