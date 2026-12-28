@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A datagram the host refuses is lost alone, whatever the code, unless the code names a socket that has ended. The refusal is read by one table a platform: Linux and macOS, Winsock, Zephyr and lwIP. A group's socket is read by the same table, so its members stand through a refusal. A socket that has ended still ends its link's sends; the link's own end is read at its session's next due step, and having it read at once is the next item.
+'''
+changes = '''
+- The table names the codes that end a socket and loses the datagram for every other, where it used to end the writer for every code it did not name. A send that ends the socket is kept as the link's loss, a receive the link outlives no longer hides one, and a send to no peer yet is a lost datagram. A message a link takes no more because its writer ended, answered as sent, is counted lost to that link.
+'''
+verification = '''
+- cargo test wz-capi-coop, leg form 6246b3d4, tests::listen::a_datagram_the_: 2 passed, each code refused on a udp link at both ends and the count of an ended link. cargo test wz-runtime-posix --all-features, the refusal tables and sockets: 18 passed. cargo test wz-runtime-coop --all-features, the table and the udp and group links: 23 passed. cargo test wz-link-lwip datagram and wz-session-core's two tests of a dropped write: passed. cargo clippy -D warnings in the default form of the seven crates touched: clean. The land preflight of the tip: 0. The Winsock and Zephyr C arms were compiled by no run here.
+'''
+carry = '''
+- A link whose socket has ended is to be read ended at its session's next step and dialled again by its policy; it is read at the link's next due today.
+'''
