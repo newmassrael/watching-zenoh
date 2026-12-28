@@ -573,36 +573,6 @@ fn a_driven_teams_owners_run_two_peers_callbacks_at_once() {
     assert_eq!(threads.len(), 2, "each on a thread of its own");
 }
 
-/// A driven team of a session that stated attributes of its read task's threads gives no face to the
-/// pool, whose owners have none of them: the program's driver reads every face, on its thread, which
-/// is the program's to place. CONTROL: both puts heard. Turned red by a team armed with the pool's
-/// owners whatever was stated (`Session::arm_driven`).
-#[cfg(all(wz_owners, feature = "task-attributes"))]
-#[test]
-fn a_driven_team_of_stated_attributes_gives_no_face_to_the_owners() {
-    let arm = |engine: &Engine| {
-        engine
-            .set_read_task_attributes(crate::ThreadAttributes {
-                stack_bytes: 1 << 20,
-                ..crate::ThreadAttributes::HOST
-            })
-            .expect("the host takes a stack of 1 MiB");
-        engine.arm_driven_team()
-    };
-    let (meeting, started) = meeting_on(arm, Duration::from_millis(500));
-    assert_eq!(
-        meeting.heard.load(Ordering::SeqCst),
-        2,
-        "CONTROL: both puts heard"
-    );
-    assert_eq!(started, 0, "no owner made");
-    assert_eq!(
-        meeting.most.load(Ordering::SeqCst),
-        1,
-        "the callbacks ran in turn, on the driver's thread"
-    );
-}
-
 /// A driven read armed for a driver of the program's (`Session::arm_driven_reader`) reads its
 /// faces alone, as that driver's contract says: no face goes to the pool, no owner is made, and the
 /// two peers' callbacks run in turn on the driver's thread. CONTROL: both puts heard. Turned red by

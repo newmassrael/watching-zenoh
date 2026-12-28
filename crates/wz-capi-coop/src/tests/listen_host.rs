@@ -5850,6 +5850,33 @@ fn stated_attributes_of_a_paths_task_and_the_read_tasks_stand_side_by_side() {
     assert_eq!(listener.owners_holding(), 0, "no face is an owner's");
 }
 
+/// A driven team of a session that stated attributes of its read task's threads makes no owner of
+/// the pool, whose threads have none of them: the program's driver reads every face, on its thread,
+/// which is the program's to place. CONTROL: the same session told the host's makes the pool's.
+/// Turned red by a team armed with the pool's owners whatever was stated (`Session::arm_driven`).
+#[cfg(all(wz_owners, feature = "driven-reader", feature = "task-attributes"))]
+#[test]
+fn stated_attributes_give_a_driven_team_no_owner() {
+    let (listener, _) = listening_to_own(|_| {});
+    SessionDrive::stop_read_task(&*listener).expect("the read task stops");
+    let pool = pool_of(2);
+    listener.use_pool(pool);
+    let owners_of_a_team = |stack_bytes| {
+        listener
+            .set_read_task_attributes(crate::ThreadAttributes {
+                stack_bytes,
+                ..crate::ThreadAttributes::HOST
+            })
+            .expect("the host takes the stack");
+        let run = listener.arm_driven_team().expect("no read task runs");
+        let owners = pool.owners_now();
+        listener.end_driven_reader(run);
+        owners
+    };
+    assert_eq!(owners_of_a_team(1 << 20), 0, "a stack stated");
+    assert_eq!(owners_of_a_team(0), 2, "CONTROL: nothing stated");
+}
+
 /// An attribute the host refuses as the thread sets it on itself refuses the start, which leaves no
 /// read task running, and a start once the attribute is taken back starts one: a nice value under
 /// the maker's own, which a process without the privilege may not set, answered as the host answers
