@@ -4631,6 +4631,11 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
     assert!(tables.pending_get(first.request()).is_none());
 }
 
+/// The bytes of a payload its reply lends in one slice, read in a build with no `alloc` too.
+fn flat_bytes(payload: &crate::byte_run::ReplyRun<'_>) -> Vec<u8> {
+    payload.flat().expect("one slice").to_vec()
+}
+
 /// A get that ended short of a Final it was owed is handed the reply that says why, once: zenoh's
 /// timeout where its deadline ended it, the end of a link where a face it was asked of was lost,
 /// though another face sent its Final after. One whose Finals all came, and one whose leg moved to
@@ -4670,7 +4675,7 @@ fn a_get_cut_short_is_handed_the_reply_that_says_why_and_no_other_is() {
             let rid = request_of(taken.handle);
             let reply = taken.cut_reply(rid).map(|reply| {
                 assert_eq!((reply.rid, reply.encoding), (rid, Some((2, None))));
-                reply.payload.to_vec()
+                flat_bytes(&reply.payload)
             });
             said.push((taken.handle == late, taken.handle == lost, reply));
         }
@@ -4748,7 +4753,7 @@ fn a_get_not_every_peer_was_asked_is_handed_the_word_of_the_full_link_alone() {
             .expect("the get is handed out");
         taken
             .cut_reply(request_of(get))
-            .map(|reply| reply.payload.to_vec())
+            .map(|reply| flat_bytes(&reply.payload))
     };
     let full = crate::session_tables::get_row::MAY_TELL_CUT.then(|| b"Link full".to_vec());
     for in_a_call in [false, true] {
@@ -5554,7 +5559,7 @@ fn a_take_hands_each_ended_get_back(closes: bool) {
         let keys = lent_keys(&get.held);
         let why = get
             .cut_reply(request_of(get.handle))
-            .map(|reply| reply.payload.to_vec());
+            .map(|reply| flat_bytes(&reply.payload));
         taken.push((get.handle, get.end, keys, why, get.more));
         tables.give_held_back(get.held);
     }

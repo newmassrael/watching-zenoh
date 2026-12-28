@@ -536,10 +536,12 @@ mod held {
     use super::*;
     use crate::files::replay_cache_doors::{config_under, KEY};
     use wz_capi_pico::{
-        z_closure_sample, z_closure_sample_move, z_declare_subscriber, z_loaned_sample_t,
-        z_owned_subscriber_t, z_publisher_move, z_subscriber_move, z_undeclare_publisher,
-        z_undeclare_subscriber,
+        z_closure_sample, z_closure_sample_move, z_config_drop, z_config_move,
+        z_declare_subscriber, z_loaned_sample_t, z_owned_subscriber_t, z_publisher_move,
+        z_subscriber_move, z_undeclare_publisher, z_undeclare_subscriber,
     };
+    use wz_session_core::policy::ReplayServeHoldsSends;
+    use wz_session_core::policy_binding::PolicyValue;
 
     /// How many frames are held; the cache queues half its depth.
     const HELD: usize = DEPTH as usize / 2 - 1;
@@ -565,6 +567,28 @@ mod held {
         drop(Arc::from_raw(context.cast_const().cast::<Live>()));
     }
 
+    /// A config whose sessions hold sends while an answer is served; `None` where the build's domain
+    /// refuses the policy.
+    unsafe fn holding() -> Option<z_owned_config_t> {
+        config_under(&[(c"replay-serve-holds-sends", c"on")])
+    }
+
+    /// Whether this build's sessions can hold sends: one whose domain leaves the value out refuses a
+    /// config that states it, and has no frame that waits.
+    unsafe fn sends_are_held() -> bool {
+        let held = ReplayServeHoldsSends::DOMAIN.contains(ReplayServeHoldsSends::On);
+        let mut stated = holding();
+        assert_eq!(
+            stated.is_some(),
+            held,
+            "the config takes what the domain holds"
+        );
+        if let Some(cfg) = &mut stated {
+            z_config_drop(z_config_move(cfg));
+        }
+        held
+    }
+
     /// A pair whose second asker takes the live frames, and whose cache held [`HELD`] frames for an
     /// answer whose final is gone, the links having no room for the first of them.
     struct Waiting {
@@ -575,9 +599,9 @@ mod held {
     }
 
     impl Waiting {
-        /// `None` in a build whose sessions hold no sends.
-        unsafe fn new() -> Option<Self> {
-            let mut cfg = config_under(&[(c"replay-serve-holds-sends", c"on")])?;
+        /// In a build whose sessions can hold sends ([`sends_are_held`]).
+        unsafe fn new() -> Self {
+            let mut cfg = holding().expect("the build's domain holds the value");
             let pair = Pair::serving(&mut cfg);
             let live: Arc<Live> = Arc::default();
             let mut closure = std::mem::zeroed();
@@ -619,7 +643,7 @@ mod held {
             pair.world.for_ms(100);
             assert_eq!(pair.phase(), ZEXT_REPLAY_SERVING_RELEASING, "it waits");
             assert!(waiting.live.lock().unwrap().len() < HELD * FRAME_BYTES);
-            Some(waiting)
+            waiting
         }
 
         /// Put the `at`th frame past those of the full cache, an event; what it was told.
@@ -671,9 +695,10 @@ mod held {
         let _program = crate::programs::admit();
         // SAFETY: fresh sessions and handles, let go of before the test ends.
         unsafe {
-            let Some(waiting) = Waiting::new() else {
+            if !sends_are_held() {
                 return;
-            };
+            }
+            let waiting = Waiting::new();
             assert_eq!(waiting.put(HELD), ZEXT_REPLAY_DEFERRED, "behind them");
             let pair = &waiting.pair;
             pair.trickle("what was held", || pair.phase() == ZEXT_REPLAY_SERVING_IDLE);
@@ -696,9 +721,10 @@ mod held {
         let _program = crate::programs::admit();
         // SAFETY: as the test above.
         unsafe {
-            let Some(waiting) = Waiting::new() else {
+            if !sends_are_held() {
                 return;
-            };
+            }
+            let waiting = Waiting::new();
             let pair = &waiting.pair;
             let came = waiting.live_frames();
             pair.world.for_ms(FULL_MS);
@@ -720,9 +746,10 @@ mod held {
         let _program = crate::programs::admit();
         // SAFETY: as the test above.
         unsafe {
-            let Some(waiting) = Waiting::new() else {
+            if !sends_are_held() {
                 return;
-            };
+            }
+            let waiting = Waiting::new();
             let pair = &waiting.pair;
             let came = waiting.live_frames().len();
             pair.streams.lose();
@@ -748,9 +775,10 @@ mod held {
         let _program = crate::programs::admit();
         // SAFETY: as the test above; the cache is dropped before the session it was made on.
         unsafe {
-            let Some(mut waiting) = Waiting::new() else {
+            if !sends_are_held() {
                 return;
-            };
+            }
+            let mut waiting = Waiting::new();
             let Waiting { pair, .. } = &mut waiting;
             assert_eq!(pair.world.close_keeping(&mut pair.peer.session), Z_OK);
             assert_eq!(pair.phase(), ZEXT_REPLAY_SERVING_IDLE);

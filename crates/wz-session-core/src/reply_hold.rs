@@ -1894,7 +1894,7 @@ mod tests {
         );
         let mut handed = Vec::new();
         hold.of(&mut get).drain(9, &mut |reply| {
-            handed.push(reply.payload.to_vec());
+            handed.push(reply.payload.flat().expect("one slice").to_vec());
         });
         assert_eq!(handed, [b"new".to_vec()], "the last handed is the newest");
         // A key with nothing to hold but its stamp hands nothing at its get's end.
