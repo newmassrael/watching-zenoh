@@ -4705,7 +4705,7 @@ fn a_get_not_every_peer_was_asked_is_handed_the_word_of_the_full_link_alone() {
         IsLate,
     }
     let told = |other, silent, in_a_call: bool| {
-        let mut tables = keys_open(latched_tables());
+        let mut tables = latched_tables();
         let ask = PendingGetAsk {
             kind: GetKind::Query,
             accept: ReplyAcceptance::Any,
