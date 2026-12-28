@@ -12318,6 +12318,113 @@
         "A put that hands report and no link_report still answers ZEXT_SEND_SENT with no link up; zext/publication.h says the answer is of a write with a link_report. It is widened with ZEXT_SEND_PARTIAL for a plain put.",
         "The binding of the zenoh-c ABI (wz_capi_c_transfer_endpoint_*) reads every accepted put as sent (outcome_of) and has the same false answer where its put reaches no link."
       ]
+    },
+    "Round 8366": {
+      "decision_summary": "A put that waits for room is read again at no look at its link\n\nA put longer than its link has room for waited on the CPU: at every look at the link, one a\nmillisecond, the whole message was read a byte at a time to tell that its sender came back with the\nmessage its kept chain was cut from. The sender's name is that message's own, so the name alone tells\nit, and nothing of the message is read. Only a name of more than one message is still told by a\ndigest, read once each time its sender comes back: the program's one name, a declaration or a held\nreply sent ahead of a sender's own message, and a waiting block-first message's place.",
+      "changes_bullets": [
+        "A kept chain goes on by its sender's name and its message's length, with no digest of its bytes",
+        "MANY_MESSAGES marks a name of more than one message, whose digest the place keeps",
+        "Deleted: KeptChain::digest and the digest of every kept chain"
+      ],
+      "verification_bullets": [
+        "The first test red on the commit before the fix: 4692 bytes read to tell a message of 46 over 50 looks",
+        "The place's, the numbers', the fragments', the deadlines', the actions' and the waits' tests: 334 passed",
+        "One failed with them, lost_messages_the_link_did_not_carry_are_counted_for_its_life, main's own since e6da54e060a",
+        "The engine's congestion tests with every feature, before the merge of led-number: 82 passed, exit 0",
+        "clippy of wz-session-core in its default form and as a lent-only build, before that merge, exit 0",
+        "The engine's congestion, link-fault and expiry tests on the tip: 81 passed, exit 0",
+        "The 18 static gates and the landing preflight on the tip, exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A block-first message that waits at its link is still read once for each time it is offered: name each such message its own"
+      ]
+    },
+    "Round 8367": {
+      "decision_summary": "The tests of the supervisor's polling task run a search of the model checker and opened with it, holding no program's permit, so they ran past the share of the process's pools this test executable states, and the test that reads every test's first line refused them. They open with the permit now, taken outside the search.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/tests/it/files/stream_supervision_doors.rs: the permit's line in five tests."
+      ],
+      "verification_bullets": [
+        "Repays Layer C1pc's unit programs::every_test_of_the_files_opens_with_its_programs_permit (crates/wz-capi-pico/tests/it/programs.rs), which named the five tests. On the tip it passes with the other tests of programs.rs and the 9 of the supervision doors, 14 in all, in the form of the model's features."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8368": {
+      "decision_summary": "The static gates' standing reds are repaired at the names they give\n\nThe reds of the asked gates, of Layers C0f, C0s, C0hb and A4 and one citation of Layer Z named rows, witnesses and tests the tree had moved from. Each is repaired where its gate reads it. Three integration tests that started a program or opened a session again until one went through do it once, on an event the other side says. A test that overflowed its thread's stack holds one table set and not three.",
+      "changes_bullets": [
+        "wz-capi-coop: its peers' period cites the pinned words; the group's all-or-none search holds each put to the answer the engine gives it.",
+        "wz-verify: one_sided_wait_lint reads until_said as a wait, foreign_query_readiness_gate reads a thread's spawn as no program, and lane_build_restore_gate drops the rows of E6f and E6g.",
+        "wz-integration-tests: a restarted router, a routed status and a TLS listing ask once; the inert legs forward a needle the gate reads; two tests say what they prove.",
+        "Four rows of config-key-effect-witnesses.tsv name tests that stand, at wz-effect where a foreign observer stood; ap_matrix.py's sample is in the scenario grammar.",
+        "wz-session-core: a key told by match has a test for each of its three worlds."
+      ],
+      "verification_bullets": [
+        "The told tests (6) and the tests of the three gates (19) passed.",
+        "wz-integration-tests: clippy of all targets exited 0 before main was merged in; its tests against foreign programs were not run here.",
+        "The fourteen static gates, three of the ported gates and the landing preflight exited 0 on the merged tip; facade_forward_gate exited 0 before the merge.",
+        "The group's all-or-none search compiles and still fails: past the answer now asserted it passes the model's bound of points.",
+        "Not run here: clippy of wz-capi-coop, wz-session-core and wz-verify, and the units whose reds are repaired."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The group's all-or-none search has no thread that reads the session, so a put begun on a link that keeps its datagram waits a lease in looks of a millisecond.",
+        "completeness_gate stays red until one run of Layer Z passes and is recorded.",
+        "The adminspace keys and routing/interests/timeout have no witness with an upstream observer on the cooperative engine."
+      ]
+    },
+    "Round 8369": {
+      "decision_summary": "A link asked for room and for the bytes of a frame at once answers no room where it has no bytes to lend. It answered room and lent none while its session's own frames filled its ring and its stream owed nothing, so the sender wrote nothing, waited for nothing, and its message was refused for want of a slot. zenoh-pico has no such case: its one write buffer takes the message, or is flushed and takes it (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_batch_overflow(_z_transport_common_t *ztc, const _z_network_message_t *n_msg,`), its sender holding the transport's lock (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`). And a query's Final its link refuses for another reason than room is counted among the answers dropped, where its refusal was let go of in the send and it was read as sent.",
+      "changes_bullets": [
+        "crates/wz-runtime-coop/src/stream_link (rest.rs, in_call.rs, datagram.rs) and stream_link.rs: with bytes asked for, room is the bytes lent; a link that ended still answers room, so the send that follows reports the end; a message that may join its session's open batch is answered as before",
+        "crates/wz-session-core/src/session_actions.rs: `send_final` says what became of a query's Final; `send_response_final` is the same send for a caller with no one to tell",
+        "crates/wz-capi-coop/src/engine/direct.rs: an owed Final its link refused is let go of and counted"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-runtime-coop --all-features --lib room lend lent stream_link::tests quic_link paced: 148 passed",
+        "cargo test -p wz-capi-coop --all-features --lib owed final quer reply repl: 383 passed, 1 ignored",
+        "cargo test -p wz-session-core lent_frame_refusal in the form of its leg (codec-response-final beside it): 15 passed",
+        "cargo clippy -D warnings: wz-runtime-coop --all-features, wz-capi-coop default: exit 0",
+        "size-verdict against a4eeb5276d of the tree before the last merge and the comment: nostd +96, pdef +176, api +176, ship +160, RAM 0 in each",
+        "the static gates and prose_feature_gate, facade_forward_gate, deterministic_test_layer_gate, fact_owner_gate --check: exit 0",
+        "land_preflight.py --tip: rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The bytes are the refusal's: the answer of no room is reachable now where the bytes are lent (RingLend::lend, +91 on nostd, +145 on pdef).",
+        "The new tests were not run against the code before the change, so their red there is read and not seen.",
+        "One run of the replay's tests on this tree ended red once (tests::replay::a_put_by_each_way_of_its_own_names_its_key_whole_on_a_new_link_not_told_it) and green three times after. Its router on the host answers one session for its life, so a first dial that passes its 300 ms open leaves the later ones no answer; that this is what happened is read from the code and not reproduced. The file moves to the simulated world in an item of its own."
+      ]
+    },
+    "Round 8370": {
+      "decision_summary": "Five rows of the judgement table say where zenoh-pico and wz answer differently for messages zenoh defines, each held by a program compiled against both libraries. wz's answers did not change.",
+      "changes_bullets": [
+        "cells.toml: z_declare_subscriber 0 scene-transport-oam, scene-delete-attachment, scene-interest-node-id and scene-frame-qos: a transport OAM of an unknown id, the attachment of a delete, the node id of an Interest and the priority of a Frame are read by wz as by zenoh; zenoh-pico ends the session, or hands the delete with no attachment",
+        "cells.toml: z_put 0 scene-peer-leaves-a-full-link: a blocking put that waits for the room of a peer's one link answers -100 on wz where the peer leaves; zenoh-pico answers 0 to puts no link took",
+        "pico_misread_messages_twice_and_diff.rs is new; pico_missing_fragment and pico_peer_full_link lend it their program and hold the last row"
+      ],
+      "verification_bullets": [
+        "the eight tests of the three files passed on zenoh-pico and wz at 20fcb843062; the commit after it changes the text of one row alone",
+        "cargo clippy -D warnings of the integration tests' system target at 20fcb843062",
+        "preflight 0 at c5a3dab070b; the static gates 0 at 20fcb843062"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the row of a zenoh id of zero (z_open) is owed: its test shares its scene with that of a node's own id"
+      ]
     }
   },
   "inventory_entries": {
