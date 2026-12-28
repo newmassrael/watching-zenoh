@@ -306,7 +306,7 @@ pub unsafe extern "C" fn zext_interface_session_facts(
         let policy = &handle.ext.policy;
         let facts = zext_session_facts_t {
             struct_size: written,
-            closed: handle.is_closed(),
+            closed: handle.drive.is_closed(),
             replay_reply_shape: match policy.replay_reply_shape() {
                 ReplayReplyShape::FramePerSample => ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE,
                 ReplayReplyShape::Segmented => ZEXT_REPLAY_SHAPE_SEGMENTED,
@@ -539,10 +539,8 @@ pub unsafe extern "C" fn zext_interface_tell_subscriber_first(
         let Some(engine) = handle.engine() else {
             return crate::result::Z_ERR_SESSION_CLOSED;
         };
-        told_code(wz_capi_port::SessionApi::tell_entity_ahead(
-            &*engine,
-            handle.row(),
-        ))
+        let told = wz_capi_port::SessionApi::tell_entity_ahead(&*engine, handle.row());
+        crate::session::shut_or(&engine, told_code(told))
     })
 }
 

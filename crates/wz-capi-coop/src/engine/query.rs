@@ -331,7 +331,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// cannot leave before it. A closed session answers nothing: [`ReplyError::NoRoom`], as a link
     /// that is gone; [`ReplyError::NoQuery`] for a row no query of the session holds: one whose Final left, or a
     /// link generation or request id it never answered; [`ReplyError::NoRoom`] for one the program
-    /// makes from inside a call into its own transport (`Session::is_in_program_call`).
+    /// makes from inside a call into its own transport ([`super::Shut::InCall`]).
     // In the body of the door that calls it, the one of an image: what the door was handed and what
     // the reply's send reads of it then lie in one frame, once each, and a value read for the last
     // time leaves its place to another. Apart, the door's whole frame stood under the send.
@@ -343,14 +343,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         answer: &QueryAnswer<'_>,
         from: ReplyFrom<'_>,
     ) -> Result<(), ReplyError> {
-        if super::SessionApi::is_closed(self) {
-            return Err(ReplyError::NoRoom);
-        }
-        // Refused, and not held as a reply its link has no room for is: a reply is written into
-        // bytes by the link's own session, which is out on the send this one is made inside of.
-        #[cfg(feature = "app-transport")]
-        if self.is_in_program_call() {
-            return Err(ReplyError::NoRoom);
+        match self.shut() {
+            None => {}
+            // Refused in a call of its own too, and not held as a reply its link has no room for is: a
+            // reply is written into bytes by the link's own session, which is out on the send this one
+            // is made inside of.
+            Some(_) => return Err(ReplyError::NoRoom),
         }
         #[cfg(feature = "router")]
         if row.generation == super::router_role::ROUTED_QUERY {

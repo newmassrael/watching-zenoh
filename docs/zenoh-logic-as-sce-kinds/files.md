@@ -214,6 +214,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/session/coop_engine/tests/interceptors/queries.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/coop_engine/tests/interceptors/subjects.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/coop_engine/tests/key_ids.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-c/src/session/coop_engine/tests/program_calls.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/coop_engine/tests/lease_expiry.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/coop_engine/tests/link_options.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/coop_engine/tests/listen_set.rs` | excluded: test | Test-only file by its name. |
@@ -296,6 +297,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/held_nodes.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/history_gates.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/hold.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/let_go_later.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/image_layout.rs` | excluded: test | A test-only measurement of the image's parts, built under `cfg(test)` alone. |
 | `crates/wz-capi-coop/src/engine/ingress.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/keep_alive_judge.rs` | S7 | |
@@ -417,6 +419,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/warnings.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/advanced.rs` | S7 | |
 | `crates/wz-capi-coop/src/tests/aggregation.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/app_dial.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/app_listen.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/app_step.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/app_step/datagrams.rs` | excluded: test | Test-only file by its name. |
@@ -698,6 +701,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/placed_channel.rs` | S7 | |
 | `crates/wz-capi-pico/src/platform.rs` | S7 | |
 | `crates/wz-capi-pico/src/process_pool.rs` | S12 | |
+| `crates/wz-capi-pico/src/program_call_world.rs` | excluded: test | The doors of this ABI called from inside a transport's own calls, over the simulated world; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/proto_file.rs` | S12 | |
 | `crates/wz-capi-pico/src/publication.rs` | S7 | |
 | `crates/wz-capi-pico/src/publish_retry.rs` | S7 | |
@@ -2256,6 +2260,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/own_puts.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/peer_admin.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/plugins.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-zenoh/src/api/session/coop_engine/tests/program_calls.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/queries.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/regions.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/router_clients.rs` | excluded: test | Test-only file by its name. |

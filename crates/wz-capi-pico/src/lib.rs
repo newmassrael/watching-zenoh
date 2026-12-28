@@ -1068,6 +1068,20 @@ mod link_lease_world;
     feature = "query"
 ))]
 mod send_failure_world;
+// The functions of a session a program of the simulated world calls from inside its own
+// transport's send: none waits there for the send to return.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "multi-thread",
+    feature = "connectivity",
+    feature = "time-base",
+    feature = "query"
+))]
+mod program_call_world;
 // A judge's verdict as C reads it, with its writer: the receiving doors' and, for the verdict a
 // session's judge gave a received sample, the core's.
 #[cfg(any(
