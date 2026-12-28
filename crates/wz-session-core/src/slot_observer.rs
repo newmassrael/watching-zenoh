@@ -3093,14 +3093,13 @@ mod tests {
         assert!(f.declared.lock().unwrap().is_empty(), "no subscriber");
     }
 
-    /// A token's record moves something where it is the first the peer answers an Interest by, and
-    /// nothing else of it does: taken ahead by its caller or dispatched to every plane alike. The
-    /// CONTROL is the token that names no Interest, and the initial one's. Turned red by a token's
-    /// exit that reads no Interest of the record (`SlotObserverOf::token_of_record`), or that says
-    /// each token moved something.
+    /// A token's record moves nothing, whatever Interest it answers: taken ahead by its caller or
+    /// dispatched to every plane alike. The CONTROL is the token that names no Interest, and the
+    /// initial one's. Turned red by a token's exit that answers a move for the Interest its record
+    /// names (`SlotObserverOf::token_of_record`), or that says each token moved something.
     #[cfg(all(feature = "rx-control", feature = "liveliness-token"))]
     #[test]
-    fn a_token_moves_something_as_the_first_answer_to_an_interest_alone() {
+    fn a_token_moves_nothing_whatever_interest_it_answers() {
         for tokens in [true, false] {
             let mut f = fixture(false);
             let mut moved = |declare| {
@@ -3141,8 +3140,7 @@ mod tests {
                 )),
                 "CONTROL"
             );
-            assert!(moved(fx::answering(token(3), 9)), "taken ahead: {tokens}");
-            assert!(!moved(fx::answering(token(4), 9)));
+            assert!(!moved(fx::answering(token(3), 9)), "taken ahead: {tokens}");
             assert!(!moved(fx::declare(fx::undecl_token(3))));
         }
     }
