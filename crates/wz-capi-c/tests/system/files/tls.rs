@@ -103,6 +103,7 @@ fn a_tls_endpoint_that_states_a_key_its_link_does_not_read_opens_nothing() {
             ),
         ];
         stated.extend(own.presented());
+        stated.extend(own.trusted());
         let (code, _) = open(&stated);
         assert_eq!(code, Z_EINVAL, "{unread}");
     }
