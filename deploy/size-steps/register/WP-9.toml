@@ -9,4 +9,4 @@ cases = ["pico-peer-coop", "pico-api-coop-nostd"]
 owner = "one-owner-1218"
 estimate = [500, 1000]
 after = ["WP-8"]
-deletes = ["TableHello::read_each", "TableHello::read", "Marks::stage_at", "lend_hello", "locator_bytes"]
+deletes = ["HeldHello::read_each", "HelloMarks::stage", "lend_hello", "locator_bytes"]

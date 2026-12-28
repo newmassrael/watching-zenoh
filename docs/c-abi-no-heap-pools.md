@@ -445,28 +445,24 @@ The planes of the unstable API and scouting, each its own unit (section 6, U15):
   above), `INSTANCE_KEY_FIELDS`,
   `INSTANCES_PER_MESSAGE`; a schema text read into the process block pool; past them, refused at
   the door.
-- **Scouting**: NEW MAX_SCOUT_HELLOS per window and each Hello's locators at most
-  `MAX_ADMIN_LOCATORS`; a Hello is handed to the callback from a buffer of the window and not kept.
-  The ABI's half is done: the hello the callback reads lends the scouted Hello's own strings
-  through a table of `MAX_ADMIN_LOCATORS` views on the delivering frame (`lend_hello`,
-  `StringArrayState::lent`), so a delivery copies nothing, and the scout reads its config's keys
-  in place; a Hello with more locators than the table is handed through copies, and
-  `z_hello_clone` owns copies. The window's half: a cooperative window records its Hellos in a
-  table (`HelloTable` in `crates/wz-session-core/src/scouting_host/hello_table.rs`) over bytes
-  its host lends, at most `MAX_SCOUT_HELLOS` of them: its marks (where each Hello ends, what it
-  counted) lie at the head of the bytes, and it reads each datagram into the free bytes after its
-  Hellos, and a Hello it takes stays there as it arrived, so no read buffer lies beside the table,
-  no Hello is copied and zeroing the bytes is all a table of none needs. It keeps the marks in 16
-  bits, so `SCOUT_RECORD_BYTES` and `MAX_SCOUT_HELLOS` are held to 65,535 by Kconfig and by the
-  build. A datagram longer than the bytes left is read cut short; a Hello
-  cut so, or past the count, is counted (`HelloTable::refused`), and the Hellos are lent to the
-  callback newest first (`deliver_in_upstream_order`). The pico C ABI lends the table
-  `SCOUT_RECORD_BYTES`, by default the build's `PICO_MULTICAST_BATCH_BYTES`, the batch zenoh-pico
-  reads a scout into, in storage lent for the scout's call alone (`window::storage` in
+- **Scouting**: no count of Hellos or of a Hello's locators bounds a scout. A cooperative window
+  reads each datagram into one buffer and hands the Hello it carries to the callback before the
+  next is read over it (`scout_once` in `crates/wz-capi-coop/src/scout_port.rs`), so a scout tells
+  of every node that answers, in the order they do. The hello the callback reads lends the
+  locators from the bytes they arrived in, through views laid in the buffer past the Hello
+  (`lend_hello`, `StringArrayState::lent`), so a delivery copies nothing and takes nothing of the
+  frame for them; a Hello so long that not all its views fit is handed over in parts, the same
+  node with its next locators. `z_hello_clone` owns copies, in a slot whose size
+  `SCOUT_HELLO_LOCATORS` and `MAX_LOCATOR_LEN` state, and refuses only a hello that takes more
+  bytes. A Hello longer than the buffer is read cut short, handed to nobody and said in the log.
+  The pico C ABI's buffer is `SCOUT_RECORD_BYTES`, by default the build's
+  `PICO_UNICAST_BATCH_BYTES`, the batch zenoh-pico reads a scout into, and two views' room, in
+  storage lent for the scout's call alone (`window::storage` in
   `crates/wz-capi-pico/src/scout.rs`): `z_scout`'s own frame, or memory the program lends
-  `zext_scout_in`, whose size `zext_scout_storage_size` answers. The library keeps no table of its own, so no image carries a
-  scout's memory past a scout, and two scouts, on two threads or one asked from inside another's
-  callback, run over two storages and wait for nothing (`docs/design/zext-session-edges.md`,
+  `zext_scout_in`, whose size `zext_scout_storage_size` answers. The library keeps no buffer of
+  its own, so no image carries a scout's memory past a scout, and two scouts, on two threads or one
+  asked from inside another's callback, run over two storages and wait for nothing
+  (`docs/design/zext-session-edges.md`,
   2). Reading in place took `z_scout`'s frame from 39,096 bytes to about 4,000 (x86-64, the
   default limits), where it had held a read buffer of the largest datagram and a row of every Hello, for
   15 bytes more of `pico-api-coop-nostd` and none of the other judged images: the window's read

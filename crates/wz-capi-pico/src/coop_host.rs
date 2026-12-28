@@ -440,20 +440,25 @@ pub(crate) type SessionSource = Entropy;
 #[cfg(all(feature = "scout-mcu", not(feature = "scout")))]
 mod scouting {
     use wz_capi_port::ScoutAsk;
-    use wz_session_core::scouting_host::hello_table::HelloTable;
+    use wz_session_core::scouting_host::held_hello::HeldHello;
 
     use super::Datagram;
 
     /// The group is asked from a socket of its family, IPv4 or IPv6, as the window binds it. The
     /// window is `budget_ms` of `clock`: the host's, or the time base the scout's config names.
-    /// Each datagram is read into the bytes of `table`, the caller's, where the Hello it carries
-    /// is kept. Whether the window had a socket to ask from.
+    /// Each datagram is read into the first `longest` of `bytes`, the caller's, and the Hello it
+    /// carries handed to `on_hello` with the bytes past it. Whether the window had a socket to ask
+    /// from.
     pub(crate) fn scout_window<C: wz_capi_coop::ClockSource>(
         clock: &C,
         ask: ScoutAsk,
-        table: &mut HelloTable<'_>,
+        bytes: &mut [u8],
+        longest: usize,
+        on_hello: impl FnMut(HeldHello<'_>, &mut [u8]),
     ) -> bool {
-        wz_capi_coop::scout_datagram::scout_window::<Datagram, _>(clock, ask, table)
+        wz_capi_coop::scout_datagram::scout_window::<Datagram, _>(
+            clock, ask, bytes, longest, on_hello,
+        )
     }
 }
 #[cfg(all(feature = "scout-mcu", not(feature = "scout")))]

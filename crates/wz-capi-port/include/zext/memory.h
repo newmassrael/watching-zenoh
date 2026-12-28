@@ -1092,10 +1092,11 @@ ZEXT_API z_result_t ZEXT_CALL zext_session_region_get_state(
 
 /* ================================================ a scout's window in the program's memory
  *
- * A scout's window, its table of the Hellos it is answered with and the
- * buffer it reads each datagram into, lies in memory lent for the call alone:
- * z_scout lays it in its own frame, and zext_scout_in in storage the program
- * lends. The library keeps no window of its own, so no image carries a
+ * A scout's window, the buffer it reads each datagram into, lies in memory
+ * lent for the call alone: z_scout lays it in its own frame, and
+ * zext_scout_in in storage the program lends. Each Hello is handed to the
+ * callback from there before the next datagram is read, so a scout tells of
+ * every node that answers and no count bounds them. The library keeps no window of its own, so no image carries a
  * scout's memory past a scout, and two scouts, on two threads or one asked
  * from inside another's callback, each over memory of its own, wait for
  * nothing. Present only in a build with the scout-storage capability and

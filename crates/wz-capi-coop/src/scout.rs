@@ -28,9 +28,9 @@ use wz_runtime_posix::interfaces::MulticastInterface;
 use wz_runtime_posix::scouting::{ReadableAmong, ScoutMembers};
 use wz_session_core::policy::MulticastLoopback;
 use wz_session_core::policy_binding::PolicyValue;
+use wz_session_core::scouting_host::held_hello::HeldHello;
 #[cfg(feature = "scout-survey")]
 use wz_session_core::scouting_host::hello_list::HelloList;
-use wz_session_core::scouting_host::hello_table::{HelloTable, TableHello};
 #[cfg(feature = "scout-survey")]
 use wz_session_core::scouting_host::window::HelloRecord;
 #[cfg(any(feature = "scout-survey", all(test, feature = "std", unix)))]
@@ -93,54 +93,32 @@ impl<S: ReadableAmong, C: ClockSource> SurveyIo for HostIo<'_, S, C> {
     }
 }
 
-/// Scout `group:port` for `budget_ms` over the host's sockets `S`, recording the peers that
-/// answered in `table`, and lend each to `on_hello` as the table holds it, in the order upstream
-/// delivers them (after the window, last responder first), as both C ABIs' `z_scout` does. The
-/// number delivered. `table`, whose bytes each datagram is read into after the peers recorded, is
-/// the caller's, where it keeps the scout's state.
-///
-/// A socket that cannot be bound is a smaller window, and no window at all is a window nobody
-/// answers: `0`, not an error, as both C ABIs report success and simply find nothing.
-///
-/// `ask.zid` is the asker the Scout names, `None` for none; a configured zid that is not one is
-/// the ABI's to refuse before it scouts. The Scout leaves as `sockets` states.
-pub fn run_scout<S, C: ClockSource>(
-    clock: &C,
-    ask: ScoutAsk,
-    sockets: AskSockets<'_>,
-    table: &mut HelloTable<'_>,
-    on_hello: impl FnMut(TableHello<'_>),
-) -> usize
-where
-    S: MulticastSocket + ReadableAmong + Send + 'static,
-    S::Entry: Send,
-{
-    let _ = scout_window::<S, C>(clock, ask, sockets, table);
-    table.deliver_in_upstream_order(on_hello)
-}
-
-/// One window over the host's sockets `S` for `ask`, recording the Hellos that answer in `table`,
-/// which it clears, each datagram read into its bytes after the Hellos recorded, to the end of its budget, as zenoh-pico's
+/// One window over the host's sockets `S` for `ask`, to the end of its budget, as zenoh-pico's
 /// scout runs `_z_scout_inner` (`vendor/zenoh-pico/src/session/scout.c` @
-/// `_z_hello_slist_t *_z_scout_inner(const z_what_t what, _z_id_t zid, const _z_string_t *locator, const uint32_t timeout,`).
-/// The Scout leaves by the sockets `members_by` opens for `sockets`, held on this call's frame and
-/// read by the one stepped scout (`crate::scout_port`), which a session's lookup steps too.
-/// Whether one opened: a window with none asked nobody.
+/// `_z_hello_slist_t *_z_scout_inner(const z_what_t what, _z_id_t zid, const _z_string_t *locator, const uint32_t timeout,`),
+/// each Hello handed to `on_hello` as it is read and not after the window, as zenoh hands them, so
+/// that the scout tells of every node that answers and keeps none: each datagram is read into the
+/// first `longest` of `bytes`, over the one before it, and `on_hello` is lent the bytes past the
+/// Hello for its call. The Scout leaves by the sockets `members_by` opens for `sockets`, held on
+/// this call's frame and read by the one stepped scout (`crate::scout_port`), which a session's
+/// lookup steps too.
+///
+/// A socket that cannot be bound is a smaller window. Whether one opened: a window with none asked
+/// nobody. `ask.zid` is the asker the Scout names, `None` for none; a configured zid that is not
+/// one is the ABI's to refuse before it scouts.
 pub fn scout_window<S, C: ClockSource>(
     clock: &C,
     ask: ScoutAsk,
     sockets: AskSockets<'_>,
-    table: &mut HelloTable<'_>,
+    bytes: &mut [u8],
+    longest: usize,
+    on_hello: impl FnMut(HeldHello<'_>, &mut [u8]),
 ) -> bool
 where
     S: MulticastSocket + ReadableAmong + Send + 'static,
     S::Entry: Send,
 {
-    table.clear();
-    // The table reads each Hello's chain, and the window each datagram it does not take, as the
-    // session's policies ask.
-    table.read_chains_by(ask.chains, ask.chain_rules);
-    crate::scout_port::scout_once::<LookMembers<S>>(clock, &ask, &sockets, table)
+    crate::scout_port::scout_once::<LookMembers<S>>(clock, &ask, &sockets, bytes, longest, on_hello)
 }
 
 /// The sockets a scout of `ask` asks by, each set as `sockets` states, and one that will not
