@@ -12753,6 +12753,73 @@
       "carry_forward_bullets": [
         "A client that dialled the session, and a peer whose first transport is its dial under zenoh-pico's rule, end neither an answer nor their first declarations in a build without interest-answer, so a write nothing matches goes to them for good."
       ]
+    },
+    "Round 8386": {
+      "decision_summary": "A client started before the node it dials holds its link once that node is there. Under link-activation at-first-run an open returns before its links, but a client that stated no connect key was still given zenoh-pico's one dial, whose purpose is that a waiting open can fail: refused or unanswered once, the session ended, whatever came later. Where the open leaves its dials to the first step, a client and a peer that state neither connect key now dial without end at the connect pace. An open that waits keeps the one dial, and a stated time or a stated requirement is read as stated. The same landing adds the value dials-at-first-run: the open binds the listeners and joins the groups, failing where a required one does not come up, and leaves the dials alone to the first step. It is the open's one turn of its links cut in two, by the hold the engine already keeps; the default stays at-open.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/session.rs: UnstatedKeys tells the listen keys and the connect keys apart, and requires no dialled node where link-activation leaves the dials to the first step; the assembly hands the engine the new value",
+        "crates/wz-capi-coop/src/engine.rs, engine/direct.rs: OpenUntil::PortsStand, OpenTurn (whole, ports, dial) and the hold FIRST_DIAL; begin_links makes the part it is told; a step asks one comparison whether the links or their dial are its to begin",
+        "crates/wz-capi-coop/src/tests/returning_open.rs: a port standing at the open, the dial at the first step, a port another holds, the time given",
+        "crates/wz-capi-pico/src/redial_world.rs, sim_world.rs: a client and a peer whose node is 0, 1 and 5 seconds late, one whose first InitSyn is lost, the first puts under both values",
+        "deploy/wz-config.toml, deploy/Kconfig.policies, deploy/wz-config.schema.json, crates/wz-session-core/src/policy_generated.rs, crates/wz-conformance-build/src/items_generated.rs: the value dials-at-first-run",
+        "crates/wz-capi-port/include/zext/session.h, docs/design/link-activation.md: what each value leaves to the first step, and what unstated connect keys mean"
+      ],
+      "verification_bullets": [
+        "on the merged tree: wz-capi-pico checked in the measured multi-threaded and single-threaded forms, clippy of wz-capi-coop in its default form, the static gates and the land preflight, exit 0",
+        "before the last merge: wz-capi-coop with all features returning_open 14 passed, let_go 92 passed, the hold's tests 3 passed; wz-capi-pico in the multi-threaded form redial_world 16 passed, link_activation 5 passed, the reading of the keys 1 passed",
+        "from the landing before this one: wz-capi-coop retry_budget 3 passed, the test then said not run",
+        "not run: the image sizes, any test on the merged tree, and the new tests against the old reading to see them fail"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the image sizes of the value left out are not measured yet; they are asked to be 0",
+        "the loss of an InitAck, an OpenSyn and an OpenAck of the first handshake has no test yet; the lost InitSyn has one",
+        "an open of a session the application drives returns once its dial is begun under at-open too, and keeps the one dial there"
+      ]
+    },
+    "Round 8387": {
+      "decision_summary": "The redeclare of one entity counts only the links it is told again on. A link that has just come up is told what the session holds in turns, and one whose telling has not reached the entity yet is told it by that telling, as the header says; the count took every link that was up, so a subscriber redeclared before its turn answered 1 where the header says 0. The count now asks each link's own telling whether the entity still waits in it, before the entity is marked as owed to every link, which would make the two look alike. A link whose telling has passed the entity, or has ended, tells it again and is counted, and what each link is sent is unchanged. The header also says which row of a config's endpoints a dial slot names: a configuration document's endpoints keep their order, the first in row 0, and of the addresses inserted one by one the last inserted is in row 0.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/replay.rs: the links counted for a redeclared entity are those whose own telling does not have it still to come",
+        "crates/wz-capi-coop/src/tests/declaration_pace.rs: an entity redeclared before, behind and after a paced telling",
+        "crates/wz-capi-port/include/zext/links.h: the order of the rows a dial slot names, for a document and for inserted addresses"
+      ],
+      "verification_bullets": [
+        "the new test failed before the change, 1 where 0 is stated, and passes with it",
+        "wz-capi-coop: 12 tests of the declaration pace and the redeclares in the build that keeps no record of what a peer was told",
+        "wz-capi-coop: 88 tests of the declaration pace, the redeclares and what is told again in the build that keeps one; a search of two group puts failed there, and fails on a branch without the change too",
+        "clippy of wz-capi-coop in both builds, all targets: exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the redeclare of a whole session still counts every link it begins to tell anew"
+      ]
+    },
+    "Round 8388": {
+      "decision_summary": "The tokio engine's 8 tests of a group held to the traffic rules are gone",
+      "changes_bullets": [
+        "`crates/wz-runtime-tokio/src/multicast_glue.rs` loses the 8 tests of `access-acl-multicast` and their 5 helpers. The cooperative engine holds what 7 of them asked, in `crates/wz-capi-coop/src/tests/group_rules.rs` and the tests of its group row. The eighth asked a setter that only a host of the tokio engine calls.",
+        "What only those tests reached is deleted: `Session::plain_put_lane_open`, `publish_plain_declared`, `stamps_publishes`, `has_local_delivery_for`, and `rewrites_originated_keys` of the tokio transport trait with its unicast body.",
+        "No recorded test set names the 8 tests, so `deploy/test-sets/removed.toml` has no row for them."
+      ],
+      "verification_bullets": [
+        "`cargo clippy -p wz-runtime-tokio --all-targets` with `-D warnings` passes in the default form and with `transport-multicast,access-acl-multicast`.",
+        "The library tests of `wz-capi-coop` whose names hold \"group\" pass, 205 of them, with the 11 of `tests::group_rules` and the 2 of the group row that the deleted tests are paired with.",
+        "Its first run was ended by the kernel at the run's memory reservation, and bx ran it again.",
+        "`a_username_rule_governs_only_the_named_user_and_never_an_unnamed_face` of `wz-access-control` is a pair that was read and not run here.",
+        "The 18 static gates and `land_preflight.py --tip` pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "61 tests of `multicast_glue`, 21 of `multicast_pipeline` and 13 of `multicast_pubsub_loopback` are left to be paired.",
+        "A group whose link nobody described was held to every narrowed rule. The cooperative engine has no such state, since a join makes its subject from the group's locator."
+      ]
     }
   },
   "inventory_entries": {
