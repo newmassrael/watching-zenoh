@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Several threads whose blocking puts waited at once for room on one link, while the session owed that link so much as the end of an answer, were told apart wrongly when the wait ran out: the first put was refused, and each other one was answered as sent, though its message left nowhere and the link counted nothing lost. The last pass a send makes once its wait is spent still passed over a link that owed an answer, so that the answer goes first, and a link passed over is neither asked nor refused: with no pass left, nothing said of the send that no link took it. A last pass now asks each link, which refuses the send as one it had no room for and counts it, whatever the link owes; a pass before it leaves the owed answer in front as before. A droppable put lost so is counted too, a message one link took and another did not is answered as taken in part, and a get tells its caller by one error that a peer was not asked. The report of a put already told the link that took nothing as dropped. The hole is older than release 0.1.0: measured on it, a session with two links lost a put so in three runs of three, and one with a single link in none of 26; since that release the session with one link lost them too. A defect fix.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine.rs: Again::last, whether the pass made again is the last one of its send; set as every line is left, cleared as a chain takes its place in the lines
+- crates/wz-capi-coop/src/engine/room_wait.rs: Session::passes_over asks the owed answers and the line of the pass alone where it is not the last
+- crates/wz-capi-coop/src/tests/queryable.rs: seven tests, and a fixture of an answer owed to a full stack beside a second link
+- scripts/lib/nondefault_test_legs.toml: a leg of tests::queryable with link-facts and link-report
+'''
+verification = '''
+- cargo test -p wz-capi-coop behind_an_answer_owed and that_owes_an_answer: exit 0, 7 passed with the engine features of the shipped multi-threaded form and std, 7 with the features of the new leg, 6 with those of the shipped single-threaded form and std. The same tests without the change, in the multi-threaded form: exit 101, 5 of 7 failed; the report of a put and the declaration made meanwhile were right before
+- The scenes: a stack that takes nothing and an answer owed behind it; a put, a delete and a put in fragments one after another, two puts made in the wait of another, a droppable put, and a get, on that link alone and beside a second link
+- On a kernel's sockets, on the same engine change over an earlier base: the harness that found the loss, on the same four seeds, 30 lost before and 0 after, its 143 missed puts each refused; 14 kinds of send with one node and with two, eight rounds each, all answered as they went
+- cargo check -p wz-capi-pico in the shipped single-threaded and multi-threaded forms: exit 0, on the same code but the tests
+- cargo clippy --all-targets -D warnings of wz-capi-coop in its default form and with std: exit 0; with every feature: exit 101 on one line of engine/answered.rs that this change does not touch and main holds
+- land_preflight --tip, 14 static gates of scripts/lib and the wz-verify gates facade_forward, prose_feature, deterministic_test_layer and fact_owner: exit 0
+- Not judged: the size of the images, the bytes of a session, the shipped Windows form; whether the second link's peer read the message in the simulated world, which the kernel's runs showed
+'''
+carry = '''
+- A link that has room and still owes declarations at a last pass refuses an answer of a program with no count of a message lost
+- The leg of a KeepAlive's plan that a link passed over keeps its generation until the next plan
+- A send all or none, or to a set of nodes, is answered as before: it never passed over a link in part
+'''
