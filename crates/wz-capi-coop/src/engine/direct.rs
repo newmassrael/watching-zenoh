@@ -19136,10 +19136,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, wz_answers_go_on, feature = "link-facts"))]
     pub(crate) fn keeps_an_answer(&self) -> bool {
         self.direct.slots().flatten().any(|face| {
-            face.lend_actions(|actions| {
-                actions.keeps_chain_of(&wz_session_core::tx_deadline::names_an_answer)
-            })
-            .unwrap_or(false)
+            let turn = self.place_turn();
+            let mut send = face.site.hold_send_under(turn.key());
+            let tx = send.as_mut().and_then(|send| send.tx());
+            matches!(tx, Some(RowSend { part: RowTx::Link(session) }) if session
+                .actions
+                .keeps_chain_of(&wz_session_core::tx_deadline::names_an_answer))
         })
     }
 
