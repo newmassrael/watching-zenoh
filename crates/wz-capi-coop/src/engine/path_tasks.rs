@@ -86,7 +86,7 @@ const NO_PATH: u8 = u8::MAX;
 const LEASE_TASK: &str = "lease";
 
 /// How many kinds of tasks a path may ask in this build, in the order a session's lie in
-/// ([`PathTasks::tasks`]): receive, lease and dispatch.
+/// ([`PathTaskTable::tasks`]): receive, lease and dispatch.
 const KINDS: usize = if cfg!(feature = "link-dispatch") {
     3
 } else {
@@ -115,7 +115,7 @@ fn asking(statements: &RowStatements) -> impl Iterator<Item = &RowPath> {
 }
 
 /// The tasks of a session's paths and the path each row's link stands at.
-pub(super) struct PathTasks {
+pub(super) struct PathTaskTable {
     /// The receive tasks, in the order the statements bundle their paths, then the lease tasks in
     /// the same order, then the dispatch tasks. Each lies where it was made ([`PathTask::init_at`]).
     tasks: Box<[PathTask]>,
@@ -137,7 +137,7 @@ pub(super) struct PathTasks {
 pub(super) struct PathTask {
     /// The task's name: its path's for a receive task, `<path>/lease` for a lease task.
     name: CString,
-    /// The path the task is of: its place in [`PathTasks::members`].
+    /// The path the task is of: its place in [`PathTaskTable::members`].
     path: u8,
     /// The word of the thread the task's body runs on while it runs, `0` while none does: what
     /// tells a stop or a start from a callback of the task's turn, with no lock taken.
@@ -260,7 +260,7 @@ impl PathRun {
     }
 }
 
-impl PathTasks {
+impl PathTaskTable {
     /// The tasks the paths of `statements` ask, of at most [`MOST_PATH_TASKS`] paths, which the
     /// open judged (`admit_path_tasks`): a receive task for each that asks its links read apart
     /// (`receive`) where the build's threads own faces, a lease task for each that asks its
@@ -983,11 +983,11 @@ mod tests {
     }
 
     /// The tasks lie by their kind and then by their path, each named after its path, and a lane
-    /// lies in a dispatch task alone. Turned red by a kind left out of `PathTasks::of`'s count or
+    /// lies in a dispatch task alone. Turned red by a kind left out of `PathTaskTable::of`'s count or
     /// put in another order, or by a lane made for a task that dispatches nothing.
     #[test]
     fn the_tasks_lie_by_kind_and_a_dispatch_task_alone_has_a_lane() {
-        let made = PathTasks::of(&two_paths(), &SessionLimits::defaults()).expect("room");
+        let made = PathTaskTable::of(&two_paths(), &SessionLimits::defaults()).expect("room");
         assert_eq!((made.reads, made.leases_end(), made.dispatches), (2, 4, 2));
         let lies: Vec<_> = made
             .tasks
@@ -1024,7 +1024,7 @@ mod tests {
         let statements = statements
             .bind([(EndpointAt::Dial(0), member)].into_iter())
             .expect("the heap has room");
-        let made = PathTasks::of(&statements, &SessionLimits::defaults()).expect("room");
+        let made = PathTaskTable::of(&statements, &SessionLimits::defaults()).expect("room");
         assert!(made.tasks.is_empty());
         assert_eq!((made.reads, made.leases_end(), made.dispatches), (0, 0, 0));
         assert_eq!(made.path_of(EndpointAt::Dial(0)), None);
@@ -1032,14 +1032,14 @@ mod tests {
 
     /// The heap refusing the tasks' block, or the block or the area of either lane, refuses the
     /// tasks with every block taken before it given back. The CONTROL is the tasks made and let go
-    /// of. Turned red by a refusal of `PathTasks::of` that leaves the tasks or the lanes made
+    /// of. Turned red by a refusal of `PathTaskTable::of` that leaves the tasks or the lanes made
     /// before it taken, or by an allocation there the heap is not let refuse.
     #[test]
     fn a_refusal_at_any_of_the_tasks_blocks_leaves_nothing_taken() {
         let statements = two_paths();
         let limits = SessionLimits::defaults();
         assert_eq!(
-            held_after(|| drop(PathTasks::of(&statements, &limits).expect("room"))),
+            held_after(|| drop(PathTaskTable::of(&statements, &limits).expect("room"))),
             0,
             "CONTROL: the tasks give back what they took"
         );
@@ -1055,7 +1055,7 @@ mod tests {
             let mut refused = false;
             let held = held_after(|| {
                 refuse_after(layout, first);
-                refused = PathTasks::of(&statements, &limits).is_none();
+                refused = PathTaskTable::of(&statements, &limits).is_none();
             });
             assert!(!refusal_owed(), "place {at}: the heap was never asked");
             assert!(refused, "place {at}: the tasks are refused");

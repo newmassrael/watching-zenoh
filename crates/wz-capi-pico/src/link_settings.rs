@@ -1307,10 +1307,7 @@ mod tests {
         );
         assert_eq!(held(&cfg, LISTEN), LinkSettings::default());
         let path = stated_by(&cfg).path("pair").expect("the path");
-        assert_eq!(
-            path.members().collect::<Vec<_>>(),
-            [LISTEN.to_str().unwrap()]
-        );
+        assert_eq!(path.members(), [LISTEN.to_str().unwrap()]);
         assert_eq!(path.tasks(), PathTasks::default());
 
         let before = stated_by(&cfg).clone();

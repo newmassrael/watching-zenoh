@@ -45,7 +45,7 @@ use wz_session_core::sink::SampleRef;
 
 use super::super::pinned::Walk;
 use super::super::{lock, ClockSource, CoopLinks, EngineCallbacks, Session};
-use super::{PathTask, PathTasks};
+use super::{PathTask, PathTaskTable};
 use crate::atomic::Ordering;
 use wz_platform::os;
 
@@ -123,7 +123,7 @@ impl DispatchHeld {
     }
 }
 
-impl PathTasks {
+impl PathTaskTable {
     /// The dispatch task of the path `path`, where it asks one.
     #[cfg(any(feature = "push", feature = "link-facts", wz_owners))]
     fn dispatch_of(&self, path: u8) -> Option<&PathTask> {

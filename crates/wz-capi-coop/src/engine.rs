@@ -3276,7 +3276,7 @@ pub struct Session<
     /// The receive tasks of the session's paths, each the owner of the faces whose links stand at
     /// its path's endpoints (`path_tasks`).
     #[cfg(feature = "link-tasks")]
-    paths: path_tasks::PathTasks,
+    paths: path_tasks::PathTaskTable,
     /// How many handed legs of each priority are held at most: as many as the session's queue
     /// holds batches of that priority (`TxQueueConf::sizes`), which is as many as a face whose
     /// queue were its own would take before a droppable message found no room on it.
@@ -16880,7 +16880,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Made after every refusal that costs nothing, where the open may still refuse the heap's
         // answer.
         #[cfg(feature = "link-tasks")]
-        let paths = path_tasks::PathTasks::of(
+        let paths = path_tasks::PathTaskTable::of(
             &statements,
             #[cfg(feature = "link-dispatch")]
             limits,

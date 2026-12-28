@@ -4540,7 +4540,7 @@ fn put_heard(peer: &Engine, heard: &AtomicUsize) {
 /// task's and no owner of the pool's, and the subscriber's callback for the client's puts runs on
 /// the task's thread. CONTROL: the same listener with no path gives the face to the pool. Turned
 /// red by a path's face given to the pool (`Session::give_owner`), a link placed with no path
-/// (`PathTasks::place`), or a path task the read task's start does not start
+/// (`PathTaskTable::place`), or a path task the read task's start does not start
 /// (`Session::start_path_tasks`).
 #[cfg(all(feature = "link-tasks", wz_owners))]
 #[test]
@@ -5096,7 +5096,7 @@ fn path_door(session: &Engine, name: &core::ffi::CStr) -> usize {
 /// `one`, gives each path's faces to that path's task, whose thread runs the callbacks of their
 /// puts, and the fourth peer's face to an owner of the pool. CONTROL: the fourth peer's puts are
 /// heard on neither path's thread. Turned red by a dialled link placed with no path or with
-/// another's (`PathTasks::place` given the dialled endpoint's text), or a path of several
+/// another's (`PathTaskTable::place` given the dialled endpoint's text), or a path of several
 /// endpoints whose task holds one of them alone.
 #[cfg(all(feature = "link-tasks", wz_owners))]
 #[test]

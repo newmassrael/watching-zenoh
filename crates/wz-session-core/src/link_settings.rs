@@ -1010,29 +1010,32 @@ impl PathTasks {
 
 /// A named bundle of a session's endpoints (`docs/design/link-paths.md`): its links read the
 /// path's statement as the layer between the session's and their endpoint's, a set of links may
-/// name the path, and the path may run tasks of its own for them ([`PathTasks`]).
+/// name the path, and the path may run tasks of its own for them ([`PathTasks`]). `E` names an
+/// endpoint, as in the statements that hold the path ([`StatementsOf`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LinkPath {
+pub struct PathOf<E> {
     name: String,
-    members: Vec<String>,
+    members: Vec<E>,
     settings: LinkSettings,
     tasks: PathTasks,
 }
 
-impl LinkPath {
+/// A path as a config states it, of endpoints named by their texts.
+pub type LinkPath = PathOf<String>;
+
+/// A path of an open's statements, of endpoints named by where the config lists them, in the order
+/// it lists them; what the path states is read into each endpoint's own already.
+pub type RowPath = PathOf<EndpointAt>;
+
+impl<E> PathOf<E> {
     /// The path's name.
     pub fn name(&self) -> &str {
         &self.name
     }
 
     /// The endpoints the path bundles, in the order they were named.
-    pub fn members(&self) -> impl Iterator<Item = &str> {
-        self.members.iter().map(String::as_str)
-    }
-
-    /// Whether the path bundles `locator`.
-    pub fn holds(&self, locator: &str) -> bool {
-        self.members.iter().any(|member| member == locator)
+    pub fn members(&self) -> &[E] {
+        &self.members
     }
 
     /// The statement the path's links read between the session's and their endpoint's.
@@ -1043,6 +1046,13 @@ impl LinkPath {
     /// The tasks the path runs.
     pub fn tasks(&self) -> PathTasks {
         self.tasks
+    }
+}
+
+impl LinkPath {
+    /// Whether the path bundles `locator`.
+    pub fn holds(&self, locator: &str) -> bool {
+        self.members.iter().any(|member| member == locator)
     }
 }
 
@@ -1098,18 +1108,32 @@ fn owned(text: &str) -> Option<String> {
     Some(copy)
 }
 
-/// The statements of a session's links: each endpoint's, named as the configuration writes it (the
-/// locator a link is dialled to, listened for or joined on), each node's, named by its zid, and the
-/// paths that bundle endpoints under one name. A link accepted on a listener takes its listener's
-/// statement until its handshake names its node.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct LinkStatements {
-    links: Vec<(String, LinkSettings)>,
+/// The statements of a session's links: each endpoint's, named by `E`, each node's, named by its
+/// zid, and the paths that bundle endpoints under one name. A link accepted on a listener takes its
+/// listener's statement until its handshake names its node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatementsOf<E> {
+    links: Vec<(E, LinkSettings)>,
     nodes: Vec<([u8; CREDENTIAL_ZID_BYTES], LinkSettings)>,
-    paths: Vec<LinkPath>,
+    paths: Vec<PathOf<E>>,
 }
 
-impl LinkStatements {
+/// The statements a config makes, each endpoint named as the configuration writes it: the locator a
+/// link is dialled to, listened for or joined on.
+pub type LinkStatements = StatementsOf<String>;
+
+/// The statements as a session's open holds them ([`LinkStatements::bind`]): each endpoint's by
+/// where the config lists it, read inside its path's. A link made on an endpoint named apart from
+/// the config reads its node's alone.
+pub type RowStatements = StatementsOf<EndpointAt>;
+
+impl<E> Default for StatementsOf<E> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<E> StatementsOf<E> {
     /// No link stated apart.
     pub const fn new() -> Self {
         Self {
@@ -1119,6 +1143,18 @@ impl LinkStatements {
         }
     }
 
+    /// Each path, in the order they were first stated.
+    pub fn paths(&self) -> impl Iterator<Item = &PathOf<E>> {
+        self.paths.iter()
+    }
+
+    /// Whether no link, node or path is stated apart.
+    pub fn is_empty(&self) -> bool {
+        self.links.is_empty() && self.nodes.is_empty() && self.paths.is_empty()
+    }
+}
+
+impl LinkStatements {
     /// State `settings` for the link to `locator`, in place of whatever was stated for it before,
     /// once every member is judged ([`LinkSettings::judged`]). A refused statement leaves the
     /// statements as they were, the earlier one for `locator` included; so does a heap with no
@@ -1268,6 +1304,7 @@ impl LinkStatements {
             bound.paths.push(RowPath {
                 name: owned(&path.name).ok_or(NO_ROOM)?,
                 members: Vec::new(),
+                settings: path.settings,
                 tasks: path.tasks,
             });
         }
@@ -1341,21 +1378,11 @@ impl LinkStatements {
         self.paths.iter().find(|path| path.name == name)
     }
 
-    /// Each path, in the order they were first stated.
-    pub fn paths(&self) -> impl Iterator<Item = &LinkPath> {
-        self.paths.iter()
-    }
-
     /// Each endpoint stated, with its statement, in the order they were first stated.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &LinkSettings)> {
         self.links
             .iter()
             .map(|(locator, settings)| (locator.as_str(), settings))
-    }
-
-    /// Whether no link, node or path is stated apart.
-    pub fn is_empty(&self) -> bool {
-        self.links.is_empty() && self.nodes.is_empty() && self.paths.is_empty()
     }
 
     /// Every endpoint a statement or a path names, each once.
@@ -1365,6 +1392,7 @@ impl LinkStatements {
             .paths
             .iter()
             .flat_map(LinkPath::members)
+            .map(String::as_str)
             .filter(|member| {
                 !self
                     .links
@@ -1381,52 +1409,7 @@ impl LinkStatements {
     }
 }
 
-/// A path of an open's statements ([`RowStatements`]): its name, the endpoints it bundles by where
-/// the config lists them, and its tasks. What it states is read into each endpoint's own already.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RowPath {
-    name: String,
-    members: Vec<EndpointAt>,
-    tasks: PathTasks,
-}
-
-impl RowPath {
-    /// The path's name.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// The endpoints the path bundles, in the order the config lists them.
-    pub fn members(&self) -> &[EndpointAt] {
-        &self.members
-    }
-
-    /// The tasks the path runs.
-    pub fn tasks(&self) -> PathTasks {
-        self.tasks
-    }
-}
-
-/// The statements of a session's links as its open holds them ([`LinkStatements::bind`]): each
-/// endpoint's by where the config lists it, read inside its path's, each node's by its zid, and the
-/// paths. A link made on an endpoint named apart from the config reads its node's alone.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RowStatements {
-    links: Vec<(EndpointAt, LinkSettings)>,
-    nodes: Vec<([u8; CREDENTIAL_ZID_BYTES], LinkSettings)>,
-    paths: Vec<RowPath>,
-}
-
 impl RowStatements {
-    /// No link stated apart.
-    pub const fn new() -> Self {
-        Self {
-            links: Vec::new(),
-            nodes: Vec::new(),
-            paths: Vec::new(),
-        }
-    }
-
     /// The statement read for the endpoint `at`, where one is made.
     fn stated(&self, at: EndpointAt) -> Option<&LinkSettings> {
         self.links
@@ -1480,16 +1463,6 @@ impl RowStatements {
     /// statement for once its handshake names it.
     pub fn states_nodes(&self) -> bool {
         !self.nodes.is_empty()
-    }
-
-    /// Each path, in the order they were first stated.
-    pub fn paths(&self) -> impl Iterator<Item = &RowPath> {
-        self.paths.iter()
-    }
-
-    /// Whether no link, node or path is stated apart.
-    pub fn is_empty(&self) -> bool {
-        self.links.is_empty() && self.nodes.is_empty() && self.paths.is_empty()
     }
 
     /// Whether a session may open its links under these statements: each endpoint's judged against
@@ -2469,7 +2442,7 @@ mod tests {
         assert_eq!(statements.path_of(DIAL).map(LinkPath::name), Some(PATH));
         assert_eq!(statements.path_of(OTHER), None);
         let held = statements.path(PATH).expect("the path stated");
-        assert_eq!(held.members().collect::<Vec<_>>(), [DIAL, LISTEN]);
+        assert_eq!(held.members(), [DIAL, LISTEN]);
         assert_eq!(held.settings(), path);
         assert_eq!(statements.paths().count(), 1);
         assert_eq!(
@@ -2717,7 +2690,7 @@ mod tests {
             Ok(())
         );
         let held = statements.path(PATH).expect("still stated");
-        assert_eq!(held.members().collect::<Vec<_>>(), [DIAL, OTHER]);
+        assert_eq!(held.members(), [DIAL, OTHER]);
         assert_eq!(held.settings(), lease_of(700));
         assert_eq!(held.tasks(), PathTasks::default());
         assert_eq!(statements.paths().next().map(LinkPath::name), Some(PATH));
