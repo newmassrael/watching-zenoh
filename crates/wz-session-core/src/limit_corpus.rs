@@ -203,14 +203,14 @@ pub fn cases() -> Vec<LimitCase> {
         alike(
             "unbounded for a bound of a session",
             format!("{{ {SUBS}: \"{UNBOUNDED}\" }}"),
-            match domain.check(LimitValue::Unbounded) {
-                Ok(()) => Expected::Selected(vec![(SUBS, LimitValue::Unbounded)]),
-                Err(why) => refused(Reason::LimitOutsideDomain {
-                    limit: SUBS,
-                    value: LimitValue::Unbounded,
-                    why,
-                }),
-            },
+            stated(SUBS, domain, LimitValue::Unbounded),
+        ),
+        // The last value of the 32-bit word a snapshot keeps a bound in is no count: it states
+        // the bound that is none, whatever the target's own word holds.
+        alike(
+            "unbounded for a bound of a session as the last value of its word",
+            format!("{{ {SUBS}: {} }}", u32::MAX),
+            stated(SUBS, domain, LimitValue::Unbounded),
         ),
         alike(
             "a limit the build does not have",
@@ -242,8 +242,8 @@ pub fn cases() -> Vec<LimitCase> {
         ),
     ];
     // Past the most the build's domain allows: past its capacity, or, where the domain is one
-    // value, another value than that one. A bound the build sized no storage by has no such
-    // count: the one past the largest is the quota no bound is held as.
+    // value, another value than that one. A bound the build sized no storage by has one only
+    // where the target's word is wider than the word a snapshot keeps it in.
     if let Some(past) = past(domain) {
         cases.push(alike(
             "a limit of a session past its domain",
@@ -354,13 +354,14 @@ fn restated(
     (other, stated(limit, domain, other))
 }
 
-/// The count one past the most `domain` allows, where that count is not the quota no bound is
-/// held as.
+/// The least count past the most `domain` allows that is stated as a count, where the target's
+/// word holds one: the count one past the most may be the one that states no bound.
 fn past(domain: LimitDomain) -> Option<usize> {
-    domain
-        .integers()
-        .and_then(|(_, most)| most.checked_add(1))
-        .filter(|past| !Quota::at_most(*past).is_unbounded())
+    let (_, most) = domain.integers()?;
+    [1, 2]
+        .into_iter()
+        .filter_map(|by| most.checked_add(by))
+        .find(|past| !Quota::of_value(LimitValue::Integer(*past)).is_unbounded())
 }
 
 /// What a statement of `value` for the limit `limit` resolves to: its refusal, naming why, where
