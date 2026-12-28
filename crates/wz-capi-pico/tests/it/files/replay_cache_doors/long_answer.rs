@@ -1155,6 +1155,30 @@ mod held {
         }
     }
 
+    /// A cache dropped by the thread that drives its session, its answer under way and the peer reading
+    /// again, sends that what was put for it, each frame once and in order: the drop steps the session
+    /// while it waits, as no other does. Turned red by a drop that waits for a look none makes.
+    #[test]
+    fn a_dropped_cache_steps_the_session_its_program_drives() {
+        let _program = crate::programs::admit();
+        // SAFETY: as the test above.
+        unsafe {
+            each(|mut stopped| {
+                stopped.put(0..3);
+                let pair = &mut stopped.pair;
+                pair.stops_reading(false);
+                zext_replay_publisher_drop(zext_replay_publisher_move(&mut pair.peer.cache));
+                pair.world.for_ms(100);
+                assert!(stopped.asked.lock().unwrap().done);
+                assert_eq!(
+                    [0, 1].map(|whose| stopped.live_frames(whose)),
+                    [[0, 1, 2]; 2]
+                );
+                stopped.finish();
+            });
+        }
+    }
+
     /// A cache dropped while a peer reads nothing more waits no longer than the room it allows a link,
     /// and what the link was owed is that link's loss, one each, though the peer reads again later. The
     /// CONTROLS are that nothing was lost before the drop and that the other peer has every frame. Turned
