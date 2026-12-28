@@ -9380,7 +9380,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
     #[inline(always)]
     fn listed(face: &FaceLocked<C, L, Abi>) -> Option<&UpFacts> {
         #[cfg(feature = "listen")]
-        if !matches!(face.life.phase(), LinkPhase::Up) {
+        if !matches!(face.life.phase(), wz_session_core::link_life::LinkPhase::Up) {
             return face.facts.get().filter(|_| face.link.placed().is_some());
         }
         Self::facts(face)

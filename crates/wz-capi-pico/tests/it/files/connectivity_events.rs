@@ -543,6 +543,94 @@ fn a_peer_arriving_and_leaving_is_reported_the_way_pico_reports_it() {
     assert_eq!(deaf.released.load(Ordering::SeqCst), 1);
 }
 
+/// A dialled session lists its peer from before the OpenAck that the peer's open returns by, asked
+/// here inside the send of it, and is told of the arrival as the link comes up, once. A handshake
+/// that ends there, its OpenAck refused, leaves the peer in no list and was told to nobody. zenoh
+/// holds its table of transports from before that send until the transport is in it
+/// (`io/zenoh-transport/src/unicast/manager.rs` @ `guard.insert(config.zid, t.clone());`). Turned
+/// red by a step that writes the OpenAck without `EventSink::opens`, a history that names a peer
+/// before it is told, or an ended handshake that keeps what its link said.
+#[test]
+#[cfg(feature = "link-tcp")]
+fn a_peer_is_listed_before_its_open_returns_and_told_once_it_stands() {
+    /// The listener's second send of a handshake: the OpenAck, behind its InitAck.
+    const OPEN_ACK: usize = 2;
+
+    let _program = crate::programs::admit();
+    for refused in [false, true] {
+        let world = World::new();
+        let streams = Streams::new();
+        streams.record_next();
+        // SAFETY: closed once, below.
+        let session = unsafe { open_c_listener(&world, &streams) };
+        let live = sink();
+        // SAFETY: the open session above, which lets go of both at its close.
+        let _transport = unsafe { transport_listener(&session, false, live) };
+        // SAFETY: as above.
+        let (rc, _link) = unsafe { link_listener(&session, false, std::ptr::null_mut(), live) };
+        assert_eq!(rc, Z_OK);
+
+        let (inside, history) = (sink(), sink());
+        let at = core::ptr::from_ref::<z_owned_session_t>(&session) as usize;
+        let net = Arc::downgrade(&streams);
+        let sends = AtomicUsize::new(0);
+        streams.before_each_send(move |_| {
+            if sends.fetch_add(1, Ordering::SeqCst) + 1 != OPEN_ACK {
+                return;
+            }
+            // SAFETY: the session is open and in its place for as long as it sends.
+            unsafe {
+                let session = &*(at as *const z_owned_session_t);
+                assert_eq!(list_transports(session, inside), Z_OK);
+                assert_eq!(list_links(session, std::ptr::null_mut(), inside), Z_OK);
+                let _replayed = transport_listener(session, true, history);
+            }
+            if refused {
+                net.upgrade().expect("the test holds the streams").cut();
+            }
+        });
+
+        // SAFETY: a config of the test's, which the open consumes.
+        let opened = unsafe {
+            streams.open_with(
+                &world,
+                &mut config(),
+                &[(wz_capi_pico::Z_CONFIG_CONNECT_KEY, Streams::LOCATOR)],
+            )
+        };
+        assert_eq!(opened.is_err(), refused, "CONTROL: the open's own answer");
+        let listed = seen(inside);
+        assert_eq!(listed.len(), 2, "a transport and its link: {listed:?}");
+
+        if let Ok(peer) = opened {
+            // SAFETY: the peer is open.
+            let zid = unsafe { wz_capi_pico::zid::z_info_zid(z_session_loan(&*peer)).id };
+            let named = |line: &String| line.contains(&format!("zid={}", hex(&zid)));
+            assert!(listed.iter().all(named), "{listed:?}");
+            world.until("the arrival's events", || seen(live).len() >= 2);
+            world.turn();
+            assert_eq!(seen(live).len(), 2, "told once: {:?}", seen(live));
+            assert!(seen(live).iter().all(named), "{:?}", seen(live));
+            let told = seen(history);
+            assert_eq!(told.len(), 1, "the watcher heard it as it came: {told:?}");
+            world.close(peer);
+        } else {
+            world.until("the ended handshake to leave the lists", || {
+                let after = sink();
+                // SAFETY: the session is open.
+                unsafe {
+                    assert_eq!(list_transports(&session, after), Z_OK);
+                    assert_eq!(list_links(&session, std::ptr::null_mut(), after), Z_OK);
+                }
+                seen(after).is_empty()
+            });
+            assert!(seen(live).is_empty(), "never came: {:?}", seen(live));
+            assert!(seen(history).is_empty(), "{:?}", seen(history));
+        }
+        world.close(session);
+    }
+}
+
 /// A listener refused for want of a session, a NULL one or a closed one, takes its closure and
 /// releases it once: the program moved it, and a function that accepts a moved value takes
 /// ownership of it (`vendor/zenoh-pico/docs/concepts.rst` @
