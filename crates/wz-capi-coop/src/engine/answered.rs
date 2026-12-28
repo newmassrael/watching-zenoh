@@ -121,6 +121,16 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         kept
     }
 
+    /// The Final of the query `names` answers for left behind the whole of its answer, told before its
+    /// row goes (`AnswerWaits::went_whole`): one atomic read where no node waits.
+    pub(super) fn went_whole(&self, names: &dyn Fn(QueryRow) -> bool) {
+        if self.waits.load(Ordering::SeqCst) {
+            self.nodes
+                .lock()
+                .went_whole(&|generation, rid| names(QueryRow { generation, rid }));
+        }
+    }
+
     /// Run each node of a query `over` answers for, once for the query, asked with whether the node
     /// waits for its room and not for its end. A run that puts and found links with no room has `ask`
     /// mark their faces, and runs again once `looked` answers that each was looked at. One that came
