@@ -21454,7 +21454,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionActionsBinding<R, T> {
         self.link().rearm();
     }
 
-    /// The four `set_close_reason_*` actions: stage the reason the link's
+    /// The `set_close_reason_*` actions: stage the reason the link's
     /// Close frame will carry, where `send_close_frame_with_reason` reads it.
     // Out of line: each of the actions inlined it whole.
     #[inline(never)]
@@ -22205,6 +22205,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
     #[inline(never)]
     fn set_close_reason_invalid(&mut self) {
         self.stage_close_reason(CloseReason::Invalid);
+    }
+
+    #[inline(never)]
+    fn set_close_reason_to_self(&mut self) {
+        self.stage_close_reason(CloseReason::ConnectionToSelf);
     }
 
     // The machine stages the lease's reason only where the preset tells the peer of the expiry

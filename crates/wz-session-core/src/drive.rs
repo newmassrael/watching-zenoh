@@ -245,8 +245,9 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
     // (`transport.c:141-149`, under Z_FEATURE_FRAGMENTATION)
     // and lets the same `ret` abort before the OpenSyn;
     // zenoh `bail!`s the equivalent out of
-    // `PatchFsm::recv_init_ack`. Ordered after the size
-    // check for the same reason pico orders it there, and
+    // `PatchFsm::recv_init_ack`. Asked before the sizes: pico
+    // reads all four into one `ret`, the patch last, so an
+    // InitAck past both answers as past the patch. And
     // BEFORE the `negotiate_patch_against_peer` min() below,
     // which must never see a level the session is refusing
     // (zenoh's `state.patch = other_ext` likewise sits after
@@ -256,22 +257,11 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
         is_ack: true, s, ..
     }) = facts
     {
-        if !read_for
-            .actions
-            .init_ack_caps_acceptable(s.map(|s| (s.sn_res, s.batch_size)))
-        {
-            return refuse_awaited(
-                E::FramingError,
-                DriverLoopOutcome::InitAckCapsRejected,
-                to_engine,
-                read_for.actions,
-            );
-        }
         // R311y823 — the PATCH reject leaves through
         // `establishment.ext_rejected`, not `framing.error`,
         // because the reason byte differs on the wire. zenoh
         // reserves INVALID for the two BODY resolutions
-        // checked immediately above (`open.rs:288,304`; it
+        // checked immediately below (`open.rs:288,304`; it
         // adopts a larger batch rather than refusing it) and
         // closes GENERIC for every EXTENSION handler failure
         // (`open.rs:321-364`) -- and `link.close` puts that
@@ -286,6 +276,17 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
             return refuse_awaited(
                 E::EstablishmentExtRejected,
                 DriverLoopOutcome::InitAckPatchRejected,
+                to_engine,
+                read_for.actions,
+            );
+        }
+        if !read_for
+            .actions
+            .init_ack_caps_acceptable(s.map(|s| (s.sn_res, s.batch_size)))
+        {
+            return refuse_awaited(
+                E::FramingError,
+                DriverLoopOutcome::InitAckCapsRejected,
                 to_engine,
                 read_for.actions,
             );
@@ -364,7 +365,7 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
     }) = facts
     {
         if *zid == read_for.actions.params.zid {
-            *to_engine = Some(E::FramingError);
+            *to_engine = Some(E::AdmissionToSelf);
             return DriverLoopOutcome::InitOfOwnZid;
         }
     }
@@ -4021,7 +4022,7 @@ fn end_cause_of(
     use crate::transport_refusal::HandshakeLoss;
     let (kind, how) = match event {
         E::PeerClose => (LinkCauseKind::ClosedByPeer, HandshakeLoss::ClosedByPeer),
-        E::FramingError => (LinkCauseKind::Other, HandshakeLoss::LinkLost),
+        E::FramingError | E::AdmissionToSelf => (LinkCauseKind::Other, HandshakeLoss::LinkLost),
         E::InitAckTimeout | E::OpenAckTimeout => {
             (LinkCauseKind::Timeout, HandshakeLoss::Unanswered)
         }
@@ -4774,13 +4775,16 @@ mod end_cause_tests {
                 HandshakeLoss::ClosedByPeer
             ))
         );
-        assert_eq!(
-            end_cause_of(E::FramingError),
-            Some((
-                LinkCause::new(LinkCauseKind::Other, 0),
-                HandshakeLoss::LinkLost
-            ))
-        );
+        for refused in [E::FramingError, E::AdmissionToSelf] {
+            assert_eq!(
+                end_cause_of(refused),
+                Some((
+                    LinkCause::new(LinkCauseKind::Other, 0),
+                    HandshakeLoss::LinkLost
+                )),
+                "{refused:?}"
+            );
+        }
         for deadline in [E::InitAckTimeout, E::OpenAckTimeout] {
             assert_eq!(
                 end_cause_of(deadline),

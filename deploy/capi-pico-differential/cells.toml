@@ -2715,6 +2715,12 @@
 # to dial again is told so by the `reconnect` policy.
 "z_open 0 scene-lost-link-of-a-peer" = "compared crates/wz-integration-tests/tests/system/files/pico_lost_link_redial_twice_and_diff.rs::a_lost_link_is_dialled_again_by_a_client_alone_and_past_a_refusal_on_wz_alone"
 
+# An InitAck that states the client's own id. zenoh-pico keeps the id its peer states and compares it
+# with nothing, so a node that dials itself holds a session with itself, and reads what it declares
+# and writes as another node's. wz establishes none and says why in its Close (0x07), as zenoh does;
+# z_open answers -102. A listening node dialled under its own id is the same on each.
+"z_open 0 scene-own-id" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/transport.c` @ `param->_remote_zid = iam._body._init._zid;` against `io/zenoh-transport/src/unicast/manager.rs` @ `if config.zid == self.zid() {` by crates/wz-integration-tests/tests/system/files/pico_open_answers_twice_and_diff.rs::an_answer_of_the_clients_own_id_opens_no_session"
+
 # The one-thread build's `zp_read` of all there is, with four packets on the link. zenoh-pico handles
 # the first and empties the buffer at the next read, so the three that came in with it are lost; wz
 # hands the four.

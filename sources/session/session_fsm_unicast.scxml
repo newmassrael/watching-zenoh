@@ -103,6 +103,11 @@
     whole of establishment. An ext reject cannot arise once Established, and
     a handler-less event there is discarded by the engine — so the scope is
     enforced by the statechart rather than by a dispatcher convention.
+
+    `admission.to_self` is the third: an Init of this node's own zid, on
+    either side, closes CONNECTION_TO_SELF, zenoh's reason for a link of a
+    node to itself (`io/zenoh-transport/src/unicast/manager.rs` @
+    `close::reason::CONNECTION_TO_SELF,`).
 -->
 <!--
   Queue depth: a full queue stops the engine, so each queue is sized by what can fill it.
@@ -176,6 +181,9 @@
     <transition event="establishment.ext_rejected" target="Closing">
       <sce:action name="set_close_reason_generic" effect="duty"/>
     </transition>
+    <transition event="admission.to_self" target="Closing">
+      <sce:action name="set_close_reason_to_self" effect="duty"/>
+    </transition>
     <transition event="peer.close" target="Closed"/>
     <transition event="link.lost" target="Closed"/>
   </state>
@@ -215,6 +223,9 @@
     </transition>
     <transition event="establishment.ext_rejected" target="Closing">
       <sce:action name="set_close_reason_generic" effect="duty"/>
+    </transition>
+    <transition event="admission.to_self" target="Closing">
+      <sce:action name="set_close_reason_to_self" effect="duty"/>
     </transition>
     <transition event="peer.close" target="Closed"/>
     <transition event="link.lost" target="Closed"/>

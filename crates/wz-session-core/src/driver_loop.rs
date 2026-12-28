@@ -239,8 +239,9 @@ pub enum DriverLoopOutcome {
     /// the message is dropped as under `ignore`, and this names that the replay did not happen.
     HandshakeStrayNotReplayed,
     /// An Init carried this node's own zid, so the link would join the node to itself: the
-    /// dispatcher has injected `FramingError`, and the session closes with `CloseReason::Invalid`
-    /// before it answers the Init. Either side refuses it, whatever `handshake-stray-message` says:
+    /// dispatcher has injected `AdmissionToSelf`, and the session closes with
+    /// `CloseReason::ConnectionToSelf` before it answers the Init, upstream's reason for it
+    /// (`io/zenoh-transport/src/unicast/manager.rs` @ `close::reason::CONNECTION_TO_SELF,`). Either side refuses it, whatever `handshake-stray-message` says:
     /// the peer is the node itself, so no later message of it would be another.
     #[cfg(feature = "codec-init-body")]
     InitOfOwnZid,

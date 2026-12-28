@@ -2091,12 +2091,23 @@ fn r311y823_init_ack_patch_reject_closes_generic_on_the_wire() {
     use wz_session_core::close_reason::CloseReason;
     use wz_session_wire_fixtures::craft_initack_wire_with_patch;
 
-    for (failure, params) in fixture_params_of_each_establishment_failure() {
+    // Past the patch alone, and past the resolution of the numbers too: the patch is asked first,
+    // as zenoh-pico's answer to both is the patch's.
+    let either = [false, true];
+    let failures = fixture_params_of_each_establishment_failure();
+    for ((failure, params), sizes_too) in failures
+        .into_iter()
+        .flat_map(|each| either.map(|sizes_too| (each.clone(), sizes_too)))
+    {
         let (recorder, actions, mut engine) = recording_setup_of(params);
         drive_to_sent_init_syn(&mut engine);
 
         // wz advertises CURRENT_PATCH = 1; the acceptor claims 2.
-        let wire = craft_initack_wire_with_patch(&[0xC0, 0x01], 2);
+        let mut wire = craft_initack_wire_with_patch(&[0xC0, 0x01], 2);
+        if sizes_too {
+            // The byte of the resolutions, behind the header, the version, the role and the zid.
+            wire[7] = 0x01;
+        }
         let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
         let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
@@ -2122,6 +2133,45 @@ fn r311y823_init_ack_patch_reject_closes_generic_on_the_wire() {
             close_reason_byte(&recorder),
             close_the_peer_reads(failure, CloseReason::Generic),
             "{failure:?}: the byte the peer reads must be GENERIC(0), not INVALID(1)"
+        );
+    }
+}
+
+/// An initiator answered under its own zid closes the link as one to itself, and its open is told
+/// by that reason. The CONTROL is the same InitAck to a node of another zid, which its step takes.
+/// Turned red by an answer admitted without its zid read against the session's, or refused as one
+/// that does not read.
+#[test]
+fn an_init_ack_of_the_initiators_own_zid_closes_as_a_link_to_itself() {
+    use wz_session_core::close_reason::CloseReason;
+    use wz_session_core::session_init_params::SessionInitParams;
+    use wz_session_wire_fixtures::{craft_initack_wire, FIXTURE_LISTENER_ZID};
+
+    for itself in [true, false] {
+        let mut params = fixture_session_init_params();
+        if itself {
+            params = SessionInitParams {
+                zid: FIXTURE_LISTENER_ZID.into(),
+                ..params
+            };
+        }
+        let (_recorder, actions, mut engine) = recording_setup_of(params);
+        drive_to_sent_init_syn(&mut engine);
+        let wire = craft_initack_wire(&[0xC0, 0x01]);
+        let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
+        let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
+        assert_eq!(
+            matches!(outcome, DriverLoopOutcome::InitOfOwnZid),
+            itself,
+            "{outcome:?}"
+        );
+        assert_eq!(
+            (engine.get_current_state(), actions.close_reason()),
+            if itself {
+                (S::Closing, Some(CloseReason::ConnectionToSelf))
+            } else {
+                (S::GotInitAck, None)
+            }
         );
     }
 }
