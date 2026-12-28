@@ -268,7 +268,9 @@ fn puts_held_for_an_answer_wait_for_the_links_room_and_go_in_order() {
                     let droppable = PublishOptions::put()
                         .with_locality(Locality::Remote)
                         .with_congestion_control(CongestionControl::Drop);
-                    for _ in 0..4 * MANY {
+                    // The first that waits found it so.
+                    let idle = sim.clock().now_us();
+                    while sim.clock().now_us() == idle {
                         let _ = engine.publish_on_wire_all(
                             "demo/other",
                             &WireKey::literal(),
