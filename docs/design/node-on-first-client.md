@@ -566,6 +566,11 @@ is built: between the two a session takes heap at its first client, less of it b
      mesh's: its lists, built and copied for each face, and the route memos a write of the tables
      makes again.
 
+     The readings of the table are those of a node that answers its faces' Interests. One that answers
+     none (`interest-answer` off) takes 5 blocks and 436 bytes more for its first client, 7 blocks with
+     `liveliness`: the client's place in the tables of what faces ask for, and the interest in every
+     key it is held as having. Those tables have no room made with the router.
+
      **Finished** is the heap test of section 7 at 0 for each count of peers, and the rows on the
      reservation: a peer no client comes to holds their addresses and touches none of their pages,
      asserted by the resident-page test of section 6. Until then such a peer holds the router of its
