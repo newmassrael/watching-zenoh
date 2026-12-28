@@ -721,7 +721,7 @@ const MEMORY_PATIENCE_MS: u64 = if cfg!(test) { 20 } else { 10_000 };
 /// As [`RefusedTake::again`]'s.
 #[cfg(feature = "multi-thread")]
 unsafe fn wait_for_memory(channel: &Channel, refused: &RefusedTake) -> Settled {
-    let room = crate::process_pool::RoomWait::begin();
+    let room = crate::process_pool::HeldRoomWait::begin();
     loop {
         let seen = room.seen();
         if channel.state.lock().closed {

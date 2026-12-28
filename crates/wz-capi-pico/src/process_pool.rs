@@ -2732,7 +2732,7 @@ pub(crate) fn give_back(place: NonNull<u8>) -> bool {
     given
 }
 
-/// How many threads wait for the pools' room ([`RoomWait`]), so a give-back with none reads one
+/// How many threads wait for the pools' room ([`HeldRoomWait`]), so a give-back with none reads one
 /// word past the pools' lock.
 #[cfg(feature = "multi-thread")]
 static ROOM_WAITERS: AtomicUsize = AtomicUsize::new(0);
@@ -2747,10 +2747,10 @@ static ROOM: StaticCondvar = StaticCondvar::new();
 
 /// A thread's wait for a slot or a block of the pools to be given back.
 #[cfg(feature = "multi-thread")]
-pub(crate) struct RoomWait(());
+pub(crate) struct HeldRoomWait(());
 
 #[cfg(feature = "multi-thread")]
-impl RoomWait {
+impl HeldRoomWait {
     /// Every give-back from here on tells of its room: one before it is found by the take this
     /// thread makes next, under the lock the give-back let go of.
     pub(crate) fn begin() -> Self {
@@ -2778,13 +2778,13 @@ impl RoomWait {
 }
 
 #[cfg(feature = "multi-thread")]
-impl Drop for RoomWait {
+impl Drop for HeldRoomWait {
     fn drop(&mut self) {
         ROOM_WAITERS.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
-/// Have each thread that waits for room ([`RoomWait`]) ask again: something was given back, or a
+/// Have each thread that waits for room ([`HeldRoomWait`]) ask again: something was given back, or a
 /// channel one waits for closed.
 #[cfg(feature = "multi-thread")]
 #[inline(always)]
