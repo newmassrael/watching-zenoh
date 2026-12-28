@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The heap reading of a node's first client was red in its two legs: beside no peer the node took 14 blocks and 572 bytes where the same client costs a peer that becomes no node 9 and 136. The 5 blocks and 436 bytes over it are what a node that answers no Interest keeps of a client it tells everything unasked, since a node does that where its policy says so. A node that answers takes nothing over the plain peer, as before. The test now reads both, and holds each to its count exactly. The zenoh-pico C library builds no router in either thread arm, so none of its sessions takes these blocks.
+'''
+changes = '''
+- crates/wz-capi-coop/src/tests/node_heap.rs: the first client's blocks read under both answers to an Interest, 5 more for a node that answers none, 7 with liveliness
+- scripts/lib/nondefault_test_legs.toml: the gossip leg of that test carries interest-answer, so it reads both
+- crates/wz-capi-coop/src/tests/link_interest.rs: the tests build with interest-answer and no queryable
+- docs/design/node-on-first-client.md, crates/wz-capi-coop/Cargo.toml: what a node that answers no Interest takes, and that such a peer becomes a node
+- crates/wz-capi-pico/tests/system/files/tls_coop_roundtrip.rs: the comment names the one key bucket the test reads
+'''
+verification = '''
+- the blocks over the plain peer's, traced: two for each of two kinds of declaration and one for the interest in every key, 436 bytes
+- the node heap tests in the two legs' forms, and with liveliness beside the answer: 3 of 3 each
+- under the answer the node takes 9 blocks and 136 bytes, what the plain peer takes; without it 14 and 572, with liveliness 16 and 684
+- the manifests: no feature of the zenoh-pico C library names the engine's router or a feature that brings it
+- clippy, all targets: the engine in its default form and the gossip leg's, the zenoh-pico library in its default form, exit 0
+'''
+carry = '''
+- a node that answers no Interest takes 5 blocks of the heap for its first client, as the router's tables of what faces ask for get no room at its open
+'''
