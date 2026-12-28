@@ -382,7 +382,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     }
 
     /// Whether the calling thread is in a run that puts.
-    fn runs_here(&self) -> bool {
+    pub(super) fn runs_here(&self) -> bool {
         self.run_on.load(Ordering::Relaxed) == this_thread()
     }
 

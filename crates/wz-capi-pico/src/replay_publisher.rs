@@ -121,7 +121,7 @@ use crate::result::{
     ZResult, ZEXT_ERR_BUSY, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
     Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
-use crate::session::{session_handle, step_while_waiting, z_loaned_session_t, PicoSessionHandle};
+use crate::session::z_loaned_session_t;
 use crate::sized::{Out, SizedOut};
 
 /// What a frame a publisher puts is.
@@ -1074,15 +1074,13 @@ impl Shared {
     /// Send each link that is passed over what it is owed, the cache being dropped by `thread`, the
     /// calling one, since `from`: by the runs of its node, which wait for no room, asked for until
     /// nothing is owed or [`LAST_SENDS_MS`] passed. The runs that are asked for then give up the rest,
-    /// which the session counts as lost on the link. The `session` is stepped meanwhile where its program
-    /// drives it, so what a link takes again is seen; from a callback of that, where it is not and no one
-    /// else sees it, none is waited for.
-    fn send_to_links(&self, from: Instant, thread: usize, session: Option<&PicoSessionHandle>) {
+    /// which the session counts as lost on the link. Asking for a run
+    /// looks at the links where no other thread reads the session, and calls nothing of the program.
+    fn send_to_links(&self, from: Instant, thread: usize) {
         // Inside a send of an answer no other goes on, however long this waits.
         let waits = self.answering.load(Ordering::Acquire) != thread;
-        let mut looked_at = true;
         loop {
-            let over = !waits || !looked_at || from.elapsed().as_millis() >= LAST_SENDS_MS;
+            let over = !waits || from.elapsed().as_millis() >= LAST_SENDS_MS;
             self.out_of_time.store(over, Ordering::Release);
             let owed = || {
                 locked(&self.cache)
@@ -1097,13 +1095,10 @@ impl Shared {
             }
             // Another thread that is in the run makes the one asked for, but none that waits for this.
             let spent = from.elapsed().as_millis() >= LAST_SENDS_MS + LAST_RUNS_MS;
-            if owed() == 0 || !waits || !looked_at || spent {
+            if owed() == 0 || !waits || spent {
                 return;
             }
-            looked_at = session.is_some_and(step_while_waiting);
-            if looked_at {
-                wz_host_sync::sleep_us(1_000);
-            }
+            wz_host_sync::sleep_us(1_000);
         }
     }
 
@@ -1114,7 +1109,7 @@ impl Shared {
     /// unless it is this one, inside a put of its own, which reads nothing once that put returns. The
     /// thread that sends an answer is waited for the same way. The answers not sent whole are given up
     /// by who has the turn, or takes it once the session has room.
-    fn finish(&self, session: Option<&PicoSessionHandle>) {
+    fn finish(&self) {
         if let Some(cache) = locked(&self.cache).as_mut() {
             cache.close();
         }
@@ -1139,7 +1134,7 @@ impl Shared {
         } else {
             let from = Instant::now();
             self.send_held(&mut locked(&self.release), Sends::Last(from), thread);
-            self.send_to_links(from, thread, session);
+            self.send_to_links(from, thread);
             let _release = locked(&self.release);
             take()
         };
@@ -2052,7 +2047,7 @@ unsafe fn free_replay_publisher(handle: *mut c_void) {
     }
     // An answer still in progress holds its own share of the state: it finds no cache from
     // here, and the program's storage is no longer referenced.
-    handle.shared.finish(session_handle(&handle.session));
+    handle.shared.finish();
 }
 
 crate::abi::impl_type_facts!(

@@ -1122,28 +1122,51 @@ mod held {
     }
 
     /// A cache dropped by the thread that drives its session, its answer under way and the peer reading
-    /// again, sends that what was put for it, each frame once and in order: the drop steps the session
-    /// while it waits, as no other does. Turned red by a drop that waits for a look none makes.
+    /// again, sends that what was put for it, each frame once and in order: the drop looks at the link
+    /// while it waits, as no other does, and reads nothing, so no callback is made in it for what a peer
+    /// sent, which the step after it hands on. Turned red by a drop that waits for a look none makes, or
+    /// by one that steps the session.
     #[test]
-    fn a_dropped_cache_steps_the_session_its_program_drives() {
+    fn a_dropped_cache_looks_at_its_links_and_reads_none() {
+        const SAID: &CStr = c"demo/said";
         let _program = crate::programs::admit();
         // SAFETY: as the test above.
         unsafe {
             each(|mut stopped| {
+                let (mut hears, heard) = subscribe_to(&stopped.pair.peer.session, SAID);
+                stopped.pair.world.for_ms(100);
                 stopped.put(0..3);
                 let pair = &mut stopped.pair;
+                let bytes = vec![0u8; header() + 1];
+                let mut payload = std::mem::zeroed();
+                let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
+                assert_eq!(copied, Z_OK);
+                let said = z_put(
+                    z_session_loan(&*pair.other),
+                    z_view_keyexpr_loan(&view(SAID)),
+                    z_bytes_move(&mut payload),
+                    std::ptr::null(),
+                );
+                assert_eq!(said, Z_OK);
                 // The stack of a peer that reads takes what comes, which is not stepped in the drop.
                 pair.streams.keep_refused(1 << 20);
                 pair.stops_reading(false);
                 zext_replay_publisher_drop(zext_replay_publisher_move(&mut pair.peer.cache));
+                assert_eq!(
+                    heard.lock().unwrap().bytes.len(),
+                    0,
+                    "a callback in the drop"
+                );
                 let asked = &stopped.asked;
                 pair.world
                     .until("the get to end", || asked.lock().unwrap().done);
                 pair.world.for_ms(100);
+                assert_eq!(heard.lock().unwrap().bytes.len(), 1, "CONTROL: it was sent");
                 assert_eq!(
                     [0, 1].map(|whose| stopped.live_frames(whose)),
                     [[0, 1, 2]; 2]
                 );
+                z_undeclare_subscriber(z_subscriber_move(&mut hears));
                 stopped.finish();
             });
         }

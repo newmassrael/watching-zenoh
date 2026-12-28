@@ -25062,13 +25062,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Have `node` run once more (`wz_capi_port::SessionApi::link_again`), here where nothing else of
-    /// its kind runs.
+    /// its kind runs. One that waits for its link's room has the links looked at here as the session's
+    /// reader does (`Self::send_answers_owed`), where no other thread is that reader: a write alone, so
+    /// nothing is read and no callback is made for what a peer sent.
     #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
     pub fn link_again(
         &self,
         node: NonNull<wz_capi_port::AfterLink>,
     ) -> Result<(), wz_capi_port::AfterRefused> {
         self.answered.run_again(node)?;
+        // Not inside a run, whose links are asked for once it is over.
+        let read_elsewhere =
+            Session::read_task_is_running(self) && !self.deliveries.delivers_here();
+        if !read_elsewhere && !self.answered.runs_here() {
+            self.send_answers_owed();
+        }
         self.run_answered(None);
         Ok(())
     }
