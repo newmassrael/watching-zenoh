@@ -2210,7 +2210,7 @@ fn answers_in_turn(
                     let kept = wz_capi_port::SessionApi::keep_query(&*engine, row)
                         .expect("room to keep the query")
                         .expect("the query is asked by a peer");
-                    let answering = session.clone();
+                    let answering = session;
                     let turn = turn.clone();
                     std::thread::spawn(move || {
                         let mut payload = vec![0; len];

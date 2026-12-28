@@ -15265,6 +15265,95 @@
         "The bound of 16 puts is of a run for one link. What a cache sends to every link at once, for an answer whose link could not be told apart, has no such bound yet",
         "Six publishers answering three askers under puts without a pause give 5.6 times fewer whole answers than main did, the longest 3.9 times as long. The cause is not read yet"
       ]
+    },
+    "Round 8497": {
+      "decision_summary": "The pico library's unit test that counts the slots of the process's pool of cancellation tokens failed now and then beside other token tests, one slot short of what it expected. The pool is the process's, and each test that makes a token takes a hold of it for its length, but the two tests of gets cancelled from inside a callback made four tokens without it: a count taken while those were out was one too many or too few once they went. A hold a test has to remember is what failed, so the hold is asked for where a token is made: in this crate's own tests a thread outside the hold is refused its token and the test fails by itself, whatever runs beside it. The two tests take the hold, and the thread they run their scene on makes its tokens inside it.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/cancellation.rs: a token is refused, in the crate's tests alone, on a thread outside the hold of the pool; a test of the hold",
+        "crates/wz-capi-pico/src/cancel_inside_world.rs: the scene takes the hold and lets its thread make tokens inside it"
+      ],
+      "verification_bullets": [
+        "On 68a902d6bac, main 3a9d6ac98b3 below it",
+        "CONTROL, the refusal without the hold in the scene: cargo test -p wz-capi-pico --lib, features app-transport, config-drive, connectivity, session-step, time-base, object-pool, filters token and cancel: exit 101, the scene's first token refused",
+        "The same command on 68a902d6bac: 17 passed, 0 failed, run beside one another, the counting test among them",
+        "cargo clippy -p wz-capi-pico --all-targets --features object-pool, warnings denied: exit 0",
+        "cargo clippy -p wz-capi-pico --all-targets in the default form and in the tests' form, warnings denied, on the commit before its last edit, which is in code of object-pool tests alone: exit 0 each",
+        "land_preflight.py --tip onto main 300979b4197: exit 0",
+        "Not run: the other forms of the library, the rest of its tests; the count off by one itself was read, not reproduced"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8498": {
+      "decision_summary": "A program's own thread that answers a query it kept was refused with no room after half a second under a short lease, though the peer went on reading: a stack that filled takes nothing until its peer has read a part of it, and that comes more than a second apart at 100,000 bytes a second. The bound was the one of a send that keeps the link's keep-alive waiting, and such an answer keeps none, as nothing is held while it waits. It now waits for as long as the peer acknowledges what it was sent, and is refused once nothing was acknowledged for the link's wait before close, five seconds by default. What came of the peer is not its progress, as a peer whose program stands in a callback reads nothing and still says that it lives. A link found stopped is remembered so until its peer acknowledges more, and each later answer to it is refused as soon as a put is, so a program that answers several peers in turn stands for a stopped one once. A put, an answer made inside its callback and an answer's end wait as before. A defect fix.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/room_wait.rs: Session::reply_left_us, the wait of an answer made outside its callback by its link's progress; SendWait::of_a_reply and the wait's state in Spending",
+        "crates/wz-capi-coop/src/engine/direct.rs: the word replies_stopped of a face's row, what its peer had acknowledged where an answer found the link stopped; acked_by reads the count under the link's send place",
+        "crates/wz-capi-coop/src/engine/own_msg.rs and build.rs: OwnMsg::is_reply_sent and the cfg wz_replies_wait, set where such a write is made after the take that decided it on links a stack may leave owing",
+        "crates/wz-runtime-coop/src/session_drive.rs and faces.rs: LinkReadiness::fact_peer_counts, the counts of the peer for a holder of the send place",
+        "crates/wz-capi-coop/src/tests/queryable.rs: three tests; tests/sim.rs: a stack told of its room a lump at a time, KeepAlives beside it, and a wait on it that lets its peer act"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop late_repl with the engine features of the shipped multi-threaded form and std: exit 0, 3 passed. The same tests without the change: exit 101, 2 of 3 failed, each refused after 500,000 us",
+        "The scenes: 2,000 answers to a peer whose stack has room each 1.3 s; a stopped peer, silent and one that sends KeepAlives, whose first refusal takes 5 s and the later ones 0.5 s, and that reads again; an answer to another peer made in that wait, taken at once",
+        "On a kernel's sockets, on the same change over an earlier base: 8,000 answers whole at 100,000 and at 30,000 bytes a second, the longest call 4.67 s; beside a stopped peer the latest other answer 74 ms",
+        "cargo check -p wz-capi-pico in the shipped single-threaded and multi-threaded forms: exit 0",
+        "cargo clippy --all-targets -D warnings of wz-capi-coop in its default form: exit 0; with every feature, with std, and of wz-runtime-coop in its default form and with every feature: exit 0 one base earlier, a comment changed since",
+        "14 static gates of scripts/lib and the wz-verify gates facade_forward, prose_feature, deterministic_test_layer and fact_owner: exit 0",
+        "Not judged: the size of the images, the bytes of a session, the shipped Windows form"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "An answer is refused five to ten seconds after the last acknowledgement: the count is read as a wait begins and as it ends alone",
+        "A peer whose acknowledgements lie more than five seconds apart, one that reads below some 25,000 bytes a second, can still be refused an answer; it hears an error before the end",
+        "The first answers to a stopped peer that reads again are refused after the short wait until its first acknowledgement comes",
+        "A put's wait for room is bounded by the lease of the session's configuration and not by the one a link's settings state, as before",
+        "The forms with one lock for the sends, and those of one thread, wait as before"
+      ]
+    },
+    "Round 8499": {
+      "decision_summary": "Ask a filter's verdict by its own answer in the key's test",
+      "changes_bullets": [
+        "key_told_by_link holds a filter open that its peer answered another of",
+        "A test copies a session's reach, which clippy refused to have cloned",
+        "Four commands of the test peer carry the cfg of the tests they serve",
+        "The wz-capi-coop tests build again with no thread, as leg ee1e8921 is"
+      ],
+      "verification_bullets": [
+        "tests:: passes whole in the ee1e8921 leg: 1139 tests",
+        "key_told_by_link passes in both release forms: 13 tests in each",
+        "clippy of wz-capi-coop passes: default, all features, ee1e8921's form"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The key test no longer asks a filter shut by its answer beside a wider subscriber key"
+      ]
+    },
+    "Round 8500": {
+      "decision_summary": "The installer of the pinned mnemosyne-cli writes the place of its revision only where no build of that revision stands",
+      "changes_bullets": [
+        "scripts/install-mnemosyne-cli.sh: a build of the pin that already answers at the place of its revision is left as it is. It was written over at every run given a cache directory, and on a build machine that place is a link the tool store reads: a plain file there reads as the tool missing, so a landing was held with the tool on every machine",
+        "A link there that does not run is said and left alone, and the binary PATH resolves is the one checked",
+        "The temporary name comes from mktemp: two runs in process namespaces of their own had the same process number, and one moved the file the other had just written"
+      ],
+      "verification_bullets": [
+        "Three places tried by hand with the script itself: a link that runs stays a link, a link to nothing stays and the script ends 0 with the copy on PATH checked, an empty place is filled. Each ended 0 with the schema ceiling read back",
+        "Two runs at once were not tried"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A machine where the installer ran before this change keeps the files the tool store set aside; removing them is the store's"
+      ]
     }
   },
   "inventory_entries": {
