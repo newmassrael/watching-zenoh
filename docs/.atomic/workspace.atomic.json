@@ -14815,6 +14815,90 @@
         "That test holds only a client whose stream ended in that build",
         "The help of handshake-stray-message and a comment of link_step still name the old rule of an Init's batch size"
       ]
+    },
+    "Round 8478": {
+      "decision_summary": "A silent udp peer's link ends though another peer keeps its port full, and a living one stands.",
+      "changes_bullets": [
+        "a lease put off at a port not read to its end is judged once the port read, past that first look, what its socket's receive buffer holds and one datagram more, none of it the peer's: a socket hands its datagrams out in the order they came",
+        "the buffer is the one the socket says it has when the port is made (SO_RCVBUF on POSIX and Windows), each datagram counted as the host charges it at least; a platform that does not say is held to 224 KiB",
+        "the worst wait past the lease is the program's time for what that buffer held: at a Linux host's 212,992 bytes, 177 datagrams of 1,000 bytes, so 177 ms at 1 ms a value, one value to a datagram; many small values to a datagram, or a larger buffer, take longer in proportion",
+        "a link of a shared port is judged by the port whether or not its receive pool has a buffer free"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop heard_to_end: 6 tests in one thread, 4 with every feature; a peer whose word waits behind a full buffer stands for a lease and a quarter of flood",
+        "wz-runtime-coop udp_link: the port alone at buffers of 16 KiB, 224 KiB and 1 MiB, the peer's word last in it",
+        "wz-runtime-posix: a socket says the receive buffer it has, raised or not"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a link on a socket of its own that finds no receive buffer free is put off for as long as the pool is dry: no question to a system socket tells without a buffer whether input waits"
+      ]
+    },
+    "Round 8479": {
+      "decision_summary": "Four reds of the narrow builds are read and repaid; none of them is a defect of a product. The stop of a session's own task dropped the handle of its thread by name, which a build over a kernel's threads refuses under clippy, a handle being a number there: the handle now goes as the arm ends, behind the task's lock as before. The tokens' test of a client reads the session's warnings, whose reader was built only beside queries, so a build with liveliness alone did not compile its tests. A public document of the capture named a private function by a link. The fourth, a call of the path tasks' table with one argument missing, was already repaid on main.",
+      "changes_bullets": [
+        "The handle of a stopped task's own thread is let go of with its arm in place of a drop by name.",
+        "The warnings a session test reads are built wherever liveliness is.",
+        "The capture's document of a reader's place names a record's reader in plain text."
+      ],
+      "verification_bullets": [
+        "The tests of the declaration watch pass in the build with liveliness and no queries, 39 of them, which did not compile before.",
+        "The four tests of the path tasks' table pass in the build with the session's lease task and the dispatch tasks.",
+        "Clippy of the cooperative engine is clean in its default form with its tests and as a library over a kernel's threads, and so is clippy of the capture in its default form.",
+        "The static gates and the landing preflight pass.",
+        "Not run: the documentation build that named the private link, and the C ABI's form that named the drop."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The documentation build and the form of the C ABI over a kernel are read again by their own lanes."
+      ]
+    },
+    "Round 8480": {
+      "decision_summary": "Two tests state what a session's link and its read now hold\n\nTwo tests were red on main in six test legs, and both held a promise that two fixes of the day had changed on purpose.\n\nA stream link's state gained a word when a close began to listen to a silent peer before it lets go: the peer's quiet period and when it was last heard, packed in one word. The test that adds up the state's parts still counted two words. The word is needed, so the test counts three.\n\nA read that sends the session's KeepAlives now asks between two callbacks whether one is due, and only the clock tells how long a callback ran. The test allowed three readings a read whatever the number of records. It now allows one more between two records in a session whose read sends the KeepAlives, and keeps the old bound in a session whose KeepAlives a thread sends beside the read.",
+      "changes_bullets": [
+        "wz-runtime-coop: a_streams_state_holds_one_framing counts three words beside the framing.",
+        "wz-capi-coop: a_message_reads_no_clock runs a session of each kind where the build has both, and holds each to its own bound.",
+        "No product code changed."
+      ],
+      "verification_bullets": [
+        "wz-runtime-coop: a_streams_state_holds_one_framing passes in each of the five feature forms of the legs that were red, 1 test run in each.",
+        "wz-capi-coop: a_message_reads_no_clock passes in the feature form of the leg that was red, and in that form with paced-window, where the session beside a lease thread keeps the old bound, 1 test run in each.",
+        "Clippy with warnings denied passes in the default build of both crates, in wz-capi-coop with every feature and with listen, query, queryable and paced-window, and in wz-runtime-coop with fragment-pacing and session-slot alone.",
+        "Each test was run by its name: the whole legs were not run again."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "What a clock reading for each message of a batch costs a session whose read sends its KeepAlives was not measured."
+      ]
+    },
+    "Round 8481": {
+      "decision_summary": "Two tests stated what wz did before two landings of the day. A reply a query's link had no room for now ends that query's answer with one error before its end, so a get that hears a cut answer hears the replies that went and then an error; the pico library's test of the refused reply doors expected the replies alone. A write filter now holds back nothing from a peer that has not told all it declared, so beside a peer that never ends its telling wz sends the Query of a querier no queryable of that peer answers, as zenoh-pico does; the comparison of a peer's wire with the real library expected it unsent. Each test now states the landed behavior. The cell z_querier_get 0 scene-subscriber-alone, where wz holds the Query back and zenoh-pico sends it, is judged beside a router, which ends its answer to the querier's Interest. No product code changes.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/query/door_tests.rs: the get hears the replies answered sent and then the one error of a cut answer",
+        "crates/wz-integration-tests/tests/it/files/pico_keyexpr_declaration_twice_and_diff.rs: beside a peer both libraries' wires are alike, beside a router the Query of the unmatched querier is zenoh-pico's alone",
+        "deploy/capi-pico-differential/cells.toml: the cell of a subscriber alone names the test beside a router",
+        "docs/upstream-parity.md: the row of the write filter names that test alone"
+      ],
+      "verification_bullets": [
+        "On 98f7c2c6698, one commit past the tests' own, main 2e079c44358 below it",
+        "cargo test -p wz-capi-pico --lib, features app-transport, config-drive, connectivity, session-step, time-base, filter a_reply_its_link_has_no_room: 1 passed; on main it failed, 2 heard and 1 expected",
+        "cargo test -p wz-integration-tests --test wz_integration_tests_it, ignored tests, the reference pico library, filters a_pico_peer_beside_a_peer_puts and wz_router_hears_a_pico_peer_the_same: 2 passed",
+        "cargo clippy --all-targets of wz-capi-pico and of wz-integration-tests, default forms, warnings denied: exit 0 each",
+        "land_preflight.py --tip onto main dade60f1e93: exit 0",
+        "Not run: the other forms of the pico library, the other tests of the two files"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the driver of the wire comparison still paces its steps by sleeps, 100 ms between a querier's declaration and its get: a router slower than that to answer the Interest reds the test beside a router in both libraries' arms"
+      ]
     }
   },
   "inventory_entries": {

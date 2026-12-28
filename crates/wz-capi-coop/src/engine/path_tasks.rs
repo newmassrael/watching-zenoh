@@ -889,11 +889,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut held = lock(&task.held);
             match held.run.take() {
                 // The task's own thread let go of the session last, and closes it: it ends as this
-                // returns to it, and is waited for by nobody.
-                Some(PathRun::Own(thread, id)) if id == os::current() => {
-                    drop(held);
-                    drop(thread);
-                }
+                // returns to it, and is waited for by nobody. Its handle is let go of behind the
+                // task's lock, as the arm ends.
+                Some(PathRun::Own(_thread, id)) if id == os::current() => drop(held),
                 Some(PathRun::Own(thread, id)) => {
                     drop(held);
                     #[cfg(not(feature = "task-deadlines"))]

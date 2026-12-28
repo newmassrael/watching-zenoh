@@ -3000,7 +3000,7 @@
 "z_querier_drop 1 live" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"
 "z_querier_drop 1 moved-from" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"
 "z_querier_drop 1 null" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"
-"z_querier_get 0 scene-subscriber-alone" = "pico-defect `vendor/zenoh-pico/src/net/filtering.c` @ `case _Z_INTEREST_MSG_TYPE_DECL_QUERYABLE: {` against `vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `* Query data from the matching queryables in the system.` by crates/wz-integration-tests/tests/it/files/pico_keyexpr_declaration_twice_and_diff.rs::a_pico_peer_beside_a_peer_puts_the_same_wire_as_the_real_pico"
+"z_querier_get 0 scene-subscriber-alone" = "pico-defect `vendor/zenoh-pico/src/net/filtering.c` @ `case _Z_INTEREST_MSG_TYPE_DECL_QUERYABLE: {` against `vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `* Query data from the matching queryables in the system.` by crates/wz-integration-tests/tests/it/files/pico_keyexpr_declaration_twice_and_diff.rs::wz_router_hears_a_pico_peer_the_same_on_wz_and_on_the_real_pico"
 
 # The same of a querier's get. The peer of a cell's session tells nothing of what it declared, so each
 # cell of `z_querier_get` and of its form with a length that sends a query is this scene too, by the

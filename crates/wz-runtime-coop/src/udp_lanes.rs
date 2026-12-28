@@ -508,10 +508,10 @@ where
     }
 
     #[cfg(feature = "udp-listen")]
-    fn may_hold_unread(&self) -> bool {
+    fn may_hold_unread(&self, starved: bool) -> bool {
         match self {
-            Self::Own(socket) => socket.may_hold_unread(),
-            Self::Lane { .. } => false,
+            Self::Own(socket) => socket.may_hold_unread(starved),
+            Self::Lane { .. } => starved,
         }
     }
 
