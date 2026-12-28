@@ -283,6 +283,90 @@ fn a_get_of_a_driven_session_is_told_of_a_peer_whose_link_is_full() {
     });
 }
 
+/// A droppable put is one loss of each full link, of the transport's drops and of the link's lost
+/// messages, whether it waited for room or, made in a callback, waited for none. The CONTROL is the
+/// put of a session its program drives, which drops nothing for room: refused, its caller's still,
+/// it is lost on no link. Turned red by a send that waits for no room and counts its drop once for
+/// the put, on no link, or both ways.
+#[cfg(all(
+    feature = "app-transport",
+    feature = "link-facts",
+    feature = "transport-stats"
+))]
+#[test]
+fn a_droppable_put_is_a_loss_of_each_full_link_whether_it_waited_or_not() {
+    let put = |engine: &IpEngine| {
+        engine.publish_on_wire_all(
+            "demo/fill",
+            &WireKey::literal(),
+            b"dropped",
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Drop),
+        )
+    };
+    let counts = |engine: &IpEngine| {
+        let lost = wz_capi_port::SessionApi::session_link_counts(engine).messages_lost_this_life;
+        (lost, engine.transport_stats().tx.n_dropped)
+    };
+    each_seed(|seed| {
+        for stalled in [&[0][..], &[0, 1]] {
+            let case = format!("seed {seed:#x}, full {stalled:?}");
+            let full = (stalled.len() as u64, stalled.len());
+            let world = World::new(seed, true);
+            type Made = (Result<usize, wz_capi_port::FanoutError>, (u64, usize));
+            let inner: Arc<Mutex<Option<Made>>> = Arc::default();
+            let (into, at) = (
+                Arc::clone(&inner),
+                core::ptr::from_ref::<IpEngine>(&world.engine) as usize,
+            );
+            let callback = ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+                let mut into = into.lock().unwrap();
+                if into.is_none() {
+                    // SAFETY: the session outlives its callbacks, and is stepped by this test alone.
+                    let engine = unsafe { &*(at as *const IpEngine) };
+                    let before = counts(engine);
+                    let answer = put(engine);
+                    let after = counts(engine);
+                    *into = Some((answer, (after.0 - before.0, after.1 - before.1)));
+                }
+            });
+            let asked = world.engine.issue_get(
+                &GetOrder::plain(KEY, &WireKey::literal(), GetOf::Query(remote_get().ask())),
+                None,
+                callback,
+            );
+            assert_eq!(
+                asked,
+                Ok(2),
+                "CONTROL: {case}: asked before the links filled"
+            );
+            world.stall(stalled);
+
+            let before = counts(&world.engine);
+            let waited = put(&world.engine);
+            let after = counts(&world.engine);
+            let by_wait = (after.0 - before.0, after.1 - before.1);
+            assert_eq!(by_wait, full, "{case}: waited, answered {waited:?}");
+
+            world
+                .sim
+                .steps_until(&world.engine, 0, "the callback's put", || {
+                    inner.lock().unwrap().is_some()
+                });
+            let (answer, by_callback) = inner.lock().unwrap().take().expect("put in the callback");
+            assert_eq!(by_callback, full, "{case}: in a callback");
+            assert_eq!(answer, waited, "{case}: answered as the one that waited");
+
+            world.engine.driven_by_program();
+            let before = counts(&world.engine);
+            let refused = put(&world.engine);
+            assert!(refused.is_err(), "CONTROL: {case}: refused to its caller");
+            assert_eq!(counts(&world.engine).0, before.0, "CONTROL: {case}: driven");
+        }
+    });
+}
+
 /// A get made inside a reply callback, on the session's reader, which waits for no link's room
 /// either, is told of the peer whose link is full as any other. Turned red as
 /// [`a_get_of_a_driven_session_is_told_of_a_peer_whose_link_is_full`] is.
