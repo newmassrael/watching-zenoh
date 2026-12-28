@@ -7652,7 +7652,17 @@ impl StandIn {
     /// next turn draws.
     #[cfg(all(
         feature = "push",
-        any(wz_one_lock, all(feature = "connectivity", feature = "listen"))
+        any(
+            wz_one_lock,
+            all(feature = "connectivity", feature = "listen"),
+            all(
+                feature = "udp-listen",
+                feature = "query",
+                feature = "queryable",
+                feature = "threads",
+                not(wz_owners)
+            )
+        )
     ))]
     pub(super) fn turn_alone(&self) {
         self.inner.turn();
