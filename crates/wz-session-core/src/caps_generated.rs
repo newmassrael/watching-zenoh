@@ -161,13 +161,18 @@ pub(super) const CALLBACK_THREADS: usize = limit(option_env!("WZ_LIMIT_CALLBACK_
 pub(super) const ENGINE_ROWS: usize = limit(option_env!("WZ_LIMIT_ENGINE_ROWS"), 256);
 pub(super) const HELD_COMMITTED_SLOTS: usize =
     limit(option_env!("WZ_LIMIT_HELD_COMMITTED_SLOTS"), 4294967295);
-pub(super) const HELD_SAMPLES: usize = limit(option_env!("WZ_LIMIT_HELD_SAMPLES"), 18);
-pub(super) const HELD_REPLIES: usize = limit(option_env!("WZ_LIMIT_HELD_REPLIES"), 18);
-pub(super) const HELD_QUERIES: usize = limit(option_env!("WZ_LIMIT_HELD_QUERIES"), 18);
+pub(super) const HELD_SAMPLES: usize =
+    limit(option_env!("WZ_LIMIT_HELD_SAMPLES"), no_os_or(18, 16384));
+pub(super) const HELD_REPLIES: usize =
+    limit(option_env!("WZ_LIMIT_HELD_REPLIES"), no_os_or(18, 16384));
+pub(super) const HELD_QUERIES: usize =
+    limit(option_env!("WZ_LIMIT_HELD_QUERIES"), no_os_or(18, 16384));
 pub(super) const HELD_CONFIGS: usize = limit(option_env!("WZ_LIMIT_HELD_CONFIGS"), 8);
 pub(super) const HELD_HELLOS: usize = limit(option_env!("WZ_LIMIT_HELD_HELLOS"), 16);
-pub(super) const HELD_PAYLOAD_BYTES: usize =
-    limit(option_env!("WZ_LIMIT_HELD_PAYLOAD_BYTES"), 137024);
+pub(super) const HELD_PAYLOAD_BYTES: usize = limit(
+    option_env!("WZ_LIMIT_HELD_PAYLOAD_BYTES"),
+    no_os_or(137024, 67108864),
+);
 pub(super) const HELD_ENCODINGS: usize = limit(option_env!("WZ_LIMIT_HELD_ENCODINGS"), 16);
 pub(super) const MAX_ENCODING_SCHEMA_BYTES: usize =
     limit(option_env!("WZ_LIMIT_MAX_ENCODING_SCHEMA_BYTES"), 255);
