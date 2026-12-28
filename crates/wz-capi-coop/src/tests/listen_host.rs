@@ -39,6 +39,8 @@ use super::{client_config, config_zid, open_with, Engine};
 #[cfg(wz_owners)]
 use crate::{CallbackWait, CallbackWaitRefused};
 use crate::{CoopConfig, EngineHold};
+#[cfg(all(wz_leaders, feature = "read-team", wz_owners))]
+use wz_host_test_support::stall::lasted_at_least;
 use wz_host_test_support::stall::until;
 #[cfg(wz_leaders)]
 use wz_session_core::policy::ConcurrentReads;
@@ -2863,6 +2865,105 @@ fn what_waited_for_a_call_is_handed_before_a_value_behind_it() {
     assert_eq!(asked.numbers, [vec![0, 1], vec![0, 1, 2]]);
     assert!(!asked.overlapped, "one call at a time");
     drop(peers);
+}
+
+/// What waited for a get's calls is handed in turns with the reads of the links, where the other owner
+/// of the pool stands in a call of its own: a third node's value, put as the first of many replies that
+/// waited is handed, is heard before half of them are. The other owner stands till then, so one thread
+/// makes the calls and reads the links, and what is held to is their order: how many calls come first is
+/// a few turns of its links, by which owner held the third node's. Turned red by an owner that hands
+/// all that waits before it reads its links (`Session::hand_what_waited`), or that makes each call it
+/// owes again before it reads them (`OwnerPool::owner_turn`).
+#[cfg(all(wz_leaders, feature = "read-team", wz_owners))]
+#[test]
+fn what_waited_is_handed_in_turns_with_the_links_reads() {
+    const STANDS: &str = "demo/stands";
+    const THIRD: &str = "demo/third";
+    const WAITING: usize = 64;
+    // Past what a walk's calls may take (`left::CALLS_US`), and a turn seen twice is stuck by.
+    const LASTS: Duration = Duration::from_millis(12);
+    let (listener, endpoint) = listening_to_own(|config| {
+        config.max_faces = 4;
+        config.lease_ms = 60_000;
+        config.limits = super::entity_tables::lowered(|l| {
+            l.select_max_pending_replies(wz_session_core::limit_binding::Quota::at_most(WAITING))
+        });
+    });
+    two_owners(&listener);
+    let (stood, heard) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    for key in [STANDS, THIRD] {
+        let (standing, came) = (stood.clone(), heard.clone());
+        listener
+            .declare_entity_on_wire(
+                key,
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                        if key == THIRD {
+                            came.store(1, Ordering::SeqCst);
+                        } else {
+                            standing.store(1, Ordering::SeqCst);
+                            until("the third node's value", || {
+                                came.load(Ordering::SeqCst) == 1
+                            });
+                        }
+                    }),
+                ),
+            )
+            .expect("the listener declares the subscriber");
+    }
+    let count = 100;
+    let peers = flooding(&listener, &endpoint, (count, 100));
+    let others = [client(&endpoint, 0xc3), client(&endpoint, 0xc4)].map(Arc::new);
+    until("every link up", || listener.faces_up() == 4);
+    let calls_till_heard = Arc::new(AtomicUsize::new(0));
+    let (puts, standing, came, told) = (
+        others.clone(),
+        stood.clone(),
+        heard.clone(),
+        calls_till_heard.clone(),
+    );
+    let handed = ask_flooding(
+        &listener,
+        100,
+        wz_session_core::query_mode::ConsolidationMode::None,
+        600_000,
+        None,
+        move |engine, call| {
+            let put = |by: &Stepped, key| {
+                by.publish_on_wire_all(key, &WireKey::literal(), b"v", &remote())
+                    .expect("the node's link carries its put");
+            };
+            if call == 0 {
+                until_one_is_left(engine);
+                put(&puts[0], STANDS);
+                until("the other owner to stand", || {
+                    standing.load(Ordering::SeqCst) == 1
+                });
+                put(&puts[1], THIRD);
+            } else if came.load(Ordering::SeqCst) == 0 {
+                told.store(call, Ordering::SeqCst);
+                lasted_at_least("a call longer than a walk's may be", LASTS, || {
+                    wz_host_sync::sleep_ms(LASTS.as_millis() as u64)
+                });
+            }
+        },
+    );
+    until("the get to end", || handed.lock().unwrap().ended);
+    let handed = handed.lock().unwrap();
+    assert_eq!(handed.errors, Vec::<Vec<u8>>::new(), "nothing lost");
+    assert!(!handed.overlapped, "one call at a time");
+    for numbers in &handed.numbers {
+        assert!(
+            numbers.iter().copied().eq(0..count),
+            "each once and in order: {numbers:?}"
+        );
+    }
+    let calls = calls_till_heard.load(Ordering::SeqCst);
+    assert!(calls < WAITING / 2, "heard after {calls} calls");
+    drop((peers, others));
 }
 
 /// What a listener's floods from two peers cost it: from the first put to the last heard, the
