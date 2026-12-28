@@ -1819,19 +1819,23 @@ fn a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound() {
     });
 }
 
-/// A datagram the stack refuses, for want of room or as too long, is lost alone on a `udp/` link
-/// of a session that listens on `udp/` too, whichever end sends it: a dialled link's own socket
-/// (the client's) and a port's share (the listener's). The put is answered dropped, and not its
-/// link lost: the link stands, and the next put is heard. The CONTROL is the put before the
-/// refusal, and that the refusal met a datagram. Turned red by a link socket that does not tell
-/// what its socket's refusal lost (`LinkSocket::lost_datagram`), whose link ends its writer there,
-/// or by a leg that reads every failure of a write as its link's end (`leg_failure_on`). Run under
-/// each seed of `SEEDS`.
+/// A datagram the stack refuses, for want of room, as too long, or for any reason that does not
+/// say its socket ended, is lost alone on a `udp/` link of a session that listens on `udp/` too,
+/// whichever end sends it: a dialled link's own socket (the client's) and a port's share (the
+/// listener's). The put is answered dropped, and not its link lost: the link stands, and the next
+/// put is heard. The CONTROL is the put before the refusal, and that the refusal met a datagram.
+/// Turned red by a table of refused sends that reads a code it does not name as the socket's end
+/// (`LossRows::lost`), by a link socket that does not tell what its socket's refusal lost
+/// (`LinkSocket::lost_datagram`), whose link ends its writer there, or by a leg that reads every
+/// failure of a write as its link's end (`leg_failure_on`). Run under each seed of `SEEDS`.
 #[cfg(all(feature = "push", feature = "udp-listen"))]
 #[test]
 fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
     use wz_capi_port::FanoutError;
-    use wz_runtime_coop::datagram_loss::DatagramLoss;
+
+    /// EAGAIN, ENOBUFS, EMSGSIZE, EPERM, EACCES, ENETDOWN, ENETUNREACH, EHOSTUNREACH and
+    /// ECONNREFUSED, as Linux numbers them.
+    const REFUSALS: [i32; 9] = [11, 105, 90, 1, 13, 100, 101, 113, 111];
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -1848,8 +1852,8 @@ fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
             (SESSION_HOST, &listener, "demo/down/x", &down),
         ] {
             put(sender, key, b"before");
-            for loss in [DatagramLoss::NoRoom, DatagramLoss::Oversize] {
-                sim.refuse_next_datagram_of(from, 0, loss);
+            for errno in REFUSALS {
+                sim.refuse_next_datagram_of(from, 0, errno);
                 let told = sender.publish_on_wire_all(
                     key,
                     &WireKey::literal(),
@@ -1860,21 +1864,96 @@ fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
                     !sim.owes_a_refusal(from),
                     "CONTROL: the put met the refusal"
                 );
-                assert_eq!(told, Err(FanoutError::HeldConduit), "{key}: {loss:?}");
+                assert_eq!(told, Err(FanoutError::HeldConduit), "{key}: errno {errno}");
                 put(sender, key, b"after");
             }
-            sim.turns_until("the puts to be heard", || heard.lock().unwrap().len() == 3);
+            let mut sent = vec![b"after".to_vec(); 1 + REFUSALS.len()];
+            sent[0] = b"before".to_vec();
+            sim.turns_until("the puts to be heard", || {
+                heard.lock().unwrap().len() >= sent.len()
+            });
             sim.turns_to_rest();
             assert_eq!(
                 *heard.lock().unwrap(),
-                [b"before".to_vec(), b"after".to_vec(), b"after".to_vec()],
+                sent,
                 "{key}: each refused put is lost alone"
+            );
+            #[cfg(feature = "link-facts")]
+            assert_eq!(
+                sender
+                    .face_link_facts_at(0)
+                    .and_then(|(_, _, facts)| facts.messages_lost_this_life),
+                Some(REFUSALS.len() as u64),
+                "{key}: each refused put is counted lost, and no other"
             );
             assert_eq!(
                 (client.faces_up(), listener.faces_up()),
                 (1, 1),
                 "{key}: the link stands"
             );
+        }
+    });
+}
+
+/// A put that meets the end of its `udp/` link's socket, and one made on that link after it, are
+/// answered as sent under `send-without-link = accept` and counted lost to the link, whichever code
+/// told the end. The CONTROLs are the put before, which is heard and counted by none, and that the
+/// end met a datagram. Turned red by a message to a closed send gate that its link does not count
+/// (`SessionLinkActions::dispatch_network_message_at`), or by a code of an ended socket read as one
+/// datagram's refusal (`LossRows::lost`), after which the second put is sent. Run under each seed of
+/// `SEEDS`.
+#[cfg(all(feature = "push", feature = "udp-listen", feature = "link-facts"))]
+#[test]
+fn a_datagram_the_ended_socket_takes_no_more_is_counted_lost_to_its_link() {
+    /// EBADF, ENODEV, EPIPE and ENOTSOCK, as Linux numbers them.
+    const ENDS: [i32; 4] = [9, 19, 32, 88];
+
+    each_seed(|seed| {
+        for errno in ENDS {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = world_listening_on(&sim, SESSION_HOST, |config| {
+                config.set_listen(vec![format!("udp/{SESSION_HOST}:0")]);
+            });
+            let config = client_config().with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xc1),
+                ..config
+            });
+            let config = config.dial(vec![endpoint]);
+            let mut policy = crate::engine::resolve_policy(&config);
+            policy
+                .select_send_without_link(wz_session_core::policy::SendWithoutLink::Accept)
+                .expect("the test build's domain holds every value");
+            let peer = sim.open_handed_under(host(3), config, policy);
+            sim.turns_until("the listener to hold the face", || listener.faces_up() == 1);
+            let heard = hearing(&listener, "demo/up/**");
+            sim.turns_to_rest();
+            let lost = || {
+                peer.face_link_facts_at(0)
+                    .and_then(|(_, _, facts)| facts.messages_lost_this_life)
+            };
+            put(&peer, "demo/up/x", b"before");
+            sim.turns_until("the put to be heard", || !heard.lock().unwrap().is_empty());
+            assert_eq!(lost(), Some(0), "CONTROL: a put heard is lost by none");
+
+            sim.refuse_next_datagram_of(host(3), 0, errno);
+            for payload in [&b"ended"[..], b"past the end"] {
+                let told = peer.publish_on_wire_all(
+                    "demo/up/x",
+                    &WireKey::literal(),
+                    payload,
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                );
+                assert!(
+                    told.is_ok(),
+                    "a put to a link gone is answered sent: {told:?}"
+                );
+            }
+            assert!(
+                !sim.owes_a_refusal(host(3)),
+                "CONTROL: the put met the end of its socket"
+            );
+            assert_eq!(lost(), Some(2), "errno {errno}: both puts are counted lost");
         }
     });
 }

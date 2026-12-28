@@ -239,7 +239,6 @@ fn the_declarations_of_an_open_that_returned_leave_together() {
 #[test]
 fn a_replay_whose_frame_is_lost_ends_its_link() {
     use super::sim::SESSION_HOST;
-    use wz_runtime_coop::datagram_loss::DatagramLoss;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
@@ -257,7 +256,8 @@ fn a_replay_whose_frame_is_lost_ends_its_link() {
             "CONTROL: seed {seed:#x}: the session has not read it"
         );
         // Past a keep-alive, one byte long, which may leave before the replay.
-        sim.refuse_next_datagram_of(SESSION_HOST, 1, DatagramLoss::Oversize);
+        // EMSGSIZE.
+        sim.refuse_next_datagram_of(SESSION_HOST, 1, 90);
         sim.reads_until(&engine, "the link to come up", || engine.faces_up() == 1);
         assert!(
             !sim.owes_a_refusal(SESSION_HOST),

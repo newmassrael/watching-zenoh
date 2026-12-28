@@ -13094,6 +13094,95 @@
         "The arms of the new tests under zenoh's rule of the JOIN are judged only in the leg whose build allows that rule. That leg was not run here.",
         "35 tests of `multicast_glue`, 21 of `multicast_pipeline` and 13 of `multicast_pubsub_loopback` are left to be paired."
       ]
+    },
+    "Round 8401": {
+      "decision_summary": "A transfer endpoint bound to a session read a put as sent wherever its library said the put was taken. With no link up the zenoh-c library takes every put, and either library takes one that a subscriber of the session's own is handed, the endpoint's own one among them where the session delivers its puts to itself. So a receiver no link reached was ended as sent to, where both headers promise that it is unreachable, gone at the drive that puts the first sample.\n\nBoth libraries now call one body, Outcome::of_put, with three facts of the put: whether it was taken, whether its links' report names a link that was there, and whether one had no room. A put is judged by its links alone, so what a subscriber of the session's own took is no send of the endpoint. The zenoh-c binding asks for the links' report its put never read before.\n\nThe report the pico binding hands its put is laid out as a program lays it out, zeroed and stated, so the door reads no field of a type that is the core's.",
+      "changes_bullets": [
+        "wz-app-schema: Outcome::of_put, the one judgment of what came of an endpoint's put",
+        "wz-capi-c: the endpoint's put asks for its links' report and is judged by it; deleted its own mapping of the fan-out's answer",
+        "wz-capi-pico: came_of calls the same body; deleted its own mapping; the report's structs are zeroed and stated"
+      ],
+      "verification_bullets": [
+        "wz-capi-c with app-transport, config-drive, session-step, transfer-endpoint: transfer_endpoint:: green; with Outcome::of_put ignoring the links two of them red, a_put_is_settled_by_what_the_fan_out_answered and a_bound_receiver_of_a_peer_whose_only_link_ended_ends_gone_at_once",
+        "wz-capi-pico in the bound endpoint's form: transfer_endpoint:: green, and green with local-subscriber on, where the session hands the endpoint its own puts",
+        "clippy green: wz-capi-c in that form and its default form, wz-capi-pico in that form, wz-capi-pico-ext with all features, wz-app-schema",
+        "the static gates and the landing preflight answer 0; layer_direction_gate was not run here"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "An endpoint's put is still handed to the subscribers its session has on the same key where the session delivers its puts to itself; the next commit states it for other nodes alone."
+      ]
+    },
+    "Round 8402": {
+      "decision_summary": "Of what the suite left unasked for want of a primitive or a configuration, two can be asked of a router over the wire alone. A router passes the info of a queryable on: whether it is complete, and its distance (TP-ROUTE-11), and it takes several on one key expression for one, at the smallest distance of the complete ones (TP-ROUTE-12). B-ROUTE-3 now says both. A peer that dials a router is in a region behind it, so it is told of a declaration for its Interest alone, and once that Interest has ended it is told nothing more (TP-ROUTE-13, in the new configuration CF-ROUTER-PEER). TP-LEASE-6 no longer allows a second lease after a KeepAlive, now that wz lets a quiet peer go once its lease has passed. zenoh-pico asks once in each lease, so it is expected to fail. wz's router fails two of the three: it states the smallest distance of any queryable, complete or not, and it sends a peer the undeclaration of what an ended Interest had brought it.",
+      "changes_bullets": [
+        "conformance/suite: three test cases of a router with their purposes, components, configurations and expected verdicts; the configuration CF-ROUTER-PEER; what a router says of a queryable, in B-ROUTE-3",
+        "conformance/suite/ats: TP-LEASE-6 allows one lease after the KeepAlive, and zenoh-pico is expected to fail it",
+        "conformance/suite/ats/records: a run of wz-zenoh-c for each of the three, of zenoh for the two wz fails, and new runs of TP-LEASE-6",
+        "conformance/suite/unasked: the rows of B-DECL-4 and B-INT-3 are gone",
+        "crates/wz-conformance-run: the made router holds the info of each queryable and what it told each face, and has five new faults; the made client has one that asks once in each lease its peer stated"
+      ],
+      "verification_bullets": [
+        "live, zenoh-pico and wz-pico: each verdict is the expected one, before TP-ROUTE-13 was written, which neither of the two is selected for",
+        "live, zenoh, wz-zenoh, zenoh-c and wz-zenoh-c: each verdict is the expected one but for TP-ROUTE-13, which wz's two failed; the table says so since",
+        "cargo test -p wz-conformance-run --lib, interpreted and catalog: 82 passed, which holds that each case fails the faults it is to catch; after it only the verdicts expected of the libraries and the records changed",
+        "cargo test -p wz-conformance-run --test wz_conformance_run_it records: 4 passed on the tip",
+        "cargo test -p wz-conformance-suite --lib, every module by name: 166 passed on the tip",
+        "cargo clippy of wz-conformance-run and wz-conformance-suite, all targets, -D warnings: clean on the tip"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "wz's router states several queryables on one key expression at the smallest distance of any of them: TP-ROUTE-12 is expected to fail on wz-zenoh and wz-zenoh-c until it takes that of the complete ones",
+        "wz's router sends a peer the undeclaration of what an ended Interest had brought it: TP-ROUTE-13 is expected to fail on both until it sends none",
+        "six requirements still wait for a primitive, a configuration or an implementation that keeps to them: B-ENC-4, B-INIT-4, B-INIT-8, B-NET-4, B-OPEN-3 and B-SN-1"
+      ]
+    },
+    "Round 8403": {
+      "decision_summary": "A query refused for want of a row is answered with an error, and a host keeps 1,024\n\nA program that keeps its queries and answers them outside the callback had the ninth one lost: the\nsession held eight rows (MAX_PENDING_FINALS), a query past them ran no callback and was answered with\nits Final alone, and its asker read that nothing answers its key. Two things were wrong, and both are\nchanged. The number was a guess of a small target used on a host: a host's session now keeps up to\n1,024 queries, their rows in the block the session reserves whose pages are touched as they are\nwritten, so the number costs address space and no memory until it is used; a target with no host keeps\nits 8. And a refusal is no longer silent: where a queryable of the session's would have been asked, the\nasker is sent an Err that says why and then the Final, the refusal is counted where it was and told in\nthe log with its request and the limit. A refused query that no queryable would have taken ends with\nits Final alone, as it does with a row free. Without room on the link both wait in the face's place, in\norder, the Err sent once. The other tables of the same limits were read: replies past\nMAX_PENDING_REPLIES are refused to their maker with an error, and a get past MAX_PENDING_QUERIES is\nrefused in its call. A router that has no room for a query's branches still ends it with a Final alone,\ncounted and logged; that is the next step.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine: a refused query walks the queryables it would have reached, and an Err leaves before its Final (hand_query, tell_refusal, OwesMark::refusal_told, AnswerEnd)",
+        "crates/wz-capi-coop/src/engine/table_rows.rs: the rows of the queries held lie first among the engine's rows, which no open writes",
+        "crates/wz-session-core/src/reply_stage.rs: ReplyParts::refusal, and RequestFinals::refused says whether the dispatch goes on",
+        "crates/wz-session-core/src/dropped.rs: a refused query is a drop the log names",
+        "deploy/wz-config.toml: MAX_PENDING_FINALS is 1,024 on a host and 8 with no host",
+        "conformance/suite/ats/expected/TP-REQ-15.toml: the three wz libraries are expected to pass",
+        "docs/upstream-parity.md, docs/c-abi-no-heap-pools.md, docs/design: what answers a query past the rows"
+      ],
+      "verification_bullets": [
+        "Twelve queries kept past their callbacks at the build's limits: twelve replies, each with its Final, none refused",
+        "One row: the query past it hears an Err and its Final over a link and over a group, and the refusal is counted and logged",
+        "The engine's queryable, group, log and owed-answer tests on the tip: 222 passed, exit 0",
+        "The engine's wider run before the last merge of a test: 611 passed; the core's 175; the router's 655, exit 0",
+        "Every feature on: 1046 passed, 3 failed: two fail on main as well or by a commit of main (the held put's table, the group slot search), one passed when run again",
+        "The one-thread engine: 975 passed, 1 failed, which fails on main alone too (let_go)",
+        "clippy of the engine in its default form and with queries and groups, and of the core with default and all features, exit 0",
+        "The 18 static gates and the landing preflight on the tip, exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A router's query past its branches is ended with its Final alone and is to be answered with an Err as this one is."
+      ]
+    },
+    "Round 8404": {
+      "decision_summary": "A datagram the host refuses is lost alone, whatever the code, unless the code names a socket that has ended. The refusal is read by one table a platform: Linux and macOS, Winsock, Zephyr and lwIP. A group's socket is read by the same table, so its members stand through a refusal. A socket that has ended still ends its link's sends; the link's own end is read at its session's next due step, and having it read at once is the next item.",
+      "changes_bullets": [
+        "The table names the codes that end a socket and loses the datagram for every other, where it used to end the writer for every code it did not name. A send that ends the socket is kept as the link's loss, a receive the link outlives no longer hides one, and a send to no peer yet is a lost datagram. A message a link takes no more because its writer ended, answered as sent, is counted lost to that link."
+      ],
+      "verification_bullets": [
+        "cargo test wz-capi-coop, leg form 6246b3d4, tests::listen::a_datagram_the_: 2 passed, each code refused on a udp link at both ends and the count of an ended link. cargo test wz-runtime-posix --all-features, the refusal tables and sockets: 18 passed. cargo test wz-runtime-coop --all-features, the table and the udp and group links: 23 passed. cargo test wz-link-lwip datagram and wz-session-core's two tests of a dropped write: passed. cargo clippy -D warnings in the default form of the seven crates touched: clean. The land preflight of the tip: 0. The Winsock and Zephyr C arms were compiled by no run here."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A link whose socket has ended is to be read ended at its session's next step and dialled again by its policy; it is read at the link's next due today."
+      ]
     }
   },
   "inventory_entries": {

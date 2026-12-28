@@ -969,11 +969,12 @@ mod tests {
     }
 
     /// A send the sender refuses for good ends the link: the carrier reads down, and the failure
-    /// is the send's. A datagram refused as longer than the socket sends is lost alone (the
-    /// CONTROL), and the carrier stays up. The refusal for good is a send to the broadcast address
-    /// from a socket that did not ask to broadcast (`EACCES`), which stands in for a send out of
-    /// an interface that went away. Turned red by a `send_to_group` that drops its send's error,
-    /// or one that ends the link at a refusal the table reads as the datagram's loss alone.
+    /// is the send's. A datagram refused as longer than the socket sends, or by the host for a
+    /// reason of its own (one to the broadcast address from a socket that did not ask to
+    /// broadcast, `EACCES`), is lost alone (the CONTROL), and the carrier stays up. The refusal for
+    /// good is that of a socket that has ended (`datagram_loss::end_socket`). Turned red by a
+    /// `send_to_group` that drops its send's error, or one that ends the link at a refusal the
+    /// table reads as the datagram's loss alone.
     #[test]
     fn a_send_the_sender_refuses_for_good_ends_the_group() {
         let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
@@ -996,11 +997,17 @@ mod tests {
         transport.group = SocketAddr::from((Ipv4Addr::BROADCAST, group.port()));
         transport.send_to_group(b"refused");
         assert!(
+            transport.carrier_up() && transport.failure().is_none(),
+            "CONTROL: a datagram the host refuses is lost alone"
+        );
+        crate::datagram_loss::end_socket(transport.egress.as_ref().expect("a sender"));
+        transport.send_to_group(b"ended");
+        assert!(
             !transport.carrier_up(),
             "a send refused for good ends the link"
         );
         assert!(
-            matches!(transport.failure(), Some(PosixNetError::Send(_, code)) if code == libc::EACCES),
+            matches!(transport.failure(), Some(PosixNetError::Send(_, code)) if code == libc::ENOTSOCK),
             "{:?}",
             transport.failure()
         );

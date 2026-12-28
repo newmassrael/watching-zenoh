@@ -642,8 +642,11 @@ impl DatagramSocket for WindowsUdpSocket {
         }
     }
 
-    fn lost_cause_of(_: &WindowsNetError) -> Option<wz_session_core::link::LostCause> {
-        None
+    fn lost_cause_of(error: &WindowsNetError) -> Option<wz_session_core::link::LostCause> {
+        match *error {
+            WindowsNetError::Send(_, code) => crate::datagram_loss::ended_by(code),
+            _ => None,
+        }
     }
 
     fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {

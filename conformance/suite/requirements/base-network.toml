@@ -646,12 +646,16 @@ applies = "T-ROLE-ROUTER"
 text = '''
 A router declares to a face the subscribers, queryables and tokens of its other faces that match
 an Interest the face sent, by B-INT-2 and B-INT-3, and never a face's own declarations back to
-it.
+it. It says of a queryable what its face said: whether it is complete, and its distance. Several
+on one key expression it declares as one, complete where one of them is, at the smallest distance
+of those that are.
 '''
 sources = [
     '`commons/zenoh-protocol/src/network/interest.rs` @ `The INTEREST message is sent to request the transmission of current and optionally future`',
     '`zenoh/src/net/routing/dispatcher/tables.rs` @ `src_face.id != out_face.id`',
+    '`zenoh/src/net/routing/dispatcher/queries.rs` @ `(true, false) => this.distance,`',
 ]
 issue = '''
-That a router never echoes a face's own declarations is the pinned implementation's rule.
+That a router never echoes a face's own declarations is the pinned implementation's rule. So are
+that it passes the distance of a queryable on with nothing added, and how it takes several for one.
 '''

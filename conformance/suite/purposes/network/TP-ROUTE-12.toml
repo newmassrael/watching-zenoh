@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-ROUTE-3", words = ["Several on one key expression it declares as one, complete where one of them is, at the smallest distance of those that are."] },
+    { of = "B-DECL-4", words = ["and whose bits 23 to 8 are its distance"] },
+]
+configuration = "CF-ROUTER-THREE"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; on b/x lt2 has declared a queryable that is complete, at the distance 258, and one that is not, at the distance 3, and lt3 has declared one that is complete, at the distance 257."
+when = "lt1 sends an Interest of mode current and future for the queryables that match b/**."
+then = "lt1 reads one declaration of a queryable on b/x with the id of its Interest, which says that it is complete and at the distance 257, before the final declaration of that id."

@@ -550,7 +550,7 @@ struct NetState {
             not(wz_told_at_once)
         )
     ))]
-    refused: BTreeMap<IpAddr, (usize, DatagramLoss)>,
+    refused: BTreeMap<IpAddr, (usize, SocketRefused)>,
     /// Each datagram sent since `Sim::time_datagrams`: the clock when it was sent, where to, and
     /// its first byte, the header of the transport message it begins with.
     #[cfg(feature = "fragment-pacing")]
@@ -2994,7 +2994,8 @@ pub(super) struct AddressHeld;
 pub(super) enum SocketRefused {
     /// The address it was to bind is not to be had.
     Address(AddressHeld),
-    /// It sent nothing of the datagram and sends no more to its address (`Sim::lose_writes_to`).
+    /// It sent nothing of the datagram and sends no more: its writes to an address are lost
+    /// (`Sim::lose_writes_to`), or it has ended (`Sim::refuse_next_datagram_of`).
     WriterGone,
     /// It sent nothing of the datagram and sends the next.
     #[cfg(any(
@@ -3115,9 +3116,9 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
             let mut state = self.net.state();
             let host = self.local.ip();
             let refused = state.refused.get(&host).copied();
-            if let Some((_, loss)) = refused.filter(|(past, _)| bytes.len() > *past) {
+            if let Some((_, why)) = refused.filter(|(past, _)| bytes.len() > *past) {
                 state.refused.remove(&host);
-                return Err(SocketRefused::Datagram(loss));
+                return Err(why);
             }
         }
         #[cfg(all(feature = "push", wz_atomic_tx, feature = "udp-listen"))]
@@ -5790,9 +5791,9 @@ impl Sim {
         self.net.state().withheld_datagrams.remove(&peer);
     }
 
-    /// The next datagram longer than `past` bytes a socket of `host` sends is refused as `loss`
-    /// says, as a host's stack refuses one it has no buffer for (`EAGAIN`, `ENOBUFS`) or one too
-    /// long (`EMSGSIZE`).
+    /// The next datagram longer than `past` bytes a socket of `host` sends is refused for `errno`,
+    /// numbered as Linux numbers it and read as a host's socket reads it (`HOST_ROWS`): that
+    /// datagram is lost alone, or the socket has ended.
     #[cfg(any(
         all(
             feature = "push",
@@ -5807,8 +5808,15 @@ impl Sim {
             not(wz_told_at_once)
         )
     ))]
-    pub(super) fn refuse_next_datagram_of(&self, host: IpAddr, past: usize, loss: DatagramLoss) {
-        self.net.state().refused.insert(host, (past, loss));
+    pub(super) fn refuse_next_datagram_of(&self, host: IpAddr, past: usize, errno: i32) {
+        /// The world's hosts' numbers for the rows of the table of refused sends, Linux's:
+        /// `EMSGSIZE`, `EAGAIN` and `ENOBUFS`, then `EBADF`, `ENODEV`, `EPIPE` and `ENOTSOCK`.
+        const HOST_ROWS: wz_runtime_coop::datagram_loss::LossRows<i32, 3, 4> =
+            wz_runtime_coop::datagram_loss::socket_rows(90, 11, 105, [9, 19, 32, 88]);
+        let why = HOST_ROWS
+            .lost(errno)
+            .map_or(SocketRefused::WriterGone, SocketRefused::Datagram);
+        self.net.state().refused.insert(host, (past, why));
     }
 
     /// Whether a refusal [`Self::refuse_next_datagram_of`] set for `host` still waits for its
@@ -5993,7 +6001,8 @@ impl Sim {
     /// From now on every write of a datagram end or socket to `peer` is dropped as one whose writer
     /// is gone (`LinkDropCause::WriterGone`) and reaches nothing, as a host's socket whose sends
     /// fail for good: a session learns of it only from the drop of its first write after, which
-    /// closes its link's gate to the sends that follow.
+    /// closes its link's gate to the sends that follow, and over a socket ends the link at the
+    /// session's next read.
     pub(super) fn lose_writes_to(&self, peer: SocketAddr) {
         self.net.state().writes_lost.insert(peer);
     }
