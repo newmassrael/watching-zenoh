@@ -5,7 +5,7 @@ though another link did, and their report says `ZEXT_SEND_PARTIAL`; before, they
 reported sent. So does one that may be dropped, and one with a retry whose link is lost between two
 of its passes. A put to a set of nodes, and one sent to all or to none, whose link is lost while the
 put waits for it answers so too, once the others have it whole; before, its code did not count that
-link. A link lost with a short write still in its stack is not told, and what a write answers that no
+link. The report's entry of a link that was lost reads `ZEXT_SEND_NO_ROUTE` or `ZEXT_SEND_DROPPED`. A link lost with a short write still in its stack is not told, and what a write answers that no
 link took is as before.
 '''
 change = "meaning"

@@ -304,12 +304,13 @@ typedef uint8_t zext_send_outcome_t;
  * messages_lost_this_life; and of any write that waited for a link, one that
  * may be dropped among them, where that link was lost, or the session closed,
  * before it took the write. The code is then ZEXT_ERR_TRANSPORT_TX_FAILED, from
- * the upstream twin and with no report given too. The peers that took
- * the write have it: one who sends the same write again to all sends it to them
- * twice. link_report names the node at the end of each link that did not take
- * it (an entry that reads ZEXT_SEND_DROPPED); a put or delete with those nodes
- * as targets goes to them alone (the session's targeted-publication policy on;
- * it is off by default). Of a write to the nodes of a list that are reached
+ * the upstream twin and with no report given too. The peers that took the write
+ * have it: one who sends the same write again to all sends it to them twice.
+ * link_report names the node at the end of each link that did not take it (an
+ * entry that reads ZEXT_SEND_DROPPED; where the link was lost, or the session
+ * closed, that or ZEXT_SEND_NO_ROUTE); a put or delete with those nodes as
+ * targets goes to them alone (the session's targeted-publication policy on; it
+ * is off by default). Of a write to the nodes of a list that are reached
  * (ZEXT_TARGETS_REACHED), also where it may be dropped or where the session's
  * own subscribers alone took it: the code is the first failure's, or Z_OK where
  * links only had no room for one that may be dropped. link_report names each
