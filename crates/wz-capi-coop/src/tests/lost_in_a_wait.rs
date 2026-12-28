@@ -65,6 +65,14 @@ enum Told {
 }
 
 impl Call {
+    /// Whether the call asks, and its callback tells its caller that nobody answers.
+    fn asks(self) -> bool {
+        #[cfg(feature = "query")]
+        return matches!(self, Self::Get);
+        #[cfg(not(feature = "query"))]
+        false
+    }
+
     /// Make the call on `engine`.
     fn make(self, engine: &IpEngine) -> Told {
         let put = |congestion| {
@@ -191,7 +199,10 @@ fn told_as_the_peer_leaves(
 
 /// Every call that waits as its link's peer leaves, however the peer leaves and whatever the
 /// session is once its link is gone, returns as the peer leaves and tells its caller that nothing
-/// was sent, or, in a session that accepts a message no link sent, that it was accepted. Turned red
+/// was sent, or, in a session that accepts a message no link sent, that it was accepted. A peer's
+/// get is answered as sent, to nobody, whatever the session accepts, as zenoh-pico's peer's is
+/// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+/// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`). Turned red
 /// by a wait that runs to the message's deadline on a link whose peer left, by a session's Close
 /// that waits for room of such a link before the wait ends, and by a message that waited and left
 /// nowhere answered as sent.
@@ -205,6 +216,11 @@ fn a_call_whose_peer_leaves_in_its_wait_returns_then_and_says_nothing_was_sent()
     for session in [Session::Client, Session::EndingClient, Session::Peer] {
         for (unsent, answer) in answers {
             for &call in CALLS {
+                let answer = if matches!(session, Session::Peer) && call.asks() {
+                    Told::Sent
+                } else {
+                    answer
+                };
                 for leaves in [
                     Leaves::Close,
                     Leaves::CloseThenEnd,

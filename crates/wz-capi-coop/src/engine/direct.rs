@@ -9689,8 +9689,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         if self.is_group() {
             if !state.engine.released {
-                // As before a link's loss below.
-                state.judge_unasked(self.engine.published());
                 self.end_join(state, at);
             }
             return;
@@ -9823,10 +9821,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .losses_noted
                     .fetch_add(1, Ordering::Relaxed);
                 state.note_link_lost(at, cause);
-                // A filter nothing asked for its verdict yet is judged by what the link's peer
-                // declared before that goes: the session's writes are let on or held back by it as
-                // long as the session holds no other link (`Declarations::write_verdicts_at`).
-                state.judge_unasked(self.engine.published());
             }
             // The face's facts go with its link: what its queries left owed is sent on no link
             // the row holds from here (`DirectWords::generation`).
@@ -11535,7 +11529,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether the read task's team leads and follows on the reader's seat (`read-team`): a team
-    /// whose stack made it no set has threads past its first that come to the seat. A team whose
+    /// whose stack made it no set, or whose threads have what the program stated of them
+    /// (`task-attributes`), has threads past its first that come to the seat. A team whose
     /// threads past the first own faces (`owners`) has none, each waiting on its own set.
     #[cfg(all(
         wz_leaders,
@@ -11867,9 +11862,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// in its set at its first turn of it, or to the receive task of its path, whose set holds the
     /// link by `on` at once. Made under the read task's lock, which a stop moves the run
     /// under, so a face is given in the run the stop takes back. `false` where the stack makes
-    /// no set, the session has one reader (its `concurrent-reads` policy off), the read gives no
-    /// face (`ReadTask::gives_faces`), the session closed, or the pool has no owner for the face:
-    /// it stays with the seat.
+    /// no set, the session has one reader (its `concurrent-reads` policy off), the read task reads
+    /// with a team of its own (`task-attributes`), the read gives no face
+    /// (`ReadTask::gives_faces`), the session closed, or the pool has no owner for the face: it
+    /// stays with the seat.
     #[cfg(wz_owners)]
     fn give_owner(&self, at: usize, on: wz_runtime_coop::session_drive::WaitOn) -> bool {
         // A stack that makes no set has its faces read by a team of leaders (`start_reader`).
@@ -11880,6 +11876,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`Self::has_one_reader`) does not admit.
         if self.sole_reader {
             return false;
+        }
+        // Asked before a lock is taken: a team's pass comes here for each face it reaches.
+        #[cfg(feature = "task-attributes")]
+        {
+            let team = self.team_follows();
+            #[cfg(feature = "link-tasks")]
+            let team = team && !self.paths.reads_row(at);
+            if team {
+                return false;
+            }
         }
         let reader = super::lock(&self.reader);
         let run = self.run_now();
@@ -11906,14 +11912,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Make the pool's owners for a start of the session's read that gives its faces to them
-    /// (`OwnerPool::open_owners`): `false` where the host gave no thread or the stack no set.
-    /// Nothing is made, and `true` answered, where the faces go to no owner: a stack that makes
-    /// no set, or a session of one reader.
+    /// (`OwnerPool::open_owners`), on a stack that makes sets (`Self::makes_owner_sets`): `false`
+    /// where the host gave no thread or the stack no set. Nothing is made, and `true` answered,
+    /// for a session of one reader, whose faces go to no owner.
     #[cfg(wz_owners)]
     pub(super) fn open_owners(&self) -> bool {
-        !self.makes_owner_sets()
-            || self.sole_reader
-            || self.reached(|of| self.pool().open_owners(of))
+        self.sole_reader || self.reached(|of| self.pool().open_owners(of))
     }
 
     /// `with` this session as the pool reaches it: held by a hold of the engine, and an owner made
@@ -11953,6 +11957,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_owners)]
     fn give_calls(&self, calls: SeatCalls) -> bool {
         if !self.makes_owner_sets() || self.sole_reader || self.owner_turns_here() {
+            return false;
+        }
+        #[cfg(feature = "task-attributes")]
+        if self.team_follows() {
             return false;
         }
         let reader = super::lock(&self.reader);
@@ -20189,8 +20197,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// A link the session dialled came up or ended in its handshake: have each link taken off a
     /// port that waited for one ([`wz_session_core::link_admission::LinkAdmission::waits`]) ask the
-    /// session again, in the turn of its own face. The one place such a wait ends but by the
-    /// waiting link's own end.
+    /// session again, in the turn of its own face, which alone knows whether it waited: another
+    /// thread may be turning it. The one place such a wait ends but by the waiting link's own end.
     // Out of line: no look but the last of a dial's handshake runs it.
     #[cfg(feature = "link-admission")]
     #[cold]
@@ -20283,7 +20291,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if core
                 .faces
                 .face(at)
-                .is_some_and(|face| core.reaches_face(&reach, face))
+                .is_some_and(|face| core.reaches_face(&reach, at, face))
             {
                 reached.insert(at);
             }

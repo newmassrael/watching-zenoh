@@ -18,6 +18,18 @@ fn the_placed_clock_and_its_lend_can_be_shared_between_threads() {
     shared::<NodeHlcRef<'static>>();
 }
 
+/// The placed clock is its clock and its flags: a creator that places one was refused a bound it
+/// does not honour before it built anything ([`PlacedNodeHlc::bound_configured_by`]), so no byte of
+/// the place holds a refusal. Turned red by a field that holds one.
+#[cfg(feature = "time-hlc")]
+#[test]
+fn the_placed_clock_holds_no_refusal() {
+    assert!(
+        core::mem::size_of::<PlacedNodeHlc>()
+            <= core::mem::size_of::<Option<NodeClock>>() + core::mem::align_of::<NodeClock>()
+    );
+}
+
 /// The counted clock made of a placed one is the same clock under the same policies: over a source
 /// that stands still, which only one clock goes on from, its stamps go on from the placed one's,
 /// over the same identity, and `trusted-only` still withholds the stamp of data. Turned red by a
@@ -27,14 +39,15 @@ fn the_placed_clock_and_its_lend_can_be_shared_between_threads() {
 fn a_counted_clock_made_of_a_placed_one_goes_on_from_its_stamps() {
     let zid = vec![0x5e, 0x11];
     let placed = || {
-        PlacedNodeHlc::for_node_over_source_by(
+        let bound = PlacedNodeHlc::bound_configured_by(
             &zid,
             WhatAmI::Router,
             TimestampingEnabled::default(),
-            FrozenEpoch,
-            &SessionPolicy::defaults(),
-            &RuntimeLimits::BUILD,
+            NodeClockLimits::BUILD,
+            None,
         )
+        .expect("the build's own bound");
+        PlacedNodeHlc::for_node_over_source_bounded(FrozenEpoch, &SessionPolicy::defaults(), bound)
     };
     let first = placed();
     let last = first.view().stamp().expect("a router-role node stamps");
@@ -75,17 +88,10 @@ fn a_clock_over_a_bound_resolved_first_reads_the_source_it_is_handed() {
             None,
         )
         .expect("the build's own bound");
-        PlacedNodeHlc::for_node_over_source_bounded(
-            &zid,
-            whatami,
-            enabled,
-            FrozenEpoch,
-            &SessionPolicy::defaults(),
-            bound,
-        )
+        PlacedNodeHlc::for_node_over_source_bounded(FrozenEpoch, &SessionPolicy::defaults(), bound)
     };
     let bounded = node(WhatAmI::Router);
-    let one_step = PlacedNodeHlc::for_node_over_source_by(
+    let one_step = NodeHlc::for_node_over_source_by(
         &zid,
         WhatAmI::Router,
         TimestampingEnabled::default(),
@@ -93,8 +99,12 @@ fn a_clock_over_a_bound_resolved_first_reads_the_source_it_is_handed() {
         &SessionPolicy::defaults(),
         limits,
     );
-    let first = |clock: &PlacedNodeHlc| clock.view().stamp().expect("a router stamps").time;
-    assert_eq!(first(&bounded), first(&one_step), "the source's instant");
+    let first = |clock: NodeHlcRef<'_>| clock.stamp().expect("a router stamps").time;
+    assert_eq!(
+        first(bounded.view()),
+        first(one_step.view()),
+        "the source's instant"
+    );
     assert_eq!(
         bounded.view().max_delta_word(),
         Some(bound_of(NodeClockLimits::BUILD).as_word())
@@ -136,14 +146,15 @@ fn the_clock_reads_the_bound_of_the_snapshot_it_is_taken_from() {
 #[test]
 fn a_node_over_the_registry_builds_its_clock_without_the_heap() {
     let before = crate::test_heap::allocations();
-    let node = PlacedNodeHlc::for_node_configured_by(
+    let bound = PlacedNodeHlc::bound_configured_by(
         &[0x0d],
         WhatAmI::Router,
         TimestampingEnabled::default(),
-        &SessionPolicy::defaults(),
         NodeClockLimits::BUILD,
         Some(RuntimeLimits::BUILD.clock_max_forward_step_ms()),
-    );
+    )
+    .expect("the build's own bound");
+    let node = PlacedNodeHlc::for_node_bounded(&SessionPolicy::defaults(), bound);
     assert_eq!(
         crate::test_heap::allocations(),
         before,
@@ -165,18 +176,17 @@ fn a_configured_bound_is_held_to_the_builds_domain() {
     use wz_session_core::limit_binding::LimitSpec;
     use wz_session_core::limits::ClockMaxForwardStepMs;
     let node = |max_delta_ms| {
-        PlacedNodeHlc::for_node_configured_by(
+        PlacedNodeHlc::bound_configured_by(
             &[0x0c],
             WhatAmI::Router,
             TimestampingEnabled::default(),
-            &SessionPolicy::defaults(),
             NodeClockLimits::BUILD,
             Some(max_delta_ms),
         )
+        .map(|bound| PlacedNodeHlc::for_node_bounded(&SessionPolicy::defaults(), bound))
     };
     let build_ms = RuntimeLimits::BUILD.clock_max_forward_step_ms();
-    let own = node(build_ms);
-    assert!(own.clock_refused().is_none(), "the build's own bound");
+    let own = node(build_ms).expect("the build's own bound");
     assert_eq!(
         own.view().max_delta_word(),
         Some(bound_of(NodeClockLimits::BUILD).as_word())
@@ -188,8 +198,7 @@ fn a_configured_bound_is_held_to_the_builds_domain() {
         .select_clock_max_forward_step_ms(build_ms + 1)
         .is_ok()
     {
-        let stated = node(build_ms + 1);
-        assert!(stated.clock_refused().is_none());
+        let stated = node(build_ms + 1).expect("the domain allows it");
         assert_eq!(
             stated.view().max_delta_word(),
             Some(bound_of(NodeClockLimits::of(&allowed)).as_word())
@@ -214,12 +223,11 @@ fn a_configured_bound_is_held_to_the_builds_domain() {
         });
     match refused {
         Some((refused_ms, outside)) => {
-            let stated = node(refused_ms);
             assert_eq!(
-                stated.clock_refused(),
-                Some(&MaxDeltaRefused::Configured(outside))
+                node(refused_ms).err(),
+                Some(MaxDeltaRefused::Configured(outside)),
+                "no clock was built"
             );
-            assert!(!stated.view().is_stamping(), "no clock was built");
         }
         None => {
             assert!(
@@ -235,8 +243,7 @@ fn a_configured_bound_is_held_to_the_builds_domain() {
             widest
                 .select_clock_max_forward_step_ms(most)
                 .expect("the ceiling is inside the domain");
-            let stated = node(most);
-            assert!(stated.clock_refused().is_none(), "the ceiling's bound");
+            let stated = node(most).expect("the ceiling's bound");
             assert_eq!(
                 stated.view().max_delta_word(),
                 Some(bound_of(NodeClockLimits::of(&widest)).as_word())
@@ -246,10 +253,10 @@ fn a_configured_bound_is_held_to_the_builds_domain() {
 }
 
 /// A bound the node does not honour is refused before the clock is built where the node builds a
-/// clock over it, as the node built in one step records it, and not where it builds none: a role
-/// that does not stamp, or an identity no stamp carries. The bound resolved first builds the clock
-/// the one step builds. Turned red by a refusal of a node that builds no clock, by a bound that
-/// lets the refusal through, and by a clock built over another bound than the one resolved.
+/// clock over it, and not where it builds none: a role
+/// that does not stamp, or an identity no stamp carries. Turned red by a refusal of a node that
+/// builds no clock, by a bound that lets the refusal through, and by a clock built over another
+/// bound than the one resolved.
 #[cfg(feature = "time-hlc")]
 #[test]
 fn a_bound_is_refused_before_the_clock_only_where_a_clock_is_built() {
@@ -268,14 +275,7 @@ fn a_bound_is_refused_before_the_clock_only_where_a_clock_is_built() {
     // CONTROL: the build's own bound builds the clock over it.
     let build_ms = RuntimeLimits::BUILD.clock_max_forward_step_ms();
     let own = bound(&zid, WhatAmI::Router, build_ms).expect("the build's own bound");
-    let bounded = PlacedNodeHlc::for_node_bounded(
-        &zid,
-        WhatAmI::Router,
-        TimestampingEnabled::default(),
-        &SessionPolicy::defaults(),
-        own,
-    );
-    assert!(bounded.clock_refused().is_none());
+    let bounded = PlacedNodeHlc::for_node_bounded(&SessionPolicy::defaults(), own);
     assert_eq!(
         bounded.view().max_delta_word(),
         Some(bound_of(NodeClockLimits::BUILD).as_word())
@@ -299,19 +299,6 @@ fn a_bound_is_refused_before_the_clock_only_where_a_clock_is_built() {
     assert!(
         matches!(refused, Some(MaxDeltaRefused::Configured(_))),
         "a router stamps, so its clock is built over the bound"
-    );
-    let one_step = PlacedNodeHlc::for_node_configured_by(
-        &zid,
-        WhatAmI::Router,
-        TimestampingEnabled::default(),
-        &SessionPolicy::defaults(),
-        NodeClockLimits::BUILD,
-        Some(refused_ms),
-    );
-    assert_eq!(
-        refused.as_ref(),
-        one_step.clock_refused(),
-        "as the one step"
     );
     assert_eq!(
         bound(&zid, WhatAmI::Peer, refused_ms).is_ok(),

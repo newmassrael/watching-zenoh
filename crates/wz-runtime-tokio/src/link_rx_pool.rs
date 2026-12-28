@@ -140,15 +140,14 @@ pub(crate) fn node_table() -> std::sync::Arc<NodeTable> {
         .clone()
 }
 
+/// These walk the module's unsafe code, and stay for as long as it ships: the interpreter's lane
+/// reads that code by them. What the engine promises of a frame's bytes is held in
+/// `wz-runtime-coop` and `wz-session-core`.
 #[cfg(test)]
 mod tests {
     use super::heap_pool;
-    use crate::session_rx_pool_ap::{SLOT_COUNT, SLOT_SIZE};
+    use crate::session_rx_pool_ap::SLOT_SIZE;
     use wz_runtime_core::rx_slots::RxSlots;
-
-    // Every test here builds through `heap_pool`, never `RxSlots::new()`. That
-    // is not a style choice: the seam's by-value constructor stack-overflows at
-    // this arena's size, which is how the first cut of these tests died.
 
     /// A WHOLE-SLOT fill is legal, which is what makes the const assertion
     /// above a live property rather than arithmetic about a number.
@@ -171,45 +170,5 @@ mod tests {
         );
 
         pool.release(slot);
-    }
-
-    /// Reserve, fill, read back, release — and the freelist returns to full.
-    ///
-    /// `free_count` is the accounting the seam exists for: a reader that drops
-    /// a slot instead of releasing it shows up as a freelist that never comes
-    /// back, which is otherwise invisible until the pool runs dry somewhere
-    /// unrelated.
-    #[test]
-    fn a_slot_round_trips_and_the_freelist_comes_back() {
-        let mut pool = heap_pool();
-        assert_eq!(pool.free_count(), SLOT_COUNT);
-
-        let mut slot = pool.reserve().expect("a fresh pool has slots");
-        assert_eq!(pool.free_count(), SLOT_COUNT - 1);
-
-        pool.buf(&mut slot)[..5].copy_from_slice(b"frame");
-        assert_eq!(&pool.bytes(&slot)[..5], b"frame");
-
-        pool.release(slot);
-        assert_eq!(pool.free_count(), SLOT_COUNT, "a released slot returns");
-    }
-
-    /// Exhaustion is BACK-PRESSURE, not an error — which is why `slot_count`
-    /// is a throughput figure and not a correctness bound. The caller drops the
-    /// frame and counts it, exactly as a bounded receive path must.
-    #[test]
-    fn an_exhausted_pool_refuses_rather_than_failing() {
-        let mut pool = heap_pool();
-        let mut held = Vec::new();
-        for _ in 0..SLOT_COUNT {
-            held.push(pool.reserve().expect("within SLOT_COUNT"));
-        }
-        assert_eq!(pool.free_count(), 0);
-        assert!(pool.reserve().is_none(), "past SLOT_COUNT must refuse");
-
-        for slot in held {
-            pool.release(slot);
-        }
-        assert_eq!(pool.free_count(), SLOT_COUNT);
     }
 }

@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-EXT-11 (purposes/transport.toml): a Request whose Query has a mandatory
+  TP-EXT-11 (purposes/transport): a Request whose Query has a mandatory
   extension the implementation does not know is refused.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

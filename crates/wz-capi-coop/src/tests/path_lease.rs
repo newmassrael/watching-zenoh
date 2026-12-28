@@ -237,7 +237,7 @@ fn a_start_refused_a_thread_leaves_the_path_tasks_as_it_found_them() {
         let engine = sim.open_stating_under(config, statements, policy);
         engine.arm_path_task(0).expect("no task of the path runs");
         let mut asked = 0;
-        let refused = engine.start_reader(|body| {
+        let refused = engine.start_reader(false, |body| {
             asked += 1;
             if asked > 1 {
                 return Err(ReadTaskStartRefused::NoThread);

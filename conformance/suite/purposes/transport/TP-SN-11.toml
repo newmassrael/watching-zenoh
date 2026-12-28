@@ -1,0 +1,8 @@
+asks = [
+    { of = "B-FRAME-2", words = ["Its value's bits 2 to 0 are the priority", "its other bits are reserved."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Push on a/b in a Frame whose QoS extension is of the value 381, the priority 5 with the reserved bits 3 to 6 and 8 set."
+then = "The UT indicates the sample of the Push."

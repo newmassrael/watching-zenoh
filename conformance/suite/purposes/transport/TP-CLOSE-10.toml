@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-CLOSE-6", words = ["A node that reads", "or an InitAck ... (0x07)."] },
+    { of = "B-CLOSE-2", words = ["connection to self 0x07."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation is idle."
+when = "The UT opens a client session, and the LT answers with an InitAck of the zenoh id the InitSyn states, and with an OpenAck where an OpenSyn follows."
+then = "The LT reads a Close of reason connection to self (0x07), at the latest after the OpenAck, and the open of the UT is confirmed with a result other than ok."

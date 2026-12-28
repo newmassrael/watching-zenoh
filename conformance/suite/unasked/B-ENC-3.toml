@@ -1,0 +1,7 @@
+[[unasked]]
+text = "A receiver refuses the message that holds a length that does not fit."
+because = "unwritten"
+why = '''
+It needs a message a case gives as octets: the codec the lower tester writes with has no form
+for it.
+'''

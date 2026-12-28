@@ -298,13 +298,13 @@ fn a_start_of_the_read_task_on_a_closed_session_is_refused_as_closed() {
         let sim = Sim::new(seed);
         let (_router, engine) = opened(&sim);
         assert_eq!(
-            engine.start_reader(|_| Err(ReadTaskStartRefused::NoThread)),
+            engine.start_reader(false, |_| Err(ReadTaskStartRefused::NoThread)),
             Err(ReadTaskStartRefused::NoThread),
             "CONTROL: seed {seed:#x}: the open session asks for a thread"
         );
         SessionDrive::close(&*engine);
         assert_eq!(
-            engine.start_reader(|_| Err(ReadTaskStartRefused::NoThread)),
+            engine.start_reader(false, |_| Err(ReadTaskStartRefused::NoThread)),
             Err(ReadTaskStartRefused::Closed),
             "seed {seed:#x}: the closed session asks for none"
         );

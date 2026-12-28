@@ -1454,7 +1454,7 @@ three calls are about as deep as each other, the build's 1,056, the prepare's 83
 `state_input`'s 736. The two steps take 607 off the second session's prepare in the plain cell and
 1,746 under the profile (M).
 
-#### 7.3.11 The steps the open's cells still need of the config's side (OD-7 to OD-22, OD-25, SF1, SF2a, SF2b, SF5, RP-1)
+#### 7.3.11 The steps the open's cells still need of the config's side (OD-7 to OD-22, OD-25 to OD-27, SF1, SF2a, SF2b, SF5, RP-1)
 
 Estimates of the function table of `65c63f53d6f`, a second session's prepare in one thread, the
 plain cell and the profile. A line is a code line of 64 B an open touches, and counts only where
@@ -1598,6 +1598,17 @@ the whole line is gone.
   The channel cost such an open 28 lines (M, `065e639af00`): 9 in `state_open`, 5 in `dial_of`,
   6 dropping it, 3 of data, and 5 in `read_asked`, which SF2b and the step before it may already
   have saved. About 23 are this step's (E, not measured).
+- **OD-26, a node's clock is judged once.** An open resolved the clock's bound before it took
+  anything, and as it built the clock judged the node's zid and role again and kept a place for a
+  refusal it had already answered. The bound resolved now holds the zid, the role's answer and the
+  bound, and the clock is written of it; only the counted clock, whose maker cannot fail, still says
+  why it holds none. Making the clock at its first use instead would take memory after the open in a
+  build whose standing is the node's own, so the clock is still made at the open. Three to five
+  lines (E, not measured).
+- **OD-27, the room of heard events is left as it lies.** The state of a session is zero as its
+  block is taken, and the room's empty events were written over it. An event of zero bytes is an
+  empty one now, so nothing is written there before the first. Four lines (E): three of data and one
+  of code.
 - **SF5, one reader of a row, which lies in one place.** A row of a list was read by two bodies, one
   by the bytes of the row before (OD-10) and one token by token, and a row that differs in its last
   text was read twice. One loop now asks before each value whether the text is the last row's: it
