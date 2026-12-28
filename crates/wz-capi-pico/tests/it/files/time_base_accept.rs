@@ -29,9 +29,11 @@ use crate::streams::{Handed, Streams};
 use crate::world::{World, TURN_MS};
 
 /// A link that never speaks is kept while the program's time is short of the bound the build
-/// states, and closed in the turn after the time passed it. Turned red by a bound of another
-/// length, such as zenoh's ten seconds, by one read off another clock, or by a listener that lets
-/// such a link stand.
+/// states, counted from the session's first turn on it, and closed in the turn after the time
+/// passed it, the program stepping the session again at once while its report says something is due.
+/// Turned red by a bound of another length, such as zenoh's ten seconds, by one read off another
+/// clock, by a listener that lets such a link stand, or by a step that leaves the link's first turn
+/// or its close behind and reports nothing due.
 #[test]
 fn a_silent_link_is_dropped_when_the_programs_time_passes_the_accept_timeout() {
     let _program = crate::programs::admit();
@@ -49,10 +51,10 @@ fn a_silent_link_is_dropped_when_the_programs_time_passes_the_accept_timeout() {
     let closed = || streams.handed().contains(&(link, Handed::Closed));
 
     let dialled = world.now_ms();
-    world.until("the listener to let the silent link go", closed);
+    world.until_settled("the listener to let the silent link go", closed);
     let kept = world.now_ms() - dialled;
     assert!(
-        (bound..=bound + 2 * TURN_MS).contains(&kept),
+        (bound..=bound + TURN_MS).contains(&kept),
         "the silent link was kept {kept} ms of the program's time, for the {bound} ms the build \
          states"
     );
