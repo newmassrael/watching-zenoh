@@ -822,10 +822,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.waits_for_no_room() {
             #[cfg(feature = "push")]
             if wait.drops_past_its_wait() {
-                if self.held_drop.tells() {
-                    return PassesEnded::ToReader(wz_capi_port::FanoutError::HeldConduit);
+                // One that comes back is dropped nowhere (`Self::count_unsent_drop`).
+                if self.comes_back() {
+                    if self.held_drop.tells() {
+                        return PassesEnded::ToReader(wz_capi_port::FanoutError::HeldConduit);
+                    }
+                    return PassesEnded::Done;
                 }
-                self.count_unsent_drop();
+                // Its drop is the pass of a spent wait, as a sender's that waited is: each link
+                // that has no room counts it lost.
+                let mut found = DroppedOn::none(mark);
+                pass.call(true, &Again::outside_the_lines(no_room, true), &mut found);
                 return PassesEnded::Done;
             }
             #[cfg(all(feature = "push", feature = "replay-cache"))]
