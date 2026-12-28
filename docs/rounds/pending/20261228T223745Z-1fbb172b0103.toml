@@ -1,0 +1,28 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A late advanced subscriber is handed the history its publisher's cache holds, where a setting sends declarations at a pace and an open answers before its link stands. A history get that found no node to ask is no history answered: it is asked once the session reaches a node, and what is live from then on is held for it. The first live sample of a numbered source asks that source's cache where word of the source's token may still be on its way.
+'''
+changes = '''
+- crates/wz-ext-pubsub/src/advanced_subscriber/host.rs, state.rs: a startup get with no node to ask is owed until one is reached, asked at the engine's word or at the first live sample, whichever is first; the wait of a get refused for want of a row does not end it (await_node, node_came, ask_awaited). A subscriber that gates its links, asks its own session alone or wants no history waits for none.
+- the same: a subscriber that detects late publishers stops at the first live sample of a numbered source nothing was asked of; where the engine says its node may still declare, the source's cache is asked as its token would have it asked, and the sample is held (admit_first).
+- crates/wz-capi-port/src/engine.rs: SessionApi::awaits_node, links_moved and may_declare, each with an answer for an engine that knows none of it.
+- crates/wz-capi-coop/src/engine.rs, engine/get_room.rs, engine/direct.rs: the columns that wait for a node are told as a link comes up or a group's first member is met; a peer may declare until its initial declarations end, and a client south of the session, which ends none, where a link moved since the subscriber was made.
+- scripts/lib/nondefault_test_legs.toml: a leg for the group's test.
+'''
+verification = '''
+- wz-ext-pubsub, advanced_subscriber: 215 passed; wz-capi-pico, the integration tests named advanced_: 10 passed; wz-capi-coop, advanced, get_room and two of the group's: 8 passed; all on the tip merged with main, before the leg's row was added
+- advanced_history_paced, two and three sessions of a simulated world, at five paces, with 0 and 40 other declarations a node: a subscriber that dials, declared 0, 5 and 1,000 ms after its open; one that is dialled, declared before the publisher's node came or at each of twelve turns after its open; a second publisher, a peer and a client. Each value is handed from the first, once and in order
+- faults put in, each read red: no node read as one to ask; a link's coming up told to nobody; a member's coming told to nobody; a history with no node noted by nothing; a client's first sample asking nothing; a peer's asking nothing; a publisher of the session itself asked; a first sample's stop that starts no job
+- a first form of the paced tests bounded the history and took a run of live values alone for a whole one; a fault that lived showed it, and the tests now ask for every value
+- clippy with warnings as errors, all targets: wz-ext-pubsub, wz-capi-coop, wz-capi-pico, wz-capi-port in the default form, and the first three in the form their tests ran in
+- the static gates and wz-verify facade_forward_gate, prose_feature_gate, deterministic_test_layer_gate, fact_owner_gate exit 0; land_preflight --tip rc 0
+- not shown: that the tests turn red where a lone session's own samples are held, or where a subscriber that gates its links waits for a node; the size of the images; clippy with every feature
+'''
+carry = '''
+- a subscriber that detects no late publisher asks a node that links after its first history nothing, as upstream
+- a source whose first sample asked its cache is asked once more by its token, as every token asks
+- a publisher with no token, on a client that linked after the subscriber was made or beside a peer that never ends its initial declarations, costs one get at its first sample, which waits for the answer
+- a member of a group that comes after the first is asked by its token alone, so a paced one's values may still come before its history
+- an answer past the room of its link loses its last values where the program steps the session itself; a value after them or the publisher's beacon has them asked for, and with neither nothing tells of them
+- a build that passes over peers known to answer nothing (get-asks-answerers) reads a client as having told all it declares, so a history asked while a paced client still declares may leave it out; the C library has no such build
+'''
