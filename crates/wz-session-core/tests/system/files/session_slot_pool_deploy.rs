@@ -273,10 +273,7 @@ fn a_changed_number_is_named_by_the_comparison() {
 #[test]
 fn the_peer_table_limits_are_the_deploy_files_numbers() {
     use wz_session_core::caps;
-    let Some(report) = report() else { return };
-    let limits = &report["limits"];
-    let mut drift = Vec::new();
-    for (key, constant) in [
+    const HELD: &[(&str, usize)] = &[
         #[cfg(feature = "bounded-heapless")]
         ("peer_keyexpr_aliases", caps::MAX_PEER_KEYEXPR_ALIASES),
         #[cfg(feature = "bounded-heapless")]
@@ -286,7 +283,11 @@ fn the_peer_table_limits_are_the_deploy_files_numbers() {
         #[cfg(feature = "bounded-heapless")]
         ("pending_finals", caps::MAX_PENDING_FINALS),
         ("reply_payload_bytes", caps::MAX_REPLY_PAYLOAD_BYTES),
-    ] {
+    ];
+    let Some(report) = report() else { return };
+    let limits = &report["limits"];
+    let mut drift = Vec::new();
+    for &(key, constant) in HELD {
         if limits[key].as_u64() != Some(constant as u64) {
             drift.push(format!(
                 "limits.{key}: the deploy file states {}, the code is compiled with {constant}",

@@ -14632,6 +14632,23 @@
         "A reply that waits for room in the read is covered as long as that wait holds neither the session's lock nor the link's send place; no test of it is here.",
         "No real peer over a link was run by this lane; the simulated peers and the C ABI sessions of one process are what was tested."
       ]
+    },
+    "Round 8469": {
+      "decision_summary": "The test that holds a machine's peer table limits to its deploy file lists them in a constant and walks that, so a default build, where one of the five rows is held, is no loop over one element. Nothing it asks changed.",
+      "changes_bullets": [
+        "crates/wz-session-core/tests/system/files/session_slot_pool_deploy.rs: the limits held are a constant the loop walks"
+      ],
+      "verification_bullets": [
+        "clippy of wz-session-core, all targets: by default, with bounded-heapless, and with session-multicast,reassembly,codec-push,codec-join: no finding",
+        "the test by name with the report required: 1 of 1 by default and 1 of 1 with bounded-heapless",
+        "Not run: the crate's whole suite, and clippy with every feature"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
