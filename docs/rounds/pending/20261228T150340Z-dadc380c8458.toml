@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tests of a session in several groups were built only where the library has threads of its own, so in the one-thread library, which is shipped too, none of them ran. The program steps every session of these tests itself, so they need no thread, and that condition is gone from the file and from the helper it reads the members with. A leg runs them in a one-thread form.
+
+No line of the library changes.
+'''
+changes = '''
+- crates/wz-capi-pico/tests/it/files/session_groups.rs and tests/it/main.rs: the tests and their helper no longer ask for multi-thread
+- scripts/lib/nondefault_test_legs.toml: a leg of these tests in the one-thread form
+'''
+verification = '''
+- files::session_groups of wz-capi-pico: 6 passed in the new one-thread leg, 6 in the shipped one-thread features with session-step and config-drive added, 6 in the two-thread leg that was there
+- before, the shipped one-thread features ran 0 of them
+- the shipped one-thread features alone do not build these tests, which the program steps
+- clippy of wz-capi-pico in the default form and in the form of the new leg
+- the static gates of the lane and the landing preflight of the tip answered 0
+'''
+carry = '''
+- None.
+'''
