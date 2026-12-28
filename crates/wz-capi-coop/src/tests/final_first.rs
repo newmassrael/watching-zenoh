@@ -88,6 +88,8 @@ struct Late<L: CoopLinks + 'static> {
     sim: Sim,
     told: Option<Rc<StandIn>>,
     late: Rc<StandIn>,
+    /// The place of the late peer's face among the session's.
+    late_place: usize,
     engine: EngineHold<Session<L, SetClock>>,
     /// How many declarations the late peer is told before the end.
     declared: usize,
@@ -183,6 +185,7 @@ impl<L: CoopLinks + 'static> Late<L> {
             sim,
             told,
             late,
+            late_place: usize::from(!alone),
             engine,
             declared: subscribers + 1,
         }
@@ -219,8 +222,7 @@ impl<L: CoopLinks + 'static> Late<L> {
     /// How many messages the session counts lost on the late link.
     #[cfg(feature = "link-facts")]
     fn lost(&self) -> Option<u64> {
-        let at = usize::from(self.told.is_some());
-        let (_, _, facts) = self.engine.face_link_facts_at(at)?;
+        let (_, _, facts) = self.engine.face_link_facts_at(self.late_place)?;
         facts.messages_lost_this_life
     }
 
@@ -229,8 +231,9 @@ impl<L: CoopLinks + 'static> Late<L> {
         self.late.seen(|seen| seen.initial_finals.len()) == 1
     }
 
-    /// The scene once the late peer's link was lost and dialled again, `declared` declarations
-    /// told over the new link before its end, the first of them told.
+    /// The scene once the late peer was told whole and the link of the other, the one the session
+    /// dials again, was lost and came back: that peer is the late one now, `declared` declarations
+    /// told over its new link before the end, the first of them told.
     fn returned(self, seed: u64, declared: usize) -> Self {
         let Self {
             sim,
@@ -239,24 +242,25 @@ impl<L: CoopLinks + 'static> Late<L> {
             engine,
             ..
         } = self;
-        let faces = 1 + usize::from(told.is_some());
-        sim.end_stream_at(LATE_AT);
-        drop(late);
-        sim.steps_with_time(&engine, 1, "the late link to be lost", || {
-            engine.faces_up() < faces
+        sim.end_stream_at(STAND_IN_AT);
+        drop(told);
+        sim.steps_with_time(&engine, 1, "the dialled link to be lost", || {
+            engine.faces_up() == 1
         });
-        let late = sim.tcp_stand_in_announcing(LATE_AT, 0xc9, WhatAmI::Peer, CatchAll::Held);
+        let back =
+            sim.tcp_stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::Held);
         sim.steps_with_time(&engine, 1, "the first declaration again", || {
-            late.seen(|seen| seen.declares) == 1
+            back.seen(|seen| seen.declares) == 1
         });
         assert!(
-            late.seen(|seen| seen.initial_finals.is_empty()),
+            back.seen(|seen| seen.initial_finals.is_empty()),
             "CONTROL: seed {seed:#x}"
         );
         Self {
             sim,
-            told,
-            late: Rc::new(late),
+            told: Some(late),
+            late: Rc::new(back),
+            late_place: 0,
             engine,
             declared,
         }
