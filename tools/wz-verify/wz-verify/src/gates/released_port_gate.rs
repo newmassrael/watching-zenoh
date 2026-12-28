@@ -73,13 +73,6 @@ const CLASSIFIED: &[(&str, &str, &str)] = &[
          never dialled",
     ),
     (
-        "crates/wz-runtime-tokio/tests/datagram_rx_pool_allocations.rs::link::listener",
-        "held-elsewhere",
-        "the listener is moved into `Reader::Accept { _listener }`, and that \
-         reader leaves the arm inside the same `Link` as the number, so the \
-         demux socket stays bound for as long as datagrams are sent to it",
-    ),
-    (
         "crates/wz-runtime-tokio/src/link_pipeline.rs::tcp_pair::listener",
         "held-elsewhere",
         "the number is dialled once, while the listener holds it, and what leaves the \

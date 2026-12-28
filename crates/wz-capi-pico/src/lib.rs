@@ -1029,15 +1029,25 @@ mod sim_world;
     feature = "peer",
     feature = "session-step",
     feature = "config-drive",
-    feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base",
-    feature = "transfer-endpoint",
-    feature = "publication-fallback",
-    feature = "face-send-places",
-    feature = "link-peer",
     feature = "config-policy",
-    feature = "config-limits"
+    feature = "config-limits",
+    any(
+        all(
+            feature = "multi-thread",
+            feature = "transfer-endpoint",
+            feature = "publication-fallback",
+            feature = "face-send-places",
+            feature = "link-peer"
+        ),
+        all(
+            feature = "segment-sender",
+            feature = "transfer-sender",
+            feature = "replay-cache",
+            feature = "link-facts"
+        )
+    )
 ))]
 mod sim_world_surface;
 // A scouting group of a test's own, which a window and an open's lookup ask in place of the host's
@@ -1089,24 +1099,6 @@ mod link_lease_world;
     feature = "query"
 ))]
 mod send_failure_world;
-// A message put in pieces to two peers of the simulated world, one of which reads nothing.
-#[cfg(all(
-    test,
-    not(wz_additional_apart),
-    feature = "app-transport",
-    feature = "peer",
-    feature = "session-step",
-    feature = "config-drive",
-    feature = "connectivity",
-    feature = "time-base",
-    feature = "segment-sender",
-    feature = "transfer-sender",
-    feature = "replay-cache",
-    feature = "link-facts",
-    feature = "config-policy",
-    feature = "config-limits"
-))]
-mod piece_put_world;
 // The functions of a session a program of the simulated world calls from inside its own
 // transport's send: none waits there for the send to return.
 #[cfg(all(

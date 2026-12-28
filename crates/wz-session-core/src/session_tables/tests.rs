@@ -410,7 +410,7 @@ impl RowCallbacks for Calls {
     type Published<Row> = Unpublished;
 }
 
-type Tables = SessionTables<Calls, Built>;
+type Tables = std::boxed::Box<SessionTables<Calls, Built>>;
 
 /// What the tests read the tables by apart from what the session asks of them.
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
@@ -1825,7 +1825,7 @@ fn a_sample_reaches_the_subscribers_its_key_and_origin_admit() {
 fn delivered_planned(tables: &mut Tables, key: &str, plan: Option<&KeyPlan>) -> Vec<u32> {
     use crate::pubsub::{LocalSubscribers, PeerDelivery};
     let mut seen = Vec::new();
-    let read = plan.and_then(|plan| LocalSubscribers::read_plan(&*tables, key, plan));
+    let read = plan.and_then(|plan| LocalSubscribers::read_plan(&**tables, key, plan));
     let fired = match read {
         Some(read) => tables
             .deliver_from_peer_planned(key, None, PEER_LINK, read, |_, row| seen.push(*row.row())),
@@ -2339,7 +2339,7 @@ fn a_build_without_key_plans_reads_none_and_walks_the_rows() {
     subscribe(&mut tables, "c", Locality::Any, 3);
     let plan = KeyPlan::default();
     assert!(
-        LocalSubscribers::read_plan(&tables, "a/b", &plan).is_none(),
+        LocalSubscribers::read_plan(&*tables, "a/b", &plan).is_none(),
         "no plan is read"
     );
     tables.plan_moves_at(u32::MAX);
@@ -2692,10 +2692,10 @@ fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
 #[test]
 fn replacing_the_key_gate_moves_the_subscriber_epoch() {
     let mut tables = of_build::<Calls>();
-    let epoch = crate::pubsub::LocalSubscribers::epoch(&tables);
+    let epoch = crate::pubsub::LocalSubscribers::epoch(&*tables);
     let declared = tables.declared_epoch();
     tables.set_key_gate(KeyGate::of_build());
-    assert_ne!(crate::pubsub::LocalSubscribers::epoch(&tables), epoch);
+    assert_ne!(crate::pubsub::LocalSubscribers::epoch(&*tables), epoch);
     assert_ne!(tables.declared_epoch(), declared);
 }
 
@@ -2710,7 +2710,7 @@ fn only_a_change_of_the_subscribers_moves_their_epoch() {
         subscribers: 1,
         ..rows()
     });
-    let epoch = |tables: &Tables| crate::pubsub::LocalSubscribers::epoch(tables);
+    let epoch = |tables: &Tables| crate::pubsub::LocalSubscribers::epoch(&**tables);
     let start = epoch(&tables);
     let first = subscribe(&mut tables, "a", Locality::Any, 1);
     assert_eq!(epoch(&tables), start.wrapping_add(1), "declared");
@@ -3512,7 +3512,7 @@ fn every_row_a_verdict_reads_moves_the_declared_epoch_once() {
     assert!(tables.undeclare_filter_alone(filter).is_some());
     moved(&tables, "a write filter undeclared", 1);
     filters.moved();
-    let samples = crate::pubsub::LocalSubscribers::epoch(&tables);
+    let samples = crate::pubsub::LocalSubscribers::epoch(&*tables);
     let token = tables.declare_token("m", KeyForm::default()).unwrap();
     let live = tables
         .declare_liveliness_subscriber("m", false, KeyForm::default(), 4)
@@ -3531,7 +3531,7 @@ fn every_row_a_verdict_reads_moves_the_declared_epoch_once() {
     }
     moved(&tables, "both undeclared", 0);
     assert_eq!(
-        crate::pubsub::LocalSubscribers::epoch(&tables),
+        crate::pubsub::LocalSubscribers::epoch(&*tables),
         samples,
         "no row a sample reaches came or went"
     );
@@ -6168,8 +6168,10 @@ const ASKED_AT: usize = 0;
 /// `tables` under a gate that takes every key: what the admission tests read a Response through, so
 /// a build whose key set is closed admits their keys all the same.
 #[cfg(feature = "storage-profile")]
-fn keys_open<F: RowCallbacks, P: Storage>(mut tables: SessionTables<F, P>) -> SessionTables<F, P> {
-    tables.set_key_gate(KeyGate::open());
+fn keys_open<F: RowCallbacks, P: Storage, T: core::borrow::BorrowMut<SessionTables<F, P>>>(
+    mut tables: T,
+) -> T {
+    tables.borrow_mut().set_key_gate(KeyGate::open());
     tables
 }
 
@@ -9010,7 +9012,7 @@ fn the_tables_are_the_own_space_a_peers_alias_is_read_from() {
     );
     peer.dispatch(
         &keys,
-        &mut tables,
+        &mut *tables,
         &mut Handed::default(),
         &NetworkMessage::Push(alloc::boxed::Box::new(push_naming_ours(declared.id))),
         Reliability::Reliable,
@@ -9024,7 +9026,7 @@ fn the_tables_are_the_own_space_a_peers_alias_is_read_from() {
     );
     peer.dispatch(
         &keys,
-        &mut tables,
+        &mut *tables,
         &mut Handed::default(),
         &NetworkMessage::Push(alloc::boxed::Box::new(push_naming_ours(declared.id + 1))),
         Reliability::Reliable,
@@ -9053,7 +9055,7 @@ fn the_tables_are_the_own_space_a_peers_alias_is_read_from() {
     peer.set_own_mapping_space(installed);
     peer.dispatch(
         &keys,
-        &mut tables,
+        &mut *tables,
         &mut Handed::default(),
         &NetworkMessage::Push(alloc::boxed::Box::new(push_naming_ours(declared.id))),
         Reliability::Reliable,
@@ -9173,7 +9175,7 @@ fn a_declare_is_lent_our_rows_for_an_id_of_ours_and_the_dictionary_for_any() {
                 crate::qos::Priority::DEFAULT,
             );
             let lent = record.lent_declare().expect("a Declare");
-            let spaces = peer.mapping_spaces_of(&keys, lent, &tables);
+            let spaces = peer.mapping_spaces_of(&keys, lent, &*tables);
             assert_eq!(spaces.has_own(), !theirs, "our rows");
             let mut out = KeyexprBuf::new();
             let none = None::<&OwnSpace<'_, crate::bounded::Heap>>;
@@ -9276,7 +9278,7 @@ fn an_own_space_resolves_a_peers_alias_to_our_literal_on_a_colliding_id() {
     let mut cx = Handed::default();
     peer.dispatch(
         &keys,
-        &mut tables,
+        &mut *tables,
         &mut cx,
         &peer_declares(ours.id, "theirs/x"),
         Reliability::Reliable,
@@ -9285,7 +9287,7 @@ fn an_own_space_resolves_a_peers_alias_to_our_literal_on_a_colliding_id() {
     );
     peer.dispatch(
         &keys,
-        &mut tables,
+        &mut *tables,
         &mut cx,
         &crate::network_message::NetworkMessage::Push(alloc::boxed::Box::new(push_naming(
             ours.id, true,
@@ -9304,7 +9306,7 @@ fn an_own_space_resolves_a_peers_alias_to_our_literal_on_a_colliding_id() {
     );
     peer.dispatch(
         &keys,
-        &mut tables,
+        &mut *tables,
         &mut cx,
         &crate::network_message::NetworkMessage::Push(alloc::boxed::Box::new(push_naming(
             ours.id, false,
@@ -9814,7 +9816,7 @@ fn a_peers_subscriber_interest_is_answered_out_of_the_tables() {
     let mut peer: SubscriberPeer = SubscriberPeer::default();
     // A CURRENT interest on a/b: one subscription answers it, then the Final.
     assert_eq!(
-        peer.answer_subscriber_interest(&keys, &mut tables, ask(7, "a/b", true, false), &written),
+        peer.answer_subscriber_interest(&keys, &mut *tables, ask(7, "a/b", true, false), &written),
         1
     );
     assert_eq!(
@@ -9829,14 +9831,14 @@ fn a_peers_subscriber_interest_is_answered_out_of_the_tables() {
     assert_eq!(after, Some(sub.id + 3));
     // A FUTURE interest is told of a subscription registered after it, and asks no dump.
     assert_eq!(
-        peer.answer_subscriber_interest(&keys, &mut tables, ask(8, "d/e", false, true), &written),
+        peer.answer_subscriber_interest(&keys, &mut *tables, ask(8, "d/e", false, true), &written),
         0
     );
     assert!(written.take().is_empty());
     let later = tables
         .declare_subscriber("d/e", Locality::Any, KeyForm::default(), Counted::default())
         .unwrap();
-    peer.reconcile(&keys, &tables, &written);
+    peer.reconcile(&keys, &*tables, &written);
     assert_eq!(
         written.take(),
         [std::format!("decl {} d/e 8", u64::from(later.id))]
@@ -10017,7 +10019,7 @@ fn a_links_current_only_interest_is_answered_and_listed_by_no_key() {
         let mut answered = 0usize;
         peer.take_link_interest(
             &keys,
-            &mut tables,
+            &mut *tables,
             &view,
             0,
             true,
@@ -10098,7 +10100,7 @@ fn a_links_keyless_interest_is_listed_by_no_key_and_handed_over_with_none() {
         } = &mut peer;
         subscribers.take_link_interest(
             keys,
-            &mut tables,
+            &mut *tables,
             &view,
             0,
             true,
@@ -10207,7 +10209,7 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
             .expect("it decodes");
         peer.take_link_interest(
             &keys,
-            &mut tables,
+            &mut *tables,
             &view,
             0,
             true,
@@ -10403,7 +10405,7 @@ fn a_peer_with_an_interest_no_row_holds_is_told_every_subscriber() {
         let mut answered = None;
         peer.take_link_interest(
             &keys,
-            &mut tables,
+            &mut *tables,
             &view,
             0,
             true,
@@ -10559,7 +10561,7 @@ fn tables_told_to_keep_no_interest_answer_one_by_subscription() {
         let before = tables.next_entity_id();
         let told = peer.answer_subscriber_interest(
             &keys,
-            &mut tables,
+            &mut *tables,
             SubInterestAsk {
                 interest_id: 7,
                 pattern: Some("a/*"),
@@ -10585,7 +10587,7 @@ fn tables_told_to_keep_no_interest_answer_one_by_subscription() {
         let later = tables
             .declare_subscriber("a/d", Locality::Any, KeyForm::default(), Counted::default())
             .unwrap();
-        peer.reconcile(&keys, &tables, &written);
+        peer.reconcile(&keys, &*tables, &written);
         let pushed = written.take();
         if keeps {
             assert_eq!(
@@ -17347,7 +17349,7 @@ fn upstream_policy() -> crate::policy::SessionPolicy {
 fn ruled(
     announce: crate::policy::DeclaredKeyAnnounce,
     retire: crate::policy::DeclaredKeyRetire,
-) -> SessionTables<Calls, Built> {
+) -> Tables {
     let mut tables = of_build::<Calls>();
     tables.rule(&keys_policy(
         announce,
