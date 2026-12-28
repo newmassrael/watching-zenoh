@@ -18267,7 +18267,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).longest_key).write(longest_key);
             addr_of_mut!((*at).standing).write(Standing::new());
             #[cfg(feature = "app-transport")]
-            addr_of_mut!((*at).let_go_later).write(Mutex::new(LeftInCall::new()));
+            os::mutex_in(
+                NonNull::new_unchecked(addr_of_mut!((*at).let_go_later)),
+                |left| left.write(LeftInCall::new()),
+            );
             addr_of_mut!((*at).closing).write(AtomicBool::new(false));
             #[cfg(wz_reads_out_beside)]
             wz_runtime_coop::reading_out::ReadingOut::init_at(

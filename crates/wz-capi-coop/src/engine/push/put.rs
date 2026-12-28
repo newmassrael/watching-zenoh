@@ -2509,7 +2509,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_dial_alone)]
         {
             let wait = SendWait::of(droppable);
-            #[cfg(wz_link_pipeline)]
+            #[cfg(all(wz_link_pipeline, wz_send_waits))]
             wait.goes_first(put.by.block_first());
             self.on_dial_unheld(
                 &wait,
@@ -3875,7 +3875,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(passed) = self.passed_by(reached) {
             return self.legs_handing_over(leg, (reached, passed), wait);
         }
-        #[cfg(wz_link_pipeline)]
+        #[cfg(all(wz_link_pipeline, wz_send_waits))]
         wait.goes_first(leg.block_first());
         let legs = UnheldLegs {
             leg,
@@ -5514,7 +5514,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait: &SendWait,
     ) -> Result<usize, FanoutError> {
         let droppable = wait.droppable();
-        #[cfg(wz_link_pipeline)]
+        #[cfg(all(wz_link_pipeline, wz_send_waits))]
         wait.goes_first(put.body.block_first());
         let mut held = Some(core);
         let mut first = first;
@@ -5758,7 +5758,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(passed) = self.passed_by(reached) {
             return self.passes_handing_over(leg, (reached, passed), wait, send);
         }
-        #[cfg(wz_link_pipeline)]
+        #[cfg(all(wz_link_pipeline, wz_send_waits))]
         wait.goes_first(leg.block_first());
         #[cfg(wz_in_place)]
         let sent = self.write_lane(&leg, reached, wait, send);

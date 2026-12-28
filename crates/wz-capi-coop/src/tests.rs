@@ -709,10 +709,13 @@ enum Command {
     EndReplies(wz_session_core::wire_id::RequestId),
     /// Answer no Interest from now on, as a peer gone quiet: a frame that carries one is dropped
     /// (after it is counted).
-    #[cfg(any(feature = "liveliness-get", all(feature = "std", feature = "push")))]
+    #[cfg(any(
+        feature = "liveliness-get",
+        all(feature = "std", feature = "push", feature = "declare")
+    ))]
     MuteInterests,
     /// End the answer to Interest `.0`, as a router does once it told what it holds of it.
-    #[cfg(all(feature = "std", feature = "push"))]
+    #[cfg(all(feature = "std", feature = "push", feature = "declare"))]
     EndAnswer(u64),
     /// Hold token `.0` on the key and announce it.
     #[cfg(feature = "liveliness")]
@@ -1434,7 +1437,7 @@ fn answer_token_interests(
 /// End the answer to each CURRENT Interest `event` carries in anything but tokens, which
 /// `answer_token_interests` answers whole: a router ends every one with its `DeclareFinal`, whether
 /// or not it held a match, and a stand-in whose session core answers no Interest holds none.
-#[cfg(not(wz_interest_answer))]
+#[cfg(all(feature = "declare", not(wz_interest_answer)))]
 fn end_interest_answer(
     event: IterationEvent<'_, '_>,
     sink: &dyn wz_session_core::response_sink::DeclareReplySink,
@@ -1560,7 +1563,10 @@ struct StandInSession<C: ClockSource + 'static> {
     #[cfg(feature = "query")]
     silent: std::rc::Rc<std::cell::Cell<bool>>,
     /// Whether a frame that carries an Interest is dropped.
-    #[cfg(any(feature = "liveliness-get", all(feature = "std", feature = "push")))]
+    #[cfg(any(
+        feature = "liveliness-get",
+        all(feature = "std", feature = "push", feature = "declare")
+    ))]
     muted: std::rc::Rc<std::cell::Cell<bool>>,
     /// The token each Interest is answered with besides those it asks for
     /// ([`Command::StrayToken`]).
@@ -1697,9 +1703,15 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         }
         #[cfg(any(feature = "liveliness", feature = "query"))]
         let commanded = observer.clone();
-        #[cfg(any(feature = "liveliness-get", all(feature = "std", feature = "push")))]
+        #[cfg(any(
+            feature = "liveliness-get",
+            all(feature = "std", feature = "push", feature = "declare")
+        ))]
         let muted = std::rc::Rc::new(std::cell::Cell::new(false));
-        #[cfg(any(feature = "liveliness-get", all(feature = "std", feature = "push")))]
+        #[cfg(any(
+            feature = "liveliness-get",
+            all(feature = "std", feature = "push", feature = "declare")
+        ))]
         let muting = muted.clone();
         #[cfg(feature = "liveliness-get")]
         let stray: StrayCell = std::rc::Rc::new(std::cell::Cell::new(None));
@@ -1737,7 +1749,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
         // (`answer_token_interests`, `end_interest_answer`).
         #[cfg(all(feature = "liveliness", not(wz_interest_answer)))]
         let (token_answers, token_answer_sink) = (observer.clone(), actions.clone());
-        #[cfg(not(wz_interest_answer))]
+        #[cfg(all(feature = "declare", not(wz_interest_answer)))]
         let answer_end_sink = actions.clone();
         #[cfg(all(feature = "threads", feature = "push"))]
         let echo: EchoCell = std::rc::Rc::new(std::cell::Cell::new(None));
@@ -2149,7 +2161,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     if silenced.get() && record.request().is_some() {
                         return;
                     }
-                    #[cfg(any(feature = "liveliness-get", all(feature = "std", feature = "push")))]
+                    #[cfg(any(
+                        feature = "liveliness-get",
+                        all(feature = "std", feature = "push", feature = "declare")
+                    ))]
                     if muted.get() && record.interest().is_some() {
                         return;
                     }
@@ -2163,7 +2178,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 }
                 #[cfg(all(feature = "liveliness", not(wz_interest_answer)))]
                 answer_token_interests(&token_answers.borrow(), event, &*token_answer_sink);
-                #[cfg(not(wz_interest_answer))]
+                #[cfg(all(feature = "declare", not(wz_interest_answer)))]
                 end_interest_answer(event, &*answer_end_sink);
                 dispatch(event);
             },
@@ -2180,7 +2195,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             observer: commanded,
             #[cfg(feature = "query")]
             silent,
-            #[cfg(any(feature = "liveliness-get", all(feature = "std", feature = "push")))]
+            #[cfg(any(
+                feature = "liveliness-get",
+                all(feature = "std", feature = "push", feature = "declare")
+            ))]
             muted: muting,
             #[cfg(feature = "liveliness-get")]
             stray,
@@ -2365,7 +2383,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             Command::EndInterest(id) => {
                 let _ = self.actions.send_interest_final(id);
             }
-            #[cfg(any(feature = "liveliness-get", all(feature = "std", feature = "push")))]
+            #[cfg(any(
+                feature = "liveliness-get",
+                all(feature = "std", feature = "push", feature = "declare")
+            ))]
             Command::MuteInterests => {
                 self.muted.set(true);
                 #[cfg(feature = "query")]
@@ -2373,7 +2394,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     self.seen.lock().unwrap().settled = true;
                 }
             }
-            #[cfg(all(feature = "std", feature = "push"))]
+            #[cfg(all(feature = "std", feature = "push", feature = "declare"))]
             Command::EndAnswer(id) => {
                 use wz_session_core::response_sink::DeclareReplySink;
                 let _ = self.actions.send_declare_final_reply(id);
@@ -8803,7 +8824,7 @@ mod placing_left;
 #[cfg(feature = "std")]
 mod let_go;
 // What a write filter lets through before its peers have told all they hold.
-#[cfg(all(feature = "std", feature = "push"))]
+#[cfg(all(feature = "std", feature = "push", feature = "declare"))]
 mod untold;
 // A put's key named by the id of the build's key table, where the link agreed the table.
 #[cfg(all(feature = "push", feature = "static-key-ids"))]

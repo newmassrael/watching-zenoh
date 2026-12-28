@@ -1718,7 +1718,7 @@ fn admit_stated_tables(
     limits: &SessionLimits,
 ) -> Result<(), OpenRefused> {
     // Read by the tables, which a build may not have.
-    let _ = limits;
+    let _ = (cfg, limits);
     #[cfg(any(feature = "key-wire-forms", feature = "session-groups"))]
     {
         reading.tables = Some(TablesAtOpen {
