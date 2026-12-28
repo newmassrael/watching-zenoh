@@ -1,0 +1,7 @@
+[[unasked]]
+text = "shared memory id 0x2 unit with M = 1)"
+because = "waits"
+why = '''
+It waits for a configuration whose libraries are built with shared memory and whose session agrees
+on it.
+'''

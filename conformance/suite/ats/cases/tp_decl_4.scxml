@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-DECL-4 (purposes/network.toml): a subscriber its user undeclared gives no sample.
+  TP-DECL-4 (purposes/network): a subscriber its user undeclared gives no sample.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

@@ -664,11 +664,13 @@ ZEXT_API bool ZEXT_CALL zext_internal_transfer_endpoint_check(
 
 /* An endpoint bound to a session, which carries its samples and keeps its
  * time: since revision @abi-revision(transfer-endpoint-binding).
- * Requires: transfer-endpoint, publication-options, link-peer,
- * Z_FEATURE_CONNECTIVITY. */
+ * Requires: transfer-endpoint, publication-fallback, face-send-places,
+ * link-peer, Z_FEATURE_CONNECTIVITY. */
 #if defined(ZEXT_FEATURE_TRANSFER_ENDPOINT) && ZEXT_FEATURE_TRANSFER_ENDPOINT == 1 && \
-    defined(ZEXT_FEATURE_PUBLICATION_OPTIONS) && \
-    ZEXT_FEATURE_PUBLICATION_OPTIONS == 1 && \
+    defined(ZEXT_FEATURE_PUBLICATION_FALLBACK) && \
+    ZEXT_FEATURE_PUBLICATION_FALLBACK == 1 && \
+    defined(ZEXT_FEATURE_FACE_SEND_PLACES) && \
+    ZEXT_FEATURE_FACE_SEND_PLACES == 1 && \
     defined(ZEXT_FEATURE_LINK_PEER) && ZEXT_FEATURE_LINK_PEER == 1 && \
     defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1
 /* The host's monotonic clock. */
@@ -703,8 +705,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_bind(
     const zext_transfer_binding_options_t *options, z_owned_string_t *refusal);
 
 /* Drive a bound endpoint at its clock's now: what waited for it happens, and
- * every sample it owes is put; one the session drops for congestion is put
- * again at the next drive. next_ms (may be NULL) receives how many
+ * every sample it owes is put; one that finds no room on a link that is up is
+ * put again at the next drive, until the receiver has taken none for stall_ms
+ * (ZEXT_TRANSFER_END_STALLED), and a receiver no link reaches ends at once
+ * (ZEXT_TRANSFER_END_GONE). next_ms (may be NULL) receives how many
  * milliseconds may pass before it is driven again, UINT64_MAX while nothing
  * waits. Drive it after the session's step, after a send or a cancel, and
  * when next_ms has passed. Z_OK; ZEXT_ERR_NULL for a NULL or dropped

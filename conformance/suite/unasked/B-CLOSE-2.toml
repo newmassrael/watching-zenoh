@@ -1,0 +1,9 @@
+[[unasked]]
+text = "unsupported 0x01"
+because = "unwritten"
+why = "No case brings the implementation to send it."
+
+[[unasked]]
+text = "maximum sessions 0x03 ... unresponsive 0x06"
+because = "unwritten"
+why = "No case brings the implementation to send one of them."

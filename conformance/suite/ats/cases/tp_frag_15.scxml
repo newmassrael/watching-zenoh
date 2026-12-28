@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-FRAG-15 (purposes/transport.toml): the Fragments a session leaves begin no message of the
+  TP-FRAG-15 (purposes/transport): the Fragments a session leaves begin no message of the
   one after it.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

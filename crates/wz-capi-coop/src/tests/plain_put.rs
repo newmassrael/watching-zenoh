@@ -91,6 +91,8 @@ fn a_plain_put_through_a_write_filter_takes_the_session_once() {
         sim.reads_until(&engine, "the router to see the Interest", || {
             router.seen(|s| s.interests) > 0
         });
+        // The router ended its answer: it holds no subscriber.
+        sim.rest(&engine);
         let params = PublishOptions::put()
             .plain_put_params()
             .expect("a plain put");
@@ -171,6 +173,8 @@ pub(super) fn counts_none_of_the_sessions_own(seed: u64) {
     sim.reads_until(&engine, "the router to see the Interest", || {
         router.seen(|s| s.interests) >= 1
     });
+    // The router ended its answer: it holds no subscriber.
+    sim.rest(&engine);
 
     engine
         .declare_entity_on_wire(
@@ -228,6 +232,8 @@ fn a_put_with_options_asks_its_filter_under_its_own_take() {
         sim.reads_until(&engine, "the router to see the Interest", || {
             router.seen(|s| s.interests) > 0
         });
+        // The router ended its answer: it holds no subscriber.
+        sim.rest(&engine);
         let options = PublishOptions::put().with_attachment(b"a");
 
         let before = takes(&engine);
@@ -273,14 +279,14 @@ fn a_put_with_options_asks_its_filter_under_its_own_take() {
     });
 }
 
-/// A put none of whose legs reaches the session, its one link lost, is answered by its filter's
-/// word with nothing taken and sends nothing: a bare put of its publisher's way and one with
-/// options alike are held back by a filter nothing opened. The session dials its router again, so
-/// it outlives the link: one that dials none ends with its one link, and a closed session holds
-/// nothing back. Turned red by a put that asks its filter under a take once no leg holds the
-/// session, or by one answered as sent by a filter that holds it back.
+/// A put of a session whose one link is lost is refused by the take that finds no link, whatever its
+/// filter's peer had told: a bare put of its publisher's way and one with options alike, of a
+/// filter that held them back while the link was up, the CONTROL. The session dials its router
+/// again, so it outlives the link: one that dials none ends with its one link, and a closed session
+/// holds nothing back. Turned red by a put answered as held back by what a peer that is gone had
+/// told (`Declarations::write_verdicts_at`), or by one that takes the session more than once.
 #[test]
-fn a_put_with_no_link_up_is_answered_with_nothing_taken() {
+fn a_put_with_no_link_up_is_refused_whatever_its_filter_held_back() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
@@ -307,6 +313,13 @@ fn a_put_with_no_link_up_is_answered_with_nothing_taken() {
         sim.reads_until(&engine, "the router to see the Interest", || {
             router.seen(|s| s.interests) > 0
         });
+        // The router ended its answer: it holds no subscriber.
+        sim.rest(&engine);
+        assert_eq!(
+            engine.put_as_door(filter, b"v", super::bare()),
+            FilteredPut::Suppressed,
+            "CONTROL: held back while the link is up"
+        );
         router.send(Command::Close);
         drop(router);
         sim.reads_until(&engine, "the link to be lost", || {
@@ -329,10 +342,10 @@ fn a_put_with_no_link_up_is_answered_with_nothing_taken() {
             let before = takes(&engine);
             assert_eq!(
                 engine.put_as_door(filter, b"v", write),
-                FilteredPut::Suppressed,
-                "a filter nothing opened holds the put back"
+                FilteredPut::Sent(Err(wz_capi_port::FanoutError::LinkLost)),
+                "no link takes the put"
             );
-            assert_eq!(takes(&engine) - before, 0, "its filter's word answers it");
+            assert_eq!(takes(&engine) - before, 1, "refused by its one take");
         }
     });
 }
@@ -2263,7 +2276,7 @@ fn a_puts_send_its_links_end_cut_off_is_reported_aborted() {
         let within = Told::default();
         let fails = crate::engine::resolve_policy(&sim.config())
             .send_without_link()
-            .fails_unsent(wz_session_core::WhatAmI::Client);
+            .refuses_unlinked();
         assert_eq!(
             put(&within),
             if fails {
@@ -2271,7 +2284,7 @@ fn a_puts_send_its_links_end_cut_off_is_reported_aborted() {
             } else {
                 answered
             },
-            "seed {seed:#x}: the put its link ended within, a client failing unsent {fails}"
+            "seed {seed:#x}: the put its link ended within, the policy failing it {fails}"
         );
         assert_eq!(
             within.0.lock().unwrap().as_slice(),
@@ -2401,6 +2414,8 @@ fn a_bare_put_of_a_row_with_no_way_is_answered_with_nothing_taken() {
         sim.reads_until(&engine, "the router to see the Interest", || {
             router.seen(|s| s.interests) > 0
         });
+        // The router ended its answer: it holds no subscriber.
+        sim.rest(&engine);
         assert_eq!(
             engine.put_bare(filter, b"v"),
             FilteredPut::Suppressed,
@@ -2644,6 +2659,8 @@ fn a_put_no_face_decides_is_answered_by_its_filters_word() {
         sim.reads_until(&engine, "the router to see the Interest", || {
             router.seen(|s| s.interests) > 0
         });
+        // The router ended its answer: it holds no subscriber.
+        sim.rest(&engine);
         let local =
             PublishOptions::put().with_locality(wz_session_core::locality::Locality::SessionLocal);
         let before = takes(&engine);
@@ -2770,10 +2787,10 @@ fn an_aggregated_filter_is_opened_by_a_declaration_on_its_own_key_alone_under_eq
 /// a wider key that a peer answering no Interest pushed, as a zenoh-pico peer a client dials pushes
 /// what it holds: nobody aggregated it, so it is a subscriber of the filter's key, and a put is
 /// sent to it, where zenoh-pico's client keeps the filter shut and answers each put `Z_OK` and
-/// sends it nowhere. The CONTROL is the filter before the declaration, which holds the put back.
-/// Compiled where the stand-in's session core answers no Interest itself, so the stand-in is such a
-/// peer. Turned red by a filter that reads every peer's rows by equality under `equals`
-/// (`KeyRule::for_peer`).
+/// sends it nowhere. The CONTROL is the filter before the declaration, which matches nobody.
+/// Compiled where the stand-in's session core answers no Interest itself, and the stand-in ends none
+/// (`Command::MuteInterests`), so it is such a peer. Turned red by a filter that reads every peer's
+/// rows by equality under `equals` (`KeyRule::for_peer`).
 #[cfg(not(wz_interest_answer))]
 #[test]
 fn a_peer_that_answers_no_interest_opens_an_aggregated_filter_by_a_wider_key_under_equals() {
@@ -2782,6 +2799,8 @@ fn a_peer_that_answers_no_interest_opens_an_aggregated_filter_by_a_wider_key_und
         use wz_session_core::policy::AggregateFilterMatch;
 
         let (router, engine) = open_matching_aggregates_by(&sim, AggregateFilterMatch::Equals);
+        router.send(Command::MuteInterests);
+        sim.rest(&engine);
         let aggregated = filter_asking(&engine, "demo/agg/a", Some(true));
         sim.reads_until(&engine, "the router to see the Interest", || {
             router.seen(|s| s.interests) > 0
@@ -2789,10 +2808,9 @@ fn a_peer_that_answers_no_interest_opens_an_aggregated_filter_by_a_wider_key_und
         let params = PublishOptions::put()
             .plain_put_params()
             .expect("a plain put");
-        assert_eq!(
-            engine.put_plain_filtered(aggregated, b"v", &params),
-            FilteredPut::Suppressed,
-            "CONTROL: no subscriber yet, the put is held back"
+        assert!(
+            engine.write_filter_active(aggregated),
+            "CONTROL: no subscriber yet"
         );
         router.send(Command::DeclareSubscriber(7, "demo/agg/**"));
         sim.reads_until(
@@ -2814,7 +2832,8 @@ fn a_peer_that_answers_no_interest_opens_an_aggregated_filter_by_a_wider_key_und
 /// it names: one that asked for an aggregated answer, which the peer's wider key opened as a pushed
 /// one, is shut under `equals`. The CONTROL is that filter open before it, and the filter beside it
 /// on the wider key, which stays open. Compiled as the test above is, so the stand-in answered none
-/// before. Turned red by a peer learnt to answer Interests that leaves the filters the key does not
+/// before, and ends no answer (`Command::MuteInterests`), which would say it answers them. Turned red
+/// by a peer learnt to answer Interests that leaves the filters the key does not
 /// meet their answers (`Watches::unread` where `RemoteDeclPeer::interest_named`).
 #[cfg(all(feature = "declare", not(wz_interest_answer)))]
 #[test]
@@ -2824,6 +2843,8 @@ fn a_peers_first_answer_has_an_aggregated_filter_read_again() {
 
         let sim = Sim::new(seed);
         let (router, engine) = open_matching_aggregates_by(&sim, AggregateFilterMatch::Equals);
+        router.send(Command::MuteInterests);
+        sim.rest(&engine);
         let aggregated = filter_asking(&engine, "demo/agg/a", Some(true));
         let beside = filter_asking(&engine, "demo/agg/b", None);
         let answered = filter_asking(&engine, "demo/answered", None);
@@ -2866,6 +2887,8 @@ fn a_put_its_write_filter_holds_back_is_counted() {
         sim.reads_until(&engine, "the router to see the Interest", || {
             router.seen(|s| s.interests) > 0
         });
+        // The router ended its answer: it holds no subscriber.
+        sim.rest(&engine);
         let params = PublishOptions::put()
             .plain_put_params()
             .expect("a plain put");
@@ -3002,6 +3025,8 @@ fn a_subscriber_past_the_peers_quota_opens_the_filter_rather_than_lose_the_put()
         sim.reads_until(&engine, "the router to see both Interests", || {
             router.seen(|s| s.interests) >= 2
         });
+        // The router ended its answer: it holds no subscriber.
+        sim.rest(&engine);
         let params = PublishOptions::put()
             .plain_put_params()
             .expect("a plain put");

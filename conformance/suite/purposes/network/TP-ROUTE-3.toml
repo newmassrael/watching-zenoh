@@ -1,0 +1,11 @@
+asks = [
+    { of = "B-DECL-7", words = ["An undeclaration ends ... the wire expression.", "and a router ... matched."] },
+    { of = "B-DECL-5", words = ["A subscriber", "undeclaration carries ... a key suffix."] },
+    { of = "B-DECL-2", words = ["Bit 7 is Z."] },
+    { of = "B-ROUTE-1", words = ["A router that receives ... intersects the Push's"] },
+]
+configuration = "CF-ROUTER-TWO"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt2 has declared subscribers on b/*, c/* and d/*, has undeclared the one on b/* by its id alone, and the one on c/* by its id with the wire expression extension of c/*."
+when = "lt1 sends a Push on b/x, one on c/x and one on d/x."
+then = "lt2 reads the Push on d/x, and before it neither of the others."

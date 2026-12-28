@@ -62,14 +62,6 @@ impl Waits {
         });
     }
 
-    /// `time` passes with nobody waiting.
-    pub(crate) fn pass(&self, time: Duration) {
-        STATE.with(|state| {
-            let mut state = state.borrow_mut();
-            state.as_mut().expect("the stand-in lives").now += time;
-        });
-    }
-
     /// The limits of the waits made since the last call, in order, a turn's own among them.
     pub(crate) fn taken(&self) -> Vec<Option<Duration>> {
         STATE.with(|state| {
@@ -201,5 +193,6 @@ mod tests {
             (true, LIMIT)
         );
         assert_eq!(waited(Box::new(|| ())), (true, LIMIT));
+        assert_eq!(waits.taken(), [Some(LIMIT); 4], "each wait's limit");
     }
 }

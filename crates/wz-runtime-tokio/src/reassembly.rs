@@ -79,9 +79,7 @@ pub type TokioReassembly = ReassemblyDispatcher<REASSEMBLY_SLOTS, REASSEMBLY_CHA
 
 /// R311y589 — the same Router over the RESERVED arena. `runtime-zero-copy`
 /// swaps only the staging: the chain FSM, the SN arithmetic, the per-peer quota
-/// and the deadline clock are the same code on both arms, which is what makes
-/// `the_two_arenas_reassemble_the_same_bytes` a meaningful comparison rather
-/// than two implementations that happen to agree.
+/// and the deadline clock are the same code on both arms.
 ///
 /// The slot count is the SAME constant the arena checks itself against
 /// (`crate::reassembly_pool_ap::SLOT_COUNT`), so a Router and a pool that

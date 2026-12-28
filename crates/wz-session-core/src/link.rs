@@ -1590,8 +1590,9 @@ pub trait BoxedLinkDriver {
     /// ([`CloseWait::PeerEnd`]).
     fn close(&self, wait: CloseWait);
 
-    /// The link's peer went quiet past its lease and reads nothing more: the link's close, when it
-    /// comes, writes what its stream takes at once, its Close behind it, and waits for no room
+    /// The link's peer closed the session, ended its stream or went quiet past its lease, and reads
+    /// nothing more: a wait for the link's room ends, and the link's close, when it comes, writes
+    /// what its stream takes at once, its Close behind it, and waits for no room
     /// ([`CloseWait::Room`] is then a wait for nothing). A wait for room that never comes
     /// would hold the thread that closes the link, and the session's other links that thread
     /// reads, for the close's whole wait. The provided form is a link whose close waits for
@@ -3155,13 +3156,6 @@ pub trait SessionRuntime: Runtime + Sized {
     /// to ask but [`Self::LINKS_WAIT_FOR_ROOM`]'s wait and keeps a message for no sender, and
     /// compiles neither (`RoomAsk`, a heap profile's alone, so named and not linked).
     const SENDS_END_IN_CALL: bool = false;
-
-    /// Whether one hold of the session's owner covers a send whole, from the write of its message
-    /// to the leaving of its frame, so nothing else reaches the conduit between the two: the
-    /// frame then leaves once the body that wrote it returned, over its caller's frame, and the
-    /// numbers still leave in the order they were taken. A profile whose conduits are held by a
-    /// lock of their own, let go as the write returns, says `false`.
-    const SENDS_UNDER_ONE_HOLD: bool = false;
 
     /// Whether a link of this profile has a writer of its own to tell of a frame a send left in the
     /// link's window ([`BoxedLinkDriver::tx_staged`]): a profile whose links are written by the

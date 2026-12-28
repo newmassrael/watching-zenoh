@@ -108,17 +108,6 @@ pub fn snapshot_final(declare: &DeclareOwned) -> Option<u64> {
     }
 }
 
-/// `snapshot_final` for a `Declare` the in-place receive path lends.
-#[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
-pub fn snapshot_final_view(declare: &wz_codecs::declare::DeclareView<'_>) -> Option<u64> {
-    match (declare.interest_id.as_option().copied(), &declare.body) {
-        (Some(interest_id), wz_codecs::declare::DeclareViewVariant::CodecZenohDeclFinal(_)) => {
-            Some(interest_id)
-        }
-        _ => None,
-    }
-}
-
 /// The alive token `declare`, a record of a frame the copying receive decoded, answers with the
 /// pending snapshot its interest id names, for a caller that keeps its snapshots itself and says
 /// which ids are pending (`pending`): its key, resolved over `peer_keyexpr_table`, written into

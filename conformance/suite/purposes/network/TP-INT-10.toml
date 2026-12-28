@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-INT-1", words = ["Then the extensions when Z is set ... node id 0x3)."] },
+    { of = "B-NET-6", words = ["The node id extension ... that sends it."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT sends an Interest of mode current and future in the subscribers of a/** with the extensions QoS, timestamp and node id (id 0x3, M set, of the value 0), and in the next Frame a Push on a/b."
+then = "The UT indicates the sample of the Push."

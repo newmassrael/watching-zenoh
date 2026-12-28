@@ -172,7 +172,9 @@ pub unsafe extern "C" fn zext_session_task_arm(
         };
         match armed {
             Ok(()) => Z_OK,
-            Err(ProgramTaskRefused::Closed) => Z_ERR_SESSION_CLOSED,
+            Err(ProgramTaskRefused::Closed) => {
+                crate::session::shut_or(handle.drive.engine_ref(), Z_ERR_SESSION_CLOSED)
+            }
             Err(_) => ZEXT_ERR_READ_TASK_RUNS,
         }
     })
@@ -208,7 +210,7 @@ pub unsafe extern "C" fn zext_session_task_run(
         };
         match ran {
             Ok(()) => Z_OK,
-            Err(ProgramTaskRefused::Stopped) if handle.is_closed() => {
+            Err(ProgramTaskRefused::Stopped) if handle.drive.is_closed() => {
                 handle.closed_code(Z_ERR_SESSION_CLOSED)
             }
             Err(ProgramTaskRefused::Stopped) => Z_OK,

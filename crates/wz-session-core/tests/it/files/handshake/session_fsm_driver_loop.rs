@@ -842,7 +842,7 @@ fn r76_ready_maps_to_link_opened_event() {
 // claiming seq_num_res=1 ENLARGES the advertisement and must reject the
 // session — Closing with CloseReason::Invalid, not a silent min()
 // adoption (the F-b carry this closes). The conforming-caps positive
-// arm is Scenario 1 above (all-zero InitAck caps == the advertisement).
+// arm is Scenario 1 above (the InitAck states the advertisement).
 #[test]
 fn r311kc_rx_init_ack_enlarged_caps_rejects_session() {
     use wz_session_core::close_reason::CloseReason;
@@ -852,8 +852,8 @@ fn r311kc_rx_init_ack_enlarged_caps_rejects_session() {
     drive_to_sent_init_syn(&mut engine);
 
     let cookie = vec![0xC0, 0x01];
-    // sn_res byte 0x01 = seq_num_res 1 (> advertised 0), req 0; batch 0.
-    let wire = craft_initack_wire_with_caps(&cookie, 0x01, 0);
+    // sn_res byte 0x01 = seq_num_res 1 (> advertised 0), req 0; batch 512.
+    let wire = craft_initack_wire_with_caps(&cookie, 0x01, 512);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
     let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
@@ -1041,7 +1041,7 @@ fn r311kj_acceptor_ignores_enlarging_init_ack() {
 
     // Enlarging InitAck (seq_num_res 1 > advertised 0) aimed at the
     // acceptor — outside SentInitSyn the gate must not fire.
-    let wire = craft_initack_wire_with_caps(&[0xC0, 0x01], 0x01, 0);
+    let wire = craft_initack_wire_with_caps(&[0xC0, 0x01], 0x01, 512);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
     let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
@@ -1084,7 +1084,7 @@ fn r311kj_acceptor_ignores_enlarging_init_ack() {
 // continued the handshake, which is the clause this closes.
 //
 // DISCRIMINATING against the R311kc gate: the fixture's caps are the
-// all-zero conforming advertisement, so nothing the size rule looks at has
+// conforming advertisement, so nothing the size rule looks at has
 // moved and the rejection can only be the patch's.
 #[test]
 fn r311y817_rx_init_ack_future_patch_rejects_session() {
@@ -2114,6 +2114,11 @@ fn r311y823_init_ack_patch_reject_closes_generic_on_the_wire() {
              INVALID arm)"
         );
         assert_eq!(
+            actions.handshake_loss(),
+            Some(HandshakeLoss::PatchRefused),
+            "{failure:?}: which the reason does not say apart"
+        );
+        assert_eq!(
             close_reason_byte(&recorder),
             close_the_peer_reads(failure, CloseReason::Generic),
             "{failure:?}: the byte the peer reads must be GENERIC(0), not INVALID(1)"
@@ -2134,7 +2139,7 @@ fn r311y823_init_ack_caps_reject_still_closes_invalid_on_the_wire() {
         drive_to_sent_init_syn(&mut engine);
 
         // sn_res byte 0x01 = seq_num_res 1, above the fixture's advertised 0.
-        let wire = craft_initack_wire_with_caps(&[0xC0, 0x01], 0x01, 0);
+        let wire = craft_initack_wire_with_caps(&[0xC0, 0x01], 0x01, 512);
         let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
         let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
@@ -2151,7 +2156,7 @@ fn r311y823_init_ack_caps_reject_still_closes_invalid_on_the_wire() {
         );
         assert_eq!(
             actions.handshake_loss(),
-            HandshakeLoss::SizesRefused,
+            Some(HandshakeLoss::SizesRefused),
             "{failure:?}: which the reason does not say apart"
         );
         assert_eq!(
@@ -2191,7 +2196,7 @@ fn r311y823_malformed_frame_still_closes_invalid_on_the_wire() {
         );
         assert_eq!(
             actions.handshake_loss(),
-            HandshakeLoss::LinkLost,
+            Some(HandshakeLoss::LinkLost),
             "CONTROL: INVALID for bytes that do not read, no answer this end refused"
         );
         assert_eq!(
@@ -2311,7 +2316,7 @@ fn r2389_init_ack_caps_reject_closes_link_scoped_on_the_wire() {
     let (recorder, actions, mut engine) = fresh_recording_setup();
     drive_to_sent_init_syn(&mut engine);
 
-    let wire = craft_initack_wire_with_caps(&[0xC0, 0x01], 0x01, 0);
+    let wire = craft_initack_wire_with_caps(&[0xC0, 0x01], 0x01, 512);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
     let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);

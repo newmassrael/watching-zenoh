@@ -218,7 +218,7 @@ fn a_put_its_door_took_before_the_close_began_is_sent() {
 /// the lease at once, as on a host that slept, and the next read finds the end. The CONTROL is the
 /// put the stream owes when the lease runs out, where a link keeps a rest; where none does the Close
 /// alone finds the stream full. Turned red by a close of a link lost to its lease
-/// that waits for its stream's room (`SessionLinkActions::lease_lost`).
+/// that waits for its stream's room (`SessionLinkActions::note_end`).
 #[test]
 fn a_link_whose_lease_ran_out_is_closed_waiting_for_nothing() {
     /// What the read may spend on the lease's end: under the finest wait of the close's clock.
@@ -293,7 +293,7 @@ fn a_close_waits_for_room_with_nothing_held_and_a_read_beside_it_lets_go_of_no_l
                 // A read beside the wait finds the session closed, and one past that look, at its
                 // rows as the close began, leaves the link to the close.
                 let read = SessionDrive::step_once(&*reads, 0);
-                let let_go = reads.let_go_links(reads.holders_wait());
+                let let_go = reads.let_go_links(&mut crate::engine::HoldersWait::new());
                 left.set((read.is_err() && !let_go, reads.links_held()));
             }
             room_again(STAND_IN_AT);

@@ -1545,23 +1545,29 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// plane is handed it: a row keeps the text its key resolved to as it was declared, so an alias
     /// bound or unbound after it moves no row. What it says beside its body, that the peer answers
     /// Interests, is read of it as of any Declare, and alone moves what the session reads the
-    /// peer's declarations for.
+    /// peer's declarations for. Beside it, whether the aliases' rows refused the key.
     #[inline(always)]
     #[cfg(all(wz_lent_records, feature = "codec-declare"))]
     pub fn dispatch_key_declare<T: Storage>(
         &mut self,
         peers: &mut PeerTables<T>,
         declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
-    ) -> bool {
+    ) -> crate::declare::remote::DeclareCame {
+        use crate::declare::remote::DeclareCame;
         let mut frame = Default::default();
-        peers.subscribers.take_key_declare(
+        let refused = peers.subscribers.take_key_declare(
             &peers.keys,
             &mut self.tables,
             declare,
             self.room.buffer(&mut frame),
         );
         let interest_id = declare.view().interest_id.as_option().copied();
-        peers.remote.interest_named(interest_id)
+        let came = DeclareCame::moving(peers.remote.interest_named(interest_id));
+        if refused {
+            core::hint::cold_path();
+            return came | DeclareCame::REFUSED;
+        }
+        came
     }
 
     /// A Declare lent where its frame lies, of anything but a key (`Self::dispatch_key_declare`),
@@ -3441,7 +3447,7 @@ mod tests {
                 );
                 let lent = record.lent_declare().expect("a Declare");
                 if lent.of_key() {
-                    return observer.dispatch_key_declare(&mut peers, lent);
+                    return observer.dispatch_key_declare(&mut peers, lent).moved();
                 }
                 observer
                     .dispatch_declare_record(
@@ -3791,9 +3797,10 @@ mod tests {
             crate::qos::Priority::DEFAULT,
         );
         let mut log = HandleLog::default();
-        assert!(
-            !observer.dispatch_key_declare(&mut peers, record.lent_declare().expect("a Declare")),
-            "a key that answers no Interest moves nothing"
+        assert_eq!(
+            observer.dispatch_key_declare(&mut peers, record.lent_declare().expect("a Declare")),
+            crate::declare::remote::DeclareCame::NOTHING,
+            "a key that answers no Interest moves nothing, and its row is kept"
         );
         let answering = wz_codecs::declare::DeclareView {
             interest_id: Some(5).into(),
@@ -3809,7 +3816,7 @@ mod tests {
             assert_eq!(
                 observer
                     .dispatch_key_declare(&mut peers, record.lent_declare().expect("a Declare")),
-                learnt,
+                crate::declare::remote::DeclareCame::moving(learnt),
                 "the first answer to an Interest alone says that the peer answers them"
             );
         }

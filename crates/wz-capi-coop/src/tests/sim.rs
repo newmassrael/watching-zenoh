@@ -113,7 +113,7 @@ use wz_runtime_coop::session_drive::{
 #[cfg(all(wz_owners, feature = "driven-reader"))]
 use wz_runtime_coop::session_drive::{AnySet, ReadySet};
 use wz_runtime_coop::stream_link::{
-    NoDial, StreamDial, StreamEnds, StreamListen, StreamSocket, Taken,
+    NoDial, StreamDial, StreamEnds, StreamListen, StreamSocket, Taken, WriteWake,
 };
 use wz_runtime_coop::udp_link::{DatagramSocket, Received};
 use wz_runtime_coop::ClockSource;
@@ -1233,6 +1233,23 @@ impl NetState {
             .is_some_and(|end| end.shut || end.ended)
     }
 
+    /// What a wait to write on the end `id`, for its input too where `input`, is told now
+    /// (`StreamSocket::wait_to_write`): `Spent` for nothing yet.
+    fn told_to_write(&self, id: usize, input: bool) -> WriteWake {
+        let Some(end) = self.streams.get(&id) else {
+            return WriteWake::Room;
+        };
+        if self.has_room(WaitOn::Socket(id)) || end.shut || self.reset.contains(&id) {
+            WriteWake::Room
+        } else if end.sends_ended() {
+            WriteWake::PeerLeft
+        } else if input && !end.inbox.is_empty() && !self.in_flight.contains(&id) {
+            WriteWake::Input
+        } else {
+            WriteWake::Spent
+        }
+    }
+
     /// Whether `on` names a stream end its own side shut ([`Self::shut`]).
     fn shut_end(&self, on: WaitOn) -> bool {
         matches!(on, WaitOn::Socket(id) if self.shut(id))
@@ -1974,6 +1991,59 @@ pub(super) fn end_stream_beside(at: SocketAddr) {
         .map(|(&id, _)| id);
     if let Some(id) = bound {
         net.end_stream(id);
+    }
+}
+
+/// How the peer of a stream leaves it ([`leave_stream_beside`]).
+#[cfg(all(feature = "push", any(not(wz_in_place), not(feature = "threads"))))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Leaves {
+    /// It sends its Close and reads nothing more, both halves of the stream left open.
+    Close,
+    /// It sends its Close and ends the stream.
+    CloseThenEnd,
+    /// It ends the stream, no Close sent.
+    End,
+    /// It resets the stream: what waited at the other end is gone, and a read of it fails.
+    Reset,
+}
+
+/// Have the peer whose stream end is bound at `at` leave its stream as `leaves` says, where no
+/// borrow of the simulation reaches: inside what a test set beside a wait
+/// (`Sim::beside_withheld_room`).
+#[cfg(all(feature = "push", any(not(wz_in_place), not(feature = "threads"))))]
+pub(super) fn leave_stream_beside(at: SocketAddr, leaves: Leaves) {
+    use wz_session_core::close_reason::CloseReason;
+    let net = WORLD.with(World::net);
+    let mut net = net.state();
+    let (id, other) = net
+        .streams
+        .iter()
+        .find(|(_, end)| end.local == at)
+        .map(|(&id, end)| (id, end.other))
+        .expect("a stream end is bound at the peer's address");
+    match leaves {
+        Leaves::Close | Leaves::CloseThenEnd => {
+            // A stream's unit is led by its length, two bytes little-endian.
+            let close = [
+                2,
+                0,
+                wz_codecs::wire_const::T_MID_CLOSE,
+                CloseReason::Expired as u8,
+            ];
+            assert_eq!(uncounted(|| net.write(id, &close)).ok(), Some(close.len()));
+            if leaves == Leaves::CloseThenEnd {
+                net.end_stream(id);
+            }
+        }
+        Leaves::End => net.end_stream(id),
+        Leaves::Reset => {
+            net.reset.insert(other);
+            if let Some(end) = net.streams.get_mut(&other) {
+                end.inbox.clear();
+            }
+            net.end_stream(id);
+        }
     }
 }
 
@@ -3264,6 +3334,28 @@ impl StreamSocket for SimStream {
         (room, clock.now_us().saturating_sub(from))
     }
 
+    // As a host's stack tells a send: an end its own side shut, or one reset, has room for the write
+    // that fails; one its peer ended has none, and is told as that.
+    fn wait_to_write(&self, timeout_us: u64, input: bool) -> (WriteWake, u64) {
+        let clock = self.net.state().clock.clone();
+        let from = clock.now_us();
+        let told = || self.net.state().told_to_write(self.id, input);
+        let mut woke = told();
+        if woke == WriteWake::Spent && timeout_us > 0 {
+            run_beside_withheld_room();
+            woke = told();
+        }
+        if woke == WriteWake::Spent {
+            let spent_us = clock.now_us().saturating_sub(from);
+            let room = self.net.spend_waiting(
+                &[WaitOn::Socket(self.id)],
+                timeout_us.saturating_sub(spent_us),
+            );
+            woke = WriteWake::of_room(room);
+        }
+        (woke, clock.now_us().saturating_sub(from))
+    }
+
     fn try_read_by(
         &self,
         _right: wz_runtime_coop::read_right::ReadRight<'_>,
@@ -3376,6 +3468,10 @@ impl StreamSocket for RecordStream {
 
     fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
         self.below.wait_writable(timeout_us)
+    }
+
+    fn wait_to_write(&self, timeout_us: u64, input: bool) -> (WriteWake, u64) {
+        self.below.wait_to_write(timeout_us, input)
     }
 
     fn try_read_by(
@@ -4173,7 +4269,7 @@ impl Sim {
         config: crate::tests::Stated,
         policy: wz_session_core::policy::SessionPolicy,
     ) -> EngineHold<SimEngine> {
-        self.begun_over(self.links(), config, policy)
+        self.begun_over(SESSION_HOST, self.links(), config, policy)
     }
 
     /// [`Self::open_begun`] on links bound to the session's host, under
@@ -4185,12 +4281,30 @@ impl Sim {
         config: crate::tests::Stated,
     ) -> EngineHold<IpEngine> {
         let policy = super::delivering_locally(&config);
-        self.begun_over(self.ip_links(SESSION_HOST), config, policy)
+        self.begun_over(SESSION_HOST, self.ip_links(SESSION_HOST), config, policy)
     }
 
-    /// The session [`Self::open_begun`] opens, over `links` and under `policy`.
+    /// [`Self::open_ip_begun`] on `host`, under `policy`: one node of a world of several, whose
+    /// open waits for none of the others.
+    #[cfg(all(
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(super) fn open_ip_begun_on(
+        &self,
+        host: IpAddr,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<IpEngine> {
+        self.begun_over(host, self.ip_links(host), config, policy)
+    }
+
+    /// The session [`Self::open_begun`] opens, on `host`, over `links` and under `policy`.
     fn begun_over<L>(
         &self,
+        host: IpAddr,
         links: L,
         config: crate::tests::Stated,
         policy: wz_session_core::policy::SessionPolicy,
@@ -4209,7 +4323,7 @@ impl Sim {
                 Session::assemble(
                     links,
                     self.clock(),
-                    self.entropy(),
+                    self.entropy_on(host),
                     input,
                     policy,
                     crate::OpenKeyIds::none(),
@@ -4218,7 +4332,7 @@ impl Sim {
             })
             .and_then(|engine| Session::open_assembled_until(engine, crate::OpenUntil::DialBegun))
             .expect("the session opens");
-        opened_on(&engine, SESSION_HOST);
+        opened_on(&engine, host);
         engine
     }
 
@@ -4250,6 +4364,23 @@ impl Sim {
     ))]
     pub(super) fn assembled_ip(&self, config: crate::tests::Stated) -> EngineHold<IpEngine> {
         let policy = crate::engine::resolve_policy(&config);
+        self.assembled_ip_under(config, policy)
+    }
+
+    /// [`Self::assembled_ip`] under `policy`.
+    #[cfg(any(
+        all(feature = "push", feature = "listen"),
+        all(
+            feature = "query",
+            feature = "declaration-refusal-excludes",
+            not(wz_told_at_once)
+        )
+    ))]
+    pub(super) fn assembled_ip_under(
+        &self,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<IpEngine> {
         self.assembled_over(self.ip_links(SESSION_HOST), config, policy)
     }
 
@@ -4555,29 +4686,8 @@ impl Sim {
         )
     ))]
     pub(super) fn open_ip_begun(&self, config: crate::tests::Stated) -> EngineHold<IpEngine> {
-        use crate::open_source::OpenSource;
-        opening(&config);
         let policy = crate::engine::resolve_policy(&config);
-        let storage = crate::arena::OpenStorage {
-            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-            plan: crate::arena::PlanFrom::config(),
-        };
-        let engine = config
-            .open_with(|input| {
-                Session::assemble(
-                    self.ip_links(SESSION_HOST),
-                    self.clock(),
-                    self.entropy_on(SESSION_HOST),
-                    input,
-                    policy,
-                    crate::OpenKeyIds::none(),
-                    storage,
-                )
-            })
-            .and_then(|engine| Session::open_assembled_until(engine, crate::OpenUntil::DialBegun))
-            .expect("the session opens");
-        opened_on(&engine, SESSION_HOST);
-        engine
+        self.begun_over(SESSION_HOST, self.ip_links(SESSION_HOST), config, policy)
     }
 
     /// The engine's own IP links over the world's sockets, bound on `host`, waited on by their
@@ -6771,7 +6881,15 @@ impl HandedSession {
     /// Turn the session no more for the rest of the test, its links and its ports held: a node
     /// that reads nothing more, as a host whose program stopped reading, so a dial of its port is
     /// taken by its backlog and the dialler's InitSyn is never answered. Closed when let go of.
-    #[cfg(all(feature = "push", feature = "gossip"))]
+    #[cfg(any(
+        all(feature = "push", feature = "gossip"),
+        all(
+            feature = "listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads"
+        )
+    ))]
     pub(super) fn stand_still(&mut self) {
         drop(self.turned.take());
     }
@@ -8013,6 +8131,43 @@ fn an_exchange_unanswered_ends_the_dialled_link_at_its_own_bound() {
         assert!(
             (ends_ms..=ends_ms + 3).contains(&ended_ms),
             "{whole_ms:?} {init_phase_ms:?} {answers_init}: {ended_ms}"
+        );
+    }
+}
+
+/// An open whose handshake no one answers is told so whichever bound gives it up: the Init's or the
+/// Open's, which closes the link with a Close of its own, as the whole handshake's or the open's
+/// (the CONTROL), which closes it with none. Turned red by an exchange's bound that names no end of
+/// its own (`wz_session_core::drive`'s `end_cause_of`), the open then told of the Close.
+#[cfg(feature = "link-times")]
+#[test]
+fn an_open_is_told_no_one_answered_whichever_bound_gave_it_up() {
+    use wz_session_core::link_settings::LinkSettings;
+    use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, HandshakeLoss, Refusal};
+
+    let bare = LinkSettings::default();
+    for (stated, answers_init, bound) in [
+        (bare.with_init_phase_ms(Some(40)), false, "the Init's"),
+        (bare.with_open_phase_ms(Some(40)), true, "the Open's"),
+        (bare.with_handshake_ms(Some(40)), false, "the whole's"),
+        (bare, false, "CONTROL: the open's"),
+    ] {
+        let sim = Sim::new(0x5eed_d1a7);
+        let router = sim.stand_in(CatchAll::None);
+        if answers_init {
+            router.freeze_after_an_answer();
+        } else {
+            router.freeze();
+        }
+        let (opened, took_ms, dials) = opened_stating(&sim, DialPlan::Made, stated);
+        assert_eq!(
+            opened.err(),
+            Some(crate::OpenError::Unreachable(EndpointRefusal::new(
+                EndpointAt::Dial(0),
+                Refusal::HandshakeEnded(HandshakeLoss::Unanswered),
+            ))),
+            "{bound}: after {took_ms} ms and {} dial(s)",
+            dials.count()
         );
     }
 }

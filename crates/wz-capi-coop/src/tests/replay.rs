@@ -1154,7 +1154,7 @@ fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
 /// An open that listened on no port leaves each rule as it was, and the default is the rule that
 /// tells none. Turned red by `owes` reading the place under another rule than zenoh-pico's, or
 /// by `past_a_listener` moving a rule that tells no link or one past no listener.
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "listen", wz_initial_final))]
 #[test]
 fn the_initial_final_rule_spares_the_first_place_only_until_a_port_was_listened_on() {
     use crate::InitialFinal;
