@@ -814,7 +814,7 @@ fn a_step_that_stops_at_a_first_sample_leaves_it_whole() {
             seen.lock().unwrap().push(job);
             true
         }));
-        state.stop_at_first();
+        state.stop_at_first(0);
         let record = first.record();
         let run = state.admit(Delivery(&record), true, NOW);
         assert!(run.stopped_at_first());
@@ -839,7 +839,7 @@ fn a_step_that_stops_at_a_first_sample_leaves_it_whole() {
         1,
         usize::MAX,
     );
-    state.stop_at_first();
+    state.stop_at_first(0);
     let record = first.record();
     let run = state.admit(Delivery(&record), true, NOW);
     assert!(!run.stopped_at_first(), "held for the history");

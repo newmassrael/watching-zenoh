@@ -389,7 +389,7 @@ fn a_subscriber_dialled_by_a_late_publisher_is_handed_the_cache_at_any_pace() {
 
 /// A subscriber that detects late publishers is handed the cache of one whose node comes second,
 /// though its values come before word of its cache. Turned red by a first sample handed on while its
-/// node still declares (`Session::peer_declares` answering no).
+/// node still declares (`Session::may_declare` answering no).
 #[test]
 fn a_second_late_publishers_cache_is_handed_on_before_what_it_puts() {
     all_whole(&[(Meet::Second, 0, true), (Meet::Second, 60, true)]);

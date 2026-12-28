@@ -1697,6 +1697,10 @@ pub struct State {
     /// ([`Handed::First`]), as its publisher's token may still be on its way.
     #[cfg(feature = "engine-host")]
     stops_at_first: bool,
+    /// What the engine answered of its links as the subscriber was made, which its host reads at
+    /// such a stop.
+    #[cfg(feature = "engine-host")]
+    links_at_first: u64,
     /// Whether a source's recovery get is owed ([`Self::owe_recovery`]), and the low bits of the
     /// millisecond the first of them is given up at.
     #[cfg(feature = "engine-host")]
@@ -1797,6 +1801,8 @@ impl State {
             #[cfg(feature = "engine-host")]
             stops_at_first: false,
             #[cfg(feature = "engine-host")]
+            links_at_first: 0,
+            #[cfg(feature = "engine-host")]
             recoveries_owed: None,
             #[cfg(feature = "advanced-history")]
             max_history_depth: usize::MAX,
@@ -1892,6 +1898,7 @@ impl State {
             left_empty(core::ptr::addr_of_mut!((*at).history_owed));
             left_empty(core::ptr::addr_of_mut!((*at).history_awaits_node));
             left_empty(core::ptr::addr_of_mut!((*at).stops_at_first));
+            left_empty(core::ptr::addr_of_mut!((*at).links_at_first));
             core::ptr::addr_of_mut!((*at).recoveries_owed).write(None);
             core::ptr::addr_of_mut!((*at).max_history_depth).write(max_history_depth);
             core::ptr::addr_of_mut!((*at).source_jobs).write(source_jobs);
@@ -1919,6 +1926,7 @@ impl State {
                 history_owed: _,
                 history_awaits_node: _,
                 stops_at_first: _,
+                links_at_first: _,
                 recoveries_owed: _,
                 max_history_depth: _,
                 source_jobs: _,
@@ -2911,10 +2919,18 @@ impl State {
         takes
     }
 
-    /// Stop at the first live sample of each numbered source from here on ([`Self::admit_first`]).
+    /// Stop at the first live sample of each numbered source from here on ([`Self::admit_first`]),
+    /// the engine's links as `links` says.
     #[cfg(feature = "engine-host")]
-    pub(super) fn stop_at_first(&mut self) {
+    pub(super) fn stop_at_first(&mut self, links: u64) {
         self.stops_at_first = true;
+        self.links_at_first = links;
+    }
+
+    /// The engine's links as they were at [`Self::stop_at_first`].
+    #[cfg(feature = "engine-host")]
+    pub(super) fn links_at_first(&self) -> u64 {
+        self.links_at_first
     }
 
     /// Admit a live sample a step stopped at ([`Run::stopped_at_first`]), its source's history asked

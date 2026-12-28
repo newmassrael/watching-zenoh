@@ -1076,10 +1076,19 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         false
     }
 
-    /// Whether a peer of the session is still telling what it declares, so a sample of it may come
-    /// before word of what it declared earlier. The provided answer is no, for an engine that knows
-    /// no end of its peers' declarations.
-    fn peer_declares(&self) -> bool {
+    /// A number that moves as a link of the session comes up or goes, by which
+    /// [`Self::may_declare`] is asked.
+    fn links_moved(&self) -> u64 {
+        0
+    }
+
+    /// Whether word of what the node `node` declared may still be on its way, so a sample of it may
+    /// come first: a peer of the session did not end its initial declarations, or `node` is a
+    /// client of the session, which ends none, and a link came up or went since
+    /// [`Self::links_moved`] answered `since`. The provided answer is no, for an engine that knows
+    /// neither.
+    fn may_declare(&self, node: &[u8], since: u64) -> bool {
+        let _ = (node, since);
         false
     }
 

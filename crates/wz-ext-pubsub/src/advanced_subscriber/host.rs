@@ -1722,7 +1722,7 @@ unsafe fn write_shared_part<E: SubscriberHost>(
                     && options.get_locality.allows_remote()
                     && history.is_some_and(|h| h.detect_late_publishers)
                 {
-                    state.stop_at_first();
+                    state.stop_at_first(engine.links_moved());
                 }
                 state
             },
@@ -2097,11 +2097,11 @@ unsafe fn walk_late_publisher<E: SubscriberHost>(
     unsafe { ask_history(shared, on, finish, false) };
 }
 
-/// Admit `view`, the first live sample of a numbered source nothing was asked of. While a peer
-/// still tells what it declares the source's publisher may have declared its token and its cache
-/// earlier than the sample, so its history is asked for here, as its token would have it asked
-/// ([`walk_late_publisher`]), and the sample is held for it. A publisher of this session told both
-/// as it declared them.
+/// Admit `view`, the first live sample of a numbered source nothing was asked of. Where word of what
+/// its node declared may still be on its way, the source's publisher may have declared its token and
+/// its cache earlier than the sample, so its history is asked for here, as its token would have it
+/// asked ([`walk_late_publisher`]), and the sample is held for it. A publisher of this session told
+/// both as it declared them.
 ///
 /// # Safety
 /// As [`decide`]'s.
@@ -2112,11 +2112,14 @@ unsafe fn admit_first<E: SubscriberHost>(
     view: &SampleRef<'_>,
     now: u64,
 ) -> Run {
+    // SAFETY: the caller's.
+    let links = unsafe { decide(shared, |state| state.links_at_first()) };
     let source = view.source_info.map(|info| info.source_id());
     let engine = E::upgrade(&shared.engine);
     if let Some(source) = source.filter(|source| {
+        let node = source.zid();
         engine.is_some_and(|engine| {
-            source.zid() != engine.session_zid().as_slice() && engine.peer_declares()
+            node != engine.session_zid().as_slice() && engine.may_declare(node, links)
         })
     }) {
         let key = SourceKey::Sequenced(source);

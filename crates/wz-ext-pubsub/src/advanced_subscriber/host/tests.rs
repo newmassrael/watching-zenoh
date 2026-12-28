@@ -796,7 +796,12 @@ impl wz_capi_port::SessionApi for Script {
         self.lone.load(Ordering::SeqCst)
     }
 
-    fn peer_declares(&self) -> bool {
+    fn links_moved(&self) -> u64 {
+        7
+    }
+
+    fn may_declare(&self, node: &[u8], since: u64) -> bool {
+        assert_eq!((node, since), (&[0x02][..], self.links_moved()));
         self.telling.load(Ordering::SeqCst)
     }
 

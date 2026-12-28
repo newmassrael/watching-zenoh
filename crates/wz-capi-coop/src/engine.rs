@@ -29246,8 +29246,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         !reaches
     }
 
-    /// The session's [`SessionApi::peer_declares`]: a link that is up joins it to another peer whose
-    /// initial declarations did not end ([`told_whole`]).
+    /// The session's [`SessionApi::links_moved`].
+    #[cfg(all(
+        feature = "advanced",
+        feature = "query",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(crate) fn links_moved(&self) -> u64 {
+        self.live()
+            .map_or(0, |held| held.0.engine.transport.links.generation())
+    }
+
+    /// The session's [`SessionApi::may_declare`]: a link that is up joins it to another peer whose
+    /// initial declarations did not end ([`told_whole`]), or to `node`, a client south of it.
     #[cfg(all(
         feature = "advanced",
         feature = "query",
@@ -29255,12 +29266,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     #[cold]
     #[inline(never)]
-    pub(crate) fn peer_declares(&self) -> bool {
+    pub(crate) fn may_declare(&self, node: &[u8], since: u64) -> bool {
         self.live().is_some_and(|held| {
+            let moved = held.0.engine.transport.links.generation() != since;
             held.0.faces.placed().any(|(_, face)| {
+                let Some(facts) = FaceRec::facts(face) else {
+                    return false;
+                };
+                let south = moved
+                    && facts.client_south
+                    && facts
+                        .peer
+                        .as_ref()
+                        .is_some_and(|peer| peer.as_slice() == node);
                 FaceRec::up_wire(face).is_some()
-                    && FaceRec::facts(face).is_some_and(UpFacts::meets_as_peers)
-                    && !told_whole(face)
+                    && (south || (facts.meets_as_peers() && !told_whole(face)))
             })
         })
     }
@@ -30553,8 +30573,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         any(feature = "listen", feature = "group")
     ))]
     #[inline(always)]
-    fn peer_declares(&self) -> bool {
-        Session::peer_declares(self)
+    fn links_moved(&self) -> u64 {
+        Session::links_moved(self)
+    }
+
+    #[cfg(all(
+        feature = "advanced",
+        feature = "query",
+        any(feature = "listen", feature = "group")
+    ))]
+    #[inline(always)]
+    fn may_declare(&self, node: &[u8], since: u64) -> bool {
+        Session::may_declare(self, node, since)
     }
 
     #[cfg(feature = "query")]
