@@ -9003,6 +9003,45 @@ mod member_keyexprs {
         });
     }
 
+    /// A member that names a hundred keys by an id each is heard by every one of them, whether its
+    /// session keeps the members' keyexprs apart or not, as zenoh-pico, which lists what a member
+    /// declares, hears it. Turned red by a bound of a member's keyexprs below what it declares.
+    #[cfg(not(target_os = "none"))]
+    #[test]
+    fn a_member_is_heard_by_each_of_a_hundred_ids() {
+        use wz_capi_port::group::GroupDeclarations;
+        const KEYS: u16 = 100;
+        for told in [GroupDeclarations::Mapped, GroupDeclarations::Entities] {
+            let turns = Turns::new(7);
+            let network = Arc::new(Network::default());
+            let mut config = member_config(1, GROUP);
+            for join in &mut config.groups {
+                join.declarations = told;
+            }
+            let session = turns.open(&network, 1, config).expect("the member joins");
+            let heard = subscribe(&session, "demo/many/**");
+            let member = MEMBERS[0].0;
+            hand_in(&network, 1, member, &beacon(member));
+            for (sn, id) in (0u64..).zip(1..=KEYS) {
+                let declare = fx::declare(fx::decl_kexpr(id.into(), &format!("demo/many/{id}")));
+                let frame = encode_frame_with_declare(sn, fx::stamped(declare), true);
+                hand_in(&network, 1, member, &frame);
+            }
+            for (sn, id) in (u64::from(KEYS)..).zip(1..=KEYS) {
+                let put = build_push_aliased(id, None, &id.to_be_bytes()).expect("a put by the id");
+                hand_in(&network, 1, member, &encode_frame_with_push(sn, put, true));
+            }
+            for _ in 0..3 {
+                turns.turn();
+            }
+            let every: Vec<Vec<u8>> = (1..=KEYS).map(|id| id.to_be_bytes().to_vec()).collect();
+            let heard = heard.lock().unwrap().clone();
+            assert_eq!(heard.len(), every.len(), "{told:?}: ids heard by");
+            assert_eq!(heard, every, "{told:?}");
+            SessionDrive::close(&*session);
+        }
+    }
+
     /// The first member declares as many keyexprs as the session lets one peer, then the second declares one
     /// and puts by it. A session that keeps its members' keyexprs (`GroupDeclarations::Mapped`)
     /// holds the second member's too and the put arrives; one of zenoh-pico's default
