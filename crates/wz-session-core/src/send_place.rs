@@ -1252,7 +1252,7 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
     }
 
     /// Have the chain the place keeps for `sender` be no one's: the next message its link has room
-    /// for goes on with it where it is the same message, and cuts it otherwise.
+    /// for cuts it, whoever sends it.
     #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
     pub fn disown_chain(&mut self, sender: u64) {
         if let Some(kept) = self
@@ -1262,6 +1262,10 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
             .filter(|kept| kept.sender == sender)
         {
             kept.sender = NO_SENDER;
+            #[cfg(wz_chain_to_end)]
+            {
+                kept.to_end = false;
+            }
         }
     }
 
@@ -4626,7 +4630,9 @@ mod tests {
         place.disown_chain(7);
         assert!(!place.keeps_chain_for(7));
         assert_eq!(other(&mut place), Ok(PushOutcome::Pushed));
-        assert_eq!(socket.seen().len(), 2, "the message behind the cut chain");
+        assert!(!place.keeps_chain_for(8), "nor kept for another");
+        let seen = socket.seen();
+        assert!(seen.last().is_some_and(|last| last.ends_with(b"other")));
     }
 
     /// A blocking chain whose fragment past its first finds no room is kept for the sender that
