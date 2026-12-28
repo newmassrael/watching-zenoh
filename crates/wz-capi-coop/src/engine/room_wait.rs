@@ -857,9 +857,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut from = 0;
         while let Some(at) = untold.next_from(from) {
             from = at.saturating_add(1);
-            if !core.holds_chains(at) {
-                return true;
-            }
             let Some(told_ms) = core.stalled_since_ms(at) else {
                 return true;
             };

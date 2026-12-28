@@ -1283,7 +1283,7 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
 
     /// When the peer of the face at `at`, which owes it the end of its declarations
     /// ([`Self::holds_chains`]), was last told one, where its link takes none now: `None` while
-    /// each turn of the replay tells it some.
+    /// each turn of the replay tells it some. A face that went was told none.
     #[cfg(wz_holds_chains)]
     fn stalled_since_ms(&self, at: usize) -> Option<u64>;
 
@@ -2670,8 +2670,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(wz_holds_chains)]
     fn stalled_since_ms(&self, at: usize) -> Option<u64> {
-        let place = self.faces.face(at)?;
-        place.replay.stalled_since_ms(self.replay_pacing)
+        self.faces.face(at).map_or(Some(0), |place| {
+            place.replay.stalled_since_ms(self.replay_pacing)
+        })
     }
 
     #[cfg(not(wz_told_at_once))]
