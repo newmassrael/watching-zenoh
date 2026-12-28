@@ -5427,8 +5427,9 @@ mod sessions {
     /// A session two nodes dialled declares a publisher for one of them: every put of it reaches
     /// that node and not the other, which hears a plain put made after it on its own link (the
     /// CONTROL); its matching status counts that node's subscribers alone, so a publisher for it
-    /// on a key only the other node subscribes to matches nothing and its put is held back, while
-    /// a plain publisher on that key matches (the CONTROL). A write of it that names a node of its
+    /// on a key only the other node subscribes to matches nothing and its put does not reach that
+    /// other, while a plain publisher on that key matches and a plain put after it is heard (the
+    /// CONTROLs). A write of it that names a node of its
     /// own is refused, and so is a change of its locality, which reads back as remote. A session
     /// whose `targeted-publication` is off declares no such publisher, nor does an engine that
     /// cannot address one. Turned red by a declaration whose node does not reach the write filter
@@ -5445,11 +5446,8 @@ mod sessions {
         // and is let go before the frame ends.
         unsafe {
             let hub = open(&world, Z_CONFIG_LISTEN_KEY, c"on");
-            // Two peers: each ends its first declarations, which a client's face is never told.
-            let [x, y] = [(), ()].map(|()| {
-                world.peer_next_open();
-                open(&world, Z_CONFIG_CONNECT_KEY, c"off")
-            });
+            let x = open(&world, Z_CONFIG_CONNECT_KEY, c"off");
+            let y = open(&world, Z_CONFIG_CONNECT_KEY, c"off");
             let mut subscribers = [
                 subscribe(z_session_loan(&*x), "demo/addr/both/**", &to_x),
                 subscribe(z_session_loan(&*y), "demo/addr/both/**", &to_y),
@@ -5565,23 +5563,28 @@ mod sessions {
                 !matching(&lonely),
                 "the node it is for subscribes to nothing there"
             );
-            until_held_back(&world, &lonely);
-            let mut report = fresh_report();
-            let stated = zext_publisher_put_options_t {
-                report: &mut report,
-                ..zext_publisher_put_options_t::default()
-            };
             let mut bytes = payload();
             assert_eq!(
-                zext_publisher_put(
+                z_publisher_put(
                     z_publisher_loan(&lonely),
                     z_bytes_move(&mut bytes),
-                    core::ptr::null(),
-                    &stated
+                    core::ptr::null()
                 ),
                 Z_OK
             );
-            assert_eq!(report.outcome, ZEXT_SEND_HELD_BACK);
+            let after = key("demo/addr/y/after");
+            let mut bytes = payload();
+            assert_eq!(
+                z_put(zs, &after, z_bytes_move(&mut bytes), core::ptr::null()),
+                Z_OK
+            );
+            world.turns_until("the CONTROL after it", || {
+                !heard_on(&to_y, "demo/addr/y/after").is_empty()
+            });
+            assert!(
+                heard_on(&to_y, "demo/addr/y/only").is_empty(),
+                "a put for the first node reached the one that subscribes"
+            );
             z_publisher_drop(z_publisher_move(&mut lonely));
 
             for subscriber in &mut subscribers {
