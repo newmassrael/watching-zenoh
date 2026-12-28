@@ -5,13 +5,220 @@
 //! hold theirs back in, sized once: an arena over one span ([`CacheTable`]), in which a kept sample
 //! is one block, a cache's queue one, and a subscriber's share one, an arena of its own.
 
+use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
 
+#[cfg(wz_rows_late)]
+use wz_heap::late_commit::LateRows;
 use wz_heap::tlsf::{Tlsf, GRANULE, LEAST_BLOCK};
 
+/// The allocator an arena of kept samples cuts its blocks with. The far keys', the payloads' and the
+/// TLS library's arenas are of the same form, so an image carries one body of it.
+pub type Blocks = Tlsf<2, 1>;
+
+/// How far the memory of a session's caches is committed, as the open left it: all of it, or what
+/// the first cache writes, the rest committed as its samples reach it where the session's block is
+/// committed in parts (`build.rs`, `wz_rows_late`).
+#[derive(Clone, Copy, Debug)]
+pub struct CacheLate {
+    #[cfg(wz_rows_late)]
+    rows: LateRows,
+}
+
+impl CacheLate {
+    /// Memory committed whole.
+    pub const WHOLE: Self = Self {
+        #[cfg(wz_rows_late)]
+        rows: LateRows::WHOLE,
+    };
+
+    /// Memory committed as far as `rows` says, its column.
+    #[cfg(wz_rows_late)]
+    pub const fn of(rows: LateRows) -> Self {
+        Self { rows }
+    }
+}
+
 /// An arena of kept samples: a session's, a subscriber's share of it, or one over bytes a program
-/// lent a cache or a subscriber of its own. The payloads' arena is of the same form.
-pub type CacheTable = Tlsf<2, 1>;
+/// lent a cache or a subscriber of its own.
+#[derive(Debug)]
+pub struct CacheTable {
+    blocks: Blocks,
+    /// The samples its caches lost for want of room.
+    #[cfg(feature = "log")]
+    lost: u32,
+    /// How far the column the arena ends is committed.
+    #[cfg(wz_rows_late)]
+    late: LateRows,
+    /// The bytes of the column before the arena's control, and all of its bytes.
+    #[cfg(wz_rows_late)]
+    column: (usize, usize),
+}
+
+impl CacheTable {
+    /// Whether the build's log is told of the samples an arena has no room for
+    /// ([`Self::count_lost`]).
+    pub const TELLS: bool = cfg!(feature = "log");
+
+    /// The arena over the span of `bytes` bytes at `span` ([`table_over`]).
+    ///
+    /// # Safety
+    /// As [`table_over`]'s.
+    pub unsafe fn over(span: NonNull<u8>, bytes: usize) -> Option<Self> {
+        // SAFETY: the caller's, the span committed whole.
+        unsafe { Self::over_late(span, bytes, 0, CacheLate::WHOLE) }
+    }
+
+    /// [`Self::over`] of a span that ends a column committed as far as `late` says and starts
+    /// `before` bytes into it: a block past that is committed as it is taken.
+    ///
+    /// # Safety
+    /// As [`table_over`]'s, but that the bytes past what `late` says are committed are valid once
+    /// they are; `late` is the column's, its block standing while the arena does, and no other
+    /// column of its account grows beside a take of the arena.
+    pub unsafe fn over_late(
+        span: NonNull<u8>,
+        bytes: usize,
+        before: usize,
+        late: CacheLate,
+    ) -> Option<Self> {
+        // SAFETY: the caller's; nothing of the span is written.
+        let blocks = unsafe { table_over(span, bytes) }?;
+        #[cfg(not(wz_rows_late))]
+        let _ = (before, late);
+        #[cfg(wz_rows_late)]
+        let column = {
+            let at = blocks.base().as_ptr() as usize;
+            let before = before.saturating_add(at.wrapping_sub(span.as_ptr() as usize));
+            let area = (blocks.area().as_ptr() as usize).wrapping_sub(at);
+            let to_area = before.saturating_add(area);
+            (before, to_area.saturating_add(blocks.area_bytes()))
+        };
+        let table = Self {
+            blocks,
+            #[cfg(feature = "log")]
+            lost: 0,
+            #[cfg(wz_rows_late)]
+            late: late.rows,
+            #[cfg(wz_rows_late)]
+            column,
+        };
+        #[cfg(wz_rows_late)]
+        let table = {
+            let mut table = table;
+            table.end_at_committed();
+            table
+        };
+        Some(table)
+    }
+
+    /// The bytes the control of an arena over `bytes` bytes takes.
+    pub const fn control_bytes(bytes: usize) -> usize {
+        Blocks::control_bytes(bytes)
+    }
+
+    /// The first byte of the column the arena ends.
+    #[cfg(wz_rows_late)]
+    fn column_start(&self) -> NonNull<u8> {
+        // SAFETY: the arena's control lies so many bytes into the column (`Self::over_late`).
+        unsafe { self.blocks.base().sub(self.column.0) }
+    }
+
+    /// End the blocks where the column's committed bytes do.
+    #[cfg(wz_rows_late)]
+    fn end_at_committed(&mut self) {
+        let column = (self.column_start(), self.column.1);
+        // SAFETY: the arena was made to the column's end, and what is committed only grows, so no
+        // block has passed it.
+        unsafe { self.blocks.end_at_committed(column, &self.late) };
+    }
+
+    /// A block of at least `bytes` bytes and the bytes it has, the pages it lies in committed first
+    /// where they wait; `None` where the arena has none so long free or the system no page to give.
+    pub fn take(&mut self, bytes: usize) -> Option<(NonNull<u8>, usize)> {
+        #[cfg(wz_rows_late)]
+        if self.late.waiting() != 0 {
+            return self.take_reaching(bytes);
+        }
+        self.blocks.take(bytes)
+    }
+
+    /// [`Self::take`] of an arena with bytes that wait. Where they are too few for the block they are
+    /// committed all the same, so a walk of the blocks counts every free byte there is
+    /// (`each_block`), which a block let go of beside them may make long enough.
+    #[cfg(wz_rows_late)]
+    #[inline(never)]
+    fn take_reaching(&mut self, bytes: usize) -> Option<(NonNull<u8>, usize)> {
+        let (rows, room) = (self.column_start(), self.column.1);
+        // SAFETY: the blocks end where `late` says the column is committed (`Self::over_late`), and
+        // no other column of its account grows beside this call.
+        let taken = unsafe {
+            self.blocks
+                .take_reaching(bytes, 0, (rows, room), &mut self.late)
+        };
+        if taken.is_some() || bytes > self.whole_bytes() || bytes <= self.tail_bytes() {
+            return taken;
+        }
+        // SAFETY: as above; the column holds so many bytes.
+        if unsafe { self.late.reach(rows, room) } {
+            self.end_at_committed();
+        }
+        None
+    }
+
+    /// The bytes of the arena's blocks, those not committed yet among them.
+    #[cfg(wz_rows_late)]
+    fn whole_bytes(&self) -> usize {
+        let start = self.column_start().as_ptr() as usize;
+        let past = (self.blocks.area().as_ptr() as usize).wrapping_sub(start);
+        self.column.1.saturating_sub(past)
+    }
+
+    /// The bytes of the arena no block has reached, those not committed yet among them.
+    #[cfg(wz_rows_late)]
+    fn tail_bytes(&self) -> usize {
+        self.whole_bytes()
+            .saturating_sub(self.blocks.reached_bytes())
+    }
+
+    /// How many bytes of the arena's blocks are free, those not committed yet among them.
+    pub fn free_bytes(&self) -> usize {
+        let free = self.blocks.free_bytes();
+        #[cfg(wz_rows_late)]
+        let free = free
+            .saturating_add(self.whole_bytes())
+            .saturating_sub(self.blocks.area_bytes());
+        free
+    }
+
+    /// Count a sample a cache of the arena's lost for want of room, and answer how many were, itself
+    /// among them, where the log is to be told: at the first and at each doubling, so a program that
+    /// goes on past the room does not fill the log. `None` for any other, and always in a build
+    /// without the `log` feature.
+    pub fn count_lost(&mut self) -> Option<u32> {
+        #[cfg(feature = "log")]
+        {
+            self.lost = self.lost.saturating_add(1);
+            self.lost.is_power_of_two().then_some(self.lost)
+        }
+        #[cfg(not(feature = "log"))]
+        None
+    }
+}
+
+impl Deref for CacheTable {
+    type Target = Blocks;
+
+    fn deref(&self) -> &Blocks {
+        &self.blocks
+    }
+}
+
+impl DerefMut for CacheTable {
+    fn deref_mut(&mut self) -> &mut Blocks {
+        &mut self.blocks
+    }
+}
 
 /// The arena over the span of `bytes` bytes at `span`, its control on the span's first granule and
 /// its blocks after it, none of them written: the form an arena of kept samples takes over a span
@@ -20,15 +227,15 @@ pub type CacheTable = Tlsf<2, 1>;
 /// # Safety
 /// The span is valid for reads and writes, reached by nothing else while the arena lives, and
 /// outlives it and every block taken from it.
-pub unsafe fn table_over(span: NonNull<u8>, bytes: usize) -> Option<CacheTable> {
+pub unsafe fn table_over(span: NonNull<u8>, bytes: usize) -> Option<Blocks> {
     let skip = span.as_ptr().align_offset(GRANULE);
     let bytes = bytes.checked_sub(skip)?;
-    let control = CacheTable::control_bytes(bytes);
+    let control = Blocks::control_bytes(bytes);
     let area = bytes.checked_sub(control)?;
     // SAFETY: the caller's: the control and the blocks after it lie in the span, apart.
     unsafe {
         let at = span.add(skip);
-        CacheTable::new(at, at.add(control), area)
+        Blocks::new(at, at.add(control), area)
     }
 }
 
@@ -58,6 +265,12 @@ pub const HOLD_BACK_BYTES: usize = {
         whole
     }
 };
+
+/// The bytes at the start of an arena over `bytes` bytes its first block reaches: what an open that
+/// commits its block in parts commits of it.
+pub const fn first_bytes(bytes: usize) -> usize {
+    CacheTable::control_bytes(bytes).saturating_add(LEAST_BLOCK)
+}
 
 /// The bytes of a session's arena whose caches keep samples in `cache` bytes and whose
 /// `subscribers` each hold them back in a block of their own ([`HOLD_BACK_BYTES`]), all at once:
@@ -117,6 +330,10 @@ mod tests {
         assert_eq!(table.area(), unsafe { start.add(GRANULE + control) });
         assert_eq!(table.area_bytes(), 1024 - GRANULE - control);
         assert_eq!(table.free_bytes(), table.area_bytes());
+        // SAFETY: as above, and the arena before it is read no more.
+        let whole = unsafe { CacheTable::over(span, 1024 - ALIGN) }.expect("an arena");
+        assert_eq!((whole.base(), whole.area()), (table.base(), table.area()));
+        assert_eq!(whole.free_bytes(), table.free_bytes());
         let least = CacheTable::control_bytes(GRANULE) + LEAST_BLOCK;
         assert_eq!(
             CacheTable::control_bytes(least),
@@ -126,5 +343,104 @@ mod tests {
         assert!(unsafe { table_over(start, least - 1) }.is_none());
         // SAFETY: as above.
         assert!(unsafe { table_over(start, least) }.is_some());
+    }
+
+    /// The samples an arena's caches lose are told at the first and at each doubling, and never in a
+    /// build with no log. Turned red by a count that tells each loss, or none.
+    #[test]
+    fn the_samples_lost_are_told_at_each_doubling() {
+        let mut memory = [0u128; 64];
+        let start = NonNull::from(&mut memory).cast::<u8>();
+        // SAFETY: the span is the array, used by nothing else while the arena lives.
+        let mut table = unsafe { CacheTable::over(start, 1024) }.expect("an arena");
+        let told: std::vec::Vec<u32> = (0..9).filter_map(|_| table.count_lost()).collect();
+        let doubled: &[u32] = if CacheTable::TELLS {
+            &[1, 2, 4, 8]
+        } else {
+            &[]
+        };
+        assert_eq!(told, doubled);
+    }
+
+    /// An arena that ends a column committed in parts hands out what one committed whole does, to its
+    /// last byte, commits each chunk as a block first reaches it, and says all of its free bytes from
+    /// the start; a block whose page the system refuses is refused, and taken once it gives one; and a
+    /// block too long for what no block reached leaves none of it waiting. Turned red by blocks cut
+    /// past what is committed, by an arena that ends where its first pages do, by one that commits
+    /// ahead of its blocks, or by a walk of the blocks that misses bytes that wait.
+    #[cfg(wz_rows_late)]
+    #[test]
+    fn an_arena_committed_in_parts_hands_out_what_a_whole_one_does() {
+        use wz_heap::late_commit::{recorded, LateBlock, LateRef, OpenCommit, CHUNK, PAGE};
+        const PAGES: usize = 40;
+        const BEFORE: usize = 48;
+        const SAMPLE: usize = 2_000;
+        let bytes = PAGES * PAGE - BEFORE;
+        let late_over = |block: &recorded::Block, account: &LateBlock| {
+            // SAFETY: the account and the block outlive the walk, its column and the arena, which alone
+            // uses them; the first bytes of the column are committed by the walk.
+            unsafe {
+                let account = LateRef::new(NonNull::from(account));
+                let mut walk = OpenCommit::new(block.0, 0, account);
+                let late = walk
+                    .column(0, 1, PAGES * PAGE, BEFORE + first_bytes(bytes))
+                    .expect("the door answers");
+                assert!(walk.finish(PAGES * PAGE));
+                CacheTable::over_late(block.0.add(BEFORE), bytes, BEFORE, CacheLate::of(late))
+                    .expect("an arena")
+            }
+        };
+        let whole_block = recorded::Block::of(PAGES);
+        // SAFETY: the block outlives the arena, which alone uses it.
+        let mut whole =
+            unsafe { CacheTable::over(whole_block.0.add(BEFORE), bytes) }.expect("an arena");
+
+        let block = recorded::Block::of(PAGES);
+        let account = LateBlock::new(recorded::door);
+        let mut table = late_over(&block, &account);
+        let waited = account.waiting();
+        assert_eq!(
+            waited,
+            (PAGES - 1) * PAGE,
+            "the first page alone is committed"
+        );
+        assert_eq!(table.free_bytes(), whole.free_bytes());
+        while table.reached_bytes() + SAMPLE + LEAST_BLOCK <= table.area_bytes() {
+            assert!(table.take(SAMPLE).is_some() && whole.take(SAMPLE).is_some());
+        }
+        assert_eq!(account.waiting(), waited, "nothing committed ahead");
+        recorded::refuse_after(Some(0));
+        let free = table.free_bytes();
+        assert!(table.take(PAGE).is_none(), "the system gives no page");
+        assert_eq!((table.free_bytes(), account.waiting()), (free, waited));
+        recorded::refuse_after(None);
+        assert!(table.take(PAGE).is_some() && whole.take(PAGE).is_some());
+        assert_eq!(account.waiting(), waited - CHUNK, "one chunk");
+        loop {
+            let (late, all) = (table.take(SAMPLE), whole.take(SAMPLE));
+            assert_eq!(late.map(|(_, len)| len), all.map(|(_, len)| len));
+            assert_eq!(table.free_bytes(), whole.free_bytes());
+            if all.is_none() {
+                break;
+            }
+        }
+        assert_eq!(account.waiting(), 0);
+
+        let block = recorded::Block::of(PAGES);
+        let account = LateBlock::new(recorded::door);
+        let mut table = late_over(&block, &account);
+        let half = table.free_bytes() / 2;
+        assert!(table.take(half - PAGE).is_some());
+        assert!(account.waiting() != 0);
+        assert!(
+            table.take(half + 2 * PAGE).is_none(),
+            "past what no block reached"
+        );
+        assert_eq!(
+            account.waiting(),
+            0,
+            "all of it is in the walk of the blocks"
+        );
+        assert_eq!(table.free_bytes(), table.blocks.free_bytes());
     }
 }

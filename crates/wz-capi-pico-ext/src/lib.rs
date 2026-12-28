@@ -129,6 +129,15 @@ pub use core_view::time_base;
 #[cfg(all(feature = "transfer-endpoint", not(feature = "replay-cache")))]
 pub use core_view::zid;
 // The core's doors a transfer endpoint's binding to a session calls, where the build has them.
+#[cfg(all(
+    feature = "transfer-endpoint",
+    feature = "publication-fallback",
+    feature = "face-send-places",
+    feature = "link-peer",
+    feature = "connectivity",
+    feature = "locality-options-sub"
+))]
+pub use core_view::locality;
 pub use core_view::{abi, bytes, ext_interface, keyexpr, session};
 #[cfg(all(
     feature = "transfer-endpoint",
