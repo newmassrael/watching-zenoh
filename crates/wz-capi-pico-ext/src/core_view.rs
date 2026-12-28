@@ -632,8 +632,6 @@ pub mod publication {
     pub const ZEXT_SEND_NO_ROUTE: zext_send_outcome_t = 2;
     /// Dropped for congestion.
     pub const ZEXT_SEND_DROPPED: zext_send_outcome_t = 3;
-    /// Refused, as the put's code says.
-    pub const ZEXT_SEND_REFUSED: zext_send_outcome_t = 4;
 
     /// What became of one write (`zext_send_report_t`), which the core writes before the put
     /// returns.
@@ -688,7 +686,7 @@ pub mod publication {
         pub target_count: usize,
         pub fallback: u8,
         pub reserved_fallback: [u8; 7],
-        pub link_report: *mut super::link_report::zext_link_report_t,
+        pub link_report: *mut crate::link_report::zext_link_report_t,
         pub reserved_link_report: [u8; 8 - core::mem::size_of::<usize>()],
     }
 
@@ -725,48 +723,6 @@ pub mod publication {
                 ext: *const zext_put_options_t,
             ) -> crate::result::ZResult;
         }
-    }
-}
-
-/// The report of what became of each of a put's sends, link by link, which a transfer endpoint's
-/// binding tells a lack of room from no link by (`crate::link_report`).
-#[cfg(all(
-    feature = "transfer-endpoint",
-    feature = "publication-fallback",
-    feature = "face-send-places",
-    feature = "link-peer",
-    feature = "connectivity"
-))]
-pub mod link_report {
-    /// Why a send came to its outcome (`zext_send_reason_t`).
-    pub type zext_send_reason_t = u8;
-    /// A group's send noted once, by the group's slot alone.
-    pub const ZEXT_GROUP_ENTRIES_ONCE: u8 = 0;
-
-    /// What became of one send on one link or group (`zext_link_outcome_t`).
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    pub struct zext_link_outcome_t {
-        pub slot: u8,
-        pub outcome: u8,
-        pub result: crate::result::ZResult,
-        pub reason: zext_send_reason_t,
-        pub reserved: [u8; 4],
-        pub node: super::zid::z_id_t,
-    }
-
-    /// The report of a write's sends (`zext_link_report_t`), whose counts and entries the core
-    /// writes before the put returns.
-    #[repr(C)]
-    pub struct zext_link_report_t {
-        pub struct_size: usize,
-        pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
-        pub entries: *mut zext_link_outcome_t,
-        pub capacity: usize,
-        pub count: usize,
-        pub past_capacity: usize,
-        pub group_entries: u8,
-        pub reserved_group_entries: [u8; 7],
     }
 }
 

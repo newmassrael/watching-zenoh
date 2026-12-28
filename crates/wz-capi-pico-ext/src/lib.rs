@@ -132,7 +132,19 @@ pub use core_view::{abi, bytes, ext_interface, keyexpr, session};
     feature = "link-peer",
     feature = "connectivity"
 ))]
-pub use core_view::{connectivity, link_peer, link_report, publication};
+pub use core_view::{connectivity, link_peer, publication};
+// The report of a put's links the binding reads: the core's file, types and constants alone, so
+// both libraries lay out one report. The words the binding does not name are the core's program's.
+#[cfg(all(
+    feature = "transfer-endpoint",
+    feature = "publication-fallback",
+    feature = "face-send-places",
+    feature = "link-peer",
+    feature = "connectivity"
+))]
+#[allow(dead_code)]
+#[path = "../../wz-capi-pico/src/link_report/shape.rs"]
+pub mod link_report;
 #[cfg(feature = "replay-cache")]
 pub use core_view::{decl_watch, get, get_end, query, zid};
 

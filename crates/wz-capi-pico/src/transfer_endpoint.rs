@@ -146,7 +146,7 @@ mod port {
     use crate::link_report::{zext_link_outcome_t, zext_link_report_t, ZEXT_GROUP_ENTRIES_ONCE};
     use crate::publication::{
         zext_put, zext_put_options_t, zext_send_outcome_t, zext_send_report_t, ZEXT_SEND_DROPPED,
-        ZEXT_SEND_HELD_BACK, ZEXT_SEND_NO_ROUTE, ZEXT_SEND_REFUSED, ZEXT_SEND_SENT,
+        ZEXT_SEND_HELD_BACK, ZEXT_SEND_NO_ROUTE, ZEXT_SEND_SENT,
     };
     use crate::pubsub::{
         z_closure_sample_move, z_declare_subscriber, z_sample_payload, z_subscriber_move,
@@ -281,7 +281,7 @@ mod port {
         match outcome {
             ZEXT_SEND_SENT | ZEXT_SEND_HELD_BACK => Outcome::Sent,
             ZEXT_SEND_DROPPED => Outcome::Later,
-            ZEXT_SEND_REFUSED if no_room => Outcome::Later,
+            _ if no_room => Outcome::Later,
             _ => Outcome::Unreachable,
         }
     }

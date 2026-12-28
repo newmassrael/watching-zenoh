@@ -267,8 +267,6 @@ mod transfer_binding_types {
         view::publication::zext_link_set_t => crate::link_slots::zext_link_set_t,
         view::publication::zext_retry_t => crate::publication::zext_retry_t,
         view::publication::zext_put_options_t => crate::publication::zext_put_options_t,
-        view::link_report::zext_link_outcome_t => crate::link_report::zext_link_outcome_t,
-        view::link_report::zext_link_report_t => crate::link_report::zext_link_report_t,
     );
 
     #[cfg(not(feature = "replay-cache"))]
@@ -590,44 +588,6 @@ fn every_function_and_value_the_transfer_binding_imports_is_the_core_s() {
     assert_eq!(
         view::publication::ZEXT_SEND_HELD_BACK,
         crate::publication::ZEXT_SEND_HELD_BACK
-    );
-    assert_eq!(
-        view::publication::ZEXT_SEND_REFUSED,
-        crate::publication::ZEXT_SEND_REFUSED
-    );
-    assert_eq!(
-        view::link_report::ZEXT_GROUP_ENTRIES_ONCE,
-        crate::link_report::ZEXT_GROUP_ENTRIES_ONCE
-    );
-    same_size!(
-        view::link_report::zext_link_outcome_t,
-        crate::link_report::zext_link_outcome_t
-    );
-    same_fields!(
-        view::link_report::zext_link_outcome_t,
-        crate::link_report::zext_link_outcome_t;
-        slot,
-        outcome,
-        result,
-        reason,
-        reserved,
-        node
-    );
-    same_size!(
-        view::link_report::zext_link_report_t,
-        crate::link_report::zext_link_report_t
-    );
-    same_fields!(
-        view::link_report::zext_link_report_t,
-        crate::link_report::zext_link_report_t;
-        struct_size,
-        reserved_size,
-        entries,
-        capacity,
-        count,
-        past_capacity,
-        group_entries,
-        reserved_group_entries
     );
     same_size!(view::zid::z_id_t, crate::zid::z_id_t);
     same_size!(

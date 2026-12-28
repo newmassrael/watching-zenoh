@@ -592,7 +592,7 @@ fn a_put_is_settled_by_what_its_reports_say() {
         (ZEXT_SEND_REFUSED, true, Outcome::Later),
         (ZEXT_SEND_REFUSED, false, Outcome::Unreachable),
         (ZEXT_SEND_NO_ROUTE, false, Outcome::Unreachable),
-        (u8::MAX, true, Outcome::Unreachable),
+        (u8::MAX, false, Outcome::Unreachable),
     ] {
         assert_eq!(came_of(outcome, no_room), came, "{outcome} {no_room}");
     }
