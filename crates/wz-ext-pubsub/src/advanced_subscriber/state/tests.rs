@@ -1895,6 +1895,48 @@ fn a_lent_hold_back_that_evicts_gives_up_the_wait_when_full() {
     unsafe { place.assume_init_drop() };
 }
 
+/// A publisher whose history is on its way has its first samples waited for, and one the span has no
+/// room for that comes before all that waits goes on at once, whatever the span does when full, with
+/// what waits kept and handed on in its turn. Turned red by one refused, or by the later ones handed on
+/// before it: either loses the publisher's oldest with no miss told.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_first_sample_a_full_hold_back_has_no_room_for_goes_on_before_what_waits() {
+    for overflow in [Overflow::EvictOldest, Overflow::RefuseNew] {
+        let bytes = bytes_of_records(2, &sequenced(0, 0).record());
+        let mut words = vec![u64::MAX; bytes.div_ceil(8)];
+        let span = span_of(&mut words, bytes);
+        let (delivered, misses) = (
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(Mutex::new(Vec::new())),
+        );
+        let mut share = None;
+        let mut place = Box::<State>::new_zeroed();
+        // SAFETY: as the test above's.
+        let state =
+            unsafe { over_lent(&mut place, &mut share, span, overflow, &delivered, &misses) };
+        let request = state
+            .handle_heartbeat(&[0x02], 7, 4, NOW)
+            .expect("the beacon asks for a history");
+        for sn in [3, 4] {
+            assert!(state.ingest(sequenced(sn, 0), true, NOW).is_none());
+        }
+        assert!(delivered.lock().unwrap().is_empty(), "both wait");
+        assert!(
+            state.handle_heartbeat(&[0x02], 7, 5, NOW).is_none(),
+            "a beacon asks no more while they wait"
+        );
+        for sn in 0..3 {
+            let _ = state.ingest(sequenced(sn, 0), false, NOW);
+        }
+        state.finish_recovery(request.tag);
+        assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3, 4], "{overflow:?}");
+        assert!(misses.lock().unwrap().is_empty(), "{overflow:?}");
+        // SAFETY: as the test above's.
+        unsafe { place.assume_init_drop() };
+    }
+}
+
 /// A machine whose lent ring refuses new samples keeps what it holds when full: the new sample is
 /// neither held nor delivered, and is a hole its source's recovery fills. Turned red by a refusal
 /// that flushes what is held (sn 2 and 3 delivered before sn 1) or delivers the refused sample.
