@@ -119,8 +119,9 @@ unsafe fn put(publisher: &ze_owned_advanced_publisher_t) {
 
 /// pico's `Z_CONGESTION_CONTROL_BLOCK`.
 const CONGESTION_BLOCK: z_congestion_control_t = 1;
-/// The values put before the subscriber's node opens.
-const BEFORE: u32 = 30;
+/// The values put before the subscriber's node opens: no more than one answer finds room for on a
+/// link that carries nothing else.
+const BEFORE: u32 = 20;
 
 /// How the two nodes meet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

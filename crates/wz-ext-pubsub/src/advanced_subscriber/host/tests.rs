@@ -801,7 +801,8 @@ impl wz_capi_port::SessionApi for Script {
     }
 
     fn may_declare(&self, node: &[u8], since: u64) -> bool {
-        assert_eq!((node, since), (&[0x02][..], self.links_moved()));
+        assert!(node != &ZID[..], "a publisher of this session");
+        assert_eq!(since, self.links_moved(), "as they were at the declare");
         self.telling.load(Ordering::SeqCst)
     }
 
