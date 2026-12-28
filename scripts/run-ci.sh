@@ -11199,11 +11199,11 @@ layer_c1an_cargo_test_adminspace_nodefault() {
 # The default Layer C1 carries neither the feature nor the access-acl combo, so this
 # lane is the sole coverage:
 #   1. ON arm: the `wzconfig_` live-drive family (config-mutate-runtime,access-acl)
-#      — a config mutation flips the live admit->deny verdict
-#      (wzconfig_reconfigure_drives_the_live_forwarder), the same instance also
-#      serves the admin read (wzconfig_one_instance_drives_forwarder_and_serves_
-#      admin_read), and the R311y48 config-WRITE merge reads via the
-#      `interceptors()` getter then reapplies
+#      — a config mutation flips the live admit->deny verdict and the same
+#      instance serves it to the admin read
+#      (wzconfig_one_instance_drives_forwarder_and_serves_admin_read), and the
+#      R311y48 config-WRITE merge reads via the `interceptors()` getter then
+#      reapplies
 #      (wzconfig_interceptors_getter_backs_the_config_write_merge);
 #   2. OFF arm: wzconfig_reconfigure_is_inert_without_config_mutate_runtime — the
 #      mutation is stored but never applied (access-acl alone);

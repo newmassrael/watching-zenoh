@@ -70,14 +70,7 @@ impl RecordingLinkDriver {
     /// lane without them does not see it as dead code.
     #[cfg(all(
         feature = "routing-router-hat",
-        any(
-            feature = "transport-multilink",
-            feature = "access-acl",
-            all(
-                feature = "zenoh-config",
-                any(feature = "access-downsampling", feature = "access-quota")
-            )
-        )
+        any(feature = "transport-multilink", feature = "access-acl")
     ))]
     pub(crate) fn reset(&self) {
         self.frames

@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tokio engine leaves, and what its tests promise must stand in a test of the cooperative engine or of what the two share before it does. Of the seventeen tests of the config driven onto its router, twelve state rules a document writes and are held by the tests of the interceptors, of the open plan and of the cooperative engine; two are said by a third that stays. Three stay, since the cooperative engine changes no rule while it runs and is registered as owing that. The last test of the startup phases goes with them: a port tried once inside a listen that is given a time fails the open of the cooperative engine when that port is required. zenoh goes on without the port because it drops the answer of its own listening, and with it the exit_on_failure its operator wrote; that is read as a defect and not followed.
+'''
+changes = '''
+- crates/wz-capi-coop/src/tests/retry_budget.rs: a required port tried once fails the timed open, and the same port free opens it
+- crates/wz-runtime-tokio/src/config/forwarder_tests.rs, startup_phase.rs, config.rs, test_fixtures.rs: fifteen tests go, three stay, their gates follow
+- crates/wz-open-plan/src/zenoh_config.rs: the tests of the access rules name the two zids and a rule no policy names
+- deploy/test-sets/removed.toml, scripts/run-ci.sh, docs/design/tokio-engine-exit.md, docs/zenoh-logic-as-sce-kinds/files.md: say what holds each
+'''
+verification = '''
+- the open's retry tests of wz-capi-coop: 4 passed; the config tests left in wz-runtime-tokio: 2 and 1 passed; the two access tests of wz-open-plan: 2 passed
+- clippy of wz-runtime-tokio in its default form, with every feature and in the form of the inert test, of wz-open-plan with every feature and of wz-capi-coop in the form of the new test: rc 0
+- the static gates of the lane and land_preflight --tip: rc 0
+- not run: the whole suites; no size verdict, since only tests moved
+'''
+carry = '''
+- None.
+'''
