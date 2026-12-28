@@ -554,6 +554,9 @@ fn a_write_one_link_of_which_goes_while_it_waits_for_another_is_told_in_part() {
 ))]
 #[test]
 fn a_retried_put_whose_link_goes_in_a_pause_is_told_in_part() {
+    /// More puts than the full link's buffers hold: one that waits for no room is staged there
+    /// where one that waits would send what is.
+    const FILL: usize = 64;
     let retry = wz_session_core::admission_retry::AdmissionRetry::new(3, 1_000)
         .expect("a retry of three further passes");
     for congestion in [CongestionControl::Block, CongestionControl::Drop] {
@@ -578,7 +581,7 @@ fn a_retried_put_whose_link_goes_in_a_pause_is_told_in_part() {
                     }
                 });
                 let options = options(congestion).with_admission_retry(retry);
-                let answer = (0..WRITES_AT_MOST)
+                let answer = (0..FILL)
                     .map(|_| {
                         world
                             .listener
