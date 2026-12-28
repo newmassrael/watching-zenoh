@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Reds of gates and one lane on main are mended where they stood, and no gate is loosened. A core file of the pico C library's crate held the test of the doors that cut a message into pieces, and so named three doors above it; the test now stands beside the transfer sender and reaches the simulated world by its C surface, as a program does. The doors reach the shared bookkeeping of those pieces through a core module that the direction gate's table did not name: it is named there now, since it drives the publisher's C door alone and both libraries compile it. The pico open branched on a copy of the policy that says when links open; it reads the policy itself, which a build may fix. Two tests of the cooperative library returned early, without a session, in a build that kept the Interest limit; a refused limit now fails them by name. The proxy of an interop test waited for its one dial in a thread that nothing ended; the dial is awaited beside the driver, whose end ends the wait. Two tables named a test and a file that are gone.
+'''
+changes = '''
+- piece_put_world.rs stands under transfer_sender/ and reads the world by zext_internal_sim_world_*, which gains moving, stop_reading, read_again and turns_to_rest
+- layer_direction_gate names PiecePuts of piece_put among the helpers a door may use, by the rule of the ten beside it
+- The pico open asks policy.link_activation() where it branches; the kept row of retraction_name names the file that function moved to
+- link_interest lowers its Interest limit by the tests' one door, which panics where a build refuses it
+- The coalescing proxy of pico_read_task_twice_and_diff takes the driver's dial beside a watch of the driver's end
+- released_port_gate drops the row of the deleted datagram pool test
+- wz-capi-pico-ext declares link-facts as a feature of the core's that it does not offer
+- The upstream feature census test counts the answered rows from the table
+'''
+verification = '''
+- wz-capi-pico piece_put 2 passed, transfer_endpoint::binding 11 passed, redial_world 14 passed, each in its leg's form
+- wz-capi-coop tests::link_interest 17 passed in the host-pages form and 16 passed in the send-lock form
+- wz-verify upstream_feature_census, released_port and layer_direction 24 passed, 3 ignored
+- Clippy with all targets, no warning of this tree's: wz-capi-pico in three forms, wz-capi-coop, wz-capi-pico-ext with transfer-sender, wz-integration-tests, wz-verify
+- Images of nostd, api and pdef move by 0 bytes of flash and of RAM
+- The interop test of the proxy is compiled and not run here: it is an ignored test of the interop lane
+- No rule was undone to see these tests red
+'''
+carry = '''
+- completeness_gate asks a recorded run of the layer that runs zenoh-pico's own tests over wz, which only the release candidate's run writes
+- A comment of udp_pipeline.rs still cites the deleted datagram pool test
+'''
