@@ -2460,6 +2460,46 @@ fn a_late_publisher_has_its_cache_recovered() {
     assert_eq!(script.get_count(), 2);
 }
 
+/// A hole a history leaves is asked for as the get ends, whether the startup get left it or a
+/// publisher's met again, and told only once nobody has it. Turned red by an end that gives it up
+/// unasked (`State::next_hole` in the one, `Run::ask_after` in the other).
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[test]
+fn a_hole_a_history_leaves_is_asked_for_as_the_get_ends() {
+    let script = Script::new(1);
+    let options = AdvancedSubscriberOptions::new()
+        .with_recovery(RecoveryConfig::new())
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    let (_subscriber, delivered, misses) = recording(&script, options);
+    let asked = |n: usize| script.gets.lock().unwrap()[n].stated.clone();
+    script.reply(0, 0, &reply(0, 10));
+    script.reply(0, 0, &reply(2, 12));
+    script.end_leg(0, 0);
+    assert_eq!(*delivered.lock().unwrap(), [10]);
+    assert_eq!(script.get_count(), 2);
+    assert_eq!(asked(1), "_sn=1..");
+    script.reply(1, 0, &reply(1, 11));
+    script.reply(1, 0, &reply(2, 12));
+    script.end_leg(1, 0);
+    assert_eq!(*delivered.lock().unwrap(), [10, 11, 12]);
+
+    script.token_callback(0)(LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: &format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
+        token_id: 1,
+    });
+    script.reply(2, 0, &reply(5, 15));
+    script.end_leg(2, 0);
+    assert_eq!(script.get_count(), 4);
+    assert_eq!(asked(3), "_sn=3..");
+    assert!(misses.lock().unwrap().is_empty());
+    script.reply(3, 0, &reply(4, 14));
+    script.end_leg(3, 0);
+    assert_eq!(*delivered.lock().unwrap(), [10, 11, 12, 14, 15]);
+    assert_eq!(*misses.lock().unwrap(), [1], "3 was asked for and is gone");
+    assert_eq!(script.get_count(), 4);
+}
+
 /// The one reader of the `@adv` key refuses a key whose id part is missing or is not a number, and
 /// neither the heartbeat arm nor the late-publisher arm asks anything for one; a numbered key asks
 /// in each. Turned red by an arm that reads the key apart from the reader and accepts what it
