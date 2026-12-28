@@ -11399,6 +11399,30 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8324": {
+      "decision_summary": "Eight more test cases ask what the base says and no case asked. A node reads past a transport OAM to the message after it, whatever the encoding of its body (TP-TOAM-1). A zenoh id is other than zero, so a node answers neither an InitAck (TP-INIT-11) nor an InitSyn (TP-INIT-12) that holds zero. The attachment of a Del reaches the subscriber (TP-DEL-1), an Interest is read with its three extensions, the node id among them (TP-INT-10), and the reserved bits of the QoS extension of a Frame change nothing (TP-SN-11). A new requirement, B-CLOSE-6, says what a node does that reads its own zenoh id in an InitSyn or an InitAck: it establishes no session and ends the link with a Close of reason connection to self (0x07). TP-CLOSE-10 asks it of the node that dialled and TP-CLOSE-11 of the one that listens, and both let the Close come at the Init or at the Open, as zenoh sends it. zenoh and zenoh-c pass all eight and zenoh-pico fails all eight, each with its line in the expected verdicts. wz passes six: it does refuse a session with itself, at the Init, but its Close says invalid (0x02), so the two are expected to fail on it until that is mended.",
+      "changes_bullets": [
+        "conformance/suite: requirement B-CLOSE-6, a sentence in B-ENC-4, eight test cases with their purposes, components, configurations and expected verdicts, and nine templates",
+        "conformance/suite/ats/records: a run of zenoh-pico and of wz-zenoh-c for each of the eight, and of zenoh for the two that neither of those passes",
+        "conformance/suite/unasked.toml: seven rows are gone, and the words that need a session of two links, of compression, of shared memory or over datagrams say that they wait for a configuration",
+        "crates/wz-conformance-run: the made implementation reads a transport OAM, a Del, an Interest with extensions and an InitSyn of any length of id, says its zenoh id, and has six new faults; the test of the catalog reads what a case needs off its purpose and not off its name",
+        "crates/wz-conformance-suite: the new documents are carried"
+      ],
+      "verification_bullets": [
+        "both live groups over the six libraries, on the merge with main: each verdict is the expected one",
+        "cargo test -p wz-conformance-run --lib, interpreted and catalog: 79 passed, which holds that each of the eight cases fails the faults it is to catch",
+        "cargo test -p wz-conformance-run --test wz_conformance_run_it records: 4 passed, the new records replay to their verdicts",
+        "cargo test -p wz-conformance-suite --lib, ats, documents, structure, expected, coverage, purposes and revision: 58 passed",
+        "cargo clippy of wz-conformance-run and wz-conformance-suite, all targets, -D warnings: clean"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "wz closes a session with itself for the reason invalid and not connection to self: TP-CLOSE-10 and TP-CLOSE-11 are expected to fail on it until the reason is mended",
+        "the source info of a Del is sent but no sample can say it, so that it was read whole is judged only by the attachment after it"
+      ]
     }
   },
   "inventory_entries": {
