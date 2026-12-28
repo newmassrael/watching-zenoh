@@ -1661,3 +1661,25 @@ the least build and in the one of every feature, and 5 and at most 4 once each d
 That the first query's row and the first reply's lie on one page is a test
 (`a_gets_first_rows_lie_in_one_page`) and not an assertion of the build: a build sets the tables'
 limits, and with rows long enough no place serves, where the rows lie as before.
+
+### 8.23 The lists of an allocator that nothing was given back to
+
+The allocator of an area (`Tlsf`) keeps a control beside the blocks: a second-level bitmap for each
+first level and the heads of the free lists. The lay wrote all of it, the bitmaps as no list and the
+heads as no block, though the takes of an open are cut from the area's untouched tail and need none
+of it. The levels already say what stands: the first-level bitmap, which the allocator holds itself,
+says which second-level bitmaps hold a list, and a bitmap says which heads hold a block. So
+(`CL-1`) a word is read only where the level above it says it stands, and is written with the first
+free block laid there:
+
+| the word | read before | read now |
+|---|---|---|
+| a second-level bitmap | by every search and every block laid or taken out | where the first-level bitmap holds its bit (`Tlsf::lists_of`) |
+| a list's head | by every block laid or taken out | where its class's bitmap holds its bit (`Tlsf::first_of`) |
+
+A block taken out of its list writes the head only where another block follows it, and does not read
+it again to learn that the list is empty: the block's own two links say so.
+
+The memory of the control needs no value, so an allocator is laid over a region a program lends as
+over pages of the system. Estimated and not measured: an open leaves about five lines of data of the
+lists untouched in the single-thread profile.

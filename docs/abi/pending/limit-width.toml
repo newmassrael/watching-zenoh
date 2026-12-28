@@ -1,0 +1,12 @@
+summary = '''
+A bound among the limits a config document states (zext/limits) is a whole number up to 4294967294
+or "unbounded", in a library of any word size: a larger number is refused as outside the limit's
+range, and 4294967295, which the header gives a bound the build leaves open, states "unbounded". A
+64-bit library took any number up to its own word before; a 32-bit one answers as it did.
+'''
+change = "meaning"
+reason = '''
+A session keeps each limit in 32 bits, the width the build's own ranges already end at, so a number
+past it is refused where it is stated and never cut.
+'''
+approved_by = "the owner's delegate, 2026-12-28"
