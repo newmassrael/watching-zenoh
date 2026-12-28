@@ -6852,7 +6852,7 @@ kind = "bound"
 open_count = true
 driven = "local"
 on_heap = "advisory"
-default = 8
+default = 100
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -6863,7 +6863,9 @@ help = '''
 The advanced publishers a session holds at once, each the C object over
 the publisher, its cache and its detection token, which are counted in
 their own tables. Declaring one more is refused with
-_Z_ERR_SYSTEM_OUT_OF_MEMORY while every one is held.
+_Z_ERR_SYSTEM_OUT_OF_MEMORY while every one is held. An open reserves the
+addresses of their places and writes none of them: a place is taken as its
+publisher is declared.
 '''
 
 [limit.pico]
@@ -6872,7 +6874,11 @@ reason = "zenoh-pico keeps what its advanced publishers hold on its heap, bounde
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the advanced publishers a session declares, and zenoh-pico keeps each on the heap with no constant of its own; the default holds eight, more than any of zenoh-pico's own tests holds on one session at once."
+reason = "No key of upstream's configuration bounds the advanced publishers a session declares, and zenoh-pico keeps each on the heap with no constant of its own. Each is a publisher of the session's too, so the default is MAX_PUBLISHERS's: a program that declares every publisher it may as an advanced one is refused by no lower count."
+
+[limit.no_os]
+value = 8
+reason = "A microcontroller's image reserves every place at its open, whether a publisher is declared there or not. The value is more than any of zenoh-pico's own tests holds on one session at once."
 
 [[limit]]
 id = "MAX_ADVANCED_SUBSCRIBERS"
@@ -6881,7 +6887,7 @@ kind = "bound"
 open_count = true
 driven = "local"
 on_heap = "advisory"
-default = 8
+default = 100
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -6892,7 +6898,10 @@ help = '''
 The advanced subscribers a session holds at once, owned or background,
 each the C object over the subscriber, its history and recovery and its
 detection token, which are counted in their own tables. Declaring one more
-is refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY while every one is held.
+is refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY while every one is held. An open
+reserves the addresses of their places and of the bytes each holds samples
+back in (ADVANCED_SUBSCRIBER_PENDING_BYTES), and writes none of them: they are
+taken as a subscriber is declared and as samples reach it.
 '''
 
 [limit.pico]
@@ -6901,7 +6910,11 @@ reason = "zenoh-pico keeps what its advanced subscribers hold on its heap, bound
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the advanced subscribers a session declares, and zenoh-pico keeps each on the heap with no constant of its own; the default holds eight, more than any of zenoh-pico's own tests holds on one session at once."
+reason = "No key of upstream's configuration bounds the advanced subscribers a session declares, and zenoh-pico keeps each on the heap with no constant of its own. Each is a subscriber of the session's too, so the default is MAX_SUBSCRIPTIONS's: a program that declares every subscriber it may as an advanced one is refused by no lower count."
+
+[limit.no_os]
+value = 8
+reason = "A microcontroller's image reserves every place, and the bytes each subscriber holds samples back in, at its open, whether a subscriber is declared there or not. The value is more than any of zenoh-pico's own tests holds on one session at once."
 
 [[limit]]
 id = "MAX_SAMPLE_MISS_LISTENERS"

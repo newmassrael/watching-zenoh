@@ -242,10 +242,14 @@ pub(super) const ADVANCED_CACHE_BYTES: usize = limit(
     option_env!("WZ_LIMIT_ADVANCED_CACHE_BYTES"),
     no_os_or(1632, 4194304),
 );
-pub(super) const MAX_ADVANCED_PUBLISHERS: usize =
-    limit(option_env!("WZ_LIMIT_MAX_ADVANCED_PUBLISHERS"), 8);
-pub(super) const MAX_ADVANCED_SUBSCRIBERS: usize =
-    limit(option_env!("WZ_LIMIT_MAX_ADVANCED_SUBSCRIBERS"), 8);
+pub(super) const MAX_ADVANCED_PUBLISHERS: usize = limit(
+    option_env!("WZ_LIMIT_MAX_ADVANCED_PUBLISHERS"),
+    no_os_or(8, 100),
+);
+pub(super) const MAX_ADVANCED_SUBSCRIBERS: usize = limit(
+    option_env!("WZ_LIMIT_MAX_ADVANCED_SUBSCRIBERS"),
+    no_os_or(8, 100),
+);
 pub(super) const MAX_SAMPLE_MISS_LISTENERS: usize =
     limit(option_env!("WZ_LIMIT_MAX_SAMPLE_MISS_LISTENERS"), 4);
 pub(super) const MAX_ADVANCED_SOURCES: usize = limit(
