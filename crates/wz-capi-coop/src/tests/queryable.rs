@@ -4590,6 +4590,7 @@ fn owing_a_full_stack_beside(
                 } else {
                     config.whatami
                 },
+                #[cfg(feature = "listen")]
                 dial_set: if several {
                     crate::DialSet::Every
                 } else {
