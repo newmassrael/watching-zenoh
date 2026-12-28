@@ -207,7 +207,7 @@ pub(super) const ROOM: usize = if cfg!(feature = "replay-cache") {
 const PUTS: usize = ROOM << 1;
 /// The bit of a face's mark set beside [`PUTS`] where the put waits for a look alone, its link's room
 /// being none it lacked: no wait for that room brings the look. Set and taken with that one.
-#[cfg(wz_owes_answers)]
+#[cfg(all(wz_owes_answers, feature = "replay-cache"))]
 const AT_ONCE: usize = PUTS << 1;
 /// Where the bit past the debts' lies ([`AMID`]).
 #[cfg(wz_owes_answers)]
