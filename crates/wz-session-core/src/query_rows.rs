@@ -227,7 +227,7 @@ pub struct RowFinal {
 
 /// How a turn of an answer ended ([`FinalHolds::end_turn`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct TurnEnd {
+pub struct FinalTurn {
     /// The place the query came by, `None` for a query that holds no row.
     pub at: Option<usize>,
     /// The QoS of the Final that leaves, where this was the last of what held the query.
@@ -732,12 +732,12 @@ impl<P: Storage> FinalHolds<P> {
         rid: RequestId,
         kept: Option<bool>,
         keep_finals: bool,
-    ) -> TurnEnd {
+    ) -> FinalTurn {
         let found = self.at(generation, rid);
         let Some((at, row)) = found.and_then(|at| Some((at, self.holds.get(at)?))) else {
-            return TurnEnd::default();
+            return FinalTurn::default();
         };
-        TurnEnd {
+        FinalTurn {
             at: Some(usize::from(row.at)),
             short: row.marks.has(Marks::SHORT),
             due: kept.and_then(|kept| self.let_go(at, kept, keep_finals)),

@@ -6569,7 +6569,7 @@ mod cut {
         use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 
         /// What a get heard, its callback gone once the get is over.
-        type Heard = Arc<Mutex<Vec<(bool, Vec<u8>)>>>;
+        type Heard = Arc<wz_host_sync::Mutex<Vec<(bool, Vec<u8>)>>>;
 
         let network = Arc::new(Network::default());
         let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
@@ -6580,7 +6580,7 @@ mod cut {
         });
         let second = open_member(&network, 2, config).expect("the second joins");
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+        let kept: Arc<wz_host_sync::Mutex<Vec<QueryRow>>> = Arc::default();
         let slot = Arc::clone(&kept);
         let reach = crate::EngineHold::downgrade(&second);
         second
@@ -6598,7 +6598,7 @@ mod cut {
                               _queryable: wz_capi_port::QblId| {
                             let engine = reach.upgrade().expect("the session answering its query");
                             let held = engine.keep_query(row).expect("room to keep the query");
-                            slot.lock().unwrap().extend(held);
+                            slot.lock().extend(held);
                         },
                     ),
                 ),
@@ -6621,7 +6621,6 @@ mod cut {
                 None,
                 ReplyCallback::shared(move |view: &ReplyRef<'_>| {
                     into.lock()
-                        .unwrap()
                         .push((view.kind == ReplyKind::Err, view.payload.to_vec()));
                 }),
             );
@@ -6629,24 +6628,22 @@ mod cut {
             heard
         };
         let held = ask("demo/group/a");
-        eventually("the second to keep the query", || {
-            kept.lock().unwrap().len() == 1
-        });
+        eventually("the second to keep the query", || kept.lock().len() == 1);
         let refused = ask("demo/group/b");
         eventually("the refused get to end", || {
             Arc::strong_count(&refused) == 1
         });
         assert_eq!(second.queries_refused(), 1);
         assert_eq!(
-            *refused.lock().unwrap(),
+            *refused.lock(),
             [(true, b"too many queries kept".to_vec())],
             "why nothing answers it"
         );
         assert!(
-            Arc::strong_count(&held) == 2 && held.lock().unwrap().is_empty(),
+            Arc::strong_count(&held) == 2 && held.lock().is_empty(),
             "CONTROL: the kept query's get waits"
         );
-        for row in core::mem::take(&mut *kept.lock().unwrap()) {
+        for row in core::mem::take(&mut *kept.lock()) {
             second.release_query(row);
         }
         eventually("the kept query's get to end", || {

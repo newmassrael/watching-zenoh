@@ -867,7 +867,7 @@ fn a_final_owed_in_picos_dialect_carries_no_qos_of_its_query() {
 #[test]
 fn a_turns_end_lets_go_of_its_hold_and_its_keep_by_one_body() {
     let mut holds = holds(2);
-    let ended = |at, due| TurnEnd {
+    let ended = |at, due| FinalTurn {
         at,
         due,
         short: false,

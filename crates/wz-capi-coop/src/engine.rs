@@ -16257,7 +16257,7 @@ fn is_of_no_link(row: wz_capi_port::QueryRow) -> bool {
 #[cfg(all(feature = "queryable", not(wz_owes_answers)))]
 wz_session_core::thin_fn! {
     /// What an answer's end reads at the decision to send its Final (`Session::end_answer`).
-    struct FinalDue: Fn() -> wz_session_core::query_plane::TurnEnd;
+    struct FinalDue: Fn() -> wz_session_core::query_plane::FinalTurn;
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -24845,7 +24845,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         rid: wz_session_core::wire_id::RequestId,
         release: query::Release,
         keep: bool,
-    ) -> wz_session_core::query_plane::TurnEnd {
+    ) -> wz_session_core::query_plane::FinalTurn {
         let kept = match release {
             #[cfg(feature = "router")]
             query::Release::Hold => Some(false),
@@ -24984,7 +24984,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         generation: u64,
         to: wz_session_core::query_plane::UnsentFinal,
     ) {
-        let final_due = || wz_session_core::query_plane::TurnEnd {
+        let final_due = || wz_session_core::query_plane::FinalTurn {
             at: Some(to.place()),
             due: Some(to.qos()),
             short: false,
