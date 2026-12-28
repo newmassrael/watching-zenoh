@@ -14144,6 +14144,22 @@
         "Where a program lends a subscriber its hold-back, the rows past the sixteenth take room of the lent bytes.",
         "The images' sizes were not measured before this was handed over."
       ]
+    },
+    "Round 8448": {
+      "decision_summary": "The documentation example of a reach of the places an ABI keeps in a session still answered the bare value, though the reach answers an option since a call made inside the program refuses it. The example no longer compiled, so the documentation tests of the crate failed. It now names the option.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine.rs: the example of `Session::with_places` answers `Option<usize>`"
+      ],
+      "verification_bullets": [
+        "cargo test --doc of wz-capi-coop, filtered to `with_places`: 3 ran, 3 passed",
+        "the static gates and the preflight of the tip: rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
