@@ -235,11 +235,8 @@ impl<'a> ResponseWriter<'a> {
                         .timestamp()
                         .filter(|_| cfg!(feature = "pubsub-timestamp")),
                     // An encoding is a Put's only: a Del has no slot for it.
-                    encoding: encoding.filter(|encoding| {
-                        cfg!(feature = "pubsub-encoding")
-                            && payload.is_some()
-                            && !encoding.is_default()
-                    }),
+                    encoding: encoding
+                        .filter(|_| cfg!(feature = "pubsub-encoding") && payload.is_some()),
                     source_info: source_info.filter(|_| cfg!(feature = "reply-source-info")),
                     attachment: attachment.filter(|_| cfg!(feature = "pubsub-attachment")),
                 }
@@ -252,12 +249,10 @@ impl<'a> ResponseWriter<'a> {
                 payload: Some(ReplyRun::of(payload)),
                 timestamp: None,
                 // Its id packed with the schema bit as `ResponseErrBuilder::encoding` packs it.
-                encoding: encoding
-                    .map(|(id, schema)| crate::reply_stage::ReplyEncoding {
-                        packed_id: id.wrapping_shl(1),
-                        schema: schema.map(ReplyRun::of),
-                    })
-                    .filter(|encoding| !encoding.is_default()),
+                encoding: encoding.map(|(id, schema)| crate::reply_stage::ReplyEncoding {
+                    packed_id: id.wrapping_shl(1),
+                    schema: schema.map(ReplyRun::of),
+                }),
                 source_info: None,
                 attachment: None,
             },
@@ -396,6 +391,11 @@ impl ReplyBody<'_> {
     /// the timestamp, the encoding, the source info and the attachment extensions, and the payload.
     fn write(&self, out: &mut Layout<'_>) {
         let is_put = self.header == PUT_HEADER;
+        // No message carries the default one.
+        let encoding = self
+            .encoding
+            .as_ref()
+            .filter(|encoding| !encoding.is_default());
         if is_put || self.header == DEL_HEADER {
             out.byte(REPLY_HEADER);
         }
@@ -405,7 +405,7 @@ impl ReplyBody<'_> {
         if self.timestamp.is_some() {
             header |= FLAG_T;
         }
-        if self.encoding.is_some() {
+        if encoding.is_some() {
             header |= wire_const::FLAG_Z_PUT_E;
         }
         out.byte(chained(header, left));
@@ -413,7 +413,7 @@ impl ReplyBody<'_> {
             out.vle(stamp.time);
             out.zbuf(stamp.zid);
         }
-        if let Some(encoding) = &self.encoding {
+        if let Some(encoding) = encoding {
             // The id's low bit is the schema's flag.
             out.vle(u64::from(
                 (encoding.packed_id & !1) | u32::from(encoding.schema.is_some()),
