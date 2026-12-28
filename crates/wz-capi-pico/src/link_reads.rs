@@ -622,8 +622,9 @@ mod tests {
         /// dialler's publisher on its connect row reads a match there and a write that goes there;
         /// its publisher limited to a port's slot reads the same match and a write that goes
         /// nowhere, since the dialler listens on no port; its publisher on a key nobody subscribes
-        /// reads neither; and the listener's own publisher, on the key the dialler subscribes,
-        /// reads both on its port's slot. Turned red by an answer that
+        /// reads no match, and a write that goes there until the listener said it told all it holds;
+        /// and the listener's own publisher, on the key the dialler subscribes, reads both on its
+        /// port's slot. Turned red by an answer that
         /// leaves the entity's set out of `routed` (`Reach`), counts a link without its peer's
         /// declaration as `matching` (`FilterMatch::declared_on`), or numbers a face by another
         /// slot than the one a set names it by (`link_sets::face_link`).
@@ -675,6 +676,12 @@ mod tests {
                     publisher_on(&dialler, &key("demo/reads/nobody"), None),
                     publisher_on(&listener, &to_dialler, None),
                 ];
+                let nobody = publisher_links(&publishers[2]);
+                assert_eq!(
+                    (nobody.matching.slots, nobody.routed.slots),
+                    (0, dialled),
+                    "a match of the listener's may be on its way"
+                );
                 world.turns_until("the listener's subscriber to reach the dialler", || {
                     publisher_links(&publishers[0]).matching.slots == dialled
                 });
@@ -693,8 +700,10 @@ mod tests {
                     "the peer declared it all the same"
                 );
                 assert_eq!(to_port.routed.slots, 0, "no link of its set is up");
-                let nobody = publisher_links(&publishers[2]);
-                assert_eq!((nobody.matching.slots, nobody.routed.slots), (0, 0));
+                world.turns_until("the listener to have told the dialler all it holds", || {
+                    publisher_links(&publishers[2]).routed.slots == 0
+                });
+                assert_eq!(publisher_links(&publishers[2]).matching.slots, 0);
                 assert_eq!(
                     publisher_links(&publishers[3]).routed.slots,
                     port,
