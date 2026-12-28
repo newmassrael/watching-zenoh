@@ -10598,9 +10598,9 @@ layer_c1ag_cargo_test_transport_compose() {
 # The LAST clippy arm is the publish stamp's feature-OFF arm with a clock in
 # the build: `time-hlc` on, `pubsub-timestamp` off. Every other runtime clippy
 # above keeps the defaults, which carry `pubsub-timestamp`, so the
-# `not(feature = "pubsub-timestamp")` arms of `resolve_publish_timestamp` and
-# `stamps_publishes` were judged with `time-hlc` only where some unrelated lane
-# happened to drop the default. Named here, a future lane that adds
+# `not(feature = "pubsub-timestamp")` arm of `resolve_publish_timestamp` was
+# judged with `time-hlc` only where some unrelated lane happened to drop the
+# default. Named here, a future lane that adds
 # `pubsub-timestamp` to its own arms cannot take that judgement away. The
 # loopback pieces are the ones Layer C1bj's metadata-OFF arm uses, so the
 # stamp's two consumers are compiled with the field dropped.
