@@ -6129,8 +6129,9 @@ mod record_walk_tests {
 
         /// What a message answers is read off its first bytes: the request a Response names, with
         /// whether its key names a declared one, and the Interest a Declare is made for. A message that
-        /// answers nothing one by one, and one cut before its id, answer none. Turned red by a token
-        /// pushed to a subscriber read as an answer, or by a panic at a cut head.
+        /// answers nothing one by one, one cut before its id, and a Response whose id is wider than a
+        /// request's, answer none. Turned red by a token pushed to a subscriber read as an answer, by a
+        /// panic at a cut head, or by an id cut to a request's width.
         #[test]
         fn a_message_says_what_it_answers_in_its_first_bytes() {
             use wire_const::{FLAG_N_DECLARE_I, N_MID_DECLARE, N_MID_PUSH, N_MID_RESPONSE};
@@ -6149,6 +6150,8 @@ mod record_walk_tests {
                 &[N_MID_DECLARE, 9][..],
                 &[N_MID_PUSH, 9],
                 &[N_MID_RESPONSE, 0xac],
+                // One past `u32::MAX`, whose low 32 bits are 0.
+                &[N_MID_RESPONSE, 0x80, 0x80, 0x80, 0x80, 0x10, 0],
                 &[N_MID_DECLARE | FLAG_N_DECLARE_I],
                 &[],
             ] {
