@@ -595,7 +595,7 @@ fn keys_named_by_ids_take_turns_with_no_take_of_the_sessions_lock() {
                     apart(0, 2),
                     "and leaves none where it lies on them",
                 ),
-                (vec![2, 1], apart(0, 2), kept(0, 2), "which are kept again"),
+                (vec![1, 2], apart(0, 2), kept(0, 2), "which are kept again"),
             ],
         ),
     ];

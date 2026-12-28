@@ -10900,6 +10900,10 @@ impl FanReach {
 type KindsRow<Key, S, L, T, Q, M, O, Lt> =
     SubscriberRow<Key, Latched<Listener<S, L, T, Q, M, O>, Lt>>;
 
+/// The one row a record reaches with its place, where it reaches one alone ([`PinnedFanOut::alone`]).
+type RowAlone<'r, Key, S, L, T, Q, M, O, Lt> =
+    Option<(usize, &'r KindsRow<Key, S, L, T, Q, M, O, Lt>)>;
+
 /// Whether `row` is of a kind whose calls are handed `record` ([`KindFacts::record`]). Each
 /// reach asks it in the arm that names its record, not once before the walk: a record read ahead
 /// of the walk is a loop invariant the walk would be compiled again for, once per record.
@@ -11186,7 +11190,7 @@ impl<'k> PinnedFanOut<'k> {
     pub fn alone<'r, Key, S, L, T, Q, M, O: OutlivedKind + 'r, Lt>(
         &mut self,
         rows: impl IntoIterator<Item = (usize, &'r KindsRow<Key, S, L, T, Q, M, O, Lt>)>,
-    ) -> Option<(usize, &'r KindsRow<Key, S, L, T, Q, M, O, Lt>)>
+    ) -> RowAlone<'r, Key, S, L, T, Q, M, O, Lt>
     where
         Key: KeyBacking + 'r,
         S: 'r,
