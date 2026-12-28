@@ -711,8 +711,8 @@ const _: LimitDomain = MaxPendingReplies::DOMAIN;
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type MaxPendingRepliesHeld = Limited<MaxPendingReplies, { MaxPendingReplies::HELD }>;
 
-/// `MAX_PENDING_FINALS`: The queries a session may owe the end of an answer between two
-/// sends.
+/// `MAX_PENDING_FINALS`: The queries a session answers at once: each a callback runs on,
+/// one the program keeps to answer later, and one whose end waits for its link's room.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaxPendingFinals;
 

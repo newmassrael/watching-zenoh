@@ -141,6 +141,8 @@ pub struct UnsentFinal {
     rid: RequestId,
     at: u16,
     qos: QosLevel,
+    /// Whether an Err leaves before it ([`Self::refusal`]).
+    refusal: bool,
 }
 
 impl UnsentFinal {
@@ -153,7 +155,28 @@ impl UnsentFinal {
             rid,
             at: u16::try_from(at).unwrap_or(u16::MAX),
             qos,
+            refusal: false,
         }
+    }
+
+    /// This Final, of a query refused that its engine answers with an Err first
+    /// ([`crate::reply_stage::ReplyParts::refusal`]).
+    #[must_use]
+    pub const fn refusal(self) -> Self {
+        Self {
+            refusal: true,
+            ..self
+        }
+    }
+
+    /// Whether the Err of a refused query is still to leave before this Final.
+    pub const fn is_refusal(&self) -> bool {
+        self.refusal
+    }
+
+    /// The Err left: the Final alone is owed.
+    pub const fn refusal_told(&mut self) {
+        self.refusal = false;
     }
 
     /// Whether `other` ends or answers the same query: the same link, request id and place.
@@ -197,10 +220,10 @@ const fn generation_key(generation: u64) -> u32 {
 /// The queries the session answers, one row each, by the link generation and request id they
 /// came with, as many as it was lent: the value of `MAX_PENDING_FINALS` the session's open
 /// resolved under the build's (the deploy `limits` key `pending_finals`). A Request takes its row
-/// as it arrives, before any queryable is asked ([`Self::arrive`]); one that finds none is REFUSED:
-/// no callback runs for it, nothing answers it and no Final is sent, as zenoh-pico refuses a query
-/// it cannot build (`vendor/zenoh-pico/src/session/queryable.c` @
-/// `z_result_t _z_trigger_queryables(`, which returns before any callback and sends no Final).
+/// as it arrives, before any queryable is asked ([`Self::arrive`]); one that finds none is REFUSED
+/// and counted: no callback runs for it. What its requester hears is its engine's to say
+/// ([`RequestFinals::refused`]): the engine that answers it sends an Err where a queryable of the
+/// session's would have been asked, and the Final.
 /// The row is the one record that the query owes its Final: its dispatch, each queryable's call
 /// and each keep hold it, and the last to let go hands back the Final it owes. The table is of the
 /// policy `P`: lent from the session's arena at its open, or placed in its region, and let go of
@@ -342,6 +365,12 @@ impl<P: Storage> FinalHolds<P> {
     /// How many Requests were refused as they arrived, for want of a row ([`Self::arrive`]).
     pub fn refused(&self) -> u32 {
         u32::from(self.refused)
+    }
+
+    /// A Request refused as it arrived arrives again, as its owned projection does: the refusal is
+    /// counted by the arrival that ends it, if it is one.
+    pub fn arrives_again(&mut self) {
+        self.refused = self.refused.saturating_sub(1);
     }
 
     /// Where the row of `rid` on link `generation` lies, while its Final has not begun to leave.
@@ -798,6 +827,7 @@ impl<P: Storage> FinalHolds<P> {
                 rid: row.rid,
                 at: row.at,
                 qos: row.owed().unwrap_or(QosLevel::DEFAULT),
+                refusal: false,
             })
     }
 

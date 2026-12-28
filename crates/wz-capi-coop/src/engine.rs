@@ -24606,6 +24606,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             generation,
             rid,
             replies,
+            false,
             FinalDue::new(&|| self.end_hold(generation, rid, release, false)),
         );
         #[cfg(test)]
@@ -24772,7 +24773,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// reads the place and, where this was the last hold, the QoS of the Final, whose row goes with
     /// it. The Final joins the frame the turn's replies were held in, waiting for its link's room
     /// there, and the hold the turn raised is let go of after it. One whose place holds another
-    /// session than its query came on is dropped and counted.
+    /// session than its query came on is dropped and counted. With `refusal` the Err of a refused
+    /// query leaves before it.
     // `due` is a reference to a call, not a type of it: the answer's turn and the Final of a
     // dispatch are its two callers, and a body for each, with the sends it hands the place, would
     // be two copies of everything but the one call that differs.
@@ -24782,6 +24784,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         generation: u64,
         rid: wz_session_core::wire_id::RequestId,
         replies: bool,
+        refusal: bool,
         due: FinalDue<'_>,
     ) {
         let end = AnswerEnd {
@@ -24789,6 +24792,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             generation,
             replies,
             rid,
+            refusal,
             owes: core::cell::Cell::new(None),
             #[cfg(wz_holds_in_call)]
             held: core::cell::Cell::new(false),
@@ -24830,7 +24834,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         to: wz_session_core::query_plane::UnsentFinal,
     ) {
         let final_due = || (Some(to.place()), Some(to.qos()));
-        self.end_answer(generation, to.rid(), false, FinalDue::new(&final_due));
+        self.end_answer(
+            generation,
+            to.rid(),
+            false,
+            to.is_refusal(),
+            FinalDue::new(&final_due),
+        );
     }
 
     /// Hand `sample` to the liveliness subscriber `row` is the record of, a call of it begun, made

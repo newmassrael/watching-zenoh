@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The rows of the engine's own tables that no open writes: the answers owed, the periodic jobs, the
+//! The rows of the engine's own tables that no open writes: the queries held (where the rows lie
+//! apart alone, `StatePlaces` holding them elsewhere), the answers owed, the periodic jobs, the
 //! queries waited for, the lists published, the operations' plans, the marks of the faces' owners
 //! and the slots of the prepared puts. Each table's head lies in the engine, among the fields every
 //! open writes; its rows are written as they are first used.
@@ -165,12 +166,19 @@ fn next_slots(laid: &Laid, next: &mut At) -> super::PreparedSlots {
     unsafe { wz_session_core::placed::PlacedRef::of_place(slots) }
 }
 
+/// The rows of the queries the session holds unanswered.
+#[cfg(all(feature = "queryable", wz_rows_apart))]
+pub(super) type HeldRows =
+    UnmadeRows<super::FinalHold, { wz_session_core::caps::MAX_PENDING_FINALS }>;
+
 impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
     /// The bytes of the rows of every table ([`Self::laid`]), which the open's plan lays out as one
     /// row: a constant of the build.
     #[cfg(wz_rows_apart)]
     pub(super) const BYTES: usize = {
         let spans: &[usize] = &[
+            #[cfg(feature = "queryable")]
+            HeldRows::SPAN,
             #[cfg(wz_owes_answers)]
             (super::owed::ReplyRows::SPAN + super::owed::ByteRows::SPAN),
             #[cfg(feature = "ticker")]
@@ -201,8 +209,14 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
     /// none. The prepared puts' slots lie last and are taken from their end
     /// (`wz_session_core::filter_verdicts::PutPlaces`), so the first puts kept write beside the first
     /// link's queue, which the open writes.
+    /// The queries' held lie before them all, handed to their own maker
+    /// ([`Self::held_finals`]).
     #[cfg(wz_rows_apart)]
     pub(super) fn laid(laid: &Laid, at: At) -> Self {
+        #[cfg(feature = "queryable")]
+        let at = at.past(HeldRows::SPAN);
+        // A build whose one table is the queries' held lays no other out.
+        #[allow(unused_mut, unused_variables)]
         let mut next = at;
         Self {
             #[cfg(wz_owes_answers)]
@@ -225,6 +239,17 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
             #[cfg(not(wz_pushes_apart))]
             of: core::marker::PhantomData,
         }
+    }
+
+    /// The table of the queries the session holds unanswered, of `rows` rows of the build's, over the
+    /// rows laid out for it at `at` of `laid`, where [`Self::laid`] lays the others' out after it.
+    #[cfg(all(feature = "queryable", wz_rows_apart))]
+    pub(super) fn held_finals(
+        laid: &Laid,
+        at: At,
+        rows: usize,
+    ) -> super::query::HeldFinals<crate::StatePolicy> {
+        laid.table(at, rows)
     }
 
     /// The rows of tables that each hold their own.
@@ -293,9 +318,16 @@ mod tests {
         // SAFETY: the whole arena is its body, and nothing else is lent of it.
         let laid = unsafe { Laid::over(&arena, 0) };
         let rows = Rows::laid(&laid, At::BODY);
+        #[cfg(feature = "queryable")]
+        let held = Rows::held_finals(&laid, At::BODY, wz_session_core::caps::MAX_PENDING_FINALS);
         #[cfg(wz_pushes_apart)]
         let [first, second] = rows.published;
         let spans: &[(usize, usize)] = &[
+            #[cfg(feature = "queryable")]
+            (
+                held.as_ptr() as usize,
+                held.capacity() * core::mem::size_of::<super::super::FinalHold>(),
+            ),
             #[cfg(wz_owes_answers)]
             span(rows.owed.rows),
             #[cfg(wz_owes_answers)]

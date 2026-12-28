@@ -601,9 +601,19 @@ pub(in crate::engine) unsafe fn lend_session<
         feature = "connectivity"
     ))]
     let region_places = unsafe { StateLayout::places_at(state) };
+    // The rows of the queries held lie with those of the engine's own tables where they lie apart,
+    // so a limit a host states high costs no page before a query is kept.
+    #[cfg(all(feature = "queryable", wz_rows_apart))]
+    let tables = PlacedTables {
+        held_finals: table_rows::EngineTableRows::<Abi>::held_finals(
+            &laid,
+            plan.places().engine_rows_at(),
+            counts.held_queries,
+        ),
+    };
     // SAFETY: as above, for the plain tables' fields: each table is held by the plane or the
     // state it is moved into, both dropped before the block.
-    #[cfg(feature = "queryable")]
+    #[cfg(all(feature = "queryable", not(wz_rows_apart)))]
     let tables = unsafe { StatePlaces::tables(region_places, counts.held_queries) };
     // SAFETY: as above, for the queryables' and the watches' fields.
     let StateParts::<Abi> {
