@@ -1177,17 +1177,7 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
         whole: Option<Owed>,
     ) -> OwedTurn;
 
-    /// [`Self::tell_owed`] of a face found owed something ([`Self::owes_changes`]).
-    #[cfg(not(wz_told_at_once))]
-    fn tell_owing(
-        &mut self,
-        at: usize,
-        now_ms: Option<u64>,
-        reach: &Reach<'_, C, L>,
-        whole: Option<Owed>,
-    ) -> OwedTurn;
-
-    /// The changes of [`Self::tell_owing`] written to the face's link: what the walk came to, for
+    /// The changes of [`Self::tell_owed`] written to the face's link: what the walk came to, for
     /// [`Self::settle_owed`]; `None` where the write stops with nothing to settle, the face owed as
     /// it was.
     #[cfg(not(wz_told_at_once))]
@@ -1223,8 +1213,12 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
     fn tell_owed_faces(&mut self, legs: &mut Legs<'_, C, L, Abi>) -> bool;
 
-    /// The faces that are up and owed something still, but for those whose replay waits for the time
-    /// of its next turn: what the session's reader writes once their links have room.
+    /// The faces that are up and owed something still ([`Self::owes_changes`]), but for those whose
+    /// replay waits for the time of its next turn: what the session's reader writes once their links
+    /// have room. Found among the faces the tables mark as owed (`SessionTables::next_owing_face`)
+    /// alone: a face is marked as the declarations change, as its link comes up, and while its replay
+    /// owes a turn or its end, so no other face can owe. The mark of a place that holds no face is
+    /// taken off on the way.
     #[cfg(not(wz_told_at_once))]
     fn owing_faces(&mut self) -> super::ToldFaces;
 
@@ -1275,13 +1269,6 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
         declared: wz_session_core::session_tables::KeyexprRef,
         reach: &super::Reach<'_>,
     ) -> bool;
-
-    /// The faces [`Self::owes_changes`] holds for, found among the faces the tables mark as owed
-    /// (`SessionTables::next_owing_face`) alone: a face is marked as the declarations change, as
-    /// its link comes up, and while its replay owes a turn or its end, so no other face can owe.
-    /// The mark of a place that holds no face is taken off on the way.
-    #[cfg(not(wz_told_at_once))]
-    fn owing_changes(&mut self) -> super::ToldFaces;
 
     /// Whether the peer of every face was told every declaration the session holds: no face's
     /// replay is under way, read off the faces. A session that keeps nothing of what its peers
@@ -2184,8 +2171,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    // Out of line: the one door of every write of what a face is owed, an operation's, a turn's
+    // and the reader's alike. The walk has returned by the time its write is settled, so the end of
+    // a transfer is sent over no frame of the walk.
     #[cfg(not(wz_told_at_once))]
-    #[inline]
+    #[inline(never)]
     fn tell_owed(
         &mut self,
         at: usize,
@@ -2196,21 +2186,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.owes_changes(at) {
             return OwedTurn::NONE;
         }
-        self.tell_owing(at, now_ms, reach, whole)
-    }
-
-    // Out of line: the one door of every write of what a face is owed, an operation's, a turn's
-    // and the reader's alike. The walk has returned by the time its write is settled, so the end of
-    // a transfer is sent over no frame of the walk.
-    #[cfg(not(wz_told_at_once))]
-    #[inline(never)]
-    fn tell_owing(
-        &mut self,
-        at: usize,
-        now_ms: Option<u64>,
-        reach: &Reach<'_, C, L>,
-        whole: Option<Owed>,
-    ) -> OwedTurn {
         match self.walk_owed(at, now_ms, reach, whole) {
             Some(walked) => self.settle_owed(at, reach, whole, &walked),
             None => OwedTurn::NONE,
@@ -2550,24 +2525,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let whole = legs.whole();
         let held = legs.take_held_own();
         let mut refused = false;
-        // The faces owed something are found once: a face's write changes what its own place
-        // owes and nothing of another's, so a face found owing nothing here is written nothing.
-        let owing = self.owing_changes();
-        let mut faces = owing;
-        faces.join(&held);
-        for at in faces.places() {
-            if owing.has(at) {
-                let reach = Reach::Held {
-                    tx: legs.tx,
-                    waits: held.has(at),
-                };
-                let turn = self.tell_owing(at, None, &reach, whole);
-                refused |= turn.whole_refused;
-                legs.link_failed |= turn.refused;
-            }
-            if !held.has(at) {
-                continue;
-            }
+        // A face's write changes what its own place owes and nothing of another's. The mark of a
+        // place that holds no face is the walk after this one's to take off (`Self::owing_faces`).
+        let mut from = 0;
+        while let Some(at) = super::tables(&self.app).next_owing_face(from) {
+            from = at.saturating_add(1);
+            let reach = Reach::Held {
+                tx: legs.tx,
+                waits: held.has(at),
+            };
+            let turn = self.tell_owed(at, None, &reach, whole);
+            refused |= turn.whole_refused;
+            legs.link_failed |= turn.refused;
+        }
+        for at in held.places() {
             let wire = self
                 .faces
                 .face(at)
@@ -2646,7 +2617,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     // A face `names_on` holds against owes changes, so the faces the tables mark as owed are the
-    // only ones asked (`Self::owing_changes`).
+    // only ones asked (`Self::owing_faces`).
     #[cfg(all(any(feature = "push", feature = "query"), not(wz_told_at_once)))]
     fn names_everywhere(&self, id: ExprId) -> bool {
         let tables = super::tables(&self.app);
@@ -2667,38 +2638,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         true
     }
 
-    #[cfg(not(wz_told_at_once))]
-    fn owing_changes(&mut self) -> super::ToldFaces {
-        let places = self.faces.places();
-        #[cfg(feature = "router")]
-        let routed = !self.engine.speaks_on_faces();
-        #[cfg(not(feature = "router"))]
-        let routed = false;
-        let mut owing = super::ToldFaces::NONE;
-        let mut from = 0;
-        while let Some(at) = super::tables(&self.app).next_owing_face(from) {
-            if at >= places {
-                break;
-            }
-            from = at.saturating_add(1);
-            if self.owes_changes(at) {
-                owing.set(at);
-            } else if routed || self.faces.face(at).is_none() {
-                // A face placed here later is marked as its link comes up (`start_replay`); once
-                // the router speaks for the session, none is told by it again.
-                super::tables_mut(&mut self.app).owes_nothing(at);
-            }
-        }
-        #[cfg(test)]
-        for (at, _) in self.faces.placed() {
-            assert!(
-                !self.owes_changes(at) || owing.has(at),
-                "the face at {at} is owed changes its mark does not name"
-            );
-        }
-        owing
-    }
-
     #[inline]
     fn told_every_link(&self) -> bool {
         // A face that no longer stands, its session over while its link drains, is owed nothing:
@@ -2716,18 +2655,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(not(wz_told_at_once))]
     fn owing_faces(&mut self) -> super::ToldFaces {
-        let mut owing = self.owing_changes();
-        for at in owing.places() {
-            let waits = self
-                .faces
-                .face(at)
-                .is_none_or(|place| place.replay.waits_its_turn());
-            // A topology list waits for no turn of the replay's.
-            #[cfg(feature = "gossip")]
-            let waits = waits && !super::gossip::owes_list_at(self, at);
-            if waits {
-                owing.clear(at);
+        let places = self.faces.places();
+        #[cfg(feature = "router")]
+        let routed = !self.engine.speaks_on_faces();
+        #[cfg(not(feature = "router"))]
+        let routed = false;
+        let mut owing = super::ToldFaces::NONE;
+        let mut from = 0;
+        while let Some(at) = super::tables(&self.app).next_owing_face(from) {
+            if at >= places {
+                break;
             }
+            from = at.saturating_add(1);
+            let place = self.faces.face(at);
+            if self.owes_changes(at) {
+                let waits = place.is_none_or(|place| place.replay.waits_its_turn());
+                // A topology list waits for no turn of the replay's.
+                #[cfg(feature = "gossip")]
+                let waits = waits && !super::gossip::owes_list_at(self, at);
+                if !waits {
+                    owing.set(at);
+                }
+            } else if routed || place.is_none() {
+                // A face placed here later is marked as its link comes up (`start_replay`); once
+                // the router speaks for the session, none is told by it again.
+                super::tables_mut(&mut self.app).owes_nothing(at);
+            }
+        }
+        #[cfg(test)]
+        for (at, _) in self.faces.placed() {
+            assert!(
+                !self.owes_changes(at) || super::tables(&self.app).owes_face(at),
+                "the face at {at} is owed changes and is not marked"
+            );
         }
         owing
     }
@@ -4741,7 +4701,7 @@ pub(super) fn told_back<'p>(kept: &Kept, plan: &'p HeldPlan) -> Delta<'p> {
     kept.in_form(&mut Reading(plan)).unwrap_or(Change::Unnamed)
 }
 
-/// The faces owed changes of the declarations, read in one walk (`Replays::owing_changes`) and
+/// The faces owed changes of the declarations, read in one walk (`Replays::owing_faces`) and
 /// place by place (`Replays::owes_changes`), each place of the face table first marked owed where
 /// `owe_every` says so: what a test holds the two reads equal by.
 #[cfg(all(test, feature = "std", not(wz_told_at_once)))]
@@ -4758,7 +4718,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 super::tables_mut(&mut core.app).owe_face(at);
             }
         }
-        let walked = core.owing_changes().places().collect();
+        let walked = core.owing_faces().places().collect();
         let each = (0..core.faces.places())
             .filter(|&at| core.owes_changes(at))
             .collect();

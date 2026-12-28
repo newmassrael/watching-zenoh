@@ -87,13 +87,6 @@ impl<const WORDS: usize> FaceBits<WORDS> {
         self.0.iter().all(|word| *word == 0)
     }
 
-    /// Add every place of `other`.
-    pub fn join(&mut self, other: &Self) {
-        for (word, more) in self.0.iter_mut().zip(other.0) {
-            *word |= more;
-        }
-    }
-
     /// The places of the set, the lowest first.
     pub fn places(self) -> impl Iterator<Item = usize> {
         let mut from = 0usize;
