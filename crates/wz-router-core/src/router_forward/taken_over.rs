@@ -334,6 +334,7 @@ impl<
                 ),
             );
         }
+        self.tell_unasked(id);
         if !held.ended {
             self.end_initial_declarations(id, tier);
         }

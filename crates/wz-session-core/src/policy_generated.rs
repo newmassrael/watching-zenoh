@@ -18931,7 +18931,7 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     #[cfg(feature = "carries-interest-future")]
     0b11,
     #[cfg(feature = "carries-interest-answer")]
-    0b10,
+    0b11,
     0b11,
     0b11,
     #[cfg(feature = "carries-reconnect-pace")]
@@ -19012,10 +19012,7 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
 
 /// The policies the build has no row of, as it does not carry their capability, whose one value
 /// keeps a session from becoming a node.
-pub(crate) static OFF_NODE_UNCARRIED: &[&str] = &[
-    #[cfg(not(feature = "carries-interest-answer"))]
-    "interest-answer",
-];
+pub(crate) static OFF_NODE_UNCARRIED: &[&str] = &[];
 
 /// Each policy's names ([`PolicyValue::NAMES`]), in the order of [`SnapshotField`].
 const NAME_PARTS: [&str; POLICY_COUNT] = [

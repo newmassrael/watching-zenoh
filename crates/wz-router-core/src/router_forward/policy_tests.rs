@@ -336,3 +336,128 @@ fn a_nodes_own_writes_reach_nodes_that_declared_nothing_as_its_policy_says() {
         assert_eq!(puts, [0, 0], "{scope:?}: a client's put");
     }
 }
+
+/// A peer that routes tells its client what it holds as the policy says: under `off` everything as
+/// the client comes up, ended by the end of the initial interest, and each later declaration and
+/// its end, answering no Interest; under `on` nothing before the client asks, and then what it
+/// asked for. The CONTROL is a router, which answers under either. Turned red by a node that answers
+/// whatever the policy says (`OnTables::answers_interests`), one that tells a client nothing it did
+/// not ask for (`OnTables::tell_unasked`), or one that forgets the client on the way
+/// (`FutureInterestStore::ask_for_everything`).
+#[test]
+fn a_node_that_answers_no_interest_tells_its_client_everything() {
+    use super::test_session::recording_actions;
+    use wz_session_core::inbound::{parse_inbound, InboundFrame};
+    use wz_session_core::interest_build::{build_interest_propagated_as, InterestKinds};
+    use wz_session_core::policy::{DeclareQosExt, InterestAnswer};
+    const ASKED: u64 = 7;
+    const HOLDER: FaceId = FaceId(1);
+    const CLIENT: FaceId = FaceId(2);
+    let router = (WhatAmI::Router, InterestAnswer::Off);
+    let peers = [InterestAnswer::Off, InterestAnswer::On].map(|answer| (WhatAmI::Peer, answer));
+    for (mode, answer) in peers.into_iter().chain([router]) {
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_interest_answer(answer)
+            .expect("the router's tests carry the answer");
+        let answers = mode == WhatAmI::Router || answer == InterestAnswer::On;
+        let which = format!("{mode:?} {answer:?}");
+        let fwd = RouterForwarder::for_node(
+            mode,
+            Zid::from_slice(&[0x05]),
+            wz_node_time::node_clock::TimestampingEnabled::default(),
+            &policy,
+            &wz_session_core::limits::RuntimeLimits::BUILD,
+        );
+        let client = |id: FaceId, zid: u8| {
+            let (actions, sink) = recording_actions();
+            let zid = wz_session_core::session_zid::SessionZid::new(&[zid, 1]).expect("a zid");
+            actions.fact_remote_peer_zid(|held| *held = Some(zid));
+            actions.fact_peer_whatami(|held| *held = Some(0b10));
+            fwd.register(id, &actions);
+            (actions, sink)
+        };
+        let bring = |from: FaceId, declaration: LentDeclaration<'_>| {
+            let declare = declaration.written_as(DeclareQosExt::Stamped).read_back();
+            let declare = NetworkMessage::Declare(Box::new(declare.expect("a declaration")));
+            route_frame_lent(&fwd, from, &[declare], true, Priority::DEFAULT);
+        };
+        let subscriber = |id: u64, key: &'static str| LentDeclaration::Subscriber {
+            id,
+            mapping_id: 0,
+            suffix: Some(key),
+        };
+        let (_holder, _) = client(HOLDER, 0xA1);
+        bring(HOLDER, subscriber(1, "demo/first"));
+        let (_client, sink) = client(CLIENT, 0xC2);
+        // The subscribers told, by the interest each answers, the ends of subscribers and the
+        // interests ended, since the last look.
+        let told = || {
+            let frames = (0..sink.frame_count()).map(|at| sink.frame_bytes(at));
+            let messages: Vec<NetworkMessage> = frames
+                .filter_map(|frame| match parse_inbound(&frame) {
+                    Ok(InboundFrame::Frame { payload, .. }) => {
+                        wz_session_core::network_message::parse_frame_payload(&payload).ok()
+                    }
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            sink.reset();
+            let mut told = (Vec::new(), 0, Vec::new());
+            for message in &messages {
+                let NetworkMessage::Declare(declare) = message else {
+                    continue;
+                };
+                let interest = declare.interest_id.as_option().copied();
+                match &declare.body {
+                    DeclareOwnedVariant::CodecZenohDeclSubscriber(_) => told.0.push(interest),
+                    DeclareOwnedVariant::CodecZenohUndeclSubscriber(_) => told.1 += 1,
+                    DeclareOwnedVariant::CodecZenohDeclFinal(_) => told.2.extend(interest),
+                    _ => {}
+                }
+            }
+            told
+        };
+        let nothing = || (Vec::new(), 0, Vec::new());
+        let as_it_came = if answers {
+            nothing()
+        } else {
+            (vec![None], 0, vec![INITIAL_INTEREST_ID])
+        };
+        assert_eq!(told(), as_it_came, "{which}: as the client came");
+
+        let kinds = InterestKinds::SUBSCRIBERS;
+        let asked = (0, Some("demo/first"));
+        let ask = build_interest_propagated_as(ASKED, kinds, false, true, true, Some(asked));
+        let ask = NetworkMessage::Interest(ask.expect("an interest"));
+        route_frame_lent(&fwd, CLIENT, &[ask], true, Priority::DEFAULT);
+        let as_it_asked = if answers {
+            (vec![Some(ASKED)], 0, vec![ASKED])
+        } else {
+            nothing()
+        };
+        assert_eq!(told(), as_it_asked, "{which}: as the client asked");
+
+        bring(HOLDER, subscriber(2, "demo/later"));
+        bring(HOLDER, subscriber(3, "demo/first"));
+        let later = if answers {
+            nothing()
+        } else {
+            (vec![None], 0, Vec::new())
+        };
+        assert_eq!(told(), later, "{which}: a key declared later");
+
+        for (id, key) in [(1, "demo/first"), (3, "demo/first"), (2, "demo/later")] {
+            bring(
+                HOLDER,
+                LentDeclaration::UndeclareSubscriber {
+                    id,
+                    key: Some(LiteralKeyexpr::new(key).ext()),
+                },
+            );
+        }
+        let ends = if answers { 1 } else { 2 };
+        assert_eq!(told(), (Vec::new(), ends, Vec::new()), "{which}: the ends");
+    }
+}

@@ -19,8 +19,7 @@ fn becoming_config() -> crate::tests::Stated {
 }
 
 /// The hub on `config`, which answers its peers' Interests where the build carries the answer, as
-/// every session that becomes a node does (`SessionPolicy::kept_from_node`), and the address it is
-/// bound to.
+/// zenoh's session does, and the address it is bound to.
 fn answering_hub(sim: &Sim, config: crate::tests::Stated) -> (HandedSession, SocketAddr) {
     hub_stating(sim, config, |_| {})
 }
@@ -570,6 +569,63 @@ fn a_node_answers_an_id_asked_twice_in_a_frame_as_its_policy_says() {
     }
 }
 
+/// The client that has the hub become a node is told as the hub's `interest-answer` says: under
+/// `off` the subscriber A holds as it comes, ended by the end of the initial interest, and A's
+/// next as A declares it, with no answer to what it asks; under `on` nothing before it asks, and
+/// then what it asked for alone. What it puts reaches A under either. Turned red by a peer the
+/// policy keeps from a node (`SessionPolicy::kept_from_node`: A hears nothing of C's), or by one
+/// that answers whatever the policy says (`OnTables::answers_interests` of wz-router-core).
+#[cfg(feature = "interest-answer")]
+#[test]
+fn a_client_is_told_unasked_what_its_node_answers_no_interest_for() {
+    use wz_session_core::interest_build::InterestKinds;
+    use wz_session_core::policy::InterestAnswer;
+    const ASKED: u64 = 47;
+    for value in [InterestAnswer::Off, InterestAnswer::On] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, at) = hub_stating(&sim, becoming_config(), |policy| {
+                policy
+                    .select_interest_answer(value)
+                    .expect("the build carries the answer");
+            });
+            let a = peer_beside(&sim, &hub, at);
+            let c = client_beside(&sim, at);
+            sim.turns_until("C to be up on the hub", || {
+                hub.faces_up() == 2 && c.established()
+            });
+            sim.turns_to_rest();
+            let unasked = value == InterestAnswer::Off;
+            let ends = || c.seen(|seen| seen.initial_finals.len());
+            let held = usize::from(unasked);
+            assert_eq!(held_subscribers(&c).len(), held, "{value:?}: as it came");
+            assert_eq!(ends(), held, "{value:?}: and the end of it");
+
+            c.send(Command::Ask(
+                ASKED,
+                wz_session_core::session_actions::InterestAsk {
+                    kinds: InterestKinds::SUBSCRIBERS,
+                    current: true,
+                    future: true,
+                    aggregate: false,
+                },
+                KEY,
+            ));
+            sim.turns_to_rest();
+            assert_eq!(held_subscribers(&c).len(), 1, "{value:?}: as it asked");
+            let answered = c.seen(|seen| seen.interest_finals.contains(&ASKED));
+            assert_eq!(answered, !unasked, "{value:?}: answered");
+
+            a.send(Command::DeclareSubscriber(2, "demo/later"));
+            sim.turns_to_rest();
+            assert_eq!(held_subscribers(&c).len(), 1 + held, "{value:?}: later");
+            c.push(KEY, b"of a client");
+            sim.turns_to_rest();
+            assert_eq!(times(&a, b"of a client"), 1, "{value:?}: the hub routes");
+        });
+    }
+}
+
 /// What the hub puts once it routes reaches a peer that declared nothing on the key under
 /// `write-filter-scope = off`, and none under `session`; a client's put on it goes on under
 /// neither. Turned red by a peer the policy keeps from a node (`SessionPolicy::kept_from_node`: A
@@ -620,7 +676,15 @@ fn a_nodes_replies_leave_with_their_final_as_its_policy_says() {
     for value in [QueryRepliesWithFinal::Off, QueryRepliesWithFinal::On] {
         each_seed(|seed| {
             let sim = Sim::new(seed);
-            let (hub, at) = hub_stating(&sim, becoming_config(), |policy| {
+            // A session's queue reads the policy as its links are made (`TxQueueConf::of_snapshot`).
+            let config = becoming_config().with(|config| CoopConfig {
+                tx_queue: wz_session_core::session_init_params::TxQueueConf {
+                    replies_with_final: value == QueryRepliesWithFinal::On,
+                    ..config.tx_queue
+                },
+                ..config
+            });
+            let (hub, at) = hub_stating(&sim, config, |policy| {
                 policy
                     .select_query_replies_with_final(value)
                     .expect("a build carrying the capability admits either value");

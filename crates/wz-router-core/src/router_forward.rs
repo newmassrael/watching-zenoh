@@ -547,6 +547,7 @@ mod tables_cell;
 mod taken_over;
 #[cfg(test)]
 mod taken_over_tests;
+mod told_unasked;
 use crate::counter::Counter;
 use crate::linkstate_routes::{ClientQueryRoutes, ClientRoutes, DataRoutes, QueryRoutes};
 use crate::router_engine::RouterEngine;
@@ -6287,14 +6288,14 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     }
 
     /// The forwarder of a client node ([`for_node`](Self::for_node) at Client) with the shipped
-    /// `timestamping.enabled` map and the build's snapshots.
+    /// `timestamping.enabled` map, zenoh's policies and the build's limits.
     #[cfg(test)]
     fn client(self_zid: Zid) -> Self {
         Self::for_node(
             WhatAmI::Client,
             self_zid,
             wz_node_time::node_clock::TimestampingEnabled::default(),
-            &wz_session_core::policy::SessionPolicy::defaults(),
+            &Self::resolve_policy(),
             &wz_session_core::limits::RuntimeLimits::BUILD,
         )
     }
@@ -9828,11 +9829,15 @@ impl<
     ///
     /// This is the interest's read: its end and its FUTURE half are taken here, and its CURRENT
     /// half, if it has one, is handed back for [`Self::answer_now`], at once or at the end of its
-    /// frame ([`PutOffAnswers`]).
+    /// frame ([`PutOffAnswers`]). A node that answers no Interest reads nothing of one: what it
+    /// tells its faces asks for none ([`Self::tell_unasked`]).
     fn respond_to_interest(&mut self, inbound: FaceId, interest: &InterestOwned) -> Option<AskedNow>
     where
         T: std::ops::DerefMut,
     {
+        if !self.answers_interests() {
+            return None;
+        }
         let form = self.declare_form();
         // Interest(Final) (`!c && !f`): a client CANCELLING a prior interest. pico
         // sends one on every publisher/querier drop (`net/primitives.c:
@@ -10319,6 +10324,7 @@ impl<
                 per_ke.insert(k, ());
             }
         }
+        self.leave_told_out(&self.tables.future_subs, inbound, &mut per_ke);
         // An unrestricted interest cannot aggregate: the aggregate reply is keyed on the
         // interest's own keyexpr, which it does not carry.
         let aggregate = aggregate && target.is_some();
@@ -10356,7 +10362,7 @@ impl<
                         suffix: Some(ke),
                     }
                     .written_as(form)
-                    .in_interest(Some(id))
+                    .in_interest(self.in_answer_to(id))
                     .read_back()
                 } else {
                     LentDeclaration::Subscriber {
@@ -10433,6 +10439,7 @@ impl<
                 }
             }
         }
+        self.leave_told_out(&self.tables.future_qabls, inbound, &mut per_ke);
         // An unrestricted interest cannot aggregate (see `dump_interest_subs`).
         let aggregate = aggregate && target.is_some();
         let mut replies = Vec::new();
@@ -10458,7 +10465,7 @@ impl<
                         info,
                     }
                     .written_as(form)
-                    .in_interest(Some(id))
+                    .in_interest(self.in_answer_to(id))
                     .read_back()
                 } else {
                     LentDeclaration::Queryable {
@@ -10506,7 +10513,8 @@ impl<
         T: std::ops::DerefMut,
     {
         let form = self.declare_form();
-        let per_ke = self.interest_token_keys(inbound, target, self_zid);
+        let mut per_ke = self.interest_token_keys(inbound, target, self_zid);
+        self.leave_told_out(&self.tables.future_tokens, inbound, &mut per_ke);
         // An unrestricted interest cannot aggregate: the aggregate reply is keyed on the
         // interest's own keyexpr, which it does not carry. Upstream never aggregates a token
         // dump (its peer hat emits one `DeclareToken` per match,
@@ -10532,7 +10540,7 @@ impl<
                         suffix: Some(ke),
                     }
                     .written_as(form)
-                    .in_interest(Some(id))
+                    .in_interest(self.in_answer_to(id))
                     .read_back()
                 } else {
                     LentDeclaration::Token {
@@ -17151,6 +17159,7 @@ impl<
         let flood_done = self.now_us();
         self.replay_declarations_to_new_face(id, tier);
         if coming == taken_over::Coming::New {
+            self.tell_unasked(id);
             self.end_initial_declarations(id, tier);
             // Behind the declarations. A face taken over is asked once every face is
             // ([`FaceRouter::ask_gateways`]).
