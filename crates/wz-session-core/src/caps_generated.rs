@@ -186,8 +186,10 @@ pub(super) const SCOUT_RECORD_BYTES: usize = limit(
 pub(super) const CONFIG_DOCUMENT_DEPTH: usize =
     limit(option_env!("WZ_LIMIT_CONFIG_DOCUMENT_DEPTH"), 16);
 pub(super) const CONFIG_TEXT_BYTES: usize = limit(option_env!("WZ_LIMIT_CONFIG_TEXT_BYTES"), 16384);
-pub(super) const MAX_INBOUND_SUB_INTERESTS: usize =
-    limit(option_env!("WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS"), 16);
+pub(super) const MAX_INBOUND_SUB_INTERESTS: usize = limit(
+    option_env!("WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS"),
+    no_os_or(16, 4096),
+);
 #[cfg(feature = "keyexpr-declare-on-interest")]
 pub(super) const MAX_INBOUND_KEY_INTERESTS: usize =
     limit(option_env!("WZ_LIMIT_MAX_INBOUND_KEY_INTERESTS"), 16);
@@ -304,7 +306,7 @@ pub(super) const SESSION_MAX_REMOTE_DECLS: usize = limit(
 );
 pub(super) const SESSION_MAX_INBOUND_SUB_INTERESTS: usize = limit(
     option_env!("WZ_LIMIT_SESSION_MAX_INBOUND_SUB_INTERESTS"),
-    16016,
+    no_os_or(16016, 65535),
 );
 pub(super) const QUERIER_MAX_PENDING_QUERIES: usize =
     limit(option_env!("WZ_LIMIT_QUERIER_MAX_PENDING_QUERIES"), 0);

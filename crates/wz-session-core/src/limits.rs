@@ -878,7 +878,8 @@ mod enforcement {
     #[test]
     fn max_inbound_sub_interests_with_nothing_stated_admits_what_the_build_admitted() {
         admits_what_the_build_admitted::<MaxInboundSubInterests>(
-            caps::MAX_INBOUND_SUB_INTERESTS,
+            // A host's bound is past what a test fills.
+            caps::MAX_INBOUND_SUB_INTERESTS.min(1024),
             future_interest,
             |o| o.face_ref().subscribers.interest_count(),
         );

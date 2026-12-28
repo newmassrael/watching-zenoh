@@ -6126,7 +6126,9 @@ kind = "bound"
 open_count = true
 driven = "remote"
 on_heap = "advisory"
-default = 16
+# Many times the publishers a peer of this build holds (MAX_PUBLISHERS), and not every row a pool
+# names: each declaration of the session walks the Interests a peer asked.
+default = 4096
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -6136,10 +6138,18 @@ read = "snapshot"
 # left out.
 wire = "none"
 help = '''
-The peers' interests in this session's subscribers that the session
-remembers, so that a subscriber declared later is announced to them: one
-per publisher a peer holds with a write filter. Past it a peer still gets
-the subscribers of the moment, not the later ones.
+The interests in this session's subscribers that one peer may have it
+remember, so that a subscriber declared later is announced to it: one per
+publisher the peer holds with a write filter. Past it, or past
+SESSION_MAX_INBOUND_SUB_INTERESTS, the log says so once and the peer is told
+of every subscriber by the subscriber's own key until its link is lost. A
+zenoh-pico client's publisher is opened only by a declaration on its own key,
+so past it such a publisher hears of a subscriber on that very key and of
+none on a wider one. The cooperative engine keeps 16 rows for every peer, and
+the rows past them are shared by its peers: address space a host reserves at
+the open and touches only as a peer asks. A build whose sessions lie in a
+static block or a heap's, or whose faces keep their rows in themselves, lays
+out 16 where this is more than 1024: there each is memory from the open on.
 '''
 
 [limit.pico]
@@ -6149,6 +6159,10 @@ reason = "zenoh-pico keeps nothing of an Interest a peer of its unicast session 
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the interests of its peers a session remembers."
+
+[limit.no_os]
+value = 16
+reason = "The peer of a microcontroller's image is one node that holds a few publishers, and each row of the table is memory the image reserves for every link whether a peer asks or not."
 
 [[limit]]
 id = "MAX_INBOUND_KEY_INTERESTS"
@@ -6170,8 +6184,7 @@ The Interests in key expressions that a link to a node this one stands north
 of keeps of its peer under the south-on-interest value of
 key-declaration-demand: one for each publisher, querier and liveliness
 subscriber the peer holds, as a zenoh session asks for key expressions with
-each. The default is MAX_INBOUND_SUB_INTERESTS's, the peer's publishers that
-the session remembers. Past it an Interest is not kept, and the keys it would
+each. Past it an Interest is not kept, and the keys it would
 have let the link be told are sent whole.
 '''
 
@@ -7781,7 +7794,7 @@ kind = "bound"
 open_count = true
 driven = "remote"
 on_heap = "advisory"
-default = 16016
+default = 65535
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -7793,12 +7806,12 @@ wire = "none"
 help = '''
 The interests in this session's subscribers that all its peers may have
 it remember at a time, each peer also held to MAX_INBOUND_SUB_INTERESTS.
-Past it a peer still gets the subscribers of the moment, not the later
-ones, as past a peer's own bound. The cooperative engine keeps them in one
-pool its faces share, the fewer of this and as many as its faces could
-hold. The default is MAX_INBOUND_SUB_INTERESTS for each face of the
-default MAX_FACES and the dial's, so it refuses nothing a face's bound
-admits.
+One more is one past a peer's own bound. The cooperative engine keeps them
+in one pool its faces share: 16 rows for every face, which no other face
+takes, and four times MAX_INBOUND_SUB_INTERESTS rows past them for whichever
+face's peer asks more, first come first served, or this many less the kept
+rows where that is fewer. The default is the most rows the pool names, so
+it refuses nothing the pool of the default MAX_FACES holds.
 '''
 
 [limit.pico]
@@ -7808,6 +7821,10 @@ reason = "zenoh-pico keeps nothing of an Interest a peer of its unicast session 
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the interests of its peers a session remembers."
+
+[limit.no_os]
+value = 16016
+reason = "A microcontroller's image keeps MAX_INBOUND_SUB_INTERESTS (16) for each face of the default MAX_FACES and the dial's, so it refuses nothing a face's bound admits, and an image of fewer faces reserves what they could hold."
 
 [[limit]]
 id = "QUERIER_MAX_PENDING_QUERIES"
