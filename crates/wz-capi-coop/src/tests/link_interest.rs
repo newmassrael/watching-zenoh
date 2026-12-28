@@ -439,12 +439,10 @@ fn every_publisher_of_a_coop_client_matches_a_coop_listeners_subscriber() {
             if !wide && publishers > SUBSCRIBERS {
                 continue;
             }
-            let Some(limits) = (if past {
+            let limits = if past {
                 keeping_few()
             } else {
-                Some(SessionLimits::defaults())
-            }) else {
-                continue;
+                SessionLimits::defaults()
             };
             for first in [false, true] {
                 let case = format!(
@@ -933,15 +931,12 @@ const MOST_KEPT: u64 = if cfg!(feature = "host-pages") && wz_session_core::peer_
     caps::INLINE_SUB_INTERESTS as u64
 };
 
-/// The limits of a listener that keeps [`KEPT`] Interests of a peer: `None` in a build whose
-/// limits no session lowers.
+/// The limits of a listener that keeps [`KEPT`] Interests of a peer.
 #[cfg(feature = "interest-answer")]
-fn keeping_few() -> Option<SessionLimits> {
-    let mut limits = SessionLimits::defaults();
-    limits
-        .select_max_inbound_sub_interests(Quota::at_most(KEPT as usize))
-        .ok()?;
-    Some(limits)
+fn keeping_few() -> SessionLimits {
+    super::entity_tables::lowered(|limits| {
+        limits.select_max_inbound_sub_interests(Quota::at_most(KEPT as usize))
+    })
 }
 
 /// The most subscribers a test declares one to a publisher: more publishers are heard by one on
@@ -1173,10 +1168,7 @@ fn told_of_unkept() -> usize {
 #[cfg(all(feature = "interest-answer", feature = "query"))]
 #[test]
 fn a_listener_that_keeps_fewer_interests_than_asked_says_so_once() {
-    let Some(limits) = keeping_few() else {
-        // The build's bound is every session's.
-        return;
-    };
+    let limits = keeping_few();
     let said = usize::from(wz_session_core::dropped::DroppedLog::WRITES);
     super::warnings::keep();
     each_seed(|seed| {
@@ -1264,10 +1256,7 @@ fn a_client_that_asks_many_leaves_the_others_the_rows_they_are_kept() {
 #[cfg(feature = "interest-answer")]
 #[test]
 fn a_client_that_asks_more_than_is_kept_is_told_every_subscriber() {
-    let Some(limits) = keeping_few() else {
-        // The build's bound is every session's.
-        return;
-    };
+    let limits = keeping_few();
     each_seed(|seed| {
         for (publishers, every) in [(KEPT, false), (KEPT + 1, true)] {
             let case = format!("seed {seed:#x}: {publishers} publishers");
