@@ -358,6 +358,8 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::an_arm_beside_a_stop_waits_for_nothing|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_listener_lists_a_peer_whose_open_returned|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::two_closes_both_wait_for_the_read_tasks_running_callback|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::dropping_a_publisher_waits_for_its_background_listeners_callback_and_its_drop|\
