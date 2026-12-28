@@ -5363,9 +5363,9 @@ impl<
         // A handshake this end closed for a reason no second dial answers (`Refusal::retries`), or
         // for an answer it refused, of a link the open waits on, ends the open's retry: a session
         // that goes on without the link dials its endpoint on, as zenoh's peer does whatever a
-        // connection ended with.
+        // connection ended with, and so does one whose open waited for no link
+        // (`UnicastLink::dial_behind`).
         let refused = read.over
-            && !life.rests_when_unreached()
             && (wire.refused_answer()
                 || wire
                     .close_reason()
@@ -5377,8 +5377,16 @@ impl<
         drop(wire);
         #[cfg(feature = "listen")]
         let (id, phase) = (place.id, life.phase());
-        if refused {
-            place.life.end_retry();
+        if refused
+            && (place.life.rests_when_unreached() || !place.life.end_retry())
+            && matches!(role, LinkRole::Dial | LinkRole::Added { .. })
+            && matches!(place.life.phase(), LinkPhase::Handshaking { .. })
+        {
+            wz_session_core::diag_warn!(
+                "endpoint {} to dial: this end refused what the node answered its handshake with; \
+                 dialled again at the open's pace",
+                place.life.endpoint_row()
+            );
         }
         // A link that did nothing the life reads is judged by no node.
         #[cfg(feature = "listen")]

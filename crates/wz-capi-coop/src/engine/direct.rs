@@ -10506,7 +10506,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             OpenTurn::Whole
         };
-        let partial = match self.begin_links(turn)? {
+        let partial = match self.begin_links(turn, until == OpenUntil::LinkUp)? {
             OpenWaits::Ended { partial } => {
                 ended = true;
                 Some(partial)
@@ -10537,8 +10537,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ports bound, the groups joined and the first endpoint's dial begun. Every opening is this
     /// one, the open's own (`Self::open_links`) and that of the first step of a session whose open
     /// returned before its links (`Self::open_first`), each made whole or cut by `turn` between the
-    /// groups and the dial. What the reads after it wait for, or why the session ended at it.
-    fn begin_links(&self, turn: OpenTurn) -> Result<OpenWaits, OpenError> {
+    /// groups and the dial. `awaited` is whether the opening's caller waits for its links: one no
+    /// caller waits for dials on past every refusal (`UnicastLink::dial_behind`). What the reads
+    /// after it wait for, or why the session ended at it.
+    fn begin_links(&self, turn: OpenTurn, awaited: bool) -> Result<OpenWaits, OpenError> {
         if turn.stands_ports() {
             // A node's router is made before its first face comes up, so that no face is told
             // anything by the session itself.
@@ -10621,6 +10623,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let waits = core.settle_first_open();
                 #[cfg(not(feature = "link-times"))]
                 let waits = true;
+                if !(awaited && waits) {
+                    if let Some(place) = core.faces.get_mut(0) {
+                        place.life.dial_behind();
+                    }
+                }
                 (partial, waits)
             }
         };
@@ -10677,7 +10684,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 OpenTurn::Whole
             };
         self.links_held.store(held::OPENING, Ordering::Release);
-        match self.begin_links(turn) {
+        match self.begin_links(turn, false) {
             // The look kept why, read as the open's own answer (`Self::look`).
             Ok(OpenWaits::Ended { .. }) => {}
             Ok(waits) => {

@@ -991,7 +991,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 },
                 core.engine.transport.endpoints.dials(),
             );
+            // An endpoint dialled besides the first is dialled as the open dials that one.
+            let behind = core
+                .faces
+                .get(0)
+                .is_some_and(|dial| dial.life.dials_behind());
             if core.push_face(held, life, super::link_sets::attached()) {
+                if behind {
+                    if let Some(place) = core.faces.get_mut(at) {
+                        place.life.dial_behind();
+                    }
+                }
                 self.hold_dialled(at);
             }
         }

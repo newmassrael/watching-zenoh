@@ -110,11 +110,13 @@ one library serves one arm. The wz library follows: the `multi-thread` feature o
   (`Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY`) or nothing else is left to
   listen on or join; otherwise it is passed over and never dialled again. A config that states
   neither connect key has it dialled again without end, a client's as a peer's: the open returned
-  before the dial could fail it. A group reported
+  before the dial could fail it. An answer to the handshake that the session refuses counts as one
+  dial that failed there too, and is written to the log: a node whose last answer the carrier lost
+  sends an ordinary message in its place. A group reported
   `CLOSED` while the open is under way fails the open as a group whose link did not open. A write
-  made before the session holds a transport (a link up, a listener that listens or a group joined)
-  is refused (`Z_ERR_TRANSPORT_NOT_AVAILABLE`) and counted in the step report, and a step or a close made on
-  another thread is refused. `docs/design/app-driven-session.md` states the whole contract.
+  made before the session holds a transport (a link up, a group joined, or, of a session that dials
+  nothing, a listener that listens or is still to) is refused (`Z_ERR_TRANSPORT_TX_FAILED`) and
+  counted in the step report, and a step or a close made on another thread is refused. `docs/design/app-driven-session.md` states the whole contract.
 - **The period is the program's.** Nothing in the library paces the cycle. In the
   multi-threaded arm the library keeps the session's lease whatever the program's period. In
   the single-threaded arm the lease is kept only while the program steps the session more often than its keep-alive
