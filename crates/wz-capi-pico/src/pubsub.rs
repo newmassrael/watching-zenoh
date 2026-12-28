@@ -282,6 +282,7 @@ mod publish_code_tests {
     #[cfg(feature = "replay-cache")]
     #[test]
     fn a_put_left_to_the_nodes_is_told_what_any_put_is() {
+        use super::{written, FilteredPut, PublishOptions, WriteStatements};
         let left = WriteStatements::left_to_nodes();
         for told in [
             Ok(0),
