@@ -2232,6 +2232,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .policy
                 .initial_push_remote()
                 .pushes_to(self.engine.config.whatami, peer_hat);
+        // A face told a subscriber only where it asks for one is not told the end of a push that
+        // tells it none: the Final says the session told all it holds, and a client would hold back
+        // what it publishes for want of the match it was never told of.
+        #[cfg(feature = "interest-answer")]
+        let owed = owed
+            && !self
+                .faces
+                .get(at)
+                .is_some_and(|place| told_as_asked(self.engine.asks_faces(), place.facts.get()));
         // The push the Final ends carries the id the peer hat's push does, to whichever remote the
         // session's `initial-push-remote` pushes: zenoh-pico writes it whatever the remote's role.
         let push_id = PushId::settled(declaration_interest(
