@@ -4700,7 +4700,9 @@ mod stalled_link {
                 open.free
             );
             assert_dropped_at_once(&open);
-            let held_back = bare_put_on(seed, "quiet/dropped", |_, publisher, _, filter| {
+            let held_back = bare_put_on(seed, "quiet/dropped", |sim, publisher, _, filter| {
+                // The peer ended its answer to the filter's Interest.
+                sim.rest(publisher);
                 assert!(
                     publisher.write_filter_active(filter),
                     "CONTROL: no peer declared the key, so the filter holds back"

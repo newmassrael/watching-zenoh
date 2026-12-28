@@ -612,8 +612,7 @@ message (the publisher's face loop), bounded by `wait_before_close` (5 s by defa
 stopped for it, which is the backpressure `Block` asks for, and the publisher's own lease survives because a loop
 reads before it judges and the wait is shorter than the lease (read from the code; not run end to end). For everyone else: the wait releases its worker (`block_in_place`), and on a
 two-worker runtime with eight senders parked on a lane that never frees an unrelated 20 ms timer was served at
-most 1.3 to 1.8 ms late in five runs, where the same eight waiting without the release starved it by 2.38 s
-(`writer_queue::tests::senders_parked_on_a_full_lane_do_not_starve_the_runtime_that_releases_its_worker`).
+most 1.3 to 1.8 ms late in five runs, where the same eight waiting without the release starved it by 2.38 s.
 **The release has a limit**, the runtime's `max_blocking_threads`: with more senders parked than that, the
 surplus holds workers again. On a runtime capped at 8, 24 senders cost the timer 1.18 s, and a run with 700
 senders on a runtime whose cap is 512 cost it 0.56 s. The wz pool's default cap is 50 (`runtime_pool`, upstream's
@@ -626,8 +625,8 @@ multi-thread runtime, takes a place before it waits and gives it back when it st
 is answered congested at once and counted. For a message that may not be dropped that is upstream's own verdict
 on a lane that stays full (the session whose lane it is closes as unresponsive), reached earlier and without a
 thread. Measured on a runtime capped at 8 with 24 senders: 1.18 s of timer lateness without the bulkhead,
-1.8 to 2.1 ms with a budget of 6 (three runs; 18 of the 24 refused at once, the budget empty afterwards;
-`the_bulkhead_keeps_parked_senders_inside_the_blocking_thread_cap`). The report carries `parked_senders`,
+1.8 to 2.1 ms with a budget of 6 (three runs; 18 of the 24 refused at once, the budget empty afterwards).
+The report carries `parked_senders`,
 `park_budget` and `park_refused`. Three things it is not: it is not derived from the runtime it protects (tokio
 does not say its `max_blocking_threads`, so a host with a cap below 32 must lower the budget itself); it does
 not cover `wait_for_slot`, the wait for a pooled frame slot under `runtime-zero-copy`, which parks the same way

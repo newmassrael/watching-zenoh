@@ -3945,17 +3945,17 @@ pub(crate) const ARGV_ONLY_KIND_LEDGER: &[(&str, &str, &str)] = &[
         "transport/link/tx/queue/batching/time_limit",
         KIND_LEG_JUDGED,
         "expands to `--tx-batching-time-limit-ms`. A local bound on how long the writer \
-         holds a stream back, read off the runtime's timer by \
-         `the_writer_holds_a_stream_back_for_the_batching_bound_and_no_longer` in \
-         writer_queue.rs: the stated bound while a producer keeps staging, nothing at zero.",
+         holds a stream back, read off the session's clock by \
+         `a_put_past_the_batching_time_limit_writes_what_the_window_held` in \
+         wz-runtime-coop's stream_link.rs: held a microsecond short of the limit, written at it.",
     ),
     (
         "transport/link/tx/queue/allocation/mode",
         KIND_LEG_JUDGED,
         "expands to `--tx-queue-allocation`. Local memory no frame carries: \
-         `an_init_queue_holds_its_batches_before_the_first_frame_and_a_lazy_one_none` in \
-         writer_queue.rs counts the batches a shaped queue holds before its first frame, \
-         every lane's under init and none under lazy.",
+         `an_init_queue_makes_every_block_at_its_shape_and_none_after` in \
+         wz-session-core's link/lanes.rs counts the batches a queue makes at its shape, \
+         every lane's under init, and the test beside it none under lazy.",
     ),
     (
         "transport/link/rx/max_message_size",

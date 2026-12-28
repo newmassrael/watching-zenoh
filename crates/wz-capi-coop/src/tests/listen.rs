@@ -4640,25 +4640,21 @@ fn batch_heads(stream: &[u8]) -> Vec<u8> {
     heads
 }
 
-/// Each side of a link sends one KeepAlive as the link comes up, for its opening keep-alive tick,
-/// which ends at the establishment, and the listener's leaves ahead of the declaration its
-/// bring-up replays to the client: with the clock standing still, the listener's stream carries
-/// after its Open one KeepAlive and then the Frame of its declaration, and each side counts one
-/// KeepAlive sent; the next comes only once the clock moved on. CONTROL: the listener answered
-/// the Open, and its declaration was replayed after the KeepAlive. Turned red by a walk that
-/// leaves the deadlines its establishing unit moved to the face's wait
-/// (`face_read::walk::run_rx`), whose next pass serves them after the bring-up's replay, which
-/// holds the opening KeepAlive back, or by an opening tick that ends a tick after the
-/// establishment. Run under each seed of `SEEDS`, both sessions handed to the world.
-#[test]
+/// A listener and the client that dialled it, both handed to the world and up with the clock
+/// standing still, the world at rest and the lease a minute, so a keep-alive tick is twenty
+/// seconds: the simulation, the two sessions, and what the stream of `recorded` carried away from
+/// it. With `declares` the listener declared a subscriber before the client came, which its
+/// bring-up replays to it.
 #[cfg(feature = "push")]
-fn each_side_sends_one_keep_alive_as_its_link_comes_up() {
-    use wz_codecs::wire_const::{T_MID_FRAME, T_MID_KEEP_ALIVE, T_MID_OPEN};
-    let keep_alives = |session: &IpEngine| session.takes.keep_alives.load(Ordering::SeqCst);
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        sim.record_writes_from(SESSION_HOST);
-        let (listener, endpoint) = world_listening(&sim, |config| config.lease_ms = 60_000);
+fn link_up_and_still(
+    seed: u64,
+    recorded: IpAddr,
+    declares: bool,
+) -> (Sim, HandedSession, HandedSession) {
+    let sim = Sim::new(seed);
+    sim.record_writes_from(recorded);
+    let (listener, endpoint) = world_listening(&sim, |config| config.lease_ms = 60_000);
+    if declares {
         listener
             .declare_entity_on_wire(
                 "demo/**",
@@ -4670,59 +4666,123 @@ fn each_side_sends_one_keep_alive_as_its_link_comes_up() {
                 ),
             )
             .expect("the listener declares the subscriber");
-        let client = sim.open_handed(
-            host(3),
-            client_config()
-                .with(|config| CoopConfig {
-                    zid: config_zid(0xc1),
-                    lease_ms: 60_000,
-                    ..config
-                })
-                .dial(vec![endpoint]),
-        );
-        sim.turns_until("the client's face", || {
-            listener.faces_up() == 1 && client.faces_up() == 1
-        });
-        sim.turns_to_rest();
-        let heads = sim
-            .recorded_writes()
-            .first()
-            .map(|stream| batch_heads(stream))
-            .unwrap_or_default();
-        let opened = heads
-            .iter()
-            .position(|&id| id == T_MID_OPEN)
-            .unwrap_or_else(|| panic!("CONTROL seed {seed:#x}: no Open answered: {heads:?}"));
-        let after = &heads[opened + 1..];
+    }
+    let client = sim.open_handed(
+        host(3),
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc1),
+                lease_ms: 60_000,
+                ..config
+            })
+            .dial(vec![endpoint]),
+    );
+    sim.turns_until("the client's face", || {
+        listener.faces_up() == 1 && client.faces_up() == 1
+    });
+    sim.turns_to_rest();
+    (sim, listener, client)
+}
+
+/// The ids of the first message of each batch the one recorded stream carried after its Open.
+#[cfg(feature = "push")]
+fn heads_after_open(seed: u64, sim: &Sim) -> Vec<u8> {
+    let heads = sim
+        .recorded_writes()
+        .first()
+        .map(|stream| batch_heads(stream))
+        .unwrap_or_default();
+    let opened = heads
+        .iter()
+        .position(|&id| id == wz_codecs::wire_const::T_MID_OPEN)
+        .unwrap_or_else(|| panic!("CONTROL seed {seed:#x}: no Open sent: {heads:?}"));
+    heads[opened + 1..].to_vec()
+}
+
+/// The side that dialled sends one KeepAlive as the link comes up, for its opening keep-alive
+/// tick, which ends at the establishment, and the side that accepted sends none, its first tick
+/// begun by its answer to the Open: with the clock standing still, the client's stream carries a
+/// KeepAlive right after its Open, the listener's carries the Frame of the declaration its
+/// bring-up replays, and neither sends another within the tick. CONTROL: each side sent its Open,
+/// and the listener's declaration was replayed. Turned red by an accepted link whose first tick
+/// ends at its establishment (`LinkState::begin_tick_at_open_answer` beginning none), whose
+/// KeepAlive stands between the Open and the declaration, or by a dialled link's that ends a tick
+/// after it. Run under each seed of `SEEDS`, both sessions handed to the world.
+#[test]
+#[cfg(feature = "push")]
+fn the_dialling_side_alone_sends_a_keep_alive_as_its_link_comes_up() {
+    use wz_codecs::wire_const::{T_MID_FRAME, T_MID_KEEP_ALIVE};
+    let keep_alives = |session: &IpEngine| session.takes.keep_alives.load(Ordering::SeqCst);
+    let count = |heads: &[u8]| heads.iter().filter(|&&id| id == T_MID_KEEP_ALIVE).count();
+    each_seed(|seed| {
+        let (sim, listener, client) = link_up_and_still(seed, SESSION_HOST, true);
+        let accepted = heads_after_open(seed, &sim);
         assert_eq!(
-            after.first(),
-            Some(&T_MID_KEEP_ALIVE),
-            "seed {seed:#x}: the batch after the Open is the opening KeepAlive: {heads:?}"
+            accepted.first(),
+            Some(&T_MID_FRAME),
+            "seed {seed:#x}: the declaration follows the Open's answer: {accepted:?}"
         );
-        assert!(
-            after[1..].contains(&T_MID_FRAME),
-            "CONTROL seed {seed:#x}: the declaration replayed after it: {heads:?}"
-        );
-        assert_eq!(
-            after.iter().filter(|&&id| id == T_MID_KEEP_ALIVE).count(),
-            1,
-            "seed {seed:#x}: one KeepAlive as the link came up: {heads:?}"
-        );
+        assert_eq!(count(&accepted), 0, "seed {seed:#x}: {accepted:?}");
         assert_eq!(
             (keep_alives(&listener), keep_alives(&client)),
-            (1, 1),
-            "seed {seed:#x}: one KeepAlive a side"
+            (0, 1),
+            "seed {seed:#x}: the client's alone"
         );
         sim.advance_ms(1_000);
         sim.turns_to_rest();
         assert_eq!(
             (keep_alives(&listener), keep_alives(&client)),
-            (1, 1),
+            (0, 1),
             "seed {seed:#x}: none more within the tick"
         );
-        sim.turns_with_time(1_000, "the next tick's KeepAlives", || {
-            keep_alives(&listener) >= 2 && keep_alives(&client) >= 2
+        sim.turns_with_time(1_000, "the KeepAlives of the ticks after", || {
+            keep_alives(&listener) >= 1 && keep_alives(&client) >= 2
         });
+    });
+    each_seed(|seed| {
+        let (sim, _listener, _client) = link_up_and_still(seed, host(3), true);
+        let dialled = heads_after_open(seed, &sim);
+        assert_eq!(
+            dialled.first(),
+            Some(&T_MID_KEEP_ALIVE),
+            "seed {seed:#x}: the client's opening KeepAlive follows its Open: {dialled:?}"
+        );
+        assert_eq!(count(&dialled), 1, "seed {seed:#x}: {dialled:?}");
+    });
+}
+
+/// An accepted link nothing is sent on after the answer to its Open gets its first KeepAlive one
+/// tick later, on time: none in the nineteen seconds after, and one once the twenty of the tick are
+/// over. CONTROL: the listener sent nothing after its Open while the clock stood still. Turned red
+/// by an accepted link whose first tick ends at its establishment, and by one whose first tick
+/// counts the answer as speech in it (`LinkState::arm_keepalive` keeping the mark), which sends
+/// its first a tick late. Run under each seed of `SEEDS`, both sessions handed to the world.
+#[test]
+#[cfg(feature = "push")]
+fn an_accepted_link_left_idle_sends_its_first_keep_alive_a_tick_after_its_open() {
+    use wz_codecs::wire_const::T_MID_KEEP_ALIVE;
+    each_seed(|seed| {
+        let (sim, listener, _client) = link_up_and_still(seed, SESSION_HOST, false);
+        assert_eq!(
+            heads_after_open(seed, &sim),
+            Vec::<u8>::new(),
+            "CONTROL seed {seed:#x}: nothing after the Open"
+        );
+        sim.advance_ms(19_000);
+        sim.turns_to_rest();
+        assert_eq!(
+            heads_after_open(seed, &sim),
+            Vec::<u8>::new(),
+            "seed {seed:#x}: nothing within the tick"
+        );
+        sim.advance_ms(1_100);
+        sim.turns_to_rest();
+        assert_eq!(
+            heads_after_open(seed, &sim),
+            [T_MID_KEEP_ALIVE],
+            "seed {seed:#x}: one as the tick ends"
+        );
+        assert_eq!(listener.takes.keep_alives.load(Ordering::SeqCst), 1);
     });
 }
 

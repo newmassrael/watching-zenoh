@@ -78,11 +78,12 @@ kind = "dynamic"
 aspect = "encoding"
 binds = "both"
 text = '''
-A zenoh id is a non-zero unsigned 128-bit integer. It is written as its significant bytes in
-little-endian order, from one to sixteen bytes. Where a message carries its length in a 4-bit
-field, the field holds the length minus one.
+A zenoh id is a non-zero unsigned 128-bit integer, and a receiver refuses the message that holds
+zero for one. It is written as its significant bytes in little-endian order, from one to sixteen
+bytes. Where a message carries its length in a 4-bit field, the field holds the length minus one.
 '''
 sources = [
+    '`commons/zenoh-codec/src/core/zenohid.rs` @ `ZenohIdProto::try_from(&id[..size]).map_err(|_| DidntRead)`',
     '`commons/zenoh-protocol/src/core/mod.rs` @ `pub const MAX_SIZE: usize = 16;`',
     '`commons/zenoh-codec/src/core/zenohid.rs` @ `writer.write_exact(&x.to_le_bytes()[..x.size()])`',
     '`commons/zenoh-protocol/src/transport/init.rs` @ `real_zid_len := 1 + zid_len`',
@@ -645,6 +646,25 @@ sources = [
     '`commons/zenoh-protocol/src/transport/close.rs` @ `If S==1 close the whole session, close only the link otherwise`',
     '`io/zenoh-transport/src/unicast/universal/rx.rs` @ `fn handle_close(&self, link: &Link, _reason: u8, session: bool) -> ZResult<()> {`',
 ]
+
+[[requirement]]
+id = "B-CLOSE-6"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "receiver"
+text = '''
+A node that reads an InitSyn or an InitAck of its own zenoh id establishes no session with the
+sender, and ends the link with a Close of reason connection to self (0x07).
+'''
+sources = [
+    '`io/zenoh-transport/src/unicast/manager.rs` @ `if config.zid == self.zid() {`',
+    '`io/zenoh-transport/src/unicast/manager.rs` @ `close::reason::CONNECTION_TO_SELF,`',
+]
+issue = '''
+The definition numbers the reason and does not say what a node that meets its own zenoh id does.
+The rule is the pinned implementation's.
+'''
 
 [[requirement]]
 id = "B-KA-1"

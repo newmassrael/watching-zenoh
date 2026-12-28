@@ -141,6 +141,50 @@ when = "The LT sends an InitSyn of the version 0x09."
 then = "The first message the LT reads is an InitAck, or a Close."
 
 [[purpose]]
+id = "TP-INIT-11"
+asks = [
+    { of = "B-ENC-4", words = ["A zenoh id is a non-zero ... holds zero for one."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation is idle."
+when = "The UT opens a client session, and the LT answers with an InitAck whose zenoh id is eight bytes of zero."
+then = "The implementation sends no OpenSyn for that InitAck."
+
+[[purpose]]
+id = "TP-INIT-12"
+asks = [
+    { of = "B-ENC-4", words = ["A zenoh id is a non-zero ... holds zero for one."] },
+]
+configuration = "CF-UC-LT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation listens on the locator the LT dials."
+when = "The LT sends an InitSyn whose zenoh id is eight bytes of zero."
+then = "The implementation sends no InitAck, and no message of a session follows on the link: a Close at most."
+
+[[purpose]]
+id = "TP-INIT-13"
+asks = [
+    { of = "B-ENC-5", words = ["The role field of an Init", "is two bits: 0b00 router"] },
+]
+configuration = "CF-ROUTER-ONE"
+primitives = ["SESSION-OPEN"]
+with = "The implementation routes and listens on the locator the LT dials."
+when = "The LT sends an InitSyn of a client."
+then = "The role field of the InitAck is 0b00."
+
+[[purpose]]
+id = "TP-INIT-14"
+asks = [
+    { of = "B-ENC-5", words = ["The role field of an Init", "is two bits", "0b01 peer"] },
+]
+configuration = "CF-UC-LT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation listens, as a peer, on the locator the LT dials."
+when = "The LT sends an InitSyn of a client."
+then = "The role field of the InitAck is 0b01."
+
+[[purpose]]
 id = "TP-OPEN-1"
 asks = [
     { of = "B-OPEN-4", words = ["The cookie ... byte for byte."] },
@@ -356,6 +400,18 @@ when = "The LT declares the key expression a under expression id 7 in a Declare 
 then = "The UT indicates no sample on a/c: that of the last Push, or none where the implementation ended the session."
 
 [[purpose]]
+id = "TP-TOAM-1"
+asks = [
+    { of = "B-TOAM-1", words = ["A transport OAM: ... and flag Z.", "Then the OAM id ... by its encoding."] },
+    { of = "B-ENC-7", words = ["OAM 0x00"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT sends one batch of three transport OAMs of the id 0x7000 and a Frame with a Push on a/b, the bodies of the OAMs a unit, a 64-bit integer and a byte sequence, and the last with the QoS extension (id 0x1, M set)."
+then = "The first sample the UT indicates is that of the Push."
+
+[[purpose]]
 id = "TP-BATCH-1"
 asks = [
     { of = "B-BATCH-1", words = ["On a link ... little-endian."] },
@@ -564,6 +620,30 @@ when = "The link of lt2 ends from its side, with no Close on it."
 then = "lt1 reads the undeclaration of that queryable and of that token, each by the id it was declared under."
 
 [[purpose]]
+id = "TP-CLOSE-10"
+asks = [
+    { of = "B-CLOSE-6", words = ["A node that reads", "or an InitAck ... (0x07)."] },
+    { of = "B-CLOSE-2", words = ["connection to self 0x07."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation is idle."
+when = "The UT opens a client session, and the LT answers with an InitAck of the zenoh id the InitSyn states, and with an OpenAck where an OpenSyn follows."
+then = "The LT reads a Close of reason connection to self (0x07), at the latest after the OpenAck, and the open of the UT is confirmed with a result other than ok."
+
+[[purpose]]
+id = "TP-CLOSE-11"
+asks = [
+    { of = "B-CLOSE-6", words = ["A node that reads an InitSyn", "of its own zenoh id ... (0x07)."] },
+    { of = "B-CLOSE-2", words = ["connection to self 0x07."] },
+]
+configuration = "CF-UC-LT-DIALS"
+primitives = ["SESSION-OPEN", "SESSION-ZID"]
+with = "The UT has opened a peer session that listens, and has said its zenoh id."
+when = "The LT dials it and sends an InitSyn of that zenoh id, and an OpenSyn where an InitAck follows."
+then = "The LT reads a Close of reason connection to self (0x07) in the place of the InitAck or of the OpenAck."
+
+[[purpose]]
 id = "TP-LEASE-1"
 asks = [
     { of = "B-LEASE-1", words = ["A node ... closes it."] },
@@ -760,6 +840,17 @@ primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "A session is opened whose InitAck states sequence numbers of 16 bits, or of the 8 bits the InitSyn states where it states those, and whose OpenAck states the largest of them as the initial sequence number, and the UT has declared a subscriber on a/b."
 when = "The LT sends a reliable Frame of the largest number with a Push on a/b, then a Frame of the same channel of the sequence number 0 with another Push."
 then = "The initial sequence number of the OpenSyn is no larger than the largest, and the UT indicates both samples, the first Frame's first."
+
+[[purpose]]
+id = "TP-SN-11"
+asks = [
+    { of = "B-FRAME-2", words = ["Its value's bits 2 to 0 are the priority", "its other bits are reserved."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Push on a/b in a Frame whose QoS extension is of the value 381, the priority 5 with the reserved bits 3 to 6 and 8 set."
+then = "The UT indicates the sample of the Push."
 
 [[purpose]]
 id = "TP-FRAG-1"
