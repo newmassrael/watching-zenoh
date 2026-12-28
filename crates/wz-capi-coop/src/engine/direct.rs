@@ -961,10 +961,13 @@ pub(super) fn keep_final<Abi: EngineCallbacks>(
     }
     #[cfg(not(wz_owes_answers))]
     {
-        if let Some(qos) = plane.with_holds(|holds| holds.end_owing(generation, rid, qos)) {
-            left.set(Some(wz_session_core::query_plane::UnsentFinal::of(
-                generation, rid, at, qos,
-            )));
+        let (cut, due) = plane.with_holds(|holds| {
+            let cut = holds.is_cut(generation, rid);
+            (cut, holds.end_owing(generation, rid, qos))
+        });
+        if let Some(qos) = due {
+            let of = wz_session_core::query_plane::UnsentFinal::of(generation, rid, at, qos);
+            left.set(Some(if cut { of.cut() } else { of }));
         }
         false
     }

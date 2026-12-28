@@ -25132,7 +25132,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let final_due = || wz_session_core::query_plane::FinalTurn {
             at: Some(to.place()),
             due: Some(to.qos()),
-            short: false,
+            short: to.is_cut(),
         };
         self.end_answer(
             generation,

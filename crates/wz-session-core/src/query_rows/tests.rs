@@ -619,16 +619,18 @@ fn a_refused_reply_leaves_its_query_short_until_it_is_made_again() {
         }
         let other = holds.end_turn(1, 8, Some(false), true);
         assert_eq!((other.short, other.due.is_some()), (false, true), "CONTROL");
+        let cut = holds.is_cut(1, 7);
         let turn = holds.end_turn(1, 7, Some(false), true);
         let owed = holds.row_final_at(3);
-        assert_eq!(turn.due.is_some(), owed.is_some());
+        assert_eq!(turn.short, cut, "read the same before its row may go");
+        let says = !cut || cfg!(feature = "query-reply-err");
+        assert_eq!(turn.due.is_some(), says, "no Final where no Err can say it");
+        assert_eq!(owed.is_some(), says);
         if let Some(owed) = owed {
             assert_eq!((owed.short, owed.untold), (turn.short, turn.short));
             holds.cut_told(&owed.of);
             let told = holds.row_final_at(3).expect("the Final alone");
             assert!(!told.untold, "told once");
-        } else {
-            assert!(cfg!(not(feature = "query-reply-err")), "no Err can say it");
         }
         turn.short
     };
@@ -659,6 +661,10 @@ fn a_final_no_row_holds_names_its_query_and_its_link() {
     let unsent = UnsentFinal::of(1, 7, 3, block);
     assert_eq!((unsent.rid(), unsent.qos(), unsent.place()), (7, block, 3));
     assert!(unsent.is_of(1) && !unsent.is_of(2));
+    let (cut, refused) = (unsent.cut(), unsent.refusal());
+    assert!(!unsent.is_cut() && !unsent.is_refusal());
+    assert!(cut.is_cut() && !cut.is_refusal() && refused.is_refusal() && !refused.is_cut());
+    assert!(cut.same_query(&unsent), "the same query, whatever it says");
     let reply = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
     assert!(
         unsent.same_query(&reply),

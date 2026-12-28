@@ -170,8 +170,19 @@ pub struct UnsentFinal {
     rid: RequestId,
     at: u16,
     qos: QosLevel,
-    /// Whether an Err leaves before it ([`Self::refusal`]).
-    refusal: bool,
+    /// The Err that leaves before it.
+    behind: ErrFirst,
+}
+
+/// The Err a Final no row holds leaves behind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ErrFirst {
+    /// None.
+    Nothing,
+    /// Why the query was refused ([`UnsentFinal::refusal`]).
+    Refusal,
+    /// That its answer was cut ([`UnsentFinal::cut`]).
+    Cut,
 }
 
 impl UnsentFinal {
@@ -184,8 +195,24 @@ impl UnsentFinal {
             rid,
             at: u16::try_from(at).unwrap_or(u16::MAX),
             qos,
-            refusal: false,
+            behind: ErrFirst::Nothing,
         }
+    }
+
+    /// This Final, of a query a reply of which did not go ([`FinalHolds::is_cut`]), whose row went
+    /// with the Final taken out of it: its engine sends an Err first
+    /// ([`crate::reply_stage::ReplyParts::cut`]).
+    #[must_use]
+    pub const fn cut(self) -> Self {
+        Self {
+            behind: ErrFirst::Cut,
+            ..self
+        }
+    }
+
+    /// Whether it leaves behind the Err of a cut answer ([`Self::cut`]).
+    pub const fn is_cut(&self) -> bool {
+        matches!(self.behind, ErrFirst::Cut)
     }
 
     /// This Final, of a query refused that its engine answers with an Err first
@@ -193,19 +220,19 @@ impl UnsentFinal {
     #[must_use]
     pub const fn refusal(self) -> Self {
         Self {
-            refusal: true,
+            behind: ErrFirst::Refusal,
             ..self
         }
     }
 
     /// Whether the Err of a refused query is still to leave before this Final.
     pub const fn is_refusal(&self) -> bool {
-        self.refusal
+        matches!(self.behind, ErrFirst::Refusal)
     }
 
     /// The Err left: the Final alone is owed.
     pub const fn refusal_told(&mut self) {
-        self.refusal = false;
+        self.behind = ErrFirst::Nothing;
     }
 
     /// Whether `other` ends or answers the same query: the same link, request id and place.
@@ -604,6 +631,15 @@ impl<P: Storage> FinalHolds<P> {
             .any(|row| row.answers(of) && row.marks.went() >= Went::Short)
     }
 
+    /// Whether a reply of the query of `rid` on link `generation` did not go, refused or lost, so its
+    /// Final leaves behind an Err: what an engine that takes the Final out of its row reads before it
+    /// does ([`UnsentFinal::cut`]).
+    pub fn is_cut(&self, generation: u64, rid: RequestId) -> bool {
+        self.at(generation, rid)
+            .and_then(|at| self.holds.get(at))
+            .is_some_and(|row| row.marks.went() != Went::Whole)
+    }
+
     /// A reply to the query of `rid` on link `generation`, told as sent, joined the frame its link's
     /// replies are held in (`SessionLinkActions::hold_replies`).
     #[cfg(feature = "query-replies-with-final")]
@@ -914,7 +950,7 @@ impl<P: Storage> FinalHolds<P> {
                 rid: row.rid,
                 at: row.at,
                 qos: row.owed().unwrap_or(QosLevel::DEFAULT),
-                refusal: false,
+                behind: ErrFirst::Nothing,
             })
     }
 
