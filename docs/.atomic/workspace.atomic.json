@@ -12237,6 +12237,21 @@
         "The six libraries were not run again on this commit itself.",
         "Nothing ties an expected fail to the limit it names, so a repair of the product still turns the run on the six libraries red until the expectation is changed."
       ]
+    },
+    "Round 8362": {
+      "decision_summary": "Name the kept field of a row instead of a struct update\n\nRowText::kept in the cooperative engine filled its last field with a struct update. In a form without link-settings and without key-wire-forms that field is absent, the update names nothing, and clippy refuses it. The field is named under the same condition that declares it, so every form states exactly the fields it has.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/open_source.rs: RowText::kept names its stated field under the condition that declares it."
+      ],
+      "verification_bullets": [
+        "Seen at 31677a82267: clippy of wz-capi-pico with app-transport, config-drive, object-pool, session-step and time-base over all targets ends 0 with warnings denied; the landing preflight of the tip ends 0. Not run: tests, since the value built is the same. Not measured: image sizes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Nothing is carried by this change. The unconstructed value of LinksSoFar in the default form of wz-capi-coop is repaired by another change."
+      ]
     }
   },
   "inventory_entries": {
