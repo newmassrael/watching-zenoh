@@ -152,7 +152,9 @@ impl RetryPolicy {
     }
 }
 
-/// `(delay_ms as f64 * factor) as u64`, in integer arithmetic, for every input.
+/// `(delay_ms as f64 * factor) as u64`, in integer arithmetic, for every input, the factor given
+/// as the bits of its `f64`. A `const fn`, so a schedule the build fixes is computed when the
+/// build is compiled ([`fixed_waits`]).
 ///
 /// The expression is upstream's (`connection_retry.rs`: `(self.delay as f64 * factor) as i64`),
 /// and on a target with no double-precision unit it is a call to the compiler's soft-float
@@ -165,14 +167,7 @@ impl RetryPolicy {
 /// NaN factor, an infinite one and a delay of 0 are the cases the expression resolves by the rules
 /// of IEEE 754 and `as`, resolved here by the same rules. The tests hold it equal to the expression
 /// over a grid of the edges and over a quarter of a million random pairs of bit patterns.
-fn grown_ms(delay_ms: u64, factor: f64) -> u64 {
-    grown_ms_by_bits(delay_ms, factor.to_bits())
-}
-
-/// [`grown_ms`] with the factor given as the bits of its `f64`. A `const fn`, so a schedule the
-/// build fixes is computed when the build is compiled ([`fixed_waits`]) from the bits of the
-/// factor the build states.
-const fn grown_ms_by_bits(delay_ms: u64, bits: u64) -> u64 {
+const fn grown_ms(delay_ms: u64, bits: u64) -> u64 {
     const FRACTION_BITS: u32 = 52;
     const SIGNIFICANT_BITS: u32 = 53;
     const FRACTION_MASK: u64 = (1u64 << FRACTION_BITS) - 1;
@@ -195,7 +190,7 @@ const fn grown_ms_by_bits(delay_ms: u64, bits: u64) -> u64 {
         return 0;
     }
     // factor = mantissa * 2^exponent, with 2^52 <= mantissa < 2^53.
-    let mantissa = (fraction | (1u64 << FRACTION_BITS)) as u128;
+    let mantissa = fraction.saturating_add(1u64 << FRACTION_BITS) as u128;
     // The biased exponent is 1 to 2046 here, so the bias comes off exactly.
     let exponent = biased.saturating_sub(1075);
 
@@ -227,7 +222,7 @@ const fn grown_ms_by_bits(delay_ms: u64, bits: u64) -> u64 {
             return u64::MAX;
         }
         let value = (kept as u128) << shift;
-        if value > u64::MAX as u128 {
+        if value >> u64::BITS != 0 {
             u64::MAX
         } else {
             value as u64
@@ -301,28 +296,26 @@ impl RetryPeriod {
         // `as u64` saturates to 0 for a negative or NaN product — the same
         // degenerate answer upstream's `as i64` cast collapses to — so a
         // hostile config file cannot panic or wrap the schedule.
-        let grown = grown_ms(self.delay_ms, self.policy.period_increase_factor);
-        self.delay_ms = clamp_to_ceiling(grown, self.policy.period_max_ms);
+        self.delay_ms = grown_within(
+            self.delay_ms,
+            self.policy.period_increase_factor.to_bits(),
+            self.policy.period_max_ms,
+        );
         now
     }
 }
 
 /// The wait after `delay_ms` under a schedule whose factor is the `f64` of the bits `factor_bits`
-/// and whose longest wait is `period_max_ms` (`0` for none): [`RetryPeriod::next_ms`]'s growth,
-/// for a holder that keeps its wait apart from its policy (`crate::link_life::PaceRule`).
-#[cfg(feature = "retry-schedule")]
+/// and whose longest wait is `period_max_ms`, where `0` is no ceiling: upstream's `> 0` guard
+/// (`connection_retry.rs:101`). One expression for the schedule a period runs
+/// ([`RetryPeriod::next_ms`]), the one a holder runs that keeps its wait apart from its policy
+/// (`crate::link_life::PaceRule`) and the one a build fixes ([`fixed_waits`]).
 pub(crate) const fn grown_within(delay_ms: u64, factor_bits: u64, period_max_ms: u64) -> u64 {
-    clamp_to_ceiling(grown_ms_by_bits(delay_ms, factor_bits), period_max_ms)
-}
-
-/// `grown` clamped to `period_max_ms`, where `0` is no ceiling: upstream's `> 0` guard
-/// (`connection_retry.rs:101`). One expression for the schedule a period runs and the one a build
-/// fixes ([`fixed_waits`]).
-const fn clamp_to_ceiling(grown: u64, period_max_ms: u64) -> u64 {
-    if period_max_ms > 0 && grown > period_max_ms {
-        period_max_ms
-    } else {
-        grown
+    let grown = grown_ms(delay_ms, factor_bits);
+    match period_max_ms {
+        0 => grown,
+        // The smaller of the two: what it grew to, less what of that is past the ceiling.
+        most => grown.saturating_sub(grown.saturating_sub(most)),
     }
 }
 
@@ -348,7 +341,7 @@ pub const fn fixed_waits<const N: usize>(
     let mut slots: &mut [u64] = &mut waits;
     while let [slot, more @ ..] = slots {
         *slot = delay;
-        let next = clamp_to_ceiling(grown_ms_by_bits(delay, factor_bits), period_max_ms);
+        let next = grown_within(delay, factor_bits, period_max_ms);
         if more.is_empty() {
             assert!(
                 next == delay,
@@ -596,7 +589,7 @@ mod tests {
 
     fn assert_same(delay_ms: u64, factor: f64) {
         assert_eq!(
-            grown_ms(delay_ms, factor),
+            grown_ms(delay_ms, factor.to_bits()),
             by_float(delay_ms, factor),
             "delay {delay_ms} factor {factor:?} (bits {:#018x})",
             factor.to_bits()

@@ -55,12 +55,11 @@ pub const fn lease_left_us(
         crate::policy::KeepAlivePace::AfterLastSend => interval_ms,
     };
     let left_ms = lease_ms.saturating_sub(silent_ms);
-    let left_ms = if left_ms < interval_ms {
-        interval_ms
-    } else {
-        left_ms
-    };
-    left_ms.saturating_mul(1_000)
+    // One interval, and what is left past it: the larger of the two, with no comparison whose
+    // equal case answers the same on either side.
+    interval_ms
+        .saturating_add(left_ms.saturating_sub(interval_ms))
+        .saturating_mul(1_000)
 }
 
 /// R311ku — encode-side lease wire-unit projection, the one home for the
