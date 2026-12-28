@@ -1589,6 +1589,32 @@ mod tests {
         assert!(!mark.word().leaves_one(), "gone with its link");
     }
 
+    /// An answer left behind a get's call is no answer owed and no Request left, moves none of the Finals
+    /// kept beside it, is taken once, by the one who has the link read on, and goes with the link. The
+    /// CONTROL is a new mark. Turned red by `BEHIND` laid over another bit, or left out of `SERVED` or
+    /// `LINKS_OWN`.
+    #[cfg(wz_leaves_answers)]
+    #[test]
+    fn an_answer_left_behind_a_call_is_a_bit_of_its_own_and_its_links() {
+        let owed = store();
+        let mark = OwesMark::new();
+        assert!(!mark.word().behind() && !mark.take_behind(), "CONTROL");
+        mark.leave_answer();
+        assert!(mark.word().behind() && mark.still_behind() && mark.word().serves());
+        assert!(!mark.word().owes() && !mark.word().leaves_one() && !mark.word().requests_wait());
+        assert!(!mark.word().looked_for() && !mark.word().link_over());
+        let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
+        owed.keep_refused(&mark, to, false);
+        assert_eq!(mark.first_refused().map(|of| of.rid()), Some(to.rid()));
+        owed.pop_refused(&mark);
+        assert!(mark.word().behind());
+        assert!(mark.take_behind());
+        assert!(!mark.take_behind() && !mark.still_behind(), "taken once");
+        mark.leave_answer();
+        mark.ready_link();
+        assert!(!mark.word().behind(), "gone with its link");
+    }
+
     /// The end of the declarations a link owes has its Requests wait and is no answer owed: the
     /// face is not looked for, the Finals kept beside the bit stand, and it goes with the link. The
     /// CONTROL is a new mark. Turned red by `AMID` in `OWES`, laid over the places of the Finals,

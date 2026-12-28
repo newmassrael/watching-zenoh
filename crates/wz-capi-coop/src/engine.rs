@@ -4332,6 +4332,9 @@ pub(crate) struct Takes {
     /// (`DirectSink::declare_token`).
     #[cfg(feature = "liveliness")]
     pub(crate) token_rooms: core::sync::atomic::AtomicUsize,
+    /// The answers a link's read left where the link holds them (`DirectSink::leaves_behind`).
+    #[cfg(wz_leaves_answers)]
+    pub(crate) answers_left: core::sync::atomic::AtomicUsize,
     /// The holds of the peers' declarations let go of as a read's (`Session::let_go_quiet`).
     #[cfg(feature = "declare")]
     pub(crate) quiet_ends: core::sync::atomic::AtomicUsize,

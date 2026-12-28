@@ -2610,6 +2610,50 @@ mod tests {
         hold.give_chain_back(lent);
     }
 
+    /// A place taken for a reply not read yet is kept for it though the hold fills meanwhile, one
+    /// longer than a row among them where the build keeps those apart, and the reply waits in it; a full
+    /// hold gives none, and one let go of is a row again. Turned red by a queue that looks for a row
+    /// beside the place it is handed (`HeldView::queue`), or a place that leaves its row free.
+    #[test]
+    fn a_place_taken_for_a_reply_is_kept_for_it() {
+        let mut hold = Hold::default();
+        let mut get = HeldChain::default();
+        let place = hold.view().take_place(1).expect("an empty hold");
+        for n in 1..HELD_ROWS {
+            assert_eq!(
+                hold.view()
+                    .queue(&mut get, &put(&std::format!("k/{n}"), b"w", 1), &mut None),
+                Ok(())
+            );
+        }
+        assert!(
+            hold.view().take_place(1).is_none(),
+            "CONTROL: the hold is full"
+        );
+        let mut placed = Some(place);
+        assert_eq!(
+            hold.view()
+                .queue(&mut get, &put("k/late", b"w", 1), &mut placed),
+            Ok(())
+        );
+        assert!(placed.is_none(), "kept in");
+        let lent = hold.view().lend_waiting(&mut get);
+        let keys = lent_keys(&lent);
+        assert_eq!(keys.len(), HELD_ROWS);
+        assert_eq!(keys.last().map(|key| key.as_str()), Some("k/late"));
+        hold.give_chain_back(lent);
+        let mut taken: Vec<_> = (0..HELD_ROWS)
+            .map(|_| hold.view().take_place(1).expect("a row given back"))
+            .collect();
+        assert!(hold.view().take_place(1).is_none());
+        hold.view().let_go_place(taken.pop().expect("a place"));
+        let again = hold.view().take_place(1).expect("the row let go of");
+        hold.view().let_go_place(again);
+        for place in taken {
+            hold.view().let_go_place(place);
+        }
+    }
+
     /// A row reads back the key it was filled with, and a fill refused part way leaves the row
     /// with the new key whole or with none, never the part of one. Turned red by a fill that leaves
     /// the earlier key's length in place while the new key's bytes are written.

@@ -1907,7 +1907,7 @@ fn long_answers_to_a_get_whose_callback_runs_follow_it_whole() {
 /// schedule that led there.
 #[cfg(all(feature = "threads", feature = "model"))]
 mod searches {
-    use super::super::sim::every_schedule;
+    use super::super::sim::{drawn_schedules, every_schedule, StandIn};
     use super::*;
     use std::sync::atomic::AtomicBool;
     use wz_capi_port::SessionDrive;
@@ -2168,6 +2168,201 @@ mod searches {
             firsts.iter().all(|came| came.load(Ordering::SeqCst) > 0),
             "CONTROL: each came first in some schedule"
         );
+    }
+
+    /// A session whose gets hold back one reply at most, dialling `router`, which holds the query of a
+    /// get a queryable of the session's keeps too and has sent the get `replies` replies, not read
+    /// yet: the first waits for a call that runs in that one place, a second finds none. `inside`
+    /// runs in the get's call for the session's own reply.
+    fn two_replies_unread(
+        sim: &Sim,
+        router: &StandIn,
+        replies: u8,
+        inside: impl Fn() + Send + Sync + 'static,
+    ) -> (EngineHold<IpEngine>, QueryRow, Arc<Seen>) {
+        let mut config = sim.config();
+        config.limits = super::super::entity_tables::lowered(|l| {
+            l.select_max_pending_replies(Quota::at_most(1))
+        });
+        let engine = sim.open_delivering_on(SESSION_HOST, config);
+        settle(sim, router, &engine, Command::Silence);
+        let kept = keeping(&engine, "demo/lq/**", None);
+        let (issued, seen) = ask_seen(
+            &engine,
+            "demo/lq/a",
+            &get_for(Locality::Any),
+            move |reply| {
+                if reply.payload.to_vec() == b"own" {
+                    inside();
+                }
+            },
+        );
+        assert!(issued.is_ok(), "{issued:?}");
+        sim.reads_until(&engine, "the router to hold the query", || {
+            router.seen(|s| s.queries) == 1
+        });
+        let rid = router
+            .seen(|s| s.request_ids.last().copied())
+            .expect("the router holds the query");
+        if replies > 0 {
+            router.send(Command::ReplyBatch(rid, "demo/lq/a", replies));
+        }
+        let held = kept.lock().unwrap().take().expect("the query is kept");
+        (engine, held, seen)
+    }
+
+    /// Answer the kept query `held` with `own`.
+    fn answer_own(session: &IpEngine, held: QueryRow) {
+        session
+            .reply_query(
+                held,
+                "demo/lq/a",
+                &(&AnswerParts::keyed("demo/lq/a", b"own")).into(),
+                wz_session_core::query_sink::ReplyFrom::default(),
+            )
+            .expect("the reply is taken");
+    }
+
+    /// A reply with no room to wait for the running call of its get is left in its link and read once
+    /// that call is over, every schedule of the two: each reply is handed, one after the other, and the
+    /// get is told of none lost. CONTROL: one was left in some schedule. Turned red by a reply read with no
+    /// place (`DirectSink::leaves_behind`), by a call whose end reads no link on
+    /// (`Session::hand_what_waited`), and by a step that says when its row is due over the wake that
+    /// came beside it (`Session::left_meanwhile`).
+    #[test]
+    fn a_reply_left_behind_a_call_is_read_at_its_end() {
+        let left = Arc::new(AtomicUsize::new(0));
+        let ever = left.clone();
+        every_schedule(move |sim| {
+            let router = sim.stand_in(CatchAll::None);
+            let (engine, held, seen) = two_replies_unread(sim, &router, 2, switch_point);
+            let session: &IpEngine = &engine;
+            scope(|threads| {
+                let replier = threads.spawn(move || answer_own(session, held));
+                sim.reads_until(&engine, "every reply", || seen.replies().len() == 3);
+                replier.join();
+            });
+            let mut handed: Vec<_> = seen.replies().into_iter().map(|(_, value)| value).collect();
+            handed.sort();
+            assert_eq!(handed, [b"own".to_vec(), b"v".to_vec(), b"v".to_vec()]);
+            assert_eq!(engine.links_behind(), 0);
+            ever.fetch_add(
+                engine.takes.answers_left.load(Ordering::SeqCst),
+                Ordering::SeqCst,
+            );
+            engine.release_query(held);
+        });
+        assert!(left.load(Ordering::SeqCst) > 0, "CONTROL: one was left");
+    }
+
+    /// A link left behind a get's call is read on by the get's deadline, and lets the session's close
+    /// go on, each made on a third thread while the call stands, every schedule of the three: the call
+    /// returns only once that end is under way. CONTROL: one was left in some schedule of each. Turned
+    /// red by an end that reads no link on (`Session::hand_ended_gets`), and, as a deadlock, by a read
+    /// that waits for the call.
+    #[test]
+    fn a_link_left_behind_a_call_is_read_on_at_the_gets_end_and_lets_the_close_go_on() {
+        for closes in [false, true] {
+            let left = Arc::new(AtomicUsize::new(0));
+            let ever = left.clone();
+            every_schedule(move |sim| {
+                let (running, go) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
+                let router = sim.stand_in(CatchAll::None);
+                let (engine, held, seen) = {
+                    let (running, go) = (running.clone(), go.clone());
+                    two_replies_unread(sim, &router, 2, move || {
+                        running.unpark();
+                        go.park();
+                    })
+                };
+                let session: &IpEngine = &engine;
+                let ended = AtomicBool::new(false);
+                scope(|threads| {
+                    let replier = threads.spawn(move || answer_own(session, held));
+                    running.park();
+                    let ending = threads.spawn(|| {
+                        if closes {
+                            SessionDrive::close(session);
+                        } else {
+                            session.time_out_every_get();
+                            ended.store(true, Ordering::SeqCst);
+                        }
+                    });
+                    sim.reads_until(&engine, "the end", || {
+                        ended.load(Ordering::SeqCst) || session.is_closing()
+                    });
+                    if !closes {
+                        assert_eq!(session.links_behind(), 0, "read on beside the call");
+                    }
+                    go.unpark();
+                    replier.join();
+                    ending.join();
+                });
+                ever.fetch_add(
+                    engine.takes.answers_left.load(Ordering::SeqCst),
+                    Ordering::SeqCst,
+                );
+                let handed = seen.replies();
+                assert_eq!(handed[0], (ReplyKind::Put, b"own".to_vec()));
+                assert!(
+                    handed.iter().all(|(_, value)| value != b"Reply lost"),
+                    "{handed:?}"
+                );
+            });
+            assert!(
+                left.load(Ordering::SeqCst) > 0,
+                "CONTROL: one was left (closes: {closes})"
+            );
+        }
+    }
+
+    /// A link left behind a call that runs past the link's lease stays up, though its peer says nothing
+    /// more: what the peer said waits here unread, and each look at the lease hears it. CONTROL: beside
+    /// the same call, a link of a peer that fell as silent and left nothing unread is ended. Turned red
+    /// by a stop for the program's own call taken for one that waits for the peer
+    /// (`Session::step_front`).
+    #[test]
+    fn a_link_left_behind_a_call_longer_than_its_lease_stays_up() {
+        const LEASE_MS: u64 = 600;
+        for replies in [2, 0] {
+            drawn_schedules(move |sim| {
+                let (running, go) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
+                let router = sim.stand_in_leasing(LEASE_MS, CatchAll::None);
+                let (engine, held, seen) = {
+                    let (running, go) = (running.clone(), go.clone());
+                    two_replies_unread(sim, &router, replies, move || {
+                        running.unpark();
+                        go.park();
+                    })
+                };
+                let session: &IpEngine = &engine;
+                scope(|threads| {
+                    let replier = threads.spawn(move || answer_own(session, held));
+                    running.park();
+                    if replies > 0 {
+                        sim.reads_until(&engine, "the link to be left", || {
+                            engine.links_behind() == 1
+                        });
+                    }
+                    router.freeze();
+                    for _ in 0..8 {
+                        sim.advance_ms(LEASE_MS / 2);
+                        let mut looks = 0;
+                        sim.reads_until(&engine, "a few looks", || {
+                            looks += 1;
+                            looks > 4
+                        });
+                    }
+                    assert_eq!(engine.faces_up(), usize::from(replies > 0), "{replies}");
+                    go.unpark();
+                    replier.join();
+                });
+                if replies > 0 {
+                    sim.reads_until(&engine, "every reply", || seen.replies().len() == 3);
+                }
+                engine.release_query(held);
+            });
+        }
     }
 
     /// A reply's call runs on one thread while another's step passes its get's deadline, every

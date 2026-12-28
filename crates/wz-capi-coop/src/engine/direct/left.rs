@@ -109,6 +109,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             AnswerPlace::Full => {
                 row.words.owes.leave_answer();
                 engine.links_left.store(true, Ordering::Release);
+                #[cfg(test)]
+                engine.takes.answers_left.fetch_add(1, Ordering::Relaxed);
                 true
             }
         }
@@ -133,22 +135,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn read_each_left(&self) {
         // Cleared before the marks are read: a link left past this sets it again.
         self.links_left.swap(false, Ordering::AcqRel);
-        #[cfg(any(feature = "listen", feature = "group"))]
-        let faces = self.direct.walked();
-        #[cfg(not(any(feature = "listen", feature = "group")))]
-        let faces = core::iter::once(self.direct.dial());
-        for face in faces {
+        for face in self.link_faces() {
             if face.words.owes.take_behind() {
                 self.wake_face(face);
             }
         }
     }
 
+    /// The rows whose links' reads may leave an answer.
+    #[inline(always)]
+    fn link_faces(&self) -> impl Iterator<Item = &DirectFace<L, C, Abi>> {
+        #[cfg(any(feature = "listen", feature = "group"))]
+        {
+            self.direct.walked()
+        }
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        {
+            core::iter::once(self.direct.dial())
+        }
+    }
+
     /// How many links' reads left an answer that waits still.
-    #[cfg(all(test, feature = "std", any(feature = "listen", feature = "group")))]
+    #[cfg(all(test, feature = "std"))]
     pub(crate) fn links_behind(&self) -> usize {
-        self.direct
-            .walked()
+        self.link_faces()
             .filter(|face| face.words.owes.word().behind())
             .count()
     }

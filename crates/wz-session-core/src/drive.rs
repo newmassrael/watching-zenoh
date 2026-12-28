@@ -2779,7 +2779,12 @@ fn leaves_answer<F: crate::driver_loop::EventSink + ?Sized>(
     last: usize,
     on_event: &mut F,
 ) -> bool {
-    may_stop && !more && on_event.leaves_answer(staged, staged.len().saturating_add(last))
+    may_stop
+        && !more
+        && staged
+            .first()
+            .is_some_and(|header| crate::network_message::answers(*header))
+        && on_event.leaves_answer(staged, staged.len().saturating_add(last))
 }
 
 /// The admissible `Fragment` at the front of a unit, staged into its chain's
@@ -4822,6 +4827,53 @@ mod long_request_tests {
             assert!(!leaves_long_request(kept, more, staged, 9, &mut host));
         }
         assert_eq!(host.asked, [5, 4], "none of them asked of");
+    }
+}
+
+#[cfg(all(test, feature = "reassembly"))]
+mod left_answer_tests {
+    use super::leaves_answer;
+    use crate::driver_loop::{EventSink, IterationEvent};
+    use wz_codecs::wire_const::{FLAG_N_DECLARE_I, N_MID_DECLARE, N_MID_PUSH, N_MID_RESPONSE};
+
+    /// A host with no place for an answer, which notes what it was asked of.
+    #[derive(Default)]
+    struct NoPlace(std::vec::Vec<(std::vec::Vec<u8>, usize)>);
+
+    impl EventSink for NoPlace {
+        fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+        fn leaves_answer(&mut self, head: &[u8], wire: usize) -> bool {
+            self.0.push((head.to_vec(), wire));
+            true
+        }
+
+        fn takes_units(&mut self, _begun: bool) {}
+    }
+
+    /// The host is asked of the last fragment of an answer in a unit its link keeps, with what the
+    /// chain holds and the whole length: of a Response, and of a Declare made for an Interest. Of no
+    /// other message, no fragment before the last, no chain that begins with it, and no unit the link
+    /// does not keep. Turned red by a Push asked of, or a length that leaves out the last fragment.
+    #[test]
+    fn a_host_is_asked_of_an_answers_last_fragment_alone() {
+        let response = [N_MID_RESPONSE | 0x20, 1, 2];
+        let token = [N_MID_DECLARE | FLAG_N_DECLARE_I, 7];
+        let mut host = NoPlace::default();
+        assert!(leaves_answer(true, false, &response, 5, &mut host));
+        assert!(leaves_answer(true, false, &token, 1, &mut host));
+        let asked = [(response.to_vec(), 8), (token.to_vec(), 3)];
+        assert_eq!(host.0, asked);
+        for (kept, more, staged) in [
+            (true, false, &[N_MID_PUSH, 1, 2][..]),
+            (true, false, &[N_MID_DECLARE, 1]),
+            (true, true, &response),
+            (true, false, &[]),
+            (false, false, &response),
+        ] {
+            assert!(!leaves_answer(kept, more, staged, 9, &mut host));
+        }
+        assert_eq!(host.0, asked, "none of them asked of");
     }
 }
 

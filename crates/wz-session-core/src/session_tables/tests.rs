@@ -5594,6 +5594,90 @@ fn a_take_hands_each_ended_get_back(closes: bool) {
     assert_eq!(held(&mut tables), 0, "every row the gets held is free");
 }
 
+/// A place is asked for an answer not read yet: none is needed while no call of its get runs, nor by a
+/// get that is over, one of another kind, or a face that owes it nothing. Beside a running call one is taken, till the hold has none
+/// left, and then the answer is left and the call's end says that something waits. A reply admitted with
+/// the last place waits in it though the hold is full; one admitted with a place it does not need lets
+/// it go. Turned red by an answer left with no word to the call (`SessionTables::place_answer`), whose
+/// link nothing would read on, or by a place kept past its reply (`SessionTables::admit_reply_placed`).
+#[cfg(feature = "storage-profile")]
+#[test]
+fn an_answer_beside_a_running_call_has_a_place_or_is_left_with_a_word_to_the_call() {
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    let mut tables = keys_open(latched_tables());
+    let get = tables
+        .begin_get(
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                deadline: u64::MAX,
+            },
+            latched(1),
+        )
+        .unwrap()
+        .handle;
+    assert!(tables.owe_leg(get, ASKED_AT, crate::get_legs::LegOwes::Final));
+    let ask = |tables: &mut LatchedTables, kind, at| tables.place_answer(get, kind, at, 1);
+    let admit = |tables: &mut LatchedTables, place| {
+        let reply = ReplyRef::new(0, "k/0", ReplyKind::Put, b"1");
+        tables.admit_reply_placed(get, GetKind::Query, ASKED_AT, None, &reply, place)
+    };
+    assert!(
+        matches!(
+            ask(&mut tables, GetKind::Query, ASKED_AT),
+            AnswerPlace::Unneeded
+        ),
+        "CONTROL: no call runs"
+    );
+    let ReplyAdmitted::Passed(Some(running)) = admit(&mut tables, None) else {
+        panic!("no call runs, so the reply is handed at once");
+    };
+    for (kind, at) in [
+        (GetKind::Snapshot, ASKED_AT),
+        (GetKind::Query, ASKED_AT + 1),
+    ] {
+        assert!(matches!(ask(&mut tables, kind, at), AnswerPlace::Unneeded));
+    }
+    let mut places = Vec::new();
+    while let AnswerPlace::Taken(place) = ask(&mut tables, GetKind::Query, ASKED_AT) {
+        places.push(place);
+    }
+    assert!(!places.is_empty(), "CONTROL: a hold with room gives places");
+    // SAFETY: as in [`ended`].
+    let over = unsafe { running.finish() };
+    assert_eq!(over, crate::row_callback::Finish::Again, "one waits for it");
+    // Nothing waits in the hold, so a reply passes, and lets go of the place it was given.
+    let ReplyAdmitted::Passed(Some(running)) = admit(&mut tables, places.pop()) else {
+        panic!("no call runs");
+    };
+    let last = match ask(&mut tables, GetKind::Query, ASKED_AT) {
+        AnswerPlace::Taken(place) => place,
+        other => panic!("the place let go of is taken again: {other:?}"),
+    };
+    assert!(matches!(
+        admit(&mut tables, Some(last)),
+        ReplyAdmitted::Waits
+    ));
+    assert!(matches!(
+        ask(&mut tables, GetKind::Query, ASKED_AT),
+        AnswerPlace::Full
+    ));
+    for place in places {
+        tables.let_go_place(place);
+    }
+    assert!(tables.time_out_get(get));
+    assert!(
+        matches!(
+            ask(&mut tables, GetKind::Query, ASKED_AT),
+            AnswerPlace::Unneeded
+        ),
+        "a get that is over takes no answer, though its call runs"
+    );
+    // SAFETY: as above.
+    let _ = unsafe { running.finish() };
+}
+
 /// A reply let through while a call of its get runs waits for that call's end, which answers that
 /// more is owed, and is then taken with those that came after it, in their order, in one call; a
 /// get ended meanwhile is left to the taker, and handed its end after them. The CONTROL is the first
@@ -5631,7 +5715,7 @@ fn a_reply_beside_a_running_call_waits_for_its_end() {
     };
     assert!(tables.take_waiting().is_none(), "nothing waits");
     for key in ["k/1", "k/2"] {
-        assert!(matches!(admit(&mut tables, key), ReplyAdmitted::Held));
+        assert!(matches!(admit(&mut tables, key), ReplyAdmitted::Waits));
     }
     assert!(
         tables.take_waiting().is_none(),
@@ -5645,7 +5729,7 @@ fn a_reply_beside_a_running_call_waits_for_its_end() {
         "the end is told that more came"
     );
     assert!(
-        matches!(admit(&mut tables, "k/3"), ReplyAdmitted::Held),
+        matches!(admit(&mut tables, "k/3"), ReplyAdmitted::Waits),
         "behind those that wait"
     );
     assert!(tables.time_out_get(get));
@@ -5713,7 +5797,7 @@ fn a_reply_with_no_room_to_wait_is_told_of_at_the_gets_end() {
         for _ in 0..crate::reply_hold::HELD_ROWS {
             assert!(matches!(
                 tables.admit_reply(get, GetKind::Query, ASKED_AT, &reply),
-                ReplyAdmitted::Held
+                ReplyAdmitted::Waits
             ));
         }
         assert!(matches!(
