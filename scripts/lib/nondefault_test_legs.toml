@@ -6905,6 +6905,18 @@
 "wz-capi-pico:files::replay_cache_doors:::875ca7de time-base" = ""
 "wz-capi-pico:files::replay_cache_doors:::875ca7de unstable-api" = ""
 
+# A replay cache dropped again by a subscriber its own session delivers to (`local-subscriber`), which
+# the replay cache's other legs build without.
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:5a22f658" = "wz-capi-pico|hook|files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once|"
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:5a22f658 app-transport" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:5a22f658 config-drive" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:5a22f658 config-policy" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:5a22f658 local-subscriber" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:5a22f658 object-pool" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:5a22f658 replay-cache" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:5a22f658 session-step" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:5a22f658 time-base" = ""
+
 # What a replay cache dropped beside a peer that reads nothing gives up, read off the link's counts
 # (`link-facts`), which the replay cache's other legs build without.
 "wz-capi-pico:files::replay_cache_doors::long_answer::held::what_a_dropped_cache_gives_up_is_its_links_loss:4005d16b" = "wz-capi-pico|hook|files::replay_cache_doors::long_answer::held::what_a_dropped_cache_gives_up_is_its_links_loss|"
