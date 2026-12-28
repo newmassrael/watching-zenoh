@@ -1172,10 +1172,7 @@ fn a_client_whose_link_takes_a_message_at_a_time_holds_what_stands_whatever_the_
 #[test]
 fn a_querier_past_the_interests_kept_is_answered_as_the_kept_ones_are() {
     const QUERIERS: u64 = KEPT + 3;
-    let Some(limits) = keeping_few() else {
-        // The build's bound is every session's.
-        return;
-    };
+    let limits = keeping_few();
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (_listener, client, _heard) =

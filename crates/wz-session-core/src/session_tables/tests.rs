@@ -10486,7 +10486,7 @@ fn a_declaration_is_held_against_the_interests_it_may_tell_alone() {
     for id in 0..PUBLISHERS {
         peer.answer_subscriber_interest(
             &keys,
-            &mut tables,
+            &mut *tables,
             SubInterestAsk {
                 interest_id: id as u64,
                 pattern: Some(&std::format!("fleet/{id}")),
