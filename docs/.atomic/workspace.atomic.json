@@ -12183,6 +12183,60 @@
         "A liveliness get ends by the same step, held for a link the peer closes (a_snapshot_ends_with_its_link) and not for the other ways.",
         "Upstream's rule read: `zenoh/src/net/routing/dispatcher/queries.rs` @ `fn finalize_pending_queries(`."
       ]
+    },
+    "Round 8359": {
+      "decision_summary": "The mutation run of the liveness scope left six changes no test could tell. Four were changes of a comparison or of a bit join that answer the same value for every input. The code now asks each bound as a difference, which has no equal case to change, and sets the mantissa's top bit over the exponent, where a flipped operator gives another number that the tests see. The other two replaced the body of the growth a holder keeps apart from its policy, which stood behind a feature the oracle's build has off: no test compiled it. That growth, the one a retry period runs and the one a build fixes are one body now, and the period's own tests walk it. No image grows.",
+      "changes_bullets": [
+        "wz_session_core::lease::lease_left_us and retry_period hold no change that no input can tell",
+        "retry_period::grown_within is the one growth of a wait, in every build"
+      ],
+      "verification_bullets": [
+        "cargo test of wz-session-core's retry_period and lease tests: 35 passed, 0 failed",
+        "clippy -D warnings --all-targets of wz-session-core: exit 0 with retry-schedule; the default form on the commit before the last",
+        "size-verdict.sh against the merge base: nostd, pdef, api and ship each +0 flash and +0 RAM",
+        "land_preflight.py --tip: rc 0",
+        "not run: the mutation scope itself, and the link_life tests with retry-schedule"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the row of session-core-liveness is set from the next run of the scope"
+      ]
+    },
+    "Round 8360": {
+      "decision_summary": "zp_start_read_task made a new read task while another thread's stop still waited for the old one: the start found no task, the stop having taken it, so the new task ran beside the callback the old one was in, and a start made from that very callback did the same where its own words refuse a callback. A start waits for the end of a stop under way now, as zenoh-pico's waits for the lock its stop takes, and starts the task after it; from a callback, or any thread the task being stopped may wait for, it is refused as the stop is. The wait is the one body a second stop waits in. A build that keeps the deadlines of the task's stop refuses a start beside one, as it did.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine.rs: the wait for a stop under way is a body of its own, which the stop and, without the deadlines, the start take the reader's lock through. crates/wz-capi-port/src/drive.rs and crates/wz-capi-pico/src/session.rs: what a start beside a stop answers. crates/wz-capi-pico/tests/model_sessions.rs: a start beside a stop from another thread and from the callback, each with what it answers in the form with deadlines. scripts/run-ci.sh and scripts/lib/nondefault-tests-gate.sh: the two join the legs matching-listener-release and stop-deadline of Layer C1mc."
+      ],
+      "verification_bullets": [
+        "Before the fix a_start_beside_a_stop_waits_for_the_stopped_tasks_callback read Z_OK with the callback still running, and a_callback_is_refused_the_start_of_the_task_being_stopped read Z_OK and a task running after the stop. On the tip the model tests pass, 7 without the deadlines and 6 with them, as do 24 tests of the engine's starts, stops and closes under its model; clippy is clean for wz-capi-coop in its default form and for wz-capi-pico in the form of the model's features with and without the deadlines."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The doors that arm a read for the program's own thread or its driver begin one beside a stop under way in a build without the deadlines, which one with them refuses. Read in the code, not run."
+      ]
+    },
+    "Round 8361": {
+      "decision_summary": "wz's three libraries are expected to pass the test case of 17 key expressions of one peer",
+      "changes_bullets": [
+        "`conformance/suite/ats/expected/TP-DECL-12.toml` expects pass of wz-pico, wz-zenoh and wz-zenoh-c. The reason it gave, a limit of 16 key expressions a peer, is gone: wz holds every id a peer can declare.",
+        "The record of wz-zenoh-c for TP-DECL-12 is of a run that indicated both samples."
+      ],
+      "verification_bullets": [
+        "A run of every test case on the six libraries at fd1b500acad, whose product code is main's at 8f1bb059b06, gave pass for TP-DECL-12 on all six. It was red for that expectation alone.",
+        "On 6f625995c76 wz-conformance-suite passed its 171 unit tests, and the committed records replayed to their expected verdicts in 8 tests.",
+        "The static gates and the landing preflight passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The six libraries were not run again on this commit itself.",
+        "Nothing ties an expected fail to the limit it names, so a repair of the product still turns the run on the six libraries red until the expectation is changed."
+      ]
     }
   },
   "inventory_entries": {
