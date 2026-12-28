@@ -796,6 +796,192 @@ fn an_interests_end_retires_what_the_face_keeps() {
     });
 }
 
+/// How many publishers a client declares: as many as a listener keeps Interests of a peer, one
+/// past them, and many.
+#[cfg(feature = "interest-answer")]
+const PUBLISHERS: [u64; 4] = [
+    wz_session_core::caps::MAX_INBOUND_SUB_INTERESTS as u64,
+    wz_session_core::caps::MAX_INBOUND_SUB_INTERESTS as u64 + 1,
+    40,
+    300,
+];
+
+/// The most subscribers a test declares one to a publisher: more publishers are heard by one on
+/// all their keys.
+#[cfg(feature = "interest-answer")]
+const SUBSCRIBERS: u64 = 40;
+
+/// The key of the client's publisher `at`, whose write filter asks Interest `at + 1`.
+#[cfg(feature = "interest-answer")]
+fn publisher_key(at: u64) -> &'static str {
+    Box::leak(format!("fleet/{at}").into_boxed_str())
+}
+
+/// The write filter of each of `publishers` publishers of `client` asks its Interest, as
+/// zenoh-pico's client asks one: current, future and aggregated. Each is answered to its end.
+#[cfg(feature = "interest-answer")]
+fn the_publishers_ask(sim: &Sim, client: &StandIn, publishers: u64) {
+    for at in 0..publishers {
+        client.send(Command::Ask(
+            at + 1,
+            of_subscribers(true, true, true),
+            publisher_key(at),
+        ));
+    }
+    sim.turns_until("the DeclareFinal of every filter's Interest", || {
+        client.seen(|s| (1..=publishers).all(|id| s.interest_finals.contains(&id)))
+    });
+    sim.turns_to_rest();
+}
+
+/// The subscribers `client` holds of the listener, by id, as a zenoh client keeps them: a
+/// declaration of an id it holds takes the place of the one before. A retraction names one it
+/// holds, which zenoh-pico's client ends its session where it does not
+/// (`vendor/zenoh-pico/src/session/interest.c` @ `if (prev_decl == NULL) {`).
+#[cfg(feature = "interest-answer")]
+fn held_by(client: &StandIn) -> std::collections::BTreeMap<u64, String> {
+    client.seen(|s| {
+        let mut told = s.subscribers_told.iter();
+        let mut held = std::collections::BTreeMap::new();
+        for (declared, id) in &s.subscriber_changes {
+            if *declared {
+                let (_, told_id, key) = told.next().expect("each declaration is told once");
+                assert_eq!(told_id, id, "in the order they arrived in");
+                held.insert(*id, key.clone().expect("a key named whole"));
+            } else {
+                assert!(
+                    held.remove(id).is_some(),
+                    "a retraction of {id}, which the client was not told"
+                );
+            }
+        }
+        held
+    })
+}
+
+/// The publishers of `publishers` whose write filter is open over what `client` holds.
+#[cfg(feature = "interest-answer")]
+fn open_filters(client: &StandIn, publishers: u64) -> Vec<u64> {
+    let held = held_by(client);
+    (0..publishers)
+        .filter(|at| {
+            held.values().any(|key| {
+                wz_session_core::keyexpr_match::keyexpr_intersects(key, publisher_key(*at))
+            })
+        })
+        .collect()
+}
+
+/// The subscribers a listener holds for `publishers` publishers: one on all their keys where
+/// `wide`, or else one to each.
+#[cfg(feature = "interest-answer")]
+fn hears_each(listener: &IpEngine, publishers: u64, wide: bool) -> Vec<EntityRow> {
+    if wide {
+        return vec![subscribe(listener, "fleet/*")];
+    }
+    (0..publishers)
+        .map(|at| subscribe(listener, publisher_key(at)))
+        .collect()
+}
+
+/// Every publisher of a client is told of the subscriber that hears it, however many it has and
+/// whichever of the two came first: its filter is open over what the client holds by id. The
+/// subscribers' ends shut every filter again, each retraction of a declaration the client was told.
+/// The CONTROL is a client before any subscriber: every filter shut. Turned red by a subscriber told
+/// only where an Interest the listener keeps asks for it, by the answers of the Interests it keeps no
+/// row of all under one id, or by a retraction kept from a client that was told the declaration.
+#[cfg(feature = "interest-answer")]
+#[test]
+fn every_publisher_of_a_client_hears_of_its_subscriber_however_many_it_has() {
+    each_seed(|seed| {
+        for publishers in PUBLISHERS {
+            for wide in [false, true] {
+                if !wide && publishers > SUBSCRIBERS {
+                    continue;
+                }
+                for first in [false, true] {
+                    let case = format!(
+                        "seed {seed:#x}: {publishers} publishers, the subscribers first {first}, \
+                         one for all {wide}"
+                    );
+                    let every: Vec<u64> = (0..publishers).collect();
+                    let sim = Sim::new(seed);
+                    let mut rows = Vec::new();
+                    let (listener, client, _heard) =
+                        a_client_dials_the_listener(&sim, answering(), |listener| {
+                            if first {
+                                rows = hears_each(listener, publishers, wide);
+                            }
+                        });
+                    assert_eq!(
+                        open_filters(&client, publishers),
+                        [0_u64; 0],
+                        "CONTROL: {case}"
+                    );
+                    the_publishers_ask(&sim, &client, publishers);
+                    if !first {
+                        rows = hears_each(&listener, publishers, wide);
+                        sim.turns_to_rest();
+                    }
+                    assert_eq!(open_filters(&client, publishers), every, "{case}");
+                    for row in rows {
+                        listener.undeclare_entity(row);
+                    }
+                    sim.turns_to_rest();
+                    assert_eq!(
+                        open_filters(&client, publishers),
+                        [0_u64; 0],
+                        "{case}: the subscribers gone"
+                    );
+                }
+            }
+        }
+    });
+}
+
+/// A client whose Interests the listener keeps each is told a subscriber only where one of them asks
+/// for it; one with an Interest more than the listener keeps is told every subscriber from then on,
+/// one none of its publishers is heard by too, and told each one's end. A subscriber that stood
+/// before, which nothing told the client of, is told ahead of its end, so the client knows what
+/// ended. The CONTROL is the client whose Interests are all kept. Turned red by a client told less
+/// than it asked for, or by the end of a subscriber it was never told of.
+#[cfg(feature = "interest-answer")]
+#[test]
+fn a_client_that_asks_more_than_is_kept_is_told_every_subscriber() {
+    const KEPT: u64 = wz_session_core::caps::MAX_INBOUND_SUB_INTERESTS as u64;
+    each_seed(|seed| {
+        for (publishers, every) in [(KEPT, false), (KEPT + 1, true)] {
+            let case = format!("seed {seed:#x}: {publishers} publishers");
+            let sim = Sim::new(seed);
+            let mut before = None;
+            let (listener, client, _heard) =
+                a_client_dials_the_listener(&sim, answering(), |listener| {
+                    before = Some(subscribe(listener, "other/before"));
+                });
+            the_publishers_ask(&sim, &client, publishers);
+            assert!(
+                held_by(&client).is_empty(),
+                "CONTROL: {case}: none asked for"
+            );
+            let after = subscribe(&listener, "other/after");
+            sim.turns_to_rest();
+            let told: Vec<String> = held_by(&client).into_values().collect();
+            let expected: &[&str] = if every { &["other/after"] } else { &[] };
+            assert_eq!(told, expected, "{case}");
+            for row in before.into_iter().chain([after]) {
+                listener.undeclare_entity(row);
+            }
+            sim.turns_to_rest();
+            assert!(held_by(&client).is_empty(), "{case}: both gone");
+            assert_eq!(
+                client.seen(|s| s.undeclared_subscribers.len()),
+                if every { 2 } else { 0 },
+                "{case}: the end of each it was told of"
+            );
+        }
+    });
+}
+
 /// A token the session declares on `key`, named whole: its row.
 #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
 fn hold_token(session: &IpEngine, key: &str) -> EntityRow {
