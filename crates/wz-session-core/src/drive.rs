@@ -1538,6 +1538,7 @@ pub fn dispatch_datagram_in<
         Some(batch) => (batch.as_slice(), UnitFrame::default()),
         None => (unit, frame),
     };
+    let mut received_ms = now_ms;
     let path = dispatch_units(
         unit,
         &mut reader.resume,
@@ -1547,9 +1548,9 @@ pub fn dispatch_datagram_in<
             let step = UnitStep {
                 resume,
                 may_stop: kept,
-                received_ms: now_ms,
+                received_ms,
             };
-            dispatch_unit(
+            let read = dispatch_unit(
                 unit,
                 frame,
                 step,
@@ -1557,7 +1558,14 @@ pub fn dispatch_datagram_in<
                 &mut *engine,
                 &mut *stage,
                 on_event,
-            )
+            );
+            // A control message stamps its receipt by a reading of its own, later than the
+            // datagram's: a `Frame` behind it is stamped no earlier.
+            if read.0 == DatagramPath::Control {
+                core::hint::cold_path();
+                received_ms = received_ms.max(read_for.actions.clock.now_monotonic_ms());
+            }
+            read
         },
     );
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
@@ -3568,6 +3576,20 @@ pub fn lease_wake_deadline<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
 ) -> Option<u64> {
     lease_deadlines(actions).map(LeaseDeadlines::wake)
+}
+
+/// Count the peer of `actions`' link heard at `now_ms` where its lease ends by then and
+/// `unread` finds that this node holds input of the link it has not read: the silence such a lease
+/// would end is this node's own. For a driver that is about to hand the link its time without its
+/// input, or whose link can read none of it now; a lease with time left asks nothing of the link.
+pub fn hear_unread<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+    now_ms: u64,
+    unread: impl FnOnce() -> bool,
+) {
+    if lease_wake_deadline(actions).is_some_and(|due_ms| now_ms >= due_ms) && unread() {
+        actions.stamp_rx_activity_at(now_ms);
+    }
 }
 
 /// What a link's lease is judged by, read from the link's stamps once: the lease's own

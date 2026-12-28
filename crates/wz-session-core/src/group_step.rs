@@ -1005,13 +1005,16 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
 
     /// One read of the step the walk began, against `params`: the next datagram the socket holds
     /// walked into `events`, from where an earlier walk of it stopped, or kept where the walk stops
-    /// inside it before a record `events` takes no other, each counted in the walk.
+    /// inside it before a record `events` takes no other, each counted in the walk. One read behind
+    /// another of the step is stamped by a reading of `clock` made as it is read, where the step
+    /// has one: the callbacks of the one before may have run for long.
     pub fn read_one<L, H, Q, R, E, const MAX_PEERS: usize, G, W2>(
         &mut self,
         params: &MulticastParams,
         parts: &mut StepParts<'_, '_, L, H, Q, MAX_PEERS, G, W2>,
         events: &mut E,
         stats: &R,
+        clock: Option<&StepClock<'_>>,
     ) -> ReadOne
     where
         L: GroupLink + ?Sized,
@@ -1025,9 +1028,14 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         let link = &mut *parts.link;
         let chains = &mut *parts.chains;
         let resume = &mut self.resume;
-        let (now_ms, may_stop) = (self.walk.now_ms, self.walk.may_stop);
+        let (mut now_ms, may_stop) = (self.walk.now_ms, self.walk.may_stop);
+        let behind = clock.filter(|_| self.walk.read != 0);
         let mut stopped = None;
         let took = link.recv_with(&mut |bytes, src| {
+            if let Some(clock) = behind {
+                now_ms = clock.call(ClockAsk::MsAt(clock.call(ClockAsk::NowUs)));
+                events.goes_on(Some(now_ms));
+            }
             let walked_from = resume.take();
             // A kept datagram walked on from where it stopped was counted at its first walk.
             if walked_from.is_none() {
@@ -1261,9 +1269,13 @@ where
     // receive.
     #[inline(never)]
     fn read<F: EventSink>(&mut self, sink: &mut F) -> bool {
-        self.step
-            .read_one(self.params, self.parts, sink, self.stats)
-            != ReadOne::Empty
+        self.step.read_one(
+            self.params,
+            self.parts,
+            sink,
+            self.stats,
+            self.clock.as_ref(),
+        ) != ReadOne::Empty
     }
 
     /// The next datagram the run's reads take into `sink` after a wait, waited for where the

@@ -2422,14 +2422,20 @@ fn the_session_is_lent_one_table_of_reassembly_buffers_of_its_claims_and_the_sna
 }
 
 /// A group's member rows declare the chain buffers they claim at once, one for each channel of each
-/// member row (`MAX_GROUP_MEMBERS`), or the larger of that and a Router's where the session may hold one,
+/// member row (`arena::GROUP_MEMBERS`), or of the 32 first that rejoin where the rows are more, or the
+/// larger of that and a Router's where the session may hold one,
 /// and a session claims them for the groups its plan makes a place for (`arena::group_rows`), not
 /// for each group its config names. Turned red by a declaration other than what the rows hold, or
 /// by claims counted for a group past `GROUP_FACES`, which the open refuses.
 #[cfg(all(feature = "group", not(feature = "grow-with-peers")))]
 #[test]
 fn a_sessions_chain_claims_count_the_groups_its_plan_makes_rows_for() {
-    let rows = caps::MAX_GROUP_MEMBERS * wz_session_core::sn::PEER_CHANNELS;
+    let rejoining = if cfg!(feature = "host-pages") {
+        crate::arena::GROUP_MEMBERS.min(32)
+    } else {
+        crate::arena::GROUP_MEMBERS
+    };
+    let rows = rejoining * wz_session_core::sn::PEER_CHANNELS;
     let each = if cfg!(feature = "reassembly-router") {
         rows.max(wz_runtime_coop::reassembly_rx::SESSION_CHAIN_BUFFERS)
     } else {
@@ -5086,7 +5092,7 @@ fn a_groups_face_counts_every_members_aliases_in_the_pool() {
     );
     assert_eq!(
         GROUP_FACE_ALIASES,
-        caps::MAX_GROUP_MEMBERS * caps::MAX_MEMBER_KEYEXPRS
+        crate::arena::GROUP_MEMBERS * caps::MAX_MEMBER_KEYEXPRS
     );
 }
 
@@ -5424,6 +5430,34 @@ fn a_plan_counts_the_bytes_of_the_sessions_advanced_caches_and_lays_none_out() {
     assert!(plan
         .rows()
         .all(|row| !row.basis().contains("ADVANCED_CACHE_BYTES")));
+}
+
+/// A plan whose caches' memory is longer than the pages their first writes leaves the rest of it
+/// waiting, named by where the place lies in the arena, and one whose whole memory those pages hold
+/// leaves nothing. Turned red by a cache's memory committed whole at the open, or by one said to lie
+/// elsewhere than its place.
+#[cfg(all(feature = "advanced", wz_rows_late))]
+#[test]
+fn a_plan_leaves_the_caches_memory_past_its_first_pages_waiting() {
+    use wz_capi_port::{KindRows, PlaceRow};
+    use wz_heap::late_commit::PAGE;
+    use wz_session_core::cache_arena::first_bytes;
+    let rows = [PlaceRow::session_cache(
+        core::alloc::Layout::new::<[u64; 3]>(),
+    )];
+    let limits = SessionLimits::defaults();
+    let waits = |bytes: usize| {
+        let mut plan = client_config().plan(&limits).expect("a plan");
+        plan.holding_places(&rows, &KindRows::NONE.holding_cache(bytes))
+            .expect("the place fits");
+        let at = plan.head_bytes() + plan.places().kept_places_at().offset();
+        (at, plan.waits(false).and_then(|waits| waits.cache))
+    };
+    let (at, cache) = waits(64 * PAGE);
+    let bytes = 24 + 64 * PAGE;
+    let kept = 24 + first_bytes(bytes);
+    assert_eq!(cache, Some(crate::image::CacheSpan { at, bytes, kept }));
+    assert_eq!(waits(1632).1, None);
 }
 
 /// An open laid out from its config refuses one whose links' handles are past the address space,

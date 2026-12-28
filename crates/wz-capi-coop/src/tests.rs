@@ -6656,6 +6656,7 @@ impl wz_capi_port::AbiPlaces for TwoPlaces {
         laid: &wz_session_core::bounded::Laid,
         mut at: wz_capi_port::PlacesAt,
         rows: &wz_capi_port::KindRows,
+        _: wz_session_core::cache_arena::CacheLate,
     ) -> Self {
         Self {
             session: own,
@@ -6820,6 +6821,7 @@ impl wz_capi_port::AbiPlaces for OrderedPlaces {
         _: &wz_session_core::bounded::Laid,
         _: wz_capi_port::PlacesAt,
         _: &wz_capi_port::KindRows,
+        _: wz_session_core::cache_arena::CacheLate,
     ) -> Self {
         Self
     }
@@ -6936,6 +6938,7 @@ impl wz_capi_port::AbiPlaces for HoldPlaces {
         _: &wz_session_core::bounded::Laid,
         _: wz_capi_port::PlacesAt,
         _: &wz_capi_port::KindRows,
+        _: wz_session_core::cache_arena::CacheLate,
     ) -> Self {
         Self
     }
@@ -8161,6 +8164,15 @@ mod session_holders;
 // checker's run.
 #[cfg(all(feature = "held-close", feature = "threads", feature = "model"))]
 mod held_close;
+// What a node was sent before its link ended is handed to the program before the end is told.
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "connectivity"
+))]
+mod heard_to_end;
 // The keep-alives of a session sent beside its read.
 #[cfg(all(feature = "push", feature = "paced-window"))]
 mod lease_turn;
@@ -8394,6 +8406,14 @@ mod sample_verdict;
 // Each member is stepped by its read task or by the world's turns.
 #[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
 mod group;
+// The rows of a group's member table and the node past them.
+#[cfg(all(
+    feature = "group",
+    feature = "app-transport",
+    feature = "threads",
+    feature = "push"
+))]
+mod group_members;
 // A full group's stage, in both forms of the engine's calls.
 #[cfg(feature = "group")]
 mod group_congested;

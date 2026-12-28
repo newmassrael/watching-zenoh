@@ -817,6 +817,55 @@ fn a_get_asked_meanwhile_hands_out_no_reply_of_a_get_the_read_ended() {
     });
 }
 
+/// A get whose deadline passes while its callback runs for a reply is told so once that call returned,
+/// not beside it, then let go of: the calls of one get never overlap, whichever thread keeps the
+/// session's time. The CONTROL is another get ended by the same hold, no call of which runs, told at
+/// once. Turned red by a hand-out that calls a get a call of which runs
+/// (`SessionTables::take_get`), or by an end left to a call that tells nothing
+/// (`Session::get_call_ended`).
+#[test]
+fn a_get_timed_out_inside_its_callback_is_told_after_that_call() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let opts =
+            remote_get().with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
+        let (issued, idle) = ask(&engine, "demo/unanswered", &opts, None);
+        assert_eq!(issued, Ok(1));
+        let idle_told = Arc::new(Mutex::new(None));
+        let inside: Inside = {
+            let (engine, idle, idle_told) = (engine.clone(), idle.clone(), idle_told.clone());
+            Arc::new(move || {
+                if idle_told.lock().unwrap().is_none() {
+                    engine.time_out_every_get();
+                    let replies = idle.lock().unwrap().replies.len();
+                    *idle_told.lock().unwrap() = Some((replies, ended(&idle)));
+                }
+            })
+        };
+        let (issued, leg) = ask_running(&engine, "demo/g/a", &opts, None, Some(inside));
+        assert_eq!(issued, Ok(1));
+        sim.rest(&engine);
+        let rid = router
+            .seen(|s| s.request_ids.last().copied())
+            .expect("the stand-in holds the query");
+        router.send(Command::ReplyBatch(rid, "demo/g/a", 1));
+        sim.reads_until(&engine, "the get to end", || ended(&leg));
+        assert_eq!(
+            *idle_told.lock().unwrap(),
+            Some((1, true)),
+            "CONTROL: a get no call of which runs is told at once"
+        );
+        let leg = leg.lock().unwrap();
+        assert_eq!(
+            leg.replies.iter().map(|reply| reply.0).collect::<Vec<_>>(),
+            [ReplyKind::Put, ReplyKind::Err],
+            "seed {seed:#x}: its deadline after the reply's call, once"
+        );
+        assert_eq!(leg.replies[1].2, b"Timeout");
+    });
+}
+
 /// A get that consolidates nothing hands its replies to its callback in the order its peer sent
 /// them, each once, and ends once, after the last: three replies on three keys, each handed to its
 /// get by the read itself. Turned red by a reply handed out of its order, lost or handed twice, or
@@ -2135,6 +2184,35 @@ fn a_get_ends_with_its_link() {
                 "tells: {tells}"
             );
         }
+    });
+}
+
+/// A get its peer answered whole is told nothing of the link that ends behind the answer, though the
+/// session has read neither: the replies and the Final are read before the Close they came ahead of.
+/// The CONTROLs are the get, open while its answer and the Close wait to be read, and the session,
+/// ended by the loss. Turned red by a loss that marks a get no leg of which it cut.
+#[test]
+fn a_get_answered_whole_is_told_nothing_of_the_close_behind_its_answer() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let before = router.seen(|s| s.queries);
+        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None);
+        assert_eq!(issued, Ok(1));
+        sim.turns_to_rest();
+        assert_eq!(router.seen(|s| s.queries), before + 1, "CONTROL: asked");
+        router.send(Command::Close);
+        sim.turns_to_rest();
+        assert!(!ended(&leg), "CONTROL: neither is read yet");
+        sim.reads_until(&engine, "the session to end with its link", || {
+            SessionDrive::is_closed(&*engine)
+        });
+        assert!(ended(&leg));
+        assert_eq!(
+            errors_after(&leg.lock().unwrap().replies),
+            (1, Vec::new()),
+            "seed {seed:#x}: its reply, and no error"
+        );
     });
 }
 

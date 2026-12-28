@@ -228,8 +228,10 @@ pub(super) const GROUP_READS_PER_MOVE: usize =
     limit(option_env!("WZ_LIMIT_GROUP_READS_PER_MOVE"), 16);
 pub(super) const GROUP_RECEIVE_BURST: usize =
     limit(option_env!("WZ_LIMIT_GROUP_RECEIVE_BURST"), 16);
-pub(super) const ADVANCED_CACHE_BYTES: usize =
-    limit(option_env!("WZ_LIMIT_ADVANCED_CACHE_BYTES"), 1632);
+pub(super) const ADVANCED_CACHE_BYTES: usize = limit(
+    option_env!("WZ_LIMIT_ADVANCED_CACHE_BYTES"),
+    no_os_or(1632, 4194304),
+);
 pub(super) const MAX_ADVANCED_PUBLISHERS: usize =
     limit(option_env!("WZ_LIMIT_MAX_ADVANCED_PUBLISHERS"), 8);
 pub(super) const MAX_ADVANCED_SUBSCRIBERS: usize =
@@ -248,7 +250,10 @@ pub(super) const MAX_GROUP_ENDPOINT_LEN: usize =
     limit(option_env!("WZ_LIMIT_MAX_GROUP_ENDPOINT_LEN"), 96);
 pub(super) const MAX_RAWETH_ENDPOINT_LEN: usize =
     limit(option_env!("WZ_LIMIT_MAX_RAWETH_ENDPOINT_LEN"), 160);
-pub(super) const MAX_GROUP_MEMBERS: usize = limit(option_env!("WZ_LIMIT_MAX_GROUP_MEMBERS"), 32);
+pub(super) const MAX_GROUP_MEMBERS: usize = limit(
+    option_env!("WZ_LIMIT_MAX_GROUP_MEMBERS"),
+    no_os_or(32, 1000),
+);
 pub(super) const MAX_SESSION_GROUPS: usize = limit(option_env!("WZ_LIMIT_MAX_SESSION_GROUPS"), 4);
 pub(super) const MAX_MEMBER_KEYEXPRS: usize =
     limit(option_env!("WZ_LIMIT_MAX_MEMBER_KEYEXPRS"), 16);

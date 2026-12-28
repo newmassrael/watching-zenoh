@@ -198,6 +198,13 @@ impl<Router: RxReassembly> InputTurn<'_, Router> {
         self.transport.rx.ready()
     }
 
+    /// What the turn hands from here on was received at `now_ms`: a unit read behind another,
+    /// whose records' callbacks ran since the turn began.
+    #[inline(always)]
+    pub fn read_at(&mut self, now_ms: u64) {
+        self.now_ms = now_ms;
+    }
+
     /// One datagram the link lends, dispatched where it lies ([`UnicastRx::dispatch_datagram`]):
     /// the path it took, which the receive counted. `on_event` runs inside the link's lend. One
     /// lent in a frame has its records carry the frame, so a value or an attachment is handed on as
