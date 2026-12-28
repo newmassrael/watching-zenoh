@@ -54,7 +54,7 @@ pub(super) const CLIENT_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
 const PEER_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
 
 /// The host a client session of the engine itself dials from, beside the stand-in's.
-#[cfg(all(feature = "interest-answer", feature = "queryable"))]
+#[cfg(feature = "interest-answer")]
 const CLIENT_HOST_COOP: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4));
 
 /// The id zenoh-pico's client gives the first key it declares, in its own space.
@@ -109,6 +109,10 @@ fn a_client_dials_the_listener_of(
                 whatami: WhatAmI::Peer,
                 zid: config_zid(0xa1),
                 initial_final: crate::InitialFinal::EVERY_PEER_LINK,
+                max_faces: limits
+                    .max_faces()
+                    .most()
+                    .map_or(config.max_faces, |most| config.max_faces.min(most)),
                 ..config
             })
             .listen(vec![format!("tcp/{LISTENER_AT}")])
@@ -1222,6 +1226,8 @@ fn a_client_that_asks_many_leaves_the_others_the_rows_they_are_kept() {
         || MOST_KEPT < MANY
         || limits
             .select_session_max_inbound_sub_interests(Quota::at_most(SESSION as usize))
+            // The rows kept for each face are less than the session's, so some are left to share.
+            .and_then(|()| limits.select_max_faces(Quota::at_most(4)))
             .is_err()
     {
         // Each face keeps its rows itself, or the build keeps few of a peer.
