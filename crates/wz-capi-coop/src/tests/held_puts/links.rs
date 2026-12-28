@@ -503,11 +503,13 @@ fn an_answer_whose_link_a_node_stands_for_waits_with_no_end() {
                 assert_eq!(engine.let_go_of_link(NonNull::from(&node)), Ok(()));
             }
             let from_us = sim.clock().now_us();
-            sim.steps_with_time(engine, 100, "three waits", || {
-                sim.clock().now_us() - from_us > 3 * wait_us
+            // Short of the lease of the peer, which hears nothing meanwhile.
+            sim.steps_with_time(engine, 100, "more than the wait", || {
+                sim.clock().now_us() - from_us > wait_us + wait_us / 2
             });
             assert_eq!(engine.answers_expired() == 0, stands, "seed {seed:#x}");
             if stands {
+                assert_eq!(engine.faces_up(), 2, "CONTROL: the link lives");
                 program.lets_go.set(true);
                 engine.release_query(two.rows[0]);
                 sim.give_room(two.nodes[0].1);

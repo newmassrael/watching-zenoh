@@ -483,8 +483,9 @@ fn an_answer_over_a_link_that_takes_it_slowly_is_whole() {
     }
 }
 
-/// Past every wait of a send, and many leases: the asker reads nothing and says it lives.
-const FULL_MS: u64 = 60_000;
+/// Past the five seconds a send waits for room, and short of the asker's lease, which hears nothing
+/// meanwhile.
+const FULL_MS: u64 = 6_000;
 
 /// An answer whose link takes nothing for longer than a send waits is whole once the link has room, and
 /// so is the next: no clock cuts an answer whose link lives. The CONTROL is the time the link takes
@@ -1029,7 +1030,7 @@ mod held {
                 gets.iter().all(|get| get.lock().unwrap().done)
             });
             world.for_ms(100);
-            let both = [FRAMES as u32, FRAMES as u32 + 1];
+            let both = [FRAMES as u64, FRAMES as u64 + 1];
             assert_eq!(frames(&heard[0].1), (both.to_vec(), 0), "each once");
             for (subscriber, _) in &mut heard {
                 z_undeclare_subscriber(z_subscriber_move(subscriber));
