@@ -2452,7 +2452,7 @@ impl Implementation {
     }
 
     /// The octets of the first transport message of `batch`, which stands before others only where it
-    /// is an OAM, a KeepAlive or a Frame of Pushes.
+    /// is an OAM, a KeepAlive or a Frame of Pushes. One of a Push to refuse is taken to the batch's end.
     fn length_of_message(batch: &[u8]) -> usize {
         const OAM: u8 = 0x00;
         const KEEP_ALIVE: u8 = 0x04;
@@ -2470,6 +2470,9 @@ impl Implementation {
         let first = batch.len() - read_number(&batch[1..]).1.len();
         let mut at = first;
         while batch.get(at).is_some_and(|header| header & 0x1f == PUSH) {
+            if misread(&batch[at..]).is_some() {
+                return batch.len();
+            }
             at += Self::length_of_push(&batch[at..]);
         }
         if at == first {
