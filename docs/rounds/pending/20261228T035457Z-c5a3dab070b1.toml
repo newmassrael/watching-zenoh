@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Five rows of the judgement table say where zenoh-pico and wz answer differently for messages zenoh defines, each held by a program compiled against both libraries. wz's answers did not change.
+'''
+changes = '''
+- cells.toml: z_declare_subscriber 0 scene-transport-oam, scene-delete-attachment, scene-interest-node-id and scene-frame-qos: a transport OAM of an unknown id, the attachment of a delete, the node id of an Interest and the priority of a Frame are read by wz as by zenoh; zenoh-pico ends the session, or hands the delete with no attachment
+- cells.toml: z_put 0 scene-peer-leaves-a-full-link: a blocking put that waits for the room of a peer's one link answers -100 on wz where the peer leaves; zenoh-pico answers 0 to puts no link took
+- pico_misread_messages_twice_and_diff.rs is new; pico_missing_fragment and pico_peer_full_link lend it their program and hold the last row
+'''
+verification = '''
+- the eight tests of the three files passed on zenoh-pico and wz at 20fcb843062; the commit after it changes the text of one row alone
+- cargo clippy -D warnings of the integration tests' system target at 20fcb843062
+- preflight 0 at c5a3dab070b; the static gates 0 at 20fcb843062
+'''
+carry = '''
+- the row of a zenoh id of zero (z_open) is owed: its test shares its scene with that of a node's own id
+'''
