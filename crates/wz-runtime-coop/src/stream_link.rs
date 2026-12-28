@@ -6396,8 +6396,9 @@ mod tests {
         let parts: &[usize] = &[
             size_of::<StreamFraming>(),
             size_of::<Lost>(),
-            // How long the close waits and when it gives up, whether it began and ended the stream.
-            2 * size_of::<Word>(),
+            // How long the close waits, when it gives up and how long it listens to a silent peer,
+            // whether it began and ended the stream.
+            3 * size_of::<Word>(),
             2 * size_of::<Cell<bool>>(),
             #[cfg(feature = "handshake-sieve")]
             size_of::<ReadingThrough>(),
