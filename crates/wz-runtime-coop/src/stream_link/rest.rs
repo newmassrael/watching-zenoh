@@ -320,7 +320,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.tx.take_took()
     }
 
+    // A datagram socket's stack counts nothing of its peer.
     pub(crate) fn peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
+        self.stream()?;
         self.stream_socket().peer_counts()
     }
 

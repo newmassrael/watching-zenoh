@@ -4773,6 +4773,27 @@
         "A put of an event under replay-serve-holds-sends still walks the kept frames once or twice for each link that is owed it",
         "A reply made outside a callback is the next step of this lane, once the release is out"
       ]
+    },
+    "Round 8509": {
+      "decision_summary": "Count nothing of a datagram link's peer",
+      "changes_bullets": [
+        "A link over UDP answers that its stack counts nothing of its peer",
+        "It read its UDP socket as the stream's type, past the socket itself",
+        "What asks is an owed answer's wait and a stopped read's lease",
+        "A test asks a datagram link and a stream link for their counts"
+      ],
+      "verification_bullets": [
+        "The kept query's test passes in leg 44e96b1d, where it stopped before",
+        "link_body passes in leg 9cd0d689 with the new test: 11 tests",
+        "wz-capi-pico checks in both release forms, one thread and many",
+        "clippy of wz-runtime-coop passes in its default form"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Whether a release form's UDP link comes to ask is not measured"
+      ]
     }
   },
   "inventory_entries": {
