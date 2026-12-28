@@ -43,14 +43,33 @@ fn next_sender(count: &AtomicU64, one_thread: bool) -> u64 {
 }
 
 /// The one name of every send of a session its program drives (`Session::program_sender`):
-/// past the names the count gives under `NAMED_SENDER` and every plan leg's.
-const PROGRAM_SENDER: u64 = u64::MAX;
+/// past the names the count gives under `NAMED_SENDER` and every plan leg's, and just before those of
+/// the sends that come back, so one comparison tells these from any other (`names_one_back`).
+const PROGRAM_SENDER: u64 = COMES_BACK_FIRST - 1;
 
 /// The one name of every send of a put of a run that puts (`answered`), which comes back for the
-/// links that had no room: one such run has its turn at a time. Past the names the count gives, as
-/// `PROGRAM_SENDER` is.
+/// links that had no room: one such run has its turn at a time.
+#[cfg(all(feature = "replay-cache", wz_owes_answers))]
+pub(super) const COMES_BACK: u64 = u64::MAX;
+
+/// The first of the names of the sends that come back, as many as stand below it: a word every
+/// comparison takes as the constant of one instruction.
+const COMES_BACK_FIRST: u64 = u64::MAX - 0x3fff_ffff;
+
+/// The name of every send of a put of the run of the node `number` that stands for a link
+/// (`answered`), whose chain its link keeps beside those of the others that stand for it.
+#[cfg(all(feature = "replay-cache", wz_owes_answers))]
+pub(super) const fn link_sender(number: u32) -> u64 {
+    COMES_BACK - 1 - number as u64
+}
+
+/// Whether `sender` names a send that comes back: one refused where it would be dropped, its chain
+/// kept.
 #[cfg(feature = "replay-cache")]
-pub(super) const COMES_BACK: u64 = u64::MAX - 1;
+#[inline(always)]
+pub(super) const fn names_one_back(sender: u64) -> bool {
+    sender >= COMES_BACK_FIRST
+}
 
 /// The program's name is of every message it sends, so a chain kept for it is told by its bytes.
 #[cfg(feature = "app-transport")]
@@ -1168,7 +1187,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn named_sender(&self) -> Option<u64> {
         #[cfg(feature = "replay-cache")]
         if self.comes_back() {
-            return Some(COMES_BACK);
+            return Some(self.answered.sender());
         }
         self.program_sender()
     }

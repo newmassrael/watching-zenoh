@@ -21,7 +21,8 @@
  * zext_interface_tell_subscriber_first the replay cache, and the
  * zext_interface_time_base_* functions the time base.
  *
- * Each struct but zext_after_answer_t, whose size is fixed for good, is
+ * Each struct but zext_after_answer_t and zext_after_answer_link_t, whose
+ * sizes are fixed for good, is
  * sized (zext.h, SIZED STRUCTS): the caller sets struct_size to the size of
  * the struct it was compiled with; the library refuses a
  * struct smaller than its own version's with Z_EINVAL and writes nothing, and
@@ -71,7 +72,7 @@ extern "C" {
  * a field always at the end of its struct: a caller written against major M
  * and minor N runs over a library of major M and minor N or later. */
 #define ZEXT_INTERFACE_MAJOR 1
-#define ZEXT_INTERFACE_MINOR 14
+#define ZEXT_INTERFACE_MINOR 15
 
 /* awaits of zext_after_answer_t, what zext_interface_after_answer waits for
  * of a query; both but the first added in minor version 12. */
@@ -89,6 +90,13 @@ extern "C" {
  * behind the whole answer, and cleared where one did. Added in minor version
  * 14 */
 #define ZEXT_AFTER_ANSWER_CUT 8u
+/* added to either end above with ZEXT_AFTER_ANSWER_PUTS: after is the first
+ * field of a zext_after_answer_link_t, which stands for the link the query came
+ * by. Added in minor version 15 */
+#define ZEXT_AFTER_ANSWER_LINK 16u
+/* set by the library in the awaits of such a struct once the answer is over.
+ * Added in minor version 15 */
+#define ZEXT_AFTER_ANSWER_ENDED 32u
 
 /* ================================================ types */
 
@@ -173,6 +181,19 @@ typedef struct zext_after_answer_t {
     uint32_t reserved_waits; /* zero, then the library's */
     uint32_t awaits;         /* ZEXT_AFTER_ANSWER_*; zero before minor 12 */
 } zext_after_answer_t;
+
+/* What stands for the link a query came by, in the caller's memory: the caller
+ * sets after, with ZEXT_AFTER_ANSWER_LINK in its awaits, and publisher, and
+ * zeroes the rest. Its size is fixed as that of its first field is: 80 bytes on
+ * a 64-bit target, 56 on a 32-bit one. Added in minor version 15. */
+typedef struct zext_after_answer_link_t {
+    zext_after_answer_t after;
+    const z_loaned_publisher_t *publisher; /* whose puts pass the link over */
+    uint64_t link;              /* written as it is taken: the link, by a number
+                                   no other link of the session ever has */
+    uint32_t reserved_words[4]; /* zero, then the library's */
+    void *reserved[2];          /* zero, then the library's */
+} zext_after_answer_link_t;
 
 /* ================================================ functions */
 
@@ -310,6 +331,41 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * whole answer (it was left short, or its link or its session ended first), and
  * has it cleared where one did. A run with ZEXT_AFTER_ANSWER_PUTS reads it, by
  * an atomic load of the word: no other run changes it meanwhile.
+ *
+ * Since minor version 15 an end with ZEXT_AFTER_ANSWER_PUTS may have
+ * ZEXT_AFTER_ANSWER_LINK added, where after is the first field of a
+ * zext_after_answer_link_t. It stands for the link query came by from the
+ * moment it is taken, link then holding that link's number, until it is let go
+ * of. While it stands, a put of its publisher made outside its run passes that
+ * link over: the link is neither counted nor waited for, and the put goes
+ * everywhere else as ever, Z_OK where nothing else is left. Every other put goes
+ * to that link as ever. A put of its publisher made by its run goes to that link
+ * alone, where a put made outside a run would go there: to no other link, no
+ * group and no subscriber of the session. It waits for no room and is not
+ * dropped for want of it, and answers ZEXT_ERR_BUSY where there is none, as does
+ * every one of the run after it; run then returns, and comes again once the
+ * session looked at the link again, first making the same put again. None of
+ * them holds the turn of another up, and none counts to the 32 queries below.
+ *
+ * It runs: once the answer is over, awaits then having ZEXT_AFTER_ANSWER_ENDED
+ * set from there on, with ZEXT_AFTER_ANSWER_CUT as said above; once more after
+ * each ZEXT_ERR_BUSY; whenever it is asked to; and a last time once the link or
+ * the session is gone, both bits set and its puts refused, after which the
+ * library lets go of it by itself and touches it no more. No two runs of one are
+ * under way at once.
+ *
+ * A NULL query names the struct itself. With ZEXT_AFTER_ANSWER_LINK in awaits
+ * the call asks for one more run, made on this thread before it returns, or by
+ * whoever runs it now, or once its link has room; publisher is read for it.
+ * With that one bit cleared, the rest of awaits left as it is, the call lets go
+ * of the struct: as it returns Z_OK the link is passed over no more for it, and
+ * the library touches it no more. Made by its own run, on that run's thread,
+ * it takes no lock and calls nothing of the program's, and what run puts after
+ * is put as outside a run; made elsewhere it reads publisher as well, and
+ * answers ZEXT_ERR_BUSY while another thread runs it, which leaves it as it is.
+ * Either call answers ZEXT_ERR_ENTITY_UNKNOWN where the struct stands no more.
+ * ZEXT_ERR_UNSUPPORTED, with link zero, refuses the link of a query no link
+ * brought, and that of a session whose puts a router sends.
  *
  * Z_OK when it is to run for query. Otherwise it never does, and what after
  * waits for besides stays: ZEXT_ERR_NULL for a NULL query, after or run;

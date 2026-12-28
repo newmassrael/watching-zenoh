@@ -25,6 +25,8 @@ use wz_session_core::qos::CongestionControl;
 #[cfg(feature = "listen")]
 use wz_session_core::WhatAmI;
 
+mod links;
+
 use super::queryable::declare;
 #[cfg(feature = "listen")]
 use super::sim::StandIn;

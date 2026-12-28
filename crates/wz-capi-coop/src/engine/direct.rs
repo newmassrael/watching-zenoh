@@ -9977,6 +9977,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "queryable")]
             self.face.words.generation.store(0, Ordering::Relaxed);
             state.lose_face_link(at, id, cause, closed_whole_of(self.slot));
+            // What stands for the link is told of its loss by the look that ends this read. A node
+            // kept meanwhile reads the generation behind the fence of its own
+            // (`Session::after_answer_link`), so one of the two finds the other.
+            #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+            {
+                crate::atomic::fence(Ordering::SeqCst);
+                if self.engine.answered.asks() {
+                    self.engine.answers_owed.ask_puts(&self.face.words.owes);
+                }
+            }
             state
                 .engine
                 .transport
@@ -18695,11 +18705,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Give up the chain each link of `faces` may keep of a put that is not made again: its sender
-    /// comes back no more, and no other would write there until it waited the chain out.
+    /// comes back by the name `sender` no more, and no other would write there until it waited the
+    /// chain out.
     #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
     #[cold]
     #[inline(never)]
-    pub(super) fn leave_puts(&self, faces: &super::answered::PutFaces) {
+    pub(super) fn leave_puts(&self, faces: &super::answered::PutFaces, sender: u64) {
         self.on_put_faces(faces, |face| {
             let turn = self.place_turn();
             let mut send = face.site.hold_send_under(turn.key());
@@ -18707,7 +18718,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 part: RowTx::Link(session),
             }) = send.as_mut().and_then(|send| send.tx())
             {
-                session.actions.disown_chain(super::room_wait::COMES_BACK);
+                session.actions.disown_chain(sender);
             }
         });
     }
@@ -18735,6 +18746,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .with_holds(|holds| holds.place_of(row.generation, row.rid))?;
         let face = self.direct.get(at)?;
         (face.generation() == row.generation).then_some(face)
+    }
+
+    /// The place of the link the query `row` names came by, of a session whose links are the session's
+    /// own to send on. Refused as `AfterRefused::NoLink` for a query of a group or of a session a router
+    /// speaks for, and as `AfterRefused::Over` once the link is gone.
+    #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+    pub(super) fn place_answered(
+        &self,
+        row: wz_capi_port::QueryRow,
+    ) -> Result<u32, wz_capi_port::AfterRefused> {
+        use wz_capi_port::AfterRefused;
+        #[cfg(feature = "router")]
+        if self.router().is_some() {
+            return Err(AfterRefused::NoLink);
+        }
+        let at = self
+            .plane
+            .with_holds(|holds| holds.place_of(row.generation, row.rid))
+            .ok_or(AfterRefused::Over)?;
+        let face = self.direct.get(at).ok_or(AfterRefused::Over)?;
+        #[cfg(feature = "group")]
+        if face.words.read.marks.kind() == RowKind::Group {
+            return Err(AfterRefused::NoLink);
+        }
+        if face.generation() != row.generation {
+            return Err(AfterRefused::Over);
+        }
+        u32::try_from(at).map_err(|_| AfterRefused::NoLink)
     }
 
     /// Hold the reply of `parts` to the query `to` names, written over `actions` as `sent` says,
@@ -20794,7 +20833,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             None => self.read_faces_up(core, generation),
         };
         if reach.takes_every_face() {
-            return self.reached_again(up.stamped(take));
+            return up.stamped(take);
         }
         let mut reached = DroppedOn::none(take);
         let mut from = 0;
@@ -20808,21 +20847,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 reached.insert(at);
             }
         }
-        self.reached_again(reached)
+        reached
     }
 
-    /// `reached`, the faces a write goes to, of which a put a run makes again goes to those alone
-    /// that had no room for it (`answered::Answered::faces_left`).
-    #[cfg(wz_reached_faces)]
-    #[inline(always)]
-    fn reached_again(&self, reached: DroppedOn) -> DroppedOn {
-        #[cfg(all(feature = "push", feature = "replay-cache", wz_owes_answers))]
-        if self.comes_back() {
-            if let Some(left) = self.answered.faces_left(|at| reached.contains(at)) {
-                return left.stamped(reached.as_of());
-            }
+    /// Bring `reached`, the faces a put through `filter` reaches, down to those it goes to
+    /// (`answered::Answered::narrow`): asked where a run that puts is under way or a node stands for a
+    /// link (`answered::Answered::asks`).
+    #[cfg(all(feature = "push", feature = "replay-cache", wz_owes_answers))]
+    pub(super) fn narrow_put(
+        &self,
+        filter: Option<wz_capi_port::FilterId>,
+        reached: &mut DroppedOn,
+    ) -> super::answered::Goes {
+        self.answered.narrow(filter, reached, &|at| {
+            self.direct.get(at).map_or(0, |face| face.generation())
+        })
+    }
+
+    /// Whether the link of the generation `generation` is at place `place` still, and is the session's
+    /// own to send a put on: a router that speaks for the session on its links sends it by its routes.
+    #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+    pub(super) fn stands_for(&self, place: u32, generation: u64) -> bool {
+        #[cfg(feature = "router")]
+        if self.router().is_some() {
+            return false;
         }
-        reached
+        self.direct
+            .get(place as usize)
+            .is_some_and(|face| face.generation() == generation)
     }
 
     /// The faces of the table whose link is up, read and kept at `generation` for the takes after
@@ -22084,7 +22136,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "replay-cache", not(wz_in_place)))]
         let own = self.comes_back().then(|| {
             (
-                actions.set_chain_sender(super::room_wait::COMES_BACK),
+                actions.set_chain_sender(self.answered.sender()),
                 actions.set_drops_for_room(false),
             )
         });
