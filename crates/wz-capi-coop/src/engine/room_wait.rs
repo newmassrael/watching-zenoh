@@ -46,6 +46,10 @@ fn next_sender(count: &AtomicU64, one_thread: bool) -> u64 {
 /// past the names the count gives under `NAMED_SENDER` and every plan leg's.
 const PROGRAM_SENDER: u64 = u64::MAX;
 
+/// The program's name is of every message it sends, so a chain kept for it is told by its bytes.
+#[cfg(feature = "app-transport")]
+const _: () = assert!(PROGRAM_SENDER & wz_session_core::tx_deadline::MANY_MESSAGES != 0);
+
 /// How the passes of a send that waits for its links' room ended (`Session::passes_until_room`):
 /// with the last pass's outcome as it is, or with it handed to the answer of a sender that waits
 /// for no room and found none, with what its caller is told: a drop (`FanoutError::HeldConduit`)

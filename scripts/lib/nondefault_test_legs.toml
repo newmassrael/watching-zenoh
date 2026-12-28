@@ -9178,14 +9178,12 @@
 # machine: the reconcile's hand-back of a node (named by its full path, the
 # census's rule for one test in a large module), and the two-loop witness. The
 # same feature list as the row above, which is what the opener's `cfg(all(..))`
-# names. The planner's own unit tests (`loop_peers`, since the configured
-# endpoints joined it) are gated as the connect reconcile is, and the row lists
-# that module's `cfg(all(..))` whole, with `session-close-ingress` beside it:
-# a `close` withdrawing a peer (decision D6, Round 3579) is that seam's, and so
-# are the planner's tests of it. `transport-link-tls` rides along for the rule
-# stated above the first row of this feature; Round 3579 left it out and the row
-# built nothing (wz-session-core's D2 refusal), so the census found the two
-# withdraw tests claimed by no leg.
+# names. The tests of `loop_peers` are those of a connect list changed while the
+# loop runs, gated as the connect reconcile is: the row lists that module's
+# `cfg(all(..))` whole, with `session-close-ingress` beside it, whose seam the
+# module's withdrawal of a peer is built under (decision D6). `transport-link-tls`
+# rides along for the rule stated above the first row of this feature: without it
+# the row builds nothing (wz-session-core's D2 refusal).
 "wz-runtime-tokio:loop_peers:::7c3b1362" = "wz-runtime-tokio|hook|loop_peers::|"
 "wz-runtime-tokio:loop_peers:::7c3b1362 router-connect-reconcile" = ""
 "wz-runtime-tokio:loop_peers:::7c3b1362 routing-accept" = ""
@@ -10878,7 +10876,8 @@
 # built with `tx-lend-only` and `codec-push`): no SN is taken for a frame whose slot is not lent.
 # `transport-batching` and `pubsub-qos` build the module's tests of a put written from its head
 # into a batch and under another QoS; the same module without the two is in the unfiltered
-# `wz-session-core:*:742376dd`.
+# `wz-session-core:*:742376dd`. `codec-response-final` builds its test of a query's Final a link
+# refuses.
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491" = "wz-session-core|hook|session_actions::bundle_tests::lent_frame_refusal::|"
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 codec-close" = ""
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 codec-frame" = ""
@@ -10886,6 +10885,7 @@
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 codec-keep-alive" = ""
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 codec-open-body" = ""
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 codec-response-final" = ""
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 pubsub-put" = ""
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 pubsub-qos" = ""
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 session-fixed-storage" = ""

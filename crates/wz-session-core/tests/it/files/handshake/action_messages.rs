@@ -118,6 +118,8 @@ fn each_action_of_the_session_writes_its_message() {
     binding.send_init_ack_with_cookie();
     binding.send_open_ack();
 
+    binding.set_close_reason_to_self();
+    assert_eq!(actions.close_reason(), Some(CloseReason::ConnectionToSelf));
     binding.set_close_reason_invalid();
 
     let trace = actions.trace_snapshot();
@@ -134,7 +136,7 @@ fn each_action_of_the_session_writes_its_message() {
     assert_eq!(trace.start_keepalive_worker, 1);
     assert_eq!(trace.stop_keepalive_worker, 1);
     assert_eq!(trace.free_pool_slots, 1);
-    assert_eq!(trace.set_close_reason_count, 2);
+    assert_eq!(trace.set_close_reason_count, 3);
     assert_eq!(actions.close_reason(), Some(CloseReason::Invalid));
 
     // The open and the close are intents the actions recorded; the holder carries them out.

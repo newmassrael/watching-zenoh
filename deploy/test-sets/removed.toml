@@ -1921,6 +1921,7 @@
 "C1g :: wz-session-core|src/lib.rs|policy::send_without_link_tests::a_client_under_refuse_alone_answers_a_failed_write" = "a session's role says nothing of a write no link took; a_write_with_no_transport_is_refused_under_refuse_alone holds the one rule"
 "C1g :: wz-session-core|src/lib.rs|policy::tests::once_a_lease_loses_a_peer_at_the_second_judgment_after_it_was_heard" = "the policy is retired; session_actions::bundle_tests::link_stamps::a_quiet_link_is_lost_a_lease_after_its_last_message_wherever_it_fell holds the one rule"
 "C1g :: wz-session-core|src/lib.rs|policy::tests::the_builds_rule_loses_a_peer_at_the_judgment_the_tests_count_to" = "the policy is retired, and no build has a rule of its own to count to"
+"C1g :: wz-session-core|src/lib.rs|pubsub::placed_names::tests::a_name_takes_three_bytes" = "the names take no bytes of their own; wz-capi-coop's a_link_holds_its_kept_push_and_two_words says what a link keeps"
 "C1g :: wz-session-core|src/lib.rs|pubsub::tests::a_criterion_of_any_origin_counts_a_subscriber_that_hears_peers_alone" = "its rule served an application half several faces share, which is gone"
 "C1g :: wz-session-core|src/lib.rs|query::local_matching_tests::a_criterion_of_any_origin_counts_a_queryable_that_answers_peers_alone" = "its rule served an application half several faces share, which is gone"
 "C1g :: wz-session-core|src/lib.rs|query::tests::dispatch_messages_skips_final_when_keyexpr_unresolvable" = "an_unresolvable_query_is_owed_an_empty_final_only_when_the_session_answers_it holds it under none"

@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The lower tester of TP-JOIN-8, in CF-MC-GROUP: it is a member of the group before the upper tester
+  opens the peer session that joins it. The role field of the first Join that comes must be 0b01.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       xmlns:xi="http://www.w3.org/2001/XInclude"
+       version="1.0" sce:kind="test-component" name="tp_join_8_lt"
+       datamodel="sce-static" initial="greeting">
+  <sce:import kind="test-port-type" src="../ports/tmp_port.scxml" as="TmpPort"/>
+  <sce:import kind="test-port-type" src="../ports/group_port.scxml" as="GroupPort"/>
+  <sce:import kind="codec" src="../../codecs/wire/batch.scxml" as="Batch"/>
+  <sce:import kind="test-template" src="../templates/send_hello.scxml" as="SendHello"/>
+  <sce:import kind="test-template" src="../templates/hello_accepted.scxml" as="HelloAccepted"/>
+  <sce:import kind="test-template" src="../templates/confirm_of.scxml" as="ConfirmOf"/>
+  <sce:import kind="test-template" src="../templates/confirm_made_of.scxml" as="ConfirmMadeOf"/>
+  <sce:import kind="test-template" src="../templates/send_reset.scxml" as="SendReset"/>
+  <sce:import kind="test-template" src="../templates/send_open_peer.scxml" as="SendOpenPeer"/>
+  <sce:import kind="test-template" src="../templates/group_batch_any.scxml" as="GroupBatchAny"/>
+  <sce:test-port id="ut" type="TmpPort"/>
+  <sce:test-port id="link" type="GroupPort"/>
+  <sce:test-timer id="t_answer" duration="10s"/>
+  <sce:test-timer id="t_settle" duration="20s"/>
+  <datamodel>
+    <data id="X_GROUP_LOCATOR" sce:type="string[255]" sce:module-parameter="true"/>
+    <data id="seq" sce:type="uint64" expr="0"/>
+    <data id="session" sce:type="uint64" expr="1"/>
+    <data id="opened" sce:type="bool" expr="false"/>
+    <data id="joined" sce:type="bool" expr="false"/>
+    <data id="as_peer" sce:type="bool" expr="false"/>
+  </datamodel>
+  <xi:include href="../states/greeting.scxml"/>
+  <state id="opening">
+    <onentry>
+      <assign location="seq" expr="1"/>
+      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendOpenPeer"
+            sce:template-args="seq X_GROUP_LOCATOR"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition cond="joined &amp;&amp; opened &amp;&amp; !as_peer" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="fail" reason="'the role field of the Join is not that of a peer'"/>
+    </transition>
+    <transition cond="joined &amp;&amp; opened" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="pass"/>
+    </transition>
+    <transition sce:receive="link" sce:test-template="GroupBatchAny">
+      <foreach array="_event.data.messages" item="transport">
+        <if cond="transport.arm.arm === transport_message_arm_tag.join">
+          <if cond="!joined">
+            <assign location="joined" expr="true"/>
+            <assign location="as_peer" expr="transport.arm.identity.info_role === 1"/>
+          </if>
+        </if>
+      </foreach>
+    </transition>
+    <transition sce:receive="ut" sce:test-template="ConfirmMadeOf" sce:template-args="seq session">
+      <assign location="opened" expr="true"/>
+    </transition>
+    <transition sce:receive="ut" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the open made no session'"/>
+    </transition>
+    <transition sce:timeout="t_answer" cond="opened" target="resetting">
+      <sce:setverdict value="inconclusive" reason="'no Join on the group'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="settling">
+      <sce:setverdict value="inconclusive" reason="'the open did not end'"/>
+    </transition>
+  </state>
+  <xi:include href="../states/settling.scxml"/>
+  <xi:include href="../states/resetting.scxml"/>
+  <final id="done"/>
+</scxml>

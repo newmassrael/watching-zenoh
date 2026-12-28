@@ -7,6 +7,8 @@
 use super::*;
 
 const LINK: &str = "link";
+/// The header of the patch extension of a Join: id 7 and a 64-bit integer.
+const PATCH: u8 = 0x27;
 
 pub(super) struct Member {
     /// Its upper tester, and what writes its messages.
@@ -24,6 +26,7 @@ impl Member {
     pub(super) fn above(mut writer: Implementation, batch: u16) -> Self {
         let [low, high] = batch.to_le_bytes();
         writer.in_datagrams = true;
+        writer.largest = (1 << 28) - 1;
         // It takes no member of another batch size than its own.
         writer.peer_takes = usize::from(batch);
         Member {
@@ -39,7 +42,9 @@ impl Member {
         const JOIN: u8 = 0x47;
         const IN_SECONDS: u8 = 0x20;
         const SIZED: u8 = 0x40;
-        const EXTENDED: u8 = 0x80;
+        /// The role and the length of its zenoh id.
+        const PEER: u8 = 0x31;
+        const ROUTER: u8 = 0x30;
         let fault = self.writer.fault;
         let mut head = JOIN;
         let mut sizes = self.sizes.to_vec();
@@ -48,6 +53,8 @@ impl Member {
         // The first number past 28 bits.
         const PAST: &[u8] = &[0x80, 0x80, 0x80, 0x80, 0x01];
         let mut priorities = Vec::new();
+        let mut patch: &[u8] = &[PATCH, 1];
+        let mut role = PEER;
         match fault {
             Fault::SendsNothing => return,
             Fault::KeepsFirst => self.writer.says(LINK, now, vec![0x04]),
@@ -62,15 +69,22 @@ impl Member {
             }
             Fault::OtherLease => lease = &[3],
             Fault::PassesResolution => next = &[5, 0x80, 0x80, 0x80, 0x80, 0x01],
+            Fault::StatesNoPatch => patch = &[],
+            Fault::StatesOtherRole => role = ROUTER,
             Fault::StatesPriorities => priorities = vec![1; 16],
             Fault::PriorityPassesResolution => priorities = [&[1; 15], PAST].concat(),
             _ => {}
         }
         if !priorities.is_empty() {
-            head |= EXTENDED;
-            priorities.splice(0..0, [0x51, u8::try_from(priorities.len()).unwrap()]);
+            let more = if patch.is_empty() { 0 } else { EXTENDED };
+            let length = u8::try_from(priorities.len()).unwrap();
+            priorities.splice(0..0, [0x51 | more, length]);
         }
-        let join = [&[head, 9, 0x31], &ZID[..], &sizes, lease, next, &priorities];
+        let extensions = [&priorities[..], patch].concat();
+        if !extensions.is_empty() {
+            head |= EXTENDED;
+        }
+        let join = [&[head, 9, role], &ZID[..], &sizes, lease, next, &extensions];
         self.writer.says(LINK, now, join.concat());
     }
 
@@ -79,7 +93,9 @@ impl Member {
         const JOIN_IN_SECONDS: u8 = 0x27;
         const SIZED: u8 = 0x40;
         const VERSION: u8 = 9;
+        const PATCHED: u8 = EXTENDED;
         const FRAME: u8 = 0x25;
+        const FRAGMENT: u8 = 0x06;
         /// The sizes a Join without them states: 32 bits, 32 bits and 8192.
         const DEFAULTS: [u8; 3] = [0x0a, 0x00, 0x20];
         /// A Join's header, version, role and zenoh id, and its lease and two numbers.
@@ -94,14 +110,17 @@ impl Member {
             let length = match rest[0] {
                 JOIN_IN_SECONDS => JOIN_UNSIZED,
                 head if head == JOIN_IN_SECONDS | SIZED => JOIN_UNSIZED + SIZES.len(),
+                head if head == JOIN_IN_SECONDS | SIZED | PATCHED => JOIN_UNSIZED + SIZES.len() + 2,
                 FRAME => 2 + Implementation::length_of_push(&rest[2..]),
+                // It runs to the end of the datagram.
+                head if head & 0x1f == FRAGMENT => rest.len(),
                 other => panic!("{other} is not sent to a group"),
             };
             let (message, after) = rest.split_at(length);
             rest = after;
-            if message[0] == FRAME {
+            if message[0] == FRAME || message[0] & 0x1f == FRAGMENT {
                 if self.joined {
-                    self.writer.takes(&message[2..], now);
+                    self.writer.takes_numbered(message, now);
                 }
                 continue;
             }
@@ -127,12 +146,31 @@ impl Member {
                         && stated[1..] == self.sizes[1..]
                 }
             };
-            self.joined |= same;
+            if same && !self.joined {
+                self.joined = true;
+                let after_sizes = &message[if sized { 14 } else { 11 }..];
+                self.takes_as_member(after_sizes);
+            }
             if !same && self.writer.fault == Fault::LeavesGroup {
                 self.away = Some(now + AWAY_US);
                 return;
             }
         }
+    }
+
+    /// Takes the sender of a Join for a member. `stated` is what stands in the Join after its sizes:
+    /// the lease, the next number of the reliable channel, that of the best-effort one, each of one
+    /// byte, and the patch where it states one.
+    fn takes_as_member(&mut self, stated: &[u8]) {
+        let (mut reliable, mut best_effort) = (stated[1], stated[2]);
+        if self.writer.fault == Fault::SwapsChannels {
+            std::mem::swap(&mut reliable, &mut best_effort);
+        }
+        // The first number is the one after `taken`.
+        let before = |next: u8| [u64::from(next).wrapping_sub(1) & self.writer.largest; PRIORITIES];
+        self.writer.taken = [before(best_effort), before(reliable)];
+        let patches = stated[3..] == [PATCH, 1];
+        self.writer.patched = patches && self.writer.fault != Fault::StatesNoPatch;
     }
 }
 
