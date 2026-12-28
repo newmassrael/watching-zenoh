@@ -763,6 +763,36 @@ fn a_latest_get_hands_each_key_it_held_after_its_final() {
     });
 }
 
+/// A get that keeps the latest reply of each key is handed one of each however many keys answer it: a
+/// peer that sends a reply on each of sixty and then each again leaves it sixty, as zenoh-pico's get
+/// is left (`vendor/zenoh-pico/src/session/query.c` @
+/// `if (msg->_commons._timestamp.time <= pen_rep->_tstamp.time) {`). Turned red by a hold of fewer
+/// replies than the peer's keys, past which each came twice.
+#[test]
+fn a_latest_get_is_handed_one_reply_of_each_of_many_keys() {
+    const KEYS: usize = 60;
+    if wz_session_core::caps::MAX_PENDING_REPLIES < KEYS {
+        return;
+    }
+    let keys: Vec<&'static str> = (0..KEYS)
+        .map(|n| &*Box::leak(format!("demo/m/{n}").into_boxed_str()))
+        .collect();
+    let twice: &'static [&'static str] = Box::leak(keys.repeat(2).into_boxed_slice());
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let answer = Command::AnswerOnKeys("demo/m/**", twice, b"v");
+        let (_router, engine) = opened(&sim, sim.config(), answer);
+        let opts =
+            remote_get().with_consolidation(wz_session_core::query_mode::ConsolidationMode::Latest);
+        let (issued, leg) = ask(&engine, "demo/m/**", &opts, None);
+        assert_eq!(issued, Ok(1));
+        sim.reads_until(&engine, "the leg to end", || ended(&leg));
+        let leg = leg.lock().unwrap();
+        let handed: Vec<&str> = leg.replies.iter().map(|(_, key, _)| key.as_str()).collect();
+        assert_eq!(handed, keys, "each key once, in the order they came");
+    });
+}
+
 /// What a get held to its Final is handed by the read that ended it, one reply after another: a get
 /// asked from inside the first of its three held replies hands out none of the other two, so no
 /// reply is handed while the callback is inside another. The CONTROL is that other get, issued and

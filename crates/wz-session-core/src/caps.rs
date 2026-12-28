@@ -533,7 +533,7 @@ pub const MAX_REMOTE_DECLS: usize = generated::MAX_REMOTE_DECLS;
 /// Maximum number of replies ONE session's consolidating gets hold back, the latest
 /// of each key until the get's `Final` (the deploy `limits` key `pending_replies`):
 /// the rows of the session's one table of held replies
-/// (`crate::reply_hold::HeldReplies`). A reply of a key past them is handed to the
+/// (`crate::reply_hold::HeldReplies`) and, past those, of its key arena. A reply of a key past them is handed to the
 /// get's callback at once, unconsolidated, and counted. A queryable writes each reply
 /// as it makes it (`crate::reply_pass::ReplyPass`), so this count bounds none of its
 /// replies.

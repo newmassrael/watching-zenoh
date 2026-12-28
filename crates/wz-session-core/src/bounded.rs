@@ -1026,6 +1026,21 @@ pub trait KeyMaker<K: KeyBacking>: Clone + Default + fmt::Debug {
     #[cfg(feature = "filter-room")]
     fn room(&self, len: usize) -> Result<K::Bytes, KeyUnkept>;
 
+    /// `len` bytes that are no key's, unwritten, where the policy keeps its keys, until they are given
+    /// back ([`Self::give_apart`]): what a table keeps there that no row of its own holds. `None`
+    /// where there are none to spare, and on every policy whose keys lie in their rows.
+    #[cfg(feature = "storage-profile")]
+    fn apart(&self, _len: usize) -> Option<core::ptr::NonNull<u8>> {
+        None
+    }
+
+    /// Give back bytes [`Self::apart`] handed out.
+    ///
+    /// # Safety
+    /// `_at` is what `apart` of the same keys handed out, given back once, and read no more.
+    #[cfg(feature = "storage-profile")]
+    unsafe fn give_apart(&self, _at: core::ptr::NonNull<u8>) {}
+
     /// `text` as a row keeps it as a key, or why it is not kept, under the bounds
     /// [`Self::bytes`] keeps bytes under. Each policy makes its keys itself: where its keys are
     /// shared ones, a text it keeps already is that one key, whoever holds it, so a key is never

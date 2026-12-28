@@ -3579,7 +3579,7 @@ fn a_kept_query_answered_once_its_link_has_room_sends_every_reply() {
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
-        let many = wz_session_core::caps::MAX_PENDING_REPLIES + 2;
+        let many = wz_session_core::unsent_replies::UNSENT_ROWS + 2;
         let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
         let slot = kept.clone();
         declare(&engine, "demo/k/**", move |engine, _query, row| {
@@ -4325,8 +4325,8 @@ fn short_of_a_reply_its_wait_let_go_of(seed: u64, keeps_query: bool) {
     }
 }
 
-/// A query's replies go out as its callback makes them, more of them than the build's
-/// `MAX_PENDING_REPLIES`, as nothing stages them; one whose payload is past the session's
+/// A query's replies go out as its callback makes them, more of them than a session has rows for
+/// those a link had no room for (`UNSENT_ROWS`), as nothing stages them; one whose payload is past the session's
 /// `MAX_REPLY_PAYLOAD_BYTES` is refused to the callback and not sent, and the Final follows the
 /// last reply sent. A kept query's late reply goes out the same way. The CONTROL is the replies
 /// under the bound, each reaching the router.
@@ -4338,7 +4338,7 @@ fn replies_go_out_as_they_are_made_with_no_count_and_the_payload_bound() {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = open_under(&sim, limits);
-        let many = wz_session_core::caps::MAX_PENDING_REPLIES + 2;
+        let many = wz_session_core::unsent_replies::UNSENT_ROWS + 2;
         let refused: Arc<Mutex<Option<Result<(), ReplyError>>>> = Arc::default();
         let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
         let (refusal, slot) = (refused.clone(), kept.clone());

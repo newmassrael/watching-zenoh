@@ -167,7 +167,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             } else {
                 crate::reply_hold::HeldChain::default()
             };
-            let held = self.held.lend(held_lend).lend_chain(&mut chain);
+            let held = self.held.lend(held_lend, &self.keys).lend_chain(&mut chain);
             let hands = hands || !held.is_empty();
             (held, hands)
         };
@@ -183,7 +183,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let callback = match Self::retire_entry(
             entry,
             #[cfg(feature = "storage-profile")]
-            self.held.lend(held_lend),
+            self.held.lend(held_lend, &self.keys),
             |callback| ender.mark(callback, end),
         )? {
             Removal::Taken(GetRow { callback, .. }) => Some(callback),

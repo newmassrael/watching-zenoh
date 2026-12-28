@@ -6063,6 +6063,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         {
             table.limit_to(rows.pending_gets);
         }
+        #[cfg(feature = "storage-profile")]
+        self.held.limit_to(rows.held_replies);
     }
 
     // ---- key expressions -------------------------------------------------------------------
@@ -8826,7 +8828,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let consolidated = crate::reply_hold::consolidate(
             row.mode,
             tie,
-            &mut self.held.lend(held).of(row.held.get_mut()),
+            &mut self.held.lend(held, &self.keys).of(row.held.get_mut()),
             reply,
             &mut |_| {},
         );
@@ -8896,7 +8898,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Self::retire_entry(
             entry,
             #[cfg(feature = "storage-profile")]
-            self.held.lend(held),
+            self.held.lend(held, &self.keys),
             mark,
         )
     }
@@ -10323,7 +10325,17 @@ impl TableRows {
             .with(RowCount::Subscribers, self.subscribers)
             .with(RowCount::WriteFilters, self.write_filters())
             .with(RowCount::PendingGets, self.pending_gets)
-            .with(RowCount::HeldReplies, self.held_replies)
+            .with(RowCount::HeldReplies, self.table_replies())
+    }
+
+    /// The rows of the held replies' own table, of the replies the session may hold: those past them
+    /// take no memory until they are held ([`HELD_ROWS`](crate::reply_hold::HELD_ROWS)).
+    const fn table_replies(&self) -> usize {
+        #[cfg(feature = "storage-profile")]
+        if self.held_replies > crate::reply_hold::HELD_ROWS {
+            return crate::reply_hold::HELD_ROWS;
+        }
+        self.held_replies
     }
 }
 

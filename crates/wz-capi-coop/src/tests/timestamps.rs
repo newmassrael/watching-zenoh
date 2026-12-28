@@ -210,6 +210,98 @@ fn a_latest_get_orders_by_the_timestamp_it_does_not_show() {
     });
 }
 
+/// A `Latest` get is handed the newest reply of each key and no other, however many keys answer it
+/// and however long the values, those that cross in fragments among them: each key is answered by
+/// an older and a newer value, which of the two comes first turning from key to key. The newer
+/// values all bear one time, so replies of different keys that tie are each kept, where zenoh-pico
+/// drops one of them. The CONTROL is the count of the replies sent, two a key. Turned red by a hold
+/// of fewer keys or shorter replies than these, past which a key's older value is handed on too.
+#[cfg(feature = "query")]
+#[test]
+fn a_latest_get_is_handed_the_newest_of_each_key_whatever_their_count_and_length() {
+    use wz_session_core::caps;
+    use wz_session_core::query_mode::ConsolidationMode;
+    use wz_session_core::reply_sink::ReplyRef;
+
+    use super::get::{remote_get, settle};
+
+    // A build sized for a small target holds fewer and shorter ones.
+    if caps::MAX_PENDING_REPLIES < 300 || caps::KEY_ARENA_BYTES < 16 << 20 {
+        return;
+    }
+    let cases = [
+        (1, 1_200),
+        (9, 1_200),
+        (20, 1_200),
+        (300, 1_200),
+        (1, 1_500),
+        (9, 1_500),
+        (1, 2_500),
+        (300, 2_500),
+        (1, 100_000),
+        (9, 100_000),
+    ]
+    .map(|(keys, len)| {
+        let [old, new]: [&'static [u8]; 2] =
+            [b'o', b'n'].map(|value| &*Box::leak(vec![value; len].into_boxed_slice()));
+        let mut replies = Vec::new();
+        for n in 0..keys {
+            let key = format!("demo/ts/{n}");
+            let mut both = [(key.clone(), 10, old), (key, 20, new)];
+            if n % 2 == 0 {
+                both.reverse();
+            }
+            replies.extend(both);
+        }
+        (keys, new, &*Box::leak(replies.into_boxed_slice()))
+    });
+    each_seed(|seed| {
+        for (keys, new, replies) in cases {
+            assert_eq!(replies.len(), 2 * keys, "CONTROL: two a key");
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let answer = Command::AnswerOnKeysStamped("demo/ts/**", replies);
+            settle(&sim, &router, &engine, answer);
+            // Held by the callback, which is dropped when the get ends.
+            let seen = Arc::new(Mutex::new(Vec::<(String, bool)>::new()));
+            let into = seen.clone();
+            let callback = wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                into.lock()
+                    .unwrap()
+                    .push((reply.keyexpr.to_string(), reply.payload.to_vec() == new));
+            });
+            let issued = engine.issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    "demo/ts/**",
+                    &WireKey::literal(),
+                    wz_capi_port::GetOf::Query(
+                        remote_get()
+                            .with_consolidation(ConsolidationMode::Latest)
+                            .ask(),
+                    ),
+                ),
+                None,
+                callback,
+            );
+            assert_eq!(issued, Ok(1), "one leg, to the router");
+            sim.reads_until(&engine, "the get to end", || Arc::strong_count(&seen) == 1);
+            let want: Vec<_> = (0..keys).map(|n| (format!("demo/ts/{n}"), true)).collect();
+            assert!(
+                *seen.lock().unwrap() == want,
+                "{keys} keys of {} bytes: {} replies handed, {} of them the newest",
+                new.len(),
+                seen.lock().unwrap().len(),
+                seen.lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(_, newest)| *newest)
+                    .count()
+            );
+        }
+    });
+}
+
 /// A Put the session receives bare is handed to its subscriber stamped off the session's clock,
 /// with the session's id, where the clock stamps for the session's role; where the role does not
 /// stamp (the CONTROL, zenoh's default map, a router's alone), it is handed as it came. Turned red

@@ -4796,7 +4796,7 @@ kconfig = "WZ_LIMIT_KEY_ARENA_BYTES"
 kind = "parameter"
 range = [1, 4294967291]
 on_heap = "quota"
-default = 4194304
+default = 16777216
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -4812,7 +4812,9 @@ peer declares to it. A key takes 8 bytes and its length, rounded up to 4, and
 rows that name the same key share its block. It is a budget of key text, not a
 block for each row: a declaration of the session whose key finds no room is
 refused with an out-of-memory error, as one that finds its table full is; one a
-peer sends is dropped and counted. A key given back is taken again. An open
+peer sends is dropped and counted. A key given back is taken again. The replies
+the session's gets hold back past what its tables hold lie in it too
+(MAX_PENDING_REPLIES), and leave a quarter of it to the keys. An open
 reserves the arena's addresses and writes none of it: a page is taken as keys
 first reach it. On Windows, which charges memory as it is committed, the bytes
 past the first 11,984 are committed only then, and a key whose page the system
@@ -4825,7 +4827,7 @@ reason = "zenoh-pico keeps the text of each key expression on its heap, bounded 
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds it: a zenoh session keeps each key it holds in an allocation of its own length. The arena is a budget of key text, as zenoh-pico's heap is. The default holds a key of about 40 bytes for each of the 65,535 ids a peer may name a key expression by on the wire, in blocks of 64 bytes on a 64-bit host, and an open writes none of it."
+reason = "No key of upstream's configuration bounds it: a zenoh session keeps each key it holds in an allocation of its own length. The arena is a budget of key text, as zenoh-pico's heap is. A quarter of the default holds a key of about 40 bytes for each of the 65,535 ids a peer may name a key expression by on the wire, in blocks of 64 bytes on a 64-bit host; the rest has room for replies of up to twelve million bytes that its gets hold back. An open writes none of it."
 
 [limit.no_os]
 value = 11984
@@ -6326,7 +6328,9 @@ kind = "bound"
 open_count = true
 driven = "remote"
 on_heap = "advisory"
-default = 8
+# As many keys as a get of a wide selector is commonly answered on, each found by a walk of those
+# its get holds, so many more would cost every reply of such a get.
+default = 1024
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -6337,9 +6341,18 @@ help = '''
 The replies the session's consolidating gets hold back, the latest of
 each key, until their Final, counted across every get of the session. A
 reply of a key past them is handed to the get's callback at once,
-unconsolidated, and counted. A queryable writes each reply as it makes
+unconsolidated, and counted and logged. A session is opened with room for
+the first 8; the rest, and a reply whose bytes no row holds, whatever its
+size, take room of KEY_ARENA_BYTES as they are held and leave a quarter of
+it to the keys. Where the memory of that arena is a target's own rather
+than pages of a system, or the tables hold their rows in themselves, the
+first rows are all there are. A queryable writes each reply as it makes
 it, so no count bounds how many replies it gives one query.
 '''
+
+[limit.no_os]
+value = 8
+reason = "A microcontroller's image reserves the row of each reply, the longest it holds, whether a get holds one or not."
 
 [limit.pico]
 bound = "none"
@@ -6347,7 +6360,7 @@ reason = "zenoh-pico keeps the replies a get holds back on its heap, bounded by 
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds it: a queryable writes each reply as it makes it, in wz as upstream, so it bounds no queryable's replies. Upstream's Latest get holds one reply per key on the heap, of any count, and delivers each key's latest at the Final; wz holds them in rows of the session's memory, and a reply of a key past the rows is delivered at once instead of held, so such a get may deliver two replies of one key where upstream delivers one, and loses none."
+reason = "No key of upstream's configuration bounds it: a queryable writes each reply as it makes it, in wz as upstream, so it bounds no queryable's replies. Upstream's Latest get holds one reply per key on the heap, of any count, and delivers each key's latest at the Final; wz holds them in the session's memory, each at its own size once it is past the first few, and a reply of a key past the count is delivered at once instead of held, and logged, so such a get may deliver two replies of one key where upstream delivers one, and loses none."
 
 [[limit]]
 id = "MAX_PENDING_FINALS"

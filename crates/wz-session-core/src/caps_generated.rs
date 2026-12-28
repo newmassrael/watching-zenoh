@@ -95,7 +95,7 @@ const fn raised(value: usize, of: usize, each: usize, plus: usize) -> usize {
 pub(super) const MAX_KEYEXPR_BYTES: usize = limit(option_env!("WZ_LIMIT_MAX_KEYEXPR_BYTES"), 256);
 pub(super) const KEY_ARENA_BYTES: usize = limit(
     option_env!("WZ_LIMIT_KEY_ARENA_BYTES"),
-    no_os_or(11984, 4194304),
+    no_os_or(11984, 16777216),
 );
 #[cfg(feature = "commit-rows")]
 pub(super) const OPEN_COMMITTED_ROWS: usize =
@@ -201,7 +201,10 @@ pub(super) const MAX_SHARED_KEY_IDS: usize = limit(option_env!("WZ_LIMIT_MAX_SHA
 pub(super) const STATS_KEY_SERIES: usize = limit(option_env!("WZ_LIMIT_STATS_KEY_SERIES"), 8);
 pub(super) const MAX_REMOTE_DECLS: usize =
     limit(option_env!("WZ_LIMIT_MAX_REMOTE_DECLS"), no_os_or(16, 256));
-pub(super) const MAX_PENDING_REPLIES: usize = limit(option_env!("WZ_LIMIT_MAX_PENDING_REPLIES"), 8);
+pub(super) const MAX_PENDING_REPLIES: usize = limit(
+    option_env!("WZ_LIMIT_MAX_PENDING_REPLIES"),
+    no_os_or(8, 1024),
+);
 pub(super) const MAX_PENDING_FINALS: usize = limit(
     option_env!("WZ_LIMIT_MAX_PENDING_FINALS"),
     no_os_or(8, 1024),

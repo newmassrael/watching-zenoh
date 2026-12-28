@@ -127,6 +127,11 @@ pub const ALLOWED: &[Site] = &[
         "a build-time assertion on the storage the constant sizes: a held row is linked by its place counted from one, in a u16",
     ),
     Site::new(
+        "crates/wz-session-core/src/reply_hold.rs",
+        "MOST_ROWS",
+        "a constant that sizes the rows a hold lays out past its table and their runs, and the build's bound under which a hold keeps its session's as a gap, so zero is the build's; the bound itself is what the session's limits state (HeldReplies::limit_to)",
+    ),
+    Site::new(
         "crates/wz-session-core/src/process_limits.rs",
         "e2e_sender_slots",
         "the limit of a build without the capability that reads it (`e2e-sender-demux`): no runtime row exists then, so the build's E2E_SENDER_SLOTS is the bound every reader of the row takes",

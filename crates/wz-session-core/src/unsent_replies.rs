@@ -5,7 +5,7 @@
 //! ([`UnsentReplies`]), each held whole as the network message its link is handed.
 //!
 //! The store holds the bytes of one reply of the largest the session sends, shared by at most
-//! `MAX_PENDING_REPLIES` replies laid one after another in the order they came, and none where no
+//! [`UNSENT_ROWS`] replies laid one after another in the order they came, and none where no
 //! reply may be held. A reply let go of moves those after it down, so the free bytes are always the
 //! tail.
 
@@ -15,6 +15,10 @@ use crate::query_rows::UnsentFinal;
 use crate::query_sink::ReplyError;
 use crate::session_actions::WrittenReply;
 
+/// The most replies a store holds, which its session reserves as it opens: as many as the table of
+/// the replies its own gets hold back has.
+pub const UNSENT_ROWS: usize = crate::reply_hold::HELD_ROWS;
+
 /// The bytes every reply held shares, storage only the build can size, so its length reads the
 /// build's bounds: the most one held reply takes as its link is handed it, a payload of
 /// `MAX_REPLY_PAYLOAD_BYTES` and the head beside it, its key, its encoding's schema, and the rest
@@ -22,7 +26,7 @@ use crate::session_actions::WrittenReply;
 type SharedBytes = [u8; {
     // The bounds named in the length's own block, where a reader of limits sees them size the
     // array and nothing else.
-    let pending = caps::MAX_PENDING_REPLIES;
+    let pending = UNSENT_ROWS;
     let payload = caps::MAX_REPLY_PAYLOAD_BYTES;
     let head = caps::MAX_KEYEXPR_BYTES + caps::MAX_ENCODING_SCHEMA_BYTES + 128;
     shared_bytes(pending, payload + head)
@@ -50,7 +54,7 @@ pub struct UnsentReply {
 }
 
 /// The rows of the replies a store of the policy `P` holds.
-pub type UnsentRows<P> = BoundedVec<UnsentReply, { caps::MAX_PENDING_REPLIES }, P>;
+pub type UnsentRows<P> = BoundedVec<UnsentReply, UNSENT_ROWS, P>;
 /// The bytes a store of the policy `P` holds them in.
 pub type UnsentBytes<P> = BoundedVec<u8, UNSENT_BYTES, P>;
 
@@ -164,7 +168,7 @@ mod tests {
     fn the_shared_bytes_hold_one_reply_of_the_largest_the_session_sends() {
         let head = caps::MAX_KEYEXPR_BYTES + caps::MAX_ENCODING_SCHEMA_BYTES + 128;
         let one = caps::MAX_REPLY_PAYLOAD_BYTES + head;
-        assert_eq!(UNSENT_BYTES, shared_bytes(caps::MAX_PENDING_REPLIES, one));
+        assert_eq!(UNSENT_BYTES, shared_bytes(UNSENT_ROWS, one));
         assert_eq!(shared_bytes(1, one), one, "CONTROL: one reply may be held");
         assert_eq!(
             shared_bytes(3, one),
@@ -256,7 +260,7 @@ mod tests {
         };
         assert_eq!(held.hold(to, longer), Err(ReplyError::NoRoom), "said more");
         assert!(!held.holds_for(&to));
-        for index in 0..caps::MAX_PENDING_REPLIES {
+        for index in 0..UNSENT_ROWS {
             assert!(held.hold(to, reply(1, 0)).is_ok(), "row {index}");
         }
         assert_eq!(held.hold(to, reply(1, 0)), Err(ReplyError::NoRoom));

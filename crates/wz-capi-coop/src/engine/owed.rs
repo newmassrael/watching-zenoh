@@ -14,7 +14,7 @@
 //!
 //! The store ([`UnsentReplies`]) is fixed when the session opens: the bytes of one reply of the largest the session
 //! sends (a payload of `MAX_REPLY_PAYLOAD_BYTES` and its head), shared by at most
-//! `MAX_PENDING_REPLIES` replies held one after another, and none where no reply may be held. A
+//! `UNSENT_ROWS` replies held one after another, and none where no reply may be held. A
 //! link that owes dispatches no Request
 //! until it owes none, so the store holds what is left of one callback's replies, so one reply of any size the session allows is always held where
 //! nothing else is, and smaller ones share the same bytes. A reply past it is refused to its
@@ -42,7 +42,7 @@ use wz_session_core::query_sink::ReplyError;
 #[cfg(wz_owes_answers)]
 use wz_session_core::session_actions::WrittenReply;
 #[cfg(wz_owes_answers)]
-use wz_session_core::unsent_replies::{UnsentReplies, UnsentReply, UNSENT_BYTES};
+use wz_session_core::unsent_replies::{UnsentReplies, UnsentReply, UNSENT_BYTES, UNSENT_ROWS};
 
 /// The rows the replies held lie in, which the open leaves unwritten.
 #[cfg(wz_owes_answers)]
@@ -52,7 +52,7 @@ pub(super) struct OwedRows {
 }
 /// The rows of the replies held.
 #[cfg(wz_owes_answers)]
-pub(super) type ReplyRows = UnmadeRows<UnsentReply, { caps::MAX_PENDING_REPLIES }>;
+pub(super) type ReplyRows = UnmadeRows<UnsentReply, UNSENT_ROWS>;
 /// The rows of the bytes they share.
 #[cfg(wz_owes_answers)]
 pub(super) type ByteRows = UnmadeRows<u8, UNSENT_BYTES>;
@@ -1189,7 +1189,7 @@ mod tests {
         let owed = store();
         let mark = OwesMark::new();
         let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
-        for index in 0..caps::MAX_PENDING_REPLIES {
+        for index in 0..UNSENT_ROWS {
             assert!(owed.hold(to, &mark, reply(1, 0)).is_ok(), "place {index}");
         }
         assert!(
