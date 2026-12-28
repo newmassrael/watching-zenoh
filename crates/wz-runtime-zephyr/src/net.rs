@@ -803,10 +803,16 @@ fn read_outcome(
 }
 
 /// Zephyr's numbers for the rows of the one table of refused datagram sends.
-const LOSS_ROWS: LossRows<c_int, 3> = socket_rows(
+const LOSS_ROWS: LossRows<c_int, 3, 4> = socket_rows(
     zephyr_sys::errno::EMSGSIZE,
     zephyr_sys::errno::EAGAIN,
     zephyr_sys::errno::ENOBUFS,
+    [
+        zephyr_sys::errno::EBADF,
+        zephyr_sys::errno::ENOTSOCK,
+        zephyr_sys::errno::EPIPE,
+        zephyr_sys::errno::ENODEV,
+    ],
 );
 
 /// The session's link driver reaches this socket through the shared seam. Each method is the
@@ -876,6 +882,8 @@ impl DatagramSocket for ZephyrUdpSocket {
     fn lost_datagram(error: &ZephyrNetError) -> Option<DatagramLoss> {
         match *error {
             ZephyrNetError::SendRefused(code) => LOSS_ROWS.lost(code),
+            // Sent short, which says nothing of the next.
+            ZephyrNetError::Send(_) => Some(DatagramLoss::Refused),
             _ => None,
         }
     }
@@ -902,8 +910,13 @@ impl DatagramSocket for ZephyrUdpSocket {
 
     }
 
-    fn lost_cause_of(_: &ZephyrNetError) -> Option<wz_session_core::link::LostCause> {
-        None
+    fn lost_cause_of(error: &ZephyrNetError) -> Option<wz_session_core::link::LostCause> {
+        match *error {
+            ZephyrNetError::SendRefused(code) if LOSS_ROWS.lost(code).is_none() => {
+                Some(wz_session_core::link::LostCause::OsError(code))
+            }
+            _ => None,
+        }
     }
 
     fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {
@@ -1250,23 +1263,36 @@ mod tests {
         assert_eq!(opens_ipv6::<ZephyrUdpSocket>(), cfg!(wz_net_ipv6));
     }
 
-    /// A datagram `sendto` refused for its length is lost alone, and so is one the stack had no
-    /// buffer for, each read in Zephyr's own `errno` numbers; any other `errno`, Linux's number
-    /// for a datagram too long, and a short send end the writer (the CONTROL). Turned red by rows
-    /// in a host's numbers, or a refusal not read through them.
+    /// A datagram `sendto` refused is lost alone, one too long and one the stack had no buffer for
+    /// told apart, each read in Zephyr's own `errno` numbers, and so is one sent short; the codes of
+    /// a socket that sends no more end the link, for the code. Turned red by rows in a host's
+    /// numbers, a refusal not read through them, or a code that names no ended socket read as the
+    /// socket's end.
     #[test]
-    fn a_refused_send_loses_the_datagram_alone_only_for_zephyrs_codes_that_say_so() {
+    fn a_refused_send_loses_the_datagram_alone_unless_zephyrs_code_names_an_ended_socket() {
         let lost = |code| ZephyrUdpSocket::lost_datagram(&ZephyrNetError::SendRefused(code));
         assert_eq!(lost(122), Some(DatagramLoss::Oversize));
         assert_eq!(lost(11), Some(DatagramLoss::NoRoom));
         assert_eq!(lost(105), Some(DatagramLoss::NoRoom));
-        assert_eq!(lost(9), None, "CONTROL: EBADF, the socket is gone");
-        assert_eq!(lost(90), None, "CONTROL: Linux's EMSGSIZE is not Zephyr's");
+        // EPERM, ENETUNREACH, ENETDOWN, EHOSTUNREACH, and Linux's EMSGSIZE, which is not Zephyr's.
+        for code in [1, 114, 115, 118, 90] {
+            assert_eq!(lost(code), Some(DatagramLoss::Refused), "{code}");
+        }
         assert_eq!(
             ZephyrUdpSocket::lost_datagram(&ZephyrNetError::Send(3)),
-            None,
-            "CONTROL: a short send"
+            Some(DatagramLoss::Refused),
+            "a short send"
         );
+        let cause = |code| ZephyrUdpSocket::lost_cause_of(&ZephyrNetError::SendRefused(code));
+        assert_eq!(cause(1), None);
+        // EBADF, ENODEV, EPIPE, ENOTSOCK.
+        for code in [9, 19, 32, 108] {
+            assert_eq!(lost(code), None, "{code}: the socket has ended");
+            assert_eq!(
+                cause(code),
+                Some(wz_session_core::link::LostCause::OsError(code))
+            );
+        }
     }
 
     /// An address goes into Zephyr's form and comes back as it was, on either family: Zephyr's

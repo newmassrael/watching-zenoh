@@ -2429,8 +2429,9 @@ pub struct StreamFlow<P: PlacedSockets, C: CellFlag = Cell<bool>> {
     /// The failure the socket reported first, kept for the deploy to report. Once it holds one,
     /// the link writes nothing more (`Self::unwritable`), while its receive reads what the stream
     /// still holds, and ends the link once it holds nothing more (`Self::receive`).
-    /// A datagram socket's failure, of a receive or of a send after which it sends no more, is
-    /// kept here alike, and its link's loss read from it (`Self::lost`).
+    /// A datagram socket's failure is kept here only where it ends the link, a receive that says so
+    /// or a send after which the socket sends no more, and its link's loss is read from it
+    /// (`Self::lost`).
     error: FirstError<SocketFault>,
     /// What the link keeps of the flow it is: a stream's framing, end and close, or a datagram
     /// socket's peer.
@@ -3758,8 +3759,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// The failure the socket reported first, if it has failed: the one that ended a stream's
-    /// link, and a datagram socket's first failure of a receive or of a send after which it sends
-    /// no more.
+    /// link, and a datagram socket's first failure that ended its link.
     pub fn error(&self) -> Option<SocketFault> {
         self.error.get()
     }

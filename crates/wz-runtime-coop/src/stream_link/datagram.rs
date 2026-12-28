@@ -32,7 +32,6 @@ use wz_session_core::qos::Priority;
 use wz_session_core::transport_refusal::LinkOpenError;
 
 use super::{Behind, FlowKind, Reading, StreamFlow};
-use crate::datagram_loss::DatagramLoss;
 use crate::erased_socket::{
     AnySide, Carry, DatagramSide, ErasedSocket, HoldsSocket, PlacedSockets, SocketFault,
 };
@@ -439,10 +438,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
-    /// The receive's failure `fault`, kept as the socket's first failure for the link to report
-    /// and to read its end from (`StreamFlow::lost`); the link writes nothing more.
+    /// The socket failed a receive with `fault`: kept where it ends the link, for the link to
+    /// report and to read its end from (`StreamFlow::lost`). One the link outlives is not: kept
+    /// first, it would hide the failure that ends the link later.
     pub(super) fn receive_failed(&self, fault: SocketFault) {
-        self.error.set(fault);
+        if fault.lost.is_some() {
+            self.error.set(fault);
+        }
     }
 
     /// The next unit of a link whose socket lends each datagram where it queued it
@@ -622,19 +624,22 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     /// The socket's send of `bytes` to the peer, as the outcome the session counts: a send with no
     /// peer yet, or one the stack refuses, is REPORTED (R2371's rule for the lwIP driver), not
-    /// swallowed.
+    /// swallowed. The writer is gone only where the link has ended with it: the failure is kept,
+    /// and the session's next read finds the link lost (`StreamFlow::lost`).
     pub(super) fn send_datagram(&self, peer: &DatagramPeer, bytes: &[u8]) -> LinkSendOutcome {
         let Some(to) = peer.binding.peer() else {
-            return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
+            return LinkSendOutcome::Dropped(LinkDropCause::Refused);
         };
-        match self.datagram_socket().send_to(to, bytes) {
-            Ok(()) => LinkSendOutcome::Sent,
-            Err(fault) => LinkSendOutcome::Dropped(
-                fault
-                    .lost_datagram
-                    .map_or(LinkDropCause::WriterGone, DatagramLoss::drop_cause),
-            ),
-        }
+        let Err(fault) = self.datagram_socket().send_to(to, bytes) else {
+            return LinkSendOutcome::Sent;
+        };
+        LinkSendOutcome::Dropped(match fault.lost_datagram {
+            Some(loss) => loss.drop_cause(),
+            None => {
+                self.error.set(fault);
+                LinkDropCause::WriterGone
+            }
+        })
     }
 
     /// A frame lent to the session for a datagram: the socket writes the datagram's own headers,
@@ -721,7 +726,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     ///
     /// Whatever its storage, a frame is one datagram, so it is held to what one carries, UDP's link
     /// MTU as zenoh-pico's is: storage sized to the batch (65,535 bytes at zenoh-pico's host value) would
-    /// let a full batch past what the socket sends, and a refused send ends the link's writer.
+    /// let a full batch past what the socket sends, and each would be refused and lost.
     pub(super) fn datagram_mtu(&self) -> usize {
         let storage = if self.tx.lends() {
             self.tx.slot_len()
