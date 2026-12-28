@@ -1,0 +1,9 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"Layer E19 (the cooperative engine's clients through a router) :: differential-coop|tests/zenoh_routed.rs|routed::an_answer_after_the_final_is_read_for_an_upstream_node_alone" = ""
+"Layer E19 (the cooperative engine's clients through a router) :: differential-coop|tests/zenoh_routed.rs|routed::only_the_lines_that_differ_are_named_each_with_upstreams" = ""
+"Layer E19 (the cooperative engine's peers through a router) :: differential-coop|tests/zenoh_routed_peers.rs|routed::an_answer_after_the_final_is_read_for_an_upstream_node_alone" = ""
+"Layer E19 (the cooperative engine's peers through a router) :: differential-coop|tests/zenoh_routed_peers.rs|routed::only_the_lines_that_differ_are_named_each_with_upstreams" = ""

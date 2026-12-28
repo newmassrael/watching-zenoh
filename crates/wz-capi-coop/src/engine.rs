@@ -24587,7 +24587,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if stale == Some(true) {
             self.plane.note_stale();
         }
-        reply.told()
+        let told = reply.told();
+        if told == Err(ReplyError::NoRoom) {
+            self.reply_refused(answer);
+        }
+        told
+    }
+
+    /// Mark the query of `answer` as short of the reply its maker was refused for want of room, in its
+    /// callback or out of it, so its Final leaves behind an Err
+    /// (`wz_session_core::query_rows::FinalHolds::refuse_reply`).
+    #[cfg(feature = "queryable")]
+    #[cold]
+    #[inline(never)]
+    fn reply_refused(&self, answer: &query::Answer) {
+        self.plane
+            .with_holds(|holds| holds.refuse_reply(answer.generation, answer.rid));
     }
 
     /// Whether the payload and the attachment of the reply `parts` describe are within the session's
@@ -25125,7 +25140,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let final_due = || wz_session_core::query_plane::FinalTurn {
             at: Some(to.place()),
             due: Some(to.qos()),
-            short: false,
+            short: to.is_cut(),
         };
         self.end_answer(
             generation,
