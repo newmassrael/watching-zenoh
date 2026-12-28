@@ -20,9 +20,17 @@
 //! thread's other calls, made in turn, reach the program's transport as they do in the
 //! multi-threaded arm, held for the drive thread's next step.
 
-#[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
+#[cfg(any(
+    feature = "session-step",
+    feature = "replay-cache",
+    not(feature = "multi-thread")
+))]
 use core::hint::cold_path;
-#[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
+#[cfg(any(
+    feature = "session-step",
+    feature = "replay-cache",
+    not(feature = "multi-thread")
+))]
 use core::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(feature = "app-transport")]
@@ -34,7 +42,11 @@ use crate::abi::z_loaned_config_t;
 use crate::config::stating;
 use crate::result::ZResult;
 use crate::result::ZEXT_ERR_NOT_DRIVE_THREAD;
-#[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
+#[cfg(any(
+    feature = "session-step",
+    feature = "replay-cache",
+    not(feature = "multi-thread")
+))]
 use crate::result::ZEXT_ERR_STEP_REENTERED;
 #[cfg(feature = "config-drive")]
 use crate::result::Z_EINVAL;
@@ -97,7 +109,11 @@ pub(crate) struct DriveThread {
     #[cfg(feature = "app-transport")]
     transport: Option<TransportHold>,
     /// Whether a step of the session is under way, on the drive thread.
-    #[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
+    #[cfg(any(
+        feature = "session-step",
+        feature = "replay-cache",
+        not(feature = "multi-thread")
+    ))]
     stepping: AtomicBool,
 }
 
@@ -122,7 +138,11 @@ impl DriveThread {
             word,
             #[cfg(feature = "app-transport")]
             transport: transport.cloned(),
-            #[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
+            #[cfg(any(
+                feature = "session-step",
+                feature = "replay-cache",
+                not(feature = "multi-thread")
+            ))]
             stepping: AtomicBool::new(false),
         })
     }
@@ -139,7 +159,11 @@ impl DriveThread {
 
     /// The refusal of a step: off the drive thread, or made from inside a step or a call into the
     /// program's transport, which a step re-entered there would take the session under.
-    #[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
+    #[cfg(any(
+        feature = "session-step",
+        feature = "replay-cache",
+        not(feature = "multi-thread")
+    ))]
     pub(crate) fn refuses_step(&self) -> Option<ZResult> {
         // Read once for the step: the drive thread's word and the transport's are of one reader.
         let word = wz_platform::os::current_word();
@@ -183,7 +207,11 @@ impl DriveThread {
     }
 
     /// Run `step` as the session's step ([`Self::begin_step`]).
-    #[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
+    #[cfg(any(
+        feature = "session-step",
+        feature = "replay-cache",
+        not(feature = "multi-thread")
+    ))]
     pub(crate) fn step<R>(&self, step: impl FnOnce() -> R) -> R {
         let stepping = self.begin_step();
         let stepped = step();
@@ -195,7 +223,11 @@ impl DriveThread {
     /// step ends, and begun and ended with what other threads left due on the program's transport
     /// made. For a caller whose step has one body with a drive thread or without one; the step
     /// done, it ends it ([`Stepping::end`]).
-    #[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
+    #[cfg(any(
+        feature = "session-step",
+        feature = "replay-cache",
+        not(feature = "multi-thread")
+    ))]
     #[inline(always)]
     pub(crate) fn begin_step(&self) -> Stepping<'_> {
         self.stepping.store(true, Ordering::Release);
@@ -211,10 +243,18 @@ impl DriveThread {
 }
 
 /// The mark of a step under way on its session's drive thread ([`DriveThread::begin_step`]).
-#[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
+#[cfg(any(
+    feature = "session-step",
+    feature = "replay-cache",
+    not(feature = "multi-thread")
+))]
 pub(crate) struct Stepping<'a>(&'a DriveThread);
 
-#[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
+#[cfg(any(
+    feature = "session-step",
+    feature = "replay-cache",
+    not(feature = "multi-thread")
+))]
 impl Stepping<'_> {
     /// The step is over and the drive thread holds nothing of the session: what it told the
     /// library's log is handed on, still inside the step's mark, so a sink that steps the session
@@ -225,7 +265,11 @@ impl Stepping<'_> {
     }
 }
 
-#[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
+#[cfg(any(
+    feature = "session-step",
+    feature = "replay-cache",
+    not(feature = "multi-thread")
+))]
 impl Drop for Stepping<'_> {
     #[inline(always)]
     fn drop(&mut self) {

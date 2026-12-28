@@ -2766,20 +2766,6 @@ impl PlaceState {
             self.release(io);
         }
         self.kept = None;
-        // A reply cut for another message is no loss while its program may come back with it: what
-        // refused it told the program so.
-        #[cfg(all(feature = "replay-cache", feature = "link-loss-count"))]
-        if crate::tx_deadline::dropped_with_its_chain(kept.sender)
-            || (its_sender && crate::tx_deadline::names_an_answer(kept.sender))
-        {
-            let lost = LostMessages {
-                all: 1,
-                #[cfg(feature = "link-loss-detail")]
-                framed_data: u32::from(kept.plan.yielded() != 0),
-            };
-            io.wire
-                .lost_messages(lost, kept.lane.priority, kept.lane.reliable);
-        }
         self.cut_chain(io, sns, kept.lane, false);
         None
     }
@@ -4706,7 +4692,6 @@ mod tests {
         )
         .expect("CONTROL: the unbroken chain");
         let refused = crate::tx_deadline::refused_answer(7);
-        let dropped = crate::tx_deadline::dropped_answer(7);
         let cases = [
             (name, LONG, false),
             (name, LONG, true),
@@ -4714,7 +4699,7 @@ mod tests {
             (super::NO_SENDER, LONG, false),
             (super::NO_SENDER, OTHER, false),
         ];
-        let under = [super::NO_SENDER, refused, dropped];
+        let under = [super::NO_SENDER, refused];
         for (no_one, (back, bytes, given_back)) in under
             .iter()
             .flat_map(|&no_one| cases.map(|case| (no_one, case)))
@@ -4756,18 +4741,13 @@ mod tests {
             let frames = unbroken.seen().len() + if went_on { 0 } else { 2 };
             assert_eq!(seen.len(), frames);
             #[cfg(feature = "link-loss-count")]
-            assert_eq!(
-                socket.lost.get(),
-                u32::from(!went_on && no_one == dropped),
-                "lost where its program let go of it alone"
-            );
+            assert_eq!(socket.lost.get(), 0, "its program was told");
         }
     }
 
-    /// An answer that comes back with another reply than the one it was refused lost that one: its
-    /// chain is cut, the other is sent whole, and one message is counted lost. CONTROL: the same reply
-    /// goes on and none is. Turned red by a cut of an answer's own chain told no one
-    /// (`PlaceState::resume_chain`).
+    /// An answer that comes back with another reply than the one it was refused has it sent whole, the
+    /// chain of the first cut, and nothing is counted lost, as it was told of the refusal. CONTROL: the
+    /// same reply goes on. Turned red by a refused reply counted as a loss (`PlaceState::resume_chain`).
     #[cfg(all(
         feature = "replay-cache",
         feature = "link-loss-count",
@@ -4775,12 +4755,12 @@ mod tests {
         feature = "transport-fragmentation"
     ))]
     #[test]
-    fn an_answer_that_comes_back_with_another_reply_lost_the_first() {
+    fn a_refused_reply_another_is_made_for_is_no_loss() {
         const OTHER: &[u8] = b"ZYXWVUTSRQPONMLKJIHGFEDCBAzyxwvutsrqponmlkjihg";
         let conf = waits(0);
         let name = crate::tx_deadline::answer_sender(7);
         let named = || PushDeadline::probe(false, &conf).of_sender(name);
-        for (bytes, lost) in [(LONG, 0), (OTHER, 1)] {
+        for bytes in [LONG, OTHER] {
             let socket = Socket::with_room(64);
             let mut place = place(24, false);
             keep_a_chain_within(&mut place, &socket, named());
@@ -4788,7 +4768,7 @@ mod tests {
                 push_by(&mut place, &socket, message(true, false), bytes, named()),
                 Ok(PushOutcome::Pushed)
             );
-            assert_eq!(socket.lost.get(), lost);
+            assert_eq!(socket.lost.get(), 0);
             let end = &bytes[bytes.len() - 4..];
             assert!(socket.seen().last().is_some_and(|last| last.ends_with(end)));
         }

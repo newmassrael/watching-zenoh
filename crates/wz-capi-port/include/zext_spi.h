@@ -203,10 +203,10 @@ typedef struct zext_after_answer_link_t {
                                    for zext_publisher_put */
     uint32_t passes_from;       /* the number of the first put that passes the
                                    link over, zero for none: the caller's */
-    uint32_t gives_up;          /* how many of the puts kept for the link are
-                                   made no more, the caller's before it lets go:
-                                   each counts in messages_lost_this_life of the
-                                   link */
+    uint32_t gives_up;          /* how many of the values kept for the link go
+                                   there no more, the caller's before it lets go:
+                                   each counts once in messages_lost_this_life of
+                                   the link, in however many puts it was to go */
 } zext_after_answer_link_t;
 
 /* ================================================ functions */

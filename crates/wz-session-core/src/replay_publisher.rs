@@ -775,8 +775,8 @@ impl<'a> ReplayPublisher<'a> {
     /// Where the frame lies that those `to` says are sent next. A frame that goes to a link by itself,
     /// having been under way as its answer began ([`OfLink::ahead`]) or being sent to every link, is
     /// ahead of all that link is owed; what every link is owed passes over those that have an answer. A
-    /// cache that closes waits for no such send: only one that closes the cache from a callback of its own
-    /// can be under way then, and it returns once the cache is closed.
+    /// cache that closes waits for no such send: a program puts on none it drops elsewhere, so the one that
+    /// may be under way is the one whose callback closes it, and returns once it is closed.
     fn next_place(&self, to: u64) -> Option<usize> {
         let next = self.oldest_owed(to)?;
         let goes = |answer: Answer| {

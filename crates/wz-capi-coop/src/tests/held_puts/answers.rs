@@ -233,9 +233,12 @@ fn a_long_reply_not_made_again_leaves_its_link_to_the_others() {
             assert!((put.put)(b"other").is_ok());
             sim.rest(engine);
             assert_eq!(world.heard(), [b"other"], "asks {asks}, seed {seed:#x}");
-            // Counted as the put cut what a run passed over; the run refused it was told so.
             #[cfg(feature = "link-facts")]
-            assert_eq!(lost(&world), u64::from(asks), "asks {asks}");
+            assert_eq!(
+                lost(&world),
+                0,
+                "the run refused the reply was told, {asks}"
+            );
             assert_eq!(sim.clock().now_us(), started, "no wait was made");
             engine.release_query(row);
             sim.rest(engine);
@@ -272,7 +275,7 @@ fn another_reply_than_the_refused_one_is_sent_as_its_own() {
         want.extend(others);
         assert_told(&world, 5, &want, &format!("seed {seed:#x}"));
         #[cfg(feature = "link-facts")]
-        assert_eq!(lost(&world), 1, "the reply let go of alone");
+        assert_eq!(lost(&world), 0, "the refused one was told of");
     });
 }
 

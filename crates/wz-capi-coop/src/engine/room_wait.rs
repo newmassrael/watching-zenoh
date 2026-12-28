@@ -67,9 +67,9 @@ pub(super) const fn link_sender(number: u32) -> u64 {
 /// before the program's and those of the puts that come back.
 #[cfg(wz_answers_go_on)]
 const _: () = {
-    use wz_session_core::tx_deadline::{answer_sender, dropped_answer};
+    use wz_session_core::tx_deadline::{answer_sender, refused_answer};
     assert!(
-        dropped_answer(0) > NAMED_SENDER | (1 << 62) && answer_sender(u32::MAX) < PROGRAM_SENDER
+        refused_answer(0) > NAMED_SENDER | (1 << 62) && answer_sender(u32::MAX) < PROGRAM_SENDER
     );
 };
 

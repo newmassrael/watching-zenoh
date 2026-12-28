@@ -489,8 +489,9 @@ pub struct zext_after_answer_link_t {
     /// The number of the first put that passes the link over, zero for none: the caller's alone, written
     /// by an atomic store.
     pub passes_from: u32,
-    /// How many of the puts kept for the link are made no more, which the caller says before it lets go of
-    /// the struct: each counts in `messages_lost_this_life` of the link.
+    /// How many of the values kept for the link go there no more, which the caller says before it lets go of
+    /// the struct: each counts once in `messages_lost_this_life` of the link, in however many puts it was
+    /// to go.
     pub gives_up: u32,
 }
 

@@ -19169,11 +19169,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cold]
     #[inline(never)]
     pub(super) fn answer_comes_back(&self, row: wz_capi_port::QueryRow) {
-        use wz_session_core::tx_deadline::{answer_sender, dropped_answer, refused_answer};
-        let [refused, dropped] = [refused_answer(row.rid), dropped_answer(row.rid)];
+        use wz_session_core::tx_deadline::{answer_sender, refused_answer};
+        let refused = refused_answer(row.rid);
         // Given up under no name by a send that waited on the program's one thread
         // (`Self::answers_give_way`).
-        let no_ones = |kept| kept == 0 || kept == refused || kept == dropped;
+        let no_ones = |kept| kept == 0 || kept == refused;
         self.give_chain_on(row.generation, &no_ones, answer_sender(row.rid));
     }
 
@@ -19197,13 +19197,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.answered.awaits_room(row) || self.direct.slots().enumerate().any(holds) {
             return;
         }
-        // One refused in this very run is not this look's to count: its run was told.
-        use wz_session_core::tx_deadline::{answer_sender, dropped_answer};
+        use wz_session_core::tx_deadline::{answer_sender, refused_answer};
         let name = answer_sender(row.rid);
         self.give_chain_on(
             row.generation,
             &|kept| kept == name,
-            dropped_answer(row.rid),
+            refused_answer(row.rid),
         );
     }
 

@@ -1182,8 +1182,8 @@ mod held {
     /// A cache dropped while a peer reads nothing more waits no longer than the room it allows a link,
     /// and what the link was owed is that link's loss, one each, though the peer reads again later. The
     /// CONTROLS are that nothing was lost before the drop and that the other peer has every frame. Turned
-    /// red by a frame given up that no count tells of, or told twice; no session is stepped while it waits,
-    /// so no run comes that would give one up.
+    /// red by a frame given up that no count tells of, or told twice, or by the reply the
+    /// drop left counted beside them, which its link took nothing of or a part.
     #[cfg(feature = "link-facts")]
     #[test]
     fn what_a_dropped_cache_gives_up_is_its_links_loss() {
@@ -1191,13 +1191,20 @@ mod held {
         let _program = crate::programs::admit();
         // SAFETY: as the test above.
         unsafe {
-            each(|mut stopped| {
+            let once = |mut stopped: Stopped, begun: bool| {
                 let lost = |pair: &Pair| {
                     let mut links = zext_session_links_t::default();
                     let session = z_session_loan(&*pair.peer.session);
                     assert_eq!(zext_session_get_links(session, &mut links), Z_OK);
                     links.counts.messages_lost_this_life
                 };
+                if begun {
+                    stopped
+                        .pair
+                        .streams
+                        .give_room(stopped.pair.answers, Some(1));
+                    stopped.pair.world.for_ms(10);
+                }
                 stopped.put(0..3);
                 let pair = &mut stopped.pair;
                 assert_eq!(lost(pair), 0, "CONTROL: they are to come");
@@ -1205,6 +1212,7 @@ mod held {
                 assert_eq!(lost(pair), 3, "one for each frame the link was owed");
                 pair.world.for_ms(2_000);
                 pair.stops_reading(false);
+                pair.streams.give_room(pair.answers, None);
                 let asked = &stopped.asked;
                 pair.world
                     .until("the get to end", || asked.lock().unwrap().done);
@@ -1213,7 +1221,10 @@ mod held {
                 assert_eq!(stopped.live_frames(0), Vec::<usize>::new());
                 assert_eq!(stopped.live_frames(1), [0, 1, 2], "CONTROL");
                 stopped.finish();
-            });
+            };
+            for begun in [false, true] {
+                each(|stopped| once(stopped, begun));
+            }
         }
     }
 

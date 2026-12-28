@@ -9873,6 +9873,21 @@ pub unsafe extern "C" fn zp_spin_once(zs: *const z_loaned_session_t) -> bool {
 // join) is done by the session on its own schedule whether or not the call is made,
 // and the call answers what upstream answers for a live session.
 
+/// Step `handle`'s session once, with no wait of its own, for a call of the library that waits for its
+/// links on the thread the program may drive the session by. One whose read task runs, and one stepped
+/// where this is called from or by another thread, is left to who steps it.
+#[cfg(feature = "replay-cache")]
+pub(crate) fn step_while_waiting(handle: &PicoSessionHandle) {
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+    if let Some(drive_thread) = handle.drive_thread.as_ref() {
+        if drive_thread.refuses_step().is_none() {
+            let _ = drive_thread.step(|| handle.drive.step_once(0));
+        }
+        return;
+    }
+    let _ = handle.drive.step_once(0);
+}
+
 /// Run `call`, one of this arm's calls that drive `handle`'s session (`zp_read`, `zp_spin_once`,
 /// `zp_send_keep_alive`, `zp_send_join`): for a session the application drives, on its drive
 /// thread alone and never inside its step (`crate::drive_mode::drive_call`), the code of the
