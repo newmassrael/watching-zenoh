@@ -85,30 +85,26 @@ fn a_waiter_wakes_on_the_notification_and_sees_the_write() {
 /// its interval as a reading of the clock, and by one that answers either as the other.
 #[test]
 fn a_wait_for_an_interval_says_whether_its_time_ran_out() {
-    let told = Mutex::new((false, false));
-    let changed = Condvar::new();
-    let mut held = told.lock();
-    loop {
-        let (again, timed_out) = changed.wait_timeout_ms(held, 1);
-        held = again;
-        if timed_out {
-            break;
+    let lock = RawLock::new();
+    let changed = RawCondvar::new();
+    let ran_out = |within_ns| {
+        lock.lock();
+        // SAFETY: this thread holds the lock, and holds it again after the wait.
+        unsafe {
+            let ran_out = changed.wait_for(&lock, within_ns);
+            lock.unlock();
+            ran_out
         }
-    }
-    drop(held);
+    };
+    until("a wait nothing notifies says its time ran out", || {
+        ran_out(1_000_000)
+    });
     std::thread::scope(|threads| {
-        threads.spawn(|| {
-            until("the waiter waits", || told.lock().1);
-            told.lock().0 = true;
+        let waiter = threads.spawn(|| while ran_out(u64::MAX) {});
+        until("a notified wait says it had time left", || {
             changed.notify_all();
+            waiter.is_finished()
         });
-        let mut held = told.lock();
-        held.1 = true;
-        while !held.0 {
-            let (again, timed_out) = changed.wait_timeout_ms(held, u64::MAX);
-            assert!(!timed_out, "the notification ends the wait");
-            held = again;
-        }
     });
 }
 

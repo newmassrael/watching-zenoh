@@ -2303,14 +2303,7 @@ impl LinkWaits for SimWaits {
         let Some(bell) = bell else {
             return true;
         };
-        let rung = bell.rung.lock();
-        let ran_out = if *rung {
-            drop(rung);
-            false
-        } else {
-            let within_ms = u64::from(wz_runtime_coop::session_drive::wait_ms(within_us));
-            bell.changed.wait_timeout_ms(rung, within_ms).1
-        };
+        let ran_out = bell.sleep(within_us);
         uncounted(move || {
             let mut state = self.net.state();
             state.bells.remove(&id);
@@ -2478,8 +2471,7 @@ impl Wake for SimWake {
         };
         #[cfg(wz_close_waits_place)]
         if let Some(bell) = bell {
-            *bell.rung.lock() = true;
-            bell.changed.notify_all();
+            bell.ring();
         }
         #[cfg(not(wz_close_waits_place))]
         if let Some(woken) = self.net.state().wakes.get_mut(&self.id) {
@@ -2492,17 +2484,47 @@ impl Wake for SimWake {
 /// wake nobody sleeps on so rings none.
 #[cfg(wz_close_waits_place)]
 struct Bell {
-    rung: wz_host_sync::Mutex<bool>,
-    changed: wz_host_sync::Condvar,
+    lock: wz_host_sync::RawLock,
+    changed: wz_host_sync::RawCondvar,
+    /// Read and written under `lock`.
+    rung: core::sync::atomic::AtomicBool,
 }
 
 #[cfg(wz_close_waits_place)]
 impl Default for Bell {
     fn default() -> Self {
         Self {
-            rung: wz_host_sync::Mutex::new(false),
-            changed: wz_host_sync::Condvar::new(),
+            lock: wz_host_sync::RawLock::new(),
+            changed: wz_host_sync::RawCondvar::new(),
+            rung: core::sync::atomic::AtomicBool::new(false),
         }
+    }
+}
+
+#[cfg(wz_close_waits_place)]
+impl Bell {
+    fn ring(&self) {
+        self.lock.lock();
+        self.rung.store(true, core::sync::atomic::Ordering::Relaxed);
+        // SAFETY: this thread holds the lock.
+        unsafe { self.lock.unlock() };
+        self.changed.notify_all();
+    }
+
+    /// One wait of the calling thread for the ring, of at most `within_us`: whether that time ran
+    /// out. The model's clock counts it under a search. With no other thread to ring it, it runs
+    /// out however the host is loaded.
+    fn sleep(&self, within_us: u64) -> bool {
+        self.lock.lock();
+        let ran_out = !self.rung.load(core::sync::atomic::Ordering::Relaxed)
+            // SAFETY: this thread holds the lock.
+            && unsafe {
+                self.changed
+                    .wait_for(&self.lock, within_us.saturating_mul(1_000))
+            };
+        // SAFETY: the wait gave the lock back to this thread.
+        unsafe { self.lock.unlock() };
+        ran_out
     }
 }
 

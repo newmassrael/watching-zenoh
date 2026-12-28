@@ -21,7 +21,9 @@ mod models {
     use std::sync::Arc;
 
     use wz_host_sync::model::{self, check};
-    use wz_host_sync::{spawn_fn, std_thread, Condvar, Mutex, Parker, ThreadRole};
+    use wz_host_sync::{
+        spawn_fn, std_thread, Condvar, Mutex, Parker, RawCondvar, RawLock, ThreadRole,
+    };
 
     /// The checker's refusal of a lock that its holder takes again: the take sleeps on a word that only
     /// its own release would move, and with every thread asleep the checker reports a deadlock.
@@ -247,20 +249,27 @@ mod models {
     #[test]
     fn a_notified_wait_for_an_interval_ends_with_its_time_left_and_reads_no_clock() {
         check(|| {
-            let told = Mutex::new(false);
-            let changed = Condvar::new();
+            let lock = RawLock::new();
+            let changed = RawCondvar::new();
+            // Written and read under the lock.
+            let told = AtomicBool::new(false);
             let before = model::now_ns();
             model::scope(|threads| {
                 threads.spawn(|| {
-                    *told.lock() = true;
+                    lock.lock();
+                    told.store(true, Ordering::Relaxed);
+                    // SAFETY: this thread holds the lock.
+                    unsafe { lock.unlock() };
                     changed.notify_all();
                 });
-                let mut held = told.lock();
-                while !*held {
-                    let (again, timed_out) = changed.wait_timeout_ms(held, 250);
-                    assert!(!timed_out, "the notification ends the wait");
-                    held = again;
+                lock.lock();
+                while !told.load(Ordering::Relaxed) {
+                    // SAFETY: this thread holds the lock.
+                    let ran_out = unsafe { changed.wait_for(&lock, 250_000_000) };
+                    assert!(!ran_out, "the notification ends the wait");
                 }
+                // SAFETY: the wait gave the lock back to this thread.
+                unsafe { lock.unlock() };
             });
             assert_eq!(model::now_ns(), before, "none of its time went by");
             assert_eq!(model::clock_reads(), 0, "the host's clock is not read");
