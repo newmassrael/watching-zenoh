@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A frame a replay cache handed out stays ahead of the later ones until its put returns
+'''
+changes = '''
+- A run of a link that finds the frame it stopped in given up puts nothing, so that the link lets go of the pieces it has, and leaves the next frame to the run it asks for. That frame stays handed out meanwhile (wz-capi-pico replay_publisher). It was made one that is merely owed, with the cache let go of in between: an answer that began just there left the frame to the old answer and took the later ones, and sent those first
+- A frame given up for the storage's sake while its put is under way holds the later ones back until that put returns, the next frame is asked for, or its link goes (wz-session-core replay_publisher). Giving it up let the later ones go at once
+- The same frame where every link is sent it counts as owed to every link until then, so the program's puts wait behind it, no link is let go of, and its sender is asked for it though nothing else is owed
+- A cache whose serving the session refused under replay-reply-shape = segmented puts nothing and records nothing, Z_EINVAL, as replay.h says. It kept the splitter it was to serve with, and took puts
+'''
+verification = '''
+- Measured apart from these tests on the second commit of this item, threaded, depth 8 and 64 bytes, concurrent-reads off, the publishing process on one pair of hardware threads: no value behind a later one in 68 runs, where the item landed before this had 10 in 63 runs; none twice, and the counts equal what did not come. A main from before that item had none in 80
+- wz-session-core with every feature 61 of 61 of the answers and the cache; C doors of the threaded form with link-facts, segment-sender and local-subscriber 40 unit and 37 door tests; both on the tip but for the merge of main
+- land_preflight.py --tip exits 0 on the tip
+- Four tests of the order and one of the refused serve are new
+- Not run at the time of writing: the new tests on the code before each fix, the single-thread form, clippy, the size verdict, Windows on the tip, the pico library's own tests
+'''
+carry = '''
+- What a cache sends to every link at once has no bound of puts in one call yet
+- A put of an event under replay-serve-holds-sends still walks the kept frames once or twice for each link that is owed it
+- A reply made outside a callback is the next step of this lane, once the release is out
+'''
