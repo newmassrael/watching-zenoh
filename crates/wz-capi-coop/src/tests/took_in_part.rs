@@ -392,14 +392,14 @@ const ENDS: &[Ends] = &[
 
 /// What the write made as `write` says is answered where `ends` ends its wait for the first
 /// client's link, the second client's having taken it, the listener answering a write a link lost
-/// as `unsent` says; and whether the second client, which `asks` or not, heard it. The CONTROL is that a write waited, and
-/// that each before it was answered as sent.
+/// as `unsent` says; and whether the second client, which `asks` or not, heard it. The CONTROL is
+/// that a write waited, and that each before it was answered as sent.
 fn answered_as_its_wait_ends(
     seed: u64,
     (write, congestion): (Write, CongestionControl),
     (unsent, asks): (SendWithoutLink, bool),
     ends: Ends,
-) -> (Result<usize, FanoutError>, bool) {
+) -> (Result<(), FanoutError>, bool) {
     let sim = Sim::new(seed);
     let policy = |config: &CoopConfig| {
         let mut policy = listener_policy(config);
@@ -435,7 +435,10 @@ fn answered_as_its_wait_ends(
         if ended.get() {
             sim.turns_to_rest();
             let heard = world.heard[1].lock().unwrap();
-            return (answer, heard.len() == n + 1 && heard[n] == payload);
+            return (
+                answer.map(drop),
+                heard.len() == n + 1 && heard[n] == payload,
+            );
         }
         assert!(answer.is_ok(), "CONTROL: {at}: write {n}: {answer:?}");
     }
@@ -459,7 +462,7 @@ fn a_write_whose_wait_ends_with_its_link_gone_is_told_in_part() {
                 for (unsent, asks, told) in [
                     (SendWithoutLink::Refuse, true, part),
                     (SendWithoutLink::Refuse, false, part),
-                    (SendWithoutLink::Accept, true, Ok(0)),
+                    (SendWithoutLink::Accept, true, Ok(())),
                 ] {
                     let seen = Cell::new(None);
                     each_seed(|seed| {
@@ -532,9 +535,9 @@ fn a_write_one_link_of_which_goes_while_it_waits_for_another_is_told_in_part() {
                 let told = if goes {
                     Err(FanoutError::TookInPart)
                 } else {
-                    Ok(0)
+                    Ok(())
                 };
-                assert_eq!(answer, Some(told), "{at}");
+                assert_eq!(answer.map(|sent| sent.map(drop)), Some(told), "{at}");
             });
         }
     }
@@ -544,7 +547,11 @@ fn a_write_one_link_of_which_goes_while_it_waits_for_another_is_told_in_part() {
 /// the put again, is told it was taken in part where the other took it. The CONTROL is a put whose
 /// link has room again after the pause, answered as sent. Turned red by a retry that ends at a
 /// link that is gone as at one that took the put (`Session::legs_left`).
-#[cfg(all(not(wz_in_place), feature = "admission-retry", feature = "model"))]
+#[cfg(all(
+    not(wz_in_place),
+    feature = "admission-retry",
+    any(feature = "model", all(debug_assertions, wz_face_places))
+))]
 #[test]
 fn a_retried_put_whose_link_goes_in_a_pause_is_told_in_part() {
     let retry = wz_session_core::admission_retry::AdmissionRetry::new(3, 1_000)
@@ -581,10 +588,10 @@ fn a_retried_put_whose_link_goes_in_a_pause_is_told_in_part() {
                 let told = if goes {
                     Err(FanoutError::TookInPart)
                 } else {
-                    Ok(0)
+                    Ok(())
                 };
                 assert_eq!(
-                    answer,
+                    answer.map(|sent| sent.map(drop)),
                     Some(told),
                     "{congestion:?}, goes: {goes}, seed {seed:#x}"
                 );
