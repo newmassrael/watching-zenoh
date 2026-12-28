@@ -4552,6 +4552,23 @@ fn owing_a_full_stack(
     seed: u64,
     us_a_byte: Option<u64>,
 ) -> (Sim, super::sim::StandIn, EngineHold<super::sim::IpEngine>) {
+    let (sim, router, _, engine) = owing_a_full_stack_beside(seed, us_a_byte, None);
+    (sim, router, engine)
+}
+
+/// [`owing_a_full_stack`] of a session also linked to a peer at `beside`, where one is named, whose
+/// stack has room: that peer after the first.
+#[cfg(wz_owes_answers)]
+fn owing_a_full_stack_beside(
+    seed: u64,
+    us_a_byte: Option<u64>,
+    beside: Option<std::net::SocketAddr>,
+) -> (
+    Sim,
+    super::sim::StandIn,
+    Option<super::sim::StandIn>,
+    EngineHold<super::sim::IpEngine>,
+) {
     use wz_session_core::session_init_params::TxQueueConf;
     let blocking = wz_session_core::sample::QosLevel::from_parts(
         wz_session_core::qos::Priority::Data,
@@ -4560,10 +4577,22 @@ fn owing_a_full_stack(
     );
     let sim = Sim::new(seed);
     let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+    let second = beside.map(|at| sim.tcp_stand_in(at, 0xc8, CatchAll::Held));
+    let several = beside.is_some();
     let engine = sim.open_ip(
         sim.config()
             .with(|config| CoopConfig {
                 zid: config_zid(0xf7),
+                whatami: if several {
+                    wz_session_core::WhatAmI::Peer
+                } else {
+                    config.whatami
+                },
+                dial_set: if several {
+                    crate::DialSet::Every
+                } else {
+                    config.dial_set
+                },
                 lease_ms: 1_000,
                 tx_queue: TxQueueConf {
                     sizes: [1; wz_session_core::qos::Priority::NUM],
@@ -4572,8 +4601,16 @@ fn owing_a_full_stack(
                 },
                 ..config
             })
-            .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+            .dial(
+                [Some(STAND_IN_AT), beside]
+                    .into_iter()
+                    .flatten()
+                    .map(|at| format!("tcp/{at}")),
+            ),
     );
+    sim.steps_until(&engine, 0, "each link to be up", || {
+        engine.faces_up() == 1 + usize::from(several)
+    });
     let made: Arc<Mutex<Vec<bool>>> = Arc::default();
     let into = made.clone();
     declare(&engine, "demo/full/**", move |engine, query, row| {
@@ -4596,7 +4633,256 @@ fn owing_a_full_stack(
         [true; HELD_FOR_A_FULL_STACK],
         "CONTROL: each held"
     );
-    (sim, router, engine)
+    (sim, router, second, engine)
+}
+
+/// A message of the program's, sent while its link owes an answer ([`owing_a_full_stack`]).
+#[cfg(all(wz_owes_answers, feature = "push"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BesideAnAnswer {
+    Put(wz_session_core::qos::CongestionControl),
+    Delete,
+    /// A put in several fragments.
+    Fragments,
+}
+
+#[cfg(all(wz_owes_answers, feature = "push"))]
+impl BesideAnAnswer {
+    const BLOCKING: [Self; 3] = [
+        Self::Put(wz_session_core::qos::CongestionControl::Block),
+        Self::Delete,
+        Self::Fragments,
+    ];
+
+    /// The message made over the links of `engine` alone: what it is answered.
+    fn send(self, engine: &super::sim::IpEngine) -> Result<usize, wz_capi_port::FanoutError> {
+        use wz_session_core::publish_options::PublishOptions;
+        use wz_session_core::qos::CongestionControl;
+        let (options, payload, congestion): (_, &[u8], _) = match self {
+            Self::Put(congestion) => (PublishOptions::put(), &[0x5a; 600], congestion),
+            Self::Delete => (PublishOptions::del(), &[], CongestionControl::Block),
+            Self::Fragments => (
+                PublishOptions::put(),
+                &[0x5a; 100_000],
+                CongestionControl::Block,
+            ),
+        };
+        engine.publish_on_wire_all(
+            "demo/beside",
+            &WireKey::literal(),
+            payload,
+            &options
+                .with_locality(Locality::Remote)
+                .with_congestion_control(congestion),
+        )
+    }
+}
+
+/// How many messages the links of `engine` lost.
+#[cfg(all(wz_owes_answers, feature = "push", feature = "link-facts"))]
+fn lost_on_links(engine: &super::sim::IpEngine) -> u64 {
+    wz_capi_port::SessionApi::session_link_counts(engine).messages_lost_this_life
+}
+
+/// Each message that may not be dropped, its wait for room spent on a link whose reader owes an
+/// answer still, is refused as one the link had no room for and counted lost there, one after
+/// another. The CONTROLS are the answer, owed throughout, and the wait, each message's own. Turned red
+/// by a last pass that passes over the link for what it owes (`Session::passes_over`), which leaves
+/// the message unsent and answers it sent.
+#[cfg(all(wz_owes_answers, feature = "push"))]
+#[test]
+fn each_message_spent_behind_an_answer_owed_is_refused_and_counted() {
+    for message in BesideAnAnswer::BLOCKING {
+        each_seed(|seed| {
+            let (sim, router, engine) = owing_a_full_stack(seed, None);
+            router.freeze();
+            for made in 1..=3 {
+                let from_us = sim.clock().now_us();
+                let answer = message.send(&engine);
+                let took_us = sim.clock().now_us() - from_us;
+                let at = format!("{message:?} {made}, seed {seed:#x}, {took_us} us");
+                assert!(took_us > 100_000, "CONTROL: {at}");
+                assert_eq!(answer, Err(wz_capi_port::FanoutError::Expired), "{at}");
+                #[cfg(feature = "link-facts")]
+                assert_eq!(lost_on_links(&engine), made, "{at}");
+            }
+            assert_eq!(engine.answers_expired(), 0, "CONTROL: owed, seed {seed:#x}");
+        });
+    }
+}
+
+/// Puts made while another put waits behind an answer their link owes, as those of several threads
+/// are, are each refused, and each counted lost, once the wait is spent. The CONTROL is that they
+/// stood in the wait of the first, which ends last. Turned red as
+/// [`each_message_spent_behind_an_answer_owed_is_refused_and_counted`] is.
+#[cfg(all(
+    wz_owes_answers,
+    wz_behind_waiters,
+    feature = "push",
+    not(any(wz_one_lock, wz_send_lock))
+))]
+#[test]
+fn puts_that_wait_at_once_behind_an_answer_owed_are_each_refused_and_counted() {
+    each_seed(|seed| {
+        let (sim, router, engine) = owing_a_full_stack(seed, None);
+        router.freeze();
+        let told = std::rc::Rc::<std::cell::RefCell<Vec<_>>>::default();
+        let (session, into) = (EngineHold::clone(&engine), std::rc::Rc::clone(&told));
+        sim.beside_withheld_room(move || {
+            for put in ["second", "third"] {
+                let answer = BesideAnAnswer::BLOCKING[0].send(&session);
+                into.borrow_mut().push((put, answer));
+            }
+        });
+        let answer = BesideAnAnswer::BLOCKING[0].send(&engine);
+        told.borrow_mut().push(("first", answer));
+        let refused = |put| (put, Err(wz_capi_port::FanoutError::Expired));
+        let each = ["second", "third", "first"].map(refused);
+        assert_eq!(*told.borrow(), each, "seed {seed:#x}");
+        #[cfg(feature = "link-facts")]
+        assert_eq!(lost_on_links(&engine), 3, "seed {seed:#x}");
+        assert_eq!(engine.answers_expired(), 0, "CONTROL: owed, seed {seed:#x}");
+    });
+}
+
+/// A put that may be dropped, its wait spent on a link that owes an answer and on which no send
+/// waits, is dropped there and counted lost. Turned red as
+/// [`each_message_spent_behind_an_answer_owed_is_refused_and_counted`] is.
+#[cfg(all(wz_owes_answers, feature = "push", feature = "link-facts"))]
+#[test]
+fn a_droppable_put_spent_behind_an_answer_owed_is_counted_lost() {
+    let droppable = BesideAnAnswer::Put(wz_session_core::qos::CongestionControl::Drop);
+    each_seed(|seed| {
+        let (_sim, router, engine) = owing_a_full_stack(seed, None);
+        router.freeze();
+        for made in 1..=3 {
+            let answer = droppable.send(&engine);
+            assert_eq!(lost_on_links(&engine), made, "seed {seed:#x}: {answer:?}");
+        }
+        assert_eq!(engine.answers_expired(), 0, "CONTROL: owed, seed {seed:#x}");
+    });
+}
+
+/// A message that may not be dropped, which one link took and another, that owes an answer, had no
+/// room for within its wait, is answered as taken in part, and counted lost on that link alone.
+/// Turned red as [`each_message_spent_behind_an_answer_owed_is_refused_and_counted`] is.
+#[cfg(all(wz_owes_answers, feature = "push", feature = "listen"))]
+#[test]
+fn a_message_one_link_took_and_one_that_owes_an_answer_did_not_is_taken_in_part() {
+    let beside_at = std::net::SocketAddr::from(([10, 0, 0, 3], 7447));
+    for message in BesideAnAnswer::BLOCKING {
+        each_seed(|seed| {
+            let (_sim, router, _beside, engine) =
+                owing_a_full_stack_beside(seed, None, Some(beside_at));
+            router.freeze();
+            for made in 1..=3 {
+                let at = format!("{message:?} {made}, seed {seed:#x}");
+                let answer = message.send(&engine);
+                assert_eq!(answer, Err(wz_capi_port::FanoutError::TookInPart), "{at}");
+                #[cfg(feature = "link-facts")]
+                assert_eq!(lost_on_links(&engine), made, "{at}");
+            }
+            assert_eq!(engine.answers_expired(), 0, "CONTROL: owed, seed {seed:#x}");
+            assert_eq!(engine.faces_up(), 2, "CONTROL: both links stand");
+        });
+    }
+}
+
+/// The report of a put that one link took, and that had its wait spent on another that owes an answer,
+/// says of the first that it was sent and of the second that it was dropped. Turned red by a last
+/// pass that tells the report of a link it passes over as sent.
+#[cfg(all(
+    wz_owes_answers,
+    wz_write_reports,
+    feature = "push",
+    feature = "listen",
+    feature = "link-report"
+))]
+#[test]
+fn a_put_spent_behind_an_answer_owed_is_reported_dropped_there() {
+    use wz_session_core::link_report::LinkOutcome;
+    use wz_session_core::publish_options::PublishOptions;
+    let beside_at = std::net::SocketAddr::from(([10, 0, 0, 3], 7447));
+    each_seed(|seed| {
+        let (_sim, router, _beside, engine) =
+            owing_a_full_stack_beside(seed, None, Some(beside_at));
+        router.freeze();
+        let report = super::get::Reported::with_room(2);
+        let _ = engine.publish_on_wire_all(
+            "demo/beside",
+            &WireKey::literal(),
+            &[0x5a; 600],
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(wz_session_core::qos::CongestionControl::Block)
+                .with_link_report(&report),
+        );
+        let of = |zid| {
+            let entries = report.entries().into_iter();
+            entries
+                .filter(|entry| entry.1 == config_zid(zid))
+                .map(|entry| entry.2)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            (of(ROUTER_ZID), of(0xc8)),
+            (vec![LinkOutcome::Dropped], vec![LinkOutcome::Sent]),
+            "seed {seed:#x}"
+        );
+    });
+}
+
+/// A get whose request had its wait spent on a link that owes an answer is refused where no link took
+/// it, and where another did ends once that one's peer answered, its callback told by one error that
+/// it was not asked of every peer; the request is counted lost either way. Turned red as
+/// [`each_message_spent_behind_an_answer_owed_is_refused_and_counted`] is: the get ends with nothing
+/// said of the peer left out.
+#[cfg(all(wz_owes_answers, feature = "query", feature = "listen"))]
+#[test]
+fn a_get_spent_behind_an_answer_owed_says_that_a_peer_was_not_asked() {
+    let beside_at = std::net::SocketAddr::from(([10, 0, 0, 3], 7447));
+    for beside_at in [None, Some(beside_at)] {
+        each_seed(|seed| {
+            let (sim, router, _beside, engine) = owing_a_full_stack_beside(seed, None, beside_at);
+            router.freeze();
+            let mut options = wz_session_core::query_options::QueryOptions::get();
+            options.timeout_ms = 60_000;
+            let (issued, leg) = super::get::ask(&engine, "demo/ask", &options, None);
+            let at = format!("beside {beside_at:?}, seed {seed:#x}");
+            // Read before a step, which ends the link of the peer that hangs, its count with it.
+            #[cfg(all(feature = "push", feature = "link-facts"))]
+            assert_eq!(lost_on_links(&engine), 1, "{at}");
+            sim.steps_until(&engine, 0, "the get to end", || leg.lock().unwrap().ended);
+            let leg = leg.lock().unwrap();
+            let full: &[&[u8]] = if beside_at.is_some() {
+                &[b"Link full"]
+            } else {
+                &[]
+            };
+            assert_eq!(
+                (issued.is_ok(), super::get::errors_after(&leg.replies)),
+                (beside_at.is_some(), (0, full.to_vec())),
+                "{at}: {issued:?}"
+            );
+        });
+    }
+}
+
+/// A declaration made while its link owes an answer waits for nothing: it is owed to the peer, and
+/// told once the peer read what its stack holds.
+#[cfg(all(wz_owes_answers, feature = "push"))]
+#[test]
+fn a_declaration_made_behind_an_answer_owed_is_told_once_there_is_room() {
+    each_seed(|seed| {
+        let (sim, router, engine) = owing_a_full_stack(seed, Some(10));
+        let told = router.seen(|seen| seen.declares);
+        declare(&engine, "demo/later", |_, _, _| {});
+        assert_eq!(router.seen(|seen| seen.declares), told, "CONTROL");
+        sim.steps_with_time(&engine, 10, "the declaration to be told", || {
+            router.seen(|seen| seen.declares) > told
+        });
+        assert_eq!(engine.answers_expired(), 0, "CONTROL, seed {seed:#x}");
+    });
 }
 
 /// What a session owes a peer that reads nothing holds back nothing else for its wait: a peer beside

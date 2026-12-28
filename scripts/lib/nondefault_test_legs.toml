@@ -4310,6 +4310,18 @@
 "wz-capi-coop:tests::queryable:::c91acd12 query" = ""
 "wz-capi-coop:tests::queryable:::c91acd12 queryable" = ""
 
+# What the calls of a node that owes answers are told, where the build counts what a link lost
+# (`link-facts`) and fills a put's report of its sends (`link-report`), on links beside each other
+# (`listen`): the last pass of a send whose wait for room is spent.
+"wz-capi-coop:tests::queryable:::cda92856" = "wz-capi-coop|hook|tests::queryable::|"
+"wz-capi-coop:tests::queryable:::cda92856 link-facts" = ""
+"wz-capi-coop:tests::queryable:::cda92856 link-report" = ""
+"wz-capi-coop:tests::queryable:::cda92856 listen" = ""
+"wz-capi-coop:tests::queryable:::cda92856 push" = ""
+"wz-capi-coop:tests::queryable:::cda92856 query" = ""
+"wz-capi-coop:tests::queryable:::cda92856 queryable" = ""
+"wz-capi-coop:tests::queryable:::cda92856 std" = ""
+
 # The answers a link has no room for, in the send-lock form (zenoh-pico's three locks, the
 # multi-threaded library's default), which no other leg builds with `queryable`.
 "wz-capi-coop:tests::queryable:::e71b3f34" = "wz-capi-coop|hook|tests::queryable::|"

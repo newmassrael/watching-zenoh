@@ -813,7 +813,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
         if self.tell_lists(&no_room) || (self.waits_for_no_room() && self.gossips()) {
             let mut found = DroppedOn::none(mark);
-            pass.call(false, &Again::outside_the_lines(no_room), &mut found);
+            pass.call(false, &Again::outside_the_lines(no_room, false), &mut found);
             no_room = found;
             if no_room.is_empty() {
                 return PassesEnded::Done;
@@ -857,7 +857,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut owing = Owing::default();
             // The links whose own wait is spent before another's, for a pass of their own.
             #[cfg(feature = "link-times")]
-            let mut ended = Again::outside_the_lines(DroppedOn::none(mark));
+            let mut ended = Again::outside_the_lines(DroppedOn::none(mark), true);
             let Some(left_us) = self.spend_at_links(
                 wait,
                 &mut spending,
@@ -1275,6 +1275,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// that waits takes the room only once those answers left, since the reader asks the link once
     /// a pass and a send that waits beside it would take each room the link makes.
     ///
+    /// The last pass of a send, its wait spent, passes over none (`Again::last`): a face passed
+    /// over is a later pass's to ask, and none comes. Each link is asked, and one with no room
+    /// answers for the message as a full one does.
+    ///
     /// No pass of a build of each face's own place that plans no write, promises no room and
     /// writes no get's request after its take asks it: that build's one walk, a put's, reads
     /// what the face owes off the face ([`Self::passes_over_owing`]).
@@ -1303,8 +1307,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         #[cfg(wz_behind_waiters)]
         {
-            let ahead = self.rooms.behind(at, again.map(|again| &again.line));
-            let behind = (ahead || owed_first()) && !self.reads_here_rarely() && !keeps_chain();
+            let behind = !again.is_some_and(|again| again.last)
+                && (self.rooms.behind(at, again.map(|again| &again.line)) || owed_first())
+                && !self.reads_here_rarely()
+                && !keeps_chain();
             if behind {
                 #[cfg(test)]
                 self.takes

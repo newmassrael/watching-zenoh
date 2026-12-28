@@ -6005,6 +6005,10 @@ pub(crate) struct Again {
     /// What the pass handed this came to on the faces it tried (`Session::passes_over`).
     #[cfg(wz_behind_waiters)]
     tried: core::cell::Cell<Tried>,
+    /// Whether the pass is the last to ask its faces, the wait for their room spent: it passes over
+    /// none (`Session::passes_over`), as no later pass would answer for it.
+    #[cfg(wz_behind_waiters)]
+    last: bool,
 }
 
 /// What a pass of a send that waits for room came to on the faces it tried.
@@ -6022,11 +6026,13 @@ enum Tried {
 #[cfg(all(wz_send_waits, not(wz_one_link)))]
 impl Again {
     /// What a pass made for the faces `faces` alone is handed, standing in no line, as a send
-    /// whose wait is spent stands in none, and one that has not begun to wait.
+    /// whose wait is spent stands in none (`last`), and one that has not begun to wait.
     #[cfg(any(feature = "link-times", all(feature = "gossip", not(wz_told_at_once))))]
-    const fn outside_the_lines(faces: DroppedOn) -> Self {
+    const fn outside_the_lines(faces: DroppedOn, last: bool) -> Self {
         #[cfg(not(any(wz_send_legs, feature = "link-times")))]
         let _ = faces;
+        #[cfg(not(wz_behind_waiters))]
+        let _ = last;
         Self {
             #[cfg(any(wz_send_legs, feature = "link-times"))]
             faces,
@@ -6039,6 +6045,8 @@ impl Again {
             },
             #[cfg(wz_behind_waiters)]
             tried: core::cell::Cell::new(Tried::None),
+            #[cfg(wz_behind_waiters)]
+            last,
         }
     }
 
@@ -6109,7 +6117,9 @@ impl<W: LinkWaits> WaitingOnSet<'_, W> {
             alone: false,
             line: Line::NEW,
             tried: core::cell::Cell::new(Tried::None),
+            last: false,
         });
+        again.last = false;
         again.faces = *no_room;
         self.rooms.stand(&mut again.line, no_room)
     }
@@ -6152,9 +6162,10 @@ impl<W: LinkWaits> WaitingOnSet<'_, W> {
 
     /// Its wait spent or ended: counted out of the line of every face it waits on at once, so the
     /// generation it counted in moves on without it, and in no line after (`Line::lined`), passed
-    /// over on no face.
+    /// over on no face by the pass that follows (`Again::last`).
     pub(crate) fn leave_every_line(&mut self) {
         if let Some(again) = &mut self.again {
+            again.last = true;
             again.line.lined = false;
             self.rooms.stand(&mut again.line, &again.faces);
         }
