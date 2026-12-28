@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Three legs that were red after a landing are mended in their tests. The simulated world of the C library took a session's writes to a stranger that dialled as writes to a stream that is gone, while it counted the stream up, so a refused link looked open with nothing due; its stranger now takes what it is written. Over TCP a listener of the pico C library closes a refused link after 100 ms though its peer never hangs up, with the library's own threads and where the program spins, and takes the next. The search of a group's all-or-none put made a simulated world whose clock its sleeps spent, so the model's clock stood; it makes none now. The test of a call whose peer leaves in its wait read the session beside the call on the call's own thread in a build of one thread, which has no other.
+'''
+changes = '''
+- A stranger that dials in the simulated world of the C library takes what it is written, and the test reads it
+- The test of a stream that holds what is sent reads the order by what still waits, with no refused batches passed over by the thousand
+- New test: a refused link is closed within 200 ms though its peer never hangs up, and its place is the next link's
+- The search of a group's all-or-none put runs in no simulated world
+- The test of a call whose peer leaves in its wait reads beside the call only in a build with threads
+'''
+verification = '''
+- wz-capi-c sim_world, accept_bounds, client_alone and fragmentation with app-transport, config-drive, group and time-base, 12 passed; sim_world in the leg's own form
+- The order test and the refused link's test each red with their rule undone, before the branch was moved onto today's main
+- wz-capi-coop on_a_group::searches under the model, own_lease 11 passed, lost_in_a_wait 2 passed in the one-thread form and in the default form
+- Clippy with all targets of wz-capi-c in one form and of wz-capi-coop in two, no warning
+'''
+carry = '''
+- In a build of one thread with reader-never-waits a send waiting for room reads nothing of its peer: a Close whose stream stands is found only by the next read, 3.3 s later in the test, and a peer's put lost so is answered as sent; the preset of zenoh-pico is no such build
+- That test holds only a client whose stream ended in that build
+- The help of handshake-stray-message and a comment of link_step still name the old rule of an Init's batch size
+'''
