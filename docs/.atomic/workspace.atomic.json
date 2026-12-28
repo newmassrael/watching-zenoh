@@ -11539,6 +11539,44 @@
       "carry_forward_bullets": [
         "a session of the slot profile knows no kind of its link: a link there that is reliable and writes no length, if one is added, would wait on under ignore"
       ]
+    },
+    "Round 8330": {
+      "decision_summary": "A walk of a link's read stopped at a record its hand had to give to the program, and what it kept for going on\ncrossed two frames; the program was then called under both. One body now steps a link's row and walks its read\n(Session::row_step). At such a record it leaves, saying only what the row does not, and the record is handed by a hand\nof its own with the walk's frame gone (Session::hand_left). What follows the record is asked of the link once: the unit\nbehind it where there is one, and the walk's end where there is none. A unit\nthat ends the place its stream lent is let go of in the walk that read it, with no call.",
+      "changes_bullets": [
+        "engine/direct.rs: Session::row_step holds the step and the walk; walk_read, walk_link and the ask of the session after each unit are gone",
+        "engine/direct.rs: Session::hand_left hands the record and says whether the walk is over with it; WalkStop keeps the unit, the place and the marks alone",
+        "session_drive.rs: SessionPump::ends_with asks the link for the unit behind a handed record's own, and a walk goes on by a unit given and not read",
+        "face_read/walk.rs: WalkBeside::stopped and go_on, FaceRead::ended_at, StoppedAt::ends_with_its_input",
+        "driver_loop.rs: AskPlace::left_in makes a record's place again over the room it lies in",
+        "one-read.md 6.1 and the register rows one-read-5i3 and one-read-5i4 say what went",
+        "stream_link.rs: StreamFlow::unit_after ends a place in its caller; what reads on in one, or in the link's buffer, is unit_after_within",
+        "one-read-5i5 registered; one-read-5i says which of its bytes moved and which are new; one-read-5i4 states the size still owed"
+      ],
+      "verification_bullets": [
+        "At 9572cde8ecf, by name:",
+        "wz-capi-coop, threads, groups, get and connectivity: 510 pass",
+        "wz-capi-coop, one thread: 84 pass",
+        "wz-capi-coop, one lock (WZ_COOP_VALUE_LOCKS=off): 158 pass",
+        "wz-capi-coop tests::congestion over a link's pipeline, block-first waits among them: 58 pass",
+        "wz-session-core face_read, group_step and the kept datagram's query: 30 pass",
+        "wz-runtime-coop session_drive, stream_link and app_link over the heap's features: 337 pass",
+        "clippy -D warnings, rc 0: wz-capi-coop default, all features and two printed forms; wz-runtime-coop three forms at 08d4a29af60",
+        "14 static gates, 4 gates of wz-verify and the landing preflight at the tip: rc 0",
+        "Images of 5i3 and 5i4 at 6d1f0925f4e: nostd -336, pdef +1,168, api +1,152; ship +1,004 two commits before; 5i5 is in none of the four",
+        "RAM of the four images at 97a815d30d1: 0",
+        "Stack, pump to walk, pdef: 992 B before and after",
+        "Measured at 911a6e9e599, instructions, threads then one thread: query/8 84 and 73 fewer; receive/8 21 fewer and 4 more; put/8 the same",
+        "5i5 is not measured"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the instructions a message received takes with 5i5, on the measurement host",
+        "the images' bytes: pdef 1,168 of 5i3 and 5i4 and 1,232 of 5i, which no step designed so far pays back",
+        "the walk's body stands twice, in Session::row_step and Session::step_group: count what the two have in common",
+        "the lines of Session::pump that a declaration's last turn reads and does not use"
+      ]
     }
   },
   "inventory_entries": {
