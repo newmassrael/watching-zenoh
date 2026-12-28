@@ -658,6 +658,21 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
         }
     }
 
+    // The wake is the system's over both stacks (`Self::wake`), and its mark is lowered as each wait
+    // of the system's ends.
+    fn wait_wake(&self, wake: WaitOn, within_us: u64) -> bool {
+        match &self.0 {
+            Sides::System(system) => system.wait_wake(wake, within_us),
+            Sides::Program(program) => program.wait_wake(wake, within_us),
+            #[cfg(feature = "link-settings")]
+            Sides::Both(system, program) => {
+                let ended = system.wait_wake(wake, within_us);
+                program.waited();
+                ended
+            }
+        }
+    }
+
     // One stack's own set; where the program's links lie beside the system's no set holds both,
     // and the session's reader waits on them as it gathers its waits.
     fn ready_set(&self) -> Option<crate::session_drive::AnySet> {

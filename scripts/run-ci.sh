@@ -7015,9 +7015,9 @@ layer_c1mc_model_checked_sessions() {
     _runci_leg matching-reenter -- _runci_guarded_test "C1mc matching-reenter" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_matching_callback_that_reenters_its_session_returns_in_every_schedule --test-threads=1
     _runci_leg matching-listener-release -- _runci_guarded_test "C1mc matching-listener-release" \
-        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::undeclaring_a_matching_listener_waits_for_its_running_callback_and_its_drop models::two_stops_of_the_read_task_both_wait_for_its_running_callback models::a_callback_is_refused_the_stop_two_other_threads_wait_on models::a_start_beside_a_stop_waits_for_the_stopped_tasks_callback models::a_callback_is_refused_the_start_of_the_task_being_stopped models::two_closes_both_wait_for_the_read_tasks_running_callback --test-threads=1
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::undeclaring_a_matching_listener_waits_for_its_running_callback_and_its_drop models::two_stops_of_the_read_task_both_wait_for_its_running_callback models::a_callback_is_refused_the_stop_two_other_threads_wait_on models::a_start_beside_a_stop_waits_for_the_stopped_tasks_callback models::a_callback_is_refused_the_start_of_the_task_being_stopped models::an_arm_beside_a_stop_waits_for_nothing models::two_closes_both_wait_for_the_read_tasks_running_callback --test-threads=1
     _runci_leg stop-deadline -- _runci_guarded_test "C1mc stop-deadline" \
-        cargo test -p wz-capi-pico --features "$features,task-deadlines" --test model_sessions -- models::a_stop_beside_another_gives_up_at_its_own_deadline models::two_stops_of_the_read_task_both_wait_for_its_running_callback models::a_callback_is_refused_the_stop_two_other_threads_wait_on models::a_start_beside_a_stop_waits_for_the_stopped_tasks_callback models::a_callback_is_refused_the_start_of_the_task_being_stopped --test-threads=1
+        cargo test -p wz-capi-pico --features "$features,task-deadlines" --test model_sessions -- models::a_stop_beside_another_gives_up_at_its_own_deadline models::two_stops_of_the_read_task_both_wait_for_its_running_callback models::a_callback_is_refused_the_stop_two_other_threads_wait_on models::a_start_beside_a_stop_waits_for_the_stopped_tasks_callback models::a_callback_is_refused_the_start_of_the_task_being_stopped models::an_arm_beside_a_stop_waits_for_nothing --test-threads=1
     _runci_leg publisher-drop -- _runci_guarded_test "C1mc publisher-drop" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::dropping_a_publisher_waits_for_its_background_listeners_callback_and_its_drop --test-threads=1
     _runci_leg close-burst -- _runci_guarded_test "C1mc close-burst" \
@@ -10598,9 +10598,9 @@ layer_c1ag_cargo_test_transport_compose() {
 # The LAST clippy arm is the publish stamp's feature-OFF arm with a clock in
 # the build: `time-hlc` on, `pubsub-timestamp` off. Every other runtime clippy
 # above keeps the defaults, which carry `pubsub-timestamp`, so the
-# `not(feature = "pubsub-timestamp")` arms of `resolve_publish_timestamp` and
-# `stamps_publishes` were judged with `time-hlc` only where some unrelated lane
-# happened to drop the default. Named here, a future lane that adds
+# `not(feature = "pubsub-timestamp")` arm of `resolve_publish_timestamp` was
+# judged with `time-hlc` only where some unrelated lane happened to drop the
+# default. Named here, a future lane that adds
 # `pubsub-timestamp` to its own arms cannot take that judgement away. The
 # loopback pieces are the ones Layer C1bj's metadata-OFF arm uses, so the
 # stamp's two consumers are compiled with the field dropped.
@@ -11199,11 +11199,11 @@ layer_c1an_cargo_test_adminspace_nodefault() {
 # The default Layer C1 carries neither the feature nor the access-acl combo, so this
 # lane is the sole coverage:
 #   1. ON arm: the `wzconfig_` live-drive family (config-mutate-runtime,access-acl)
-#      — a config mutation flips the live admit->deny verdict
-#      (wzconfig_reconfigure_drives_the_live_forwarder), the same instance also
-#      serves the admin read (wzconfig_one_instance_drives_forwarder_and_serves_
-#      admin_read), and the R311y48 config-WRITE merge reads via the
-#      `interceptors()` getter then reapplies
+#      — a config mutation flips the live admit->deny verdict and the same
+#      instance serves it to the admin read
+#      (wzconfig_one_instance_drives_forwarder_and_serves_admin_read), and the
+#      R311y48 config-WRITE merge reads via the `interceptors()` getter then
+#      reapplies
 #      (wzconfig_interceptors_getter_backs_the_config_write_merge);
 #   2. OFF arm: wzconfig_reconfigure_is_inert_without_config_mutate_runtime — the
 #      mutation is stored but never applied (access-acl alone);

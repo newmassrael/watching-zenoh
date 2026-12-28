@@ -148,7 +148,8 @@ pub unsafe extern "C" fn zext_session_get_task_name(
 /// session; `ZEXT_ERR_APP_DRIVEN` for a session the application drives, which runs no task;
 /// `Z_EINVAL` for an index past the count; `ZEXT_ERR_READ_TASK_RUNS` while the library's read
 /// task runs or the task is armed already; `Z_ERR_SESSION_CLOSED` for a closed session;
-/// `ZEXT_ERR_UNSUPPORTED` on the tokio engine.
+/// `ZEXT_ERR_UNSUPPORTED` on the tokio engine. Beside another thread's stop of the library's read
+/// task it answers at once, as `zext.h` says.
 ///
 /// # Safety
 /// `session` is a loaned session of this library, or null.

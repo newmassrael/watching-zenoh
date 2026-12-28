@@ -268,6 +268,9 @@ pub mod ext_interface {
     #[cfg(feature = "replay-cache")]
     pub const ZEXT_AFTER_ANSWER_OVER_SHORT: u32 =
         wz_session_core::after_answer::Awaited::OverShort as u32;
+    /// Added to an end of an answer in `awaits`: the run puts what waited for that end.
+    #[cfg(feature = "replay-cache")]
+    pub const ZEXT_AFTER_ANSWER_PUTS: u32 = wz_session_core::after_answer::PUTS;
 
     /// What runs once an answer is over (`zext_after_answer_t`).
     #[cfg(feature = "replay-cache")]

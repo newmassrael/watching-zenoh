@@ -996,6 +996,10 @@ path = "docs/size/steps/open-engine-driven.md"
 about = "OE: the open driven by the engine's step: one start, one wait, one dial (replacement OE)"
 
 [[document]]
+path = "docs/size/steps/open-size-check.md"
+about = "OSC: an Open counted against a peer's batch size by the body that writes it"
+
+[[document]]
 path = "docs/size/steps/payload-arena.md"
 about = "PA: the payload pools as one arena, values as large as the memory with no heap (replacement PA)"
 

@@ -11,7 +11,7 @@ use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use super::port::outcome_of;
+use super::port::{outcome_of, PutLinks};
 use super::tests::{take_text, PLACE_BYTES, PROTOCOL, TARGET};
 use super::*;
 use crate::abi::{
@@ -490,14 +490,81 @@ fn a_binding_is_refused_what_it_cannot_carry() {
     }
 }
 
-/// What came of a put, as the session's fan-out answered it: a put the session took is sent, one
-/// that found no room on a link that is up is put later, and any other refusal is unreachable.
-/// Turned red by a congestion drop read as sent (the zenoh-c door answers both `Z_OK`), so a
-/// piece lost to congestion is never put again.
+/// A receiver of a peer whose only link ended is given up as gone at the drive that finds none,
+/// whichever end of the link the peer had: the session takes the put with no link to put it on,
+/// which is no send. Turned red by every put the session took read as sent (`outcome_of`), whose
+/// receiver is still awaited.
+#[test]
+fn a_bound_receiver_of_a_peer_whose_only_link_ended_ends_gone_at_once() {
+    for sender_listens in [true, false] {
+        let world = World::new();
+        // SAFETY: as in the tests above.
+        unsafe {
+            let first = peer(&world, true, "on");
+            let second = peer(&world, false, "on");
+            let (from, to) = match sender_listens {
+                true => (first, second),
+                false => (second, first),
+            };
+            let sender = End::bound(from, 1);
+            let mut receiver = End::bound(to, 2);
+            ready(&world, &sender, &receiver);
+            assert_eq!(world.close(&mut receiver.node), Z_OK);
+            world.turns_until("the link lost", || {
+                let held = crate::session::session_handle(z_session_loan(&*sender.node));
+                let mut peers = 0;
+                wz_capi_port::each_peer(held.expect("a live session").engine_ref(), |_| peers += 1);
+                peers == 0
+            });
+            assert!(sender.events().is_empty(), "nothing sent yet");
+            sender.send_to(&message(), z_id_t { id: [0; 16] });
+            sender.drive();
+            let ends: Vec<_> = sender
+                .events()
+                .into_iter()
+                .filter(|(event, _)| event.kind == ZEXT_TRANSFER_EVENT_RECEIVER_ENDED)
+                .map(|(event, _)| event.end)
+                .collect();
+            assert_eq!(
+                ends,
+                [ZEXT_TRANSFER_END_GONE],
+                "the sender listens: {sender_listens}"
+            );
+            world.end([sender.unbind(), receiver.unbind()]);
+        }
+    }
+}
+
+/// What came of a put, as the session's fan-out answered it and its links' report says: a put the
+/// session took is sent where a link was there for it, one that found no room on a link that is
+/// up is put later, and any other refusal is unreachable, as a put taken with no link there is,
+/// subscribers of the session's own handed it or not: a binding hears none of its own session's. Turned red by a congestion drop read as sent
+/// (the zenoh-c door answers both `Z_OK`), so a piece lost to congestion is never put again, by a
+/// link found gone counted as there, or by one past those told apart left out.
 #[test]
 fn a_put_is_settled_by_what_the_fan_out_answered() {
-    assert_eq!(outcome_of(Ok(0)), Outcome::Sent);
-    assert_eq!(outcome_of(Ok(2)), Outcome::Sent);
+    use wz_session_core::link_report::{LinkOutcome, LinkReport};
+    let links = |noted: &[LinkOutcome]| {
+        let links = PutLinks::default();
+        for link in noted {
+            // Noted and settled, as the engine notes a put's links.
+            let entry = links.note(None, None, LinkOutcome::Dropped);
+            links.settle(entry.expect("an entry to settle"), *link);
+        }
+        links
+    };
+    let of = |noted: &[LinkOutcome], own| outcome_of(Ok(own), &links(noted));
+    use LinkOutcome::{NoRoute, Sent};
+    assert_eq!(of(&[], 0), Outcome::Unreachable);
+    assert_eq!(of(&[], 2), Outcome::Unreachable, "its own took it alone");
+    assert_eq!(of(&[Sent], 0), Outcome::Sent);
+    assert_eq!(of(&[NoRoute], 0), Outcome::Unreachable);
+    assert_eq!(of(&[NoRoute, Sent], 0), Outcome::Sent);
+    let mut past = [NoRoute; 33];
+    assert_eq!(of(&past[..32], 0), Outcome::Unreachable);
+    past[32] = Sent;
+    assert_eq!(of(&past, 0), Outcome::Sent, "one past those told apart");
+    let outcome_of = |sent| outcome_of(sent, &links(&[Sent]));
     for full in [
         FanoutError::HeldConduit,
         FanoutError::RetrySpent,

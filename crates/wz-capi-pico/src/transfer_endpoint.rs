@@ -143,7 +143,7 @@ mod port {
     use crate::ext_interface::zext_interface_bytes_view;
     use crate::keyexpr::z_view_keyexpr_loan;
     use crate::link_peer::zext_sample_get_link_peer;
-    use crate::link_report::{zext_link_outcome_t, zext_link_report_t, ZEXT_GROUP_ENTRIES_ONCE};
+    use crate::link_report::{zext_link_outcome_t, zext_link_report_t};
     use crate::publication::{
         zext_put, zext_put_options_t, zext_send_outcome_t, zext_send_report_t, ZEXT_SEND_DROPPED,
         ZEXT_SEND_HELD_BACK, ZEXT_SEND_NO_ROUTE, ZEXT_SEND_SENT,
@@ -272,18 +272,20 @@ mod port {
     /// the key goes on each, and a link past these is counted alone.
     const LINKS_NAMED: usize = 4;
 
-    /// What a put reported `outcome` came to, `no_room` where a link it was made for was up and had
-    /// no room for it: one the session took is sent, whether or not the network then loses it,
-    /// which the protocol's answers and times recover; one that found no room is put later; any
-    /// other the session refused, or found no link for, is unreachable. The code of a refused put
-    /// tells no lack of room from no link, which the reports of its links do.
-    pub(super) const fn came_of(outcome: zext_send_outcome_t, no_room: bool) -> Outcome {
-        match outcome {
-            ZEXT_SEND_SENT | ZEXT_SEND_HELD_BACK => Outcome::Sent,
-            ZEXT_SEND_DROPPED => Outcome::Later,
-            _ if no_room => Outcome::Later,
-            _ => Outcome::Unreachable,
-        }
+    /// What a put reported `outcome` came to ([`Outcome::of_put`]), `linked` where its links'
+    /// report names one that was there and `no_room` where it names one with no room for it: the
+    /// code of a refused put tells no lack of room from no link, nor that of one taken whether a
+    /// link was there or a subscriber of the session's own alone.
+    pub(super) const fn came_of(
+        outcome: zext_send_outcome_t,
+        linked: bool,
+        no_room: bool,
+    ) -> Outcome {
+        Outcome::of_put(
+            matches!(outcome, ZEXT_SEND_SENT | ZEXT_SEND_HELD_BACK),
+            linked,
+            no_room || outcome == ZEXT_SEND_DROPPED,
+        )
     }
 
     /// Put `bytes` on `key`, to `node` alone where it names one, and say what came of it
@@ -307,24 +309,13 @@ mod port {
         if copied != Z_OK {
             return Outcome::Unreachable;
         }
-        let mut named = [zext_link_outcome_t {
-            slot: 0,
-            outcome: ZEXT_SEND_NO_ROUTE,
-            result: Z_OK,
-            reason: 0,
-            reserved: [0; 4],
-            node: z_id_t { id: [0; 16] },
-        }; LINKS_NAMED];
-        let mut links = zext_link_report_t {
-            struct_size: core::mem::size_of::<zext_link_report_t>(),
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
-            entries: named.as_mut_ptr(),
-            capacity: LINKS_NAMED,
-            count: 0,
-            past_capacity: 0,
-            group_entries: ZEXT_GROUP_ENTRIES_ONCE,
-            reserved_group_entries: [0; 7],
-        };
+        // As a program lays the two out: zeroed, and stated where zero does not say it. A group's
+        // entries are asked for once, which is their zero.
+        let mut named: [zext_link_outcome_t; LINKS_NAMED] = core::mem::zeroed();
+        let mut links: zext_link_report_t = core::mem::zeroed();
+        links.struct_size = core::mem::size_of::<zext_link_report_t>();
+        links.entries = named.as_mut_ptr();
+        links.capacity = LINKS_NAMED;
         let ext = zext_put_options_t {
             destination: node.as_ref().map_or(core::ptr::null(), core::ptr::from_ref),
             report: &mut report,
@@ -346,7 +337,12 @@ mod port {
                 .iter()
                 .take(links.count)
                 .any(|link| link.outcome == ZEXT_SEND_DROPPED);
-        came_of(report.outcome, no_room)
+        let linked = links.past_capacity > 0
+            || named
+                .iter()
+                .take(links.count)
+                .any(|link| link.outcome != ZEXT_SEND_NO_ROUTE);
+        came_of(report.outcome, linked, no_room)
     }
 }
 

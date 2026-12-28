@@ -74,7 +74,7 @@ use super::pinned::{FirstPin, Walk};
 #[cfg(feature = "liveliness")]
 use wz_router_core::local_face::HeardTokens;
 #[cfg(feature = "queryable")]
-use wz_router_core::local_face::{AnswerKeep, AnswerRelease, RoutedQuery, RoutedReply, RoutedTo};
+use wz_router_core::local_face::{AnswerKeep, AnswerRelease, RoutedQuery, RoutedTo};
 use wz_router_core::local_face::{HandOut, LocalFace, MatchAnswer, MatchAnswers};
 use wz_router_core::router_forward::{LocalFaceEvent, MatchPlane};
 #[cfg(feature = "queryable")]
@@ -610,6 +610,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
             )))
     }
 
+    fn hold_replies(&self) -> bool {
+        self.read(|actions| actions.hold_replies()).unwrap_or(false)
+    }
+
+    // A reply the link lost of those held is lost as one sent alone is: the router ends the query.
+    fn release_replies(&self) {
+        let _ = self.read(|actions| actions.release_replies(true));
+    }
+
     // A link of this engine tells no watcher of its room: the read that wrote what the link owed
     // owes the router its offer (`Session::owe_router_room`).
     fn watch_link_room(&self, _waker: Option<Arc<dyn Fn() + Send + Sync>>) {}
@@ -1062,6 +1071,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .with_drop_future_timestamp(node.drop_future_timestamp)
             .with_limits(&engine.limits)
             .with_south_partition(node.south.clone());
+        // A closed session handed no set takes no key, as the router it was made does.
+        #[cfg(feature = "key-set-closed")]
+        let router = match engine.key_set {
+            Some(set) => router.with_key_set(set),
+            None => router,
+        };
         // A node's namespace is its session's face's, which its router decorates; its links
         // carry none (`CoopConfig::link_namespace`), so the keys the router forwards for the
         // other nodes are not moved into it.
@@ -1341,11 +1356,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 #[cfg(feature = "link-history-gate")]
                                 link: held.read_asker(|face| direct::link_generation(face.face())),
                             };
-                            let reply: RoutedReply =
-                                Arc::new(move |answer: &mut dyn FnMut(&mut dyn ReplyOut)| {
-                                    held.reply(answer);
-                                });
-                            local.hand_query(RoutedQuery::of(to, rid, query, reply));
+                            local.hand_query(RoutedQuery::of(to, rid, query, Arc::new(held)));
                             owed.rouse();
                         },
                     );
@@ -1985,11 +1996,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The query is answered while the call runs and while the program keeps it
     /// (`Self::keep_routed`), its replies written through the router's hold
     /// (`Self::reply_routed`). A row undeclared since answers nothing: the router's hold is let
-    /// go of, and the router sends the query's Final.
+    /// go of, and the router sends the query's Final. The replies written while the call runs leave
+    /// with that Final where the session of the link that asked holds them for it
+    /// (`query-replies-with-final`), and by themselves where the program keeps the query.
     #[cfg(feature = "queryable")]
     fn hand_routed_query(&self, role: &RouterRole<L, C, Abi>, query: RoutedQuery) {
-        role.local
-            .begin_answer(query.rid(), Arc::clone(query.reply()));
+        let reply = Arc::clone(query.reply());
+        let held = reply.hold_replies();
+        role.local.begin_answer(query.rid(), Arc::clone(&reply));
         let call = self.live().and_then(|held| {
             let handle =
                 wz_session_core::session_tables::SubscriberHandle::from_bits(query.to().row.row)?;
@@ -2011,6 +2025,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 );
             }
             None => self.release_routed(query.rid(), super::query::Release::Hold),
+        }
+        if held {
+            drop(query);
+            reply.end_with_replies();
         }
     }
 
@@ -2069,7 +2087,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut staged = Ok(());
         // Out of the list's lock: the reply is routed, which takes the router's tables.
-        reply(&mut |out: &mut dyn ReplyOut| staged = answer.write_as(from, out));
+        reply.reply(&mut |out: &mut dyn ReplyOut| staged = answer.write_as(from, out));
         staged
     }
 

@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The lower tester of TP-PUT-3, in CF-UC-IUT-DIALS: it opens the session the client dials, and the
+  upper tester declares a subscriber on a/b. It sends a Push whose Put has a source info and, after it,
+  an attachment. The upper tester must indicate the sample with that attachment and the payload.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       xmlns:xi="http://www.w3.org/2001/XInclude"
+       version="1.0" sce:kind="test-component" name="tp_put_3_lt"
+       datamodel="sce-static" initial="greeting">
+  <sce:import kind="test-port-type" src="../ports/tmp_port.scxml" as="TmpPort"/>
+  <sce:import kind="test-port-type" src="../ports/wire_port.scxml" as="WirePort"/>
+  <sce:import kind="test-template" src="../templates/send_hello.scxml" as="SendHello"/>
+  <sce:import kind="test-template" src="../templates/hello_accepted.scxml" as="HelloAccepted"/>
+  <sce:import kind="test-template" src="../templates/confirm_of.scxml" as="ConfirmOf"/>
+  <sce:import kind="test-template" src="../templates/confirm_made_of.scxml" as="ConfirmMadeOf"/>
+  <sce:import kind="test-template" src="../templates/send_reset.scxml" as="SendReset"/>
+  <sce:import kind="test-template" src="../templates/send_close.scxml" as="SendClose"/>
+  <sce:import kind="test-template" src="../templates/send_open_client.scxml" as="SendOpenClient"/>
+  <sce:import kind="test-template" src="../templates/init_syn.scxml" as="InitSyn"/>
+  <sce:import kind="test-template" src="../templates/send_init_ack.scxml" as="SendInitAck"/>
+  <sce:import kind="test-template" src="../templates/open_syn_any.scxml" as="OpenSynAny"/>
+  <sce:import kind="test-template" src="../templates/send_open_ack.scxml" as="SendOpenAck"/>
+  <sce:import kind="test-template" src="../templates/observations_lost.scxml" as="ObservationsLost"/>
+  <sce:import kind="test-template" src="../templates/send_subscriber_declare.scxml" as="SendSubscriberDeclare"/>
+  <sce:import kind="test-template" src="../templates/send_push_sourced.scxml" as="SendPushSourced"/>
+  <sce:import kind="test-template" src="../templates/sample_attached_of.scxml" as="SampleAttachedOf"/>
+  <sce:test-port id="ut" type="TmpPort"/>
+  <sce:test-port id="link" type="WirePort"/>
+  <sce:test-timer id="t_answer" duration="10s"/>
+  <sce:test-timer id="t_settle" duration="20s"/>
+  <datamodel>
+    <data id="X_LT_LOCATORS" sce:type="string[255]" sce:module-parameter="true"/>
+    <data id="T_FSN_RES" sce:type="uint8" sce:module-parameter="true"/>
+    <data id="T_RID_RES" sce:type="uint8" sce:module-parameter="true"/>
+    <data id="T_BATCH_UNICAST" sce:type="uint16" sce:module-parameter="true"/>
+    <data id="seq" sce:type="uint64" expr="0"/>
+    <data id="close_reason" sce:type="uint8" expr="0"/>
+    <data id="resolution" sce:type="uint8" expr="0"/>
+    <data id="session" sce:type="uint64" expr="1"/>
+    <data id="subscriber" sce:type="uint64" expr="2"/>
+    <data id="sn" sce:type="uint64" expr="1"/>
+    <data id="keyexpr" sce:type="string[1024]" expr="'a/b'"/>
+    <data id="key" sce:type="string[256]" expr="'a/b'"/>
+    <data id="payload" sce:type="bytes[4096]" expr="'put'"/>
+    <data id="attachment" sce:type="bytes[4096]" expr="'beside'"/>
+  </datamodel>
+  <xi:include href="../states/greeting.scxml"/>
+  <xi:include href="../states/opening.scxml"/>
+  <xi:include href="../states/acking.scxml"/>
+  <xi:include href="../states/accepting.scxml"/>
+  <xi:include href="../states/declaring_subscriber.scxml"/>
+  <state id="sending">
+    <onentry>
+      <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendPushSourced"
+            sce:template-args="sn key payload attachment"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="SampleAttachedOf" sce:template-args="subscriber keyexpr payload attachment"
+                target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="pass"/>
+    </transition>
+    <transition sce:receive="ut" sce:test-template="ObservationsLost" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive"
+                      reason="'the upper tester lost observations'"/>
+    </transition>
+    <transition sce:receive="ut" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="fail"
+                      reason="'the sample does not have the attachment that follows the source info'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="resetting">
+      <sce:setverdict value="fail" reason="'no sample of the Put with a source info'"/>
+    </transition>
+  </state>
+  <xi:include href="../states/closing.scxml"/>
+  <xi:include href="../states/settling.scxml"/>
+  <xi:include href="../states/resetting.scxml"/>
+  <final id="done"/>
+</scxml>

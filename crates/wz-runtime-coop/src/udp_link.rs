@@ -5287,6 +5287,28 @@ mod tests {
         }
         over_each_place!(a_sender_waits_only_while_the_paced_ring_is_full);
 
+        /// A ring full of frames its session holds lent has room for a message that may join one,
+        /// and none for a frame that asks for bytes of its own, until one is back. Turned red by
+        /// an answer of room with nothing lent (`datagram_room_lent` keeping the room's answer).
+        fn a_datagram_ring_lent_whole_has_no_bytes_for_another_frame<P: LoopPlace>() {
+            let link = paced::<P>(LoopState::default(), 2, 1, 1_000);
+            let held = [0, 1].map(|_| link.tx_lend(32, Priority::Data).expect("a free slot"));
+            let wait = RoomWait::Drop { wait_us: 5_000 };
+            let free = RoomAnswer::at_once(LinkRoom::Free);
+            assert_eq!(link.wait_for_room(Priority::Data, wait), free);
+            let ask = || link.wait_for_room_lent(Reliability::Reliable, Priority::Data, wait);
+            let (answer, lent) = ask();
+            assert_eq!(answer, RoomAnswer::at_once(LinkRoom::Congested));
+            assert!(lent.is_none());
+            for lent in held {
+                link.tx_slot_abort(lent.grant.slot);
+            }
+            let (answer, lent) = ask();
+            assert_eq!(answer, free);
+            link.tx_slot_abort(lent.expect("lent once one is back").grant.slot);
+        }
+        over_each_place!(a_datagram_ring_lent_whole_has_no_bytes_for_another_frame);
+
         /// A full ring whose first kept frame is due past the sender's wait holds the sender for
         /// the wait and answers congestion, nothing written; over a socket that cannot hold, it
         /// answers congestion at once. Turned red by a wait past its budget (`wait_paced`'s

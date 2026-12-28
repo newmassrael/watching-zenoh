@@ -172,6 +172,11 @@ const QUIET_WAITS: u32 = 100_000;
 /// them with the clock standing (`Sim::end_room_waits_at_once`).
 const SPINS: usize = 1_000;
 
+/// The time in all the waits for a wake no thread makes may be asked for (`Sim::no_wake_comes`):
+/// more than any session waits for a holder.
+#[cfg(wz_close_waits_place)]
+const NEVER_WAITED_US: u64 = 1_000_000_000;
+
 /// A seed's second stream, so the stand-in's draws are not the session's.
 const STAND_IN_STREAM: u64 = 0x5354_414e_445f_494e;
 
@@ -632,6 +637,13 @@ struct NetState {
     /// step bounded at nothing does not make, so the wait it ends finds it and the world's rest
     /// does not read it.
     wakes: BTreeMap<usize, bool>,
+    /// What the thread asleep on a wake alone is woken by, by the wake's handle.
+    #[cfg(wz_close_waits_place)]
+    bells: BTreeMap<usize, Arc<Bell>>,
+    /// The time the waits for a wake alone ran out, in microseconds, where no wake comes
+    /// ([`Sim::no_wake_comes`]).
+    #[cfg(wz_close_waits_place)]
+    ran_out_us: Option<u64>,
     /// Whether the stack makes readiness sets (`LinkWaits::ready_set`), which a session's read
     /// gives its faces to a pool's owners over: set for a session the world reads as a team
     /// (`Sim::hand_team`).
@@ -2302,6 +2314,47 @@ impl LinkWaits for SimWaits {
         room
     }
 
+    // The host's wait on one wake alone, which turns no world. No clock ends it: the thread sleeps
+    // until another wakes the session, or, where the test says none does, the time ran out at once,
+    // the world's clock left where it stands.
+    #[cfg(wz_close_waits_place)]
+    fn wait_wake(&self, wake: WaitOn, within_us: u64) -> bool {
+        let WaitOn::Wake(id) = wake else {
+            return true;
+        };
+        let bell = uncounted(|| {
+            let mut state = self.net.state();
+            if state.wakes.get_mut(&id).is_none_or(core::mem::take) {
+                return Some(None);
+            }
+            if let Some(ran_out_us) = state.ran_out_us.as_mut() {
+                *ran_out_us = ran_out_us.saturating_add(within_us);
+                // The caller goes round its wait with the clock standing: a test ends there
+                // rather than running for good.
+                assert!(
+                    *ran_out_us < NEVER_WAITED_US,
+                    "the waits for a wake that never comes were asked for {ran_out_us} us in all"
+                );
+                return None;
+            }
+            let bell = Arc::new(Bell::default());
+            state.bells.insert(id, Arc::clone(&bell));
+            Some(Some(bell))
+        });
+        let Some(bell) = bell else {
+            return false;
+        };
+        if let Some(bell) = bell {
+            bell.sleep();
+            uncounted(move || {
+                let mut state = self.net.state();
+                state.bells.remove(&id);
+                state.wakes.insert(id, false);
+            });
+        }
+        true
+    }
+
     // A handle of the network's, found ready by a wait once woken; the world's allocation, as a
     // wait's is.
     fn wake(&self) -> Option<StackWake> {
@@ -2450,8 +2503,54 @@ impl Wake for SimWake {
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
+        #[cfg(wz_close_waits_place)]
+        let bell = {
+            let mut state = self.net.state();
+            if let Some(woken) = state.wakes.get_mut(&self.id) {
+                *woken = true;
+            }
+            state.bells.get(&self.id).cloned()
+        };
+        #[cfg(wz_close_waits_place)]
+        if let Some(bell) = bell {
+            bell.ring();
+        }
+        #[cfg(not(wz_close_waits_place))]
         if let Some(woken) = self.net.state().wakes.get_mut(&self.id) {
             *woken = true;
+        }
+    }
+}
+
+/// What a thread asleep on a wake alone (`LinkWaits::wait_wake`) is woken by, made for its wait: a
+/// wake nobody sleeps on so rings none.
+#[cfg(wz_close_waits_place)]
+struct Bell {
+    rung: wz_host_sync::Mutex<bool>,
+    changed: wz_host_sync::Condvar,
+}
+
+#[cfg(wz_close_waits_place)]
+impl Default for Bell {
+    fn default() -> Self {
+        Self {
+            rung: wz_host_sync::Mutex::new(false),
+            changed: wz_host_sync::Condvar::new(),
+        }
+    }
+}
+
+#[cfg(wz_close_waits_place)]
+impl Bell {
+    fn ring(&self) {
+        *self.rung.lock() = true;
+        self.changed.notify_all();
+    }
+
+    fn sleep(&self) {
+        let mut rung = self.rung.lock();
+        while !*rung {
+            rung = self.changed.wait(rung);
         }
     }
 }
@@ -5935,6 +6034,34 @@ impl Sim {
         beside_the_next_withheld_room(beside);
     }
 
+    /// Say that no thread wakes a session of this world from here on: a wait for a wake alone
+    /// (`LinkWaits::wait_wake`) that finds none made runs out at once, the clock standing, where it
+    /// otherwise sleeps until one comes, with no end of its own.
+    #[cfg(all(
+        wz_face_places,
+        wz_close_waits_place,
+        feature = "query",
+        feature = "queryable",
+        feature = "model",
+        debug_assertions
+    ))]
+    pub(super) fn no_wake_comes(&self) {
+        self.net.state().ran_out_us = Some(0);
+    }
+
+    /// The time those waits ran out, added up ([`Self::no_wake_comes`]).
+    #[cfg(all(
+        wz_face_places,
+        wz_close_waits_place,
+        feature = "query",
+        feature = "queryable",
+        feature = "model",
+        debug_assertions
+    ))]
+    pub(super) fn ran_out(&self) -> std::time::Duration {
+        std::time::Duration::from_micros(self.net.state().ran_out_us.unwrap_or(0))
+    }
+
     /// Run `f` with this thread's world held still: a wait `f` makes turns no session and no
     /// stand-in, and one for withheld room still spends its bound. For a search whose other
     /// sessions step on threads of their own.
@@ -6231,7 +6358,19 @@ impl Sim {
         feature = "threads",
         feature = "model",
         feature = "time-base",
-        any(feature = "link-tasks", feature = "lease-beside-read")
+        any(
+            feature = "link-tasks",
+            feature = "lease-beside-read",
+            all(
+                feature = "listen",
+                feature = "push",
+                feature = "query",
+                feature = "queryable",
+                wz_face_places,
+                wz_close_waits_place,
+                debug_assertions
+            )
+        )
     ))]
     pub(super) fn program_time(&self) -> wz_node_time::time_base::TimeBaseHold {
         use wz_node_time::time_base::{ProgramTime, TimeBaseHold, TimeBaseStorage};
