@@ -139,7 +139,7 @@ What is lost, stated:
   largest message a link reassembles (`PICO_FRAG_MAX_BYTES`), a key longer than
   `MAX_KEYEXPR_BYTES`, a declaration past its table, a sample that finds the delivery lane full,
   a reply past `MAX_PENDING_REPLIES`: each is refused with its code or counted where no call can
-  be told. zenoh-pico on a host grows several of these while its allocator gives.
+  be told (such a reply is handed on at once, no longer held for the latest of its key). zenoh-pico on a host grows several of these while its allocator gives.
   This is the contract of the zenoh-pico preset and of every image built without a heap (the
   `no_std` images, the pico ABI's default and its API image), whose bytes it fixes. The zenoh-c
   preset on a host (`wz-capi-c`, `os-host`) holds upstream zenoh-c's contract instead where the
