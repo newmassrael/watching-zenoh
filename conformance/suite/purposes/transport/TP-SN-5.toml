@@ -1,0 +1,11 @@
+asks = [
+    { of = "B-SN-2", words = ["on the same channel"] },
+    { of = "B-SN-1", words = ["A channel is one reliability"] },
+    { of = "B-OPEN-6", words = ["and it is the sequence number ... on each channel."] },
+    { of = "B-FRAME-1", words = ["R (bit 5, ... and Z"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Frame of the reliable channel and one of the best-effort channel, both of the initial sequence number, and one of the reliable channel of the next, each with a Push on a/b."
+then = "The UT indicates the sample of each Frame, in their order."

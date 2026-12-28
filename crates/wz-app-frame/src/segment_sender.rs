@@ -251,6 +251,16 @@ pub enum SplitError<E> {
     },
 }
 
+/// Where a split stopped whose emitter failed ([`SplitError::Emit`]), and [`SegmentSender::split_rest`]
+/// goes on from: the number its pieces carried and how many the emitter accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cut {
+    /// The number the pieces carried.
+    pub transfer: u64,
+    /// How many pieces the emitter accepted.
+    pub sent: usize,
+}
+
 /// The piece writer of one stream of messages under one profile.
 #[derive(Debug, Clone)]
 pub struct SegmentSender {
@@ -393,6 +403,33 @@ impl SegmentSender {
         self.split_into(message, chunk_bytes, &mut area, emit)
     }
 
+    /// Hand the pieces of `message` a split left at `cut` to `emit` in order, as that split would have:
+    /// the same message and chunk size, under the number its first pieces carried. No other number is
+    /// consumed, so a reader joins them with those that went before.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::ZeroChunk`] for a chunk of 0, and [`SplitError::Emit`] when `emit` failed, its
+    /// `sent` counting the pieces that went before.
+    pub fn split_rest<E>(
+        &mut self,
+        message: &[u8],
+        chunk_bytes: usize,
+        cut: Cut,
+        mut emit: impl FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<Split, SplitError<E>> {
+        if chunk_bytes == 0 {
+            return Err(SplitError::Refused(Refusal::ZeroChunk));
+        }
+        let mut area = vec![0u8; self.piece_bytes(chunk_bytes.min(message.len()))];
+        let mut failed = None;
+        let handed = self.hand_out_from(cut, message, chunk_bytes, &mut |header, chunk| {
+            failed = emit(join(&mut area, header, chunk)).err();
+            failed.is_none()
+        });
+        handed.ended(failed)
+    }
+
     /// The bytes of a piece that carries `chunk_bytes`: the header and the chunk.
     pub fn piece_bytes(&self, chunk_bytes: usize) -> usize {
         self.profile.header_bytes().saturating_add(chunk_bytes)
@@ -469,6 +506,17 @@ impl SegmentSender {
         emit: &mut dyn FnMut(&[u8], &[u8]) -> bool,
     ) -> Handed {
         self.next = self.after(transfer);
+        self.hand_out_from(Cut { transfer, sent: 0 }, message, chunk_bytes, emit)
+    }
+
+    /// [`Self::hand_out`] of the pieces from `cut` on, whose number is used already.
+    fn hand_out_from(
+        &mut self,
+        Cut { transfer, sent }: Cut,
+        message: &[u8],
+        chunk_bytes: usize,
+        emit: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+    ) -> Handed {
         let Self {
             profile: p,
             template,
@@ -477,7 +525,7 @@ impl SegmentSender {
         } = self;
         let fields = p.fields();
         let pieces = message.len().div_ceil(chunk_bytes);
-        for (sent, chunk) in message.chunks(chunk_bytes).enumerate() {
+        for (sent, chunk) in message.chunks(chunk_bytes).enumerate().skip(sent) {
             // The buffer was cloned from the template, so it holds the template's length.
             if let Some(header) = header.get_mut(..template.len()) {
                 header.copy_from_slice(template);
@@ -601,7 +649,7 @@ mod tests {
     use alloc::string::String;
     use alloc::vec::Vec;
 
-    use super::{Refusal, Rollover, SegmentSender, Split, SplitError};
+    use super::{Cut, Refusal, Rollover, SegmentSender, Split, SplitError};
     use crate::segment_profile::{place, recognise, roles, SegmentProfile};
 
     /// A mark, a one-byte number, two-byte size and offset and a one-byte last
@@ -781,6 +829,60 @@ mod tests {
             tx.next(),
             Some(9),
             "a message that began went out under its number"
+        );
+    }
+
+    /// A split whose emitter fails and goes on from where it failed hands out the pieces of a split
+    /// that did not, under one number: the one CONTROL is that split. Turned red by a rest that
+    /// begins again, skips the piece refused, or takes a number of its own.
+    #[test]
+    fn a_split_goes_on_from_its_cut_under_the_same_number() {
+        let message: Vec<u8> = (0..10u8).collect();
+        let whole = pieces(&mut sender(""), &message, 4);
+        assert_eq!(whole.len(), 3, "CONTROL");
+        let mut tx = sender("");
+        for refused in 0..whole.len() {
+            let mut fresh = sender("");
+            let mut seen = Vec::new();
+            let mut emit = |piece: &[u8]| {
+                if seen.len() == refused {
+                    return Err(());
+                }
+                seen.push(piece.to_vec());
+                Ok(())
+            };
+            let Err(SplitError::Emit { transfer, sent, .. }) = fresh.split(&message, 4, &mut emit)
+            else {
+                panic!("refused at piece {refused}");
+            };
+            let cut = Cut { transfer, sent };
+            assert_eq!(sent, refused);
+            let next = fresh.next();
+            let rest = fresh.split_rest(&message, 4, cut, |piece| {
+                seen.push(piece.to_vec());
+                Ok::<(), ()>(())
+            });
+            assert_eq!(
+                rest,
+                Ok(Split {
+                    transfer,
+                    pieces: whole.len()
+                })
+            );
+            assert_eq!(seen, whole);
+            assert_eq!(fresh.next(), next, "no other number is used");
+        }
+        assert_eq!(
+            tx.split_rest(
+                &message,
+                0,
+                Cut {
+                    transfer: 7,
+                    sent: 1
+                },
+                |_| Ok::<(), ()>(())
+            ),
+            Err(SplitError::Refused(Refusal::ZeroChunk))
         );
     }
 

@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-REPLY-3 (purposes/network.toml): a Reply that has a consolidation is
+  TP-REPLY-3 (purposes/network): a Reply that has a consolidation is
   taken as the reply its Put holds.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

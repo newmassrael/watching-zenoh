@@ -59,7 +59,7 @@ pub use crate::entity_kind::{
 };
 use crate::ffi::{guarded, CClosure, InCallback};
 use crate::refusal::{refusal_code, Door};
-use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK};
+use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
 use crate::session::{engine_held, session_handle, z_loaned_session_t, EngineHold};
 
 /// What a declaration event says.
@@ -449,10 +449,10 @@ pub unsafe extern "C" fn zext_declare_declaration_listener(
         let Some(plane) = plane_of(entity) else {
             return Z_EINVAL;
         };
-        if handle.is_closed() {
-            return Z_ERR_SESSION_CLOSED;
-        }
         let engine = engine_held(handle);
+        if let Some(code) = crate::session::shut_code(engine) {
+            return code;
+        }
         match wz_capi_port::SessionApi::declare_decl_watch(
             EngineHold::as_ref(engine),
             plane,

@@ -1,0 +1,38 @@
+format = "wz-conformance-expected"
+format_version = 1
+
+[libraries]
+zenoh-pico = "fail"
+wz-pico = "fail"
+zenoh = "pass"
+wz-zenoh = "fail"
+zenoh-c = "pass"
+wz-zenoh-c = "fail"
+
+[[why]]
+libraries = ["zenoh-pico"]
+text = '''
+zenoh ends a session with itself once the OpenAck is read, with a Close that says why. zenoh-pico does
+not compare the id of its peer with its own, and opens the session.
+'''
+sources = [
+    '`io/zenoh-transport/src/unicast/manager.rs` @ `if config.zid == self.zid() {`',
+    '`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `param->_remote_zid = iam._body._init._zid;`',
+]
+
+[[why]]
+libraries = ["wz-pico", "wz-zenoh", "wz-zenoh-c"]
+text = '''
+wz's library compares the id an InitAck states with its own and establishes no session, but its Close
+is of the reason invalid, as for a message it cannot read. zenoh's says connection to self.
+'''
+sources = [
+    '`io/zenoh-transport/src/unicast/manager.rs` @ `close::reason::CONNECTION_TO_SELF,`',
+]
+
+[faults]
+RefusesItselfLate = "pass"
+TakesItself = "fail"
+RefusesItselfAsInvalid = "fail"
+Silent = "inconc"
+NoUpperTester = "inconc"

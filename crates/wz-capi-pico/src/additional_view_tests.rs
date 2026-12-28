@@ -138,6 +138,8 @@ mod replay_types {
         view::query::z_moved_queryable_t => crate::query::z_moved_queryable_t,
         view::query::z_queryable_options_t => crate::query::z_queryable_options_t,
         view::query::z_query_reply_options_t => crate::query::z_query_reply_options_t,
+        view::query::z_owned_query_t => crate::query::z_owned_query_t,
+        view::query::z_moved_query_t => crate::query::z_moved_query_t,
         view::get::z_loaned_reply_t => crate::get::z_loaned_reply_t,
         view::get::z_owned_closure_reply_t => crate::get::z_owned_closure_reply_t,
         view::get::z_moved_closure_reply_t => crate::get::z_moved_closure_reply_t,
@@ -245,7 +247,8 @@ mod transfer_event_types {
 // as the replay types are; the sample's and the id's where the replay doors do not already name them.
 #[cfg(all(
     feature = "transfer-endpoint",
-    feature = "publication-options",
+    feature = "publication-fallback",
+    feature = "face-send-places",
     feature = "link-peer",
     feature = "connectivity"
 ))]
@@ -262,9 +265,6 @@ mod transfer_binding_types {
         view::connectivity::z_moved_transport_events_listener_t => crate::connectivity::z_moved_transport_events_listener_t,
         view::connectivity::z_transport_events_listener_options_t => crate::connectivity::z_transport_events_listener_options_t,
         view::publication::zext_send_report_t => crate::publication::zext_send_report_t,
-        view::publication::zext_qos_t => crate::publication::zext_qos_t,
-        view::publication::zext_link_set_t => crate::link_slots::zext_link_set_t,
-        view::publication::zext_retry_t => crate::publication::zext_retry_t,
         view::publication::zext_put_options_t => crate::publication::zext_put_options_t,
     );
 
@@ -297,6 +297,15 @@ fn same<V: InCore, C>(_view: V, _core: C)
 where
     V::Core: Is<C>,
 {
+}
+
+/// [`same`], for a function whose last argument is options the doors never give: the view names no
+/// type for them.
+#[cfg(feature = "replay-cache")]
+fn same_but_options<A: InCore, B: InCore, Options, R: InCore>(
+    _view: unsafe extern "C" fn(A, B, *const core::ffi::c_void) -> R,
+    _core: unsafe extern "C" fn(A::Core, B::Core, *const Options) -> R::Core,
+) {
 }
 
 /// The view's import of `$module::$name` and the core's export of it, as function pointers of the
@@ -390,6 +399,14 @@ fn every_function_the_replay_doors_import_has_the_core_s_signature() {
     same_fn!(query::z_declare_queryable(_, _, _, _, _));
     same_fn!(query::z_query_keyexpr(_));
     same_fn!(query::z_query_reply(_, _, _, _));
+    same_but_options(
+        view::query::z_query_reply_err,
+        crate::query::z_query_reply_err,
+    );
+    same_fn!(query::z_query_clone(_, _));
+    same_fn!(query::z_query_loan(_));
+    same_fn!(query::z_query_move(_));
+    same_fn!(query::z_query_drop(_));
     same_fn!(query::z_queryable_move(_));
     same_fn!(query::z_undeclare_queryable(_));
     same_fn!(ext_interface::zext_interface_declare_history_queryable(
@@ -536,12 +553,12 @@ fn every_function_and_value_of_the_time_base_is_the_core_s() {
 }
 
 /// The binding's imports and the values it allocates or reads are the core's: each function's
-/// signature, each type the binding keeps or lays out, and the put's options as long as the struct
-/// every core reads, whatever optional members its build lays after them. Turned red by a view
-/// declaration that drifts from the core, or a base of the put's options the core moved.
+/// signature, each type the binding keeps or lays out, and the put's options up to the report of
+/// its links, whatever optional members its build lays after it.
 #[cfg(all(
     feature = "transfer-endpoint",
-    feature = "publication-options",
+    feature = "publication-fallback",
+    feature = "face-send-places",
     feature = "link-peer",
     feature = "connectivity"
 ))]
@@ -580,6 +597,14 @@ fn every_function_and_value_the_transfer_binding_imports_is_the_core_s() {
         view::publication::ZEXT_SEND_DROPPED,
         crate::publication::ZEXT_SEND_DROPPED
     );
+    assert_eq!(
+        view::publication::ZEXT_SEND_SENT,
+        crate::publication::ZEXT_SEND_SENT
+    );
+    assert_eq!(
+        view::publication::ZEXT_SEND_HELD_BACK,
+        crate::publication::ZEXT_SEND_HELD_BACK
+    );
     same_size!(view::zid::z_id_t, crate::zid::z_id_t);
     same_size!(
         view::pubsub::z_owned_closure_sample_t,
@@ -608,58 +633,46 @@ fn every_function_and_value_the_transfer_binding_imports_is_the_core_s() {
         outcome,
         reserved
     );
-    same_size!(
-        view::publication::zext_qos_t,
-        crate::publication::zext_qos_t
-    );
-    same_fields!(
-        view::publication::zext_qos_t,
-        crate::publication::zext_qos_t;
-        stated,
-        congestion_control,
-        priority,
-        reliability,
-        is_express
-    );
-    same_size!(
-        view::publication::zext_link_set_t,
-        crate::link_slots::zext_link_set_t
-    );
-    same_fields!(view::publication::zext_link_set_t, crate::link_slots::zext_link_set_t; slots);
-    same_size!(
-        view::publication::zext_retry_t,
-        crate::publication::zext_retry_t
-    );
-    same_fields!(
-        view::publication::zext_retry_t,
-        crate::publication::zext_retry_t;
-        attempts,
-        delay_us
-    );
     same_fields!(
         view::publication::zext_put_options_t,
         crate::publication::zext_put_options_t;
         struct_size,
         reserved_size,
-        qos,
-        links,
-        retry,
         destination,
         attachment,
         report,
-        reserved_tail
+        reserved_tail,
+        link_report,
+        reserved_link_report
     );
-    let base = <crate::publication::zext_put_options_t as crate::sized_in::SizedIn>::BASE;
+    let ends = core::mem::offset_of!(crate::publication::zext_put_options_t, link_report) + 8;
     assert_eq!(
         size_of::<view::publication::zext_put_options_t>(),
-        base,
-        "the view's options are the struct every core reads"
+        ends,
+        "the view's options end past the report of the links"
     );
     assert_eq!(
         view::publication::zext_put_options_t::default().struct_size,
-        base,
+        ends,
         "the view's defaults state that struct's size"
     );
+    // The members between the named ones, which the view leaves at zero.
+    for (unstated, first) in [
+        (
+            core::mem::offset_of!(view::publication::zext_put_options_t, how_unstated),
+            core::mem::offset_of!(crate::publication::zext_put_options_t, qos),
+        ),
+        (
+            core::mem::offset_of!(view::publication::zext_put_options_t, set_unstated),
+            core::mem::offset_of!(crate::publication::zext_put_options_t, targets),
+        ),
+        (
+            core::mem::offset_of!(view::publication::zext_put_options_t, fallback_unstated),
+            core::mem::offset_of!(crate::publication::zext_put_options_t, fallback),
+        ),
+    ] {
+        assert_eq!(unstated, first);
+    }
     assert_eq!(
         align_of::<view::publication::zext_put_options_t>(),
         align_of::<crate::publication::zext_put_options_t>()
@@ -746,8 +759,9 @@ fn every_value_the_replay_doors_allocate_has_the_core_s_layout() {
     same_fields!(
         view::ext_interface::zext_after_answer_t,
         crate::ext_interface::zext_after_answer_t;
-        run, context, reserved_next, reserved_waits, reserved
+        run, context, reserved_next, reserved_waits, awaits
     );
+    same_size!(view::query::z_owned_query_t, crate::query::z_owned_query_t);
     same_size!(
         view::pubsub::z_owned_closure_sample_t,
         crate::pubsub::z_owned_closure_sample_t
@@ -865,12 +879,14 @@ fn every_constant_the_view_states_is_the_core_s() {
     use view::ext_interface as view_ext;
 
     assert_eq!(
-        view_ext::ZEXT_INTERFACE_MAJOR,
-        core_ext::ZEXT_INTERFACE_MAJOR
-    );
-    assert_eq!(
-        view_ext::ZEXT_INTERFACE_MINOR,
-        core_ext::ZEXT_INTERFACE_MINOR
+        (
+            view_ext::ZEXT_INTERFACE_MAJOR,
+            view_ext::ZEXT_INTERFACE_MINOR
+        ),
+        (
+            core_ext::ZEXT_INTERFACE_MAJOR,
+            core_ext::ZEXT_INTERFACE_MINOR
+        )
     );
     assert_eq!(
         view_ext::ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE,
@@ -921,6 +937,21 @@ fn every_event_constant_the_view_states_is_the_core_s() {
 #[cfg(feature = "replay-cache")]
 #[test]
 fn every_constant_the_replay_doors_read_is_the_core_s() {
+    use crate::ext_interface as core_ext;
+    use view::ext_interface as view_ext;
+
+    assert_eq!(
+        [
+            view_ext::ZEXT_AFTER_ANSWER_OVER,
+            view_ext::ZEXT_AFTER_ANSWER_ROOM,
+            view_ext::ZEXT_AFTER_ANSWER_OVER_SHORT,
+        ],
+        [
+            core_ext::ZEXT_AFTER_ANSWER_OVER,
+            core_ext::ZEXT_AFTER_ANSWER_ROOM,
+            core_ext::ZEXT_AFTER_ANSWER_OVER_SHORT,
+        ]
+    );
     assert_eq!(view::zid::Z_ID_SIZE, crate::zid::Z_ID_SIZE);
     assert_eq!(
         view::get::Z_CONSOLIDATION_MODE_NONE,

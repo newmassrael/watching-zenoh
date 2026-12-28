@@ -1089,7 +1089,7 @@ impl<T: TransportFaces> TransportState<T> {
     /// one: a face that stands, `faces_standing` being how many do as the session counts them (a
     /// link up and the session over it not seen to end, or a group joined), or a port it listens
     /// on (a peer's unicast transport stands before any peer comes; a port whose open is still
-    /// under way does not listen yet). A client whose router went away holds none until a dial of
+    /// under way does not listen yet, which the engine judges of a session with nothing to dial). A client whose router went away holds none until a dial of
     /// it succeeds again, nor does one whose router's session ended over a link not yet let go of:
     /// what it sends there reaches no session.
     pub fn holds_transport(&self, faces_standing: usize) -> bool {
@@ -1201,15 +1201,15 @@ impl<T: TransportFaces> TransportState<T> {
             .map(|(row, at)| PortLocator::of(at, self.endpoints.listen_text(row)))
     }
 
-    /// End the handshake of the face at `at` that is over, and say why: the Close this end staged
-    /// for it, else `loss`, how its session's one record of the end reads
-    /// (`LinkSupervisor::end_handshake`). Its task is told to stop, and ends
-    /// in the session's next pass of its tasks; the face holds no link after.
+    /// End the handshake of the face at `at` that is over, and say why, `loss` being how its
+    /// session's one record of the end reads (`LinkSupervisor::end_handshake`). Its
+    /// task is told to stop, and ends in the session's next pass of its tasks; the face holds no
+    /// link after.
     pub fn end_handshake(
         &mut self,
         faces: &mut FaceRowsOf<T>,
         at: usize,
-        loss: wz_session_core::transport_refusal::HandshakeLoss,
+        loss: Option<wz_session_core::transport_refusal::HandshakeLoss>,
     ) -> Refusal {
         Refusal::from(self.links.end_handshake(faces, at, loss))
     }

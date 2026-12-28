@@ -868,7 +868,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(any(wz_one_lock, wz_send_lock), wz_behind_waiters))]
     pub(super) fn behind_waiting_sends(&self) {
         let waited = self.rooms.waited();
-        if waited.is_empty() {
+        if waited.is_empty() || self.is_in_program_call() {
             return;
         }
         let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {

@@ -25,7 +25,7 @@ use sce_rust_runtime::test::{
     CodecRefusal, Codecs, ComponentMachine, Configuration, Crossing, Endpoint, Message,
     ModuleParameters, TestCase, TracePayload, TraceRefusal,
 };
-use wz_conformance_suite::ats::{case_needs, case_path};
+use wz_conformance_suite::ats::{case_needs, case_path, committed_suite_document, SUITE_PATH};
 use wz_conformance_suite::documents::DOCUMENTS;
 use wz_conformance_suite::structure::Structure;
 
@@ -39,7 +39,6 @@ use source::{attribute, is, only, required, Source};
 use value::{message, Datum, Record, Type};
 use wire::Wire;
 
-const SUITE: &str = "ats/zenoh_conformance.scxml";
 const PORTS: &str = "ats/ports/";
 /// The name of the main test component of every configuration.
 const MTC: &str = "mtc";
@@ -364,7 +363,9 @@ pub(crate) fn executable(prepared: &Prepared) -> Result<Executable, String> {
     let read = read.map(ToString::to_string).collect();
     let components = setting.components;
     Ok(Executable {
-        suite: Source::read(SUITE, "test-suite")?.name()?.to_string(),
+        suite: Source::parse(SUITE_PATH, committed_suite_document()?, "test-suite")?
+            .name()?
+            .to_string(),
         test_case: TestCase {
             name: case.name()?.to_string(),
             configuration: setting.configuration,

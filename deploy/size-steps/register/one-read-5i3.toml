@@ -1,0 +1,15 @@
+title = "one read, step 5i3: a walk makes its hand in its own frame"
+design = "docs/design/one-read.md"
+section = "6.1"
+status = "branch"
+branch = "rxs-run-end-1227"
+change = "I09dc083841c68b8515ad4c1f1d6a6ce40be400a0"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# A step of the replacement one-read, judged where that is complete (note 6.1).
+# Measured against 1f2584251947 in the named profile: a message received alone 21 instructions more with threads and 7
+# fewer with one, a gathered express put 99 and 142 fewer, a query 364 and 164 more. Lands with one-read-5i4.
+deletes = ["Session::walk_link", "WalkBeside::leaves_record", "WalkBeside::hand_left", "the walk's ask of its session after each unit"]
+adds = ["WalkStop", "Session::hand_left", "TakeEnd::Last", "WalkBeside::stopped"]
+after = ["one-read-5i2"]

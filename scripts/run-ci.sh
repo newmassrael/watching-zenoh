@@ -7015,7 +7015,9 @@ layer_c1mc_model_checked_sessions() {
     _runci_leg matching-reenter -- _runci_guarded_test "C1mc matching-reenter" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_matching_callback_that_reenters_its_session_returns_in_every_schedule --test-threads=1
     _runci_leg matching-listener-release -- _runci_guarded_test "C1mc matching-listener-release" \
-        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::undeclaring_a_matching_listener_waits_for_its_running_callback_and_its_drop --test-threads=1
+        cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::undeclaring_a_matching_listener_waits_for_its_running_callback_and_its_drop models::two_stops_of_the_read_task_both_wait_for_its_running_callback models::a_callback_is_refused_the_stop_two_other_threads_wait_on models::two_closes_both_wait_for_the_read_tasks_running_callback --test-threads=1
+    _runci_leg stop-deadline -- _runci_guarded_test "C1mc stop-deadline" \
+        cargo test -p wz-capi-pico --features "$features,task-deadlines" --test model_sessions -- models::a_stop_beside_another_gives_up_at_its_own_deadline models::two_stops_of_the_read_task_both_wait_for_its_running_callback models::a_callback_is_refused_the_stop_two_other_threads_wait_on --test-threads=1
     _runci_leg publisher-drop -- _runci_guarded_test "C1mc publisher-drop" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::dropping_a_publisher_waits_for_its_background_listeners_callback_and_its_drop --test-threads=1
     _runci_leg close-burst -- _runci_guarded_test "C1mc close-burst" \
@@ -9672,12 +9674,9 @@ layer_c1ad_cargo_test_lowlatency() {
 #      qos build (arrays cross a lean profile). The exclusion itself is the session
 #      core's test `recorded_sends::qos_is_what_both_sides_offer_and_excludes_lowlatency`,
 #      which the wide leg of wz-session-core (nondefault_test_legs.toml) runs;
-#   5. R311y217: RUNS the multilink priority-select segregation tests (two joined
-#      recording-driver links, SAME reliability + DISTINCT priority bands) proving
-#      `select_link(reliability, priority)` pins each conduit to one link on the
-#      immediate AND batch-reopen-flush paths (the flushed frame routes by its OWN
-#      conduit, not the trigger) + the narrowest-band tie-break;
-#   6. proves the wz facade + wz-runtime-tokio feature forwards resolve.
+#   5. proves the wz facade + wz-runtime-tokio feature forwards resolve.
+# Which of two joined links a send leaves by is wz-session-core's
+# `handshake::joined_links` (nondefault_test_legs.toml).
 # That a link runs the QoS transport only when both ends offer it, and that a put's
 # Frame names its priority there alone, are the cooperative engine's tests
 # (`tests::transport_mode`).
@@ -9700,10 +9699,6 @@ layer_c1bb_cargo_test_qos() {
         _c1bb_cargo check -p wz-session-core --features transport-qos,transport-lowlatency --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-qos -- \
         _c1bb_cargo clippy -p wz-runtime-tokio --all-targets --features transport-qos --quiet -- -D warnings
-    # `session-extqos` is in this lane's feature set: the tests that pin the
-    # negotiated metadata onto the link's egress-selection inputs (zenoh's
-    # `link.reconfigure` at the end of establishment) compile only with it.
-    _runci_leg multilink -- _runci_guarded_test "C1bb multilink::" cargo test -p wz-runtime-tokio --features transport-qos,session-extqos,transport-multilink,transport-batching,codec-push,codec-close,transport-unicast --lib multilink:: --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-qos.session-extqos..codec-close.transport-unicast -- \
         _c1bb_cargo clippy -p wz-runtime-tokio --all-targets --features transport-qos,session-extqos,transport-multilink,transport-batching,codec-push,codec-close,transport-unicast --quiet -- -D warnings
     # R311y514 — the `cfg(not(transport-multilink))` twin of the write-back seam.
@@ -10893,8 +10888,8 @@ layer_c1al_cargo_test_unixpipe() {
 #      `routing-accept`-gated, which `routing-peer` forwards); it stays
 #      --no-default-features (routing-peer does not pull session-reconnect, so the
 #      mutual-exclusion gate is not tripped);
-#   2. runs the multilink lib unit tests (the 0x4 dispatch round-trip, the MF-A
-#      absent-0x4 single-link fallback, the join_link reject path) on both crates;
+#   2. runs the 0x4 dispatch's unit tests of wz-session-core (a second link joined or
+#      refused is wz-capi-coop's `tests::multilink_join`);
 #   3. clippy-gates the LIB + the e2e test targets under the aggregation feature
 #      set (-D warnings);
 #   4. clippy-gates the LIB under --no-default-features --features
@@ -10954,7 +10949,6 @@ layer_c1ba_cargo_clippy_transport_multilink() {
     # on B, so a dropped dialed link comes back onto the SAME session.
     wz_test_args wz-runtime-tokio session_multilink_readd_e2e
     _runci_leg session-multilink-readd-e2e -- _runci_guarded_test "C1ba session_multilink_readd_e2e" cargo test -p wz-runtime-tokio --no-default-features --features "$ML_DEPLOY_FEATURES" "${WZ_TEST_ARGS[@]}" --quiet
-    _runci_leg multilink -- _runci_guarded_test "C1ba multilink" cargo test -p wz-runtime-tokio --no-default-features --features "$ML_FEATURES" --lib multilink --quiet
     # R311y219a — the per-face priority-band POLICY unit test lives in
     # accept_loop::tests (gated transport-multilink) inside the
     # routing-accept/peer-gated module, so it needs BOTH multilink AND the
@@ -11099,8 +11093,6 @@ layer_c1am_cargo_test_adminspace() {
         cargo test -p wz-runtime-tokio --features adminspace-plugins-handlers,storage-backend,query-get --lib compiled_plugins --quiet
     _runci_leg adminspace-config-hotreload -- _runci_guarded_test "C1AM adminspace config-hotreload" \
         cargo test -p wz-admin --features adminspace-config-hotreload --lib adminspace --quiet
-    _runci_leg storage-manager-service -- _runci_guarded_test "C1AM storage_manager_service" \
-        cargo test -p wz-runtime-tokio --features adminspace-config-hotreload --lib storage_manager_service --quiet
     # R2786 — the `plugins` section: upstream's merging insert and walking
     # remove, the validator asked before a change lands and the notification
     # plane told after.
@@ -12122,11 +12114,8 @@ layer_c1y_cargo_test_routing_peer() {
 #      Volume-created backend + a strip-configured StorageConfig drive a live
 #      StorageService end to end. Both close never-run gaps the existing combos
 #      missed (the e2e needs strip + declare-subscriber + pubsub-allow-loop, which
-#      no prior storage lane enabled together). R311y62 — the runtime-side
-#      storage MANAGER (storage_manager_service): a
-#      `--features storage-mgr-multi-storage-host,declare-subscriber,pubsub-allow-loop,storage-mgr-strip-prefix --lib storage_manager_service`
-#      line (+ clippy) runs the RuntimeStorageManager tests incl the
-#      hosts-N-strip-storages e2e, and a bare
+#      no prior storage lane enabled together). R311y62 — the storage manager's
+#      tests are wz-storage-host's (`manager::` and `plugin::`, Layer C1bnl); a bare
 #      `clippy --features storage-mgr-multi-storage-host` line proves the
 #      cfg(not(strip)) arm + the module compile standalone (the feature now
 #      also pulls the runtime storage-backend driver). The kernel
@@ -12193,8 +12182,6 @@ layer_c1z_cargo_test_storage_driver() {
     # its fifteen, which only `adminspace-config-hotreload` builds.
     _runci_leg storage-plugin-config -- _runci_guarded_test "C1z storage plugin config" \
         cargo test -p wz-storage --features adminspace-config-hotreload --lib storage_plugin_config --quiet
-    _runci_leg storage-manager-service -- _runci_guarded_test "C1z storage_manager_service" \
-        cargo test -p wz-runtime-tokio --features storage-mgr-multi-storage-host,declare-subscriber,pubsub-allow-loop,storage-mgr-strip-prefix --lib storage_manager_service --quiet
     _runci_leg storage-strip-prefix -- _runci_guarded_test "C1z storage_strip_prefix" \
         cargo test -p wz-storage --features storage-mgr-strip-prefix --lib storage_strip_prefix --quiet
     _runci_leg storage-wz-storage-storage-mgr-strip-prefix -- _runci_guarded_test "C1z storage wz-storage +storage-mgr-strip-prefix" \
@@ -15931,23 +15918,13 @@ layer_c1bf_cargo_clippy_all_features() {
 # `transport-link-tls`. What no lane did was LINT the keylog feature's own two
 # arms, which is where an un-called `#[cfg]` helper reds -- the exact shape of
 # R311y578's G7 and of the four hosted reds R311y537 catalogued.
-# ─── Layer C1bq — the runtime-zero-copy arena, BOTH arms ─────────────
+# ─── Layer C1bq — the runtime-zero-copy arena ────────────────────────
 #
-# R311y589. `runtime-zero-copy` stopped being an empty Cargo.toml flag and
-# became the first consumer any `sce:kind="buffer-pool"` emit has had, and a
-# feature in no lane rots -- the §7 "gates that do not exist" shape this tree
-# has now paid for three times.
-#
-# BOTH arms, because the seam's whole claim is that swapping the arena changes
-# only WHERE the bytes land. The default arm alone would miss a pooled-only
-# defect; the pooled arm alone would miss the arena default regressing every
-# other Router in the tree, which is the wider blast radius of the two.
-#
-# The dims arm is not decoration either. `PooledStaging::new` asserts the
-# Router's dims against the pool's, and the AP Router's are the pool's own
-# constants -- so a lane that only ran the 4x64 unit dims would never construct
-# the 32 MiB arena, which is exactly the configuration that stack-overflowed
-# before `heap_pool` existed.
+# The tokio runtime's feature is linted here, alone and beside the transports that drive a Router,
+# its tables' unsafe code is walked by the tests that stay with it, and the preset that ships it is
+# built. What the tables promise of a message's bytes is held where the engine that stays holds it:
+# the staging in `wz-session-core`'s `reassembly_dispatch`, which runs here, and the links' own
+# buffers in `wz-runtime-coop`.
 # ─── Layer C1bs — live-capture, the AF_PACKET tap (R311y594 / B1) ────
 #
 # Two capabilities, kept apart because they fail for different reasons and a
@@ -17323,59 +17300,8 @@ layer_c1bq_zero_copy_arena() {
     _runci_leg clippy-runtime-tokio-alltargets.runtime-zero-copy -- \
         _c1bq_cargo clippy -p wz-runtime-tokio --features runtime-zero-copy --all-targets --quiet -- -D warnings
 
-    _runci_leg zero-copy -- _runci_guarded_test "C1bq zero_copy" cargo test -p wz-runtime-tokio --features runtime-zero-copy \
-        --lib zero_copy:: --quiet
-
-    # R2742 — the LINK-RX half of the same feature, which this lane's filter did
-    # not reach. `--lib zero_copy::` names the reassembly arena's module and
-    # nothing else, so `link_rx_pool::` (R2739's slot table behind the `RxSlots`
-    # seam) and `link_rx_arena::` (R2742's `FrameArena` over it, and the witness
-    # that a production read half fills a slot) were executed by no named lane at
-    # all -- the shape this lane's own header calls out, one module over.
-    #
-    # A second `cargo test` invocation rather than a widened filter: libtest
-    # takes ONE filter string, and `--lib zero_copy:: link_rx_` would select
-    # neither.
-    _runci_leg link-rx -- _runci_guarded_test "C1bq link_rx" cargo test -p wz-runtime-tokio --features runtime-zero-copy \
-        --lib link_rx_ --quiet
-
-    # R3239 — the TRANSMIT half of the same feature: the stream link's pool
-    # (`link_tx_pool::`, which also holds the pooled queue's lifecycle tests),
-    # the write half over it (`stream_link::`, its pooled byte-identity legs),
-    # and the counting-allocator proof that a frame costs no allocation. Each a
-    # filter of its own for the reason given above, each guarded the same way.
-    _runci_leg link-tx -- _runci_guarded_test "C1bq link_tx" cargo test -p wz-runtime-tokio --features runtime-zero-copy \
-        --lib link_tx_ --quiet
-    _runci_leg stream-link -- _runci_guarded_test "C1bq stream_link" cargo test -p wz-runtime-tokio --features runtime-zero-copy \
-        --lib stream_link:: --quiet
-    wz_test_args wz-runtime-tokio stream_tx_pool_allocations
-    _runci_leg transmit-allocation -- _runci_guarded_test "C1bq transmit allocation" cargo test -p wz-runtime-tokio --features runtime-zero-copy \
-        "${WZ_TEST_ARGS[@]}" --quiet
-    # The serial link's write half over the same pool (its own feature).
-    wz_test_args wz-runtime-tokio serial_tx_pool_allocations
-    _runci_leg serial-transmit-allocation -- _runci_guarded_test "C1bq serial transmit allocation" cargo test -p wz-runtime-tokio \
-        --features runtime-zero-copy,transport-link-serial \
-        "${WZ_TEST_ARGS[@]}" --quiet
-    # The datagram links' write halves over their two-class pools (UDP end to
-    # end, the quinn and tungstenite seams, and a multicast group's pipeline
-    # with its fragmented residue), each its own feature.
-    wz_test_args wz-runtime-tokio datagram_tx_pool_allocations
-    _runci_leg datagram-transmit-allocation -- _runci_guarded_test "C1bq datagram transmit allocation" cargo test -p wz-runtime-tokio \
-        --features runtime-zero-copy,transport-link-udp,transport-link-ws,transport-link-quic-datagram,transport-multicast,transport-fragmentation \
-        "${WZ_TEST_ARGS[@]}" --quiet
-    # ARCHITECTURE 9.1 and 9.3 -- the fragmented transmit (each fragment
-    # encoded into its own lent slot) and the reassembled receive (read in
-    # its pool slot), each counted by the allocator and read by address.
-    _runci_leg fragment-and-reassembly-allocation -- _runci_guarded_test "C1bq fragment and reassembly allocation" cargo test -p wz-runtime-tokio \
-        --features runtime-zero-copy,codec-push,transport-unicast,transport-fragmentation \
-        --test fragment_tx_lend_allocations --test reassembly_lend_allocations --no-fail-fast --quiet
-    # R3255 -- the datagram RECEIVE over the node's pool (the dial, accept and
-    # group reads over real loopback sockets). Its unit tests are in the
-    # `link_rx_` filter above; this is the counting-allocator proof.
-    wz_test_args wz-runtime-tokio datagram_rx_pool_allocations
-    _runci_leg datagram-receive-allocation -- _runci_guarded_test "C1bq datagram receive allocation" cargo test -p wz-runtime-tokio \
-        --features runtime-zero-copy,transport-link-udp \
-        "${WZ_TEST_ARGS[@]}" --quiet
+    _runci_leg pool-tables -- _runci_guarded_test "C1bq pool tables" cargo test -p wz-runtime-tokio --features runtime-zero-copy \
+        --lib --quiet -- link_rx_ link_tx_pool:: stream_link:: zero_copy::
 
     # The DEFAULT arena, which every other Router in the tree runs. The seam
     # moved `reassembly_dispatch`'s staging out from under all of them.
@@ -18772,14 +18698,8 @@ layer_c1bnl_all_nondefault_test_legs() {
 #      test, corrupt-file quarantine, long-key regression, name sanitization),
 #      with a >=1-passed guard so a future module rename cannot silently turn a
 #      name-filtered `cargo test` into a green no-op ([[feedback-a-skip-is-green]]);
-#   2. R311y280 — cargo TEST the COMPOSITION + DURABILITY of the fs backend
-#      through the LIVE driver (RuntimeStorageManager add_storage -> StorageService
-#      capture + queryable -> FilesystemStorage -> disk -> manager restart -> served),
-#      with its MemoryVolume-loses-it discriminator, under the fuller feature combo
-#      (storage-mgr-multi-storage-host + pubsub-allow-loop + declare-subscriber); a
-#      >=1-passed guard again forbids a zero-test false-green;
-#   3. clippy-gate the cfg (`--all-targets`) with the feature on;
-#   4. clippy-gate the LIB under `--no-default-features --features
+#   2. clippy-gate the cfg (`--all-targets`) with the feature on;
+#   3. clippy-gate the LIB under `--no-default-features --features
 #      storage-backend-filesystem` — the module composes standalone over the
 #      minimal seam forward.
 layer_c1bg_cargo_test_storage_backend_filesystem() {
@@ -18802,11 +18722,6 @@ layer_c1bg_cargo_test_storage_backend_filesystem() {
     _runci_leg filesystem-keypath -- _runci_guarded_test "C1bg filesystem_keypath" \
         cargo test -p wz-storage-filesystem \
         --lib keypath:: --quiet
-    # R311y280 — the live-driver composition + durability proof (+ its discriminator).
-    _runci_leg manager-restart -- _runci_guarded_test "C1bg manager_restart" \
-        cargo test -p wz-runtime-tokio \
-        --features storage-mgr-multi-storage-host,storage-backend-filesystem,pubsub-allow-loop,declare-subscriber \
-        --lib manager_restart --quiet
     _runci_leg clippy-runtime-tokio-alltargets.storage-backend-filesystem -- \
         _c1bg_cargo clippy -p wz-runtime-tokio --all-targets --features storage-backend-filesystem --quiet -- -D warnings
     _runci_leg clippy-storage-filesystem-alltargets -- \
@@ -27759,10 +27674,11 @@ layer_c1cc_api_compat_c() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_message_at_and_past_the_rejoin_bound_is_kept_as_its_original_does_on_wz_and_on_the_original"
     wz_test_args wz-integration-tests fragment_rx_twice_and_diff
-    _runci_leg a-stale-frame-amid-fragments --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a stale Frame amid fragments ends the message on zenoh-pico alone" \
+    _runci_leg a-stale-frame-amid-fragments --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a Frame amid fragments is read as zenoh-pico reads it by it alone" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_stale_frame_amid_fragments_ends_the_message_on_zenoh_pico_alone_on_wz_and_on_the_original"
+        --exact "${WZ_TEST_PREFIX}a_stale_frame_amid_fragments_ends_the_message_on_zenoh_pico_alone_on_wz_and_on_the_original" \
+        "${WZ_TEST_PREFIX}a_message_is_joined_across_a_frame_on_zenoh_pico_alone_on_wz_and_on_the_original"
     wz_test_args wz-integration-tests reply_ext_chain_twice_and_diff
     _runci_leg a-reply-carrying-an-extension-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a Reply carrying an extension is refused by zenoh-pico alone" \
         cargo test -p wz-integration-tests \

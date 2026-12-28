@@ -593,15 +593,15 @@ pub(crate) mod tests {
         let ids: Vec<&str> = listed.iter().map(|case| case.id.as_str()).collect();
         assert_eq!(ids, expected);
         let structure = Structure::committed().unwrap();
+        let suite = Suite::committed().unwrap();
         for case in &listed {
             let one: &[&str] = &["link"];
-            let mut purposes = structure.all_purposes();
-            let purpose = purposes.find(|purpose| purpose.id == case.id).unwrap();
+            let purpose = structure.purpose(&case.id).unwrap();
             assert_eq!(case.configuration, purpose.configuration);
             let (links, end) = match purpose.configuration.as_str() {
                 "CF-UC-IUT-DIALS" => (one, End::Accepts),
                 "CF-UC-IUT-DIALS-NARROW" => (one, End::AcceptsNarrow),
-                "CF-UC-LT-DIALS" => (one, End::Dials),
+                "CF-UC-LT-DIALS" | "CF-ROUTER-ONE" => (one, End::Dials),
                 "CF-MC-GROUP" => (one, End::Group),
                 "CF-ROUTER-TWO" => (&["lt1", "lt2"][..], End::Dials),
                 "CF-ROUTER-THREE" => (&["lt1", "lt2", "lt3"][..], End::Dials),
@@ -616,17 +616,15 @@ pub(crate) mod tests {
                 Selected::No(unmet) => unmet.iter().map(|unmet| unmet.item.as_str()).collect(),
             };
             let expected: &[&str] = match purpose.configuration.as_str() {
-                "CF-ROUTER-TWO" | "CF-ROUTER-THREE" => &["T-ROLE-ROUTER"],
-                _ if case.id.starts_with("TP-INT-") => &["N-INTEREST"],
-                _ if purpose.selection.as_deref() == Some("T-QOS") => &["T-QOS"],
-                _ => &[],
+                "CF-ROUTER-ONE" | "CF-ROUTER-TWO" | "CF-ROUTER-THREE" => &["T-ROLE-ROUTER"],
+                _ => match purpose.selection.as_deref() {
+                    Some("N-INTEREST" | "N-INTEREST and N-TOKEN") => &["N-INTEREST"],
+                    Some("T-QOS") => &["T-QOS"],
+                    _ => &[],
+                },
             };
             assert_eq!(unmet, expected, "{case:?}");
-            let fail_says = match case.id.as_str() {
-                "TP-KA-1" | "TP-INT-7" => FailSays::RecommendationNotFollowed,
-                _ => FailSays::RequirementBroken,
-            };
-            assert_eq!(case.fail_says, fail_says, "{}", case.id);
+            assert_eq!(case.fail_says, purpose.fail_says(&suite), "{}", case.id);
             assert_eq!(case.guard, Duration::from_secs(60));
             assert!(case.upper_tester);
             let links: Vec<LinkEntry> = links

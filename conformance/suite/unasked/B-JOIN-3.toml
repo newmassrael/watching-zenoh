@@ -1,0 +1,11 @@
+[[unasked]]
+text = "in order"
+because = "unwritten"
+why = "The case judges that each number fits the resolution, and not which is of which channel."
+
+[[unasked]]
+text = '''
+shared memory id 0x2 byte sequence with M = 1; patch id 0x7 64-bit integer with M = 0
+'''
+because = "unwritten"
+why = "No case reads either in a Join, or sends one."

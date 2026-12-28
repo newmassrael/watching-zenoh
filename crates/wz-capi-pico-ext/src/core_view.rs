@@ -200,10 +200,8 @@ pub mod keyexpr {
 
 /// The versioned extension interface (`crate::ext_interface`).
 pub mod ext_interface {
-    /// The major version of the interface these doors were written against.
-    pub const ZEXT_INTERFACE_MAJOR: u16 = 1;
-    /// The minor version of the interface these doors were written against.
-    pub const ZEXT_INTERFACE_MINOR: u16 = 11;
+    // The version these doors are built against, which the core's file states for both libraries.
+    pub use crate::interface_version::{ZEXT_INTERFACE_MAJOR, ZEXT_INTERFACE_MINOR};
 
     /// What `replay_reply_shape` of the session facts says.
     pub type zext_replay_shape_kind_t = u8;
@@ -260,6 +258,17 @@ pub mod ext_interface {
         pub catalog_replay_depth_max: usize,
     }
 
+    /// `awaits` of `zext_after_answer_t`: the end of the answer, its final gone.
+    #[cfg(feature = "replay-cache")]
+    pub const ZEXT_AFTER_ANSWER_OVER: u32 = wz_session_core::after_answer::Awaited::Over as u32;
+    /// `awaits` of `zext_after_answer_t`: room to go on with an answer.
+    #[cfg(feature = "replay-cache")]
+    pub const ZEXT_AFTER_ANSWER_ROOM: u32 = wz_session_core::after_answer::Awaited::Room as u32;
+    /// `awaits` of `zext_after_answer_t`: the end of an answer left short, sent no final.
+    #[cfg(feature = "replay-cache")]
+    pub const ZEXT_AFTER_ANSWER_OVER_SHORT: u32 =
+        wz_session_core::after_answer::Awaited::OverShort as u32;
+
     /// What runs once an answer is over (`zext_after_answer_t`).
     #[cfg(feature = "replay-cache")]
     #[repr(C)]
@@ -268,7 +277,7 @@ pub mod ext_interface {
         pub context: *mut core::ffi::c_void,
         pub reserved_next: *mut core::ffi::c_void,
         pub reserved_waits: u32,
-        pub reserved: u32,
+        pub awaits: u32,
     }
 
     core_imports! {
@@ -280,7 +289,8 @@ pub mod ext_interface {
                 feature = "query",
                 all(
                     feature = "transfer-endpoint",
-                    feature = "publication-options",
+                    feature = "publication-fallback",
+                    feature = "face-send-places",
                     feature = "link-peer",
                     feature = "connectivity"
                 )
@@ -385,7 +395,8 @@ pub mod zid {
     feature = "transfer-sender",
     all(
         feature = "transfer-endpoint",
-        feature = "publication-options",
+        feature = "publication-fallback",
+        feature = "face-send-places",
         feature = "link-peer",
         feature = "connectivity"
     )
@@ -501,7 +512,8 @@ pub mod pubsub {
 /// (`crate::connectivity`).
 #[cfg(all(
     feature = "transfer-endpoint",
-    feature = "publication-options",
+    feature = "publication-fallback",
+    feature = "face-send-places",
     feature = "link-peer",
     feature = "connectivity"
 ))]
@@ -593,7 +605,8 @@ pub mod connectivity {
 /// receives from (`crate::link_peer`).
 #[cfg(all(
     feature = "transfer-endpoint",
-    feature = "publication-options",
+    feature = "publication-fallback",
+    feature = "face-send-places",
     feature = "link-peer",
     feature = "connectivity"
 ))]
@@ -612,13 +625,18 @@ pub mod link_peer {
 /// says so (`crate::publication`).
 #[cfg(all(
     feature = "transfer-endpoint",
-    feature = "publication-options",
+    feature = "publication-fallback",
+    feature = "face-send-places",
     feature = "link-peer",
     feature = "connectivity"
 ))]
 pub mod publication {
     /// What became of one write (`zext_send_outcome_t`).
     pub type zext_send_outcome_t = u8;
+    /// Handed to the links it may reach.
+    pub const ZEXT_SEND_SENT: zext_send_outcome_t = 0;
+    /// Held back by its publisher's filter.
+    pub const ZEXT_SEND_HELD_BACK: zext_send_outcome_t = 1;
     /// Addressed to a node no established link reached: nothing was sent.
     pub const ZEXT_SEND_NO_ROUTE: zext_send_outcome_t = 2;
     /// Dropped for congestion.
@@ -633,62 +651,43 @@ pub mod publication {
         pub reserved: [u8; 7],
     }
 
-    /// The QoS one write states (`zext_qos_t`): all zero states nothing.
-    #[repr(C)]
-    #[derive(Default)]
-    pub struct zext_qos_t {
-        pub stated: u32,
-        pub congestion_control: u8,
-        pub priority: u8,
-        pub reliability: u8,
-        pub is_express: u8,
-    }
-
-    /// A set of the session's links (`zext_link_set_t`): no slot for every link.
-    #[repr(C)]
-    #[derive(Default)]
-    pub struct zext_link_set_t {
-        pub slots: u64,
-    }
-
-    /// A bounded retry of a write (`zext_retry_t`): all zero for none.
-    #[repr(C)]
-    #[derive(Default)]
-    pub struct zext_retry_t {
-        pub attempts: u32,
-        pub delay_us: u32,
-    }
-
-    /// What a put states beside its upstream options (`zext_put_options_t`): the members every
-    /// build of the core reads, which end where the members of its optional capabilities begin.
-    /// The core reads a struct this long whatever capabilities it was built with, the members past
-    /// it as zero (the sized-struct rule), so the view states none of theirs.
+    /// What a put states beside its upstream options (`zext_put_options_t`), up to the report of
+    /// its links, which every build of the core with the binding reads; a member past the struct
+    /// the core reads as zero (the sized-struct rule). The members the binding states are named,
+    /// and those it leaves at zero, nothing stated, are the bytes between them.
     #[repr(C)]
     pub struct zext_put_options_t {
         pub struct_size: usize,
         pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
-        pub qos: zext_qos_t,
-        pub links: zext_link_set_t,
-        pub retry: zext_retry_t,
+        /// `qos`, `links` and `retry`.
+        pub how_unstated: [u64; 3],
         pub destination: *const super::zid::z_id_t,
         pub attachment: *mut super::abi::z_moved_bytes_t,
         pub report: *mut zext_send_report_t,
         pub reserved_tail: [u8; 8 - core::mem::size_of::<usize>()],
+        /// `targets` and `target_count`.
+        pub set_unstated: [usize; 2],
+        /// `fallback` and what is reserved behind it.
+        pub fallback_unstated: [u8; 8],
+        pub link_report: *mut crate::link_report::zext_link_report_t,
+        pub reserved_link_report: [u8; 8 - core::mem::size_of::<usize>()],
     }
 
     impl Default for zext_put_options_t {
-        /// Nothing stated, in a struct of the members every core reads.
+        /// Nothing stated.
         fn default() -> Self {
             Self {
                 struct_size: core::mem::size_of::<Self>(),
                 reserved_size: [0; 8 - core::mem::size_of::<usize>()],
-                qos: zext_qos_t::default(),
-                links: zext_link_set_t::default(),
-                retry: zext_retry_t::default(),
+                how_unstated: [0; 3],
                 destination: core::ptr::null(),
                 attachment: core::ptr::null_mut(),
                 report: core::ptr::null_mut(),
                 reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
+                set_unstated: [0; 2],
+                fallback_unstated: [0; 8],
+                link_report: core::ptr::null_mut(),
+                reserved_link_report: [0; 8 - core::mem::size_of::<usize>()],
             }
         }
     }
@@ -712,6 +711,19 @@ pub mod query {
     /// A loaned query (pico `z_loaned_query_t`), only pointed at.
     #[repr(C)]
     pub struct z_loaned_query_t {
+        _opaque: [u8; 0],
+    }
+
+    /// An owned query (pico `z_owned_query_t`): two words of the core's on a 64-bit target, one on any
+    /// other.
+    #[repr(C)]
+    pub struct z_owned_query_t {
+        _opaque: [*mut core::ffi::c_void; (core::mem::size_of::<usize>() == 8) as usize + 1],
+    }
+
+    /// A moved query (pico `z_moved_query_t`), only pointed at.
+    #[repr(C)]
+    pub struct z_moved_query_t {
         _opaque: [u8; 0],
     }
 
@@ -783,6 +795,19 @@ pub mod query {
                 payload: *mut super::abi::z_moved_bytes_t,
                 options: *const z_query_reply_options_t,
             ) -> crate::result::ZResult;
+            // The doors give no options, so the view states no type of them.
+            pub fn z_query_reply_err(
+                query: *const z_loaned_query_t,
+                payload: *mut super::abi::z_moved_bytes_t,
+                options: *const core::ffi::c_void,
+            ) -> crate::result::ZResult;
+            pub fn z_query_clone(
+                dst: *mut z_owned_query_t,
+                this_: *const z_loaned_query_t,
+            ) -> crate::result::ZResult;
+            pub fn z_query_loan(this_: *const z_owned_query_t) -> *const z_loaned_query_t;
+            pub fn z_query_move(this_: *mut z_owned_query_t) -> *mut z_moved_query_t;
+            pub fn z_query_drop(this_: *mut z_moved_query_t);
             pub fn z_queryable_move(queryable: *mut z_owned_queryable_t) -> *mut z_moved_queryable_t;
             pub fn z_undeclare_queryable(queryable: *mut z_moved_queryable_t)
                 -> crate::result::ZResult;

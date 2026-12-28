@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-EXT-10 (purposes/transport.toml): a Push whose Put has a mandatory extension
+  TP-EXT-10 (purposes/transport): a Push whose Put has a mandatory extension
   the implementation does not know is refused.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

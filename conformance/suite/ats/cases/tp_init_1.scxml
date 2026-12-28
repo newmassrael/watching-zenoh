@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-INIT-1 (purposes/transport.toml): the first message a client puts on a link it dials is an
+  TP-INIT-1 (purposes/transport): the first message a client puts on a link it dials is an
   InitSyn of version 0x09, the role client and a zenoh id of one to sixteen bytes.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

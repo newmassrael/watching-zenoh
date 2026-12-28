@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-CLOSE-4 (purposes/transport.toml): an implementation ends the link a Close came on that leaves S clear,
+  TP-CLOSE-4 (purposes/transport): an implementation ends the link a Close came on that leaves S clear,
   whatever its reason.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

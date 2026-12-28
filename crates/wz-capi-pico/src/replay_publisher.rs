@@ -38,6 +38,16 @@
 //! before any later send, so whoever reads the final of an answer has the whole of it, and what
 //! comes behind it is live. They go out on the thread that found the answer over, one thread at a
 //! time.
+//!
+//! # An answer its link has no room for
+//!
+//! A reply made inside a callback is refused once the session holds all it may for the link. The
+//! cache then keeps the query ([`Kept`]) and where its answer stands ([`Rest`]), and goes on from
+//! there each time the session has room again, outside the callback, on the thread that found it. The
+//! area holds one snapshot, so a query that comes meanwhile waits for its turn ([`AnswerLine`]). A
+//! final leaves for a [`Told`] alone, which is made of an answer whose every frame went, or of an
+//! error reply that did; an answer that can be given neither ends with no final, so its requester
+//! waits out its get.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -49,10 +59,11 @@ use core::mem::{align_of, size_of, ManuallyDrop};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::lent::Lent;
-use wz_app_frame::segment_sender::{Rollover, SegmentSender, SplitError};
+use wz_app_frame::segment_sender::{Cut, Rollover, SegmentSender, SplitError};
 use wz_session_core::policy::ReplayReplyShape;
 use wz_session_core::replay_publisher::{
-    CreateRefused, Dispatch, Phase, RecordRefused, ReplayPublisher, SendKind, Shape,
+    AnswerLine, AnswerPlace, CreateRefused, Dispatch, Phase, RecordRefused, ReplayPublisher,
+    SendKind, Shape,
 };
 
 use crate::abi::{
@@ -65,6 +76,7 @@ use crate::e2e::{
 };
 use crate::ext_interface::{
     zext_after_answer_t, zext_interface_after_answer, zext_interface_declare_history_queryable,
+    ZEXT_AFTER_ANSWER_OVER, ZEXT_AFTER_ANSWER_OVER_SHORT, ZEXT_AFTER_ANSWER_ROOM,
 };
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
@@ -72,7 +84,9 @@ use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::pubsub::{z_loaned_publisher_t, z_publisher_put};
 use crate::query::{
     z_closure_query, z_closure_query_move, z_loaned_query_t, z_owned_closure_query_t,
-    z_owned_queryable_t, z_query_keyexpr, z_query_reply, z_queryable_move, z_undeclare_queryable,
+    z_owned_query_t, z_owned_queryable_t, z_query_clone, z_query_drop, z_query_keyexpr,
+    z_query_loan, z_query_move, z_query_reply, z_query_reply_err, z_queryable_move,
+    z_undeclare_queryable,
 };
 use crate::refusal_slot::tell_refusal;
 use crate::replay_subscriber::quota_of_count;
@@ -282,8 +296,13 @@ struct Shared {
     shape: ReplayReplyShape,
     /// Whether the sends made while an answer runs are held (`replay-serve-holds-sends`).
     holds_sends: bool,
-    /// The region of the program's storage an answer is copied into, one answer at a time.
-    answer: ThreadsMutex<AnswerArea<'static>>,
+    /// Whether an answer is under way, and the queries that wait for theirs. Never held while a reply
+    /// is sent.
+    line: ThreadsMutex<AnswerLine<Kept>>,
+    /// The answer under way, in the region of the program's storage it is copied into.
+    turn: ThreadsMutex<Turn<'static>>,
+    /// The number of the thread that has the turn, 0 for none.
+    answering: AtomicUsize,
     /// The region of the program's storage a held frame is copied into as it goes out, held by the
     /// thread that sends them.
     release: ThreadsMutex<&'static mut [u8]>,
@@ -292,9 +311,13 @@ struct Shared {
     /// The program's publisher, as its loan reads.
     publisher: z_loaned_publisher_t,
     /// What the session runs behind the final of each answer in progress ([`after_final`]), one for
-    /// all of them; each holds a share of the state until it ran. Its `run` and `context` are
-    /// written before the cache serves, and the rest is the session's.
+    /// all of them; each holds a share of the state until it ran. Its `run`, `context` and `awaits`
+    /// are written before the cache serves, and the rest is the session's, as of the two below.
     after: UnsafeCell<zext_after_answer_t>,
+    /// The same for an answer left short, which is sent no final.
+    short: UnsafeCell<zext_after_answer_t>,
+    /// What the session runs once it has room to go on with the answer under way ([`after_room`]).
+    room: UnsafeCell<zext_after_answer_t>,
 }
 
 // SAFETY: the publisher's words are the handle of a publisher the program keeps declared while
@@ -382,6 +405,140 @@ impl<'a> AnswerArea<'a> {
             .and_then(|at| self.frames.get(at..at.checked_add(len)?))
             .unwrap_or_default()
     }
+}
+
+/// What an error reply of the cache says.
+const NOT_WHOLE: &[u8] = b"the replay cache could not send its whole answer";
+
+/// A query kept past its callback: its final leaves once this lets go of it, which it does for a
+/// [`Settled`] alone. One dropped is kept for good, and its requester waits out its get.
+struct Kept(z_owned_query_t);
+
+impl Kept {
+    /// Keep `query`; `None` where the session keeps no other.
+    ///
+    /// # Safety
+    /// `query` is a live loaned query.
+    unsafe fn of(query: *const z_loaned_query_t) -> Option<Self> {
+        // All zero is the gravestone.
+        let mut kept: z_owned_query_t = core::mem::zeroed();
+        (z_query_clone(&mut kept, query) == Z_OK).then_some(Self(kept))
+    }
+
+    fn loan(&self) -> *const z_loaned_query_t {
+        // SAFETY: a query this holds.
+        unsafe { z_query_loan(&self.0) }
+    }
+
+    fn let_go(mut self, _settled: Settled) {
+        // SAFETY: a query this holds, let go of once.
+        unsafe { z_query_drop(z_query_move(&mut self.0)) };
+    }
+}
+
+/// How far the answer to a query stands: which frames of the snapshot went, or that it was given up
+/// and owes an error reply in their place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rest {
+    Frames {
+        /// How many the snapshot lists.
+        listed: usize,
+        /// How many of them went whole.
+        sent: usize,
+        /// Where the pieces of the next one stopped, once some went.
+        cut: Option<Cut>,
+    },
+    Error,
+}
+
+/// What lets a final leave. Made by the constructors of this module alone, so a final behind an
+/// answer that was cut has no value to leave for.
+mod told {
+    use super::*;
+
+    /// What the requester of an answer was told of its end, which ends the answer ([`Shared::end`]).
+    pub(super) struct Told {
+        with_final: bool,
+    }
+
+    /// What this hold of a query is let go of for: a callback that returns, or a [`Kept`].
+    #[must_use]
+    pub(super) struct Settled(());
+
+    impl Settled {
+        /// The answer was ended as `_told` says.
+        pub(super) fn ended(_told: Told) -> Self {
+            Self(())
+        }
+
+        /// The query is kept, and its final waits for that to be let go of.
+        pub(super) fn kept(_by: &Kept) -> Self {
+            Self(())
+        }
+    }
+
+    impl Told {
+        /// Every frame `rest` counts went; `None` while one did not.
+        pub(super) fn whole(rest: &Rest) -> Option<Self> {
+            matches!(rest, Rest::Frames { listed, sent, .. } if sent == listed)
+                .then_some(Self { with_final: true })
+        }
+
+        /// The error reply to `query`, sent here; `None` where the session refused it.
+        ///
+        /// # Safety
+        /// `query` is a live loaned query.
+        pub(super) unsafe fn error(query: *const z_loaned_query_t) -> Option<Self> {
+            let sent = with_payload(NOT_WHOLE, |payload| {
+                z_query_reply_err(query, payload, core::ptr::null())
+            });
+            (sent == Z_OK).then_some(Self { with_final: true })
+        }
+
+        /// Nothing more can be told: the answer is left short, with no final.
+        pub(super) fn nothing() -> Self {
+            Self { with_final: false }
+        }
+
+        /// Whether the final leaves.
+        pub(super) fn with_final(&self) -> bool {
+            self.with_final
+        }
+    }
+}
+use told::{Settled, Told};
+
+/// The answer under way. Used by the one thread that sends it, whose number `Shared::answering` is,
+/// and by none while the session is waited for.
+struct Turn<'a> {
+    area: AnswerArea<'a>,
+    /// Where the answer stands.
+    rest: Rest,
+    /// The query it answers, once its callback returned.
+    asked: Option<Kept>,
+}
+
+impl Turn<'_> {
+    /// Begin an answer of `cache`: its snapshot, or an error in its place from a cache the program
+    /// dropped.
+    fn begin(&mut self, cache: &ThreadsMutex<Option<ReplayPublisher<'_>>>) {
+        self.rest = match locked(cache).as_mut() {
+            Some(cache) => Rest::Frames {
+                listed: self.area.snapshot(cache),
+                sent: 0,
+                cut: None,
+            },
+            None => Rest::Error,
+        };
+    }
+}
+
+/// Why a frame did not go whole.
+enum Stop {
+    /// The session refused a reply; the pieces of the frame stopped at the cut.
+    Refused(Option<Cut>),
+    /// The frame can never go: the program dropped the cache, or no splitter takes the frame.
+    Never,
 }
 
 /// The bytes of storage a cache of `shape` takes: the rings and the answer's area; `None` when the
@@ -577,7 +734,9 @@ impl Shared {
     /// answer whose final still waits for its link is ended here, and what it held is sent, since
     /// nothing sends it later. With the cache gone no frame is copied out any more, so the one
     /// thread that may still read a copy is one that sends what was held: it is waited for, unless
-    /// it is this one, inside a put of its own, which reads nothing once that put returns.
+    /// it is this one, inside a put of its own, which reads nothing once that put returns. The thread
+    /// that sends an answer is waited for the same way. The answers not told whole are told an error
+    /// by who has the turn, or takes it once the session has room.
     fn finish(&self) {
         if let Some(cache) = locked(&self.cache).as_mut() {
             while cache.phase() == Phase::Serving {
@@ -586,73 +745,252 @@ impl Shared {
         }
         self.release_held();
         *locked(&self.cache) = None;
-        if self.releasing.load(Ordering::Acquire) != wz_host_sync::current_thread() {
+        let thread = wz_host_sync::current_thread();
+        if self.releasing.load(Ordering::Acquire) != thread {
             drop(locked(&self.release));
+        }
+        if self.answering.load(Ordering::Acquire) != thread {
+            drop(locked(&self.turn));
         }
     }
 
-    /// End the answer to `query` once its final has left, where sends are held, so what was held is
-    /// on the link behind it; at once where none are, or where the session runs nothing after it.
+    /// Have the session run `node`, one of this state's, for `query`, with a share of the state its
+    /// run lets go of.
     ///
     /// # Safety
-    /// As [`Self::answer`]'s, which makes it its last act.
-    unsafe fn end_after_final(self: &Arc<Self>, query: *const z_loaned_query_t) {
-        if self.holds_sends {
-            let share = Arc::into_raw(Arc::clone(self));
-            if zext_interface_after_answer(query, self.after.get()) == Z_OK {
-                return;
-            }
+    /// `query` is a live loaned query.
+    unsafe fn runs_after(
+        self: &Arc<Self>,
+        query: *const z_loaned_query_t,
+        node: &UnsafeCell<zext_after_answer_t>,
+    ) -> ZResult {
+        let share = Arc::into_raw(Arc::clone(self));
+        let code = zext_interface_after_answer(query, node.get());
+        if code != Z_OK {
             // Refused: the share is this one's again.
             drop(Arc::from_raw(share));
         }
-        self.end_answer();
+        code
     }
 
-    /// Answer `query` with the snapshot of the rings, as the shape says, then end the answer.
+    /// End the answer to `query` as its requester was `told`: once its final has left, where sends
+    /// are held, so what was held is on the link behind it; at once where none are, or where the
+    /// session runs nothing after it. An answer left short is marked so before its query is let go of.
+    ///
+    /// # Safety
+    /// As [`Self::runs_after`]'s.
+    unsafe fn end(self: &Arc<Self>, query: *const z_loaned_query_t, told: Told) -> Settled {
+        let node = if !told.with_final() {
+            Some(&self.short)
+        } else if self.holds_sends {
+            Some(&self.after)
+        } else {
+            None
+        };
+        let runs = node.is_some_and(|node| self.runs_after(query, node) == Z_OK);
+        if !runs {
+            self.end_answer();
+        }
+        Settled::ended(told)
+    }
+
+    /// Whether the program dropped the cache, after which nothing of its storage is read.
+    fn is_gone(&self) -> bool {
+        locked(&self.cache).is_none()
+    }
+
+    /// Send `frame` as the shape says, from `cut` on, each reply by `reply`.
+    fn send_frame(
+        &self,
+        frame: &[u8],
+        cut: Option<Cut>,
+        reply: &dyn Fn(&[u8]) -> Result<(), Stop>,
+    ) -> Result<(), Stop> {
+        if self.shape == ReplayReplyShape::FramePerSample {
+            return reply(frame);
+        }
+        let chunk = *locked(&self.chunk_bytes);
+        let mut segments = locked(&self.segments);
+        let sender = segments.as_mut().ok_or(Stop::Never)?;
+        let split = match cut {
+            Some(cut) => sender.split_rest(frame, chunk, cut, reply),
+            None => sender.split(frame, chunk, reply),
+        };
+        match split {
+            Ok(_) => Ok(()),
+            Err(SplitError::Emit {
+                error: Stop::Refused(_),
+                transfer,
+                sent,
+                ..
+            }) => Err(Stop::Refused(Some(Cut { transfer, sent }))),
+            Err(_) => Err(Stop::Never),
+        }
+    }
+
+    /// Send `query` what `turn` has left to tell it: what it was told, or `None` where the session
+    /// refused a reply, `turn` standing at that one.
+    ///
+    /// # Safety
+    /// `query` is a live loaned query.
+    unsafe fn send_rest(
+        &self,
+        turn: &mut Turn<'_>,
+        query: *const z_loaned_query_t,
+    ) -> Option<Told> {
+        let keyexpr = z_query_keyexpr(query);
+        let reply = |bytes: &[u8]| {
+            let sent = with_payload(bytes, |payload| {
+                z_query_reply(query, keyexpr, payload, core::ptr::null())
+            });
+            if sent != Z_OK {
+                return Err(Stop::Refused(None));
+            }
+            // A callback the reply ran may have dropped the cache: the storage is read no more.
+            if self.is_gone() {
+                return Err(Stop::Never);
+            }
+            Ok(())
+        };
+        while let Rest::Frames { listed, sent, cut } = turn.rest {
+            if sent >= listed {
+                return Told::whole(&turn.rest);
+            }
+            let went = if self.is_gone() {
+                Err(Stop::Never)
+            } else {
+                self.send_frame(turn.area.frame(sent), cut, &reply)
+            };
+            match went {
+                Ok(()) => {
+                    turn.rest = Rest::Frames {
+                        listed,
+                        sent: sent.saturating_add(1),
+                        cut: None,
+                    }
+                }
+                Err(Stop::Refused(cut)) => {
+                    turn.rest = Rest::Frames { listed, sent, cut };
+                    return None;
+                }
+                Err(Stop::Never) => turn.rest = Rest::Error,
+            }
+        }
+        Told::error(query)
+    }
+
+    /// Tell `query` the rest of its answer, having waited for room first where the session just
+    /// `refused` a reply of it: what it was told, or `None` where the turn waits for room. An
+    /// answer no room will come for is given up for an error reply, and an error reply so refused for
+    /// nothing.
+    ///
+    /// # Safety
+    /// As [`Self::runs_after`]'s; the caller has the turn, and leaves it to the run for `None`.
+    unsafe fn tell(
+        self: &Arc<Self>,
+        turn: &mut Turn<'_>,
+        query: *const z_loaned_query_t,
+        mut refused: bool,
+    ) -> Option<Told> {
+        loop {
+            if !refused {
+                if let Some(told) = self.send_rest(turn, query) {
+                    return Some(told);
+                }
+            }
+            refused = false;
+            if self.runs_after(query, &self.room) == Z_OK {
+                return None;
+            }
+            if turn.rest == Rest::Error {
+                return Some(Told::nothing());
+            }
+            turn.rest = Rest::Error;
+        }
+    }
+
+    /// Go on with the answers of the queries that are kept, the one under way and each that waits,
+    /// until none is left or the session has no room. `refused` as [`Self::tell`]'s, for the first.
+    ///
+    /// # Safety
+    /// The caller has the turn.
+    unsafe fn go_on(self: &Arc<Self>, turn: &mut Turn<'_>, mut refused: bool) {
+        loop {
+            if turn.asked.is_none() {
+                turn.asked = locked(&self.line).take_next();
+                if turn.asked.is_none() {
+                    return;
+                }
+                turn.begin(&self.cache);
+            }
+            let Some(query) = turn.asked.as_ref().map(Kept::loan) else {
+                return;
+            };
+            let Some(told) = self.tell(turn, query, refused) else {
+                return;
+            };
+            refused = false;
+            let settled = self.end(query, told);
+            if let Some(kept) = turn.asked.take() {
+                kept.let_go(settled);
+            }
+        }
+    }
+
+    /// Run `f` with the turn, which the caller has.
+    fn with_turn<R>(&self, f: impl FnOnce(&mut Turn<'static>) -> R) -> R {
+        let mut turn = locked(&self.turn);
+        self.answering
+            .store(wz_host_sync::current_thread(), Ordering::Release);
+        let done = f(&mut turn);
+        self.answering.store(0, Ordering::Release);
+        done
+    }
+
+    /// Answer `query` with an error alone.
+    ///
+    /// # Safety
+    /// As [`Self::runs_after`]'s.
+    unsafe fn refuse(self: &Arc<Self>, query: *const z_loaned_query_t) -> Settled {
+        if let Some(cache) = locked(&self.cache).as_mut() {
+            // An answer of no frame, which the end of this one ends.
+            cache.begin_answer(&mut []);
+        }
+        let told = Told::error(query).unwrap_or_else(Told::nothing);
+        self.end(query, told)
+    }
+
+    /// Answer `query` with the snapshot of the rings, as the shape says: here as far as the session
+    /// takes it, and the rest once it has room.
     ///
     /// # Safety
     /// `query` is the loaned query the queryable's callback was handed.
-    unsafe fn answer(self: &Arc<Self>, query: *const z_loaned_query_t) {
-        let mut held = locked(&self.answer);
-        let area = &mut *held;
-        let listed = {
-            let mut cache = locked(&self.cache);
-            let Some(cache) = cache.as_mut() else {
-                return;
-            };
-            area.snapshot(cache)
+    unsafe fn answer(self: &Arc<Self>, query: *const z_loaned_query_t) -> Settled {
+        let mut line = locked(&self.line);
+        let refused = match line.line_up(|| Kept::of(query)) {
+            AnswerPlace::Waits(kept) => return Settled::kept(kept),
+            AnswerPlace::Refused => true,
+            AnswerPlace::Turn => false,
         };
-        let keyexpr = z_query_keyexpr(query);
-        let reply = |bytes: &[u8]| -> Result<(), ZResult> {
-            match with_payload(bytes, |payload| {
-                z_query_reply(query, keyexpr, payload, core::ptr::null())
-            }) {
-                Z_OK => Ok(()),
-                code => Err(code),
-            }
-        };
-        match self.shape {
-            ReplayReplyShape::FramePerSample => {
-                for slot in 0..listed {
-                    if reply(area.frame(slot)).is_err() {
-                        break;
-                    }
-                }
-            }
-            ReplayReplyShape::Segmented => {
-                let chunk = *locked(&self.chunk_bytes);
-                let mut segments = locked(&self.segments);
-                if let Some(sender) = segments.as_mut() {
-                    for slot in 0..listed {
-                        if sender.split(area.frame(slot), chunk, &reply).is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
+        drop(line);
+        if refused {
+            return self.refuse(query);
         }
-        drop(held);
-        self.end_after_final(query);
+        self.with_turn(|turn| {
+            turn.begin(&self.cache);
+            let (settled, refused) = match self.send_rest(turn, query) {
+                Some(told) => (self.end(query, told), false),
+                None => match Kept::of(query) {
+                    Some(kept) => (Settled::kept(turn.asked.insert(kept)), true),
+                    None => {
+                        let told = Told::error(query).unwrap_or_else(Told::nothing);
+                        (self.end(query, told), false)
+                    }
+                },
+            };
+            self.go_on(turn, refused);
+            settled
+        })
     }
 }
 
@@ -660,7 +998,9 @@ impl Shared {
 unsafe extern "C" fn on_query(query: *const z_loaned_query_t, context: *mut c_void) {
     // The closure's share, which its drop lets go of (`on_query_drop`).
     let shared = ManuallyDrop::new(Arc::from_raw(context.cast_const().cast::<Shared>()));
-    let _ = crate::ffi::catch(|| shared.answer(query));
+    let _ = crate::ffi::catch(|| {
+        let _: Settled = shared.answer(query);
+    });
 }
 
 /// What the session runs once the final of an answer left: the answer is over. `context` is a share
@@ -668,6 +1008,24 @@ unsafe extern "C" fn on_query(query: *const z_loaned_query_t, context: *mut c_vo
 unsafe extern "C" fn after_final(context: *mut c_void) {
     let shared = Arc::from_raw(context.cast_const().cast::<Shared>());
     let _ = crate::ffi::catch(|| shared.end_answer());
+}
+
+/// What the session runs once it has room to go on with the answer under way. `context` is a share
+/// of the state, let go of here.
+unsafe extern "C" fn after_room(context: *mut c_void) {
+    let shared = Arc::from_raw(context.cast_const().cast::<Shared>());
+    let _ = crate::ffi::catch(|| shared.with_turn(|turn| shared.go_on(turn, false)));
+}
+
+/// A node of the state for the session to run `run` by, once what it `awaits` has come.
+fn node(run: unsafe extern "C" fn(*mut c_void), awaits: u32) -> UnsafeCell<zext_after_answer_t> {
+    UnsafeCell::new(zext_after_answer_t {
+        run: Some(run),
+        context: core::ptr::null_mut(),
+        reserved_next: core::ptr::null_mut(),
+        reserved_waits: 0,
+        awaits,
+    })
 }
 
 /// The queryable's drop: release its share of the state.
@@ -790,11 +1148,11 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
         };
         // The answer's area is what the shape's bytes left after the rings, so it holds one.
         let made = made.and_then(|(cache, answer)| {
-            let (answer, release) =
+            let (area, release) =
                 AnswerArea::over(answer, &shape).ok_or(CreateRefused::StorageShort)?;
-            Ok((cache, answer, release))
+            Ok((cache, area, release))
         });
-        let (cache, answer, release) = match made {
+        let (cache, area, release) = match made {
             Ok(made) => made,
             Err(why) => {
                 tell_refusal(refusal, create_text(why));
@@ -808,20 +1166,24 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
             chunk_bytes: ThreadsMutex::for_threads(0),
             shape: policy.reply_shape,
             holds_sends: policy.serve_holds_sends,
-            answer: ThreadsMutex::for_threads(answer),
+            line: ThreadsMutex::for_threads(AnswerLine::new()),
+            turn: ThreadsMutex::for_threads(Turn {
+                area,
+                rest: Rest::Error,
+                asked: None,
+            }),
+            answering: AtomicUsize::new(0),
             release: ThreadsMutex::for_threads(release),
             releasing: AtomicUsize::new(0),
             // The loan's words, copied as a C program copies the struct its header declares.
             publisher: core::ptr::read(publisher),
-            after: UnsafeCell::new(zext_after_answer_t {
-                run: Some(after_final),
-                context: core::ptr::null_mut(),
-                reserved_next: core::ptr::null_mut(),
-                reserved_waits: 0,
-                reserved: 0,
-            }),
+            after: node(after_final, ZEXT_AFTER_ANSWER_OVER),
+            short: node(after_final, ZEXT_AFTER_ANSWER_OVER_SHORT),
+            room: node(after_room, ZEXT_AFTER_ANSWER_ROOM),
         });
-        (*shared.after.get()).context = Arc::as_ptr(&shared).cast_mut().cast();
+        for node in [&shared.after, &shared.short, &shared.room] {
+            (*node.get()).context = Arc::as_ptr(&shared).cast_mut().cast();
+        }
         let handle = Box::new(Handle {
             shared,
             session: core::ptr::read(session),
@@ -1296,6 +1658,36 @@ mod tests {
             },
             Z_EINVAL,
         );
+    }
+
+    /// An answer is told whole once its every frame went, and an empty one at once. Turned red by one
+    /// told whole with a frame left, by a frame in pieces counted before its last, or by an answer
+    /// given up told whole.
+    #[test]
+    fn an_answer_is_whole_once_every_frame_went() {
+        let rest = |sent, cut| Rest::Frames {
+            listed: 2,
+            sent,
+            cut,
+        };
+        let cut = Some(Cut {
+            transfer: 1,
+            sent: 3,
+        });
+        for unfinished in [rest(0, None), rest(1, None), rest(1, cut), Rest::Error] {
+            assert!(Told::whole(&unfinished).is_none(), "{unfinished:?}");
+        }
+        for whole in [
+            rest(2, None),
+            Rest::Frames {
+                listed: 0,
+                sent: 0,
+                cut: None,
+            },
+        ] {
+            assert!(Told::whole(&whole).is_some_and(|told| told.with_final()));
+        }
+        assert!(!Told::nothing().with_final());
     }
 
     /// An answer is copied into the area past the rings, in the cache's order, and nowhere else:

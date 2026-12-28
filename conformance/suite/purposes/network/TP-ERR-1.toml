@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-ERR-1", words = ["E (bit 6, an encoding follows) and Z,", "Then the encoding when E is set (B-ZENC-1), the extensions when Z is set (source info id 0x1 byte sequence with M = 0,"] },
+    { of = "B-SINFO-1", words = ["A source info is one byte ... and a sequence number as another."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERY"
+primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
+with = "A session is established."
+when = "The UT gets a/b; the LT answers the Request it reads with one Response whose body is an Err with an encoding, a source info extension and a payload, and one ResponseFinal of its id."
+then = "The UT indicates one reply, an error with the bytes of the payload alone, then the end of the query."

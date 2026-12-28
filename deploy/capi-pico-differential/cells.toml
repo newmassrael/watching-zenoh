@@ -1229,6 +1229,7 @@
 # Read by a subscriber: a message whose fragments all came is not handed on where the last fragment of
 # the message before it was lost, so one loss takes two messages.
 "z_declare_subscriber 0 scene-first-fragment-after-a-gap" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `if (!consecutive && _z_wbuf_len(dbuf) > 0) {` against `io/zenoh-transport/src/unicast/universal/rx.rs` @ `if ext_first.is_some() {` by crates/wz-integration-tests/tests/it/files/fragment_rx_twice_and_diff.rs::a_first_after_a_gap_is_lost_on_zenoh_pico_alone_on_wz_and_on_the_original switched by `fragment-first-after-gap` = `restart`"
+"z_declare_subscriber 0 scene-fragment-across-a-frame" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `consecutive = _z_sn_consecutive(ztu->_common._sn_res, peer->_sn_rx_reliable, msg->_sn);` against `io/zenoh-transport/src/common/defragmentation.rs` @ `if sn != self.sn.get() {` by crates/wz-integration-tests/tests/it/files/fragment_rx_twice_and_diff.rs::a_message_is_joined_across_a_frame_on_zenoh_pico_alone_on_wz_and_on_the_original"
 "z_declare_subscriber 0 scene-fragment-missing" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `ret = _Z_ERR_MESSAGE_DESERIALIZATION_FAILED;` against `io/zenoh-transport/src/unicast/universal/rx.rs` @ `// Defrag errors don't close transport` by crates/wz-integration-tests/tests/system/files/pico_missing_fragment_twice_and_diff.rs::a_missing_fragment_costs_its_message_alone_on_wz"
 "z_declare_subscriber 0 scene-fragment-twice" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `_Z_INFO(\"Reliable message dropped because it is out of order\");` against `io/zenoh-transport/src/unicast/universal/rx.rs` @ `if !self.verify_sn(\"Fragment\", sn, &mut guard)? {` by crates/wz-integration-tests/tests/system/files/pico_missing_fragment_twice_and_diff.rs::a_fragment_that_comes_twice_costs_nothing_on_wz"
 
@@ -2728,9 +2729,9 @@
 # configured, and the cost is one dial an interval.
 "z_open 0 scene-redial-refused" = "pico-defect `vendor/zenoh-pico/src/net/session.c` @ `_Z_ERROR(\"Reopen failed, will not retry\");` against `zenoh/src/net/runtime/orchestrator.rs` @ `Unable to connect to configured peer {}! {}. Retry in {:?}.` by crates/wz-integration-tests/tests/system/files/pico_lost_link_redial_twice_and_diff.rs::a_lost_link_is_dialled_again_by_a_client_alone_and_past_a_refusal_on_wz_alone"
 
-# An InitAck of a wider resolution than offered, and a message that is no InitAck: both libraries
-# answer z_open the same code, and wz tells the listener INVALID in a Close, where zenoh-pico writes
-# nothing. A listener over datagrams then holds its place until its own deadline.
+# An InitAck of a wider resolution or a newer patch than offered, and a message that is no InitAck:
+# both libraries answer z_open the same code, and wz tells the listener why in a Close, GENERIC for
+# the patch and INVALID for the rest, where zenoh-pico writes nothing. A listener over datagrams then holds its place until its own deadline.
 "z_open 0 scene-refused-answer" = "pico-defect `vendor/zenoh-pico/src/transport/manager.c` @ `ret = _z_unicast_open_client(&tp_param, zl, local_zid);` against `vendor/zenoh-pico/include/zenoh-pico/protocol/definitions/transport.h` @ `1) in response to an OPEN message which is not accepted;` by crates/wz-integration-tests/tests/system/files/pico_open_answers_twice_and_diff.rs::a_refused_answer_names_its_cause_and_tells_the_peer"
 
 # The first locator takes the connection and answers nothing, and the second answers. With a connect
@@ -2856,6 +2857,10 @@
 "z_publisher_options_default 1 member-out-of-range" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_publisher_options_default 1 null" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_publisher_options_default 1 zeroed" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
+
+# A peer that has not said what it holds may have a match on its way. zenoh-pico holds a put back from
+# the publisher's declaration on, answers it as sent and loses it; wz sends it.
+"z_publisher_put 0 scene-untold-peer" = "pico-defect `vendor/zenoh-pico/src/net/filtering.c` @ `ctx->state = WRITE_FILTER_ACTIVE;` against `vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `* Puts data for the keyexpr bound to the given publisher.` by crates/wz-integration-tests/tests/system/files/pico_untold_peer_twice_and_diff.rs::a_first_put_and_get_reach_a_peer_that_has_not_told_on_wz_alone"
 "z_publisher_put 1 boundary" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_publisher_put 1 live-empty" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_publisher_put 1 loan-of-gravestone" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
@@ -2938,6 +2943,9 @@
 "z_querier_drop 1 moved-from" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"
 "z_querier_drop 1 null" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"
 "z_querier_get 0 scene-subscriber-alone" = "pico-defect `vendor/zenoh-pico/src/net/filtering.c` @ `case _Z_INTEREST_MSG_TYPE_DECL_QUERYABLE: {` against `vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `* Query data from the matching queryables in the system.` by crates/wz-integration-tests/tests/it/files/pico_keyexpr_declaration_twice_and_diff.rs::a_pico_peer_beside_a_peer_puts_the_same_wire_as_the_real_pico"
+
+# The same of a querier's get.
+"z_querier_get 0 scene-untold-peer" = "pico-defect `vendor/zenoh-pico/src/net/filtering.c` @ `ctx->state = WRITE_FILTER_ACTIVE;` against `vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `* Query data from the matching queryables in the system.` by crates/wz-integration-tests/tests/system/files/pico_untold_peer_twice_and_diff.rs::a_first_put_and_get_reach_a_peer_that_has_not_told_on_wz_alone"
 "z_querier_get 1 boundary" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_querier_get 1 live-empty" = "pico-defect `vendor/zenoh-pico/src/api/api.c` @ `should_proceed = should_proceed || (session->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE);` against `vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ ` if put operation is successful, ` by crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_querier_get 1 loan-of-gravestone" = "pico-defect `vendor/zenoh-pico/src/api/api.c` @ `should_proceed = should_proceed || (session->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE);` against `vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ ` if put operation is successful, ` by crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"

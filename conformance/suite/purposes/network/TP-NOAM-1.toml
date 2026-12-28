@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-NOAM-1", words = ["A network OAM: ... and flag Z.", "Then the OAM id ... by its encoding."] },
+    { of = "B-NET-1", words = ["OAM 0x1f"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT sends one Frame of three network OAMs of the id 0x7000 and a Push on a/b, the bodies of the OAMs a unit, a 64-bit integer and a byte sequence, and the last with an extension."
+then = "The first sample the UT indicates is that of the Push."

@@ -5859,12 +5859,7 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-3/C1k') }}
         run: bash scripts/run-ci.sh --layer C1k
 
-      # R311y589 — runtime-zero-copy stopped being an empty flag and became the
-      # first consumer of an `sce:kind="buffer-pool"` emit. Both arena arms run
-      # here for the reason the lane's own comment gives: the seam's claim is
-      # that swapping the arena changes only where the bytes land, and one arm
-      # cannot state that.
-      - name: Layer C1bq — runtime-zero-copy arena, both arms (R311y589)
+      - name: Layer C1bq — runtime-zero-copy arena
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-3/C1bq') }}
         run: bash scripts/run-ci.sh --layer C1bq
 

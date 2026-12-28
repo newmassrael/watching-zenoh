@@ -1,0 +1,17 @@
+title = "one read, step 5i5: a unit that ends its place is let go of in the walk that read it"
+design = "docs/design/one-read.md"
+section = "6.1"
+status = "branch"
+branch = "rxs-unit-after-1228"
+change = "Iac123cd3014878691a78ffeb865f19e97683d4cc"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# A step of the replacement one-read, judged where that is complete (note 6.1).
+# SessionDatagramLink::unit_after was in the walk while the walk alone called it. The hand of a record left asks it too
+# (one-read-5i4), and it stood apart: a message received, one thread, 2,509 instructions before and 2,537 after, 37 of
+# them in it and 9 fewer in row_step. Estimated of this step: 28 fewer there. Not measured.
+# The images hold no input in a place of the stream's (`placed-reads`), and none of them moves by it.
+deletes = ["the call from LinkSession::take_input_now to unit_after"]
+adds = ["StreamFlow::unit_after_within"]
+after = ["one-read-5i4"]

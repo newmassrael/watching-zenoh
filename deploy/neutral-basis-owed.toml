@@ -766,7 +766,6 @@
 "feature wz-capi-pico-ext message-payload" = "unclassified"
 "feature wz-capi-pico-ext multi-thread" = "unclassified"
 "feature wz-capi-pico-ext proto-text" = "unclassified"
-"feature wz-capi-pico-ext publication-options" = "unclassified"
 "feature wz-capi-pico-ext query" = "unclassified"
 "feature wz-capi-pico-ext replay-cache" = "unclassified"
 "feature wz-capi-pico-ext time-base" = "unclassified"

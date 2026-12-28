@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-RESP-4", words = ["A Response ... the session goes on."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERY"
+primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
+with = "A session is established."
+when = "The UT gets a/b, then c/d; the LT answers the second Request it reads with one Response and one ResponseFinal of its id and then with another Response of it, and then answers the first with one Response and one ResponseFinal of its id."
+then = "The two Requests have different ids; the UT indicates the reply and the end of the get on c/d, then those of the get on a/b, and the late reply of neither."

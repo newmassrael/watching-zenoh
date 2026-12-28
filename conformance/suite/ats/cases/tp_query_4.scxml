@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-QUERY-4 (purposes/network.toml): the body of a query is written and read
+  TP-QUERY-4 (purposes/network): the body of a query is written and read
   as an encoding and a payload.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

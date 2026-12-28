@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-PUSH-4 (purposes/network.toml): a Put and a Del of an advanced publisher carry the timestamp
+  TP-PUSH-4 (purposes/network): a Put and a Del of an advanced publisher carry the timestamp
   the user gave them.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

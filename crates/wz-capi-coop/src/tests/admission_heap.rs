@@ -27,11 +27,13 @@ fn dialler(at: usize) -> [u8; 4] {
 }
 
 /// The admission of a listening session whose `link-admission` policy is on, asked as its links'
-/// handshakes ask it, admits a link from each of as many nodes as it has rows, refuses the one past them, and judges two links to one
-/// node that cross (the session dials a node that dials it at once: the link the lower zid
-/// dialled supersedes the other), all with no memory of the heap. Turned red by an admission
-/// whose rows grow when a link takes one, by a judgement that collects the links it supersedes
-/// in memory of its own, or by a lease that copies the node it names out of the handshake.
+/// handshakes ask it, admits a link from each of as many nodes as it has rows, refuses the one
+/// past them, and judges two links to one node that cross (the session dials a node that dials it
+/// at once: the link the lower zid dialled waits for the end of the session's own dial, refused
+/// where the dial came up and admitted where it did not), all with no memory of the heap. Turned
+/// red by an admission whose rows grow when a link takes one, by a judgement that collects the
+/// links that wait in memory of its own, or by a lease that copies the node it names out of the
+/// handshake.
 #[test]
 fn a_listening_sessions_admission_takes_no_memory_once_it_is_open() {
     let sim = Sim::new(0x5eed_ad01);
@@ -48,7 +50,7 @@ fn a_listening_sessions_admission_takes_no_memory_once_it_is_open() {
     let mut held = Vec::with_capacity(rows);
     let mut admitted = 0usize;
     let mut past_refused = false;
-    let mut crossing = (false, false, false, None);
+    let mut crossings = [Crossing::default(); 2];
 
     let allocations = counted(|| {
         for zid in &zids {
@@ -63,16 +65,19 @@ fn a_listening_sessions_admission_takes_no_memory_once_it_is_open() {
         drop(refused);
         held.clear();
 
-        let mut dial = LinkLease::placed(admission, true);
-        let dial_reserved = dial.reserve(Some(&lower));
-        let mut inbound = LinkLease::placed(admission, false);
-        let inbound_admitted = inbound.reserve(Some(&lower));
-        crossing = (
-            dial_reserved,
-            inbound_admitted,
-            dial.confirm(),
-            inbound.node(),
-        );
+        for (dial_comes_up, crossing) in [true, false].into_iter().zip(&mut crossings) {
+            let mut dial = LinkLease::placed(admission, true);
+            let mut inbound = LinkLease::placed(admission, false);
+            crossing.dial_reserved = dial.reserve(Some(&lower));
+            crossing.inbound_waited = !inbound.reserve(Some(&lower)) && inbound.waits();
+            if dial_comes_up {
+                crossing.dial_kept = dial.confirm();
+            } else {
+                dial.release();
+            }
+            crossing.inbound_admitted = inbound.reserve(Some(&lower));
+            crossing.inbound_waits_on = inbound.waits();
+        }
     });
 
     assert_eq!(
@@ -84,11 +89,38 @@ fn a_listening_sessions_admission_takes_no_memory_once_it_is_open() {
         "CONTROL: a link from each of as many nodes as the rows is admitted"
     );
     assert!(past_refused, "CONTROL: the link past the rows is refused");
+    let waited = Crossing {
+        dial_reserved: true,
+        inbound_waited: true,
+        ..Crossing::default()
+    };
     assert_eq!(
-        crossing,
-        (true, true, false, Some(lower)),
-        "CONTROL: the lower node's link supersedes the session's dial, and names its node"
+        crossings,
+        [
+            Crossing {
+                dial_kept: true,
+                ..waited
+            },
+            Crossing {
+                inbound_admitted: true,
+                ..waited
+            },
+        ],
+        "CONTROL: the lower node's link waits for the session's dial, and its end answers it"
     );
+}
+
+/// What the admission answered two links to one node that cross.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Crossing {
+    dial_reserved: bool,
+    /// The node's link was let through neither past the dial nor refused.
+    inbound_waited: bool,
+    dial_kept: bool,
+    /// The node's link was let through once the dial ended.
+    inbound_admitted: bool,
+    /// The node's link still waits past the dial's end.
+    inbound_waits_on: bool,
 }
 
 /// A session that listens on a port of the simulated world.

@@ -263,9 +263,6 @@ pub struct PlacedNodeHlc {
     /// As [`NodeHlc`]'s.
     #[cfg(feature = "time-hlc")]
     trusted_only: bool,
-    /// As [`NodeHlc`]'s.
-    #[cfg(feature = "time-hlc")]
-    clock_refused: Option<MaxDeltaRefused>,
 }
 
 /// A node's clock lent for one use, by its placed holder ([`PlacedNodeHlc::view`]) or its counted
@@ -440,7 +437,7 @@ pub enum MaxDeltaRefused {
         stated_ms: u64,
     },
     /// The bound the node's creator's configuration states
-    /// ([`PlacedNodeHlc::for_node_configured_by`]) is one the build does not allow for
+    /// ([`PlacedNodeHlc::bound_configured_by`]) is one the build does not allow for
     /// `CLOCK_MAX_FORWARD_STEP_MS`.
     Configured(wz_session_core::limit_binding::OutsideLimitDomain),
 }
@@ -600,12 +597,49 @@ fn configured_max_delta(
     Ok(bound_of(NodeClockLimits { max_forward_step }))
 }
 
-/// The bound of a node's clock its creator resolved before building it
-/// ([`PlacedNodeHlc::bound_configured_by`]), which [`PlacedNodeHlc::for_node_bounded`] builds
-/// the clock with: the bound, or why it is refused where the node builds no clock over it.
+/// A node's clock its creator resolved before building it
+/// ([`PlacedNodeHlc::bound_configured_by`]), which [`PlacedNodeHlc::for_node_bounded`] builds:
+/// whether the node builds one, the identity its stamps carry, and its bound. A refused bound is
+/// no value of this, so what is built of it holds no refusal.
 pub struct NodeClockBound {
+    /// The identity and the bound of the clock, `None` for a node that builds none.
     #[cfg(feature = "time-hlc")]
-    max_delta: Result<wz_session_core::ntp64::Ntp64, MaxDeltaRefused>,
+    clock: Option<(
+        wz_session_core::sample::TimestampZid,
+        wz_session_core::ntp64::Ntp64,
+    )>,
+    /// Whether the node's role stamps.
+    #[cfg(feature = "time-hlc")]
+    stamps: bool,
+}
+
+#[cfg(feature = "time-hlc")]
+impl NodeClockBound {
+    /// The clock of the node `zid` of role `whatami` over the bound `max_delta` resolved to.
+    ///
+    /// The bound matters only to a node that builds a clock: one whose role stamps, or, with
+    /// `pubsub-ts-stack`, any node, which records interceptions with a clock of its own. Upstream
+    /// likewise meets the variable only when it builds an HLC. A node that builds none is not
+    /// refused for a bound it would never use.
+    fn over(
+        zid: &[u8],
+        whatami: WhatAmI,
+        enabled: TimestampingEnabled,
+        max_delta: Result<wz_session_core::ntp64::Ntp64, MaxDeltaRefused>,
+    ) -> Result<Self, MaxDeltaRefused> {
+        let stamps = enabled.get(whatami);
+        // The identity is checked once, here, and not on each stamp: a clock whose every stamp
+        // would be refused is no clock, and a node that holds one would say it stamps
+        // (`is_stamping`) and lend an identity no peer can be sent. Upstream cannot be handed
+        // such an id: its HLC takes the zid as a `uhlc::ID`
+        // (`zenoh/src/net/runtime/mod.rs` @ `HLCBuilder::new().with_id(uhlc::ID::from(&zid)).build()`),
+        // which holds sixteen bytes at most (`uhlc-0.8.2/src/id.rs` @ `if size > Self::MAX_SIZE {`).
+        let clock = match wz_session_core::sample::TimestampZid::new(zid) {
+            Some(id) if stamps || cfg!(feature = "pubsub-ts-stack") => Some((id, max_delta?)),
+            _ => None,
+        };
+        Ok(Self { clock, stamps })
+    }
 }
 
 /// The bound a node's configuration states, `max_delta_ms`, or where it states none the one
@@ -630,84 +664,28 @@ fn bound_of(limits: NodeClockLimits) -> wz_session_core::ntp64::Ntp64 {
 }
 
 impl PlacedNodeHlc {
-    /// Build this node's clock: `Some` when [`TimestampingEnabled`] says a node
-    /// of role `whatami` timestamps, `None` otherwise. Its stamps carry `zid`
-    /// and its time is the system clock through
-    /// [`SystemEpoch`](crate::timestamp_source::SystemEpoch), the same source
-    /// as the [`wall_clock_ntp64`](crate::timestamp_source::wall_clock_ntp64) SSOT.
+    /// The clock of a node of role `whatami`, resolved before it is built
+    /// ([`Self::for_node_bounded`]): whether [`TimestampingEnabled`] says such a node timestamps,
+    /// the `zid` its stamps carry, and its bound. For a creator that refuses a bound the node does
+    /// not honour before it takes anything, and builds the clock where it keeps it after.
     ///
-    /// Mirrors zenoh's `(*..enabled().get(whatami)).then(|| Arc::new(..))` — the
-    /// gate is evaluated ONCE at node construction, not per stamp, so a build
-    /// that does not stamp pays nothing per message.
-    ///
-    /// Call this ONCE per node, place the result where the node's holders reach it, and lend it
-    /// to each consumer ([`Self::view`]). Building it twice re-introduces the duplicate-`ID`
-    /// defect the module note describes; that is why the parameter list is the node's identity
-    /// and role rather than anything a per-consumer call site would have handy.
-    ///
-    /// `policy` is the snapshot the node's creator resolved: the node's `clock-quality-stamping`
-    /// policy is the one it holds, read once, here.
-    ///
-    /// `limits` is the snapshot of the runtime limits the node's creator resolved: the clock's
-    /// bound is its `CLOCK_MAX_FORWARD_STEP_MS` unless `UHLC_MAX_DELTA_MS` states another. A
-    /// creator that holds no runtime limits of its own hands
-    /// [`RuntimeLimits::BUILD`](wz_session_core::limits::RuntimeLimits::BUILD). A stated bound the
-    /// node does not honour is refused: the node is built without the clock, and
-    /// [`Self::clock_refused`] says why, so its creator can refuse to go on with it.
-    ///
-    /// A `zid` longer than the sixteen bytes a timestamp carries builds no clock either, whatever
-    /// the role: every stamp of the clock would carry it, and none can. No zenoh id is that long,
-    /// so a node's creator that holds a session's zid never meets this.
-    pub fn for_node_by(
-        zid: &[u8],
-        whatami: WhatAmI,
-        enabled: TimestampingEnabled,
-        policy: &SessionPolicy,
-        limits: &RuntimeLimits,
-    ) -> Self {
-        Self::for_node_configured_by(
-            zid,
-            whatami,
-            enabled,
-            policy,
-            NodeClockLimits::of(limits),
-            None,
-        )
-    }
-
-    /// [`for_node_by`](Self::for_node_by) with the bound the node's creator's configuration
-    /// states, `max_delta_ms` in milliseconds, as `uhlc`'s builder takes one in place of the one
-    /// its environment gives (`uhlc-0.8.2/src/lib.rs` @
+    /// `max_delta_ms` is the bound the node's configuration states, in milliseconds, as `uhlc`'s
+    /// builder takes one in place of the one its environment gives (`uhlc-0.8.2/src/lib.rs` @
     /// `pub fn with_max_delta(mut self, delta: Duration) -> HLCBuilder {`). `None` states none:
     /// the bound is then `limits`' `CLOCK_MAX_FORWARD_STEP_MS`, whose build default is upstream's
     /// (`uhlc-0.8.2/src/lib.rs` @ `const DEFAULT_DELTA_MS: u64 = 500;`), unless
     /// `UHLC_MAX_DELTA_MS` states another. A stated bound is selected over `limits` and the
     /// environment does not move it; one the build does not allow is refused
-    /// ([`MaxDeltaRefused::Configured`]), as [`for_node_by`](Self::for_node_by) refuses one the
-    /// environment states. `limits` is what the clock reads of the runtime limits the creator
-    /// resolved ([`NodeClockLimits::of`]), for a creator that holds it beside its configuration.
-    #[cfg_attr(not(feature = "time-hlc"), allow(unused_variables))]
-    pub fn for_node_configured_by(
-        zid: &[u8],
-        whatami: WhatAmI,
-        enabled: TimestampingEnabled,
-        policy: &SessionPolicy,
-        limits: NodeClockLimits,
-        max_delta_ms: Option<usize>,
-    ) -> Self {
-        let bound = NodeClockBound {
-            #[cfg(feature = "time-hlc")]
-            max_delta: resolved_max_delta(limits, max_delta_ms),
-        };
-        Self::for_node_bounded(zid, whatami, enabled, policy, bound)
-    }
-
-    /// The bound [`Self::for_node_configured_by`] would build the clock of the same node with,
-    /// resolved once, before the clock is built ([`Self::for_node_bounded`]): for a creator that
-    /// refuses a bound the node does not honour before it takes anything, and builds the clock
-    /// where it keeps it after. Refused only where a clock would be built over it, as that
-    /// constructor records the refusal ([`Self::clock_refused`]): a node that builds none is not
+    /// ([`MaxDeltaRefused::Configured`]), and so is one the environment states that it does not.
+    /// `limits` is what the clock reads of the runtime limits the creator resolved
+    /// ([`NodeClockLimits::of`]), for a creator that holds it beside its configuration.
+    ///
+    /// Refused only where a clock would be built over the bound: a node that builds none is not
     /// refused for a bound it would never use.
+    ///
+    /// A `zid` longer than the sixteen bytes a timestamp carries builds no clock, whatever the
+    /// role: every stamp of the clock would carry it, and none can. No zenoh id is that long, so a
+    /// node's creator that holds a session's zid never meets this.
     #[cfg_attr(not(feature = "time-hlc"), allow(unused_variables))]
     pub fn bound_configured_by(
         zid: &[u8],
@@ -718,12 +696,12 @@ impl PlacedNodeHlc {
     ) -> Result<NodeClockBound, MaxDeltaRefused> {
         #[cfg(feature = "time-hlc")]
         {
-            let builds = wz_session_core::sample::TimestampZid::new(zid).is_some()
-                && (enabled.get(whatami) || cfg!(feature = "pubsub-ts-stack"));
-            match resolved_max_delta(limits, max_delta_ms) {
-                Err(refused) if builds => Err(refused),
-                max_delta => Ok(NodeClockBound { max_delta }),
-            }
+            NodeClockBound::over(
+                zid,
+                whatami,
+                enabled,
+                resolved_max_delta(limits, max_delta_ms),
+            )
         }
         #[cfg(not(feature = "time-hlc"))]
         {
@@ -731,45 +709,46 @@ impl PlacedNodeHlc {
         }
     }
 
-    /// [`Self::for_node_configured_by`] over the bound its creator resolved
-    /// ([`Self::bound_configured_by`]), for the same node: the bound is read once.
+    /// Build the clock `bound` resolved ([`Self::bound_configured_by`]). Its time is the system
+    /// clock through [`SystemEpoch`](crate::timestamp_source::SystemEpoch), the same source as the
+    /// [`wall_clock_ntp64`](crate::timestamp_source::wall_clock_ntp64) SSOT, or the process's
+    /// registered clocks in a build that reads them.
+    ///
+    /// Mirrors zenoh's `(*..enabled().get(whatami)).then(|| Arc::new(..))` — the
+    /// gate is evaluated ONCE at node construction, not per stamp, so a build
+    /// that does not stamp pays nothing per message.
+    ///
+    /// Call this ONCE per node, place the result where the node's holders reach it, and lend it
+    /// to each consumer ([`Self::view`]). Building it twice re-introduces the duplicate-`ID`
+    /// defect the module note describes; that is why the bound is the node's identity and role
+    /// rather than anything a per-consumer call site would have handy.
+    ///
+    /// `policy` is the snapshot the node's creator resolved: the node's `clock-quality-stamping`
+    /// policy is the one it holds, read once, here.
     #[cfg_attr(not(feature = "time-hlc"), allow(unused_variables))]
-    pub fn for_node_bounded(
-        zid: &[u8],
-        whatami: WhatAmI,
-        enabled: TimestampingEnabled,
-        policy: &SessionPolicy,
-        bound: NodeClockBound,
-    ) -> Self {
+    pub fn for_node_bounded(policy: &SessionPolicy, bound: NodeClockBound) -> Self {
         #[cfg(feature = "time-hlc")]
         {
-            let max_delta = bound.max_delta;
             let stamping = policy.clock_quality_stamping();
             #[cfg(feature = "clock-source")]
             {
                 let registry = crate::instruments::clocks();
                 Self::over_source_bounded(
-                    zid,
-                    whatami,
-                    enabled,
                     NodeEpoch::Registered(crate::clock_registry::RegisteredOrSystem::over(
                         registry,
                     )),
                     StandingHome::Shared(registry.standing()),
                     stamping,
-                    max_delta,
+                    bound,
                 )
             }
             #[cfg(not(feature = "clock-source"))]
             {
                 Self::over_source_bounded(
-                    zid,
-                    whatami,
-                    enabled,
                     NodeEpoch::System,
                     StandingHome::Own(alloc::boxed::Box::default()),
                     stamping,
-                    max_delta,
+                    bound,
                 )
             }
         }
@@ -779,14 +758,11 @@ impl PlacedNodeHlc {
         }
     }
 
-    /// [`Self::for_node_bounded`] over `source`, as [`Self::for_node_over_source_by`] takes one:
-    /// for a creator that resolved the bound before it takes anything and whose session's clock
-    /// tells the wall clock's time itself.
+    /// [`Self::for_node_bounded`] over `source`, a clock the application owns, in place of the
+    /// system clock: what `uhlc`'s `HLCBuilder::with_clock` gives upstream's node. Its standing is
+    /// its own, as a node over the system clock keeps.
     #[cfg_attr(not(feature = "time-hlc"), allow(unused_variables))]
     pub fn for_node_over_source_bounded(
-        zid: &[u8],
-        whatami: WhatAmI,
-        enabled: TimestampingEnabled,
         source: impl wz_session_core::epoch::EpochSource + Send + Sync + 'static,
         policy: &SessionPolicy,
         bound: NodeClockBound,
@@ -794,13 +770,10 @@ impl PlacedNodeHlc {
         #[cfg(feature = "time-hlc")]
         {
             Self::over_source_bounded(
-                zid,
-                whatami,
-                enabled,
                 NodeEpoch::own(source),
                 StandingHome::Own(alloc::boxed::Box::default()),
                 policy.clock_quality_stamping(),
-                bound.max_delta,
+                bound,
             )
         }
         #[cfg(not(feature = "time-hlc"))]
@@ -809,138 +782,28 @@ impl PlacedNodeHlc {
         }
     }
 
-    /// [`for_node_by`](Self::for_node_by) reading the time from `registry` instead of the
-    /// process's own: the registered sources when there are any, the system clock when there are
-    /// none. For a host that keeps its registry elsewhere, and for a test that must not share one.
-    #[cfg(feature = "clock-source")]
-    pub fn for_node_with_registry_by<S: wz_session_core::epoch::EpochSource + Send + Sync>(
-        zid: &[u8],
-        whatami: WhatAmI,
-        enabled: TimestampingEnabled,
-        registry: &'static crate::clock_registry::ClockRegistry<'static, S>,
-        policy: &SessionPolicy,
-        limits: &RuntimeLimits,
-    ) -> Self {
-        Self::over_source(
-            zid,
-            whatami,
-            enabled,
-            NodeEpoch::Registered(crate::clock_registry::RegisteredOrSystem::over(registry)),
-            StandingHome::Shared(registry.standing()),
-            policy.clock_quality_stamping(),
-            limits,
-        )
-    }
-
-    /// [`for_node_by`](Self::for_node_by) over `source`, a clock the application owns, in place of
-    /// the system clock: what `uhlc`'s `HLCBuilder::with_clock` gives upstream's node. Its standing
-    /// is its own, as a node over the system clock keeps.
-    #[cfg(feature = "time-hlc")]
-    pub fn for_node_over_source_by(
-        zid: &[u8],
-        whatami: WhatAmI,
-        enabled: TimestampingEnabled,
-        source: impl wz_session_core::epoch::EpochSource + Send + Sync + 'static,
-        policy: &SessionPolicy,
-        limits: &RuntimeLimits,
-    ) -> Self {
-        Self::over_source(
-            zid,
-            whatami,
-            enabled,
-            NodeEpoch::own(source),
-            StandingHome::Own(alloc::boxed::Box::default()),
-            policy.clock_quality_stamping(),
-            limits,
-        )
-    }
-
-    /// The node over `source`, for the role gate `enabled` says, keeping its standing in
-    /// `standing`, stamping data as `stamping` says and bounded as `limits` and the environment
-    /// say.
-    #[cfg(feature = "time-hlc")]
-    fn over_source(
-        zid: &[u8],
-        whatami: WhatAmI,
-        enabled: TimestampingEnabled,
-        source: NodeEpoch,
-        standing: StandingHome,
-        stamping: wz_session_core::policy::ClockQualityStamping,
-        limits: &RuntimeLimits,
-    ) -> Self {
-        Self::over_source_bounded(
-            zid,
-            whatami,
-            enabled,
-            source,
-            standing,
-            stamping,
-            max_delta_at_open(NodeClockLimits::of(limits)),
-        )
-    }
-
-    /// [`Self::over_source`] with the bound already resolved: the clock's bound, or why the stated
-    /// one is refused.
-    ///
-    /// The bound matters only to a node that builds a clock: one whose role stamps, or, with
-    /// `pubsub-ts-stack`, any node, which records interceptions with a clock of its own. Upstream
-    /// likewise meets the variable only when it builds an HLC. A node that builds none is not
-    /// refused for a bound it would never use.
+    /// The node of `bound` over `source`, keeping its standing in `standing` and stamping data as
+    /// `stamping` says.
     #[cfg(feature = "time-hlc")]
     fn over_source_bounded(
-        zid: &[u8],
-        whatami: WhatAmI,
-        enabled: TimestampingEnabled,
         source: NodeEpoch,
         standing: StandingHome,
         stamping: wz_session_core::policy::ClockQualityStamping,
-        max_delta: Result<wz_session_core::ntp64::Ntp64, MaxDeltaRefused>,
+        bound: NodeClockBound,
     ) -> Self {
-        let stamps = enabled.get(whatami);
-        // The identity is checked once, here, and not on each stamp: a clock whose every stamp
-        // would be refused is no clock, and a node that holds one would say it stamps
-        // (`is_stamping`) and lend an identity no peer can be sent. Upstream cannot be handed
-        // such an id: its HLC takes the zid as a `uhlc::ID`
-        // (`zenoh/src/net/runtime/mod.rs` @ `HLCBuilder::new().with_id(uhlc::ID::from(&zid)).build()`),
-        // which holds sixteen bytes at most (`uhlc-0.8.2/src/id.rs` @ `if size > Self::MAX_SIZE {`).
-        let id = wz_session_core::sample::TimestampZid::new(zid);
-        let (own, clock_refused) = match id {
-            Some(id) if stamps || cfg!(feature = "pubsub-ts-stack") => match max_delta {
-                Ok(max_delta) => (Some(build_clock(id, source, standing, max_delta)), None),
-                Err(refused) => (None, Some(refused)),
-            },
-            _ => (None, None),
-        };
         // Upstream's shipped default; `with_drop_future_timestamp` is how a
         // host that read the key states otherwise.
         Self {
-            own,
-            stamps,
+            own: bound
+                .clock
+                .map(|(id, max_delta)| build_clock(id, source, standing, max_delta)),
+            stamps: bound.stamps,
             #[cfg(all(feature = "time-hlc", feature = "codec-push"))]
             drop_future_timestamp: false,
             trusted_only: matches!(
                 wz_session_core::policy_binding::in_build(stamping),
                 wz_session_core::policy::ClockQualityStamping::TrustedOnly
             ),
-            clock_refused,
-        }
-    }
-
-    /// Why the node holds no clock although it was to have one: the bound `UHLC_MAX_DELTA_MS`
-    /// states is one it does not honour. `None` for a node whose clock was built, for one that was
-    /// to have none, and on every build without `time-hlc`, which reads no bound.
-    ///
-    /// A creator that can fail (an open that returns an error) refuses with this; one that cannot
-    /// still runs a node that stamps nothing with an HLC, as a node whose role does not stamp,
-    /// rather than one whose bound silently differs from what was stated.
-    pub fn clock_refused(&self) -> Option<&MaxDeltaRefused> {
-        #[cfg(feature = "time-hlc")]
-        {
-            self.clock_refused.as_ref()
-        }
-        #[cfg(not(feature = "time-hlc"))]
-        {
-            None
         }
     }
 
@@ -1004,8 +867,15 @@ impl PlacedNodeHlc {
 }
 
 impl NodeHlc {
-    /// [`PlacedNodeHlc::for_node_by`], counted: the clock in an allocation of its own, which every
-    /// clone of this shares.
+    /// This node's clock over the system clock ([`PlacedNodeHlc::for_node_bounded`]), in an
+    /// allocation of its own which every clone of this shares.
+    ///
+    /// `limits` is the snapshot of the runtime limits the node's creator resolved: the clock's
+    /// bound is its `CLOCK_MAX_FORWARD_STEP_MS` unless `UHLC_MAX_DELTA_MS` states another. A
+    /// creator that holds no runtime limits of its own hands
+    /// [`RuntimeLimits::BUILD`](wz_session_core::limits::RuntimeLimits::BUILD). A stated bound the
+    /// node does not honour is refused: the node is built without the clock, and
+    /// [`Self::clock_refused`] says why, so its creator can refuse to go on with it.
     pub fn for_node_by(
         zid: &[u8],
         whatami: WhatAmI,
@@ -1013,10 +883,21 @@ impl NodeHlc {
         policy: &SessionPolicy,
         limits: &RuntimeLimits,
     ) -> Self {
-        PlacedNodeHlc::for_node_by(zid, whatami, enabled, policy, limits).into()
+        Self::bounded(
+            PlacedNodeHlc::bound_configured_by(
+                zid,
+                whatami,
+                enabled,
+                NodeClockLimits::of(limits),
+                None,
+            ),
+            |bound| PlacedNodeHlc::for_node_bounded(policy, bound),
+        )
     }
 
-    /// [`PlacedNodeHlc::for_node_with_registry_by`], counted.
+    /// [`for_node_by`](Self::for_node_by) reading the time from `registry` instead of the
+    /// process's own: the registered sources when there are any, the system clock when there are
+    /// none. For a host that keeps its registry elsewhere, and for a test that must not share one.
     #[cfg(feature = "clock-source")]
     pub fn for_node_with_registry_by<S: wz_session_core::epoch::EpochSource + Send + Sync>(
         zid: &[u8],
@@ -1026,11 +907,29 @@ impl NodeHlc {
         policy: &SessionPolicy,
         limits: &RuntimeLimits,
     ) -> Self {
-        PlacedNodeHlc::for_node_with_registry_by(zid, whatami, enabled, registry, policy, limits)
-            .into()
+        Self::bounded(
+            PlacedNodeHlc::bound_configured_by(
+                zid,
+                whatami,
+                enabled,
+                NodeClockLimits::of(limits),
+                None,
+            ),
+            |bound| {
+                PlacedNodeHlc::over_source_bounded(
+                    NodeEpoch::Registered(crate::clock_registry::RegisteredOrSystem::over(
+                        registry,
+                    )),
+                    StandingHome::Shared(registry.standing()),
+                    policy.clock_quality_stamping(),
+                    bound,
+                )
+            },
+        )
     }
 
-    /// [`PlacedNodeHlc::for_node_over_source_by`], counted.
+    /// [`for_node_by`](Self::for_node_by) over `source`
+    /// ([`PlacedNodeHlc::for_node_over_source_bounded`]).
     #[cfg(feature = "time-hlc")]
     pub fn for_node_over_source_by(
         zid: &[u8],
@@ -1040,10 +939,20 @@ impl NodeHlc {
         policy: &SessionPolicy,
         limits: &RuntimeLimits,
     ) -> Self {
-        PlacedNodeHlc::for_node_over_source_by(zid, whatami, enabled, source, policy, limits).into()
+        Self::bounded(
+            PlacedNodeHlc::bound_configured_by(
+                zid,
+                whatami,
+                enabled,
+                NodeClockLimits::of(limits),
+                None,
+            ),
+            |bound| PlacedNodeHlc::for_node_over_source_bounded(source, policy, bound),
+        )
     }
 
-    /// [`PlacedNodeHlc::over_source_bounded`], counted.
+    /// The node over `source` whose bound resolved to `max_delta`, keeping its standing in
+    /// `standing`.
     #[cfg(all(test, feature = "time-hlc"))]
     fn over_source_bounded(
         zid: &[u8],
@@ -1054,16 +963,36 @@ impl NodeHlc {
         stamping: wz_session_core::policy::ClockQualityStamping,
         max_delta: Result<wz_session_core::ntp64::Ntp64, MaxDeltaRefused>,
     ) -> Self {
-        PlacedNodeHlc::over_source_bounded(
-            zid,
-            whatami,
-            enabled,
-            NodeEpoch::own(source),
-            standing,
-            stamping,
-            max_delta,
+        Self::bounded(
+            NodeClockBound::over(zid, whatami, enabled, max_delta),
+            |bound| {
+                PlacedNodeHlc::over_source_bounded(
+                    NodeEpoch::own(source),
+                    standing,
+                    stamping,
+                    bound,
+                )
+            },
         )
-        .into()
+    }
+
+    /// The clock `place` builds of `bound`, counted, or the node without one that says why its
+    /// bound was refused.
+    fn bounded(
+        bound: Result<NodeClockBound, MaxDeltaRefused>,
+        place: impl FnOnce(NodeClockBound) -> PlacedNodeHlc,
+    ) -> Self {
+        match bound {
+            Ok(bound) => place(bound).into(),
+            #[cfg(feature = "time-hlc")]
+            Err(refused) => Self {
+                clock_refused: Some(refused),
+                ..Self::disabled()
+            },
+            // A build without the clock resolves no bound, so it refuses none.
+            #[cfg(not(feature = "time-hlc"))]
+            Err(_) => Self::disabled(),
+        }
     }
 
     /// Why the node holds no clock although it was to have one: the bound `UHLC_MAX_DELTA_MS`
@@ -1257,7 +1186,7 @@ impl From<PlacedNodeHlc> for NodeHlc {
                 #[cfg(all(feature = "time-hlc", feature = "codec-push"))]
                 drop_future_timestamp: placed.drop_future_timestamp,
                 trusted_only: placed.trusted_only,
-                clock_refused: placed.clock_refused,
+                clock_refused: None,
             }
         }
         #[cfg(not(feature = "time-hlc"))]
@@ -1856,7 +1785,6 @@ impl core::fmt::Debug for PlacedNodeHlc {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("PlacedNodeHlc")
             .field("stamping", &self.view().is_stamping())
-            .field("clock_refused", &self.clock_refused())
             .finish()
     }
 }

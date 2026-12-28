@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-EXT-12 (purposes/transport.toml): a Response with a mandatory extension
+  TP-EXT-12 (purposes/transport): a Response with a mandatory extension
   the implementation does not know is refused.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

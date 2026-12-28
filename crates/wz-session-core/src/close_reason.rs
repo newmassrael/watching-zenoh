@@ -124,6 +124,10 @@ impl CloseReason {
     }
 }
 
+/// The length of a Close with no extension: its header and its reason. The least a batch holds to
+/// take one.
+pub const CLOSE_BYTES: usize = 2;
+
 /// Whether this build can tell a peer with a Close carrying [`CloseReason::Expired`] that it lets
 /// go of a link it could still write to (`lease-expiry-close`, zenoh-pico's behaviour), or ends
 /// every such link with nothing on the wire, as zenoh does. Which sessions owe that Close is their

@@ -315,7 +315,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     ))]
     engine.push(("followers", offset_of!(Engine, followers)));
     engine.push(("zid", offset_of!(Engine, zid)));
-    engine.push(("closed", offset_of!(Engine, closed)));
+    engine.push(("standing", offset_of!(Engine, standing)));
     engine.push(("closing", offset_of!(Engine, closing)));
     engine.push(("dial_opened", offset_of!(Engine, dial_opened)));
     #[cfg(wz_joins_apart)]
@@ -381,7 +381,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     #[cfg(feature = "open-plan")]
     half.push(("aggregation", offset_of!(Half, aggregation)));
     half.push(("released", offset_of!(Half, released)));
-    half.push(("link_came_up", offset_of!(Half, link_came_up)));
+    half.push(("links_so_far", offset_of!(Half, links_so_far)));
     #[cfg(feature = "link-history-gate")]
     half.push(("history_gates", offset_of!(Half, history_gates)));
     #[cfg(all(feature = "push", not(wz_prepared_puts)))]

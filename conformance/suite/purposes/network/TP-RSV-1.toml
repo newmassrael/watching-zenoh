@@ -1,0 +1,14 @@
+asks = [
+    { of = "B-FRAME-1", words = ["bit 6 reserved"] },
+    { of = "B-DECL-1", words = ["bit 6 reserved"] },
+    { of = "B-RESP-2", words = ["bits 6 and 5 reserved"] },
+    { of = "B-REPLY-1", words = ["bit 6 reserved."] },
+    { of = "B-DEL-1", words = ["bit 6 reserved."] },
+    { of = "B-ERR-1", words = ["bit 5 reserved."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY", "QUERY-REPLY", "QUERY-END"]
+with = "A session is established, the UT has declared a queryable on a/b, and it has been indicated the query of a Request on a/b."
+when = "The UT replies to the query with a value, with a Del and with an error, and ends it; the LT then sends a Request on e/f."
+then = "The LT reads a Declare, a Reply, a Del, an Err and a ResponseFinal, and in none of them, nor in a Frame, is a reserved bit set."
