@@ -227,7 +227,7 @@ fn the_declarations_of_an_open_that_returned_leave_together() {
 
 /// The frame of a replay its datagram link lost is no declaration told, and no end of the link: the
 /// link stands, and its peer is told them all on it once the socket takes a datagram again, each
-/// once. The one frame is lost as the stack refuses it, for want of room or as too long, once the
+/// once. The one frame is lost as the stack refuses it, whatever its code, once the
 /// router opened the link and before the session read that it did, so the declarations were each
 /// answered as taken before it left. The CONTROLs are the link not up when the refusal is set, the
 /// refusal met by the replay, and the router told nothing by it. Turned red by a replay that counts
@@ -241,8 +241,9 @@ fn the_declarations_of_an_open_that_returned_leave_together() {
 #[test]
 fn a_replay_whose_datagram_is_lost_is_told_again_on_its_link() {
     use super::sim::SESSION_HOST;
-    use wz_runtime_coop::datagram_loss::DatagramLoss;
-    for loss in [DatagramLoss::NoRoom, DatagramLoss::Oversize] {
+    /// ENOBUFS, EMSGSIZE and EPERM, as Linux numbers them.
+    const REFUSALS: [i32; 3] = [105, 90, 1];
+    for errno in REFUSALS {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let router = sim.stand_in(CatchAll::None);
@@ -260,7 +261,7 @@ fn a_replay_whose_datagram_is_lost_is_told_again_on_its_link() {
                 "CONTROL: seed {seed:#x}: the session has not read it"
             );
             // Past a keep-alive, one byte long, which may leave before the replay.
-            sim.refuse_next_datagram_of(SESSION_HOST, 1, loss);
+            sim.refuse_next_datagram_of(SESSION_HOST, 1, errno);
             sim.reads_until(&engine, "the link to come up", || engine.faces_up() == 1);
             assert!(
                 !sim.owes_a_refusal(SESSION_HOST),
@@ -276,13 +277,13 @@ fn a_replay_whose_datagram_is_lost_is_told_again_on_its_link() {
             assert_eq!(
                 (engine.faces_up(), engine.excluded_faces()),
                 (1, 0),
-                "seed {seed:#x}: {loss:?}: the link that lost the replay stands"
+                "seed {seed:#x}: errno {errno}: the link that lost the replay stands"
             );
             for _ in 0..20 {
                 sim.advance_ms(1);
                 let _ = SessionDrive::step_once(&*engine, 0);
             }
-            assert_eq!(told_of(), 3, "seed {seed:#x}: {loss:?}: each once");
+            assert_eq!(told_of(), 3, "seed {seed:#x}: errno {errno}: each once");
             SessionDrive::close(&*engine);
         });
     }
