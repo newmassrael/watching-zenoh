@@ -6100,6 +6100,24 @@ impl<W: LinkWaits> WaitingOnSet<'_, W> {
         self.rooms.stand(&mut again.line, no_room)
     }
 
+    /// [`Self::stand`], in the line of none of `untold` (`Session::untold_of`): what the send waits
+    /// for there is no room, and one in the line would hold back the messages that may leave and
+    /// the declarations it waits for.
+    #[cfg(wz_holds_chains)]
+    pub(crate) fn stand_but(&mut self, no_room: &DroppedOn, untold: &DroppedOn) -> bool {
+        let mut lines = *no_room;
+        let mut from = 0;
+        while let Some(at) = untold.next_from(from) {
+            from = at.saturating_add(1);
+            lines.set(at, false);
+        }
+        let behind = self.stand(&lines);
+        if let Some(again) = &mut self.again {
+            again.faces = *no_room;
+        }
+        behind
+    }
+
     /// Where the last pass passed over every face it tried, sleep until one of those the send waits
     /// on may hold it back no more, `bound_us` at most (`LinkRooms::sleep_until_rung`): whether it
     /// was so passed over. `owes` answers whether the link of the face at a place is owed what goes

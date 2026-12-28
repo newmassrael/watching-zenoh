@@ -1,0 +1,33 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A link that is still telling its peer the declarations of a session carries no fragment before the end of them, where a long answer or a long put went ahead of it and the peer took the fragment for a fault and ended the link.
+
+The declarations are told at a pace, so there is a time between the first of them and the DeclareFinal that ends them. A peer that waits for that end dialled again and asked again, and the same answer ended the link again: a session of sixteen declarations and an answer of 3,000 bytes never came to stand.
+
+What fits a frame goes on meanwhile. A longer put finds no room on that link alone: a blocking one waits, tells the declarations of the link in their turns where no read does, goes whole behind the end and is answered at its own deadline where the end never leaves; a droppable one waits its own shorter wait and is then dropped there and counted. The place a chain of fragments begins is one, so the rule is read once a chain and never by a message of one frame.
+
+A query of that peer is kept in the place that keeps the queries of a link that owes answers, and handed in its order once the session's own socket took the end; nothing of the peer's is waited for. To hold back the answer alone was not enough: a callback on the reader waits for no room, and an answer longer than the one the session holds was refused and lost. Past the room for the queries kept the read stops and the next one stays in the stream, so none is refused for it; a session of datagrams leaves it in its datagram.
+
+A single-frame answer waits for the end too, as its length is not known before the query is handed. zenoh-pico tells a new peer its declarations and their end in one call, so it answers none before that end either.
+
+The forms whose sends end in their call, and the form of one dialled link with no threads, tell everything at once and are not touched.
+'''
+changes = '''
+- wz-session-core: SessionLinkActions::hold_chains, PushDeadline's HOLDS_CHAIN and SendPlace::chain refuse a chain its first fragment, with no number taken
+- wz-capi-coop: Session::hold_chains_of raises the hold as a link comes up and lets it go under the hold that wrote the end; Replays::holds_chains says who owes one
+- owed::OwesMark carries the owed end as one bit; Debts::requests_wait, DirectSink::keep_request and Session::reads_stop_for_room read it
+- Session::passes_until_room tells the declarations in their turns while a send waits for the end (tell_untold)
+- tests::final_first is new
+- docs/design/reader-stops-for-room.md and the declaration-sync-pacing help say what waits for the end
+'''
+verification = '''
+- Red first: on 00bb8f9d2cc, the tests alone, five of the six in the threaded form failed on the fragment that left ahead of the end (exit 101).
+- wz-capi-coop on 348e7873d3f, merged with main at 50e2669a7d8, tests::final_first, engine::owed, tests::queryable, engine::room_wait and tests::congestion: the threaded form 188 passed and 0 failed, the one-thread form that never waits in its read 89 passed and 0 failed.
+- wz-capi-pico on the same commit, files::replay_cache_doors: 20 of 21 passed in the threaded form and 19 of 20 in the one-thread form. The one that failed in both, held_frames_whose_link_is_lost_are_sent_on_or_counted, fails alike on main at 0f4b0ecf191 without this change (threaded form).
+- wz-session-core on f98fb5bcf8d with every feature: the tests of send_place, 72 passed and 0 failed.
+- Clippy of wz-capi-coop and of wz-session-core in their default forms, and the eighteen static gates, on 348e7873d3f: exit 0; the preflight of that tip onto main at 0f4b0ecf191: exit 0.
+- Not run at the submission: clippy of the other forms, the sizes of the images, a node of another implementation, and the core test of a session that holds its chains.
+'''
+carry = '''
+- None.
+'''

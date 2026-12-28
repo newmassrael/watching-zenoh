@@ -8861,6 +8861,14 @@ mod replay;
 mod replay_names;
 // What a new link's peer reads of the session's declarations, for each value of the pace.
 mod declaration_pace;
+// What a link still owed the end of its declarations carries of a message longer than a batch.
+#[cfg(all(
+    feature = "push",
+    feature = "queryable",
+    feature = "listen",
+    wz_holds_chains
+))]
+mod final_first;
 #[cfg(all(
     feature = "shared-key-ids",
     feature = "listen",
