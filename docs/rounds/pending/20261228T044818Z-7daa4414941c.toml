@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tokio engine leaves, and what its tests promise must stand in a test of the cooperative engine or of what the two share before it does. Of the eighteen tests of its startup phases sixteen are held elsewhere, by the life of a link in the session core and by the opens of the cooperative engine, and go. The test that an endpoint overrides the global schedule by its own words moves to wz-open-plan, whose reader it is. One stays: a listen phase with a time of its own goes on past a port refused once, as upstream does, where the cooperative engine fails the open.
+'''
+changes = '''
+- crates/wz-runtime-tokio/src/startup_phase.rs: seventeen tests go, one stays
+- crates/wz-open-plan/src/startup_phase.rs: the test of an endpoint that overrides the schedule, moved
+- deploy/test-sets/removed.toml: a row for each test that went and each lane that recorded it, naming what holds it
+- docs/design/tokio-engine-exit.md: the row of the twins names the file
+'''
+verification = '''
+- the test left of startup_phase: 1 passed; wz-open-plan startup_phase: 6 passed
+- clippy of wz-runtime-tokio in its default form and with every feature, and of wz-open-plan: rc 0
+- the static gates of the lane and land_preflight --tip: rc 0
+- not run: the whole suites; no size verdict, since only tests moved
+'''
+carry = '''
+- None.
+'''
