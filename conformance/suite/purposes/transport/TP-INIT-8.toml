@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-INIT-4", words = ["The Init extensions, every one with M = 0", "QoS id 0x1 unit,"] },
+    { of = "B-EXT-1", words = ["0b00 unit"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-QOS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation is idle and the LT listens on the locator the implementation is given."
+when = "The UT opens a client session that dials the LT."
+then = "The InitSyn the LT reads has an extension of the id 0x1 that is a unit and whose M is clear."

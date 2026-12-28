@@ -593,10 +593,10 @@ pub(crate) mod tests {
         let ids: Vec<&str> = listed.iter().map(|case| case.id.as_str()).collect();
         assert_eq!(ids, expected);
         let structure = Structure::committed().unwrap();
+        let suite = Suite::committed().unwrap();
         for case in &listed {
             let one: &[&str] = &["link"];
-            let mut purposes = structure.all_purposes();
-            let purpose = purposes.find(|purpose| purpose.id == case.id).unwrap();
+            let purpose = structure.purpose(&case.id).unwrap();
             assert_eq!(case.configuration, purpose.configuration);
             let (links, end) = match purpose.configuration.as_str() {
                 "CF-UC-IUT-DIALS" => (one, End::Accepts),
@@ -624,11 +624,7 @@ pub(crate) mod tests {
                 },
             };
             assert_eq!(unmet, expected, "{case:?}");
-            let fail_says = match case.id.as_str() {
-                "TP-KA-1" | "TP-INT-7" => FailSays::RecommendationNotFollowed,
-                _ => FailSays::RequirementBroken,
-            };
-            assert_eq!(case.fail_says, fail_says, "{}", case.id);
+            assert_eq!(case.fail_says, purpose.fail_says(&suite), "{}", case.id);
             assert_eq!(case.guard, Duration::from_secs(60));
             assert!(case.upper_tester);
             let links: Vec<LinkEntry> = links

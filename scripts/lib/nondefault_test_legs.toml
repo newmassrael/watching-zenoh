@@ -3570,6 +3570,19 @@
 "wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb queryable" = ""
 "wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb wz-session-core/limits-zenoh" = ""
 
+# What a program states of the read task's threads (`task-attributes`) read back from each
+# thread that runs a callback, over loopback: on two sessions that state each otherwise, beside
+# one that states nothing, and beside a path's receive task (`link-tasks`); a driven team
+# (`driven-reader`), which makes no owner for such a session; and a start the host refuses.
+"wz-capi-coop:tests::listen_host::stated_attributes:8b76c655" = "wz-capi-coop|hook|tests::listen_host::stated_attributes|"
+"wz-capi-coop:tests::listen_host::stated_attributes:8b76c655 driven-reader" = ""
+"wz-capi-coop:tests::listen_host::stated_attributes:8b76c655 link-tasks" = ""
+"wz-capi-coop:tests::listen_host::stated_attributes:8b76c655 listen" = ""
+"wz-capi-coop:tests::listen_host::stated_attributes:8b76c655 query" = ""
+"wz-capi-coop:tests::listen_host::stated_attributes:8b76c655 queryable" = ""
+"wz-capi-coop:tests::listen_host::stated_attributes:8b76c655 task-attributes" = ""
+"wz-capi-coop:tests::listen_host::stated_attributes:8b76c655 wz-session-core/limits-zenoh" = ""
+
 # The locators a listening session's ports are reached at through the engine (`host-locators`,
 # `SessionApi::listen_locators`), whose module only that feature compiles
 # (`tests::listen_locators::`): a port named as 0 listed as the one the host chose, a port bound
@@ -5671,6 +5684,21 @@
 "wz-capi-pico:additional_view_tests:::fc6e5d0e" = "wz-capi-pico|hook|additional_view_tests::|"
 "wz-capi-pico:additional_view_tests:::fc6e5d0e transfer-receiver" = ""
 
+# What a transfer endpoint's binding imports of the core, and the put's options and reports it lays
+# out, in the binding's own form.
+"wz-capi-pico:additional_view_tests::every_function_and_value_the_transfer_binding_imports_is_the_core_s:1e0a8cf2" = "wz-capi-pico|hook|additional_view_tests::every_function_and_value_the_transfer_binding_imports_is_the_core_s|"
+"wz-capi-pico:additional_view_tests::every_function_and_value_the_transfer_binding_imports_is_the_core_s:1e0a8cf2 app-transport" = ""
+"wz-capi-pico:additional_view_tests::every_function_and_value_the_transfer_binding_imports_is_the_core_s:1e0a8cf2 config-drive" = ""
+"wz-capi-pico:additional_view_tests::every_function_and_value_the_transfer_binding_imports_is_the_core_s:1e0a8cf2 config-limits" = ""
+"wz-capi-pico:additional_view_tests::every_function_and_value_the_transfer_binding_imports_is_the_core_s:1e0a8cf2 config-policy" = ""
+"wz-capi-pico:additional_view_tests::every_function_and_value_the_transfer_binding_imports_is_the_core_s:1e0a8cf2 connectivity" = ""
+"wz-capi-pico:additional_view_tests::every_function_and_value_the_transfer_binding_imports_is_the_core_s:1e0a8cf2 face-send-places" = ""
+"wz-capi-pico:additional_view_tests::every_function_and_value_the_transfer_binding_imports_is_the_core_s:1e0a8cf2 link-peer" = ""
+"wz-capi-pico:additional_view_tests::every_function_and_value_the_transfer_binding_imports_is_the_core_s:1e0a8cf2 publication-fallback" = ""
+"wz-capi-pico:additional_view_tests::every_function_and_value_the_transfer_binding_imports_is_the_core_s:1e0a8cf2 session-step" = ""
+"wz-capi-pico:additional_view_tests::every_function_and_value_the_transfer_binding_imports_is_the_core_s:1e0a8cf2 time-base" = ""
+"wz-capi-pico:additional_view_tests::every_function_and_value_the_transfer_binding_imports_is_the_core_s:1e0a8cf2 transfer-endpoint" = ""
+
 # The message catalog's supervision rows (`message-catalog` with `e2e-supervision`), each added
 # by the core's own function.
 "wz-capi-pico:additional_view_tests::every_function_the_message_catalog_adds_supervision_rows_by_is_the_core_s:b1c285ac" = "wz-capi-pico|hook|additional_view_tests::every_function_the_message_catalog_adds_supervision_rows_by_is_the_core_s|"
@@ -7526,19 +7554,20 @@
 # A transfer endpoint bound to a session (`transfer_endpoint::binding::` and its doors' tests,
 # `transfer_endpoint::binding_tests::`): two endpoints moving a message over sessions of the
 # simulated world reached by its C surface, a transport closed at either end, and every refusal of
-# the binding; the binding is built only with the publication options, the link peer and the link
-# events, and its tests need the world's open and turns.
-"wz-capi-pico:transfer_endpoint::binding:e7e87092" = "wz-capi-pico|hook|transfer_endpoint::binding|"
-"wz-capi-pico:transfer_endpoint::binding:e7e87092 app-transport" = ""
-"wz-capi-pico:transfer_endpoint::binding:e7e87092 config-drive" = ""
-"wz-capi-pico:transfer_endpoint::binding:e7e87092 config-limits" = ""
-"wz-capi-pico:transfer_endpoint::binding:e7e87092 config-policy" = ""
-"wz-capi-pico:transfer_endpoint::binding:e7e87092 connectivity" = ""
-"wz-capi-pico:transfer_endpoint::binding:e7e87092 link-peer" = ""
-"wz-capi-pico:transfer_endpoint::binding:e7e87092 publication-options" = ""
-"wz-capi-pico:transfer_endpoint::binding:e7e87092 session-step" = ""
-"wz-capi-pico:transfer_endpoint::binding:e7e87092 time-base" = ""
-"wz-capi-pico:transfer_endpoint::binding:e7e87092 transfer-endpoint" = ""
+# the binding; the binding is built only with a write's report of its links, a send place for each
+# face, the link peer and the link events, and its tests need the world's open and turns.
+"wz-capi-pico:transfer_endpoint::binding:1e0a8cf2" = "wz-capi-pico|hook|transfer_endpoint::binding|"
+"wz-capi-pico:transfer_endpoint::binding:1e0a8cf2 app-transport" = ""
+"wz-capi-pico:transfer_endpoint::binding:1e0a8cf2 config-drive" = ""
+"wz-capi-pico:transfer_endpoint::binding:1e0a8cf2 config-limits" = ""
+"wz-capi-pico:transfer_endpoint::binding:1e0a8cf2 config-policy" = ""
+"wz-capi-pico:transfer_endpoint::binding:1e0a8cf2 connectivity" = ""
+"wz-capi-pico:transfer_endpoint::binding:1e0a8cf2 face-send-places" = ""
+"wz-capi-pico:transfer_endpoint::binding:1e0a8cf2 link-peer" = ""
+"wz-capi-pico:transfer_endpoint::binding:1e0a8cf2 publication-fallback" = ""
+"wz-capi-pico:transfer_endpoint::binding:1e0a8cf2 session-step" = ""
+"wz-capi-pico:transfer_endpoint::binding:1e0a8cf2 time-base" = ""
+"wz-capi-pico:transfer_endpoint::binding:1e0a8cf2 transfer-endpoint" = ""
 
 # The transfer receiver driven from C (`zext_transfer_receiver_*`): the module's unit tests,
 # once with the program's time base, where the silence test runs, and once without, where any

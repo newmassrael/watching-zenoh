@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-REPLY-5 (purposes/network.toml): a reply of 2000 bytes is sent whole.
+  TP-REPLY-5 (purposes/network): a reply of 2000 bytes is sent whole.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

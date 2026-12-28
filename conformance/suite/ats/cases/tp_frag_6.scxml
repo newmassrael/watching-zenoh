@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-FRAG-6 (purposes/transport.toml): the implementation numbers the Fragments it sends with its
+  TP-FRAG-6 (purposes/transport): the implementation numbers the Fragments it sends with its
   Frames, one by one and from 0 after the largest.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

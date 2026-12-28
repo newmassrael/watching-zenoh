@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-ROUTE-8 (purposes/network.toml): a Request that says no target is for the best matching
+  TP-ROUTE-8 (purposes/network): a Request that says no target is for the best matching
   queryable, and of two alike the router sends it on to one.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

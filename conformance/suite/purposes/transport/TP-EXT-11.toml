@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-EXT-4", words = ["A receiver ... carries it."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY"]
+with = "A session is established, and the UT has declared a queryable on a/** and indicated the query of a Request on a/b."
+when = "The LT sends a Request on a/c whose Query has an extension of an id the base does not define with M set, a byte sequence, and in the next Frame a Request on a/d without one."
+then = "The UT indicates no query on a/c: that on a/d, or none where the implementation ended the session."

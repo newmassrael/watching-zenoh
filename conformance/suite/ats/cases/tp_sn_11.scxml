@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-SN-11 (purposes/transport.toml): the reserved bits of the QoS extension of a Frame
+  TP-SN-11 (purposes/transport): the reserved bits of the QoS extension of a Frame
   change nothing of its priority.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

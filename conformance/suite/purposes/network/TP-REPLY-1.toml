@@ -1,0 +1,12 @@
+asks = [
+    { of = "B-REPLY-2", words = ["A Reply ... carries that attachment", "or its Del."] },
+    { of = "B-REPLY-1", words = ["Reply: header flags", "or one Del (B-BODY-1)."] },
+    { of = "B-DEL-1", words = ["and Z,", "and the extensions when Z is set:", "attachment id 0x2 byte sequence,"] },
+    { of = "B-BODY-1", words = ["and so is the body of a Reply.", "and bit 7 the flag Z ... its fixed fields)."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY", "QUERY-REPLY"]
+with = "A session is established, and the UT has declared a queryable on a/b."
+when = "The LT sends a Request on a/b, and the UT replies to the query it is indicated that a/b is deleted, with an attachment."
+then = "The LT reads a Response whose Reply holds a Del with an attachment extension (id 0x2) of the bytes the UT gave."

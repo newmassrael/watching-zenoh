@@ -1,0 +1,8 @@
+asks = [
+    { of = "B-LEASE-1", words = ["A node ... closes it."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "A session is established in which the LT stated a lease of 2000 milliseconds."
+when = "The LT sends a KeepAlive 1000 milliseconds later, and nothing more."
+then = "The implementation does not close the link before 2000 milliseconds have passed since the KeepAlive, and closes it before twice as many have, within the PIXIT's X-TIMER-TOLERANCE-MS."

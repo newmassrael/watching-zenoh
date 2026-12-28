@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-REQ-12 (purposes/network.toml): a Request that reached two queryables is ended once, after the last
+  TP-REQ-12 (purposes/network): a Request that reached two queryables is ended once, after the last
   Response of either.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-SN-1 (purposes/transport.toml): a Frame whose sequence number is that of the Frame before it on the
+  TP-SN-1 (purposes/transport): a Frame whose sequence number is that of the Frame before it on the
   same channel is discarded, and its message reaches no subscriber.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

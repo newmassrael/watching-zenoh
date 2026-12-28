@@ -671,6 +671,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/link_properties.rs` | S7 | |
 | `crates/wz-capi-pico/src/link_reads.rs` | S7 | |
 | `crates/wz-capi-pico/src/link_report.rs` | S7 | |
+| `crates/wz-capi-pico/src/link_report/shape.rs` | S7 | |
 | `crates/wz-capi-pico/src/link_sets.rs` | S7 | |
 | `crates/wz-capi-pico/src/link_settings.rs` | S7 | |
 | `crates/wz-capi-pico/src/link_slots.rs` | S7 | |

@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-INT-6 (purposes/network.toml): an Interest in the queryables alone is answered with the
+  TP-INT-6 (purposes/network): an Interest in the queryables alone is answered with the
   declaration of the queryable it matches, and none of a subscriber it would match.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

@@ -6792,6 +6792,8 @@ mod place_tests {
             let first = FaceFragment {
                 reliable: true,
                 follows: true,
+                sn: 1,
+                after: 0,
                 more: true,
                 priority: Priority::DEFAULT,
                 markers: None,

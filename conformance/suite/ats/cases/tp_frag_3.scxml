@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-FRAG-3 (purposes/transport.toml): a message its sender gives up is dropped, and the one after it received.
+  TP-FRAG-3 (purposes/transport): a message its sender gives up is dropped, and the one after it received.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

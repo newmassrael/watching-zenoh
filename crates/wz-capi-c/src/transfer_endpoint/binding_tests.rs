@@ -491,19 +491,25 @@ fn a_binding_is_refused_what_it_cannot_carry() {
 }
 
 /// What came of a put, as the session's fan-out answered it: a put the session took is sent, one
-/// dropped behind a held conduit or whose retry was spent is put later, and any other refusal is
-/// unreachable. Turned red by a congestion drop read as sent (the zenoh-c door answers both
-/// `Z_OK`), so a piece lost to congestion is never put again.
+/// that found no room on a link that is up is put later, and any other refusal is unreachable.
+/// Turned red by a congestion drop read as sent (the zenoh-c door answers both `Z_OK`), so a
+/// piece lost to congestion is never put again.
 #[test]
 fn a_put_is_settled_by_what_the_fan_out_answered() {
     assert_eq!(outcome_of(Ok(0)), Outcome::Sent);
     assert_eq!(outcome_of(Ok(2)), Outcome::Sent);
-    assert_eq!(outcome_of(Err(FanoutError::HeldConduit)), Outcome::Later);
-    assert_eq!(outcome_of(Err(FanoutError::RetrySpent)), Outcome::Later);
-    for refused in [
-        FanoutError::ExceedsCapacity,
+    for full in [
+        FanoutError::HeldConduit,
+        FanoutError::RetrySpent,
         FanoutError::Expired,
         FanoutError::NoRoom,
+    ] {
+        assert_eq!(outcome_of(Err(full)), Outcome::Later);
+    }
+    for refused in [
+        FanoutError::ExceedsCapacity,
+        FanoutError::RetriedChain,
+        FanoutError::NoPush,
         FanoutError::LinkLost,
     ] {
         assert_eq!(outcome_of(Err(refused)), Outcome::Unreachable);

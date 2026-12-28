@@ -175,7 +175,8 @@ pub trait SessionDrive: Send + Sync + 'static {
     fn start_read_task(&self) -> Result<(), ReadTaskStartRefused>;
 
     /// Stop the read task (zenoh-pico `zp_stop_read_task`); idempotent. It returns once no
-    /// callback is running, or at the stop's deadline where the program stated one.
+    /// callback is running, whether this call or another thread's stops the task, or at the stop's
+    /// deadline where the program stated one.
     fn stop_read_task(&self) -> Result<(), ReadTaskStopRefused>;
 
     /// Whether the read task runs (zenoh-pico `zp_read_task_is_running`).

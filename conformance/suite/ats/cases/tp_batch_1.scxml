@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-BATCH-1 (purposes/transport.toml): a batch that arrives in two writes, split inside the second
+  TP-BATCH-1 (purposes/transport): a batch that arrives in two writes, split inside the second
   Push of its Frame, is one batch, and gives the two samples in the order of the Frame.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
