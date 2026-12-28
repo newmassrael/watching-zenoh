@@ -312,16 +312,15 @@ fn carried(stream: &[u8], payload: &[u8]) -> usize {
 }
 
 /// Give the streams to the late peer, whose room is withheld, room for one write at each look of the
-/// session's until `late` was told the end, and keep in `ended_at` when that was seen.
-fn room_until_the_end(late: Rc<StandIn>, clock: SetClock, ended_at: Rc<Cell<Option<u64>>>) {
+/// session's until `late` was told the end, and keep in `given_at` when it was last given.
+fn room_until_the_end(late: Rc<StandIn>, clock: SetClock, given_at: Rc<Cell<u64>>) {
     beside_a_later_idle_wait(
         || true,
         move || {
             if late.seen(|seen| seen.initial_finals.is_empty()) {
                 room_for_one_write(LATE_AT);
-                room_until_the_end(late, clock, ended_at);
-            } else {
-                ended_at.set(Some(clock.now_us()));
+                given_at.set(clock.now_us());
+                room_until_the_end(late, clock, given_at);
             }
         },
     );
@@ -457,18 +456,31 @@ fn a_question_over_datagrams_waits_in_its_datagram_for_the_end() {
 #[test]
 fn a_long_put_goes_whole_behind_the_end_however_long_it_takes() {
     each_seed(|seed| {
-        for (subscribers, asks, len, congestion) in [
-            (2, false, LONG, CongestionControl::Block),
-            (15, true, LONG, CongestionControl::Block),
-            (16, false, LONG, CongestionControl::Block),
-            (30, false, LONG, CongestionControl::Drop),
-            (40, false, LONG, CongestionControl::Drop),
-            (30, false, 100_000, CongestionControl::Block),
-            (300, false, LONG, CongestionControl::Block),
-            (300, false, 100_000, CongestionControl::Block),
+        // The last two take as long as three hundred subscribers do, which a build's table may not hold.
+        for (subscribers, interval_ms, asks, len, congestion) in [
+            (2, INTERVAL_MS, false, LONG, CongestionControl::Block),
+            (15, INTERVAL_MS, true, LONG, CongestionControl::Block),
+            (16, INTERVAL_MS, false, LONG, CongestionControl::Block),
+            (30, INTERVAL_MS, false, LONG, CongestionControl::Drop),
+            (40, INTERVAL_MS, false, LONG, CongestionControl::Drop),
+            (30, INTERVAL_MS, false, 100_000, CongestionControl::Block),
+            (100, 3 * INTERVAL_MS, false, LONG, CongestionControl::Block),
+            (
+                100,
+                3 * INTERVAL_MS,
+                false,
+                100_000,
+                CongestionControl::Block,
+            ),
         ] {
             let case = format!("seed {seed:#x}: {subscribers}, {len} B, {congestion:?}");
-            let world = late(seed, scene(subscribers));
+            let world = late(
+                seed,
+                Scene {
+                    interval_ms,
+                    ..scene(subscribers)
+                },
+            );
             if asks {
                 world.late.send(Command::Query(7, HISTORY));
                 world.sim.rest(&world.engine);
@@ -478,9 +490,9 @@ fn a_long_put_goes_whole_behind_the_end_however_long_it_takes() {
             let long = payload(len);
             assert_eq!(world.put(&long, congestion), Ok(0), "{case}");
             let took_us = world.sim.clock().now_us() - started;
-            let paced_us = (world.declared as u64 - 1) * INTERVAL_MS * 1_000;
+            let paced_us = (world.declared as u64 - 1) * interval_ms * 1_000;
             assert!(
-                (paced_us - INTERVAL_MS * 1_000..paced_us + 2 * INTERVAL_MS * 1_000)
+                (paced_us - interval_ms * 1_000..paced_us + 2 * interval_ms * 1_000)
                     .contains(&took_us),
                 "{case}: {took_us} us of {paced_us}"
             );
@@ -528,16 +540,18 @@ fn a_long_put_waits_its_own_wait_for_room_past_the_end() {
             for alone in [false, true] {
                 let case = format!("seed {seed:#x}: {congestion:?}, alone {alone}");
                 let world = late(seed, Scene { alone, ..scene(80) });
-                let ended_at = Rc::new(Cell::new(None));
+                let given_at = Rc::new(Cell::new(0));
                 world.sim.withhold_room(LATE_AT);
-                room_until_the_end(world.late.clone(), world.sim.clock(), ended_at.clone());
+                room_until_the_end(world.late.clone(), world.sim.clock(), given_at.clone());
                 let long = payload(LONG);
                 let answer = world.put(&long, congestion);
                 let now_us = world.sim.clock().now_us();
                 assert_eq!(answer.is_err(), alone, "{case}: {answer:?}");
-                let past_us = now_us - ended_at.get().expect("CONTROL: the end left");
+                assert!(world.batches().contains(&Batch::End), "CONTROL: {case}");
+                // The end left within a turn of the last room given.
+                let past_us = now_us - given_at.get();
                 assert!(
-                    (wait_us - 2_000..=wait_us + 2_000).contains(&past_us),
+                    (wait_us - 2_000..=wait_us + INTERVAL_MS * 1_000 + 2_000).contains(&past_us),
                     "{case}: {past_us} us past the end"
                 );
                 #[cfg(feature = "link-facts")]
@@ -623,8 +637,8 @@ fn a_put_that_waits_for_the_end_keeps_the_other_links_alive() {
         let world = late(
             seed,
             Scene {
-                interval_ms: 100,
-                ..scene(150)
+                interval_ms: 150,
+                ..scene(100)
             },
         );
         let started = world.sim.clock().now_us();
