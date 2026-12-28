@@ -5538,6 +5538,14 @@
 "wz-capi-pico:--test=e2e_doors:9c88c362 e2e-sender" = ""
 "wz-capi-pico:--test=e2e_doors:9c88c362 e2e-sender-demux" = ""
 "wz-capi-pico:--test=e2e_doors:9c88c362 object-pool" = ""
+
+# What a program holds at once in the build's own pools: a thousand samples and a thousand replies
+# kept past their callbacks (`held_at_once`).
+"wz-capi-pico:--test=held_at_once:3cde16fa" = "wz-capi-pico|hook|--test=held_at_once|"
+"wz-capi-pico:--test=held_at_once:3cde16fa app-transport" = ""
+"wz-capi-pico:--test=held_at_once:3cde16fa config-drive" = ""
+"wz-capi-pico:--test=held_at_once:3cde16fa session-step" = ""
+"wz-capi-pico:--test=held_at_once:3cde16fa time-base" = ""
 "wz-capi-pico:--test=instance_key_doors:06a6809a" = "wz-capi-pico|hook|--test=instance_key_doors|"
 "wz-capi-pico:--test=instance_key_doors:06a6809a instance-key" = ""
 "wz-capi-pico:--test=instance_key_doors:06a6809a object-pool" = ""
@@ -5663,7 +5671,7 @@
 "wz-capi-pico:--test=object_pool_region_pages:a031b592" = "wz-capi-pico|hook|--test=object_pool_region_pages|"
 "wz-capi-pico:--test=object_pool_region_pages:a031b592 object-pool" = ""
 
-# The pools of a build that does not read the limits key: an open asks the build's held values
+# The pools of a build that does not read the limits key: an open asks a full channel's values
 # and is refused by pools reserved below them (`object_pool_unread_limits`).
 "wz-capi-pico:--test=object_pool_unread_limits:a031b592" = "wz-capi-pico|hook|--test=object_pool_unread_limits|"
 "wz-capi-pico:--test=object_pool_unread_limits:a031b592 app-transport" = ""
@@ -7332,6 +7340,11 @@
 "wz-capi-pico:process_pool::tests:::a6e132d1" = "wz-capi-pico|hook|process_pool::tests::|"
 "wz-capi-pico:process_pool::tests:::a6e132d1 config-document" = ""
 "wz-capi-pico:process_pool::tests:::a6e132d1 shared-key-ids" = ""
+
+# Two threads that wait for the pools' room and one that gives some back (`process_pool::tests::`),
+# under the model checker's every schedule (`wz-host-sync`'s `model`).
+"wz-capi-pico:process_pool::tests::two_waiting_threads:e3927ecf" = "wz-capi-pico|hook|process_pool::tests::two_waiting_threads|"
+"wz-capi-pico:process_pool::tests::two_waiting_threads:e3927ecf model" = ""
 
 # One write to a set of nodes (`publication-targets`): the set read and admitted, the base of each
 # options struct, and a hub's writes to sets of the nodes that dialled it (`publication::sessions::`).
