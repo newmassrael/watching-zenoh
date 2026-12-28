@@ -448,6 +448,22 @@ What makes `R` large is the fragment bound: a Request rejoined from its fragment
 (`WZ_LIMIT_PICO_FRAG_MAX_BYTES`) has `R = 10 + 256 + B`, 2314 bytes, and a store of 4362 bytes,
 with the same two guarantees. The store follows the build's limits and needs no form of its own.
 
+### A reply longer than the store (not built yet)
+
+The store's bytes are the build's (`UNSENT_BYTES`: `MAX_REPLY_PAYLOAD_BYTES` and a head), and a
+session on the heap that states no bound of a reply's payload sends a longer one. Such a reply,
+made on the reader while its link has no room, is refused to its callback (`ReplyError::NoRoom`),
+so "one reply of any size the session allows" in section 4 holds only where the session's bound is
+the build's or less. The answer decided is the originals' (section 2): the reply waits for its
+link's room in the call that makes it, up to `wait_before_close`, and its expiry is settled as
+every other spent wait is; nothing is allocated for it. The wait may stop no other link and no
+keep-alive: it holds neither the session's lock nor the face's send place between its tries, and
+its chain of fragments goes on from the last one the link took, as a waiting sender's does; the
+reader's other faces are read by another reader meanwhile, as they are while a callback waits
+(`callback-waits`), and where no thread would be left to read them, the reply is refused as now;
+the keep-alives due meanwhile are sent by a turn beside the read, or by the wait itself where the
+reader is the one that sends them. A reply the store holds is held, as now, and waits for nothing.
+
 ## 7. The build whose sends end where they are made
 
 Decided by the coordinator, 2026-12-14, under the owner's ruling that the core's defaults are
