@@ -9352,31 +9352,45 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         whole
     }
 
-    /// The call `begin` begins on the one row a peer's message heard through `face` reaches, where the
-    /// plan of its key, `read` in this hold of the tables ([`Self::read_plan`]), names no other row and
-    /// the key gate asks nothing of it: what [`Self::pin`] makes for such a key, with no walk and no room
-    /// for calls. With it the place of that row, from which [`Self::next_entity`] finds it again while the
-    /// rows stand. `None` for every other key, whose calls the pin finds, and where that row does not hear
-    /// the message or begins no call.
+    /// The call `begin` begins on the one row `fan`, a peer's message no pin was made for, reaches, where
+    /// the key gate asks nothing of it: what [`Self::pin`] makes for such a message, with no room for
+    /// calls. With it the place of that row, from which [`Self::next_entity`] finds it again while the
+    /// rows stand. The plan of its key, where one was read in this hold of the tables
+    /// ([`Self::read_plan`]), names that row with no walk, and a message with none is walked until it
+    /// reaches a second ([`PinnedFanOut::alone`]). `None` for every other message, whose calls the pin
+    /// finds, and where that row does not hear it or begins no call.
     pub fn begin_alone<C>(
         &self,
-        read: &Option<Planned>,
-        face: FaceLink,
+        fan: &mut PinnedFanOut<'_>,
         begin: impl FnOnce(&SubscriberCallback<F>) -> Option<C>,
     ) -> Option<(usize, C)> {
         const {
             assert!(row_may_lie_in::<P>(SubscriberCallback::<F>::READS_ROW_IN_PLACE), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
         }
-        if !<P::PlanPresence as Presence>::KEPT || !self.key_gate_open() {
+        if !self.key_gate_open() {
             return None;
         }
-        let read = <KeyPlans as Presence>::read(read.as_ref()?);
-        debug_assert_eq!(read.at, self.plan_count(), "read in this hold");
-        let place = read.rows.only()?;
-        let (_, row) = self.next_entity(&mut { place })?;
-        if !(FanReach::Samples { remote: true }).hears(face, row) {
-            return None;
-        }
+        let planned = if <P::PlanPresence as Presence>::KEPT {
+            fan.planned.as_ref()
+        } else {
+            None
+        };
+        let (place, row) = if let Some(read) = planned {
+            let read = <KeyPlans as Presence>::read(read);
+            debug_assert_eq!(read.at, self.plan_count(), "read in this hold");
+            let place = read.rows.only()?;
+            let (_, row) = self.next_entity(&mut { place })?;
+            if !fan.reach.hears(fan.face, row) {
+                return None;
+            }
+            (place, row)
+        } else {
+            let mut next = 0;
+            fan.alone(core::iter::from_fn(|| {
+                let (handle, row) = self.next_entity(&mut next)?;
+                Some((handle.place(), row))
+            }))?
+        };
         Some((place, begin(&row.callback)?))
     }
 
@@ -10886,6 +10900,10 @@ impl FanReach {
 type KindsRow<Key, S, L, T, Q, M, O, Lt> =
     SubscriberRow<Key, Latched<Listener<S, L, T, Q, M, O>, Lt>>;
 
+/// The one row a record reaches with its place, where it reaches one alone ([`PinnedFanOut::alone`]).
+type RowAlone<'r, Key, S, L, T, Q, M, O, Lt> =
+    Option<(usize, &'r KindsRow<Key, S, L, T, Q, M, O, Lt>)>;
+
 /// Whether `row` is of a kind whose calls are handed `record` ([`KindFacts::record`]). Each
 /// reach asks it in the arm that names its record, not once before the walk: a record read ahead
 /// of the walk is a loop invariant the walk would be compiled again for, once per record.
@@ -11163,6 +11181,38 @@ impl<'k> PinnedFanOut<'k> {
             self.place.next = place.saturating_add(1);
         }
         Some(true)
+    }
+
+    /// The one row of `rows`, every one a walk finds with its place and in the order of their places,
+    /// that this message or token reaches, before any pin of it: none where it reaches no row or
+    /// several. The rows are left to the pin to walk from the first of several, and it finds none left
+    /// where this passed them all.
+    pub fn alone<'r, Key, S, L, T, Q, M, O: OutlivedKind + 'r, Lt>(
+        &mut self,
+        rows: impl IntoIterator<Item = (usize, &'r KindsRow<Key, S, L, T, Q, M, O, Lt>)>,
+    ) -> RowAlone<'r, Key, S, L, T, Q, M, O, Lt>
+    where
+        Key: KeyBacking + 'r,
+        S: 'r,
+        L: 'r,
+        T: 'r,
+        Q: 'r,
+        M: 'r,
+        Lt: 'r,
+    {
+        let mut reached = None;
+        for (place, row) in rows {
+            if !fan_reaches(self, row) {
+                continue;
+            }
+            if let Some((first, _)) = reached {
+                self.place.next = first;
+                return None;
+            }
+            reached = Some((place, row));
+        }
+        self.place.next = usize::MAX;
+        reached
     }
 
     fn from_origin(key: &'k str, remote: bool, class: Option<ClassId>) -> Self {
