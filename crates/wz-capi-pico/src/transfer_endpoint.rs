@@ -37,7 +37,8 @@ use crate::sized_in::{read_in, SizedIn};
 use crate::zid::z_id_t;
 
 #[cfg(all(
-    feature = "publication-options",
+    feature = "publication-fallback",
+    feature = "face-send-places",
     feature = "link-peer",
     feature = "connectivity"
 ))]
@@ -81,7 +82,8 @@ mod codes {
 
 /// What binds an endpoint to a session: the binding's, in a build with the doors it is made of.
 #[cfg(all(
-    feature = "publication-options",
+    feature = "publication-fallback",
+    feature = "face-send-places",
     feature = "link-peer",
     feature = "connectivity"
 ))]
@@ -89,14 +91,16 @@ type Bound = Option<binding::Bound>;
 
 /// What binds an endpoint to a session: nothing, in a build without the doors a binding is made of.
 #[cfg(not(all(
-    feature = "publication-options",
+    feature = "publication-fallback",
+    feature = "face-send-places",
     feature = "link-peer",
     feature = "connectivity"
 )))]
 type Bound = ();
 
 #[cfg(all(
-    feature = "publication-options",
+    feature = "publication-fallback",
+    feature = "face-send-places",
     feature = "link-peer",
     feature = "connectivity"
 ))]
@@ -104,7 +108,8 @@ use binding::zext_transfer_binding_options_t;
 
 /// The doors of this ABI a binding is made of, under the names the binding calls them by.
 #[cfg(all(
-    feature = "publication-options",
+    feature = "publication-fallback",
+    feature = "face-send-places",
     feature = "link-peer",
     feature = "connectivity"
 ))]
@@ -138,8 +143,10 @@ mod port {
     use crate::ext_interface::zext_interface_bytes_view;
     use crate::keyexpr::z_view_keyexpr_loan;
     use crate::link_peer::zext_sample_get_link_peer;
+    use crate::link_report::{zext_link_outcome_t, zext_link_report_t, ZEXT_GROUP_ENTRIES_ONCE};
     use crate::publication::{
-        zext_put, zext_put_options_t, zext_send_report_t, ZEXT_SEND_DROPPED, ZEXT_SEND_NO_ROUTE,
+        zext_put, zext_put_options_t, zext_send_outcome_t, zext_send_report_t, ZEXT_SEND_DROPPED,
+        ZEXT_SEND_HELD_BACK, ZEXT_SEND_NO_ROUTE, ZEXT_SEND_REFUSED, ZEXT_SEND_SENT,
     };
     use crate::pubsub::{
         z_closure_sample_move, z_declare_subscriber, z_sample_payload, z_subscriber_move,
@@ -261,10 +268,26 @@ mod port {
         Some(super::bytes_arg(data, len))
     }
 
-    /// Put `bytes` on `key`, to `node` alone where it names one, and say what came of it: a put
-    /// no link took to its node is unreachable; one dropped for congestion is put later; any other
-    /// the session took, or lost as the network loses one, which the protocol's answers and times
-    /// recover.
+    /// How many links a put's report names apart. A put to one node goes on one link; one put to
+    /// the key goes on each, and a link past these is counted alone.
+    const LINKS_NAMED: usize = 4;
+
+    /// What a put reported `outcome` came to, `no_room` where a link it was made for was up and had
+    /// no room for it: one the session took is sent, whether or not the network then loses it,
+    /// which the protocol's answers and times recover; one that found no room is put later; any
+    /// other the session refused, or found no link for, is unreachable. The code of a refused put
+    /// tells no lack of room from no link, which the reports of its links do.
+    pub(super) const fn came_of(outcome: zext_send_outcome_t, no_room: bool) -> Outcome {
+        match outcome {
+            ZEXT_SEND_SENT | ZEXT_SEND_HELD_BACK => Outcome::Sent,
+            ZEXT_SEND_DROPPED => Outcome::Later,
+            ZEXT_SEND_REFUSED if no_room => Outcome::Later,
+            _ => Outcome::Unreachable,
+        }
+    }
+
+    /// Put `bytes` on `key`, to `node` alone where it names one, and say what came of it
+    /// ([`came_of`]).
     ///
     /// # Safety
     /// `session` is a loaned session; `key` a view of a live key.
@@ -284,25 +307,46 @@ mod port {
         if copied != Z_OK {
             return Outcome::Unreachable;
         }
+        let mut named = [zext_link_outcome_t {
+            slot: 0,
+            outcome: ZEXT_SEND_NO_ROUTE,
+            result: Z_OK,
+            reason: 0,
+            reserved: [0; 4],
+            node: z_id_t { id: [0; 16] },
+        }; LINKS_NAMED];
+        let mut links = zext_link_report_t {
+            struct_size: core::mem::size_of::<zext_link_report_t>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            entries: named.as_mut_ptr(),
+            capacity: LINKS_NAMED,
+            count: 0,
+            past_capacity: 0,
+            group_entries: ZEXT_GROUP_ENTRIES_ONCE,
+            reserved_group_entries: [0; 7],
+        };
         let ext = zext_put_options_t {
             destination: node.as_ref().map_or(core::ptr::null(), core::ptr::from_ref),
             report: &mut report,
+            link_report: &mut links,
             ..zext_put_options_t::default()
         };
-        let code = zext_put(
+        // What the put answers is the outcome it writes in `report`, a refusal's code said again.
+        let _ = zext_put(
             session,
             z_view_keyexpr_loan(key),
             crate::bytes::z_bytes_move(&mut payload),
             core::ptr::null(),
             &ext,
         );
-        match (code, report.outcome) {
-            // Congestion: the same sample is put again, and a receiver that takes none for its
-            // `stall_ms` is given up.
-            (_, ZEXT_SEND_DROPPED) => Outcome::Later,
-            (Z_OK, outcome) if outcome != ZEXT_SEND_NO_ROUTE => Outcome::Sent,
-            _ => Outcome::Unreachable,
-        }
+        // A link past the named ones may be one that had no room: the next drive puts again, and a
+        // receiver that takes none for its `stall_ms` is given up.
+        let no_room = links.past_capacity > 0
+            || named
+                .iter()
+                .take(links.count)
+                .any(|link| link.outcome == ZEXT_SEND_DROPPED);
+        came_of(report.outcome, no_room)
     }
 }
 
@@ -813,7 +857,8 @@ pub unsafe extern "C" fn zext_transfer_endpoint_drop(this_: *mut zext_moved_tran
 /// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than
 /// (`crate::option_defaults::write_defaults`).
 #[cfg(all(
-    feature = "publication-options",
+    feature = "publication-fallback",
+    feature = "face-send-places",
     feature = "link-peer",
     feature = "connectivity"
 ))]
@@ -849,7 +894,8 @@ pub unsafe extern "C" fn zext_transfer_binding_options_default(
 /// endpoint; `keys` is readable for `count` pointers, each null or a NUL-terminated C string;
 /// `options` is null or a struct of its `struct_size`; `refusal` is null or writable.
 #[cfg(all(
-    feature = "publication-options",
+    feature = "publication-fallback",
+    feature = "face-send-places",
     feature = "link-peer",
     feature = "connectivity"
 ))]
@@ -877,7 +923,8 @@ pub unsafe extern "C" fn zext_transfer_endpoint_bind(
 /// # Safety
 /// `this_` is null or a loaned endpoint; `next_ms` is null or writable.
 #[cfg(all(
-    feature = "publication-options",
+    feature = "publication-fallback",
+    feature = "face-send-places",
     feature = "link-peer",
     feature = "connectivity"
 ))]
@@ -895,7 +942,8 @@ pub unsafe extern "C" fn zext_transfer_endpoint_drive(
 /// `handle` is a live handle of the type, let go of once.
 unsafe fn free_endpoint(handle: *mut c_void) {
     #[cfg(all(
-        feature = "publication-options",
+        feature = "publication-fallback",
+        feature = "face-send-places",
         feature = "link-peer",
         feature = "connectivity"
     ))]
@@ -945,7 +993,8 @@ pub unsafe extern "C" fn zext_internal_transfer_endpoint_check(
 // Named for the reason `binding` is.
 #[cfg(all(
     test,
-    feature = "publication-options",
+    feature = "publication-fallback",
+    feature = "face-send-places",
     feature = "link-peer",
     feature = "connectivity",
     feature = "peer",

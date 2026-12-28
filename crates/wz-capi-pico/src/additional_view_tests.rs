@@ -245,7 +245,8 @@ mod transfer_event_types {
 // as the replay types are; the sample's and the id's where the replay doors do not already name them.
 #[cfg(all(
     feature = "transfer-endpoint",
-    feature = "publication-options",
+    feature = "publication-fallback",
+    feature = "face-send-places",
     feature = "link-peer",
     feature = "connectivity"
 ))]
@@ -266,6 +267,8 @@ mod transfer_binding_types {
         view::publication::zext_link_set_t => crate::link_slots::zext_link_set_t,
         view::publication::zext_retry_t => crate::publication::zext_retry_t,
         view::publication::zext_put_options_t => crate::publication::zext_put_options_t,
+        view::link_report::zext_link_outcome_t => crate::link_report::zext_link_outcome_t,
+        view::link_report::zext_link_report_t => crate::link_report::zext_link_report_t,
     );
 
     #[cfg(not(feature = "replay-cache"))]
@@ -536,12 +539,12 @@ fn every_function_and_value_of_the_time_base_is_the_core_s() {
 }
 
 /// The binding's imports and the values it allocates or reads are the core's: each function's
-/// signature, each type the binding keeps or lays out, and the put's options as long as the struct
-/// every core reads, whatever optional members its build lays after them. Turned red by a view
-/// declaration that drifts from the core, or a base of the put's options the core moved.
+/// signature, each type the binding keeps or lays out, and the put's options up to the report of
+/// its links, whatever optional members its build lays after it.
 #[cfg(all(
     feature = "transfer-endpoint",
-    feature = "publication-options",
+    feature = "publication-fallback",
+    feature = "face-send-places",
     feature = "link-peer",
     feature = "connectivity"
 ))]
@@ -579,6 +582,52 @@ fn every_function_and_value_the_transfer_binding_imports_is_the_core_s() {
     assert_eq!(
         view::publication::ZEXT_SEND_DROPPED,
         crate::publication::ZEXT_SEND_DROPPED
+    );
+    assert_eq!(
+        view::publication::ZEXT_SEND_SENT,
+        crate::publication::ZEXT_SEND_SENT
+    );
+    assert_eq!(
+        view::publication::ZEXT_SEND_HELD_BACK,
+        crate::publication::ZEXT_SEND_HELD_BACK
+    );
+    assert_eq!(
+        view::publication::ZEXT_SEND_REFUSED,
+        crate::publication::ZEXT_SEND_REFUSED
+    );
+    assert_eq!(
+        view::link_report::ZEXT_GROUP_ENTRIES_ONCE,
+        crate::link_report::ZEXT_GROUP_ENTRIES_ONCE
+    );
+    same_size!(
+        view::link_report::zext_link_outcome_t,
+        crate::link_report::zext_link_outcome_t
+    );
+    same_fields!(
+        view::link_report::zext_link_outcome_t,
+        crate::link_report::zext_link_outcome_t;
+        slot,
+        outcome,
+        result,
+        reason,
+        reserved,
+        node
+    );
+    same_size!(
+        view::link_report::zext_link_report_t,
+        crate::link_report::zext_link_report_t
+    );
+    same_fields!(
+        view::link_report::zext_link_report_t,
+        crate::link_report::zext_link_report_t;
+        struct_size,
+        reserved_size,
+        entries,
+        capacity,
+        count,
+        past_capacity,
+        group_entries,
+        reserved_group_entries
     );
     same_size!(view::zid::z_id_t, crate::zid::z_id_t);
     same_size!(
@@ -647,17 +696,23 @@ fn every_function_and_value_the_transfer_binding_imports_is_the_core_s() {
         destination,
         attachment,
         report,
-        reserved_tail
+        reserved_tail,
+        targets,
+        target_count,
+        fallback,
+        reserved_fallback,
+        link_report,
+        reserved_link_report
     );
-    let base = <crate::publication::zext_put_options_t as crate::sized_in::SizedIn>::BASE;
+    let ends = core::mem::offset_of!(crate::publication::zext_put_options_t, link_report) + 8;
     assert_eq!(
         size_of::<view::publication::zext_put_options_t>(),
-        base,
-        "the view's options are the struct every core reads"
+        ends,
+        "the view's options end past the report of the links"
     );
     assert_eq!(
         view::publication::zext_put_options_t::default().struct_size,
-        base,
+        ends,
         "the view's defaults state that struct's size"
     );
     assert_eq!(

@@ -432,7 +432,8 @@ impl Node {
     #[cfg(all(
         not(wz_additional_apart),
         feature = "transfer-endpoint",
-        feature = "publication-options",
+        feature = "publication-fallback",
+        feature = "face-send-places",
         feature = "link-peer",
         feature = "config-policy",
         feature = "config-limits"
@@ -451,7 +452,8 @@ impl Node {
     #[cfg(all(
         not(wz_additional_apart),
         feature = "transfer-endpoint",
-        feature = "publication-options",
+        feature = "publication-fallback",
+        feature = "face-send-places",
         feature = "link-peer",
         feature = "config-policy",
         feature = "config-limits"
@@ -532,7 +534,8 @@ impl World {
     #[cfg(all(
         not(wz_additional_apart),
         feature = "transfer-endpoint",
-        feature = "publication-options",
+        feature = "publication-fallback",
+        feature = "face-send-places",
         feature = "link-peer",
         feature = "config-policy",
         feature = "config-limits"

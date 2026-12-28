@@ -2802,9 +2802,9 @@ z_result_t wz_capi_c_transfer_endpoint_bind(
     z_owned_string_t *refusal);
 
 /* Drive a bound endpoint at its clock's now: what waited for it happens,
- * and every sample it owes is put; one the session drops for congestion,
- * or whose retry is spent with no link having had room, is put again at the
- * next drive, and one to a node no link of the session reaches is
+ * and every sample it owes is put; one that finds no room on a link that is
+ * up is put again at the next drive, until the receiver has taken none for
+ * stall_ms, and one to a node no link of the session reaches is
  * unreachable. next_ms (may be NULL) receives how many milliseconds may
  * pass before it is driven again, UINT64_MAX while nothing waits. Drive it
  * after the session's step, after a send or a cancel, and when next_ms has

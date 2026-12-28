@@ -573,6 +573,31 @@ fn a_bound_receiver_whose_link_never_has_room_ends_stalled() {
     }
 }
 
+/// What a put came to, as its report and its links' say: taken or held back is sent, no room on a
+/// link that is up is put later, and no link, or a refusal no wait ends, is unreachable. Turned
+/// red by a refused put read off its outcome alone, which is one for a full link and for none.
+#[test]
+fn a_put_is_settled_by_what_its_reports_say() {
+    use super::port::came_of;
+    use crate::publication::{
+        ZEXT_SEND_DROPPED, ZEXT_SEND_HELD_BACK, ZEXT_SEND_NO_ROUTE, ZEXT_SEND_REFUSED,
+        ZEXT_SEND_SENT,
+    };
+    use wz_app_frame::transfer_endpoint::Outcome;
+    for (outcome, no_room, came) in [
+        (ZEXT_SEND_SENT, false, Outcome::Sent),
+        (ZEXT_SEND_HELD_BACK, false, Outcome::Sent),
+        (ZEXT_SEND_DROPPED, false, Outcome::Later),
+        (ZEXT_SEND_DROPPED, true, Outcome::Later),
+        (ZEXT_SEND_REFUSED, true, Outcome::Later),
+        (ZEXT_SEND_REFUSED, false, Outcome::Unreachable),
+        (ZEXT_SEND_NO_ROUTE, false, Outcome::Unreachable),
+        (u8::MAX, true, Outcome::Unreachable),
+    ] {
+        assert_eq!(came_of(outcome, no_room), came, "{outcome} {no_room}");
+    }
+}
+
 /// A receiver no link reaches is given up as gone at the drive that finds none, with no time
 /// passed. Turned red by every refused put read as one its link had no room for.
 #[test]

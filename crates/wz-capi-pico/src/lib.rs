@@ -1013,7 +1013,8 @@ mod sim_world;
     feature = "connectivity",
     feature = "time-base",
     feature = "transfer-endpoint",
-    feature = "publication-options",
+    feature = "publication-fallback",
+    feature = "face-send-places",
     feature = "link-peer",
     feature = "config-policy",
     feature = "config-limits"
@@ -1090,7 +1091,8 @@ pub mod e2e_verdict;
             feature = "instance-key",
             all(
                 feature = "transfer-endpoint",
-                feature = "publication-options",
+                feature = "publication-fallback",
+                feature = "face-send-places",
                 feature = "link-peer",
                 feature = "connectivity"
             )

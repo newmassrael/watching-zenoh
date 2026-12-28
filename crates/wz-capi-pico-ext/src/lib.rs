@@ -73,7 +73,8 @@ mod ffi;
     feature = "instance-key",
     all(
         feature = "transfer-endpoint",
-        feature = "publication-options",
+        feature = "publication-fallback",
+        feature = "face-send-places",
         feature = "link-peer",
         feature = "connectivity"
     )
@@ -109,7 +110,8 @@ pub use core_view::event_log;
     feature = "transfer-sender",
     all(
         feature = "transfer-endpoint",
-        feature = "publication-options",
+        feature = "publication-fallback",
+        feature = "face-send-places",
         feature = "link-peer",
         feature = "connectivity"
     )
@@ -125,11 +127,12 @@ pub use core_view::zid;
 pub use core_view::{abi, bytes, ext_interface, keyexpr, session};
 #[cfg(all(
     feature = "transfer-endpoint",
-    feature = "publication-options",
+    feature = "publication-fallback",
+    feature = "face-send-places",
     feature = "link-peer",
     feature = "connectivity"
 ))]
-pub use core_view::{connectivity, link_peer, publication};
+pub use core_view::{connectivity, link_peer, link_report, publication};
 #[cfg(feature = "replay-cache")]
 pub use core_view::{decl_watch, get, get_end, query, zid};
 
