@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The reader of the configuration document links the node clock only where it reads one
+
+wz-open-plan took wz-node-time in every form, and used it only in the bodies behind zenoh-config. An image that reads no document linked the crate all the same, so its lock and its build named a clock the image does not hold. The dependency is optional now and zenoh-config turns it on, as it does wz-routing-graph.
+'''
+changes = '''
+- wz-open-plan: wz-node-time is an optional dependency, turned on by zenoh-config; open-plan turns zenoh-config on, so the body that states the timestamping switch builds as before.
+- The eight image locks whose manifests reach wz-open-plan without zenoh-config lose that one edge, written by scripts/lib/cargo_locks.py.
+'''
+verification = '''
+- cargo check of wz-open-plan passed in three forms when the change was written: its default, zenoh-config alone and open-plan. Every use of the crate in wz-open-plan is in a module behind zenoh-config or open-plan, read at this commit. scripts/lib/cargo_locks.py --write exited 0 with 8 of 24 locks written. Image sizes were not measured.
+'''
+carry = '''
+- None.
+'''
