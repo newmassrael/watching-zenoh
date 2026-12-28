@@ -143,7 +143,7 @@ mod port {
     use crate::ext_interface::zext_interface_bytes_view;
     use crate::keyexpr::z_view_keyexpr_loan;
     use crate::link_peer::zext_sample_get_link_peer;
-    use crate::link_report::{zext_link_outcome_t, zext_link_report_t, ZEXT_GROUP_ENTRIES_ONCE};
+    use crate::link_report::{zext_link_outcome_t, zext_link_report_t};
     use crate::publication::{
         zext_put, zext_put_options_t, zext_send_outcome_t, zext_send_report_t, ZEXT_SEND_DROPPED,
         ZEXT_SEND_HELD_BACK, ZEXT_SEND_NO_ROUTE, ZEXT_SEND_SENT,
@@ -309,24 +309,13 @@ mod port {
         if copied != Z_OK {
             return Outcome::Unreachable;
         }
-        let mut named = [zext_link_outcome_t {
-            slot: 0,
-            outcome: ZEXT_SEND_NO_ROUTE,
-            result: Z_OK,
-            reason: 0,
-            reserved: [0; 4],
-            node: z_id_t { id: [0; 16] },
-        }; LINKS_NAMED];
-        let mut links = zext_link_report_t {
-            struct_size: core::mem::size_of::<zext_link_report_t>(),
-            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
-            entries: named.as_mut_ptr(),
-            capacity: LINKS_NAMED,
-            count: 0,
-            past_capacity: 0,
-            group_entries: ZEXT_GROUP_ENTRIES_ONCE,
-            reserved_group_entries: [0; 7],
-        };
+        // As a program lays the two out: zeroed, and stated where zero does not say it. A group's
+        // entries are asked for once, which is their zero.
+        let mut named: [zext_link_outcome_t; LINKS_NAMED] = core::mem::zeroed();
+        let mut links: zext_link_report_t = core::mem::zeroed();
+        links.struct_size = core::mem::size_of::<zext_link_report_t>();
+        links.entries = named.as_mut_ptr();
+        links.capacity = LINKS_NAMED;
         let ext = zext_put_options_t {
             destination: node.as_ref().map_or(core::ptr::null(), core::ptr::from_ref),
             report: &mut report,
