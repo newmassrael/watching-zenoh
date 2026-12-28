@@ -343,9 +343,10 @@ pub const CALLBACK_THREADS: usize = generated::CALLBACK_THREADS;
 pub const ENGINE_ROWS: usize = generated::ENGINE_ROWS;
 
 /// The slots of each pool of the objects a program holds through the C ABI whose memory is committed
-/// as the pools are reserved, in a build that commits a reservation in two steps (`commit-rows`):
-/// the rest of each is committed a chunk at a time as its slots are first taken. The default is every
-/// slot, as a build without that feature commits whatever this states.
+/// as the pools are reserved, in a build that commits a reservation in two steps (`commit-rows`, and
+/// every build for Windows): the rest of each is committed a chunk at a time as its slots are first
+/// taken. The default leaves the count to the library; any other build commits every slot whatever
+/// this states.
 pub const HELD_COMMITTED_SLOTS: usize = generated::HELD_COMMITTED_SLOTS;
 
 /// The owned samples a program holds through the C ABI at once: the slots of the process's pool of

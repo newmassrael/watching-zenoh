@@ -7498,10 +7498,10 @@ unsafe fn place_in<'a>(
     let room = room.assume_init_mut();
     let limits: &mut SessionLimits = limits_at.write(opening_limits());
     #[cfg(feature = "config-limits")]
-    let mut held = crate::process_pool::Held::BUILD;
+    let mut held = crate::process_pool::Held::LEAST;
     // No config of a build without `config-limits` states a held value.
     #[cfg(not(feature = "config-limits"))]
-    let held = crate::process_pool::Held::BUILD;
+    let held = crate::process_pool::Held::LEAST;
     let mut endpoints =
         ValuePlace::new(place_within(&mut room.endpoints)).write(ReadEndpoints::unread());
     let read = read_open_in(

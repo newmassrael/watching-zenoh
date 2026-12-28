@@ -350,15 +350,17 @@ config WZ_LIMIT_HELD_COMMITTED_SLOTS
 	help
 	  The slots of each pool of the objects a program of the pico C ABI holds (its
 	  samples, queries, replies and payloads among them) whose memory is committed
-	  as the pools are reserved (commit-rows). The rest of a pool, up to its count,
-	  is committed a chunk at a time as slots past these are first taken, and an
-	  object whose chunk the system refuses is refused as one that finds its pool
-	  full is. The default guarantees every slot; a build without commit-rows
-	  commits the pools whole whatever it states.
+	  as the pools are reserved (commit-rows, and every build for Windows). The rest
+	  of a pool, up to its count, is committed a chunk at a time as slots past these
+	  are first taken, and an object whose chunk the system refuses is refused as
+	  one that finds its pool full is. The default guarantees eighteen slots of each
+	  pool, or all of a smaller one; any other build commits the pools whole
+	  whatever it states.
 
 config WZ_LIMIT_HELD_SAMPLES
 	int "HELD_SAMPLES"
-	default 18
+	default 18 if WZ_LIMITS_NO_OS
+	default 16384
 	help
 	  The owned samples a program of the pico C ABI holds at once (taken out of
 	  a callback, cloned, or held in a channel): the most slots of the pool of
@@ -366,20 +368,30 @@ config WZ_LIMIT_HELD_SAMPLES
 	  config states (ZEXT_CONFIG_LIMITS_KEY) and this value where it states
 	  none, unless the program reserved the pools itself (object-pool). One more
 	  is refused, its source untouched.
+	  A host takes the pages of a pool as they are written, so its pool holds this
+	  many; where the memory is taken whole (an image's, or what a program
+	  provides), and for what an open that states none asks, the default stands for
+	  eighteen.
 
 config WZ_LIMIT_HELD_REPLIES
 	int "HELD_REPLIES"
-	default 18
+	default 18 if WZ_LIMITS_NO_OS
+	default 16384
 	help
 	  The owned replies and reply errors a program of the pico C ABI holds at
 	  once: the most slots of the pool of replies the library reserves at its
 	  first open, the count that open's config states (ZEXT_CONFIG_LIMITS_KEY)
 	  and this value where it states none, unless the program reserved the pools
 	  itself (object-pool). One more is refused, its source untouched.
+	  A host takes the pages of a pool as they are written, so its pool holds this
+	  many; where the memory is taken whole (an image's, or what a program
+	  provides), and for what an open that states none asks, the default stands for
+	  eighteen.
 
 config WZ_LIMIT_HELD_QUERIES
 	int "HELD_QUERIES"
-	default 18
+	default 18 if WZ_LIMITS_NO_OS
+	default 16384
 	help
 	  The owned queries a program of the pico C ABI holds at once, each keeping
 	  its query's answer open: the most slots of the pool of queries the library
@@ -387,6 +399,10 @@ config WZ_LIMIT_HELD_QUERIES
 	  (ZEXT_CONFIG_LIMITS_KEY) and this value where it states none, unless the
 	  program reserved the pools itself (object-pool). One more is refused, its
 	  source untouched.
+	  A host takes the pages of a pool as they are written, so its pool holds this
+	  many; where the memory is taken whole (an image's, or what a program
+	  provides), and for what an open that states none asks, the default stands for
+	  eighteen.
 
 config WZ_LIMIT_HELD_CONFIGS
 	int "HELD_CONFIGS"
@@ -411,7 +427,8 @@ config WZ_LIMIT_HELD_HELLOS
 
 config WZ_LIMIT_HELD_PAYLOAD_BYTES
 	int "HELD_PAYLOAD_BYTES"
-	default 137024
+	default 137024 if WZ_LIMITS_NO_OS
+	default 67108864
 	help
 	  The bytes of the one arena a program of the pico C ABI holds the bytes of its
 	  owned payloads, strings and slices in, and the keys and parameters of the
@@ -420,7 +437,11 @@ config WZ_LIMIT_HELD_PAYLOAD_BYTES
 	  states none, its allocator's control among them. A value takes one block of
 	  the arena of its own bytes and a 16-byte head, rounded up to 16, and is refused
 	  with _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null only when no free block of the
-	  arena holds it.
+	  arena holds it. A host takes the pages of the arena as they are written, so
+	  its arena spans this many; where the memory is taken whole (an image's, or
+	  what a program provides), and for what an open that states none asks, the
+	  default stands for 256 blocks of 64 bytes, 32 of 1,040 and 20 of the largest
+	  message with its key and head.
 
 config WZ_LIMIT_HELD_ENCODINGS
 	int "HELD_ENCODINGS"

@@ -5691,11 +5691,12 @@ wire = "none"
 help = '''
 The slots of each pool of the objects a program of the pico C ABI holds (its
 samples, queries, replies and payloads among them) whose memory is committed
-as the pools are reserved (commit-rows). The rest of a pool, up to its count,
-is committed a chunk at a time as slots past these are first taken, and an
-object whose chunk the system refuses is refused as one that finds its pool
-full is. The default guarantees every slot; a build without commit-rows
-commits the pools whole whatever it states.
+as the pools are reserved (commit-rows, and every build for Windows). The rest
+of a pool, up to its count, is committed a chunk at a time as slots past these
+are first taken, and an object whose chunk the system refuses is refused as
+one that finds its pool full is. The default guarantees eighteen slots of each
+pool, or all of a smaller one; any other build commits the pools whole
+whatever it states.
 '''
 
 [limit.pico]
@@ -5712,7 +5713,7 @@ kconfig = "WZ_LIMIT_HELD_SAMPLES"
 kind = "bound"
 process_open_count = true
 driven = "local"
-default = 18
+default = 16384
 storage = "capacity"
 scope = "runtime"
 binding_heap = "build"
@@ -5725,6 +5726,10 @@ samples the library reserves at its first open, the count that open's
 config states (ZEXT_CONFIG_LIMITS_KEY) and this value where it states
 none, unless the program reserved the pools itself (object-pool). One more
 is refused, its source untouched.
+A host takes the pages of a pool as they are written, so its pool holds this
+many; where the memory is taken whole (an image's, or what a program
+provides), and for what an open that states none asks, the default stands for
+eighteen.
 '''
 
 [limit.pico]
@@ -5733,7 +5738,11 @@ reason = "zenoh-pico keeps each sample a program owns on its heap, bounded by no
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the samples a program holds, and zenoh-pico allocates each on the heap with no constant; eighteen is the largest sample channel zenoh-pico's API tests open full (`vendor/zenoh-pico/tests/z_api_local_subscriber_test.c` @ `z_fifo_channel_sample_new(&subscriber_callback1, &subscriber_handler1, 16);`), the one handed to it while it is full and the one the program took."
+reason = "No key of upstream's configuration bounds the samples a program holds, and zenoh-pico allocates each on the heap with no constant; 16,384 is what a host's fresh pages hold for nothing until one is kept."
+
+[limit.no_os]
+value = 18
+reason = "An image's pools are its own memory from the start, whatever a program keeps; eighteen is the largest sample channel zenoh-pico's API tests open full (`vendor/zenoh-pico/tests/z_api_local_subscriber_test.c` @ `z_fifo_channel_sample_new(&subscriber_callback1, &subscriber_handler1, 16);`), the one handed to it while it is full and the one the program took."
 
 [[limit]]
 id = "HELD_REPLIES"
@@ -5741,7 +5750,7 @@ kconfig = "WZ_LIMIT_HELD_REPLIES"
 kind = "bound"
 process_open_count = true
 driven = "local"
-default = 18
+default = 16384
 storage = "capacity"
 scope = "runtime"
 binding_heap = "build"
@@ -5753,6 +5762,10 @@ once: the most slots of the pool of replies the library reserves at its
 first open, the count that open's config states (ZEXT_CONFIG_LIMITS_KEY)
 and this value where it states none, unless the program reserved the pools
 itself (object-pool). One more is refused, its source untouched.
+A host takes the pages of a pool as they are written, so its pool holds this
+many; where the memory is taken whole (an image's, or what a program
+provides), and for what an open that states none asks, the default stands for
+eighteen.
 '''
 
 [limit.pico]
@@ -5761,7 +5774,11 @@ reason = "zenoh-pico keeps each reply a program owns on its heap, bounded by no 
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the replies a program holds, and zenoh-pico allocates each on the heap with no constant; eighteen is the reply channel zenoh-pico's querier example opens full (`vendor/zenoh-pico/examples/unix/c11/z_querier.c` @ `z_fifo_channel_reply_new(&closure, &handler, 16);`), the one handed to it while it is full and the one the program took."
+reason = "No key of upstream's configuration bounds the replies a program holds, and zenoh-pico allocates each on the heap with no constant; 16,384 is what a host's fresh pages hold for nothing until one is kept."
+
+[limit.no_os]
+value = 18
+reason = "An image's pools are its own memory from the start, whatever a program keeps; eighteen is the reply channel zenoh-pico's querier example opens full (`vendor/zenoh-pico/examples/unix/c11/z_querier.c` @ `z_fifo_channel_reply_new(&closure, &handler, 16);`), the one handed to it while it is full and the one the program took."
 
 [[limit]]
 id = "HELD_QUERIES"
@@ -5769,7 +5786,7 @@ kconfig = "WZ_LIMIT_HELD_QUERIES"
 kind = "bound"
 process_open_count = true
 driven = "local"
-default = 18
+default = 16384
 storage = "capacity"
 scope = "runtime"
 binding_heap = "build"
@@ -5782,6 +5799,10 @@ reserves at its first open, the count that open's config states
 (ZEXT_CONFIG_LIMITS_KEY) and this value where it states none, unless the
 program reserved the pools itself (object-pool). One more is refused, its
 source untouched.
+A host takes the pages of a pool as they are written, so its pool holds this
+many; where the memory is taken whole (an image's, or what a program
+provides), and for what an open that states none asks, the default stands for
+eighteen.
 '''
 
 [limit.pico]
@@ -5790,7 +5811,11 @@ reason = "zenoh-pico keeps each query a program owns on its heap, bounded by no 
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the queries a program keeps, and zenoh-pico allocates each on the heap with no constant; eighteen is the query channel zenoh-pico's API tests open full (`vendor/zenoh-pico/tests/z_api_queryable_test.c` @ `z_fifo_channel_query_new(&cb1, &h1, 16);`), the one handed to it while it is full and the one the program took."
+reason = "No key of upstream's configuration bounds the queries a program keeps, and zenoh-pico allocates each on the heap with no constant; 16,384 is what a host's fresh pages hold for nothing until one is kept."
+
+[limit.no_os]
+value = 18
+reason = "An image's pools are its own memory from the start, whatever a program keeps; eighteen is the query channel zenoh-pico's API tests open full (`vendor/zenoh-pico/tests/z_api_queryable_test.c` @ `z_fifo_channel_query_new(&cb1, &h1, 16);`), the one handed to it while it is full and the one the program took."
 
 [[limit]]
 id = "HELD_CONFIGS"
@@ -5854,7 +5879,7 @@ kconfig = "WZ_LIMIT_HELD_PAYLOAD_BYTES"
 kind = "bound"
 process_open_count = true
 driven = "local"
-default = 137024
+default = 67108864
 storage = "capacity"
 scope = "runtime"
 binding_heap = "build"
@@ -5868,13 +5893,12 @@ that open's config states (ZEXT_CONFIG_LIMITS_KEY) and this value where it
 states none, its allocator's control among them. A value takes one block of
 the arena of its own bytes and a 16-byte head, rounded up to 16, and is refused
 with _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null only when no free block of the
-arena holds it.
+arena holds it. A host takes the pages of the arena as they are written, so
+its arena spans this many; where the memory is taken whole (an image's, or
+what a program provides), and for what an open that states none asks, the
+default stands for 256 blocks of 64 bytes, 32 of 1,040 and 20 of the largest
+message with its key and head.
 '''
-
-[limit.grows_with]
-per = "PICO_FRAG_MAX_BYTES"
-each = 20
-reason = "Beside the blocks of a build's own counts, the arena holds twenty of the largest message a session rejoins from fragments, each with its key and its 272-byte head, which zenoh-pico's value switch of that size sets (FRAG_MAX_SIZE): 20 of 4,368 bytes at its default of 4,096. A build that raises that size alone leaves its twenty large values no room, so two builds that are one another but for zenoh-pico's value switches state this twenty bytes apart for each byte they state that size apart."
 
 [limit.pico]
 bound = "none"
@@ -5882,7 +5906,11 @@ reason = "zenoh-pico keeps each payload a program owns on its heap, bounded by n
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the payload bytes a program holds, and zenoh-pico allocates each payload on the heap at its own length with no constant. 137,024 bytes are the memory the payload blocks of earlier builds held by default (256 of 64 bytes, 32 of 1,040 and 20 of 4,368), so a program of the default holds what it held then, in one arena that refuses a value only when no free block holds it."
+reason = "No key of upstream's configuration bounds the payload bytes a program holds, and zenoh-pico allocates each payload on the heap at its own length with no constant. 67,108,864 bytes hold a channel's thousand samples of 10 KB, and forty of the 300,000 bytes zenoh-pico's make rejoins a message up to (`vendor/zenoh-pico/GNUmakefile` @ `FRAG_MAX_SIZE?=300000`) five times over; what no value reaches is addresses alone on a host."
+
+[limit.no_os]
+value = 137024
+reason = "An image's arena is its own memory from the start. 137,024 bytes are 256 blocks of 64 bytes, 32 of 1,040 and 20 of the 4,368 zenoh-pico's largest message takes at its default with its key and its head, in one arena that refuses a value only when no free block holds it."
 
 [[limit]]
 id = "HELD_ENCODINGS"

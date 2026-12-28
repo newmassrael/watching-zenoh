@@ -2273,7 +2273,7 @@ mod tests {
     #[test]
     fn a_reply_kept_into_a_claimed_slot_lies_there_and_one_past_it_is_refused() {
         use crate::bytes::block_tests::{arena_free_bytes, blocks_of_an_arena};
-        blocks_of_an_arena(crate::process_pool::built_arena_bytes(), |_| {
+        blocks_of_an_arena(crate::process_pool::least_arena_bytes(), |_| {
             let view = stamped(Some(42));
             let short = crate::bytes::Reservation::reserve(1, 1).expect("room");
             let roomy = crate::bytes::Reservation::reserve(1, 1024).expect("room");
