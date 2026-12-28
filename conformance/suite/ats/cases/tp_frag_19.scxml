@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-FRAG-19 (purposes/transport.toml): a message whole in one Fragment is read as one of several is.
+  TP-FRAG-19 (purposes/transport): a message whole in one Fragment is read as one of several is.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-DECL-4", words = ["A queryable declaration may carry ... says the queryable is complete"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE"]
+with = "A session is established."
+when = "The UT declares a queryable on a/b that is complete, then one on c/d that is not."
+then = "The declaration of the first that the LT reads carries the queryable info extension (id 0x01) with the bit 0 set, and that of the second carries none or one with the bit 0 clear."

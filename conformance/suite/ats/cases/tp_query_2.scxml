@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-QUERY-2 (purposes/network.toml): a Query gives a query whatever consolidation it has, one
+  TP-QUERY-2 (purposes/network): a Query gives a query whatever consolidation it has, one
   the base does not name too.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

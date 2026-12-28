@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-OPEN-3 (purposes/transport.toml): what comes in one write with the OpenAck is the session's, as
+  TP-OPEN-3 (purposes/transport): what comes in one write with the OpenAck is the session's, as
   what comes after it is.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

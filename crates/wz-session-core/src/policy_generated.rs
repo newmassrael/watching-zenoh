@@ -232,9 +232,11 @@ impl Default for UdpInterfaceBind {
 /// flush or the stop of a batch window whose link failed what it held, where no other link
 /// or group took it. `refuse`, as zenoh-pico's client does, answers that the transport did
 /// not send it, and hands the session's own subscribers nothing of the put. `accept`, as
-/// zenoh does, answers it sent, and a get so answered reached nobody. A peer answers as a
-/// client does where a link it sent on, or waited on, failed and no other took the message;
-/// one that had no link when the call was made answers it sent under either value.
+/// zenoh does, answers it sent, and a get so answered reached nobody. A peer answers a put,
+/// a delete and a step of a window as a client does where a link it sent on, or waited on,
+/// failed and no other took the message; one that had no link when the call was made
+/// answers it sent under either value. A peer's get is answered as sent whatever one link's
+/// write came to, as zenoh-pico's peer answers it.
 /// Upstream: Answers a put or a get its transport did not send as sent: the session hands
 /// the message to its primitives, a call that answers nothing (`zenoh/src/api/session.rs` @
 /// `primitives.send_push_consume(`).

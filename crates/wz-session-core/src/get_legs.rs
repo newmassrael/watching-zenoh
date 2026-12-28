@@ -15,7 +15,7 @@
 //! shared memory) is the face's, not a leg's ([`crate::reply::ReplyReceive`]); which keys a reply may
 //! be on is the tables', once for the session ([`crate::session_tables::SessionTables::set_key_gate`]).
 
-use crate::bounded::{rows_of, rows_of_mut};
+use crate::bounded::{room, rows_of, rows_of_mut};
 
 /// The faces a pending get's legs are owed a Final by, a column of the get's row
 /// (`crate::session_tables::GetRow`): a bit for each place of the session's face table,
@@ -37,20 +37,79 @@ pub struct OwedLegs<const WORDS: usize, const GROUPS: usize> {
     groups: [GroupFinals; GROUPS],
 }
 
-/// The Finals the members of the group at `place` still owe a get: none for an entry no group
-/// holds, so zero bytes are a column that owes nothing.
+/// The Finals the members of a group still owe a get, while the get's column sets the bit of the
+/// group's place: a count whose bit is clear has ended, and no end clears it, as a get asks the face
+/// of a place once ([`LegColumn::owe`]) and reads no ended count again. Zero bytes are an entry
+/// no group was ever held by, and the first entry is the first one taken, so a get asked of no group
+/// reads it alone.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct GroupFinals {
-    place: u16,
+    /// One more than the group's place.
+    past: u16,
     finals: u16,
 }
 
-/// The count of the group at place `at` among `groups`, while it owes Finals.
-fn group_among(groups: &mut [GroupFinals], at: usize) -> Option<&mut GroupFinals> {
-    let place = u16::try_from(at).ok()?;
+impl GroupFinals {
+    /// The place of the group.
+    fn place(self) -> usize {
+        usize::from(self.past).wrapping_sub(1)
+    }
+}
+
+/// Whether the column was asked of a group.
+fn asks_group(groups: &[GroupFinals]) -> bool {
+    groups.first().is_some_and(|group| group.past > 0)
+}
+
+/// Hold the count `finals` of the group whose place is one less than `past` in the first entry whose
+/// count has ended, its place one whose bit `owed` does not set: whether there was one.
+// Out of line, as is the count below: a get asked of groups is the rare one, and the body that ends a
+// leg of any other holds neither.
+#[cold]
+#[inline(never)]
+fn hold_group(groups: &mut [GroupFinals], owed: &[u64], past: u16, finals: u16) -> bool {
+    match groups
+        .iter_mut()
+        .find(|group| !bit_set(owed, group.place()))
+    {
+        Some(group) => {
+            *group = GroupFinals { past, finals };
+            true
+        }
+        None => false,
+    }
+}
+
+/// One Final less of the group at place `at`: whether it still owes one, as the face of a place no
+/// group had does not.
+#[cold]
+#[inline(never)]
+fn group_owes_on(groups: &mut [GroupFinals], at: usize) -> bool {
     groups
         .iter_mut()
-        .find(|group| group.finals > 0 && group.place == place)
+        .find(|group| group.place() == at)
+        .is_some_and(|group| {
+            group.finals = group.finals.saturating_sub(1);
+            group.finals > 0
+        })
+}
+
+/// Each word of a column replaced by `with` of it and the word of `links` beside it.
+// The room is read as data at each step (`bounded::room`), so the walk of a word or two is one loop,
+// neither vectorised nor unrolled for a width it has not.
+#[inline(always)]
+fn each_word<const WORDS: usize>(
+    owed: &mut [u64; WORDS],
+    links: &[u64],
+    with: impl Fn(u64, u64) -> u64,
+) {
+    let mut at = 0usize;
+    while at < room::<WORDS>() {
+        if let (Some(word), Some(links)) = (owed.get_mut(at), links.get(at)) {
+            *word = with(*word, *links);
+        }
+        at = at.wrapping_add(1);
+    }
 }
 
 impl<const WORDS: usize, const GROUPS: usize> Default for OwedLegs<WORDS, GROUPS> {
@@ -66,24 +125,21 @@ pub(crate) fn owed_bit(at: usize) -> Option<(usize, u64)> {
     Some((word, 1u64.checked_shl(shift)?))
 }
 
+/// Whether `owed` sets the bit of place `at`.
+fn bit_set(owed: &[u64], at: usize) -> bool {
+    owed_bit(at).is_some_and(|(word, bit)| owed.get(word).is_some_and(|held| held & bit != 0))
+}
+
 impl<const WORDS: usize, const GROUPS: usize> OwedLegs<WORDS, GROUPS> {
     /// No leg owed.
     pub const NONE: Self = Self {
         owed: [0; WORDS],
-        groups: [GroupFinals {
-            place: 0,
-            finals: 0,
-        }; GROUPS],
+        groups: [GroupFinals { past: 0, finals: 0 }; GROUPS],
     };
 
     /// Set the bit of place `at`: whether it was clear and could be set.
     fn set(&mut self, at: usize) -> bool {
         set_bit(rows_of_mut(&mut self.owed), at)
-    }
-
-    /// Clear the bit of place `at`: whether it was set.
-    fn clear(&mut self, at: usize) -> bool {
-        clear_bit(rows_of_mut(&mut self.owed), at)
     }
 
     /// The first place from `from` on whose face owes the get a Final, `None` past the last: a
@@ -104,24 +160,17 @@ impl<const WORDS: usize, const GROUPS: usize> OwedLegs<WORDS, GROUPS> {
     /// takes back of the legs it planned once `other` names those their links took.
     pub fn less(&self, other: &Self) -> Self {
         let mut left = *self;
-        for (word, taken) in rows_of_mut(&mut left.owed)
-            .iter_mut()
-            .zip(rows_of(&other.owed))
-        {
-            *word &= !taken;
-        }
+        each_word(&mut left.owed, &other.owed, |word, taken| word & !taken);
         left
     }
 
     /// The Finals the members of the group at place `at` still owe the get, `0` for a place that
     /// is no group's the get was asked of.
     pub fn group_finals(&self, at: usize) -> u16 {
-        u16::try_from(at).map_or(0, |place| {
-            rows_of(&self.groups)
-                .iter()
-                .find(|group| group.finals > 0 && group.place == place)
-                .map_or(0, |group| group.finals)
-        })
+        rows_of(&self.groups)
+            .iter()
+            .find(|group| group.place() == at && self.owes(at))
+            .map_or(0, |group| group.finals)
     }
 
     /// The words of the column's places, a bit for each place owing.
@@ -226,11 +275,7 @@ impl<const WORDS: usize> LegNotes<WORDS> {
 
     /// Whether the face at place `at` was noted `note`.
     pub fn has(&self, note: LegNote, at: usize) -> bool {
-        owed_bit(at).is_some_and(|(word, bit)| {
-            rows_of(self.plane(note))
-                .get(word)
-                .is_some_and(|plane| plane & bit != 0)
-        })
+        bit_set(rows_of(self.plane(note)), at)
     }
 
     /// The places noted `note`, as the links' legs of a get.
@@ -349,8 +394,9 @@ pub trait LegColumn: Copy + Default + core::fmt::Debug {
     fn is_empty(&self) -> bool;
 
     /// The Finals a leg asked of the face at place `at` owes the get, `leg` saying what it
-    /// owes: `None` for a face asked already, a place past the column, a group of no member, or a
-    /// group past the column's count of groups. Nothing is changed on `None`.
+    /// owes: `None` for a face that owes one already, a place past the column, a group of no member,
+    /// or a group past the column's count of groups, which owe nothing more for it. A get asks the
+    /// face of a place once.
     fn owe(&mut self, at: usize, leg: LegOwes) -> Option<u16>;
 
     /// A Final owed by each place whose bit `links` sets, as [`Self::owe`] owes a link's: what a
@@ -362,21 +408,16 @@ pub trait LegColumn: Copy + Default + core::fmt::Debug {
     /// group's whole count among it: the legs a get's issue sent to nobody, in one write.
     fn take_links(&mut self, links: &[u64]);
 
-    /// A Final came from the face at place `at`: whether it ends one of the get's legs. A link's
-    /// clears its bit; a group member's takes one from its group's count, the bit clearing at the
-    /// last. A face that owes nothing ends none.
-    fn answer(&mut self, at: usize) -> bool;
-
-    /// The face at place `at` owes the get nothing from now on: its leg was not sent, or the face
-    /// was lost or left. The legs it still owed: a link's one, a group's remaining count, none for
-    /// a face that owed nothing.
-    fn take(&mut self, at: usize) -> u16;
+    /// The face at place `at` owes the get one Final less, or with `whole` nothing from now on: a
+    /// Final came from it, or it was lost. Whether it owed one. A link's leg clears its bit; a group
+    /// member's Final takes one from its group's count, the bit clearing at the last, and a group's
+    /// loss its whole count.
+    fn end(&mut self, at: usize, whole: bool) -> bool;
 }
 
 impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROUPS> {
     fn owes(&self, at: usize) -> bool {
-        let owed = rows_of(&self.owed);
-        owed_bit(at).is_some_and(|(word, bit)| owed.get(word).is_some_and(|held| held & bit != 0))
+        bit_set(rows_of(&self.owed), at)
     }
 
     fn is_empty(&self) -> bool {
@@ -388,71 +429,46 @@ impl<const WORDS: usize, const GROUPS: usize> LegColumn for OwedLegs<WORDS, GROU
             LegOwes::Final => self.set(at).then_some(1),
             LegOwes::Members(0) => None,
             LegOwes::Members(members) => {
-                let place = u16::try_from(at).ok()?;
-                if self.owes(at) {
+                let past = u16::try_from(at.wrapping_add(1)).ok()?;
+                // The count is held before the bit is set: a count is its place's once the bit is.
+                if self.owes(at)
+                    || !hold_group(
+                        rows_of_mut(&mut self.groups),
+                        rows_of(&self.owed),
+                        past,
+                        members,
+                    )
+                {
                     return None;
                 }
-                let free = rows_of(&self.groups)
-                    .iter()
-                    .position(|group| group.finals == 0)?;
-                if !self.set(at) {
-                    return None;
-                }
-                let group = rows_of_mut(&mut self.groups).get_mut(free)?;
-                *group = GroupFinals {
-                    place,
-                    finals: members,
-                };
-                Some(members)
+                self.set(at).then_some(members)
             }
         }
     }
 
     fn owe_links(&mut self, links: &[u64]) {
-        for (word, owed) in rows_of_mut(&mut self.owed).iter_mut().zip(links) {
-            *word |= owed;
-        }
+        each_word(&mut self.owed, links, |word, owed| word | owed);
     }
 
     fn take_links(&mut self, links: &[u64]) {
-        let mut from = 0;
-        while let Some(at) = first_bit_from(links, from) {
-            from = at.saturating_add(1);
-            let _ = self.take(at);
-        }
+        each_word(&mut self.owed, links, |word, taken| word & !taken);
     }
 
-    fn answer(&mut self, at: usize) -> bool {
+    fn end(&mut self, at: usize, whole: bool) -> bool {
         // Every Final of every get comes through here, so its word is found once, for the test of
         // its bit and the clear.
-        let Some((word, bit)) = owed_bit(at) else {
-            return false;
-        };
-        let groups = rows_of_mut(&mut self.groups);
-        let Some(owed) = rows_of_mut(&mut self.owed)
-            .get_mut(word)
-            .filter(|owed| **owed & bit != 0)
+        let owed = rows_of_mut(&mut self.owed);
+        let Some((held, bit)) = owed_bit(at)
+            .and_then(|(word, bit)| Some((owed.get_mut(word)?, bit)))
+            .filter(|(held, bit)| **held & bit != 0)
         else {
             return false;
         };
-        if let Some(group) = group_among(groups, at) {
-            group.finals = group.finals.saturating_sub(1);
-            if group.finals > 0 {
-                return true;
-            }
+        let groups = rows_of_mut(&mut self.groups);
+        if whole || !asks_group(groups) || !group_owes_on(groups, at) {
+            *held &= !bit;
         }
-        *owed &= !bit;
         true
-    }
-
-    fn take(&mut self, at: usize) -> u16 {
-        if !self.clear(at) {
-            return 0;
-        }
-        match group_among(rows_of_mut(&mut self.groups), at) {
-            Some(group) => core::mem::take(&mut group.finals),
-            None => 1,
-        }
     }
 }
 

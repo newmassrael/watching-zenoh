@@ -897,10 +897,7 @@ impl LinkLeg<'_> {
             Some(Ok(Probed::Sent)) => (Ok(0), Some(Offered::Took)),
             Some(Ok(Probed::NoRoom)) => (Ok(0), Some(Offered::NoRoom)),
             Some(Ok(Probed::Chain)) => (Err(FanoutError::RetriedChain), None),
-            Some(Err(error)) => (
-                leg_failure(error, actions.fails_unsent()).map_or(Ok(0), Err),
-                None,
-            ),
+            Some(Err(error)) => (leg_failure_on(actions, error).map_or(Ok(0), Err), None),
             None => self.offer_owned(actions, key, ask),
         }
     }
@@ -931,10 +928,7 @@ impl LinkLeg<'_> {
             Ok(()) => (Ok(0), Some(Offered::Took)),
             Err(Unsent::NoRoom) => (Ok(0), Some(Offered::NoRoom)),
             Err(Unsent::Chain) => (Err(FanoutError::RetriedChain), None),
-            Err(Unsent::Failed(error)) => (
-                leg_failure(error, actions.fails_unsent()).map_or(Ok(0), Err),
-                None,
-            ),
+            Err(Unsent::Failed(error)) => (leg_failure_on(actions, error).map_or(Ok(0), Err), None),
         }
     }
 
@@ -1072,9 +1066,7 @@ impl LinkLeg<'_> {
             Ok(PushPromise::Refused) => Ok(LegRoom::Absent),
             // Read as the send to this face would read it: a link that cannot send takes no part,
             // and a Push no link could carry ends the publish.
-            Err(error) => {
-                leg_failure(error, actions.fails_unsent()).map_or(Ok(LegRoom::Absent), Err)
-            }
+            Err(error) => leg_failure_on(actions, error).map_or(Ok(LegRoom::Absent), Err),
         }
     }
 
@@ -1109,9 +1101,7 @@ impl LinkLeg<'_> {
             }
             // Read as the send to this face would read it: a link that cannot send takes no part,
             // and any other refusal ends the publish.
-            Err(error) => {
-                return leg_failure(error, actions.fails_unsent()).map_or(Ok(LegRoom::Absent), Err)
-            }
+            Err(error) => return leg_failure_on(actions, error).map_or(Ok(LegRoom::Absent), Err),
         };
         let promised = actions
             .wire_frames_of(&msg, reliable)
@@ -1382,10 +1372,9 @@ impl LinkLeg<'_> {
                 }
                 Err(Unsent::NoRoom) => (Ok(0), Some(Offered::NoRoom)),
                 Err(Unsent::Chain) => (Err(FanoutError::RetriedChain), None),
-                Err(Unsent::Failed(error)) => (
-                    leg_failure(error, actions.fails_unsent()).map_or(Ok(0), Err),
-                    None,
-                ),
+                Err(Unsent::Failed(error)) => {
+                    (leg_failure_on(actions, error).map_or(Ok(0), Err), None)
+                }
             },
         )
     }
@@ -6759,6 +6748,22 @@ fn leg_failure(error: SendWireError, fails: bool) -> Option<FanoutError> {
     }
 }
 
+/// [`leg_failure`] of a send that answered `error` on the link of `actions`. A link that still
+/// takes sends lost the one message and not its writer, as a datagram its stack refused is lost
+/// alone (`wz_session_core::link::LinkDropCause::NoRoom`): the publish was dropped on it
+/// (`FanoutError::HeldConduit`), and only a link whose sends are closed is answered as lost.
+fn leg_failure_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    error: SendWireError,
+) -> Option<FanoutError> {
+    let failed = leg_failure(error, actions.fails_unsent())?;
+    Some(if failed == FanoutError::LinkLost && actions.sends_open() {
+        FanoutError::HeldConduit
+    } else {
+        failed
+    })
+}
+
 /// What a send of a put's leg that answered `sent` on the link of `actions` came to, and the
 /// publish's failure it means, if any ([`leg_failure`]).
 fn leg_sent<C: ClockSource + 'static, D: ?Sized + DynSink>(
@@ -6770,9 +6775,7 @@ fn leg_sent<C: ClockSource + 'static, D: ?Sized + DynSink>(
     }
     let sent = sent.map(|_| ());
     let fate = LegFate::of(&sent);
-    let failed = sent
-        .err()
-        .and_then(|error| leg_failure(error, actions.fails_unsent()));
+    let failed = sent.err().and_then(|error| leg_failure_on(actions, error));
     LegSent::of(failed, fate)
 }
 

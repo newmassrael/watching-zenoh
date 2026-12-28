@@ -446,7 +446,18 @@ typedef struct zext_task_attributes_t {
  * session is started on from its next start (zp_start_read_task, an open that
  * starts the task): every thread of the read task, or the thread of a path's
  * task. A task the program runs on a thread of its own (zext_session_task_arm)
- * is the program's to place, so this reaches none. What the host does not take
+ * is the program's to place, so this reaches none.
+ * A session whose read task has any of these attributes stated (the deadlines
+ * are none) reads with threads of its own, two where its concurrent-reads
+ * policy is on and one where it is off: they read its links and run the
+ * callbacks of what arrives, but for a path's own tasks. One with none stated
+ * shares the process's receiving threads with the other such sessions under
+ * that policy. So two sessions may state each otherwise, and neither refuses
+ * nor changes the other. A read task that runs keeps what it was started with:
+ * zp_stop_read_task, this and zp_start_read_task give its threads what was
+ * stated last, and with all zeros the shared threads again. The host may give
+ * a thread a larger stack than stated, never a smaller one.
+ * What the host does not take
  * is refused, never left unset: here where it can be judged before a thread is
  * made, and by the start otherwise, the task then not running
  * (ZEXT_ERR_UNSUPPORTED for an attribute the host has no form of, Z_EINVAL for

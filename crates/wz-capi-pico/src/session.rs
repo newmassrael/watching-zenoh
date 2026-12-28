@@ -9941,8 +9941,10 @@ fn read_task_stop_code(stopped: Result<(), wz_capi_port::ReadTaskStopRefused>) -
 /// pico's is. The session reads nothing and sends no keep-alive until it is
 /// started again; a put still writes, on the caller's thread as pico's does.
 /// It returns once no callback is running, as pico's does after joining its
-/// executor's thread, and from inside one of the session's own callbacks it
-/// answers `_Z_ERR_INVALID` and stops nothing. In a build with
+/// executor's thread, a call made while another thread stops the task as well.
+/// From inside one of the session's own callbacks it answers
+/// `_Z_ERR_INVALID` while the task runs, being stopped or not, and stops
+/// nothing. In a build with
 /// `task-deadlines`, with a stop deadline stated
 /// (`zext_session_task_set_attributes`) it answers `Z_ETIMEDOUT` at the
 /// deadline, and a later stop, or the close, waits for the rest. A loan that holds no session is
