@@ -707,7 +707,8 @@ pub struct SubInterestRefusals {
     /// tell the peer that the subscriptions it lacks do not exist.
     pub chains: u32,
     /// FUTURE interests not remembered, because the interest table was full. A
-    /// subscription declared later is not pushed to that publisher. A build that keeps no
+    /// subscription declared later is not pushed to that publisher, unless its peer is a link's
+    /// that is told only what it asks for, which is told every one from then on. A build that keeps no
     /// interest (`interest-future` off) remembers none and counts none here.
     pub future_interests: u32,
     /// CURRENT interests read while the answer to another of the same peer was under way, of
