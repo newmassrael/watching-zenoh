@@ -708,6 +708,9 @@ enum Command {
     /// carries the replies, with no Final after them.
     #[cfg(feature = "query")]
     ReplyBatch(wz_session_core::wire_id::RequestId, &'static str, u8),
+    /// Reply once to request `.0` on the key `.1` and end its replies, both in one frame.
+    #[cfg(feature = "query")]
+    ReplyAndEnd(wz_session_core::wire_id::RequestId, &'static str),
     /// End the replies to request `.0`, asked or not.
     #[cfg(feature = "query")]
     EndReplies(wz_session_core::wire_id::RequestId),
@@ -2992,6 +2995,23 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 let _ = self.actions.batch_start();
                 self.apply(Command::TellTimeout(first));
                 self.apply(Command::TellTimeout(second));
+                let _ = self.actions.batch_stop();
+            }
+            #[cfg(feature = "query")]
+            Command::ReplyAndEnd(rid, key) => {
+                let reply = wz_session_core::response_build::build_response_reply(
+                    rid,
+                    wz_session_core::wire_key::WireKey::literal(key).expect("a literal key"),
+                    b"v",
+                )
+                .expect("a reply of a few bytes");
+                let _ = self.actions.batch_start();
+                let _ = self.actions.send_network_message(
+                    NetworkMessage::Response(Box::new(reply)),
+                    true,
+                    false,
+                );
+                self.apply(Command::EndReplies(rid));
                 let _ = self.actions.batch_stop();
             }
             #[cfg(feature = "query")]

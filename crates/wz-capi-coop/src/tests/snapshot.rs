@@ -71,10 +71,22 @@ fn ask_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     of: GetOf<'_>,
     token: Option<TokenRef>,
 ) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
+    ask_running(engine, keyexpr, of, token, || ())
+}
+
+/// [`ask_of`], each call of its callback running `inside` first.
+fn ask_running<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    engine: &Session<L, C>,
+    keyexpr: &str,
+    of: GetOf<'_>,
+    token: Option<TokenRef>,
+    inside: impl Fn() + Send + Sync + 'static,
+) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
     let leg = Arc::new(Mutex::new(Leg::default()));
     let seen = leg.clone();
     let ends = Ends(seen);
     let callback = ReplyCallback::shared(move |view: &ReplyRef<'_>| {
+        inside();
         ends.0.lock().unwrap().replies.push((
             view.kind,
             view.keyexpr.to_owned(),
@@ -1051,4 +1063,58 @@ mod under_a_document {
             }
         });
     }
+}
+
+/// The snapshot of two peers that hold tokens, its calls longer than a step of the read may be, ends as
+/// the DeclFinal of the last is read: nothing else comes of either peer. Turned red as the get's
+/// (`super::get`).
+#[cfg(all(feature = "listen", feature = "threads"))]
+#[test]
+fn a_snapshot_of_two_peers_whose_calls_are_long_ends_as_its_last_final_is_read() {
+    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+    const KEYS: [&str; 3] = ["demo/snap/a", "demo/snap/b", "demo/snap/c"];
+
+    let of = |seed, tokens| {
+        let case = format!("seed {seed:#x}, {tokens} tokens each");
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = super::listen::world_listening(&sim, |config| {
+            config.max_faces = 2;
+            config.lease_ms = 60_000;
+        });
+        let at: SocketAddr = endpoint
+            .strip_prefix("tcp/")
+            .and_then(|at| at.parse().ok())
+            .expect("the endpoint names its port");
+        let peers = [(3, 0xc1), (5, 0xc2)].map(|(n, zid)| {
+            let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, n));
+            let peer = sim.tcp_stand_in_dialling(host, at, zid, wz_session_core::WhatAmI::Peer);
+            for (id, key) in (10..).zip(&KEYS[..tokens]) {
+                peer.send(Command::HoldToken(id, key));
+            }
+            peer
+        });
+        sim.turns_until("the faces", || listener.faces_up() == 2);
+        sim.turns_until("the tokens held", || {
+            peers.iter().all(|peer| peer.seen(|s| s.held == tokens))
+        });
+        sim.turns_to_rest();
+        let clock = sim.clock();
+        let (issued, leg) = ask_running(
+            &listener,
+            "demo/snap/**",
+            GetOf::tokens(60_000),
+            None,
+            move || clock.advance_ms(20),
+        );
+        assert_eq!(issued, Ok(2), "{case}: every peer is asked");
+        sim.turns_to_rest();
+        assert_eq!(keys(&leg).len(), 2 * tokens, "{case}");
+        assert!(leg.lock().unwrap().ended, "{case}: every Final arrived");
+        drop(peers);
+    };
+    each_seed(|seed| {
+        for tokens in 1..=KEYS.len() {
+            of(seed, tokens);
+        }
+    });
 }
