@@ -1,0 +1,29 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A put longer than one frame, made while a link is still told the declarations of its coming up, waits for the end of them before its first fragment. That wait was counted as the put's wait for room, so a configuration that tells its declarations at a pace had such a put refused, or dropped without a word, before the end could leave. The time a link is told its declarations is now none of the message's wait: its deadline counts from when that end left, or from when the link took no more of the declarations. A message a link had no room for is counted lost on that link once, whatever its sender is answered.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine/room_wait.rs: a wait in which a link was told its declarations on spends nothing of the message's (tells_on, spend_at_links); the other links' shares go meanwhile, as before. It reads the replay of the link's coming up, so a link that was lost and came back is held to the same rule.
+- crates/wz-capi-coop/src/engine/room_wait.rs: in a build of one thread, where no read runs beside the wait, a wait for that end sends the links a KeepAlive once an interval (speak_in_wait).
+- crates/wz-capi-coop/src/engine/replay.rs: stalled_since_ms tells since when a link's replay told nothing; a link that stopped taking them ends the wait at the message's own deadline.
+- crates/wz-session-core/src/session_actions.rs: answer_no_room counts the message lost on its link before it answers, so a put is counted once on each link it did not reach. It was counted only where the answer was that it was sent, so a put told dropped was counted by no link.
+- crates/wz-capi-port/include/zext/links.h, link_facts.rs and the design notes: messages_lost_this_life is said as it now counts, whatever the calls that sent the messages answered.
+- crates/wz-capi-coop/src/tests/multilink_join.rs: the test that held a told drop to be counted by no row now holds it to the row of its link, once, and by no other.
+'''
+verification = '''
+- wz-capi-coop on the merged tree, form open-plan, router, liveliness-get, listen, push, transport-stats, admin-space, unixpipe-host, interceptors, routing-namespace, link-facts, session-extqos: 65 passed, by name final_first, the replay stall, told_dropped, joined_face, link_facts, link_faults, session_counts, congested, messages_lost, group
+- final_first: puts of 3,000 and 100,000 bytes, blocking and droppable, over 2 to 40 subscribers and 100 at three times the interval, go whole behind the end to both peers and no frame of another kind comes between the fragments; so does a 3,000 byte put, blocking or droppable, to a link that was lost and came back behind 90 more queryables
+- before the merge, wz-capi-coop in a form without threads: final_first 10 passed
+- wz-session-core, form link-loss-count, codec-push, transport-stats: 40 passed, by name lost and counted
+- clippy with warnings as errors, default form, on the merged tree: wz-capi-coop, wz-session-core, wz-capi-port, wz-capi-pico, wz-runtime-coop
+- the static gates and wz-verify facade_forward_gate, prose_feature_gate, deterministic_test_layer_gate, fact_owner_gate exit 0; land_preflight --tip rc 0
+- not shown: that the tests turn red without the count, without the KeepAlive in the wait, and with a stalled replay not seen (three faults not yet put in); one fault that survived, a wait that does not see a declaration told since it began where the replay has no pace, whose test is not written; the size of the images; the integration tests of wz-capi-pico; clippy of the forms with features on the merged tree
+- shown by a fault put in, before the merge: without the rule that the declarations' time spends nothing, four of the final_first tests fail
+'''
+carry = '''
+- a droppable put that finds a face's send place held by another send is dropped before its link is asked, and is counted in the transport's drops alone, not in messages_lost_this_life (dropped_on_face, engine/direct.rs)
+- the caller stands while its put waits for the end: the session has no place reserved at open that could hold its share for that link and let the call return
+- a third link without room waits until the told link's end and then its own wait
+- in a build with threads that the program drives alone, with no read running, no KeepAlive goes out in that wait
+- 300 subscribers are judged by their time, 100 at three times the interval, as the build's table holds 100
+'''
