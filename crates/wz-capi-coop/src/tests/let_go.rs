@@ -190,7 +190,8 @@ fn a_peers_key_declaration_marks_nothing_written() {
 /// key's, a token's no subscriber stands to hear, a subscriber's on a key no filter meets, and the
 /// undeclaration of each. One that moved something ends as every other hold does: a subscriber's on
 /// a filter's key, declared and undeclared, and the first declaration that answers an Interest,
-/// whatever its key. Each is read in a take of its own. A session stepped under its own lock keeps
+/// whatever its key: of a peer that answered one before, it moved nothing. Each is read in a take of
+/// its own. A session stepped under its own lock keeps
 /// that lock past the record, so no hold of it is a declaration's alone. Turned red by a
 /// `DirectSink::on_declare` that tells its end nothing of what the record moved, either way.
 #[cfg(feature = "push")]
@@ -200,25 +201,33 @@ fn a_declaration_that_moved_nothing_lets_the_session_go_as_a_read() {
     use wz_session_core::driver_loop::RecordKind;
 
     const ELSEWHERE: &str = "demo/let-go/elsewhere";
+    fn ends_of(
+        sim: &Sim,
+        router: &StandIn,
+        engine: &SimEngine,
+        command: Command,
+        what: &str,
+    ) -> (usize, u64) {
+        let read = || {
+            (
+                engine.takes.quiet_ends.load(Ordering::SeqCst),
+                engine.faces_written(),
+            )
+        };
+        let declared =
+            || engine.takes.record_entries[RecordKind::Declare as usize].load(Ordering::SeqCst);
+        let (before, entered) = (read(), declared());
+        router.send(command);
+        sim.steps_until(engine, 0, what, || declared() > entered);
+        sim.rest(engine);
+        let after = read();
+        (after.0 - before.0, after.1 - before.1)
+    }
+
     let sim = Sim::new(SEED);
     let (router, engine, _) = filtering(&sim, sim.config());
     sim.rest(&engine);
-    let read = || {
-        (
-            engine.takes.quiet_ends.load(Ordering::SeqCst),
-            engine.faces_written(),
-        )
-    };
-    let declared =
-        || engine.takes.record_entries[RecordKind::Declare as usize].load(Ordering::SeqCst);
-    let ends = |command, what: &str| {
-        let (before, entered) = (read(), declared());
-        router.send(command);
-        sim.steps_until(&engine, 0, what, || declared() > entered);
-        sim.rest(&engine);
-        let after = read();
-        (after.0 - before.0, after.1 - before.1)
-    };
+    let ends = |command, what: &str| ends_of(&sim, &router, &engine, command, what);
     let quiet = (usize::from(!cfg!(wz_one_lock)), 0);
     let moving = (0, 1);
     assert_eq!(ends(Command::DeclareKeyexpr(8, SECOND), "a key"), quiet);
@@ -255,20 +264,24 @@ fn a_declaration_that_moved_nothing_lets_the_session_go_as_a_read() {
         ),
         moving
     );
-    // An answer is known by its id alone, any but the initial Interest's. A router built to answer
-    // Interests answered the filters' as it read them, so it is known to already.
-    let first = if cfg!(feature = "interest-answer") {
-        quiet
-    } else {
-        moving
-    };
+    // An answer is known by its id alone, any but the initial Interest's.
     let asked = wz_session_core::extbound::INITIAL_INTEREST_ID + 1;
+    let answer = || Command::AnswerSubscriber(asked, 3, ELSEWHERE);
     assert_eq!(
-        ends(
-            Command::AnswerSubscriber(asked, 3, ELSEWHERE),
-            "the first answer to an Interest"
-        ),
-        first
+        ends(answer(), "an answer of a router that ended one"),
+        quiet
+    );
+
+    let sim = Sim::new(SEED);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    router.send(Command::MuteInterests);
+    sim.rest(&engine);
+    filters_of(&sim, &router, &engine);
+    sim.rest(&engine);
+    assert_eq!(
+        ends_of(&sim, &router, &engine, answer(), "the first answer"),
+        moving
     );
 }
 

@@ -37,7 +37,9 @@
 //! callback returned ([`zext_interface_after_answer`]): the held sends go out once the last one is,
 //! before any later send, so whoever reads the final of an answer has the whole of it, and what
 //! comes behind it is live. They go out on the thread that found the answer over, one thread at a
-//! time.
+//! time. That thread may be the session's reader, which waits for no room, so the frame a link had
+//! no room for stays first ([`Pending`]) and the same run comes again once the link has room or is
+//! gone (`ZEXT_AFTER_ANSWER_PUTS`). One that no link can take is counted as given up.
 //!
 //! # An answer its link has no room for
 //!
@@ -56,7 +58,7 @@ use alloc::sync::Arc;
 use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_void, CStr};
 use core::mem::{align_of, size_of, ManuallyDrop};
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::lent::Lent;
 use wz_app_frame::segment_sender::{Cut, Rollover, SegmentSender, SplitError};
@@ -76,7 +78,8 @@ use crate::e2e::{
 };
 use crate::ext_interface::{
     zext_after_answer_t, zext_interface_after_answer, zext_interface_declare_history_queryable,
-    ZEXT_AFTER_ANSWER_OVER, ZEXT_AFTER_ANSWER_OVER_SHORT, ZEXT_AFTER_ANSWER_ROOM,
+    ZEXT_AFTER_ANSWER_OVER, ZEXT_AFTER_ANSWER_OVER_SHORT, ZEXT_AFTER_ANSWER_PUTS,
+    ZEXT_AFTER_ANSWER_ROOM,
 };
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
@@ -91,7 +94,7 @@ use crate::query::{
 use crate::refusal_slot::tell_refusal;
 use crate::replay_subscriber::quota_of_count;
 use crate::result::{
-    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
+    ZResult, ZEXT_ERR_BUSY, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
     Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use crate::session::z_loaned_session_t;
@@ -161,9 +164,9 @@ pub struct zext_replay_publisher_counts_t {
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// Frames recorded.
     pub recorded: u64,
-    /// Held event frames given up.
+    /// Held event frames given up: the queue was full, or the put was refused as the frame went out.
     pub deferred_overwritten: u64,
-    /// Held periodic frames that did not go out.
+    /// Held periodic frames that did not go out: replaced by a later one, or refused so.
     pub periodic_replaced: u64,
     /// Answers begun.
     pub answers: u64,
@@ -303,11 +306,13 @@ struct Shared {
     turn: ThreadsMutex<Turn<'static>>,
     /// The number of the thread that has the turn, 0 for none.
     answering: AtomicUsize,
-    /// The region of the program's storage a held frame is copied into as it goes out, held by the
-    /// thread that sends them.
-    release: ThreadsMutex<&'static mut [u8]>,
-    /// The number of the thread that sends what was held, 0 for none.
+    /// The held frame that goes out, held by the thread that sends them.
+    release: ThreadsMutex<Release<'static>>,
+    /// The number of the thread that sends what was held, 0 for none: the one that holds `release`.
     releasing: AtomicUsize,
+    /// The run [`after_final`] ended for want of room on a link, so the next one is that run again.
+    /// Written by those runs alone, of which a session has one at a time until it is through.
+    comes_again: AtomicBool,
     /// The program's publisher, as its loan reads.
     publisher: z_loaned_publisher_t,
     /// What the session runs behind the final of each answer in progress ([`after_final`]), one for
@@ -327,6 +332,21 @@ unsafe impl Send for Shared {}
 // SAFETY: as for `Send`: the only fields read without a lock are the publisher's handle, which no
 // door writes, and what the session runs after an answer, which it writes under a lock of its own.
 unsafe impl Sync for Shared {}
+
+/// The region of the program's storage a held frame is copied into as it goes out, and the frame there
+/// that waits for a link.
+struct Release<'a> {
+    room: &'a mut [u8],
+    pending: Option<Pending>,
+}
+
+/// A held frame taken from the cache that did not go whole.
+struct Pending {
+    len: usize,
+    kind: SendKind,
+    /// Where its pieces stopped, once some went.
+    cut: Option<Cut>,
+}
 
 /// The region of the program's storage past the rings that an answer is copied into: the order of
 /// the ring cells an answer lists, the length of each frame it copies and a copy of every frame in
@@ -645,33 +665,50 @@ unsafe fn with_payload(bytes: &[u8], put: impl FnOnce(*mut z_moved_bytes_t) -> Z
 
 impl Shared {
     /// Put `frame` on the program's publisher: as it is under `frame-per-sample`, as the pieces of
-    /// the live segment sender under `segmented`.
-    fn put(&self, frame: &[u8]) -> ZResult {
-        let put_one = |bytes: &[u8]| -> ZResult {
+    /// the live segment sender under `segmented`, from `cut` on. Refused, the code, and where the
+    /// pieces stopped. A `held` frame lies in the program's storage, which nothing is read of once a
+    /// callback of one of its puts dropped the cache.
+    fn put(
+        &self,
+        frame: &[u8],
+        cut: Option<Cut>,
+        held: bool,
+    ) -> Result<(), (ZResult, Option<Cut>)> {
+        let put_one = |bytes: &[u8]| -> Result<(), ZResult> {
             // SAFETY: the program keeps its publisher declared while the cache lives (the module
             // doc), and the put consumes the payload on every path.
-            unsafe {
+            let put = unsafe {
                 with_payload(bytes, |payload| {
                     z_publisher_put(&self.publisher, payload, core::ptr::null())
                 })
+            };
+            match put {
+                Z_OK if held && self.is_gone() => Err(Z_EINVAL),
+                Z_OK => Ok(()),
+                code => Err(code),
             }
         };
         if self.shape == ReplayReplyShape::FramePerSample {
-            return put_one(frame);
+            return put_one(frame).map_err(|code| (code, None));
         }
         let chunk = *locked(&self.chunk_bytes);
         let mut live = locked(&self.live_segments);
         let Some(sender) = live.as_mut() else {
-            return Z_EINVAL;
+            return Err((Z_EINVAL, None));
         };
-        let emit = |piece: &[u8]| match put_one(piece) {
-            Z_OK => Ok(()),
-            code => Err(code),
+        let split = match cut {
+            Some(cut) => sender.split_rest(frame, chunk, cut, put_one),
+            None => sender.split(frame, chunk, put_one),
         };
-        match sender.split(frame, chunk, emit) {
-            Ok(_) => Z_OK,
-            Err(SplitError::Emit { error, .. }) => error,
-            Err(SplitError::Refused(_)) => Z_EINVAL,
+        match split {
+            Ok(_) => Ok(()),
+            Err(SplitError::Emit {
+                error,
+                transfer,
+                sent,
+                ..
+            }) => Err((error, Some(Cut { transfer, sent }))),
+            Err(SplitError::Refused(_)) => Err((Z_EINVAL, None)),
         }
     }
 
@@ -681,12 +718,30 @@ impl Shared {
         self.shape == ReplayReplyShape::FramePerSample || locked(&self.live_segments).is_some()
     }
 
-    /// An answer is over: end it, and when it was the last, send what was held.
+    /// An answer is over: end it, and when it was the last, send what was held by ordinary puts.
     fn end_answer(&self) {
+        self.count_answer_over();
+        self.release_held(false);
+    }
+
+    /// End one answer in the cache.
+    fn count_answer_over(&self) {
         if let Some(cache) = locked(&self.cache).as_mut() {
             cache.end_answer();
         }
-        self.release_held();
+    }
+
+    /// The run of [`after_final`]: end the answer, and when it was the last, send what was held;
+    /// whether the run comes again. One that comes again ended its answer already, and goes on with
+    /// the frame it stopped at, though another answer began meanwhile: a link may have a part of it.
+    fn run_after_final(&self) -> bool {
+        let again = self.comes_again.swap(false, Ordering::Relaxed);
+        if !again {
+            self.count_answer_over();
+        }
+        let comes = (again || self.releases()) && self.release_held(true);
+        self.comes_again.store(comes, Ordering::Relaxed);
+        comes
     }
 
     /// Whether the last answer is over and what it held is to go out.
@@ -699,55 +754,80 @@ impl Shared {
     /// Send what was held, oldest first, until nothing is left. The cache's lock is let go for each
     /// put, so a send in between is held behind what is still waiting. One thread at a time sends:
     /// one that finds another at it, or itself at it inside one of its own puts, leaves the rest to
-    /// it, which looks once more when it is through.
-    fn release_held(&self) {
-        while self.releases() {
-            let free = self.releasing.compare_exchange(
-                0,
-                wz_host_sync::current_thread(),
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            );
-            if free.is_err() {
-                return;
+    /// it, which looks once more when it is through. `in_run` says the puts are a run's of a node that
+    /// puts (`ZEXT_AFTER_ANSWER_PUTS`): `true` where a link had no room, the run then coming again.
+    fn release_held(&self, in_run: bool) -> bool {
+        let thread = wz_host_sync::current_thread();
+        loop {
+            if self.releasing.load(Ordering::Acquire) == thread {
+                return false;
             }
-            self.send_held(&mut locked(&self.release));
-            self.releasing.store(0, Ordering::Release);
+            let Some(mut release) = self.release.try_lock() else {
+                return false;
+            };
+            let comes = self.send_held(&mut release, in_run, thread);
+            drop(release);
+            if comes || !self.releases() {
+                return comes;
+            }
         }
     }
 
-    /// Put each held frame, copied into `out`.
-    fn send_held(&self, out: &mut [u8]) {
-        loop {
-            let next = match locked(&self.cache).as_mut() {
-                Some(cache) => cache.next_held(out),
-                None => None,
+    /// Put the frame `release` waits with and then each held one, as [`Self::release_held`] says, by
+    /// `thread`, the calling one. A frame no link takes is given up, and counted.
+    fn send_held(&self, release: &mut Release<'_>, in_run: bool, thread: usize) -> bool {
+        self.releasing.store(thread, Ordering::Release);
+        let comes = loop {
+            let next = release.pending.take().or_else(|| {
+                let (len, kind) = locked(&self.cache).as_mut()?.next_held(release.room)?;
+                Some(Pending {
+                    len,
+                    kind,
+                    cut: None,
+                })
+            });
+            let Some(Pending { len, kind, cut }) = next else {
+                break false;
             };
-            let Some(frame) = next.and_then(|len| out.get(..len)) else {
-                return;
+            let Some(frame) = release.room.get(..len) else {
+                break false;
             };
-            let _ = self.put(frame);
-        }
+            match self.put(frame, cut, true) {
+                Ok(()) => {}
+                Err((ZEXT_ERR_BUSY, cut)) if in_run && !self.is_gone() => {
+                    release.pending = Some(Pending { len, kind, cut });
+                    break true;
+                }
+                Err(_) => {
+                    if let Some(cache) = locked(&self.cache).as_mut() {
+                        cache.give_up(kind);
+                    }
+                }
+            }
+        };
+        self.releasing.store(0, Ordering::Release);
+        comes
     }
 
     /// Let go of the cache, after which nothing of the program's storage is read or written. An
     /// answer whose final still waits for its link is ended here, and what it held is sent, since
-    /// nothing sends it later. With the cache gone no frame is copied out any more, so the one
-    /// thread that may still read a copy is one that sends what was held: it is waited for, unless
-    /// it is this one, inside a put of its own, which reads nothing once that put returns. The thread
-    /// that sends an answer is waited for the same way. The answers not told whole are told an error
-    /// by who has the turn, or takes it once the session has room.
+    /// nothing sends it later, the frame that waits for a link first. The thread that sends what was
+    /// held is waited for, unless it is this one, inside a put of its own, which reads nothing once
+    /// that put returns. The thread that sends an answer is waited for the same way. The answers not
+    /// told whole are told an error by who has the turn, or takes it once the session has room.
     fn finish(&self) {
         if let Some(cache) = locked(&self.cache).as_mut() {
             while cache.phase() == Phase::Serving {
                 cache.end_answer();
             }
         }
-        self.release_held();
-        *locked(&self.cache) = None;
         let thread = wz_host_sync::current_thread();
-        if self.releasing.load(Ordering::Acquire) != thread {
-            drop(locked(&self.release));
+        if self.releasing.load(Ordering::Acquire) == thread {
+            *locked(&self.cache) = None;
+        } else {
+            let mut release = locked(&self.release);
+            self.send_held(&mut release, false, thread);
+            *locked(&self.cache) = None;
         }
         if self.answering.load(Ordering::Acquire) != thread {
             drop(locked(&self.turn));
@@ -1003,11 +1083,16 @@ unsafe extern "C" fn on_query(query: *const z_loaned_query_t, context: *mut c_vo
     });
 }
 
-/// What the session runs once the final of an answer left: the answer is over. `context` is a share
-/// of the state, let go of here.
+/// What the session runs once the final of an answer left: the answer is over, and what was held for
+/// it goes out. Run again while a link has no room for that. `context` is a share of the state, let go
+/// of by the last run.
 unsafe extern "C" fn after_final(context: *mut c_void) {
-    let shared = Arc::from_raw(context.cast_const().cast::<Shared>());
-    let _ = crate::ffi::catch(|| shared.end_answer());
+    let shared = ManuallyDrop::new(Arc::from_raw(context.cast_const().cast::<Shared>()));
+    let comes = crate::ffi::catch(|| shared.run_after_final());
+    // The share is the next run's where the session makes one.
+    if !matches!(comes, Some(true)) {
+        drop(ManuallyDrop::into_inner(shared));
+    }
 }
 
 /// What the session runs once it has room to go on with the answer under way. `context` is a share
@@ -1173,12 +1258,19 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
                 asked: None,
             }),
             answering: AtomicUsize::new(0),
-            release: ThreadsMutex::for_threads(release),
+            release: ThreadsMutex::for_threads(Release {
+                room: release,
+                pending: None,
+            }),
             releasing: AtomicUsize::new(0),
+            comes_again: AtomicBool::new(false),
             // The loan's words, copied as a C program copies the struct its header declares.
             publisher: core::ptr::read(publisher),
-            after: node(after_final, ZEXT_AFTER_ANSWER_OVER),
-            short: node(after_final, ZEXT_AFTER_ANSWER_OVER_SHORT),
+            after: node(after_final, ZEXT_AFTER_ANSWER_OVER | ZEXT_AFTER_ANSWER_PUTS),
+            short: node(
+                after_final,
+                ZEXT_AFTER_ANSWER_OVER_SHORT | ZEXT_AFTER_ANSWER_PUTS,
+            ),
             room: node(after_room, ZEXT_AFTER_ANSWER_ROOM),
         });
         for node in [&shared.after, &shared.short, &shared.room] {
@@ -1289,7 +1381,10 @@ pub unsafe extern "C" fn zext_replay_publisher_put(
             *dispatch = dispatch_code(decided);
         }
         match decided {
-            Dispatch::Now => handle.shared.put(frame),
+            Dispatch::Now => match handle.shared.put(frame, None, false) {
+                Ok(()) => Z_OK,
+                Err((code, _)) => code,
+            },
             Dispatch::Held { .. } | Dispatch::Deferred { .. } => Z_OK,
         }
     })

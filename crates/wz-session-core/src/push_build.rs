@@ -536,6 +536,7 @@ fn gated_encoding_field(
     #[cfg(feature = "pubsub-encoding")]
     {
         encoding
+            .filter(|e| !e.is_default())
             .map(|e| {
                 e.to_codec()
                     .and_then(|e| e.try_into_owned_in::<crate::wire::WireStorage>())

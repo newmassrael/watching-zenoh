@@ -742,10 +742,8 @@ fn query_body(parts: &QueryParts<'_>) -> Result<QueryOwned, CodecError> {
         // || schema present (net/encoding.h). A fully-empty value (empty
         // payload + default encoding id 0 / no schema) emits NO ext —
         // matching pico byte-for-byte rather than a spurious empty
-        // `0x43 || VLE(1) || 0x00`. `EncodingHint.packed_id` is
-        // `id << 1 | schema_flag`, so id != 0 is `packed_id >> 1 != 0`.
-        let encoding_non_default = (encoding.packed_id >> 1) != 0 || encoding.schema.is_some();
-        if !payload.is_empty() || encoding_non_default {
+        // `0x43 || VLE(1) || 0x00`.
+        if !payload.is_empty() || !encoding.is_default() {
             // The value ext (ENC_ZBUF|0x03, body = encoding || payload);
             // emitted first per pico's order. Z bit applied in the
             // finalize loop below.

@@ -1054,7 +1054,7 @@ def print_gates(root: Path, env: dict[str, str], lines: Callable[[], list[dict]]
 
 def plan_compiles(root: Path, tip: str, known: dict[str, Last], tell: Callable[[str], None] = lambda _: None,
                   whole: set[str] | None = None, now: float = 0.0) -> list[dict]:
-    """The units of a turn of the set of builds (`land_compiles.py`), as the lines of a bx plan: the engine's own and that of few features, which no build before a landing stands for, the widest, the engine's others, the barest, and those
+    """The units of a turn of the set of builds (`land_compiles.py`), as the lines of a bx plan: the engine's own and that of few features, which no build before a landing stands for where the core changed, the widest, the engine's others, the barest, and those
     that are red or got no answer, each where what it is built of moved since its last answer. What the landings changed was compiled before
     they landed and is not asked for. Unless it is red, the widest, or one of the engine's, is asked for no sooner than `WIDE_SECS` after that: called for by
     what moved and not by the range, so that what a turn put off is asked for by a later one. `whole` is given every

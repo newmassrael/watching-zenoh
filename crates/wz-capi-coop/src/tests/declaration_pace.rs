@@ -256,6 +256,64 @@ fn a_paced_link_counting_the_final_in_a_burst_is_told_it_alone_a_turn_later() {
     paced(DeclarationSyncFinalInBurst::On);
 }
 
+/// On, an entity declared again before the new link's telling reached it is told by that telling
+/// and counts no link, as `zext_subscriber_redeclare` states of its count; one the telling passed
+/// is told again and counts it, as each does once the telling ended. CONTROL: the first turn told
+/// the first declaration alone. Turned red by a count of the faces that are up with no look at
+/// where the telling of each stands (`Replays::tell_faces_again`), or one that leaves out every
+/// link whose telling still goes.
+#[test]
+fn an_entity_redeclared_ahead_of_the_telling_counts_no_link() {
+    if !ReplayPacing::REACHABLE {
+        return;
+    }
+    let (policy, limits) = snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::Off);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (peer, engine, live, rows) = relinked(&sim, policy, limits);
+        sim.rest(&engine);
+        assert_eq!(read(&peer).0, live[..1], "CONTROL: one a turn");
+        assert_eq!(
+            engine.redeclare_entity(rows[2]),
+            Ok(0),
+            "seed {seed:#x}: the link's own telling has not reached it"
+        );
+        sim.rest(&engine);
+        assert_eq!(
+            read(&peer).0,
+            live[..1],
+            "seed {seed:#x}: it waits for that telling"
+        );
+        assert_eq!(
+            engine.redeclare_entity(rows[0]),
+            Ok(1),
+            "seed {seed:#x}: the telling passed it"
+        );
+        for _ in 0..KEYS.len() + 1 {
+            sim.advance_ms(INTERVAL_MS);
+            sim.rest(&engine);
+        }
+        let told = read(&peer).0;
+        let times = |id: u64| told.iter().filter(|&&seen| seen == id).count();
+        assert_eq!(
+            [times(live[0]), times(live[1]), times(live[2])],
+            [2, 1, 1],
+            "seed {seed:#x}: {told:?}"
+        );
+        assert_eq!(
+            engine.redeclare_entity(rows[2]),
+            Ok(1),
+            "seed {seed:#x}: the telling ended"
+        );
+        sim.rest(&engine);
+        assert_eq!(
+            read(&peer).0.len(),
+            told.len() + 1,
+            "seed {seed:#x}: told again"
+        );
+    });
+}
+
 /// On, a declaration the program asks ahead of its turn is told the new link at once, no time
 /// passed, with none of those before it, and asked again it is told once; the rest are told in
 /// their turns, and not it again where the session keeps what its peer was told. The CONTROL is

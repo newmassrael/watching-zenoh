@@ -1929,18 +1929,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.engine.speaks_on_faces() {
             return 0;
         }
-        // Every face is told it again, as one whose peer holds none of it: the faces it will reach
-        // are counted.
+        // A face whose replay has still to reach the row is told it by that replay, and is none of
+        // those told it again. Asked before the row is marked owed to every face, which leaves the
+        // two alike.
+        #[cfg(not(wz_told_at_once))]
+        let tables = super::tables(&self.app);
+        #[cfg(wz_told_at_once)]
+        let told_at = super::CoopTables::<Abi>::told_place(declared);
+        let told = self
+            .faces
+            .placed()
+            .filter(|&(at, place)| {
+                #[cfg(wz_told_at_once)]
+                let awaited = {
+                    let _ = at;
+                    told_at.is_some_and(|told_at| !place.replay.reaches(told_at))
+                };
+                #[cfg(not(wz_told_at_once))]
+                let awaited = !place.replay.finished()
+                    && tables.owes_row(at, super::FaceRec::told_face(place), declared);
+                super::FaceRec::up_wire(place).is_some()
+                    && on.is_some_and(|on| super::FaceRec::told_face(place).hears(on))
+                    && !awaited
+            })
+            .count();
+        // Every face is told it again, as one whose peer holds none of it.
         super::tables_mut(&mut self.app).untell(declared);
         #[cfg(not(wz_told_at_once))]
         self.hand_declared(declared, legs);
-        self.faces
-            .placed()
-            .filter(|(_, place)| {
-                super::FaceRec::up_wire(place).is_some()
-                    && on.is_some_and(|on| super::FaceRec::told_face(place).hears(on))
-            })
-            .count()
+        told
     }
 
     fn retract(

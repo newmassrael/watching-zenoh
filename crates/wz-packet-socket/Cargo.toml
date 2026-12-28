@@ -53,6 +53,9 @@ name = "live_tap_rate"
 harness = false
 required-features = ["tap"]
 
+[lints]
+workspace = true
+
 [dependencies]
 libc = { version = "0.2" }
 # The raweth FRAMING SSOT — `raweth_socket` carries frames it does not define.

@@ -3955,6 +3955,22 @@ mod sessions {
         }
     }
 
+    /// Turn `world` until `publisher`, which nothing matches, holds back what it is given: its
+    /// peers ended their answers, before which its filter lets every write go.
+    ///
+    /// # Safety
+    /// `publisher` is a declared publisher of a session of `world`.
+    unsafe fn until_held_back(world: &World, publisher: &z_owned_publisher_t) {
+        // SAFETY: the caller's: the block's handle stands while the publisher does.
+        let handle =
+            unsafe { crate::write_filter::filtered_at(z_publisher_loan(publisher).cast()) }
+                .expect("a declared publisher");
+        let engine = handle.engine().expect("its session stands");
+        world.turns_until("the peers to end their answers", || {
+            engine.write_filter_holds_back(handle.entity().id())
+        });
+    }
+
     fn heard_on(heard: &Mutex<Vec<Heard>>, key: &str) -> Vec<Heard> {
         heard
             .lock()
@@ -4135,7 +4151,7 @@ mod sessions {
     /// A publisher whose declared encoding has a schema reads that schema from its filter's row once
     /// for each put it sends: the first, which no plan stands for, those a take sends until one
     /// does, and those its plan sends. One its filter holds back reads none: it is put before any
-    /// subscriber stands. Turned red by a put that is filled for a plan none is kept of, and filled
+    /// subscriber stands, its peer's answer ended. Turned red by a put that is filled for a plan none is kept of, and filled
     /// again by the family.
     // Of a build that counts the reads (`row_reads`).
     #[cfg(feature = "link-tcp")]
@@ -4177,6 +4193,7 @@ mod sessions {
                     row_reads() - reads,
                 )
             };
+            until_held_back(&world, &publisher);
             assert_eq!(put(), (Z_OK, 0, 0), "held back, nothing stands to match");
             let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
             assert_eq!(z_closure_sample(&mut closure, Some(hear), None, ctx), Z_OK);
@@ -4386,6 +4403,7 @@ mod sessions {
                 z_declare_publisher(zs, &mut publisher, &lonely, core::ptr::null()),
                 Z_OK
             );
+            until_held_back(&world, &publisher);
             let mut bytes = payload();
             assert_eq!(
                 z_publisher_put(
@@ -5409,8 +5427,9 @@ mod sessions {
     /// A session two nodes dialled declares a publisher for one of them: every put of it reaches
     /// that node and not the other, which hears a plain put made after it on its own link (the
     /// CONTROL); its matching status counts that node's subscribers alone, so a publisher for it
-    /// on a key only the other node subscribes to matches nothing and its put is held back, while
-    /// a plain publisher on that key matches (the CONTROL). A write of it that names a node of its
+    /// on a key only the other node subscribes to matches nothing and its put does not reach that
+    /// other, while a plain publisher on that key matches and a plain put after it is heard (the
+    /// CONTROLs). A write of it that names a node of its
     /// own is refused, and so is a change of its locality, which reads back as remote. A session
     /// whose `targeted-publication` is off declares no such publisher, nor does an engine that
     /// cannot address one. Turned red by a declaration whose node does not reach the write filter
@@ -5544,22 +5563,28 @@ mod sessions {
                 !matching(&lonely),
                 "the node it is for subscribes to nothing there"
             );
-            let mut report = fresh_report();
-            let stated = zext_publisher_put_options_t {
-                report: &mut report,
-                ..zext_publisher_put_options_t::default()
-            };
             let mut bytes = payload();
             assert_eq!(
-                zext_publisher_put(
+                z_publisher_put(
                     z_publisher_loan(&lonely),
                     z_bytes_move(&mut bytes),
-                    core::ptr::null(),
-                    &stated
+                    core::ptr::null()
                 ),
                 Z_OK
             );
-            assert_eq!(report.outcome, ZEXT_SEND_HELD_BACK);
+            let after = key("demo/addr/y/after");
+            let mut bytes = payload();
+            assert_eq!(
+                z_put(zs, &after, z_bytes_move(&mut bytes), core::ptr::null()),
+                Z_OK
+            );
+            world.turns_until("the CONTROL after it", || {
+                !heard_on(&to_y, "demo/addr/y/after").is_empty()
+            });
+            assert!(
+                heard_on(&to_y, "demo/addr/y/only").is_empty(),
+                "a put for the first node reached the one that subscribes"
+            );
             z_publisher_drop(z_publisher_move(&mut lonely));
 
             for subscriber in &mut subscribers {
