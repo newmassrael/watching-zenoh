@@ -1172,6 +1172,11 @@ mod held {
         }
     }
 
+    /// The links a cache of the smallest shape keeps apart, each by an answer.
+    const APART: usize = 4;
+    /// Of frames this short, more of which would keep more links apart.
+    const FRAME: usize = 8;
+
     /// A cache, and how often its session's own subscriber was handed a frame of it.
     #[cfg(feature = "local-subscriber")]
     struct Own {
@@ -1190,8 +1195,8 @@ mod held {
 
     /// A cache dropped again by the callback its drop makes, of a subscriber of its own session that is
     /// handed what it held, is dropped once: the second finds it null and does nothing. A frame is held
-    /// for every link, and so sent by an ordinary put, while a query past the answers that go on side by
-    /// side waits to be told its end. Turned red by a drop that leaves its handle in place until it is
+    /// for every link, and so sent by an ordinary put, while a link past those the cache keeps apart is
+    /// answered. Turned red by a drop that leaves its handle in place until it is
     /// through, which is then let go of twice.
     #[cfg(feature = "local-subscriber")]
     #[test]
@@ -1202,48 +1207,72 @@ mod held {
             let Some(mut cfg) = holding(true) else {
                 return;
             };
-            let mut pair = Pair::serving(&mut cfg);
+            let world = World::new();
+            let streams = Streams::new();
+            let answers = streams.next_session();
+            let serving = streams.open_listening(&world, &mut cfg);
+            let dials = [
+                (Z_CONFIG_MODE_KEY, c"client"),
+                (Z_CONFIG_CONNECT_KEY, Streams::LOCATOR),
+            ];
+            let nodes = [(); APART + 1].map(|()| {
+                let at = streams.next_session();
+                let node = streams.open_with(&world, &mut config(), &dials);
+                (at, node.expect("a peer opens"))
+            });
+            world.until("the links to come up", || {
+                usize::from(world.faces_up(&serving)) == nodes.len()
+            });
+            let mut peer = Peer::shaped(serving, DEPTH, 1, FRAME);
             let own = Own {
-                cache: &mut pair.peer.cache,
+                cache: &mut peer.cache,
                 heard: Default::default(),
             };
+            let cache = zext_replay_publisher_loan(own.cache);
+            let recorded = zext_replay_publisher_record(cache, 0, 1, [1; FRAME].as_ptr(), FRAME);
+            assert_eq!(recorded, Z_OK);
+            assert_eq!(peer.serve_as(SUFFIX, LONG_SEGMENTS, FRAME), Z_OK);
             let mut live = std::mem::zeroed();
             let context = std::ptr::from_ref(&own).cast_mut().cast();
             let made = z_closure_sample(&mut live, Some(on_own_live), None, context);
             assert_eq!(made, Z_OK);
             let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
             let declared = z_declare_subscriber(
-                z_session_loan(&*pair.peer.session),
+                z_session_loan(&*peer.session),
                 &mut subscriber,
                 z_view_keyexpr_loan(&view(KEY)),
                 z_closure_sample_move(&mut live),
                 std::ptr::null(),
             );
             assert_eq!(declared, Z_OK);
-            pair.stops_reading(true);
-            let gets: Vec<_> = (0..=wz_session_core::replay_publisher::MOST_ANSWERS)
-                .map(|_| ask(&pair.asker))
-                .collect();
-            pair.world.for_ms(100);
-            let bytes = long_frame(FRAMES);
+            let gets = nodes.each_ref().map(|(at, node)| {
+                streams.stop_reading(answers, *at, true);
+                ask(node)
+            });
+            world.for_ms(100);
             let put = zext_replay_publisher_put(
-                zext_replay_publisher_loan(own.cache),
+                cache,
                 0,
-                FRAMES as u64 * 10,
-                bytes.as_ptr(),
-                bytes.len(),
+                2,
+                [2; FRAME].as_ptr(),
+                FRAME,
                 ZEXT_REPLAY_SEND_EVENT,
                 std::ptr::null_mut(),
             );
             assert_eq!((put, own.heard.get()), (Z_OK, 0), "CONTROL: it is held");
             zext_replay_publisher_drop(zext_replay_publisher_move(own.cache));
             assert_eq!(own.heard.get(), 1);
-            pair.stops_reading(false);
-            pair.world.until("the gets to end", || {
+            for (at, _) in &nodes {
+                streams.stop_reading(answers, *at, false);
+            }
+            world.until("the gets to end", || {
                 gets.iter().all(|asked| asked.lock().unwrap().done)
             });
             z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
-            pair.finish();
+            peer.finish(&world);
+            for (_, node) in nodes {
+                world.close(node);
+            }
         }
     }
 
@@ -1303,10 +1332,6 @@ mod held {
     /// that sends nothing past it.
     #[test]
     fn a_dropped_cache_sends_no_link_what_it_has() {
-        /// The links a cache of the smallest shape keeps apart, each by an answer.
-        const APART: usize = 4;
-        /// Of frames this short, more of which would keep more links apart.
-        const FRAME: usize = 8;
         /// The key of what fills a link, the shortest of it last, as a session holds back for one that
         /// takes nothing what still fits.
         const FILLS: &CStr = c"demo/replay/fills";
