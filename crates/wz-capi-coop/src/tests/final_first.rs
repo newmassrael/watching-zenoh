@@ -17,6 +17,7 @@
 
 use std::cell::Cell;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::num::NonZeroU64;
 use std::rc::Rc;
 
 use wz_capi_port::{FanoutError, SessionDrive, SubscriberSink, WireKey};
@@ -127,6 +128,7 @@ impl<L: CoopLinks + 'static> Late<L> {
                 zid: config_zid(0xbd),
                 whatami: WhatAmI::Peer,
                 initial_final: InitialFinal::EVERY_PEER_LINK,
+                redial_ms: NonZeroU64::new(50),
                 tx_queue: TxQueueConf {
                     wait_before_drop_us: DROP_WAIT_US,
                     wait_before_close_us: CLOSE_WAIT_US,
@@ -225,6 +227,39 @@ impl<L: CoopLinks + 'static> Late<L> {
     /// Whether the late peer was told the end.
     fn ended(&self) -> bool {
         self.late.seen(|seen| seen.initial_finals.len()) == 1
+    }
+
+    /// The scene once the late peer's link was lost and dialled again, `declared` declarations
+    /// told over the new link before its end, the first of them told.
+    fn returned(self, seed: u64, declared: usize) -> Self {
+        let Self {
+            sim,
+            told,
+            late,
+            engine,
+            ..
+        } = self;
+        let faces = 1 + usize::from(told.is_some());
+        sim.end_stream_at(LATE_AT);
+        drop(late);
+        sim.steps_with_time(&engine, 1, "the late link to be lost", || {
+            engine.faces_up() < faces
+        });
+        let late = sim.tcp_stand_in_announcing(LATE_AT, 0xc9, WhatAmI::Peer, CatchAll::Held);
+        sim.steps_with_time(&engine, 1, "the first declaration again", || {
+            late.seen(|seen| seen.declares) == 1
+        });
+        assert!(
+            late.seen(|seen| seen.initial_finals.is_empty()),
+            "CONTROL: seed {seed:#x}"
+        );
+        Self {
+            sim,
+            told,
+            late: Rc::new(late),
+            engine,
+            declared,
+        }
     }
 
     /// Step the session until the late peer was told the end, the clock moving.
@@ -532,8 +567,8 @@ fn a_long_put_goes_whole_behind_the_end_however_long_it_takes() {
 
 /// Past the end a long put waits its own wait for the link's room and no longer, counted from the
 /// end: a blocking one is answered and a droppable one dropped then, as told where no other link
-/// took it and its caller is one that is told, and counted lost to the link, once, where the answer
-/// says it was sent. The late peer hears nothing of it and the links stand. The CONTROL is that the end left. Turned red by a wait that
+/// took it and its caller is one that is told, and counted lost to the link, once, whatever the
+/// answer says. The late peer hears nothing of it and the links stand. The CONTROL is that the end left. Turned red by a wait that
 /// begins before the end, by one with no end past it, or by a loss no link counts.
 #[test]
 fn a_long_put_waits_its_own_wait_for_room_past_the_end() {
@@ -590,12 +625,45 @@ fn a_long_put_waits_its_own_wait_for_room_past_the_end() {
                     "{case}: {past_us} us past the end"
                 );
                 #[cfg(feature = "link-facts")]
-                assert_eq!(world.lost(), Some(u64::from(!told)), "{case}");
+                assert_eq!(world.lost(), Some(1), "{case}");
                 world.sim.give_room(LATE_AT);
                 world.sim.rest(&world.engine);
                 world.judged();
                 assert!(world.heard(&[], &[long]), "{case}");
             }
+        }
+    });
+}
+
+/// So it goes to a peer whose link was lost and came back, told again what it heard before and what
+/// was declared since, queryables as subscribers: whole behind the end of the new link, however
+/// long past the put's own wait, whichever its congestion control. The CONTROL is that length.
+/// Turned red by a wait that reads the first coming up of a link alone.
+#[test]
+fn a_long_put_goes_whole_behind_the_end_of_a_link_that_came_back() {
+    const QUERYABLES: usize = 90;
+    each_seed(|seed| {
+        for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+            let case = format!("seed {seed:#x}: {congestion:?}");
+            let world = late(seed, scene(2));
+            world.to_the_end();
+            for n in 0..QUERYABLES {
+                declare(&world.engine, &format!("demo/q/{n}"), |_, _, _| {});
+            }
+            world.sim.rest(&world.engine);
+            let declared = world.declared + QUERYABLES;
+            let world = world.returned(seed, declared);
+            let started = world.sim.clock().now_us();
+            let long = payload(LONG);
+            assert_eq!(world.put(&long, congestion), Ok(0), "{case}");
+            let took_us = world.sim.clock().now_us() - started;
+            assert!(took_us > CLOSE_WAIT_US, "CONTROL: {case}: {took_us} us");
+            world.sim.rest(&world.engine);
+            world.judged();
+            let puts = [long];
+            assert!(world.heard(&puts, &puts), "{case}");
+            #[cfg(feature = "link-facts")]
+            assert_eq!(world.lost(), Some(0), "{case}");
         }
     });
 }
