@@ -724,6 +724,11 @@
 # `zext_event_emit`, `zext_event_read`, `zext_event_advance` and
 # `zext_event_get_dropped`, declared in `zext.h`, off by default as `clock-source` is.
 "off_axis wz-capi-pico event-ring" = ""
+# `face-send-places` gates, beside `publication-fallback`, `link-peer` and `connectivity`, the
+# doors of `pub mod transfer_endpoint` that bind an endpoint to a session
+# (`zext_transfer_endpoint_bind`, `_drive`, `zext_transfer_binding_options_default`), whose puts
+# read a report of their links that no other build fills.
+"off_axis wz-capi-pico face-send-places" = ""
 "off_axis wz-capi-pico get-options" = ""
 
 # `get-to-peer` gates the end of a get and its options of `pub mod get_end` (`zext_get`,
