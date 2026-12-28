@@ -5756,10 +5756,11 @@ mod tests {
         lent_storage(words, overflow, released)
     }
 
-    /// A subscriber declared over lent bytes lays its hold-back in them, the ring's first byte the
-    /// first lent one, keeps their give-back in its place while declared, and gives them back once
-    /// at its undeclare, with its closure. Turned red by a declaration that leaves the hold-back in
-    /// the place's own span, or an undeclare that does not release the bytes.
+    /// A subscriber declared over lent bytes keeps their give-back in its place while declared, and
+    /// gives them back once at its undeclare, with its closure. That what it holds back lies in
+    /// them is read where samples are held (`tests/it/files/advanced_subscriber_lent_hold_back.rs`).
+    /// Turned red by a declaration that keeps no give-back, or an undeclare that does not release
+    /// the bytes.
     #[cfg(feature = "advanced-lent-storage")]
     #[cfg(feature = "peer")]
     #[test]
@@ -5769,7 +5770,7 @@ mod tests {
                   sockets, which the interpreter does not have"
     )]
     #[cfg(feature = "link-tcp")]
-    fn a_subscriber_over_lent_bytes_holds_back_there_and_gives_them_back_at_its_undeclare() {
+    fn a_subscriber_over_lent_bytes_keeps_them_and_gives_them_back_at_its_undeclare() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         use crate::history_storage::{zext_declare_advanced_subscriber, ZEXT_HISTORY_REFUSE_NEW};
@@ -5813,10 +5814,6 @@ mod tests {
             )
         };
         assert_eq!(code, Z_OK);
-        assert_eq!(
-            words[0], 0,
-            "the ring was laid, empty, at the first lent byte"
-        );
         let state = subscriber.handle.cast::<AdvSubState>();
         // SAFETY: the subscriber is live and its place stands until its undeclare below.
         let kept = unsafe { crate::object_slot::kept_at::<AdvSubState, AdvSubKept>(state) };

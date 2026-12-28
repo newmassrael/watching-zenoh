@@ -16,6 +16,8 @@
 //! - The same bytes under `ZEXT_HISTORY_REFUSE_NEW`, for a publisher that stamps its samples with
 //!   a time and no sequence number, hold the first and count the three refused in the
 //!   subscriber's losses (`zext_advanced_subscriber_get_losses`), which no miss listener is told of.
+//! - The samples held back are written in the lent bytes, which start zeroed: a hold-back in the
+//!   subscriber's own place would leave them so.
 //! - The bytes are released once per declaration, at its undeclare, and not before.
 //!
 //! ## What keeps it non-vacuous
@@ -282,6 +284,10 @@ fn lent_bytes_sized_for_the_history_deliver_it_whole_and_in_order() {
             released.load(Ordering::SeqCst),
             1,
             "released once, by its undeclare"
+        );
+        assert!(
+            words.iter().any(|&word| word != 0),
+            "the history was held back in the lent bytes"
         );
         assert_eq!(
             ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)),
